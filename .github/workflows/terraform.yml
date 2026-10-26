@@ -134,6 +134,8 @@ jobs:
         run: terraform test -filter=tests/mcp-gateway-custom-targets.tftest.hcl
       - name: AgentCore runtime role per engine-data rollout mode (mock providers)
         run: terraform test -filter=tests/agentcore-runtime-role.tftest.hcl
+      - name: Neptune Streams parameter tests (mock providers)
+        run: terraform test -filter=tests/neptune-streams.tftest.hcl
 
       - name: Native workspace storage on the core runtime (mock providers)
         run: terraform test -filter=tests/native-workspace-storage.tftest.hcl
