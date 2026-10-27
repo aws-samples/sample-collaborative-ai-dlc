@@ -138,6 +138,8 @@ For managed installations, set the deployment name, AWS Region, application doma
 | [`mcp_gateway_custom_targets`](#mcp_gateway_custom_targets)                                   | Customer MCP endpoints, credentials, and space/stage/tool allow rules.                     |
 | [`neptune_apply_immediately`](#neptune_apply_immediately)                                     | Apply a Neptune resize now or at the maintenance window.                                   |
 | [`neptune_instance_class`](#neptune_instance_class)                                           | Capacity of the single Neptune database instance.                                          |
+| [`neptune_streams_enabled`](#neptune_streams_enabled)                                         | Record graph changes in a Neptune Streams change log.                                      |
+| [`neptune_streams_expiry_days`](#neptune_streams_expiry_days)                                 | Days Neptune keeps stream records when Streams is enabled.                                 |
 | [`notification_event_bus_name`](#notification_event_bus_name)                                 | Name of the notification event bus to create.                                              |
 | [`notification_event_source`](#notification_event_source)                                     | Event source string that notification consumers match.                                     |
 | [`notification_events_enabled`](#notification_events_enabled)                                 | Publish platform activity to a new EventBridge bus.                                        |
@@ -1031,6 +1033,33 @@ Example: `neptune_instance_class = "db.r7g.large"`. Resizing modifies and restar
 `false` defers an instance-class change to Neptune's next maintenance window; plans continue showing the pending change until then. `true` applies it during the current apply, including the restart.
 
 Example: `neptune_apply_immediately = true` for an agreed immediate resize. It does not make resizing interruption-free.
+
+#### `neptune_streams_enabled`
+
+**Type:** bool. **Default:** `false`.
+
+[Neptune Streams](https://docs.aws.amazon.com/neptune/latest/userguide/streams-using.html) records every change to the knowledge graph as a change log that other systems can read, for example to feed reporting, a search index or a replica. `true` enables it with a retention of [neptune_streams_expiry_days](#neptune_streams_expiry_days).
+
+This is a static cluster parameter (`apply_method = "pending-reboot"`). Terraform updates the cluster parameter group, but the change takes effect only after the Neptune instance reboots. Neither Terraform nor the installer reboots it, because a reboot briefly interrupts the platform. Reboot at a quiet time:
+
+```bash
+aws neptune reboot-db-instance \
+  --db-instance-identifier "<project_name>-<environment>-neptune-instance"
+```
+
+The same applies when you disable Streams or change the expiry. Stream consumers run inside the VPC like any other Neptune client: they need network access to the cluster (its security group is the `neptune_security_group_id` output) and IAM permission to read the stream (`neptune-db:GetStreamRecords`), because the cluster uses IAM database authentication.
+
+With `neptune_streams_enabled = false` (the default), the parameter group is unchanged.
+
+Example: `neptune_streams_enabled = true`, followed by a reboot.
+
+#### `neptune_streams_expiry_days`
+
+**Type:** number. **Default:** `7`.
+
+Days Neptune keeps stream records. Use a whole number from **1 through 90**. It applies only when [neptune_streams_enabled](#neptune_streams_enabled) is `true`, and like it takes effect after a reboot.
+
+Example: `neptune_streams_expiry_days = 14` keeps two weeks of change records.
 
 #### `skip_final_snapshot`
 
