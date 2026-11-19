@@ -290,8 +290,27 @@ export const workflowsService = {
       }),
     ),
 
-  addRuleRef: (id: string, ruleId: string, layer: RuleLayer, ruleTenant?: string) =>
-    workflowWrite(id, api.post<RuleRef>(`/workflows/${id}/rules`, { ruleId, layer, ruleTenant })),
+  // `libraryRelease` checks the rule against that release's library, the one
+  // the composer previews and new intents run (see `compiled`).
+  addRuleRef: (
+    id: string,
+    ruleId: string,
+    layer: RuleLayer,
+    ruleTenant?: string,
+    libraryRelease?: string | null,
+  ) => {
+    const params = new URLSearchParams();
+    setLibraryReleaseParam(params, libraryRelease);
+    const qs = params.toString();
+    return workflowWrite(
+      id,
+      api.post<RuleRef>(`/workflows/${id}/rules${qs ? `?${qs}` : ''}`, {
+        ruleId,
+        layer,
+        ruleTenant,
+      }),
+    );
+  },
   removeRuleRef: (id: string, layer: RuleLayer, ruleId: string) =>
     workflowWrite(id, api.delete(`/workflows/${id}/rules/${layer}/${ruleId}`)),
 
