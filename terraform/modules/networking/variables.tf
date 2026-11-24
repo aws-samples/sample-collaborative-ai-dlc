@@ -37,3 +37,15 @@ variable "iam_permissions_boundary_arn" {
   type        = string
   default     = ""
 }
+
+variable "existing_vpc_id" {
+  description = "ID of an existing VPC to deploy into instead of creating one. When set, no VPC, subnets, internet or NAT gateways or route tables are created; only the default security group is created in this VPC"
+  type        = string
+  default     = null
+}
+
+variable "existing_private_subnet_ids" {
+  description = "Private subnet IDs in existing_vpc_id, each with an explicit route table association that provides internet egress (for example through a NAT gateway). Required when existing_vpc_id is set"
+  type        = list(string)
+  default     = []
+}
