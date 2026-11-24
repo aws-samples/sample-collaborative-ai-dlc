@@ -1,4 +1,5 @@
 import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
+import { artifactReference } from '@/contexts/artifactContent';
 import { useMemo, useState } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Link } from 'react-router';
@@ -159,10 +160,10 @@ function DocumentList({
   return (
     <ul className="grid grid-cols-1 gap-1 sm:grid-cols-2">
       {artifacts.map((artifact, index) => (
-        <li key={artifact.id} className="min-w-0">
+        <li key={artifactReference(artifact)} className="min-w-0">
           <button
             type="button"
-            onClick={() => onOpen(artifact.id)}
+            onClick={() => onOpen(artifactReference(artifact))}
             className={cn(
               'flex min-h-8 w-full items-center gap-2 rounded-md border px-2.5 py-1.5 text-left text-xs hover:bg-accent',
               superseded
