@@ -295,6 +295,7 @@ describe('ProvenanceTree — item type legend', () => {
 
 describe('ProvenanceTree — focus navigation', () => {
   const artifactId = 'sectioned-artifact';
+  const contentKey = 'sectioned-logical-key';
   const item: IntentGraphNode = {
     id: 'sectioned-item',
     type: 'Requirement',
@@ -309,6 +310,7 @@ describe('ProvenanceTree — focus navigation', () => {
         artifacts: [
           doc({
             id: artifactId,
+            contentKey,
             title: 'Sectioned design',
             createdByStageInstanceId: 'si-sectioned',
           }),
@@ -355,7 +357,7 @@ describe('ProvenanceTree — focus navigation', () => {
   it('stops looking for the anchor once the tree has unmounted', () => {
     vi.useFakeTimers();
     try {
-      const anchorId = `artifact-${artifactId}`;
+      const anchorId = `artifact-${contentKey}`;
       const lookups = vi.spyOn(document, 'getElementById');
       const lookupsOfAnchor = () => lookups.mock.calls.filter(([id]) => id === anchorId).length;
       renderSectionedTree();
@@ -371,6 +373,24 @@ describe('ProvenanceTree — focus navigation', () => {
       vi.restoreAllMocks();
       vi.useRealTimers();
     }
+  });
+
+  it('opens each same-id document using its own logical address', () => {
+    const openArtifactPreview = vi.fn();
+    renderTree({
+      detail: {
+        artifacts: [
+          doc({ title: 'Alpha document', contentKey: 'alpha-key' }),
+          doc({ title: 'Beta document', contentKey: 'beta-key' }),
+        ],
+      } as IntentDetail,
+      stageRows: [row()],
+      openArtifactPreview,
+    });
+    fireEvent.click(screen.getByText('Alpha document'));
+    expect(openArtifactPreview).toHaveBeenLastCalledWith('alpha-key');
+    fireEvent.click(screen.getByText('Beta document'));
+    expect(openArtifactPreview).toHaveBeenLastCalledWith('beta-key');
   });
 });
 
