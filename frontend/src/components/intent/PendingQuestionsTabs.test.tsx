@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, within } from '@/test/query';
 import userEvent from '@testing-library/user-event';
-import { PendingQuestionsTabs, gateTabLabel } from './PendingQuestionsTabs';
+import { PendingQuestionsTabs, countQuestions, gateTabLabel } from './PendingQuestionsTabs';
 import type { IntentGate } from '@/services/intents';
 
 const gate = (over: Partial<IntentGate> = {}): IntentGate =>
@@ -102,31 +102,35 @@ describe('PendingQuestionsTabs — keyboard navigation', () => {
   });
 });
 
-describe('PendingQuestionsTabs — header label', () => {
-  it('reads "Questions for you" for question gates', () => {
-    renderTabs([gate()]);
-    expect(screen.getByText('Questions for you')).toBeInTheDocument();
-    expect(screen.queryByText('Review required')).not.toBeInTheDocument();
+describe('PendingQuestionsTabs — heading', () => {
+  it('counts the questions, not the gates, for a single structured gate', () => {
+    renderTabs([
+      gate({
+        questions: JSON.stringify([
+          { text: 'Q1?', type: 'single', options: [] },
+          { text: 'Q2?', type: 'single', options: [] },
+          { text: 'Q3?', type: 'single', options: [] },
+          { text: 'Q4?', type: 'single', options: [] },
+          { text: 'Q5?', type: 'single', options: [] },
+        ]),
+      }),
+    ]);
+    expect(screen.getByRole('heading', { name: 'Questions for you (5)' })).toBeInTheDocument();
+    expect(countQuestions([gate({ kind: 'approval', questions: null })])).toBe(1);
   });
 
-  it('reads "Review required" when the selected gate is a validation gate', () => {
-    renderTabs([gate({ kind: 'validation', questions: null })]);
-    expect(screen.getByText('Review required')).toBeInTheDocument();
-    expect(screen.queryByText('Questions for you')).not.toBeInTheDocument();
-  });
-
-  it('follows the selected tab between a question and a validation gate', async () => {
-    renderTabs([gate(), gate({ humanTaskId: 'h2', kind: 'validation', questions: null })]);
-    expect(screen.getByText('Questions for you')).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('tab', { name: /Review required/ }));
-    expect(screen.getByText('Review required', { selector: 'span.text-sm' })).toBeInTheDocument();
-  });
-
-  it('exposes the region anchor the intent header scrolls to', () => {
-    renderTabs([gate()]);
-    expect(screen.getByRole('region', { name: 'Pending questions' })).toHaveAttribute(
-      'id',
-      'pending-gates',
-    );
+  it('sums the questions of every pending gate', () => {
+    const gates = [
+      gate({
+        humanTaskId: 'h1',
+        questions: JSON.stringify([
+          { text: 'A?', type: 'single', options: [] },
+          { text: 'B?', type: 'single', options: [] },
+        ]),
+      }),
+      gate({ humanTaskId: 'h2', kind: 'approval', questions: null, prompt: 'Approve the plan' }),
+    ];
+    renderTabs(gates);
+    expect(screen.getByRole('heading', { name: 'Questions for you (3)' })).toBeInTheDocument();
   });
 });

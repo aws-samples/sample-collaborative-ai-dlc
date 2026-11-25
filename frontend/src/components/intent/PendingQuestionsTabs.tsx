@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
-import { FileCheck, FileQuestion, MoreHorizontal } from 'lucide-react';
+import { useEffect, useId, useRef, useState } from 'react';
+import { FileQuestion, MoreHorizontal } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import type { IntentGate } from '@/services/intents';
 import {
@@ -8,10 +8,34 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 
 const MAX_VISIBLE_TABS = 5;
+
+/** Structured sub-questions in a gate; approval/review/validation gates count as one. */
+export function gateQuestionCount(gate: IntentGate): number {
+  if (gate.kind !== 'question' || !gate.questions) return 1;
+  try {
+    const parsed: unknown = JSON.parse(gate.questions);
+    return Array.isArray(parsed) && parsed.length > 0 ? parsed.length : 1;
+  } catch {
+    return 1;
+  }
+}
+
+/** What the heading counts: every question the person must answer, across gates. */
+export function countQuestions(gates: IntentGate[]): number {
+  return gates.reduce((sum, gate) => sum + gateQuestionCount(gate), 0);
+}
+
+function QuestionsHeading({ id, count }: { id?: string; count: number }) {
+  return (
+    <h2 id={id} className="flex items-center gap-2 text-sm font-semibold text-foreground">
+      <FileQuestion aria-hidden="true" className="size-4 text-agent-waiting-fg" />
+      Questions for you <span className="font-normal text-muted-foreground">({count})</span>
+    </h2>
+  );
+}
 
 export function gateTabLabel(gate: IntentGate): string {
   if (gate.prompt) return gate.prompt;
@@ -47,6 +71,9 @@ export const PENDING_GATES_ANCHOR_ID = 'pending-gates';
 
 const OVERFLOW_TRIGGER_ID = 'gate-tabs-overflow-trigger';
 
+/** DOM id of a gate's card, the anchor the outcome callout rows scroll to. */
+export const gateCardId = (humanTaskId: string) => `gate-card-${humanTaskId}`;
+
 export function PendingQuestionsTabs({
   gates,
   activeGateId,
@@ -54,6 +81,7 @@ export function PendingQuestionsTabs({
   gateContext,
   revealValidationSignal = 0,
 }: PendingQuestionsTabsProps) {
+  const headingId = useId();
   const [selectedId, setSelectedId] = useState<string>(
     () => activeGateId ?? gates[0]?.humanTaskId ?? '',
   );
@@ -88,26 +116,16 @@ export function PendingQuestionsTabs({
 
   if (!selectedGate) return null;
 
-  const headerLabel = selectedGate.kind === 'validation' ? 'Review required' : 'Questions for you';
-  const HeaderIcon = selectedGate.kind === 'validation' ? FileCheck : FileQuestion;
-  const headerClass = 'text-sm font-semibold text-foreground';
+  const heading = <QuestionsHeading id={headingId} count={countQuestions(gates)} />;
+  const regionProps = { id: PENDING_GATES_ANCHOR_ID, role: 'region' as const, 'aria-label': 'Pending questions' };
 
   if (gates.length === 1) {
     return (
-      <div
-        id={PENDING_GATES_ANCHOR_ID}
-        role="region"
-        aria-label="Pending questions"
-        className="space-y-2"
-      >
-        <div className="flex items-center gap-2">
-          <HeaderIcon className="h-4 w-4 text-muted-foreground" />
-          <span className={headerClass}>{headerLabel}</span>
-          <Badge variant="secondary" className="h-4 px-1 text-[9px]">
-            1
-          </Badge>
+      <div {...regionProps} className="space-y-2">
+        {heading}
+        <div id={gateCardId(selectedGate.humanTaskId)} className="scroll-mt-4">
+          {renderGateCard(selectedGate)}
         </div>
-        {renderGateCard(selectedGate)}
       </div>
     );
   }
@@ -117,19 +135,8 @@ export function PendingQuestionsTabs({
   const overflowGates = needsOverflow ? gates.filter((g) => !visibleGates.includes(g)) : [];
 
   return (
-    <div
-      id={PENDING_GATES_ANCHOR_ID}
-      role="region"
-      aria-label="Pending questions"
-      className="space-y-2"
-    >
-      <div className="flex items-center gap-2">
-        <HeaderIcon className="h-4 w-4 text-muted-foreground" />
-        <span className={headerClass}>{headerLabel}</span>
-        <Badge variant="secondary" className="h-4 px-1 text-[9px]">
-          {gates.length}
-        </Badge>
-      </div>
+    <div {...regionProps} className="space-y-2">
+      {heading}
 
       <div
         role="tablist"
@@ -155,14 +162,16 @@ export function PendingQuestionsTabs({
                   ? 'bg-background text-foreground shadow-sm border'
                   : 'text-muted-foreground hover:bg-muted/50 hover:text-foreground',
               )}
+              title={gateTabLabel(gate)}
               onClick={() => setSelectedId(gate.humanTaskId)}
               onKeyDown={(e) =>
                 handleTabKeyboard(e, visibleGates, selectedId, setSelectedId, needsOverflow)
               }
             >
               {context && (
-                <span className="shrink-0 text-[9px] font-medium uppercase tracking-wide text-muted-foreground">
+                <span className="shrink-0 text-2xs font-medium text-muted-foreground">
                   {context}
+                  <span aria-hidden="true"> ·</span>
                 </span>
               )}
               <span className="truncate">{gateTabLabel(gate)}</span>
@@ -200,8 +209,9 @@ export function PendingQuestionsTabs({
                     className="max-w-[280px] gap-1.5 text-xs"
                   >
                     {context && (
-                      <span className="shrink-0 text-[9px] font-medium uppercase tracking-wide text-muted-foreground">
+                      <span className="shrink-0 text-2xs font-medium text-muted-foreground">
                         {context}
+                        <span aria-hidden="true"> ·</span>
                       </span>
                     )}
                     <span className="truncate">{gateTabLabel(gate)}</span>
@@ -219,7 +229,9 @@ export function PendingQuestionsTabs({
         aria-labelledby={`gate-tab-${selectedId}`}
         data-testid={`gate-panel-${selectedId}`}
       >
-        {renderGateCard(selectedGate)}
+        <div id={gateCardId(selectedGate.humanTaskId)} className="scroll-mt-4">
+          {renderGateCard(selectedGate)}
+        </div>
       </div>
     </div>
   );
