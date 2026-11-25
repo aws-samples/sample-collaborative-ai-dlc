@@ -19,6 +19,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { ClipboardCheck } from 'lucide-react';
 import { buildUnitBranchItems, type UnitBranchItem } from '@/components/intent/CodeSection';
 import { UnitBranchEntry } from '@/components/intent/UnitBranchEntry';
+import type { YjsConnection } from '@/hooks/useYjsDocument';
 
 // Map a v2 HUMAN# gate to the right editor, keyed by the intent collaboration
 // scope. `question` gates render the structured QuestionEditor; approval and
@@ -44,9 +45,22 @@ export interface GateCardProps {
   intentId: string;
   userName: string;
   onAnswer: (gate: IntentGate, input: GateAnswer) => Promise<void>;
+  /** Live-collaboration state owned by a parent card (see QuestionEditor). */
+  connection?: YjsConnection;
+  onRetry?: () => void;
+  hideConnectionAlert?: boolean;
 }
 
-export function GateCard({ gate, projectId, intentId, userName, onAnswer: answer }: GateCardProps) {
+export function GateCard({
+  gate,
+  projectId,
+  intentId,
+  userName,
+  onAnswer: answer,
+  connection,
+  onRetry,
+  hideConnectionAlert,
+}: GateCardProps) {
   const intentContext = useIntent();
   const supportsAttachments = intentContext.detail?.intent?.gateAttachmentsSupported === true;
   const upload = useGateAttachments(
@@ -170,7 +184,7 @@ export function GateCard({ gate, projectId, intentId, userName, onAnswer: answer
               {stageArtifacts.length === 1 ? '' : 's'}. Review them and approve or request changes.
             </p>
             {gate.loopBackReason && (
-              <p className="mt-1 text-xs text-amber-600 dark:text-amber-500">
+              <p className="mt-1 text-xs text-warning-fg">
                 The agent recommends revising the generated code: {gate.loopBackReason}
                 {gate.loopBackStatus !== 'offered' && gate.loopBackNote
                   ? ` ${gate.loopBackNote}`
@@ -276,7 +290,7 @@ export function GateCard({ gate, projectId, intentId, userName, onAnswer: answer
         <CardContent className="space-y-2 py-3">
           {notice}
           {gate.unitSlug && (
-            <Badge variant="outline" className="px-1.5 py-0 text-[9px] font-normal">
+            <Badge variant="outline" size="sm" className="font-normal">
               unit {gate.unitSlug}
             </Badge>
           )}
@@ -291,7 +305,7 @@ export function GateCard({ gate, projectId, intentId, userName, onAnswer: answer
             <div className="space-y-1 rounded-md border border-dashed px-3 py-2">
               <Label
                 htmlFor={`gate-feedback-${gate.humanTaskId}`}
-                className="text-[11px] font-medium text-muted-foreground"
+                className="text-2xs font-medium text-muted-foreground"
               >
                 Request-changes feedback (optional)
               </Label>
@@ -384,6 +398,9 @@ export function GateCard({ gate, projectId, intentId, userName, onAnswer: answer
         references={references}
         scope={{ kind: 'intent', id: intentId, projectId }}
         userName={userName}
+        connection={connection}
+        onRetry={onRetry}
+        hideConnectionAlert={hideConnectionAlert}
         onAnswer={(structuredAnswer) =>
           onAnswer(gate, {
             answer: structuredAnswer,

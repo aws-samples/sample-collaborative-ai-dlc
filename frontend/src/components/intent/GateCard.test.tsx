@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen } from '@/test/query';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import type { GateAnswer, IntentGate } from '@/services/intents';
@@ -7,6 +7,7 @@ import { GateCard } from './GateCard';
 
 const state = vi.hoisted(() => ({
   supported: true as boolean | undefined,
+  access: { edit: true, decide: true },
   upload: {
     files: [{ attachmentId: 'a1', filename: 'design.pdf', size: 42, uploadedByName: 'Ada' }],
     attachmentIds: ['a1'],
@@ -26,7 +27,7 @@ vi.mock('@/contexts/IntentContext', () => ({
   useIntent: () => ({
     detail: { intent: { gateAttachmentsSupported: state.supported }, artifacts: [] },
     attachmentVersion: 0,
-    gateAccess: () => ({ access: { edit: true, decide: true } }),
+    gateAccess: () => ({ stage: { reason: 'unmapped' }, access: state.access }),
     stageNameOf: () => 'Design',
   }),
 }));
@@ -41,7 +42,6 @@ vi.mock('@/hooks/useCollaborativeReviewFeedback', () => ({
     documentReadOnly: false,
   }),
 }));
-vi.mock('./StagePermissionNotice', () => ({ StagePermissionNotice: () => null }));
 vi.mock('@/hooks/useCollaborativeStructuredAnswer', () => ({
   useCollaborativeStructuredAnswer: () => ({
     doc: {},
@@ -49,6 +49,7 @@ vi.mock('@/hooks/useCollaborativeStructuredAnswer', () => ({
     freeTexts: new Map(),
     getFreeText: () => null,
     synced: true,
+    connection: 'synced',
     remoteUsers: new Map(),
     documentReadOnly: false,
     toStructuredAnswer: () => ({ answers: [{ selectedOptions: [0], freeText: '' }] }),
@@ -59,6 +60,7 @@ vi.mock('@/components/discussion', () => ({ DiscussButton: () => null }));
 beforeEach(() => {
   vi.clearAllMocks();
   state.supported = true;
+  Object.assign(state.access, { edit: true, decide: true });
   state.upload.busy = false;
 });
 
@@ -93,7 +95,7 @@ it.each(['question', 'approval', 'review-verdict'] as const)(
     expect(screen.queryByRole('button', { name: 'Attach files' })).not.toBeInTheDocument();
     expect(useUploads).toHaveBeenCalledWith('p1', 'i1', 'h1', false, 0);
     await userEvent.click(
-      screen.getByRole('button', { name: kind === 'question' ? 'Submit Answer' : 'approve' }),
+      screen.getByRole('button', { name: kind === 'question' ? 'Submit answer' : 'approve' }),
     );
     expect(onAnswer).toHaveBeenCalledOnce();
     expect(onAnswer.mock.calls[0][1]).not.toHaveProperty('attachmentIds');
@@ -112,8 +114,8 @@ it('keeps the optional note and attachments inside the question block before sub
   const title = screen.getByText('Which design?');
   const note = screen.getByRole('textbox', { name: 'Add a note to the agent (optional)' });
   const attach = screen.getByRole('button', { name: 'Attach files' });
-  const submit = screen.getByRole('button', { name: 'Submit Answer' });
-  const questionBlock = submit.parentElement!;
+  const submit = screen.getByRole('button', { name: 'Submit answer' });
+  const questionBlock = submit.closest('[data-slot="question-editor"]')!;
   expect(questionBlock).toContainElement(title);
   expect(questionBlock).toContainElement(note);
   expect(questionBlock).toContainElement(attach);
@@ -140,4 +142,21 @@ it('blocks supported gate decisions while files are processing', () => {
   state.upload.busy = true;
   renderGate('approval');
   expect(screen.getByRole('button', { name: 'approve' })).toBeDisabled();
+});
+
+it('sends no steering when the optional note is empty', async () => {
+  const onAnswer = renderGate('question');
+  await userEvent.click(screen.getByRole('button', { name: 'Submit answer' }));
+  expect(onAnswer.mock.calls[0][1]).not.toHaveProperty('steering');
+});
+
+it('keeps stage permissions: a contributor can edit answers but cannot submit or steer', () => {
+  state.access.decide = false;
+  renderGate('question');
+  expect(screen.getByText('You can edit answers.')).toBeVisible();
+  expect(screen.getByRole('radio', { name: 'Use the design' })).toBeEnabled();
+  expect(screen.getByRole('button', { name: 'Submit answer' })).toBeDisabled();
+  expect(
+    screen.getByRole('textbox', { name: 'Add a note to the agent (optional)' }),
+  ).toBeDisabled();
 });

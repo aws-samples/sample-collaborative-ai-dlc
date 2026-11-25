@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, within } from '@/test/query';
 import userEvent from '@testing-library/user-event';
-import { PendingQuestionsTabs, gateTabLabel } from './PendingQuestionsTabs';
+import { PendingQuestionsTabs, countQuestions, gateTabLabel } from './PendingQuestionsTabs';
 import type { IntentGate } from '@/services/intents';
 
 const gate = (over: Partial<IntentGate> = {}): IntentGate =>

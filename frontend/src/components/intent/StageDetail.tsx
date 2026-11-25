@@ -468,13 +468,9 @@ export function StageDetail({
             {openGateLine(canAnswer ? answerableGates : openGates, canAnswer)}
           </p>
           <Button asChild size="xs">
-            <Link
-              to={
-                nextGate.kind === 'validation'
-                  ? `${workPath}/review/${encodeURIComponent(nextGate.humanTaskId)}`
-                  : `${workPath}?gate=${encodeURIComponent(nextGate.humanTaskId)}`
-              }
-            >
+            {/* This stage's own gate: with two lanes waiting, the bare Work
+                page would open whichever question it selects first. */}
+            <Link to={`${workPath}/review/${encodeURIComponent(nextGate.humanTaskId)}`}>
               {canAnswer ? GATE_VERB[nextGate.kind] : 'View'}
             </Link>
           </Button>
