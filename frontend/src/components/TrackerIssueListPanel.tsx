@@ -294,7 +294,7 @@ export function TrackerIssueListPanel({ project, binding, sprints }: Props) {
                       {issue.entityType && (
                         <Badge
                           variant="secondary"
-                          className="text-[9px] h-4 px-1.5 gap-1 shrink-0"
+                          className="text-2xs h-4 px-1.5 gap-1 shrink-0"
                           title={`${issue.entityType} (from ${chrome.resourceLabel.replace(/ issue$/, '')})`}
                         >
                           {issue.entityIconUrl && (
@@ -321,7 +321,7 @@ export function TrackerIssueListPanel({ project, binding, sprints }: Props) {
                         <Badge
                           key={l.name}
                           variant="outline"
-                          className="text-[9px] h-4 px-1.5"
+                          className="text-2xs h-4 px-1.5"
                           style={
                             l.color
                               ? { borderColor: `#${l.color}`, color: `#${l.color}` }

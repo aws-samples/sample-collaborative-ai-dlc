@@ -119,10 +119,10 @@ export function NativeExportSetupDialog({
         {!!exportResult?.warnings.length && (
           <div
             role="alert"
-            className="space-y-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-sm"
+            className="space-y-2 rounded-md border border-warning/40 bg-warning/10 p-3 text-sm"
           >
             <div className="flex items-center gap-2 font-medium">
-              <TriangleAlert className="h-4 w-4 shrink-0 text-amber-600" />
+              <TriangleAlert className="h-4 w-4 shrink-0 text-warning-fg" />
               Export warnings
             </div>
             <ul className="list-disc space-y-1 pl-5 text-muted-foreground">

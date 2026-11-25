@@ -337,7 +337,7 @@ export function CollaborativeTextarea({
         <div className="mt-1 flex h-7 min-w-0 items-center gap-2 text-[11px] text-muted-foreground">
           <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
             {nearbyUsers.length > 0 && (
-              <span className="shrink-0 font-medium text-amber-600 dark:text-amber-400">
+              <span className="shrink-0 font-medium text-warning-fg">
                 {nearbyUsers.map((user) => user.name).join(', ')} on this line
               </span>
             )}

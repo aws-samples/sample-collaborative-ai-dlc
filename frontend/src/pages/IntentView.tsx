@@ -840,7 +840,6 @@ export default function IntentView() {
           intentId={intentId}
           intent={intent}
           stageRows={detail.stages}
-          workflowVersion={intent.workflowVersion ?? undefined}
           onRelaunched={reload}
         />
       )}

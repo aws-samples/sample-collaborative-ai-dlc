@@ -27,10 +27,9 @@ Inside your space, choose **New Intent** and fill in:
 
 - **Title** — for example, "Add user authentication". This also names the git branch (`aidlc/add-user-authentication`).
 - **Prompt** — what you want built, in free-form text. If the space has a tracker bound, you can instead pick an issue from the **Import from tracker** panel; its title, body, and comments are imported for you.
-- **AI-DLC version** (shown when the platform offers selectable releases) — keep the default unless you need a specific release.
-- **Base branch** (optional) — defaults to each repository's default branch; expand the section to pick a different base per repository.
+- **Run settings** (optional, folded) — the **AI-DLC version** (shown when the platform offers selectable releases) and, per repository, a different base branch or a directory selection (**Change** on the repository).
 
-Choose **Continue to Compose**. This creates the intent as a **draft** and opens the **Compose** page, where teammates can join and edit the draft with you live. There:
+Choose **Continue**. This creates the intent as a **draft** and opens the **Compose** page, where teammates can join and edit the draft with you live. There:
 
 - **Agent CLI** — explicitly choose one of the installed CLIs supported by your effective personal, space, or platform credentials. The space recommendation is labeled but is not selected for you.
 - **Scope** — decides which workflow stages execute. Pick `feature` for a typical change, `bugfix` for a small fix, or `mvp` for a new application without the operations stages. See [Creating intents](../using-the-platform/creating-intents.md#scope) for every scope.
@@ -49,7 +48,7 @@ For example:
 
 ## Start the intent
 
-When the prompt, CLI, and scope look right, choose **Start Intent** on the Compose page. The selected CLI and opaque credential binding are pinned for the run; later collaborators do not change its credential source.
+When the prompt, CLI, and scope look right, choose **Start intent** on the Compose page. The selected CLI and opaque credential binding are pinned for the run; later collaborators do not change its credential source.
 
 The orchestrator compiles the workflow, checks out your repository, creates the intent branch, and begins walking the stages. The pipeline bar at the top shows the phases; the activity panel on the right streams the agent's output live.
 

@@ -473,7 +473,6 @@ function IntentOverview() {
             intentId={intentId}
             intent={intent}
             stageRows={detail.stages}
-            workflowVersion={intent.workflowVersion ?? undefined}
             onRelaunched={reload}
           />
         )}

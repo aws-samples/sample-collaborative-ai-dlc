@@ -2,7 +2,7 @@ vi.mock('@/contexts/SpacePermissionsContext', () => ({
   useSpacePermissions: () => ({ readOnly: false, role: 'owner' }),
 }));
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@/test/query';
 import userEvent from '@testing-library/user-event';
 import { Link, MemoryRouter, Routes, Route, useLocation } from 'react-router';
 
@@ -30,7 +30,9 @@ vi.mock('@/services/intents', () => ({
 }));
 
 vi.mock('@/services/sourceControl', () => ({
-  sourceControlService: { listBranches: vi.fn() },
+  sourceControlService: {
+    listBranches: vi.fn().mockResolvedValue({ branches: ['main'], defaultBranch: 'main' }),
+  },
 }));
 
 const listReleases = vi.fn();
@@ -108,9 +110,15 @@ const renderPage = (initialEntry = '/space/p1/intent/new') =>
     </MemoryRouter>,
   );
 
+// The version selector lives inside the "Run settings" disclosure, which is
+// closed (and unmounted) by default unless the URL asks for a version.
+const openRunSettings = async () => {
+  await userEvent.click(await screen.findByRole('button', { name: /^Run settings/ }));
+};
+
 const submitPrompt = async (user: ReturnType<typeof userEvent.setup>) => {
   await user.type(await screen.findByLabelText('Prompt'), 'Build X');
-  const submit = screen.getByRole('button', { name: /continue to compose/i });
+  const submit = screen.getByRole('button', { name: 'Continue' });
   await waitFor(() => expect(submit).toBeEnabled());
   await user.click(submit);
   await waitFor(() => expect(create).toHaveBeenCalled());
@@ -182,7 +190,7 @@ describe('NewIntentPage — AI-DLC release selection', () => {
     renderPage('/space/p1/intent/new?release=unpromoted');
     expect(await screen.findByRole('alert')).toHaveTextContent('no longer available');
     await user.type(await screen.findByLabelText('Prompt'), 'Test');
-    expect(screen.getByRole('button', { name: /continue to compose/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled();
     await user.click(screen.getByLabelText('AI-DLC version'));
     expect(
       screen.queryByRole('option', { name: /hidden-version|unpromoted-version/ }),
@@ -196,7 +204,7 @@ describe('NewIntentPage — AI-DLC release selection', () => {
     renderPage('/space/p1/intent/new?release=aidlc%3Aaaa111bbb222');
     expect(await screen.findByRole('alert')).toHaveTextContent('release selection is disabled');
     await user.type(await screen.findByLabelText('Prompt'), 'Test');
-    expect(screen.getByRole('button', { name: /continue to compose/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled();
     expect(create).not.toHaveBeenCalled();
   });
 
@@ -249,11 +257,11 @@ describe('NewIntentPage — AI-DLC release selection', () => {
       </MemoryRouter>,
     );
     await user.type(await screen.findByLabelText('Prompt'), 'Build X');
-    const submit = screen.getByRole('button', { name: /continue to compose/i });
+    const submit = screen.getByRole('button', { name: 'Continue' });
     await waitFor(() => expect(submit).toBeEnabled());
 
     await user.click(screen.getByRole('link', { name: 'Default version' }));
-    expect(screen.getByRole('button', { name: /continue to compose/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled();
 
     await act(async () => {
       settle({
@@ -263,7 +271,7 @@ describe('NewIntentPage — AI-DLC release selection', () => {
         preview: null,
       });
     });
-    const ready = screen.getByRole('button', { name: /continue to compose/i });
+    const ready = screen.getByRole('button', { name: 'Continue' });
     await waitFor(() => expect(ready).toBeEnabled());
     await user.click(ready);
     await waitFor(() => expect(create).toHaveBeenCalled());
@@ -282,16 +290,45 @@ describe('NewIntentPage — AI-DLC release selection', () => {
     });
     const user = userEvent.setup();
     renderPage();
+    await openRunSettings();
     expect(await screen.findByLabelText('AI-DLC version')).toBeInTheDocument();
     expect(screen.getAllByText('1.2.0 (stable, default)').length).toBeGreaterThan(0);
-    expect(
-      screen.getByText('This intent stays on this version; it is never migrated automatically.'),
-    ).toBeInTheDocument();
+    expect(screen.getByText(/Stays on this version for the whole run/)).toBeInTheDocument();
     expect(listChannels).toHaveBeenCalledTimes(1);
     expect(listReleases).toHaveBeenCalledTimes(1);
 
     await submitPrompt(user);
     expect(create.mock.calls[0][1].methodologyReleaseId).toBeUndefined();
+  });
+
+  it('names the AI-DLC version in the closed Run settings summary (C2)', async () => {
+    listReleases.mockResolvedValue({
+      releases: [
+        release(),
+        release({ releaseId: 'aidlc:ccc333', sourceSha: 'ccc333ddd444', upstreamVersion: '1.3.0' }),
+      ],
+    });
+    listChannels.mockResolvedValue({
+      pinningEnabled: true,
+      stable: { channel: 'stable', releaseId: 'aidlc:aaa111bbb222', revision: 1 },
+      candidate: null,
+      preview: null,
+    });
+    const user = userEvent.setup();
+    renderPage();
+    const runSettings = await screen.findByRole('button', { name: /^Run settings/ });
+    await waitFor(() =>
+      expect(runSettings).toHaveAccessibleDescription(/AI-DLC 1\.2\.0 \(stable\)/),
+    );
+    expect(runSettings).toHaveAttribute('aria-expanded', 'false');
+
+    await user.click(runSettings);
+    expect(await screen.findByLabelText('AI-DLC version')).toBeInTheDocument();
+    expect(screen.getByText('Stays on this version for the whole run.')).toBeInTheDocument();
+
+    await user.click(screen.getByLabelText('AI-DLC version'));
+    await user.click(await screen.findByRole('option', { name: /1\.3\.0/ }));
+    await waitFor(() => expect(runSettings).toHaveAccessibleDescription(/AI-DLC 1\.3\.0$/));
   });
 
   it('preserves directory selections when the user picks a non-default release', async () => {
@@ -318,10 +355,11 @@ describe('NewIntentPage — AI-DLC release selection', () => {
     });
     const user = userEvent.setup();
     renderPage();
+    await openRunSettings();
     await user.click(await screen.findByLabelText('AI-DLC version'));
     await user.click(await screen.findByRole('option', { name: /1\.3\.0/ }));
-    await user.click(screen.getByText('Repository directories (optional)'));
-    await user.type(screen.getByLabelText('Directories for owner/repo'), 'services/api');
+    await user.click(screen.getByRole('button', { name: 'Change owner/repo' }));
+    await user.type(await screen.findByLabelText('Directories for owner/repo'), 'services/api');
 
     await submitPrompt(user);
     expect(create.mock.calls[0][1].methodologyReleaseId).toBe('aidlc:ccc333');
@@ -338,6 +376,7 @@ describe('NewIntentPage — AI-DLC release selection', () => {
     });
     const user = userEvent.setup();
     renderPage();
+    await openRunSettings();
     const box = await screen.findByLabelText('Autonomous construction');
     expect(box).not.toBeChecked();
 
@@ -355,6 +394,7 @@ describe('NewIntentPage — AI-DLC release selection', () => {
     });
     const user = userEvent.setup();
     renderPage();
+    await openRunSettings();
     await user.click(await screen.findByLabelText('Autonomous construction'));
 
     await submitPrompt(user);
@@ -371,6 +411,7 @@ describe('NewIntentPage — AI-DLC release selection', () => {
     });
     const user = userEvent.setup();
     renderPage();
+    await openRunSettings();
     await screen.findByLabelText('AI-DLC version');
     expect(screen.queryByLabelText('Autonomous construction')).not.toBeInTheDocument();
 
@@ -398,6 +439,7 @@ describe('NewIntentPage — AI-DLC release selection', () => {
     });
     const user = userEvent.setup();
     renderPage();
+    await openRunSettings();
     await user.click(await screen.findByLabelText('Autonomous construction'));
 
     await user.click(screen.getByLabelText('AI-DLC version'));
@@ -421,6 +463,7 @@ describe('NewIntentPage — AI-DLC release selection', () => {
       preview: null,
     });
     renderPage();
+    await openRunSettings();
     await screen.findByLabelText('Prompt');
     expect(screen.queryByLabelText('Autonomous construction')).not.toBeInTheDocument();
   });
@@ -430,6 +473,7 @@ describe('NewIntentPage — AI-DLC release selection', () => {
     listChannels.mockResolvedValue({ stable: null, candidate: null, preview: null });
     const user = userEvent.setup();
     renderPage();
+    await openRunSettings();
     await screen.findByLabelText('Prompt');
     expect(screen.queryByLabelText('AI-DLC version')).not.toBeInTheDocument();
 
@@ -444,6 +488,7 @@ describe('NewIntentPage — AI-DLC release selection', () => {
     listChannels.mockRejectedValue(new Error('boom'));
     const user = userEvent.setup();
     renderPage();
+    await openRunSettings();
     await screen.findByLabelText('Prompt');
     expect(screen.queryByLabelText('AI-DLC version')).not.toBeInTheDocument();
 
@@ -461,6 +506,7 @@ describe('NewIntentPage — AI-DLC release selection', () => {
     });
     const user = userEvent.setup();
     renderPage();
+    await openRunSettings();
     expect(await screen.findByLabelText('AI-DLC version')).toBeInTheDocument();
 
     await submitPrompt(user);
@@ -495,10 +541,11 @@ describe('NewIntentPage — AI-DLC release selection', () => {
       .mockResolvedValueOnce({ id: 'i1' });
     const user = userEvent.setup();
     renderPage();
+    await openRunSettings();
     await user.click(await screen.findByLabelText('AI-DLC version'));
     await user.click(await screen.findByRole('option', { name: /1\.3\.0/ }));
-    await user.click(screen.getByText('Repository directories (optional)'));
-    await user.type(screen.getByLabelText('Directories for owner/repo'), 'services/api');
+    await user.click(screen.getByRole('button', { name: 'Change owner/repo' }));
+    await user.type(await screen.findByLabelText('Directories for owner/repo'), 'services/api');
 
     await submitPrompt(user);
     await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
@@ -523,6 +570,7 @@ describe('NewIntentPage — AI-DLC release selection', () => {
     });
     const user = userEvent.setup();
     renderPage();
+    await openRunSettings();
     await screen.findByLabelText('Prompt');
     expect(screen.queryByLabelText('AI-DLC version')).not.toBeInTheDocument();
 
@@ -572,6 +620,7 @@ describe('NewIntentPage — reduced (non-admin) release projection', () => {
     });
     const user = userEvent.setup();
     renderPage();
+    await openRunSettings();
     expect(await screen.findByLabelText('AI-DLC version')).toBeInTheDocument();
     expect(screen.getAllByText('1.2.0 (stable, default)').length).toBeGreaterThan(0);
     await user.click(screen.getByLabelText('AI-DLC version'));
@@ -590,6 +639,7 @@ describe('NewIntentPage — reduced (non-admin) release projection', () => {
       preview: null,
     });
     renderPage();
+    await openRunSettings();
     expect(await screen.findByLabelText('AI-DLC version')).toBeInTheDocument();
     expect(screen.getAllByText(/aidlc:aaa111bbb222 \(stable, default\)/).length).toBeGreaterThan(0);
   });
@@ -637,13 +687,24 @@ describe('NewIntentPage — start from an existing intent (?fromIntent)', () => 
     expect(screen.getByText(/recomputes its plan/)).toBeInTheDocument();
   });
 
+  it('opens Run settings so the version the alert points to is on screen', async () => {
+    getIntent.mockResolvedValue(sourceDetail);
+    renderPage('/space/p1/intent/new?fromIntent=i0');
+    await screen.findByDisplayValue('Ship search (AI-DLC 1.2.0)');
+    expect(screen.getByRole('button', { name: /^Run settings/ })).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    );
+    expect(screen.getByLabelText('AI-DLC version')).toBeInTheDocument();
+  });
+
   it('creates the new intent on the stable default while the source stays untouched', async () => {
     getIntent.mockResolvedValue(sourceDetail);
     const user = userEvent.setup();
     renderPage('/space/p1/intent/new?fromIntent=i0');
     await screen.findByDisplayValue('Ship search (AI-DLC 1.2.0)');
 
-    await user.click(screen.getByRole('button', { name: /continue to compose/i }));
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
     await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
     expect(create.mock.calls[0][1]).toMatchObject({
       title: 'Ship search (AI-DLC 1.2.0)',

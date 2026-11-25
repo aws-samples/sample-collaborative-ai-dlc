@@ -105,10 +105,10 @@ function QuorumEditSession({ edit }: { edit: QuorumEdit }) {
     <div className="rounded-md border p-3">
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-sm font-medium">{edit.artifactTitle || edit.artifactId}</span>
-        <Badge variant="outline" className={cn('px-1.5 py-0 text-[10px]', badge.className)}>
+        <Badge variant="outline" className={cn('px-1.5 py-0 text-2xs', badge.className)}>
           {badge.label}
         </Badge>
-        <span className="ml-auto text-[10px] text-muted-foreground/60">
+        <span className="ml-auto text-2xs text-muted-foreground/60">
           {edit.requestedByName || edit.requestedBy || ''}
           {edit.createdAt ? ` · ${new Date(edit.createdAt).toLocaleString()}` : ''}
         </span>
@@ -290,7 +290,7 @@ function QuorumEditApproval({ edit }: { edit: QuorumEdit }) {
           )}
           Reject
         </Button>
-        <span className="min-w-0 basis-full break-words text-[10px] text-muted-foreground/60 sm:basis-auto sm:flex-1">
+        <span className="min-w-0 basis-full break-words text-2xs text-muted-foreground/60 sm:basis-auto sm:flex-1">
           Excluded artifacts keep their “possibly stale” marker.
         </span>
       </div>
@@ -337,7 +337,7 @@ function PlanItemRow({
             <Badge
               variant="outline"
               className={cn(
-                'shrink-0 gap-1 px-1.5 py-0 text-[10px]',
+                'shrink-0 gap-1 px-1.5 py-0 text-2xs',
                 isUpdate
                   ? 'border-agent-running/40 text-agent-running'
                   : 'border-agent-success/40 text-agent-success',
@@ -353,7 +353,7 @@ function PlanItemRow({
             {item.unassessed && (
               <Badge
                 variant="outline"
-                className="gap-1 border-agent-waiting/40 px-1.5 py-0 text-[10px] text-agent-waiting"
+                className="gap-1 border-agent-waiting/40 px-1.5 py-0 text-2xs text-agent-waiting"
                 title="Quorum did not explicitly assess this closure member"
               >
                 <TriangleAlert className="h-2.5 w-2.5" />
@@ -363,7 +363,7 @@ function PlanItemRow({
           </span>
           {item.title && item.title !== item.artifactId && (
             <span
-              className="mt-0.5 block break-all font-mono text-[10px] text-muted-foreground/70"
+              className="mt-0.5 block break-all font-mono text-2xs text-muted-foreground/70"
               title={item.artifactId}
             >
               {item.artifactId}

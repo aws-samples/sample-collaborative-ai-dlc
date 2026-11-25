@@ -6,10 +6,11 @@
 // different pages for the same intent.
 
 import { queryOptions, skipToken } from '@tanstack/react-query';
-import { querySessionOpen } from '@/lib/queryClient';
+import { queryClient, querySessionOpen } from '@/lib/queryClient';
 import { qk } from '@/lib/queryKeys';
 import {
   intentsService,
+  type Intent,
   type IntentDetail,
   type IntentGate,
   type IntentStatus,
@@ -101,3 +102,40 @@ export function intentCompiledQuery(detail: IntentDetail | null | undefined) {
       : skipToken,
   });
 }
+
+/**
+ * A draft the user just created has no run yet, so the create response IS its
+ * detail. Seeding it lets the compose page open on the draft instead of reading
+ * it again, and starts the compile the page needs for its scopes and stages.
+ */
+export function enterCreatedDraft(projectId: string, intent: Intent): IntentDetail {
+  const detail: IntentDetail = {
+    intent,
+    stages: [],
+    events: [],
+    gates: [],
+    steering: [],
+    metrics: [],
+    outputs: [],
+    sensorRuns: [],
+    artifacts: [],
+  };
+  queryClient.setQueryData(intentDetailQuery(projectId, intent.id).queryKey, detail);
+  if (intent.workflowId) void queryClient.prefetchQuery(intentCompiledQuery(detail));
+  return detail;
+}
+
+export const composeSessionsQuery = (projectId: string, intentId: string) =>
+  queryOptions({
+    queryKey: ['intent', projectId, intentId, 'composes'],
+    queryFn: ({ signal }) =>
+      intentsService.listComposes(projectId, intentId, { signal }).then((value) => value.composes),
+    staleTime: 2_500,
+  });
+
+export const intentAttachmentsQuery = (projectId: string, intentId: string) =>
+  queryOptions({
+    queryKey: ['intent', projectId, intentId, 'attachments'],
+    queryFn: ({ signal }) => intentsService.attachments(projectId, intentId, { signal }),
+    staleTime: 15_000,
+  });

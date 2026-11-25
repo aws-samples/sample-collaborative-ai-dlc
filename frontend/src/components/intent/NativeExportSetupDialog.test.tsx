@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { render, screen } from '@testing-library/react';
+import { render, screen } from '@/test/query';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { NativeWorkflowExport } from '@/services/intents';
 import { NativeExportSetupDialog } from './NativeExportSetupDialog';

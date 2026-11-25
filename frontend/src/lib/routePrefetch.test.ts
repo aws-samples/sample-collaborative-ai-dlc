@@ -13,6 +13,8 @@ import {
 } from './routePrefetch';
 import { qk } from './queryKeys';
 import type { IntentDetail } from '@/services/intents';
+import type { Project } from '@/services/projects';
+import { trackersService } from '@/services/trackers';
 import { intentCompiledQuery } from './intentEntry';
 
 const apiGet = vi.hoisted(() => vi.fn());
@@ -172,6 +174,35 @@ describe('route prefetch execution', () => {
     });
     expect(intentCompiledQuery(pinned).queryKey).toEqual(key);
     expect(queryClient.getQueryState(key)?.data).toEqual({ graph: { nodes: [], edges: [] } });
+  });
+
+  it('warms the new-intent issue picker page from the cached portfolio, under the key the picker reads', async () => {
+    queryClient.setQueryData(qk.projects(), [
+      { id: 'p', trackers: [{ id: 'jira', provider: 'jira-cloud' }, { id: 'gh' }] },
+    ] as Project[]);
+    const page = { items: [{ resourceId: 'PROJ-1' }], hasNext: false, totalCount: 1 };
+    apiGet.mockResolvedValue(page);
+    prefetchHref('/space/p/intent/new');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(apiGet).toHaveBeenCalledExactlyOnceWith(
+      '/projects/p/trackers/jira/issues?state=open&page=1&perPage=30&withTypes=1',
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+    // IntentSourcePicker's first read for the first binding is served from the warmed entry.
+    const { value } = await trackersService
+      .listIssuePages('p', 'jira', 'open', undefined, 30, new AbortController().signal, {
+        type: undefined,
+        parent: undefined,
+        withTypes: true,
+      })
+      .next();
+    expect(value?.items).toEqual(page.items);
+    expect(apiGet).toHaveBeenCalledTimes(1);
+    // A space without a tracker warms nothing beyond the portfolio it already has.
+    queryClient.setQueryData(qk.projects(), [{ id: 'q', trackers: [] }] as unknown as Project[]);
+    prefetchHref('/space/q/intent/new');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(apiGet).toHaveBeenCalledTimes(1);
   });
 
   it('does not schedule dependencies after navigating away or after session change', async () => {

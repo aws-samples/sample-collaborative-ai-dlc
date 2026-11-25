@@ -1,4 +1,3 @@
-import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
 import { useMemo, useState } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Link } from 'react-router';

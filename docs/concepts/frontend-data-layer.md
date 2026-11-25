@@ -19,7 +19,7 @@ Build keys with the helpers in `lib/queryKeys.ts` (`qk`). Keys are arrays that g
 - Intent detail starts with `['intent', projectId, intentId, …]`.
 - Workflow detail and compiled workflows start with `['workflow', workflowId, …]`.
 
-Put every parameter that changes the response into the key. For example, a compiled-workflow key includes the version, the release, the importer revision, and the version an intent is pinned to. Two different responses must never share a key. Because related keys share a start, one call can refresh all of them, for example everything under one workflow.
+Put every parameter that changes the response into the key. For example, a compiled-workflow key includes the version, the release, the importer revision, and the version an intent is pinned to. A tracker issue key includes its filters and page. Two different responses must never share a key. Because related keys share a start, one call can refresh all of them, for example everything under one workflow.
 
 ### Using a query in React
 
@@ -75,7 +75,7 @@ Signing in after a session ended, or switching users, still reloads the whole pa
 Saves go through `afterWrite(write, ...prefixes)` in `lib/afterWrite.ts`. When the save finishes, it marks every key under each given prefix as out of date. It also restarts any read of those keys that started before the save, so whoever waits on that read gets the data after the save. Data a screen is showing reloads at once; other data reloads the next time it is needed.
 
 - Workflow saves refresh the workflow's keys (including its compiled views) and the workflow list.
-- Agent settings and credential saves refresh the settings and credential views they change.
+- Agent settings and credential saves refresh the settings and credential views they change, and every capability check (all of them live under `['agents', 'capabilities']`). Assigning a space another environment refreshes the capability checks too. Capability checks are never loaded early, because they start work on the agent runtime.
 - Successful intent changes (create, cancel, delete, and so on) refresh the space's intent lists, including the lists filtered by status. The spaces view behind the sidebar, the dashboard, and the command palette shows those lists without reloading them on its own, so it re-reads a list it shows as soon as that list is marked out of date.
 - Deleting an intent removes all of that intent's data from the cache.
 
@@ -95,7 +95,7 @@ When the user is about to open a page, the app starts loading that page's code a
 - whether the page is _heavy_ (large data, see below);
 - the pages the user is likely to open next from it.
 
-The page and its prefetch use the same query helper, so they share one key and one request.
+The page and its prefetch use the same query helper, so they share one key and one request. For example, the new-intent page first needs the space's repositories and trackers. Once those are known, it loads the first page of open issues from the first tracker, with the same helper `IntentSourcePicker` uses through `trackersService`.
 
 ### When loading starts
 
@@ -126,6 +126,8 @@ Early-loaded data goes into the same cache, under the same memory limit, as any 
 `useIdleNext` waits until the current page has its first data. Then, while the browser is idle, it loads the pages the user is likely to open next and the rows the sidebar offers.
 
 The intent detail query starts loading the compiled workflow as soon as the detail arrives for a page that shows it. When the detail was only loaded early, the page's prefetch loads the compiled workflow itself. The intent page reads the shared detail, compiled workflow, and workflow detail queries; it only keeps the live transcript and artifact text of its own.
+
+When the user creates a draft, the create response already holds the draft. `enterCreatedDraft` stores it as the intent's detail and starts loading its compiled workflow, so the compose page opens without reading the draft again. The agent capabilities the compose page offers are read at the same moment. That is a normal read for the page the user is opening, not a prefetch.
 
 Never load these early:
 

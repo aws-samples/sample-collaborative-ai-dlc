@@ -13,6 +13,17 @@ export interface CompiledRequest {
   libraryRelease?: string | null;
 }
 
+export interface TrackerIssuesRequest {
+  state?: 'open' | 'closed' | 'all';
+  query?: string | null;
+  page?: number;
+  pageSize?: number;
+  cursor?: string | null;
+  issueType?: string | null;
+  parent?: string | null;
+  withTypes?: boolean;
+}
+
 // Keys are hierarchical tuples so `invalidate(prefix)` reaches every view of
 // an entity: invalidate(['intent', p, i]) covers detail, graph and audit.
 // Request-shaped keys carry every parameter the service sends, normalized the
@@ -21,7 +32,27 @@ export interface CompiledRequest {
 export const qk = {
   projects: () => ['projects'] as const,
   agentsSettings: () => ['agents', 'settings'] as const,
+  agentCapabilities: (withModels: boolean, projectId: Part) =>
+    ['agents', 'capabilities', withModels, norm(projectId ?? undefined)] as const,
   projectIntents: (projectId: string) => ['project', projectId, 'intents'] as const,
+  projectCapabilities: (projectId: string, withModels: boolean) =>
+    ['agents', 'capabilities', 'project', projectId, withModels] as const,
+  trackerIssues: (projectId: string, bindingId: string, request: TrackerIssuesRequest) =>
+    [
+      'project',
+      projectId,
+      'tracker',
+      bindingId,
+      'issues',
+      request.state ?? 'open',
+      norm(request.query),
+      request.page ?? 1,
+      request.pageSize ?? 30,
+      norm(request.cursor),
+      norm(request.issueType),
+      norm(request.parent),
+      request.withTypes === true,
+    ] as const,
   spaceMetrics: (projectId: string, window: string) =>
     ['project', projectId, 'metrics', window] as const,
   intentDetail: (projectId: string, intentId: string) =>
@@ -52,6 +83,11 @@ export const qk = {
   // --- settings (admin, space and account settings; factories in lib/settingsQueries.ts) ---
   // Space-scoped views stay under ['project', id] so deleting a space reaches them.
   projectCredentials: (projectId: string) => ['project', projectId, 'agent-credentials'] as const,
+  sourceControlStatus: (projectId: string) => ['project', projectId, 'source-control'] as const,
   personalCredentials: () => ['me', 'agent-credentials'] as const,
+  gitAdminConfig: (provider: 'github' | 'codecommit') => ['admin', 'git', provider] as const,
+  trackerProviders: () => ['trackers', 'providers'] as const,
+  trackerConnections: () => ['trackers', 'connections'] as const,
+  githubStatus: () => ['github', 'status'] as const,
   // --- end settings ---
 } satisfies Record<string, (...args: never[]) => QueryKey>;

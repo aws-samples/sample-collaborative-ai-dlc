@@ -14,7 +14,7 @@ export function MethodologyReleaseBadge({ release }: { release: MethodologyRelea
         <TooltipTrigger asChild>
           <Badge
             variant="secondary"
-            className="shrink-0 font-mono text-[10px]"
+            className="shrink-0 font-mono text-2xs"
             data-testid="methodology-release-badge"
           >
             AI-DLC {label}

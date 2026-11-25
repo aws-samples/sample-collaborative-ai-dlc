@@ -216,10 +216,12 @@ describe('Project page — v2 routing', () => {
     expect(screen.queryByText('No intents yet')).not.toBeInTheDocument();
   });
 
-  it('navigates to /space/:projectId/intent/new when New intent is clicked', async () => {
+  it('navigates to /space/:projectId/intent/new when New intent is clicked, and warms it on intent', async () => {
     useProjectCache.mockReturnValue({ project: V2_PROJECT, loading: false });
     renderProject();
-    await userEvent.click(screen.getByRole('button', { name: 'New intent' }));
+    const newIntent = screen.getByRole('button', { name: 'New intent' });
+    expect(newIntent).toHaveAttribute('data-prefetch-href', '/space/p1/intent/new');
+    await userEvent.click(newIntent);
     expect(await screen.findByTestId('new-intent-page')).toBeInTheDocument();
   });
 

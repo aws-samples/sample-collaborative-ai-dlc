@@ -1,4 +1,8 @@
 import { api } from './api';
+import { queryClient, type FetchMode } from '../lib/queryClient';
+import { qk } from '../lib/queryKeys';
+import { codecommitAdminConfigQuery } from '../lib/settingsQueries';
+import { afterGitAdminConfigWrite } from './gitProvider';
 
 // CodeCommit is one platform connection, owned by a platform admin: a single
 // IAM role in the repository account that trusts the platform principals with
@@ -41,12 +45,16 @@ export const codecommitAdminService = {
   // Current connection + the policies and principals the admin needs. 403 for a
   // non-admin (the backend gates it; this route is only reached from the
   // admin-only Platform Admin page).
-  getConfig: () => api.get<CodeCommitAdminConfig>('/codecommit/admin/config'),
+  getConfig: (mode?: FetchMode) =>
+    queryClient.fetchQuery({ ...codecommitAdminConfigQuery(), ...mode }),
 
   // Test the role and region, then save. The backend assumes the role with the
   // platform external ID and runs one ListRepositories before writing. On a
   // trust failure it returns 424 and writes nothing; the fresh config is
   // returned on success.
   updateConfig: (update: CodeCommitAdminConfigUpdate) =>
-    api.put<CodeCommitAdminConfig>('/codecommit/admin/config', update),
+    afterGitAdminConfigWrite(
+      qk.gitAdminConfig('codecommit'),
+      api.put<CodeCommitAdminConfig>('/codecommit/admin/config', update),
+    ),
 };

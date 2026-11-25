@@ -1,4 +1,6 @@
-import { useState, useEffect, useId, useMemo } from 'react';
+import { useState, useEffect, useMemo, useId } from 'react';
+import { Lock } from 'lucide-react';
+import { Input } from '@/components/ui/input';
 import {
   getGitProviderService,
   githubAppService,
@@ -61,6 +63,7 @@ export function GitRepoSelect(props: GitRepoSelectProps) {
   const [loadingMore, setLoadingMore] = useState(false);
   // Why the list stopped short: the page cap, or a page after the first failed.
   const [incomplete, setIncomplete] = useState<'capped' | 'failed' | null>(null);
+  const listId = useId();
 
   useEffect(() => {
     let cancelled = false;
@@ -206,65 +209,82 @@ export function GitRepoSelect(props: GitRepoSelectProps) {
   };
 
   return (
-    <div className="space-y-2">
-      <input
-        type="text"
-        value={search}
-        onChange={(e) => setSearch(e.target.value)}
-        placeholder="Search repositories..."
-        className="w-full border dark:border-gray-600 rounded px-3 py-2 text-sm dark:bg-gray-700 dark:text-white"
-      />
-      <div className="max-h-60 overflow-y-auto border dark:border-gray-600 rounded divide-y dark:divide-gray-600">
-        {filtered.length === 0 ? (
-          <div role="status" className="px-3 py-4 text-center text-sm text-gray-500">
-            {searching
-              ? 'Searching...'
-              : loadingMore
-                ? 'Loading more repositories...'
-                : repos.length === 0
-                  ? 'No repositories available'
-                  : 'No matching repositories'}
-            {!searching && repos.length === 0 && emptyHint}
-          </div>
-        ) : (
-          filtered.map((repo) => (
-            <label
-              key={repo.id}
-              className="flex items-center gap-3 px-3 py-2 hover:bg-gray-50 dark:hover:bg-gray-700 cursor-pointer"
-            >
-              <input
-                type={props.multiple ? 'checkbox' : 'radio'}
-                name={props.multiple ? undefined : radioName}
-                checked={selected.has(repo.fullName)}
-                onChange={() => pick(repo)}
-                className="rounded border-gray-300"
-              />
-              <span className="text-sm flex-1 min-w-0 wrap-anywhere" title={repo.fullName}>
-                {repoDisplayName(provider, repo.fullName)}
-              </span>
-              {repo.private && <span className="text-xs text-gray-400">🔒</span>}
-            </label>
-          ))
+      <div className="rounded-md border">
+        <div className="sticky top-0 z-10 space-y-1.5 rounded-t-md border-b bg-background p-2">
+          <Input
+            type="search"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search repositories…"
+            aria-label="Search repositories"
+            aria-controls={listId}
+            className="h-8 text-sm"
+          />
+          {props.multiple && selected.size > 0 && (
+            <p role="status" className="px-1 text-xs tabular-nums text-muted-foreground">
+              {selected.size} selected
+            </p>
+          )}
+        </div>
+        <div
+          id={listId}
+          role="group"
+          aria-label="Repositories"
+          className="max-h-60 divide-y overflow-y-auto"
+        >
+          {filtered.length === 0 ? (
+            <div role="status" className="px-3 py-4 text-center text-sm text-muted-foreground">
+              {searching
+                ? 'Searching…'
+                : loadingMore
+                  ? 'Loading more repositories...'
+                  : repos.length === 0
+                    ? 'No repositories available'
+                    : 'No matching repositories'}
+              {!searching && repos.length === 0 && emptyHint}
+            </div>
+          ) : (
+            filtered.map((repo) => (
+              <label
+                key={repo.id}
+                className="flex min-h-9 cursor-pointer items-center gap-3 px-3 py-2 hover:bg-accent/50"
+              >
+                <input
+                  type={props.multiple ? 'checkbox' : 'radio'}
+                  name={props.multiple ? undefined : radioName}
+                  checked={selected.has(repo.fullName)}
+                  onChange={() => pick(repo)}
+                  className="rounded border-input accent-primary"
+                />
+                <span className="min-w-0 flex-1 text-sm wrap-anywhere" title={repo.fullName}>
+                  {repoDisplayName(provider, repo.fullName)}
+                </span>
+                {repo.private && (
+                  <Lock
+                    role="img"
+                    aria-label="Private"
+                    className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
+                  />
+                )}
+              </label>
+            ))
+          )}
+        </div>
+        {loadingMore && filtered.length > 0 && (
+          <p role="status" className="border-t px-3 py-1.5 text-xs text-muted-foreground">
+            Loading more repositories...
+          </p>
+        )}
+        {incomplete === 'capped' && (
+          <p role="status" className="border-t px-3 py-1.5 text-xs text-muted-foreground">
+            Showing the {MAX_LIST_ROWS.toLocaleString('en-US')} most recently updated repositories.
+          </p>
+        )}
+        {incomplete === 'failed' && (
+          <p role="alert" className="border-t px-3 py-1.5 text-xs text-amber-600">
+            Some repositories could not be loaded. Reopen the picker to try again.
+          </p>
         )}
       </div>
-      {loadingMore && filtered.length > 0 && (
-        <p role="status" className="text-xs text-gray-500">
-          Loading more repositories...
-        </p>
-      )}
-      {incomplete === 'capped' && (
-        <p role="status" className="text-xs text-gray-500">
-          Showing the {MAX_LIST_ROWS.toLocaleString('en-US')} most recently updated repositories.
-        </p>
-      )}
-      {incomplete === 'failed' && (
-        <p role="alert" className="text-xs text-amber-600">
-          Some repositories could not be loaded. Reopen the picker to try again.
-        </p>
-      )}
-      {props.multiple && selected.size > 0 && (
-        <p className="text-xs text-gray-500">{selected.size} selected</p>
-      )}
-    </div>
   );
 }
