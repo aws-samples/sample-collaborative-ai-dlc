@@ -38,6 +38,8 @@ vi.mock('./pages', () => pages);
 
 import { APP_ROUTES, preloadRoute, resolveRoute, type RouteCtx } from './registry';
 import { intentDetailQuery } from '@/lib/intentEntry';
+import { qk } from '@/lib/queryKeys';
+import { trackerIssuesFirstPageQuery } from '@/services/trackers';
 import type { QueryKey } from '@/lib/queryClient';
 
 const pageName = (href: string) =>
@@ -123,6 +125,7 @@ describe('APP_ROUTES', () => {
       '/workflows',
       '/workflows/w1',
       '/space/p1',
+      '/space/p1/intent/new',
       '/space/p1/intent/i1',
       '/space/p1/intent/i1/graph',
       '/space/p1/intent/i1/observability',
@@ -210,6 +213,19 @@ describe('route descriptors use the page factories', () => {
     ['/space/p1/intent/i1/graph', [intentDetailQuery('p1', 'i1').queryKey]],
   ])('%s critical keys', (href, keys) => {
     expect(criticalKeys(href)).toEqual(keys);
+  });
+
+  it("the new-intent page reads the portfolio, then the first tracker's issue page", () => {
+    const href = '/space/p1/intent/new';
+    expect(criticalKeys(href)).toEqual([qk.projects()]);
+    const binding = { id: 'jira', provider: 'jira-cloud' };
+    const projects = [{ id: 'p1', trackers: [binding, { id: 'gh', provider: 'github' }] }];
+    const route = resolveRoute(href)!;
+    expect(route.entry.dependent!(ctxFor(href), [projects]).map((query) => query.queryKey)).toEqual(
+      [trackerIssuesFirstPageQuery('p1', binding).queryKey],
+    );
+    expect(route.entry.dependent!(ctxFor(href), [[{ id: 'p1', trackers: [] }]])).toEqual([]);
+    expect(route.entry.dependent!(ctxFor(href), [undefined])).toEqual([]);
   });
 
   it('marks the graph page heavy', () => {

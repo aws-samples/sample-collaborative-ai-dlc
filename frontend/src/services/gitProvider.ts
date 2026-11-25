@@ -1,4 +1,8 @@
 import { api } from './api';
+import { queryClient, type FetchMode, type QueryKey } from '../lib/queryClient';
+import { afterWrite } from '../lib/afterWrite';
+import { qk } from '../lib/queryKeys';
+import { githubAdminConfigQuery, githubStatusQuery } from '../lib/settingsQueries';
 
 // =============================================================================
 // Shared types — provider-agnostic shapes returned by every git provider.
@@ -132,10 +136,30 @@ export interface GitHubAdminConfigUpdate {
   privateKey?: string;
 }
 
+// A code-host config PUT returns the full fresh config, which becomes the
+// cached value; the OAuth slots it fills appear in the tracker providers.
+export async function afterGitAdminConfigWrite<T>(key: QueryKey, write: Promise<T>): Promise<T> {
+  try {
+    const fresh = await write;
+    void queryClient.cancelQueries({ queryKey: key, exact: true });
+    queryClient.setQueryData(key, fresh);
+    return fresh;
+  } catch (error) {
+    // A failed write may still have been applied; rereading is always safe.
+    void queryClient.invalidateQueries({ queryKey: key });
+    throw error;
+  } finally {
+    void queryClient.invalidateQueries({ queryKey: qk.trackerProviders() });
+  }
+}
+
 export const githubAdminService = {
-  getConfig: () => api.get<GitHubAdminConfig>('/github/admin/config'),
+  getConfig: (mode?: FetchMode) => queryClient.fetchQuery({ ...githubAdminConfigQuery(), ...mode }),
   updateConfig: (update: GitHubAdminConfigUpdate) =>
-    api.put<GitHubAdminConfig>('/github/admin/config', update),
+    afterGitAdminConfigWrite(
+      qk.gitAdminConfig('github'),
+      api.put<GitHubAdminConfig>('/github/admin/config', update),
+    ),
 };
 
 // App-credentialed discovery for the create-space GitHub App path. These
@@ -201,13 +225,13 @@ export interface GitProviderService {
 
 export const githubService: GitProviderService = {
   getAuthUrl: () => api.get<{ url: string }>('/github/auth'),
-  getStatus: () => api.get<GitProviderStatus>('/github/status'),
+  getStatus: () => queryClient.fetchQuery(githubStatusQuery()),
   listRepos: () => api.get<GitRepo[]>('/github/repos'),
   listReposPage: (page: number) =>
     api.get<{ repos: GitRepo[]; nextPage: number | null } | GitRepo[]>(
       `/github/repos?page=${page}`,
     ),
-  disconnect: () => api.delete('/github/disconnect'),
+  disconnect: () => afterWrite(api.delete('/github/disconnect'), qk.githubStatus()),
 };
 
 // =============================================================================

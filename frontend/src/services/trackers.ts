@@ -1,4 +1,9 @@
 import { api } from './api';
+import { queryClient, type FetchMode } from '../lib/queryClient';
+import { afterWrite } from '../lib/afterWrite';
+import { queryOptions, type QueryKey } from '@tanstack/react-query';
+import { qk, type TrackerIssuesRequest } from '../lib/queryKeys';
+import { trackerConnectionsQuery, trackerProvidersQuery } from '../lib/settingsQueries';
 import type { TrackerBinding } from './projects';
 import { collectListPages } from './pagination';
 
@@ -134,38 +139,15 @@ const CACHE_TTL_MS = 60_000;
 // 'all' and the issue-type filter are honoured by Jira Cloud only.
 export type IssueStateFilter = 'open' | 'closed' | 'all';
 
-interface CacheEntry {
-  expiresAt: number;
-  page: TrackerIssuePage;
-}
-
-const cache = new Map<string, CacheEntry>();
-
-const cacheKey = (
-  projectId: string,
-  bindingId: string,
-  state: IssueStateFilter,
-  q: string | undefined,
-  page: number,
-  perPage: number,
-  pageToken?: string | null,
-  filters: IssueFilters = {},
-) =>
-  `${projectId}/${bindingId}|${state}|${q ?? ''}|${page}|${perPage}|${pageToken ?? ''}|${filters.type ?? ''}|${filters.parent ?? ''}|${filters.withTypes ? 1 : 0}`;
-
-const cacheGet = (key: string): TrackerIssuePage | undefined => {
-  const entry = cache.get(key);
-  if (!entry) return undefined;
-  if (entry.expiresAt < Date.now()) {
-    cache.delete(key);
-    return undefined;
-  }
-  return entry.page;
-};
-
-const cacheSet = (key: string, page: TrackerIssuePage) => {
-  cache.set(key, { expiresAt: Date.now() + CACHE_TTL_MS, page });
-};
+// Issue pages live in the shared query cache (bounded LRU, session-isolated)
+// under qk.trackerIssues: concurrent callers share one request.
+const issuesPrefix = (projectId: string, bindingId: string): QueryKey => [
+  'project',
+  projectId,
+  'tracker',
+  bindingId,
+  'issues',
+];
 
 export interface IssuePageResult {
   items: TrackerIssue[];
@@ -175,34 +157,87 @@ export interface IssuePageResult {
   projectTypeKey?: string | null;
 }
 
+// One issues page as a query descriptor: listIssues reads through it, and the
+// new-intent route warms the picker's first page under the same key.
+export const trackerIssuesQuery = (
+  projectId: string,
+  bindingId: string,
+  request: TrackerIssuesRequest,
+) => {
+  const params = new URLSearchParams({
+    state: request.state ?? 'open',
+    page: String(request.page ?? 1),
+    perPage: String(request.pageSize ?? 30),
+  });
+  if (request.query) params.set('q', request.query);
+  if (request.cursor) params.set('pageToken', request.cursor);
+  if (request.issueType) params.set('type', request.issueType);
+  if (request.parent) params.set('parent', request.parent);
+  if (request.withTypes) params.set('withTypes', '1');
+  const path = `/projects/${projectId}/trackers/${bindingId}/issues?${params.toString()}`;
+  return queryOptions({
+    queryKey: qk.trackerIssues(projectId, bindingId, request),
+    staleTime: CACHE_TTL_MS,
+    gcTime: CACHE_TTL_MS,
+    queryFn: ({ signal }) => api.get<TrackerIssuePage>(path, { signal }),
+  });
+};
+
+// The first page IntentSourcePicker reads for a binding: open issues, no
+// search, with the Jira project's issue types alongside.
+export const trackerIssuesFirstPageQuery = (
+  projectId: string,
+  binding: Pick<TrackerBinding, 'id' | 'provider'>,
+) =>
+  trackerIssuesQuery(
+    projectId,
+    binding.id,
+    binding.provider === 'jira-cloud' ? { withTypes: true } : {},
+  );
+
+const connectionWrite = <T>(write: Promise<T>): Promise<T> =>
+  afterWrite(write, qk.trackerConnections());
+
+// A binding shows in the source-control status, and adding one can use (or
+// delegate) the caller's connection.
+const bindingWrite = <T>(projectId: string, write: Promise<T>): Promise<T> =>
+  afterWrite(write, qk.sourceControlStatus(projectId), qk.trackerConnections());
+
 export const trackersService = {
   // Connection-level — across all providers
-  listConnections: () => api.get<TrackerConnection[]>('/trackers'),
+  listConnections: (mode?: FetchMode) =>
+    queryClient.fetchQuery({ ...trackerConnectionsQuery(), ...mode }),
   disconnect: (provider: string, instance: string) =>
-    api.delete(`/trackers/${provider}/${instance}`),
+    connectionWrite(api.delete(`/trackers/${provider}/${instance}`)),
   getAuthUrl: (provider: string) => api.get<{ url: string }>(`/trackers/auth/${provider}`),
   // Finalize a multi-site Jira flow. The OAuth callback page calls this
   // with the signed ticket from the previous step.
   finalizeJiraConnection: (ticket: string, cloudId: string) =>
-    api.post<{ success: true }>('/trackers/connections/jira-cloud/cloud', { ticket, cloudId }),
+    connectionWrite(
+      api.post<{ success: true }>('/trackers/connections/jira-cloud/cloud', { ticket, cloudId }),
+    ),
   listExternalProjects: (provider: string, instance: string) =>
     api.get<ExternalProject[]>(`/trackers/external-projects/${provider}/${instance}`),
 
   // Operator OAuth-app config (Admin → Tracker OAuth Apps).
-  listProviders: () => api.get<TrackerProviderStatus[]>('/trackers/providers'),
+  listProviders: (mode?: FetchMode) =>
+    queryClient.fetchQuery({ ...trackerProvidersQuery(), ...mode }),
   setOAuthConfig: (providerId: string, clientId: string, clientSecret: string) =>
-    api.put<{ success: true }>(`/trackers/providers/${providerId}/oauth-config`, {
-      clientId,
-      clientSecret,
-    }),
+    afterWrite(
+      api.put<{ success: true }>(`/trackers/providers/${providerId}/oauth-config`, {
+        clientId,
+        clientSecret,
+      }),
+      qk.trackerProviders(),
+    ),
 
   // Project-binding lifecycle
   listForProject: (projectId: string) =>
     api.get<TrackerBinding[]>(`/projects/${projectId}/trackers`),
   addToProject: (projectId: string, input: AddTrackerInput) =>
-    api.post<TrackerBinding>(`/projects/${projectId}/trackers`, input),
+    bindingWrite(projectId, api.post<TrackerBinding>(`/projects/${projectId}/trackers`, input)),
   removeFromProject: (projectId: string, bindingId: string) =>
-    api.delete(`/projects/${projectId}/trackers/${bindingId}`),
+    bindingWrite(projectId, api.delete(`/projects/${projectId}/trackers/${bindingId}`)),
 
   // Resources scoped to a binding
   async listIssues(
@@ -215,21 +250,18 @@ export const trackersService = {
     pageToken: string | null = null,
     filters: IssueFilters = {},
   ): Promise<TrackerIssuePage> {
-    const key = cacheKey(projectId, bindingId, state, q, page, perPage, pageToken, filters);
-    const hit = cacheGet(key);
-    if (hit) return hit;
-
-    const params = new URLSearchParams({ state, page: String(page), perPage: String(perPage) });
-    if (q) params.set('q', q);
-    if (pageToken) params.set('pageToken', pageToken);
-    if (filters.type) params.set('type', filters.type);
-    if (filters.parent) params.set('parent', filters.parent);
-    if (filters.withTypes) params.set('withTypes', '1');
-    const result = await api.get<TrackerIssuePage>(
-      `/projects/${projectId}/trackers/${bindingId}/issues?${params.toString()}`,
+    return queryClient.fetchQuery(
+      trackerIssuesQuery(projectId, bindingId, {
+        state,
+        query: q,
+        page,
+        pageSize: perPage,
+        cursor: pageToken,
+        issueType: filters.type,
+        parent: filters.parent,
+        withTypes: filters.withTypes,
+      }),
     );
-    cacheSet(key, result);
-    return result;
   },
 
   async *listIssuePages(
@@ -276,10 +308,7 @@ export const trackersService = {
   },
 
   invalidate(projectId: string, bindingId: string) {
-    const prefix = `${projectId}/${bindingId}|`;
-    for (const k of cache.keys()) {
-      if (k.startsWith(prefix)) cache.delete(k);
-    }
+    void queryClient.invalidateQueries({ queryKey: issuesPrefix(projectId, bindingId) });
   },
 
   getIssue: (projectId: string, bindingId: string, resourceId: string) =>

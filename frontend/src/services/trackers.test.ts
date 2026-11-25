@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { beforeEach, describe, it, expect, vi } from 'vitest';
 
 const get = vi.fn();
 vi.mock('./api', () => ({
@@ -7,6 +7,14 @@ vi.mock('./api', () => ({
 }));
 
 import { trackersService } from './trackers';
+import { queryClient } from '../lib/queryClient';
+
+beforeEach(() => {
+  queryClient.clear();
+  get.mockReset();
+});
+
+const emptyPage = { items: [], hasNext: false, nextPageToken: null, totalCount: null };
 
 const issue = (resourceId: string) => ({
   resourceId,
@@ -104,5 +112,43 @@ describe('trackersService.listComments', () => {
     get.mockRejectedValueOnce(new Error('Gateway Timeout'));
 
     await expect(trackersService.listComments('p1', 'b1', '42')).rejects.toThrow('Gateway Timeout');
+  });
+});
+
+describe('trackersService.listIssues cache', () => {
+  it('reuses a page for the same request and keys every parameter', async () => {
+    get.mockResolvedValue(emptyPage);
+    await trackersService.listIssues('p1', 'b1', 'open', 'bug');
+    await trackersService.listIssues('p1', 'b1', 'open', 'bug');
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(get.mock.calls[0][0]).toBe(
+      '/projects/p1/trackers/b1/issues?state=open&page=1&perPage=30&q=bug',
+    );
+    await trackersService.listIssues('p1', 'b1', 'open', 'bug', 2);
+    await trackersService.listIssues('p1', 'b1', 'closed', 'bug');
+    await trackersService.listIssues('p1', 'b1', 'open', 'bug', 1, 30, 'tok');
+    await trackersService.listIssues('p1', 'b1', 'open', 'bug', 1, 30, null, { type: 'Epic' });
+    await trackersService.listIssues('p1', 'b2', 'open', 'bug');
+    expect(get).toHaveBeenCalledTimes(6);
+  });
+
+  it('shares one request between concurrent callers', async () => {
+    let resolve!: (value: unknown) => void;
+    get.mockReturnValueOnce(new Promise((r) => (resolve = r)));
+    const a = trackersService.listIssues('p1', 'b1');
+    const b = trackersService.listIssues('p1', 'b1');
+    resolve(emptyPage);
+    expect(await a).toBe(await b);
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+
+  it('invalidate(project, binding) refetches that binding only', async () => {
+    get.mockResolvedValue(emptyPage);
+    await trackersService.listIssues('p1', 'b1');
+    await trackersService.listIssues('p1', 'b2');
+    trackersService.invalidate('p1', 'b1');
+    await trackersService.listIssues('p1', 'b1');
+    await trackersService.listIssues('p1', 'b2');
+    expect(get).toHaveBeenCalledTimes(3);
   });
 });
