@@ -179,7 +179,7 @@ function intentSummary(
 // v1 sprints are not part of the shared key registry (retired execution path).
 const sprintsKey = (projectId: string) => ['project', projectId, 'sprints'] as const;
 
-const projectsQuery = queryOptions({
+export const projectsQuery = queryOptions({
   queryKey: qk.projects(),
   queryFn: ({ signal }) => projectsService.list({ signal }),
   staleTime: PROJECTS_TTL,

@@ -1,6 +1,7 @@
 import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams, useNavigate, useLocation, useSearchParams } from 'react-router';
+import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { useProjectCache } from '@/hooks/useProjectsCache';
 import { intentsService, type CreateIntentInput, type Intent } from '@/services/intents';
 import {
@@ -9,19 +10,24 @@ import {
   isReleaseSelectable,
   type AidlcRelease,
 } from '@/services/aidlcReleases';
+import { agentsService } from '@/services/agents';
 import { ApiError } from '@/services/api';
 import { trackersService, type TrackerIssue } from '@/services/trackers';
-import type { TrackerBinding } from '@/services/projects';
+import type { Project, TrackerBinding } from '@/services/projects';
 import { sourceControlService } from '@/services/sourceControl';
 import { buildSprintDescription } from '@/lib/buildSprintDescription';
+import { enterCreatedDraft } from '@/lib/intentEntry';
+import { VIEW_ONLY_REASON } from '@/lib/intentActions';
+import { preloadHref } from '@/lib/routePrefetch';
 import { formatTrackerSourceLabel } from '@/lib/trackerSourceLabel';
 import { IntentSourcePicker } from '@/components/IntentSourcePicker';
+import { Alert } from '@/components/ui/alert';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Disclosure } from '@/components/ui/disclosure';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Card, CardContent } from '@/components/ui/card';
-import { Badge } from '@/components/ui/badge';
-import { Skeleton } from '@/components/ui/skeleton';
+import { PageHeader } from '@/components/ui/page-header';
 import {
   Select,
   SelectContent,
@@ -29,10 +35,64 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { AlertCircle, ArrowLeft, ChevronDown, ChevronRight, Info, Loader2, X } from 'lucide-react';
+import { Skeleton } from '@/components/ui/skeleton';
+import { Textarea } from '@/components/ui/textarea';
+import { cn } from '@/lib/utils';
+import { Loader2, Ticket, X } from 'lucide-react';
 
 // Non-admins receive the reduced release projection (no sourceSha), so the
 // label falls back to the raw release id rather than crashing.
+
+const DESKTOP_QUERY = '(min-width: 1024px)';
+
+// Desktop shows the picker open, so the issues are on screen without a click
+// (the route warms their first page when the link is hovered or touched); a
+// narrow screen keeps it collapsed until it is opened. Picking an issue folds
+// the panel so the seeded title and prompt are what the user sees.
+function IssueSource({
+  project,
+  source,
+  onSelect,
+}: {
+  project: Project;
+  source: { binding: TrackerBinding; issue: TrackerIssue } | null;
+  onSelect: (issue: TrackerIssue, binding: TrackerBinding) => void;
+}) {
+  const desktop = useMediaQuery(DESKTOP_QUERY);
+  const [open, setOpen] = useState(desktop);
+  return (
+    <Disclosure
+      variant="card"
+      icon={<Ticket aria-hidden="true" />}
+      title="Start from an issue"
+      summary={
+        source
+          ? formatTrackerSourceLabel({
+              provider: source.binding.provider,
+              resourceId: source.issue.resourceId,
+              entityType: source.issue.entityType,
+            })
+          : undefined
+      }
+      description="The issue title and description seed this intent. You can edit both afterwards."
+      headingLevel={2}
+      open={open}
+      onOpenChange={setOpen}
+      contentClassName="flex max-h-[min(50vh,28rem)] min-h-0 flex-col"
+    >
+      <IntentSourcePicker
+        project={project}
+        selected={
+          source ? { bindingId: source.binding.id, resourceId: source.issue.resourceId } : null
+        }
+        onSelect={(issue, binding) => {
+          setOpen(false);
+          onSelect(issue, binding);
+        }}
+      />
+    </Disclosure>
+  );
+}
 
 // Step one of intent creation: capture the seed (title/prompt/tracker import/
 // base branch) and create the intent as a DRAFT immediately. Everything else —
@@ -79,10 +139,10 @@ export default function NewIntentPage() {
   const [error, setError] = useState<string | null>(null);
 
   // Base branch (per repo): optional, defaults to each repo's own default
-  // branch. Collapsed by default — most intents just want the default. It is
-  // create-time only (the branch is derived at create), so it lives here and
-  // not on the compose page.
-  const [showBaseBranch, setShowBaseBranch] = useState(false);
+  // branch. It is create-time only (the branch is derived at create), so it
+  // lives here and not on the compose page. Each repository is a read-only row
+  // until the user asks to change it; branches are fetched for that row only.
+  const [editingRepo, setEditingRepo] = useState<string | null>(null);
   const [sparseSelections, setSparseSelections] = useState<Record<string, string>>({});
   const [baseBranchSelections, setBaseBranchSelections] = useState<Record<string, string>>({});
   const [branchOptions, setBranchOptions] = useState<Record<string, string[]>>({});
@@ -92,6 +152,12 @@ export default function NewIntentPage() {
 
   const hasTrackers = (project?.trackers.length ?? 0) > 0;
   const repos = project?.repos ?? [];
+  const repositorySummary =
+    repos.length > 0
+      ? repos.toSorted((a, b) => Number(b.role === 'primary') - Number(a.role === 'primary'))
+      : project?.gitRepo.trim()
+        ? [{ url: project.gitRepo, role: 'primary' as const }]
+        : [];
 
   // AI-DLC version: offerable releases + the stable
   // channel's default. Hidden entirely (and the field omitted) when the
@@ -206,30 +272,29 @@ export default function NewIntentPage() {
   // first time the base-branch picker is expanded — most intents never open
   // it, so there is no reason to hit the git provider on every page load.
   useEffect(() => {
-    if (!showBaseBranch || !project || repos.length === 0) return;
-    for (const repo of repos) {
-      if (branchOptions[repo.url] || branchLoading[repo.url]) continue;
-      setBranchLoading((prev) => ({ ...prev, [repo.url]: true }));
-      sourceControlService
-        .listBranches(project.id, repo.provider || project.gitProvider, repo.url)
-        .then(({ branches, defaultBranch }) => {
-          setBranchOptions((prev) => ({ ...prev, [repo.url]: branches }));
-          if (defaultBranch) {
-            setBranchDefaults((prev) => ({ ...prev, [repo.url]: defaultBranch }));
-          }
-        })
-        .catch((e) => {
-          setBranchLoadError((prev) => ({
-            ...prev,
-            [repo.url]: e instanceof Error ? e.message : 'Failed to load branches',
-          }));
-        })
-        .finally(() => {
-          setBranchLoading((prev) => ({ ...prev, [repo.url]: false }));
-        });
-    }
+    if (!editingRepo || !project) return;
+    const repo = repos.find((r) => r.url === editingRepo);
+    if (!repo || branchOptions[repo.url] || branchLoading[repo.url]) return;
+    setBranchLoading((prev) => ({ ...prev, [repo.url]: true }));
+    sourceControlService
+      .listBranches(project.id, repo.provider || project.gitProvider, repo.url)
+      .then(({ branches, defaultBranch }) => {
+        setBranchOptions((prev) => ({ ...prev, [repo.url]: branches }));
+        if (defaultBranch) {
+          setBranchDefaults((prev) => ({ ...prev, [repo.url]: defaultBranch }));
+        }
+      })
+      .catch((e) => {
+        setBranchLoadError((prev) => ({
+          ...prev,
+          [repo.url]: e instanceof Error ? e.message : 'Failed to load branches',
+        }));
+      })
+      .finally(() => {
+        setBranchLoading((prev) => ({ ...prev, [repo.url]: false }));
+      });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- branchOptions/branchLoading read for dedupe only
-  }, [showBaseBranch, project, repos]);
+  }, [editingRepo, project, repos]);
 
   const handleSelectIssue = useCallback(
     async (issue: TrackerIssue, binding: TrackerBinding) => {
@@ -271,6 +336,7 @@ export default function NewIntentPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    preloadComposePage();
     if ((!title.trim() && !prompt.trim()) || !projectId || requestedReleaseBlocked) return;
     setCreating(true);
     setError(null);
@@ -347,6 +413,10 @@ export default function NewIntentPage() {
           throw err;
         }
       }
+      // The compose page opens on this draft: its detail is the create response,
+      // and the agent CLIs it offers are read now rather than after it mounts.
+      enterCreatedDraft(projectId, intent);
+      void agentsService.getProjectCapabilities(projectId, true).catch(() => undefined);
       navigate(`/space/${projectId}/intent/${intent.id}/compose`, {
         state:
           source || releaseSelectionFallback
@@ -363,6 +433,59 @@ export default function NewIntentPage() {
     }
   };
 
+  const selectedRelease = releases.find((r) => r.releaseId === selectedReleaseId) ?? null;
+  const selectedIsStable = Boolean(selectedReleaseId && selectedReleaseId === stableReleaseId);
+  const customBranchCount = repos.filter((repo) => baseBranchSelections[repo.url]).length;
+  const branchSummary = (() => {
+    if (customBranchCount > 0)
+      return `${customBranchCount} custom ${customBranchCount === 1 ? 'branch' : 'branches'}`;
+    const defaults = new Set<string | undefined>(repos.map((repo) => branchDefaults[repo.url]));
+    const [only] = defaults;
+    return defaults.size === 1 && only ? only : 'default branches';
+  })();
+  const runSettingsSummary = [
+    repositorySummary.length === 0
+      ? 'No repository'
+      : `${repositorySummary.length} ${repositorySummary.length === 1 ? 'repository' : 'repositories'}`,
+    repositorySummary.length > 0 ? branchSummary : null,
+    showReleaseSelector && selectedRelease
+      ? `AI-DLC ${releaseLabel(selectedRelease)}${selectedIsStable ? ' (stable)' : ''}`
+      : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+  const directoriesOf = (repoUrl: string) =>
+    (sparseSelections[repoUrl] ?? '')
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean);
+
+  // Code only: the draft does not exist yet, so there is no data to warm. The
+  // compose page is open to every member, so no admin check is involved.
+  const preloadComposePage = () =>
+    preloadHref(`/space/${projectId}/intent/_/compose`, { isPlatformAdmin: false });
+
+  const continueHint = readOnly
+    ? VIEW_ONLY_REASON
+    : creating
+      ? null
+      : !title.trim() && !prompt.trim()
+        ? 'Add a title or a prompt to continue.'
+        : !releasesSettled
+          ? 'Checking the method version…'
+          : requestedReleaseBlocked
+            ? 'Pick an available method version to continue.'
+            : null;
+
+  const sourceLabel = source
+    ? formatTrackerSourceLabel({
+        provider: source.binding.provider,
+        resourceId: source.issue.resourceId,
+        entityType: source.issue.entityType,
+      })
+    : null;
+
   if (projectLoading) {
     return (
       <div className="space-y-4">
@@ -377,176 +500,142 @@ export default function NewIntentPage() {
   }
 
   return (
-    <div className="h-full overflow-y-auto">
-      <div className="space-y-6">
-        <div className="flex items-center gap-3">
-          <Button
-            variant="ghost"
-            size="sm"
-            className="gap-1.5"
-            onClick={() => navigate(`/space/${projectId}`)}
-          >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            Back
-          </Button>
-          <div className="h-5 w-px bg-border" />
-          <h1 className="text-xl font-semibold tracking-tight">New Intent</h1>
-        </div>
+    <div className="h-full overflow-x-hidden overflow-y-auto">
+      <div className="mx-auto flex max-w-3xl flex-col gap-6">
+        <PageHeader
+          title="New intent"
+          subtitle="Describe what you want. You refine it with your team on the next screen."
+        />
 
         {testReleaseMode && (
-          <p role="status" className="rounded-md border bg-muted p-3 text-sm">
-            Version validation: this draft uses the selected release without publishing it to other
-            users. Platform administrator access is required.
-          </p>
+          <Alert tone="info" title="Version validation">
+            This draft uses the selected release without publishing it to other users. Platform
+            administrator access is required.
+          </Alert>
         )}
         {releaseRequestError && (
-          <div
-            role="alert"
-            className="rounded-md border border-destructive/20 bg-destructive/10 p-3 text-sm text-destructive"
-          >
+          <Alert tone="danger" live title="This version can't be used">
             {releaseRequestError}
-          </div>
+          </Alert>
         )}
         {error && (
-          <div
-            role="alert"
-            className="bg-destructive/5 border border-destructive/20 text-destructive px-4 py-3 rounded-md flex items-start justify-between gap-3 text-sm"
+          <Alert
+            tone="danger"
+            live
+            title="The intent was not created"
+            action={
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label="Dismiss"
+                onClick={() => setError(null)}
+              >
+                <X aria-hidden="true" />
+              </Button>
+            }
           >
-            <div className="flex items-start gap-2">
-              <AlertCircle className="h-4 w-4 mt-0.5 shrink-0" />
-              <span>{error}</span>
-            </div>
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-6 w-6 text-destructive hover:text-destructive"
-              onClick={() => setError(null)}
-            >
-              <X className="h-3.5 w-3.5" />
-            </Button>
-          </div>
+            {error}
+          </Alert>
         )}
         {releaseSelectionDisabled && (
-          <div
-            className="rounded-md border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm"
-            role="status"
-          >
+          <Alert tone="warning">
             AI-DLC version selection was disabled while this page was open. This intent will use the
             platform default.
-          </div>
+          </Alert>
         )}
-
         {sourceIntent && (
-          <div className="flex items-start gap-2 rounded-md border bg-muted/30 px-4 py-3 text-sm text-muted-foreground">
-            <Info className="mt-0.5 h-4 w-4 shrink-0" />
-            <span>
-              Started from{' '}
-              <span className="font-medium text-foreground">
-                {sourceIntent.title || sourceIntent.id}
-              </span>
-              {sourceIntent.methodologyRelease?.upstreamVersion
-                ? ` (AI-DLC ${sourceIntent.methodologyRelease.upstreamVersion})`
-                : ''}
-              . The original intent is unchanged and stays on its version; this new intent
-              recomputes its plan on the version you choose below.
-            </span>
-          </div>
+          <Alert tone="neutral" title={`Started from “${sourceIntent.title || sourceIntent.id}”`}>
+            {sourceIntent.methodologyRelease?.upstreamVersion
+              ? `It runs on AI-DLC ${sourceIntent.methodologyRelease.upstreamVersion}. `
+              : ''}
+            The original intent is unchanged and stays on its version; this new intent recomputes
+            its plan on the version you choose below.
+          </Alert>
         )}
         {sourceIntentFailed && (
-          <div className="flex items-start gap-2 rounded-md border bg-muted/30 px-4 py-3 text-sm text-muted-foreground">
-            <Info className="mt-0.5 h-4 w-4 shrink-0" />
-            <span>Could not load the source intent — starting from a blank intent instead.</span>
-          </div>
+          <Alert tone="neutral">
+            Could not load the source intent — starting from a blank intent instead.
+          </Alert>
         )}
 
-        <div className={hasTrackers ? 'grid gap-6 lg:grid-cols-[1fr_1fr]' : 'flex justify-center'}>
+        <form onSubmit={handleSubmit} className="flex flex-col gap-5">
           {hasTrackers && (
-            <Card className="flex flex-col lg:max-h-[calc(100vh-12rem)] lg:overflow-y-auto">
-              <CardContent className="flex min-h-0 flex-1 flex-col p-4 space-y-3">
-                <Label className="text-sm font-medium">Import from tracker</Label>
-                <IntentSourcePicker
-                  project={project}
-                  selected={
-                    source
-                      ? { bindingId: source.binding.id, resourceId: source.issue.resourceId }
-                      : null
-                  }
-                  onSelect={handleSelectIssue}
-                />
-              </CardContent>
-            </Card>
+            <IssueSource
+              project={project}
+              source={source}
+              onSelect={(issue, binding) => void handleSelectIssue(issue, binding)}
+            />
           )}
-
-          <form
-            onSubmit={handleSubmit}
-            className={hasTrackers ? 'space-y-4' : 'w-full max-w-lg space-y-4'}
-          >
-            {source && (
-              <Badge variant="secondary" className="gap-1.5 text-xs">
-                {source.issue.resourceUrl ? (
-                  <a
-                    href={source.issue.resourceUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="hover:underline"
+          <div className="space-y-1.5">
+            <Label htmlFor="intent-title">Title</Label>
+            <Input
+              id="intent-title"
+              disabled={readOnly}
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="e.g. Add user authentication"
+              autoFocus
+            />
+            {source && sourceLabel && (
+              <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                <span>From</span>
+                <Badge variant="secondary" className="gap-1.5 pr-1">
+                  {source.issue.resourceUrl ? (
+                    <a
+                      href={source.issue.resourceUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="hover:underline"
+                    >
+                      {sourceLabel}
+                    </a>
+                  ) : (
+                    sourceLabel
+                  )}
+                  <button
+                    type="button"
+                    onClick={clearSource}
+                    className="flex h-6 w-6 items-center justify-center rounded-sm hover:bg-muted"
+                    aria-label="Clear source"
                   >
-                    {formatTrackerSourceLabel({
-                      provider: source.binding.provider,
-                      resourceId: source.issue.resourceId,
-                      entityType: source.issue.entityType,
-                    })}
-                  </a>
-                ) : (
-                  formatTrackerSourceLabel({
-                    provider: source.binding.provider,
-                    resourceId: source.issue.resourceId,
-                    entityType: source.issue.entityType,
-                  })
-                )}
-                <button
-                  type="button"
-                  onClick={clearSource}
-                  className="ml-0.5 rounded-sm hover:bg-muted p-0.5"
-                  aria-label="Clear source"
-                >
-                  <X className="h-3 w-3" />
-                </button>
-              </Badge>
-            )}
-
-            <div>
-              <Label htmlFor="intent-title">Title</Label>
-              <Input
-                id="intent-title"
-                disabled={readOnly}
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                placeholder="e.g. Add user authentication"
-                className="mt-1.5"
-                autoFocus
-              />
-            </div>
-
-            <div>
-              <Label htmlFor="intent-prompt">
-                Prompt
+                    <X className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                </Badge>
                 {importing && (
-                  <span className="ml-2 text-xs text-muted-foreground">Importing issue…</span>
+                  <span role="status" className="flex items-center gap-1.5">
+                    <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                    Importing the issue text…
+                  </span>
                 )}
-              </Label>
-              <textarea
-                id="intent-prompt"
-                disabled={readOnly}
-                value={prompt}
-                onChange={(e) => setPrompt(e.target.value)}
-                rows={10}
-                placeholder="Describe the intent — you can refine it together on the next step…"
-                className="mt-1.5 w-full rounded-md border bg-background px-3 py-2 text-sm"
-              />
-            </div>
+              </div>
+            )}
+          </div>
 
+          <div className="space-y-1.5">
+            <Label htmlFor="intent-prompt">Prompt</Label>
+            <Textarea
+              id="intent-prompt"
+              disabled={readOnly}
+              value={prompt}
+              onChange={(e) => setPrompt(e.target.value)}
+              rows={10}
+              placeholder="Describe the intent — you can refine it together on the next step…"
+              className="bg-background"
+            />
+          </div>
+
+          <Disclosure
+            variant="card"
+            title="Run settings"
+            summary={<span className="hidden sm:inline">{runSettingsSummary}</span>}
+            description={<span className="sm:hidden">{runSettingsSummary}</span>}
+            headingLevel={2}
+            defaultOpen={Boolean(requestedReleaseId || fromIntentId)}
+            contentClassName="space-y-6"
+          >
             {showReleaseSelector && (
-              <div>
+              <section className="space-y-1.5">
                 <Label htmlFor="intent-methodology-release">AI-DLC version</Label>
                 <Select
                   value={selectedReleaseId ?? '__default__'}
@@ -557,7 +646,7 @@ export default function NewIntentPage() {
                     if (!releaseOffersAutonomy(next)) setAutonomousConstruction(false);
                   }}
                 >
-                  <SelectTrigger id="intent-methodology-release" className="mt-1.5">
+                  <SelectTrigger id="intent-methodology-release">
                     <SelectValue placeholder="Platform default" />
                   </SelectTrigger>
                   <SelectContent>
@@ -576,14 +665,14 @@ export default function NewIntentPage() {
                     ))}
                   </SelectContent>
                 </Select>
-                <p className="mt-1.5 text-xs text-muted-foreground">
-                  This intent stays on this version; it is never migrated automatically.
+                <p className="text-xs text-muted-foreground">
+                  Stays on this version for the whole run.
                 </p>
-              </div>
+              </section>
             )}
 
             {showAutonomyOptIn && (
-              <div>
+              <section className="space-y-1.5">
                 <label className="inline-flex items-center gap-2 text-sm">
                   <input
                     type="checkbox"
@@ -592,140 +681,169 @@ export default function NewIntentPage() {
                   />
                   Autonomous construction
                 </label>
-                <p className="mt-1.5 text-xs text-muted-foreground">
+                <p className="text-xs text-muted-foreground">
                   Build the remaining construction stages without stopping for approval. The first
                   construction stage, plan approvals, and anything that fails still stop and ask.
                   The grant holds for the rest of the intent, rewinds included, until the intent is
                   cancelled. An intent can be cancelled once its run stops at a gate, a question or
                   a failure.
                 </p>
-              </div>
+              </section>
             )}
 
-            {repos.length > 0 && (
-              <div className="border rounded-md">
-                <button
-                  type="button"
-                  onClick={() => setShowBaseBranch((v) => !v)}
-                  className="w-full flex items-center gap-1.5 px-3 py-2 text-sm font-medium"
-                >
-                  {showBaseBranch ? (
-                    <ChevronDown className="h-3.5 w-3.5" />
-                  ) : (
-                    <ChevronRight className="h-3.5 w-3.5" />
-                  )}
-                  Base branch
-                  <span className="text-xs text-muted-foreground font-normal">
-                    (optional — defaults to each repo's own default branch)
-                  </span>
-                </button>
-                {showBaseBranch && (
-                  <div className="px-3 pb-3 space-y-3">
-                    {repos.map((repo) => {
-                      const options = branchOptions[repo.url];
-                      const defaultBranch = branchDefaults[repo.url];
-                      return (
-                        <div key={repo.url}>
-                          <Label htmlFor={`base-branch-${repo.url}`} className="text-xs">
-                            {repo.url}
-                          </Label>
-                          {branchLoadError[repo.url] ? (
-                            <p className="mt-1.5 text-xs text-destructive">
-                              Couldn't load branches: {branchLoadError[repo.url]} — will use the
-                              repo's default branch.
-                            </p>
-                          ) : (
-                            <Select
-                              value={baseBranchSelections[repo.url] ?? ''}
-                              onValueChange={(v) =>
-                                setBaseBranchSelections((prev) => ({ ...prev, [repo.url]: v }))
-                              }
-                              disabled={readOnly || branchLoading[repo.url] || !options}
+            <section className="space-y-2">
+              <h3 className="text-sm font-medium">Repositories</h3>
+              {repositorySummary.length === 0 ? (
+                <p className="text-xs text-muted-foreground">
+                  No repository is linked to this space. Link one in the space settings to let the
+                  agent work on code.
+                </p>
+              ) : (
+                <ul aria-label="Repositories" className="divide-y rounded-md border text-xs">
+                  {repositorySummary.map((repo) => {
+                    const canConfigure = !readOnly && repos.some((r) => r.url === repo.url);
+                    const editing = editingRepo === repo.url;
+                    const options = branchOptions[repo.url];
+                    const defaultBranch = branchDefaults[repo.url];
+                    const defaultLabel = `Default${defaultBranch ? ` (${defaultBranch})` : ''}`;
+                    const directories = directoriesOf(repo.url);
+                    const directoriesLabel =
+                      directories.length === 0
+                        ? 'Whole repository'
+                        : directories.length <= 2
+                          ? directories.join(', ')
+                          : `${directories.length} directories`;
+                    return (
+                      <li key={repo.url} className={cn('px-3 py-2', editing && 'bg-accent/40')}>
+                        <div className="flex items-center gap-2">
+                          <div className="min-w-0 flex-1">
+                            <span className="break-all font-mono">{repo.url}</span>
+                            {repositorySummary.length > 1 && repo.role === 'primary' && (
+                              <Badge variant="outline" size="sm" className="ml-2">
+                                Primary
+                              </Badge>
+                            )}
+                            <span
+                              className="mt-0.5 block text-muted-foreground"
+                              data-testid={`repo-settings-${repo.url}`}
                             >
-                              <SelectTrigger id={`base-branch-${repo.url}`} className="mt-1.5">
-                                <SelectValue
-                                  placeholder={
-                                    branchLoading[repo.url]
-                                      ? 'Loading branches…'
-                                      : `Default${defaultBranch ? ` (${defaultBranch})` : ''}`
-                                  }
-                                />
-                              </SelectTrigger>
-                              <SelectContent>
-                                {(options ?? []).map((b) => (
-                                  <SelectItem key={b} value={b}>
-                                    {b}
-                                    {b === defaultBranch ? ' (default)' : ''}
-                                  </SelectItem>
-                                ))}
-                              </SelectContent>
-                            </Select>
+                              {baseBranchSelections[repo.url] || defaultLabel} · {directoriesLabel}
+                            </span>
+                          </div>
+                          {canConfigure && (
+                            <Button
+                              type="button"
+                              variant={editing ? 'secondary' : 'ghost'}
+                              size="xs"
+                              aria-label={`${editing ? 'Done with' : 'Change'} ${repo.url}`}
+                              aria-expanded={editing}
+                              onClick={() => setEditingRepo(editing ? null : repo.url)}
+                            >
+                              {editing ? 'Done' : 'Change'}
+                            </Button>
                           )}
                         </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            )}
+                        {editing && (
+                          <div className="mt-2 grid gap-3 sm:grid-cols-2">
+                            <div className="space-y-1.5">
+                              <Label htmlFor={`base-branch-${repo.url}`} className="text-xs">
+                                Base branch
+                              </Label>
+                              {branchLoadError[repo.url] ? (
+                                <p className="text-xs text-destructive">
+                                  Couldn't load branches ({branchLoadError[repo.url]}) — this run
+                                  will use the repo's default branch.
+                                </p>
+                              ) : (
+                                <Select
+                                  value={baseBranchSelections[repo.url] ?? ''}
+                                  onValueChange={(v) =>
+                                    setBaseBranchSelections((prev) => ({ ...prev, [repo.url]: v }))
+                                  }
+                                  disabled={branchLoading[repo.url] || !options}
+                                >
+                                  <SelectTrigger
+                                    id={`base-branch-${repo.url}`}
+                                    aria-label={`Base branch for ${repo.url}`}
+                                    className="bg-background"
+                                  >
+                                    <SelectValue
+                                      placeholder={
+                                        branchLoading[repo.url] ? 'Loading branches…' : defaultLabel
+                                      }
+                                    />
+                                  </SelectTrigger>
+                                  <SelectContent>
+                                    {(options ?? []).map((b) => (
+                                      <SelectItem key={b} value={b}>
+                                        {b}
+                                        {b === defaultBranch ? ' (default)' : ''}
+                                      </SelectItem>
+                                    ))}
+                                  </SelectContent>
+                                </Select>
+                              )}
+                            </div>
+                            <div className="space-y-1.5">
+                              <Label htmlFor={`sparse-${repo.url}`} className="text-xs">
+                                Directories
+                              </Label>
+                              <Textarea
+                                id={`sparse-${repo.url}`}
+                                aria-label={`Directories for ${repo.url}`}
+                                rows={2}
+                                placeholder="Whole repository"
+                                value={sparseSelections[repo.url] ?? ''}
+                                onChange={(e) =>
+                                  setSparseSelections((previous) => ({
+                                    ...previous,
+                                    [repo.url]: e.target.value,
+                                  }))
+                                }
+                                className="min-h-9 bg-background text-xs"
+                              />
+                              <p className="text-xs text-muted-foreground">
+                                One per line, for example <code>services/api</code>. Root files and
+                                the parents of a listed directory are always included; the checkout
+                                and its Git history must still fit the workspace limit.
+                              </p>
+                            </div>
+                          </div>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </section>
 
-            {repos.length > 0 && (
-              <details className="border rounded-md px-3 py-2">
-                <summary className="cursor-pointer text-sm font-medium">
-                  Repository directories (optional)
-                </summary>
-                <p className="mt-2 text-xs text-muted-foreground">
-                  Leave blank for the full repository. To reduce workspace size, enter one directory
-                  per line, such as services/api or packages/shared. Include shared dependencies
-                  needed for the work. Root files and files directly inside parent directories are
-                  included. Selected files plus Git history must still fit within the workspace
-                  limit.
-                </p>
-                {repos.map((repo) => (
-                  <div key={repo.url} className="mt-3">
-                    <Label htmlFor={`sparse-${repo.url}`}>Directories for {repo.url}</Label>
-                    <textarea
-                      id={`sparse-${repo.url}`}
-                      className="mt-1.5 w-full rounded-md border bg-background px-3 py-2 text-sm"
-                      rows={3}
-                      placeholder="services/api"
-                      value={sparseSelections[repo.url] ?? ''}
-                      onChange={(e) =>
-                        setSparseSelections((previous) => ({
-                          ...previous,
-                          [repo.url]: e.target.value,
-                        }))
-                      }
-                    />
-                  </div>
-                ))}
-              </details>
-            )}
+            <p className="text-xs text-muted-foreground">
+              Stage scope is chosen together on the next screen; the draft keeps the workflow's
+              current default until then.
+            </p>
+          </Disclosure>
 
-            <div className="flex items-center gap-3 pt-2">
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => navigate(`/space/${projectId}`)}
-                disabled={creating}
-              >
-                Cancel
-              </Button>
-              <Button
-                type="submit"
-                disabled={
-                  readOnly ||
-                  creating ||
-                  (!title.trim() && !prompt.trim()) ||
-                  requestedReleaseBlocked
-                }
-              >
-                {creating && <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" />}
-                {creating ? 'Creating…' : 'Continue to Compose'}
-              </Button>
-            </div>
-          </form>
-        </div>
+          <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-1">
+            {continueHint && (
+              <p id="continue-hint" className="text-xs text-muted-foreground">
+                {continueHint}
+              </p>
+            )}
+            <Button
+              type="submit"
+              loading={creating}
+              disabled={
+                readOnly || creating || (!title.trim() && !prompt.trim()) || requestedReleaseBlocked
+              }
+              aria-describedby={continueHint ? 'continue-hint' : undefined}
+              onPointerEnter={preloadComposePage}
+              onFocus={preloadComposePage}
+              onPointerDown={preloadComposePage}
+            >
+              Continue
+            </Button>
+          </div>
+        </form>
       </div>
     </div>
   );

@@ -1,23 +1,31 @@
 import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
 import { useState, useEffect, useMemo, useRef } from 'react';
-import { useParams, useNavigate, useLocation } from 'react-router';
+import { Link, useParams, useNavigate, useLocation } from 'react-router';
 import { useAuth } from '@/contexts/AuthContext';
+import { VIEW_ONLY_REASON } from '@/lib/intentActions';
 import { useIntent } from '@/contexts/IntentContext';
+import { errorHttpStatus, isNotFoundStatus } from '@/lib/httpStatus';
 import { useProjectCache } from '@/hooks/useProjectsCache';
+import { useQuery } from '@tanstack/react-query';
 import { useCollaborativeIntentDraft } from '@/hooks/useCollaborativeIntentDraft';
 import {
-  intentsService,
-  type Intent,
-  type ComposeSession,
-  type IntentAttachment,
-} from '@/services/intents';
-import { workflowsService, type CompiledWorkflow, type PhaseNode } from '@/services/workflows';
+  composeSessionsQuery,
+  intentAttachmentsQuery,
+  intentCompiledQuery,
+  intentDetailQuery,
+} from '@/lib/intentEntry';
+import { queryClient } from '@/lib/queryClient';
+import { humanizeSlug } from '@/lib/displayNames';
+import { isUntitledIntent } from '@/components/space/intentGrouping';
+import { intentsService, type ComposeSession, type IntentAttachment } from '@/services/intents';
+import { workflowsService, type PhaseNode } from '@/services/workflows';
 import { agentsService, type AgentCapabilities } from '@/services/agents';
 import type { AgentCli } from '@/services/projects';
 import { AGENT_CLIS, AGENT_CLI_METADATA, AGENT_CREDENTIAL_SOURCE_LABELS } from '@/lib/agentCli';
 import { BEDROCK_GATEWAY_UNAVAILABLE } from '@/lib/bedrockGateway';
 import { useDiscussions } from '@/components/discussion/DiscussionProvider';
 import { CollaborativeTextarea } from '@/components/CollaborativeTextarea';
+import { CollaborationStatusAlert } from '@/components/collab/CollaborationStatusAlert';
 import { ComposePanel } from '@/components/intent/ComposePanel';
 import { AidlcSettingsPanel } from '@/components/AidlcSettingsPanel';
 import { ConversationLanguageField } from '@/components/ConversationLanguageField';
@@ -29,9 +37,15 @@ import {
 } from '@/lib/aidlcSettings';
 import { TrackerAttachmentImport } from '@/components/intent/TrackerAttachmentImport';
 import { StageGridEditor } from '@/components/intent/StageGridEditor';
+import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Disclosure } from '@/components/ui/disclosure';
 import { Label } from '@/components/ui/label';
+import { PageHeader } from '@/components/ui/page-header';
 import { Skeleton } from '@/components/ui/skeleton';
+import { EmptyState, ErrorState } from '@/components/ui/empty-state';
+import { IntentNotFoundState } from '@/components/intent/IntentNotFoundState';
 import {
   Select,
   SelectContent,
@@ -41,18 +55,14 @@ import {
 } from '@/components/ui/select';
 import {
   AlertCircle,
-  ArrowLeft,
   Bot,
   CheckCircle2,
-  ChevronDown,
-  ChevronRight,
-  Info,
   KeyRound,
   Loader2,
   MousePointerClick,
   Paperclip,
+  Sparkles,
   Trash2,
-  TriangleAlert,
   Users,
   X,
 } from 'lucide-react';
@@ -86,6 +96,29 @@ const formatBytes = (bytes: number) =>
   `${(bytes / 1024 / 1024).toFixed(bytes >= 1024 * 1024 ? 1 : 2)} MB`;
 const ATTACHMENT_INGEST_POLL_MS = 500;
 const ATTACHMENT_INGEST_TIMEOUT_MS = 30_000;
+const TITLE_PLACEHOLDER = 'e.g. Add user authentication';
+const PROMPT_MIN_ROWS = 4;
+const PROMPT_MAX_ROWS = 8;
+const promptRows = (prompt: string) =>
+  Math.min(PROMPT_MAX_ROWS, Math.max(PROMPT_MIN_ROWS, prompt.split('\n').length + 1));
+const isCliAvailable = (cli: AgentCli, capabilities: AgentCapabilities | null) => {
+  const runtimeStatus = capabilities?.runtimeClis?.find((status) => status.cli === cli);
+  return runtimeStatus?.available ?? capabilities?.available.includes(cli) ?? false;
+};
+const cliCredentialSource = (cli: AgentCli, capabilities: AgentCapabilities | null) =>
+  capabilities?.runtimeClis?.find((status) => status.cli === cli)?.credentialSource ??
+  capabilities?.credentialSources?.[AGENT_CLI_METADATA[cli].credentialProvider] ??
+  null;
+const cliUnavailableReason = (cli: AgentCli, capabilities: AgentCapabilities | null) => {
+  const status = capabilities?.runtimeClis?.find((runtime) => runtime.cli === cli);
+  if (status?.enabled === false || (capabilities?.disabledClis ?? []).includes(cli)) {
+    return 'disabled by admin';
+  }
+  if (status?.installed === false) return 'not installed';
+  if (status?.authed === false || !cliCredentialSource(cli, capabilities)) return 'no credential';
+  if (status?.unavailableReason === 'bedrock-gateway') return BEDROCK_GATEWAY_UNAVAILABLE;
+  return 'unavailable';
+};
 
 // The compose step of a DRAFT intent: the shared prompt, the projection
 // (scope or composed grid) and the per-intent stage deselection are edited
@@ -96,27 +129,39 @@ function IntentComposePageContent() {
   const location = useLocation();
   const { projectId, intentId } = useParams<{ projectId: string; intentId: string }>();
   const { user, isPlatformAdmin } = useAuth();
-  const { reload } = useIntent();
+  const { reload, workflowPhases } = useIntent();
   const setAssistAgentCli = useDiscussions()?.setAssistAgentCli;
   const userName = user?.displayName || user?.email || '';
   const { project, loading: projectLoading } = useProjectCache(projectId ?? null);
   const { readOnly } = useSpacePermissions();
 
-  const [intent, setIntent] = useState<Intent | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  // The detail is the shell IntentProvider's entry (`qk.intentDetail`): one
+  // request serves the provider, a hover prefetch and this page.
+  const detailQuery = useQuery({
+    ...intentDetailQuery(projectId ?? '', intentId ?? ''),
+    enabled: Boolean(projectId && intentId),
+  });
+  const intent = detailQuery.data?.intent ?? null;
+  const loadError = detailQuery.error
+    ? detailQuery.error instanceof Error
+      ? detailQuery.error.message
+      : 'Failed to load intent'
+    : null;
+  const detailErrorStatus = errorHttpStatus(detailQuery.error);
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
-  const [attachments, setAttachments] = useState<IntentAttachment[]>([]);
-  const [attachmentRevision, setAttachmentRevision] = useState(0);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [trackerImportBusy, setTrackerImportBusy] = useState(false);
   useEffect(() => setTrackerImportBusy(false), [intentId]);
   const [removingAttachmentId, setRemovingAttachmentId] = useState<string | null>(null);
+  const [attachmentsToggled, setAttachmentsToggled] = useState<boolean | null>(null);
   const [agentCapabilities, setAgentCapabilities] = useState<AgentCapabilities | null>(null);
   const [capabilitiesLoading, setCapabilitiesLoading] = useState(true);
   const [capabilitiesError, setCapabilitiesError] = useState<string | null>(null);
+  const [capabilitiesAttempt, setCapabilitiesAttempt] = useState(0);
   const [selectedCli, setSelectedCli] = useState<AgentCli | null>(null);
+  const [cliPickerOpen, setCliPickerOpen] = useState(false);
   const attachmentInput = useRef<HTMLInputElement>(null);
   const releaseSelectionFallback = (location.state as { releaseSelectionFallback?: boolean } | null)
     ?.releaseSelectionFallback;
@@ -131,23 +176,23 @@ function IntentComposePageContent() {
   const { initFromIntent } = draft;
   const draftReady = draft.synced && draft.hydrated;
 
+  // One capabilities read per space. The member always picks the CLI (and so the
+  // credential that pays) explicitly; the project's choice is only marked.
   useEffect(() => {
     if (!projectId) return;
     let cancelled = false;
-    setSelectedCli(null);
     setCapabilitiesLoading(true);
     setCapabilitiesError(null);
+    const retrying = capabilitiesAttempt > 0;
     agentsService
-      .getProjectCapabilities(projectId, true)
+      .getProjectCapabilities(projectId, true, { force: retrying })
       .then((result) => {
         if (!cancelled) setAgentCapabilities(result);
       })
       .catch((cause) => {
         if (!cancelled) {
           setAgentCapabilities(null);
-          setCapabilitiesError(
-            cause instanceof Error ? cause.message : 'Failed to load agent CLIs',
-          );
+          setCapabilitiesError(cause instanceof Error ? cause.message : 'Unknown error');
         }
       })
       .finally(() => {
@@ -156,49 +201,52 @@ function IntentComposePageContent() {
     return () => {
       cancelled = true;
     };
-  }, [projectId]);
+  }, [projectId, capabilitiesAttempt]);
 
-  // Load the intent; non-DRAFT intents have left the compose step — show them
-  // in the regular intent view instead.
+  // Non-DRAFT intents have left the compose step — show them in the regular
+  // intent view instead. Start navigates itself once its own reload lands.
   useEffect(() => {
-    if (!projectId || !intentId) return;
-    let cancelled = false;
-    intentsService
-      .get(projectId, intentId)
-      .then((detail) => {
-        if (cancelled) return;
-        if (detail.intent.status !== 'DRAFT') {
-          navigate(`/space/${projectId}/intent/${intentId}`, { replace: true });
-          return;
+    if (!projectId || !intentId || !intent || starting) return;
+    if (intent.status !== 'DRAFT') {
+      navigate(`/space/${projectId}/intent/${intentId}`, { replace: true });
+    }
+  }, [projectId, intentId, intent, starting, navigate]);
+
+  // The durable attachment set starts from the detail; afterwards the
+  // attachment endpoints own it. Attachments intentionally stay out of the Yjs
+  // document: a periodic REST refresh makes the set converge for collaborators
+  // even if a websocket reload hint is missed while a browser reconnects. A
+  // response older than one already shown (lower revision) is ignored.
+  const attachmentsOptions = intentAttachmentsQuery(projectId ?? '', intentId ?? '');
+  type AttachmentSet = Awaited<ReturnType<typeof intentsService.attachments>>;
+  const newest = (previous: unknown, next: unknown) =>
+    previous &&
+    (previous as AttachmentSet).attachmentRevision > (next as AttachmentSet).attachmentRevision
+      ? previous
+      : next;
+  const attachmentRead = useQuery({
+    ...attachmentsOptions,
+    enabled: Boolean(intent),
+    initialData: intent
+      ? {
+          attachments: intent.attachments ?? [],
+          attachmentRevision: intent.attachmentRevision ?? 0,
         }
-        setIntent(detail.intent);
-        setAttachments(detail.intent.attachments ?? []);
-        setAttachmentRevision(detail.intent.attachmentRevision ?? 0);
-      })
-      .catch((e) => {
-        if (!cancelled) setLoadError(e instanceof Error ? e.message : 'Failed to load intent');
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [projectId, intentId, navigate]);
-
-  // Attachments intentionally stay out of the Yjs document. Periodic REST
-  // refresh makes the durable set converge for collaborators even if a
-  // websocket reload hint is missed while a browser is reconnecting.
-  useEffect(() => {
-    if (!projectId || !intentId || !intent) return;
-    const refresh = () =>
-      intentsService
-        .attachments(projectId, intentId)
-        .then((result) => {
-          setAttachments(result.attachments);
-          setAttachmentRevision(result.attachmentRevision);
-        })
-        .catch(() => {});
-    const timer = window.setInterval(refresh, 15_000);
-    return () => window.clearInterval(timer);
-  }, [projectId, intentId, intent]);
+      : undefined,
+    initialDataUpdatedAt: detailQuery.dataUpdatedAt,
+    structuralSharing: newest,
+    refetchInterval: 15_000,
+    refetchOnWindowFocus: true,
+  });
+  const attachments: IntentAttachment[] = attachmentRead.data?.attachments ?? [];
+  const attachmentRevision = attachmentRead.data?.attachmentRevision ?? 0;
+  const commitAttachments = (value: AttachmentSet) => {
+    void queryClient.cancelQueries({ queryKey: attachmentsOptions.queryKey, exact: true });
+    queryClient.setQueryData(
+      attachmentsOptions.queryKey,
+      (previous) => newest(previous, value) as AttachmentSet,
+    );
+  };
 
   const uploadFile = (upload: { url: string; fields: Record<string, string> }, file: File) =>
     new Promise<void>((resolve, reject) => {
@@ -259,8 +307,7 @@ function IntentComposePageContent() {
       const deadline = Date.now() + ATTACHMENT_INGEST_TIMEOUT_MS;
       for (;;) {
         const refreshed = await intentsService.attachments(projectId, intentId);
-        setAttachments(refreshed.attachments);
-        setAttachmentRevision(refreshed.attachmentRevision);
+        commitAttachments(refreshed);
         const committedIds = new Set(
           refreshed.attachments.map((attachment) => attachment.attachmentId),
         );
@@ -288,8 +335,7 @@ function IntentComposePageContent() {
       // DELETE currently returns no parsed body through the shared API helper;
       // reload the durable list to get the bumped optimistic-concurrency revision.
       const refreshed = await intentsService.attachments(projectId, intentId);
-      setAttachments(refreshed.attachments);
-      setAttachmentRevision(refreshed.attachmentRevision);
+      commitAttachments(refreshed);
     } catch (e) {
       setAttachmentError(e instanceof Error ? e.message : 'Failed to remove attachment');
     } finally {
@@ -303,10 +349,8 @@ function IntentComposePageContent() {
     if (intent && draft.synced) initFromIntent(intent);
   }, [intent, draft.synced, initFromIntent]);
 
-  const workflowId = intent?.workflowId ?? (project ? (project.workflowId ?? 'aidlc-v2') : null);
-  const workflowVersion = intent
-    ? (intent.workflowVersion ?? undefined)
-    : (project?.workflowVersion ?? undefined);
+  const workflowId = intent?.workflowId ?? null;
+  const workflowVersion = intent?.workflowVersion ?? undefined;
   // A release-pinned intent runs its immutable closure, so every compiled view
   // on this page must be resolved from that release rather than from the live
   // SYSTEM rows — otherwise the scope options and the stage grid describe
@@ -319,76 +363,31 @@ function IntentComposePageContent() {
   const intentReady = intent !== null;
 
   // Compiled views: the scope grid (options + per-scope projections for the
-  // grid editor's baseline) and the stage-node list (phase grouping); the
-  // workflow's phase tree supplies the display names + which phase is
-  // initialization (those stages are locked EXECUTE in the editor).
-  const [compiled, setCompiled] = useState<CompiledWorkflow | null>(null);
-  const [phases, setPhases] = useState<PhaseNode[]>([]);
-  const [compiledLoading, setCompiledLoading] = useState(true);
+  // grid editor's baseline) and the stage-node list (phase grouping). Unpinned
+  // intents share the IntentProvider's `qk.compiled` entry and its phase tree;
+  // a pinned compile carries the closure's own phases. Waits for the intent:
+  // compiling the live workflow first and correcting it afterwards would let a
+  // user pick a scope the release does not offer.
+  const compiledQuery = useQuery({
+    ...intentCompiledQuery(detailQuery.data),
+    enabled: Boolean(workflowId && intentReady),
+  });
+  const compiled = compiledQuery.data ?? null;
+  const compiledLoading = Boolean(workflowId && intentReady) && compiledQuery.isPending;
   // A pinned intent whose release-backed compile fails must SAY so. Falling back
   // to the live SYSTEM rows would render a preview of methodology this intent
   // will never execute, which is worse than rendering nothing.
-  const [releaseViewUnavailable, setReleaseViewUnavailable] = useState(false);
-  useEffect(() => {
-    // Wait for the intent before compiling: loading the live workflow first and
-    // correcting it afterwards would let a user pick a scope the release does
-    // not offer.
-    if (!intentReady) return;
-    if (!workflowId) {
-      setCompiledLoading(false);
-      return;
-    }
-    let cancelled = false;
-    setCompiledLoading(true);
-    setReleaseViewUnavailable(false);
-    workflowsService
-      .compiled(
-        workflowId,
-        workflowVersion,
-        releaseId,
-        releaseImporterRevision,
-        releaseId && projectId && intentId ? { projectId, intentId } : undefined,
-      )
-      .then((c) => {
-        if (cancelled) return;
-        setCompiled(c);
-        // The release response carries the closure's own phase tree; the live
-        // workflow read below cannot be used for a pinned intent.
-        if (releaseId) setPhases(c.phases ?? []);
-      })
-      .catch((e) => {
-        if (cancelled) return;
-        if (releaseId) {
-          setReleaseViewUnavailable(true);
-          return;
-        }
-        setError(e instanceof Error ? e.message : 'Failed to load scopes');
-      })
-      .finally(() => {
-        if (!cancelled) setCompiledLoading(false);
-      });
-    if (!releaseId) {
-      workflowsService
-        .get(workflowId, workflowVersion)
-        .then((wf) => {
-          if (!cancelled) setPhases(wf.phases ?? []);
-        })
-        .catch(() => {
-          /* phase names are display sugar — the editor degrades to raw paths */
-        });
-    }
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    workflowId,
-    workflowVersion,
-    releaseId,
-    releaseImporterRevision,
-    projectId,
-    intentId,
-    intentReady,
-  ]);
+  const releaseViewUnavailable = Boolean(releaseId) && compiledQuery.status === 'error';
+  const compiledError =
+    !releaseId && compiledQuery.status === 'error'
+      ? compiledQuery.error instanceof Error
+        ? compiledQuery.error.message
+        : 'Failed to load scopes'
+      : null;
+  const phases: PhaseNode[] = useMemo(
+    () => (releaseId ? (compiled?.phases ?? []) : (workflowPhases ?? [])),
+    [releaseId, compiled, workflowPhases],
+  );
   const scopeOptions = useMemo(() => Object.keys(compiled?.scopeGrid ?? {}), [compiled]);
 
   const scope = draft.scope ?? intent?.scope ?? null;
@@ -445,6 +444,18 @@ function IntentComposePageContent() {
   // The stage grid is a collapsible, optional refinement — collapsed by default
   // (the selected scope already fully describes the run).
   const [showGridEditor, setShowGridEditor] = useState(false);
+  const [runOptionsToggled, setRunOptionsToggled] = useState<boolean | null>(null);
+  // Whether Run options starts open, decided once when the draft opens.
+  const [runOptionsAutoOpen, setRunOptionsAutoOpen] = useState<boolean | null>(null);
+  // Compose with AI folds until the draft has a compose session (read here so
+  // the section can open on it; the panel shares the entry).
+  const [composeToggled, setComposeToggled] = useState<boolean | null>(null);
+  const hasComposeSession =
+    useQuery({
+      ...composeSessionsQuery(projectId ?? '', intentId ?? ''),
+      enabled: Boolean(projectId && intentId),
+      select: (sessions) => sessions.length > 0,
+    }).data ?? false;
 
   // The AI-DLC settings the previewed scope AUTHORS. Null for an unpinned intent
   // and for every release before 2.11, which is what keeps the chooser hidden
@@ -588,7 +599,6 @@ function IntentComposePageContent() {
   // The settings the new selection does not offer, named so the team is told
   // which choice it withdrew rather than seeing a control quietly disappear.
   const [withdrawnSettings, setWithdrawnSettings] = useState<string[]>([]);
-  const [previewNote, setPreviewNote] = useState<string | null>(null);
   const [previewErrors, setPreviewErrors] = useState<string[]>([]);
   const gridKey = JSON.stringify([draft.composedGrid ?? null, draft.policyScope ?? null]);
   const skipsKey = JSON.stringify([...skipSelections].toSorted());
@@ -635,19 +645,11 @@ function IntentComposePageContent() {
         setPreviewErrors(
           preview.valid ? [] : (preview.errors ?? []).map((e) => e.message).slice(0, 6),
         );
-        const excluded =
-          (preview.plan?.summary?.totalStages ?? 0) - (preview.plan?.summary?.executedStages ?? 0);
-        setPreviewNote(
-          excluded > 0
-            ? `${excluded} stage${excluded === 1 ? ' is' : 's are'} intentionally excluded from this scope (${scope}) and their outputs won't exist.`
-            : null,
-        );
       })
       .catch(() => {
         if (!cancelled) {
           setSummary(null);
           setAuthoredSettings(null);
-          setPreviewNote(null);
           setPreviewErrors([]);
         }
       });
@@ -706,107 +708,212 @@ function IntentComposePageContent() {
     );
   }
 
-  if (!project || loadError) {
-    return <div className="text-sm text-destructive">{loadError ?? 'Space not found'}</div>;
+  const spacePath = `/space/${projectId}`;
+  if (isNotFoundStatus(detailErrorStatus)) {
+    return <IntentNotFoundState spacePath={spacePath} />;
+  }
+  // A failed background refetch keeps the loaded draft on screen.
+  if (loadError && !intent) {
+    return (
+      <ErrorState
+        headingLevel={1}
+        className="mx-auto mt-8 w-full max-w-lg"
+        title="Couldn't load this intent"
+        description="The intent could not be retrieved. Check your connection and try again."
+        onRetry={() => void detailQuery.refetch()}
+        retrying={detailQuery.isFetching}
+        secondaryAction={
+          <Button asChild variant="outline" size="sm">
+            <Link to={spacePath}>Back to space</Link>
+          </Button>
+        }
+      />
+    );
+  }
+  if (!project) {
+    return (
+      <EmptyState
+        headingLevel={1}
+        className="mx-auto mt-8 w-full max-w-lg"
+        title="Space not found"
+        description="It may have been deleted, or you may no longer have access to it."
+        action={
+          <Button asChild variant="outline" size="sm">
+            <Link to="/dashboard">Back to spaces</Link>
+          </Button>
+        }
+      />
+    );
   }
 
   const remoteCount = draft.remoteUsers.size;
-  const runtimeCliStatus = new Map(
-    (agentCapabilities?.runtimeClis ?? []).map((status) => [status.cli, status]),
+  const cliAvailable = (cli: AgentCli) => isCliAvailable(cli, agentCapabilities);
+  const availableClis = AGENT_CLIS.filter(cliAvailable);
+  const unavailableClis = AGENT_CLIS.filter((cli) => !cliAvailable(cli));
+  const hasEffectiveCredential = AGENT_CLIS.some((cli) =>
+    Boolean(cliCredentialSource(cli, agentCapabilities)),
   );
-  const cliAvailable = (cli: AgentCli) =>
-    runtimeCliStatus.get(cli)?.available ?? agentCapabilities?.available.includes(cli) ?? false;
-  const availableCliCount = AGENT_CLIS.filter(cliAvailable).length;
-  const hasEffectiveCredential = AGENT_CLIS.some((cli) => {
-    const status = runtimeCliStatus.get(cli);
-    return Boolean(
-      status?.credentialSource ??
-      agentCapabilities?.credentialSources?.[AGENT_CLI_METADATA[cli].credentialProvider],
-    );
-  });
+  // Answer first: the chosen agent alone, the alternatives behind one action.
+  const showAllClis = cliPickerOpen || !selectedCli;
+  const shownClis = showAllClis ? availableClis : [selectedCli];
+  const canChangeCli =
+    !showAllClis && (availableClis.length > 1 || unavailableClis.length > 0) && !starting;
+  const chooseCli = (cli: AgentCli) => {
+    setSelectedCli(cli);
+    setCliPickerOpen(false);
+  };
+  const draftTitle = (draft.hydrated ? draft.title : intent?.title) ?? '';
+  const untitled = isUntitledIntent(draftTitle);
+  const headerTitle = untitled ? 'Untitled draft' : draftTitle.trim();
+  const promptText = draft.prompt.trim();
+  // The draft snapshots the space's output language, so only a different one
+  // is this intent's own choice.
+  const runOptionsChanged =
+    Object.keys(draft.aidlcSettings ?? {}).length > 0 ||
+    (draft.conversationLanguage ?? null) !== (project.conversationLanguage?.tag ?? null);
+  // Latched so the section never folds under the user when the draft returns
+  // to the defaults (this user clearing the field, or a teammate).
+  if (draftReady && runOptionsAutoOpen === null) setRunOptionsAutoOpen(runOptionsChanged);
+  const attachFilesReason = (() => {
+    if (readOnly) return VIEW_ONLY_REASON;
+    if (!draftReady) {
+      return draft.connection === 'unavailable'
+        ? 'Available once live collaboration reconnects'
+        : 'Available once the shared draft opens';
+    }
+    if (uploadProgress !== null) return 'Uploading…';
+    if (trackerImportBusy) return 'Importing files from the source issue…';
+    if (attachments.length >= 50) return 'Limit of 50 files reached';
+    return null;
+  })();
+  const attachFilesDisabled = Boolean(attachFilesReason) || starting;
+  const attachmentsOpen =
+    uploadProgress !== null ||
+    Boolean(attachmentError) ||
+    (attachmentsToggled ?? (attachments.length > 0 || Boolean(intent?.source)));
+  const startReason = (() => {
+    if (readOnly) return VIEW_ONLY_REASON;
+    if (starting) return 'Saving the draft and starting the run…';
+    if (draft.connection === 'unavailable') return 'Reconnect live collaboration to start';
+    if (!draftReady) return null;
+    if (validationStartBlocked) return 'Only a platform administrator can start this test';
+    if (uploadProgress !== null) return 'Wait for the upload to finish';
+    if (trackerImportBusy) return 'Wait for the issue files to finish importing';
+    if (!promptText) return 'Write a prompt to continue';
+    if (!scope) return 'Pick a scope to continue';
+    if (!selectedCli) {
+      if (capabilitiesLoading) return 'Checking agent CLIs…';
+      if (capabilitiesError) return 'Agent CLIs couldn’t be loaded — retry to continue';
+      return 'Select an agent CLI to continue';
+    }
+    if (previewErrors.length > 0) return 'Fix the stage selection to continue';
+    if (draft.conversationLanguageRejection) return 'Choose the output language again to continue';
+    return null;
+  })();
 
   return (
     <div className="min-h-full">
-      <div className="space-y-6">
-        <div className="flex items-center gap-3">
-          <Button
-            variant="ghost"
-            size="sm"
-            className="gap-1.5"
-            onClick={() => navigate(`/space/${projectId}`)}
-          >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            Back
-          </Button>
-          <div className="h-5 w-px bg-border" />
-          <h1 className="text-xl font-semibold tracking-tight">Compose Intent</h1>
-          {remoteCount > 0 && (
-            <span
-              className="ml-auto flex items-center gap-1.5 text-xs text-muted-foreground"
-              data-testid="draft-collaborators"
-            >
-              <Users className="h-3.5 w-3.5" />
-              {remoteCount} other{remoteCount === 1 ? '' : 's'} editing
-            </span>
-          )}
-        </div>
+      <div className="mx-auto max-w-3xl space-y-6">
+        <PageHeader
+          title={headerTitle}
+          className={
+            untitled ? '[&_h1]:italic [&_h1]:font-normal [&_h1]:text-muted-foreground' : undefined
+          }
+          eyebrow="Compose intent"
+          meta={
+            remoteCount > 0 ? (
+              <span
+                className="flex items-center gap-1.5 text-xs text-muted-foreground"
+                data-testid="draft-collaborators"
+              >
+                <Users aria-hidden="true" className="h-3.5 w-3.5" />
+                {remoteCount} other{remoteCount === 1 ? '' : 's'} editing
+              </span>
+            ) : null
+          }
+        />
 
         {intent?.methodologyReleaseTest && (
-          <p role="status" className="rounded-md border bg-muted p-3 text-sm">
-            Version validation intent: shared with this space. Only a platform administrator can
-            start or retry this test.
-          </p>
+          <Alert tone="info">
+            <AlertDescription>
+              Version validation intent: shared with this space. Only a platform administrator can
+              start or retry this test.
+            </AlertDescription>
+          </Alert>
         )}
         {error && (
-          <div className="bg-destructive/5 border border-destructive/20 text-destructive px-4 py-3 rounded-md flex items-start justify-between gap-3 text-sm">
-            <div className="flex items-start gap-2">
-              <AlertCircle className="h-4 w-4 mt-0.5 shrink-0" />
-              <span>{error}</span>
-            </div>
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-6 w-6 text-destructive hover:text-destructive"
-              onClick={() => setError(null)}
-            >
-              <X className="h-3.5 w-3.5" />
-            </Button>
-          </div>
+          <Alert
+            tone="danger"
+            live
+            action={
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="h-7 w-7"
+                aria-label="Dismiss"
+                onClick={() => setError(null)}
+              >
+                <X className="h-3.5 w-3.5" />
+              </Button>
+            }
+          >
+            <AlertDescription>{error}</AlertDescription>
+          </Alert>
+        )}
+        {compiledError && (
+          <Alert
+            tone="danger"
+            live
+            title="The scopes for this workflow could not be loaded"
+            action={
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                loading={compiledQuery.isFetching}
+                onClick={() => void compiledQuery.refetch()}
+              >
+                Retry
+              </Button>
+            }
+          >
+            <AlertDescription>{compiledError}</AlertDescription>
+          </Alert>
         )}
 
         {releaseSelectionFallback && (
-          <div
-            className="rounded-md border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm"
-            role="status"
-          >
-            AI-DLC version selection was disabled while this page was open. This intent will use the
-            platform default.
-          </div>
+          <Alert tone="warning">
+            <AlertDescription>
+              AI-DLC version selection was disabled while this page was open. This intent will use
+              the platform default.
+            </AlertDescription>
+          </Alert>
         )}
 
         {releaseViewUnavailable && (
-          <div
-            className="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-700 dark:text-amber-400"
-            role="status"
-            data-testid="release-view-unavailable"
-          >
-            <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" />
-            <span>
+          <Alert tone="warning" data-testid="release-view-unavailable">
+            <AlertDescription>
               This intent&apos;s AI-DLC version is no longer offered; the compose preview is
               unavailable — the intent itself still runs on its pinned version.
-            </span>
-          </div>
+            </AlertDescription>
+          </Alert>
         )}
 
         <div className="space-y-4">
+          <CollaborationStatusAlert
+            connection={draft.connection}
+            onRetry={draft.retryNow}
+            context="draft"
+          />
           <div>
             <Label htmlFor="draft-title">Title</Label>
             <CollaborativeTextarea
               id="draft-title"
-              yText={draft.titleText}
+              yText={draft.hydrated ? draft.titleText : undefined}
               awareness={draft.awareness}
-              value={draft.title}
-              placeholder="e.g. Add user authentication"
+              value={draft.hydrated ? draft.title : (intent?.title ?? '')}
+              placeholder={TITLE_PLACEHOLDER}
               className="mt-1.5 rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm"
               singleLine
               disabled={readOnly || !draftReady}
@@ -817,53 +924,55 @@ function IntentComposePageContent() {
             <Label htmlFor="draft-prompt">Prompt</Label>
             <CollaborativeTextarea
               id="draft-prompt"
-              yText={draft.promptText}
+              yText={draft.hydrated ? draft.promptText : undefined}
               awareness={draft.awareness}
-              value={draft.prompt}
-              rows={10}
+              value={draft.hydrated ? draft.prompt : (intent?.prompt ?? '')}
+              rows={promptRows(draft.hydrated ? draft.prompt : (intent?.prompt ?? ''))}
               placeholder="Describe the intent in detail…"
               className="mt-1.5 rounded-md border bg-background px-3 py-2 text-sm"
               disabled={readOnly || !draftReady}
             />
           </div>
 
-          <div className="space-y-2">
-            <div className="flex items-center justify-between gap-3">
-              <Label className="text-sm font-medium">Attachments</Label>
-              <input
-                ref={attachmentInput}
-                type="file"
-                className="hidden"
-                data-testid="attachment-picker"
-                accept=".txt,.md,.csv,.html,.pdf,.docx,.xlsx,.png,.jpg,.jpeg,.webp,.svg"
-                multiple
-                disabled={
-                  readOnly ||
-                  !draftReady ||
-                  starting ||
-                  uploadProgress !== null ||
-                  trackerImportBusy
-                }
-                onChange={(event) => handleAttachmentPick(event.target.files)}
-              />
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={
-                  readOnly ||
-                  !draftReady ||
-                  starting ||
-                  uploadProgress !== null ||
-                  trackerImportBusy ||
-                  attachments.length >= 50
-                }
-                onClick={() => attachmentInput.current?.click()}
-              >
-                <Paperclip className="mr-1.5 h-3.5 w-3.5" />
-                Attach files
-              </Button>
-            </div>
+          <Disclosure
+            variant="row"
+            title="Attachments"
+            open={attachmentsOpen}
+            onOpenChange={setAttachmentsToggled}
+            forceMount
+            className="rounded-md border"
+            contentClassName="space-y-2 px-3 pb-3 pt-0"
+            description={
+              attachFilesReason ? (
+                <span id="attach-files-reason">{attachFilesReason}</span>
+              ) : undefined
+            }
+            actions={
+              <>
+                <input
+                  ref={attachmentInput}
+                  type="file"
+                  className="hidden"
+                  data-testid="attachment-picker"
+                  accept=".txt,.md,.csv,.html,.pdf,.docx,.xlsx,.png,.jpg,.jpeg,.webp,.svg"
+                  multiple
+                  disabled={attachFilesDisabled}
+                  onChange={(event) => handleAttachmentPick(event.target.files)}
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={attachFilesDisabled}
+                  aria-describedby={attachFilesReason ? 'attach-files-reason' : undefined}
+                  onClick={() => attachmentInput.current?.click()}
+                >
+                  <Paperclip className="mr-1.5 h-3.5 w-3.5" />
+                  Attach files
+                </Button>
+              </>
+            }
+          >
             <p className="text-xs text-muted-foreground">
               PDF, DOCX, XLSX, text, Markdown, CSV, HTML, or images (PNG, JPEG, WebP, SVG). Up to 50
               files, 5 MB each, 25 MB total.
@@ -903,8 +1012,7 @@ function IntentComposePageContent() {
                   void intentsService
                     .attachments(projectId, intentId)
                     .then((result) => {
-                      setAttachments(result.attachments);
-                      setAttachmentRevision(result.attachmentRevision);
+                      commitAttachments(result);
                     })
                     .catch(() => {});
                 }}
@@ -951,11 +1059,11 @@ function IntentComposePageContent() {
                 ))}
               </ul>
             )}
-          </div>
+          </Disclosure>
 
           <div className="space-y-2">
             <div className="flex items-center gap-2">
-              <Bot className="h-4 w-4 text-muted-foreground" />
+              <Bot aria-hidden="true" className="h-4 w-4 text-muted-foreground" />
               <Label className="text-sm font-medium">Agent CLI</Label>
               {capabilitiesLoading && (
                 <Loader2
@@ -964,6 +1072,18 @@ function IntentComposePageContent() {
                   aria-label="Loading agent CLIs"
                   data-testid="agent-cli-loader"
                 />
+              )}
+              {canChangeCli && (
+                <Button
+                  type="button"
+                  variant="link"
+                  size="xs"
+                  className="ml-1 px-1"
+                  disabled={!draftReady}
+                  onClick={() => setCliPickerOpen(true)}
+                >
+                  Change agent
+                </Button>
               )}
             </div>
             {capabilitiesLoading ? (
@@ -976,98 +1096,126 @@ function IntentComposePageContent() {
                 ))}
               </div>
             ) : (
-              <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
-                {AGENT_CLIS.map((cli) => {
-                  const status = runtimeCliStatus.get(cli);
-                  const available = cliAvailable(cli);
-                  const selected = selectedCli === cli;
-                  const source =
-                    status?.credentialSource ??
-                    agentCapabilities?.credentialSources?.[
-                      AGENT_CLI_METADATA[cli].credentialProvider
-                    ] ??
-                    null;
-                  const disabledByAdmin =
-                    status?.enabled === false ||
-                    (agentCapabilities?.disabledClis ?? []).includes(cli);
-                  const unavailableReason = disabledByAdmin
-                    ? 'disabled by admin'
-                    : status?.installed === false
-                      ? 'not installed'
-                      : status?.authed === false || !source
-                        ? 'no credential'
-                        : status?.unavailableReason === 'bedrock-gateway'
-                          ? BEDROCK_GATEWAY_UNAVAILABLE
-                          : 'unavailable';
-                  return (
-                    <button
-                      key={cli}
-                      type="button"
-                      aria-pressed={selected}
-                      disabled={
-                        readOnly || !draftReady || starting || capabilitiesLoading || !available
+              <>
+                {shownClis.length > 0 && (
+                  <div
+                    className={
+                      showAllClis ? 'grid gap-2 sm:grid-cols-2 xl:grid-cols-4' : 'grid sm:max-w-xs'
+                    }
+                  >
+                    {shownClis.map((cli) => {
+                      const selected = selectedCli === cli;
+                      const source = cliCredentialSource(cli, agentCapabilities);
+                      return (
+                        <button
+                          key={cli}
+                          type="button"
+                          aria-pressed={selected}
+                          disabled={readOnly || !draftReady || starting}
+                          onClick={() => chooseCli(cli)}
+                          className={`relative min-h-20 rounded-md border px-3 py-2.5 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
+                            selected
+                              ? 'border-primary bg-primary/[0.04] ring-1 ring-primary'
+                              : 'hover:border-primary/40 hover:bg-muted/30'
+                          }`}
+                          data-testid={`agent-cli-${cli}`}
+                        >
+                          {selected && (
+                            <CheckCircle2
+                              aria-hidden="true"
+                              className="absolute right-2.5 top-2.5 h-4 w-4 text-primary"
+                            />
+                          )}
+                          <span className="block pr-5 text-sm font-semibold">
+                            {AGENT_CLI_METADATA[cli].label}
+                          </span>
+                          <span className="mt-2 flex flex-wrap gap-1">
+                            {showAllClis && project.agentCli === cli && (
+                              <Badge size="sm" variant="secondary">
+                                Recommended
+                              </Badge>
+                            )}
+                            {source && (
+                              <Badge size="sm" variant="outline" className="font-normal">
+                                {AGENT_CREDENTIAL_SOURCE_LABELS[source]} key
+                              </Badge>
+                            )}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+                {showAllClis && !capabilitiesError && unavailableClis.length > 0 && (
+                  <Disclosure title="Unavailable" count={unavailableClis.length} variant="inline">
+                    <ul className="space-y-1.5">
+                      {unavailableClis.map((cli) => (
+                        <li
+                          key={cli}
+                          data-testid={`agent-cli-${cli}`}
+                          className="flex flex-wrap items-baseline gap-x-2 text-xs text-muted-foreground"
+                        >
+                          <span className="font-medium text-foreground">
+                            {AGENT_CLI_METADATA[cli].label}
+                          </span>
+                          <span>{cliUnavailableReason(cli, agentCapabilities)}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </Disclosure>
+                )}
+                {capabilitiesError ? (
+                  <Alert
+                    tone="danger"
+                    live
+                    title="Agent CLIs couldn't be loaded"
+                    action={
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setCapabilitiesAttempt((attempt) => attempt + 1)}
+                      >
+                        Retry
+                      </Button>
+                    }
+                  >
+                    <AlertDescription className="text-muted-foreground-on-tint">
+                      {capabilitiesError}
+                    </AlertDescription>
+                  </Alert>
+                ) : (
+                  availableClis.length === 0 && (
+                    <Alert
+                      tone="warning"
+                      action={
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => navigate('/account/settings')}
+                        >
+                          <KeyRound className="mr-1.5 h-3.5 w-3.5" />
+                          Add credential
+                        </Button>
                       }
-                      onClick={() => setSelectedCli(cli)}
-                      className={`relative min-h-20 rounded-md border px-3 py-2.5 text-left transition-colors ${
-                        selected
-                          ? 'border-primary bg-primary/[0.04] ring-1 ring-primary'
-                          : available
-                            ? 'hover:border-primary/40 hover:bg-muted/30'
-                            : 'cursor-not-allowed bg-muted/30 opacity-60'
-                      }`}
-                      data-testid={`agent-cli-${cli}`}
                     >
-                      {selected && (
-                        <CheckCircle2 className="absolute right-2.5 top-2.5 h-4 w-4 text-primary" />
-                      )}
-                      <span className="block pr-5 text-xs font-semibold">
-                        {AGENT_CLI_METADATA[cli].label}
-                      </span>
-                      <span className="mt-2 flex flex-wrap gap-1 text-[10px] text-muted-foreground">
-                        {project.agentCli === cli && (
-                          <span className="rounded bg-primary/10 px-1.5 py-0.5 text-primary">
-                            recommended
-                          </span>
-                        )}
-                        {source && (
-                          <span className="rounded bg-muted px-1.5 py-0.5">
-                            {AGENT_CREDENTIAL_SOURCE_LABELS[source]} key
-                          </span>
-                        )}
-                        {!available && <span>{unavailableReason}</span>}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-            {!capabilitiesLoading && availableCliCount === 0 && (
-              <div className="flex items-center justify-between gap-3 rounded-md border border-agent-warning/30 bg-agent-warning/[0.06] px-3 py-2">
-                <p className="text-xs text-muted-foreground">
-                  {capabilitiesError ??
-                    (hasEffectiveCredential
-                      ? 'No configured agent CLI is currently available.'
-                      : 'No agent credential is currently available. Add one before starting this draft.')}
-                </p>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="shrink-0"
-                  onClick={() => navigate('/account/settings')}
-                >
-                  <KeyRound className="mr-1.5 h-3.5 w-3.5" />
-                  Add credential
-                </Button>
-              </div>
+                      <AlertDescription>
+                        {hasEffectiveCredential
+                          ? 'No configured agent CLI is currently available.'
+                          : 'No agent credential is currently available. Add one before starting this draft.'}
+                      </AlertDescription>
+                    </Alert>
+                  )
+                )}
+              </>
             )}
           </div>
 
           <div className="space-y-2">
             <Label className="text-sm font-medium">Scope</Label>
-            <div className="grid gap-3 lg:grid-cols-3">
-              {/* Predefined — pick a built-in scope (1/3) */}
-              <div className="lg:col-span-1 border rounded-md p-3 space-y-1.5">
+            <div className="space-y-3">
+              <div className="border rounded-md p-3 space-y-1.5">
                 <div className="flex items-center gap-2">
                   <MousePointerClick className="h-4 w-4 text-muted-foreground" />
                   <Label htmlFor="draft-scope" className="text-sm font-medium">
@@ -1086,23 +1234,33 @@ function IntentComposePageContent() {
                   <SelectTrigger id="draft-scope">
                     <SelectValue
                       placeholder={
-                        draft.composedGrid ? `composed grid (${scope})` : 'Select a scope'
+                        draft.composedGrid && scope
+                          ? `Customized (${humanizeSlug(scope)})`
+                          : 'Select a scope'
                       }
                     />
                   </SelectTrigger>
                   <SelectContent>
                     {scopeOptions.map((s) => (
                       <SelectItem key={s} value={s}>
-                        {s}
+                        {humanizeSlug(s)}
                       </SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
               </div>
 
-              {/* Compose with AI — propose a scope/grid from the prompt (2/3) */}
               {projectId && intentId && (
-                <div className="lg:col-span-2">
+                <Disclosure
+                  variant="row"
+                  icon={<Sparkles aria-hidden="true" />}
+                  title="Compose with AI"
+                  description="The agent reviews this intent and proposes the stages it needs"
+                  open={composeToggled ?? hasComposeSession}
+                  onOpenChange={setComposeToggled}
+                  className="rounded-md border"
+                  contentClassName="px-3 pb-3 pt-0"
+                >
                   <ComposePanel
                     projectId={projectId}
                     intentId={intentId}
@@ -1110,33 +1268,48 @@ function IntentComposePageContent() {
                     disabled={readOnly || starting || !draftReady}
                     onApply={applyProposal}
                   />
-                </div>
+                </Disclosure>
               )}
             </div>
           </div>
 
-          <AidlcSettingsPanel
-            authored={authoredSettings}
-            chosen={draft.aidlcSettings}
-            disabled={readOnly || starting || !draftReady}
-            onChange={draft.setAidlcSetting}
-          />
-          <ConversationLanguageField
-            value={draft.conversationLanguage}
-            disabled={starting || !draftReady}
-            onChange={draft.setConversationLanguage}
-          />
-          {draft.conversationLanguageRejection && (
-            <p className="text-xs text-destructive" data-testid="conversation-language-rejected">
-              The server did not accept the output language
-              {` "${draft.conversationLanguageRejection.tag}"`} (
-              {draft.conversationLanguageRejection.reason}), so the intent keeps{' '}
-              {draft.conversationLanguage ? `"${draft.conversationLanguage}"` : 'no language'}.
-              Choose the output language again before starting.
-            </p>
-          )}
+          {/* Folded unless this intent already departs from the defaults or the
+              server rejected its output language. */}
+          <Disclosure
+            variant="row"
+            title="Run options"
+            summary={runOptionsChanged ? 'Changed for this intent' : 'Defaults'}
+            open={
+              Boolean(draft.conversationLanguageRejection) ||
+              (runOptionsToggled ?? runOptionsAutoOpen ?? false)
+            }
+            onOpenChange={setRunOptionsToggled}
+            className="rounded-md border"
+            contentClassName="space-y-4 px-3 pb-3 pt-0"
+          >
+            <AidlcSettingsPanel
+              authored={authoredSettings}
+              chosen={draft.aidlcSettings}
+              disabled={readOnly || starting || !draftReady}
+              onChange={draft.setAidlcSetting}
+            />
+            <ConversationLanguageField
+              value={draft.conversationLanguage}
+              disabled={readOnly || starting || !draftReady}
+              onChange={draft.setConversationLanguage}
+            />
+            {draft.conversationLanguageRejection && (
+              <p className="text-xs text-destructive" data-testid="conversation-language-rejected">
+                The server did not accept the output language
+                {` "${draft.conversationLanguageRejection.tag}"`} (
+                {draft.conversationLanguageRejection.reason}), so the intent keeps{' '}
+                {draft.conversationLanguage ? `"${draft.conversationLanguage}"` : 'no language'}.
+                Choose the output language again before starting.
+              </p>
+            )}
+          </Disclosure>
           {withdrawnSettings.length > 0 && (
-            <p className="text-xs text-amber-600" data-testid="aidlc-settings-dropped">
+            <p className="text-xs text-warning-fg" data-testid="aidlc-settings-dropped">
               This selection does not offer {withdrawnSettings.join(', ')}, so the choice recorded
               for it was removed and the run follows the scope&rsquo;s defaults.
             </p>
@@ -1179,13 +1352,14 @@ function IntentComposePageContent() {
                 )}
               </div>
 
-              {/* Run-shape summary + exclusion note for the current selection */}
+              {/* Run-shape summary for the current selection: the one place the
+                  stage count is stated. */}
               {scope && summary && (
                 <p className="text-xs text-foreground" data-testid="scope-summary">
                   {(() => {
                     const label = draft.composedGrid
                       ? 'Customized scope'
-                      : `"${scope.charAt(0).toUpperCase() + scope.slice(1)}" scope`;
+                      : `${humanizeSlug(scope)} scope`;
                     const parts = [
                       `Runs ${summary.executedStages} of ${summary.totalStages} stages`,
                       `${summary.approvalGates} approval gate${summary.approvalGates === 1 ? '' : 's'}`,
@@ -1201,15 +1375,6 @@ function IntentComposePageContent() {
                   })()}
                 </p>
               )}
-              {previewNote && (
-                <p
-                  className="flex items-start gap-1.5 text-xs text-sky-700 dark:text-sky-300"
-                  data-testid="preview-note"
-                >
-                  <Info className="h-3.5 w-3.5 mt-0.5 shrink-0" />
-                  {previewNote}
-                </p>
-              )}
               {previewErrors.length > 0 && (
                 <div className="space-y-0.5" data-testid="grid-errors">
                   {previewErrors.map((msg, i) => (
@@ -1222,79 +1387,62 @@ function IntentComposePageContent() {
               )}
 
               {/* Optional stage refinement — collapsed by default */}
-              <div className="border rounded-md">
-                <button
-                  type="button"
-                  onClick={() => setShowGridEditor((v) => !v)}
-                  className="w-full flex items-center gap-1.5 px-3 py-2 text-sm font-medium"
-                  data-testid="grid-editor-toggle"
-                >
-                  {showGridEditor ? (
-                    <ChevronDown className="h-3.5 w-3.5" />
-                  ) : (
-                    <ChevronRight className="h-3.5 w-3.5" />
-                  )}
-                  Customize stages
-                  <span className="text-xs text-muted-foreground font-normal">(optional)</span>
-                </button>
-                {showGridEditor && (
-                  <div className="px-3 pb-3 space-y-2">
-                    <p className="text-xs text-muted-foreground">
-                      Every stage this workflow can run, grouped by phase. Checked stages execute;
-                      unchecked ones are skipped, and downstream stages treat their outputs as
-                      absent by design. Initialization always runs.
-                    </p>
-                    <StageGridEditor
-                      stages={gridStages}
-                      phaseNames={phaseNames}
-                      grid={effectiveGrid}
-                      lockedStageIds={lockedStageIds}
-                      disabled={readOnly || starting || !draftReady}
-                      onToggle={toggleGridStage}
-                    />
-                  </div>
-                )}
-              </div>
+              <Disclosure
+                variant="row"
+                title="Customize stages"
+                summary="Optional"
+                open={showGridEditor}
+                onOpenChange={setShowGridEditor}
+                className="rounded-md border"
+                contentClassName="space-y-2 px-3 pb-3 pt-0"
+              >
+                <p className="text-xs text-muted-foreground">
+                  Every stage this workflow can run, grouped by phase. Checked stages execute;
+                  unchecked ones are skipped, and downstream stages treat their outputs as absent by
+                  design. Initialization always runs.
+                </p>
+                <StageGridEditor
+                  stages={gridStages}
+                  phaseNames={phaseNames}
+                  grid={effectiveGrid}
+                  lockedStageIds={lockedStageIds}
+                  lockedReason="Initialization always runs"
+                  disabled={readOnly || starting || !draftReady}
+                  onToggle={toggleGridStage}
+                />
+              </Disclosure>
             </div>
           )}
+        </div>
+      </div>
 
-          <div className="flex items-center gap-3 pt-2">
-            <Button
-              type="button"
-              onClick={handleStart}
-              disabled={
-                readOnly ||
-                starting ||
-                validationStartBlocked ||
-                !draftReady ||
-                uploadProgress !== null ||
-                trackerImportBusy ||
-                !draft.prompt.trim() ||
-                !scope ||
-                !selectedCli ||
-                previewErrors.length > 0 ||
-                Boolean(draft.conversationLanguageRejection)
-              }
-              data-testid="start-intent"
-            >
-              {starting && <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" />}
-              {starting ? 'Starting…' : 'Start Intent'}
-            </Button>
-            {!starting && !draft.prompt.trim() && (
-              <span className="text-xs text-muted-foreground">Write a prompt to continue</span>
-            )}
-            {!starting && draft.prompt.trim() && !scope && (
-              <span className="text-xs text-muted-foreground">Pick a scope to continue</span>
-            )}
-            {!starting && draft.prompt.trim() && scope && !selectedCli && (
-              <span className="text-xs text-muted-foreground">Select an agent CLI to continue</span>
-            )}
-            {!draftReady && (
-              <span className="text-xs text-muted-foreground">
-                {draft.synced ? 'loading shared draft…' : 'connecting live session…'}
-              </span>
-            )}
-          </div>
+      <div
+        data-testid="compose-action-bar"
+        className="sticky -bottom-6 z-20 -mx-6 -mb-6 mt-6 border-t bg-background/95 px-6 py-3 backdrop-blur supports-[backdrop-filter]:bg-background/80"
+      >
+        <div className="mx-auto flex max-w-3xl flex-wrap items-center gap-x-3 gap-y-1">
+          <Button
+            type="button"
+            onClick={handleStart}
+            disabled={
+              readOnly ||
+              starting ||
+              validationStartBlocked ||
+              !draftReady ||
+              uploadProgress !== null ||
+              trackerImportBusy ||
+              !promptText ||
+              !scope ||
+              !selectedCli ||
+              previewErrors.length > 0 ||
+              Boolean(draft.conversationLanguageRejection)
+            }
+            data-testid="start-intent"
+          >
+            {starting && <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" />}
+            {starting ? 'Starting…' : 'Start intent'}
+          </Button>
+          {startReason && <span className="text-xs text-muted-foreground">{startReason}</span>}
         </div>
       </div>
     </div>

@@ -12,10 +12,12 @@ import { matchPath } from 'react-router';
 import type { QueryKey, FetchQueryOptions as QueryOptions } from '@tanstack/react-query';
 import { knownQueryBytes, queryClient } from '@/lib/queryClient';
 import { intentDetailQuery, intentCompiledQuery } from '@/lib/intentEntry';
-import { projectIntentsQuery } from '@/hooks/useProjectsCache';
+import { projectIntentsQuery, projectsQuery } from '@/hooks/useProjectsCache';
 import { personalCredentialsQuery } from '@/lib/settingsQueries';
 import { idleCandidates } from '@/lib/idleCandidates';
 import type { IntentDetail } from '@/services/intents';
+import type { Project } from '@/services/projects';
+import { trackerIssuesFirstPageQuery } from '@/services/trackers';
 import { qk } from '@/lib/queryKeys';
 import * as pages from './pages';
 
@@ -147,6 +149,15 @@ export const APP_ROUTES: readonly RouteEntry[] = [
   {
     path: '/space/:projectId/intent/new',
     page: pages.NewIntentPage,
+    // Repositories and trackers come from the shell-owned portfolio; the issue
+    // picker then shows the first tracker's open issues.
+    critical: () => [projectsQuery],
+    dependent: (ctx, [projects]) => {
+      const projectId = param(ctx, 'projectId');
+      const binding = (projects as Project[] | undefined)?.find((p) => p.id === projectId)
+        ?.trackers[0];
+      return binding ? [trackerIssuesFirstPageQuery(projectId, binding)] : [];
+    },
   },
   {
     path: '/space/:projectId/intent/:intentId/compose',

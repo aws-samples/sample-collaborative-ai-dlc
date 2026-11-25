@@ -6,14 +6,13 @@
 // the first not-yet-done stage. Hidden while construction runs autonomously
 // (the endpoint rejects it too — this just avoids a guaranteed 409).
 
-import { useEffect, useMemo, useState } from 'react';
-import {
-  intentsService,
-  type Intent,
-  type IntentStage,
-  type ComposeSession,
-} from '@/services/intents';
-import { workflowsService, type CompiledWorkflow, type PhaseNode } from '@/services/workflows';
+import { useMemo, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { useIntent } from '@/contexts/IntentContext';
+import { composeSessionsQuery, intentCompiledQuery } from '@/lib/intentEntry';
+import { queryClient } from '@/lib/queryClient';
+import { intentsService, type Intent, type IntentStage } from '@/services/intents';
+import type { PhaseNode } from '@/services/workflows';
 import { StageGridEditor } from '@/components/intent/StageGridEditor';
 import { Button } from '@/components/ui/button';
 import {
@@ -23,7 +22,10 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import { ErrorState } from '@/components/ui/empty-state';
+import { displayPhase } from '@/lib/displayNames';
 import { Input } from '@/components/ui/input';
+import { Skeleton } from '@/components/ui/skeleton';
 import { AlertCircle, Loader2, Sparkles } from 'lucide-react';
 
 interface Props {
@@ -34,7 +36,6 @@ interface Props {
   intent: Intent;
   stageRows: IntentStage[];
   mayControlStage: (id?: string) => boolean;
-  workflowVersion?: number;
   /** Reload the intent detail after a successful relaunch. */
   onRelaunched: () => Promise<void> | void;
 }
@@ -50,15 +51,34 @@ export function RecomposePanel({
   intent,
   stageRows,
   mayControlStage,
-  workflowVersion,
   onRelaunched,
 }: Props) {
-  const [compiled, setCompiled] = useState<CompiledWorkflow | null>(null);
-  const [phases, setPhases] = useState<PhaseNode[]>([]);
+  // The intent page's own compile and phase tree: opening the dialog reads the
+  // shared entry instead of compiling again.
+  const { detail, workflowPhases } = useIntent();
+  const compiledRead = useQuery({ ...intentCompiledQuery(detail), enabled: open });
+  const compiled = compiledRead.data ?? null;
+  const phases = workflowPhases ?? [];
+  const loadError = compiledRead.error
+    ? compiledRead.error instanceof Error
+      ? compiledRead.error.message
+      : 'Failed to load the workflow'
+    : null;
   const [grid, setGrid] = useState<Record<string, 'EXECUTE' | 'SKIP'> | null>(null);
   const [gridScope, setGridScope] = useState<string | null>(null);
   const [instructions, setInstructions] = useState('');
-  const [sessions, setSessions] = useState<ComposeSession[]>([]);
+  const options = composeSessionsQuery(projectId, intentId);
+  const sessionRead = useQuery({
+    ...options,
+    enabled: ({ state }) =>
+      open && state.data?.at(-1)?.mode === 'inflight' && state.data?.at(-1)?.state === 'PENDING',
+    refetchInterval: ({ state }) =>
+      state.data?.at(-1)?.mode === 'inflight' && state.data?.at(-1)?.state === 'PENDING'
+        ? POLL_MS
+        : false,
+    refetchOnWindowFocus: true,
+  });
+  const sessions = sessionRead.data ?? [];
   const [composing, setComposing] = useState(false);
   const [applying, setApplying] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -66,57 +86,6 @@ export function RecomposePanel({
   const latest = sessions.length ? sessions[sessions.length - 1] : null;
   const latestInflight = latest?.mode === 'inflight' ? latest : null;
   const pending = latestInflight?.state === 'PENDING';
-
-  useEffect(() => {
-    if (!open || compiled) return;
-    let cancelled = false;
-    workflowsService
-      .compiled(
-        intent.workflowId,
-        workflowVersion,
-        intent.methodologyRelease?.releaseId,
-        intent.methodologyRelease?.importerRevision,
-        { projectId, intentId },
-      )
-      .then((c) => {
-        if (!cancelled) {
-          setCompiled(c);
-          if (intent.methodologyRelease) setPhases(c.phases ?? []);
-        }
-      })
-      .catch((e) => setError(e instanceof Error ? e.message : 'Failed to load the workflow'));
-    if (!intent.methodologyRelease) {
-      workflowsService
-        .get(intent.workflowId, workflowVersion)
-        .then((wf) => {
-          if (!cancelled) setPhases(wf.phases ?? []);
-        })
-        .catch(() => {});
-    }
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    open,
-    compiled,
-    intent.workflowId,
-    intent.methodologyRelease?.releaseId,
-    intent.methodologyRelease?.importerRevision,
-    workflowVersion,
-  ]);
-
-  useEffect(() => {
-    if (!pending) return;
-    const timer = window.setInterval(async () => {
-      try {
-        const { composes } = await intentsService.listComposes(projectId, intentId);
-        setSessions(composes);
-      } catch {
-        /* best-effort poll */
-      }
-    }, POLL_MS);
-    return () => window.clearInterval(timer);
-  }, [pending, projectId, intentId]);
 
   // The run's frozen progress: any stage that ran stays EXECUTE, an
   // already-skipped stage stays SKIP — the editor locks them.
@@ -224,7 +193,8 @@ export function RecomposePanel({
         mode: 'inflight',
         ...(instructions.trim() ? { instructions: instructions.trim() } : {}),
       });
-      setSessions((prev) => [...prev, session]);
+      void queryClient.cancelQueries({ queryKey: options.queryKey, exact: true });
+      queryClient.setQueryData(options.queryKey, (previous) => [...(previous ?? []), session]);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Compose failed');
     } finally {
@@ -264,6 +234,9 @@ export function RecomposePanel({
   };
 
   const dirty = grid != null;
+  const gridReady = gridStages.length > 0;
+  const composerBlocked = composing || pending || applying || !gridReady;
+  const composerReason = !gridReady ? 'Available once the workflow grid has loaded' : undefined;
 
   return (
     <Dialog open={open} onOpenChange={(next) => !applying && onOpenChange(next)}>
@@ -292,14 +265,15 @@ export function RecomposePanel({
               onChange={(e) => setInstructions(e.target.value)}
               placeholder="Optional steering for the composer, e.g. skip the NFR work…"
               className="text-sm"
-              disabled={composing || pending || applying}
+              disabled={composerBlocked}
               data-testid="recompose-instructions"
             />
             <Button
               type="button"
               variant="secondary"
               onClick={askComposer}
-              disabled={composing || pending || applying}
+              disabled={composerBlocked}
+              aria-describedby={composerReason ? 'recompose-composer-reason' : undefined}
               data-testid="recompose-ask-composer"
             >
               {composing || pending ? (
@@ -310,6 +284,11 @@ export function RecomposePanel({
               {pending ? 'Composing…' : 'Ask composer'}
             </Button>
           </div>
+          {composerReason && (
+            <p id="recompose-composer-reason" className="-mt-2 text-xs text-muted-foreground">
+              {composerReason}
+            </p>
+          )}
 
           {latestInflight?.state === 'FAILED' && (
             <p className="text-xs text-destructive" data-testid="recompose-compose-failed">
@@ -391,11 +370,53 @@ export function RecomposePanel({
                 </div>
               )}
             </>
+          ) : loadError ? (
+            <ErrorState
+              size="section"
+              live
+              title="The workflow could not be loaded"
+              description={loadError}
+              onRetry={() => void compiledRead.refetch()}
+              retrying={compiledRead.isFetching}
+            />
           ) : (
-            <p className="text-xs text-muted-foreground">Loading the workflow grid…</p>
+            <WorkflowGridSkeleton phases={phases} />
           )}
         </div>
       </DialogContent>
     </Dialog>
+  );
+}
+
+const SKELETON_PHASES = 4;
+const SKELETON_ROWS_PER_PHASE = 4;
+
+function WorkflowGridSkeleton({ phases }: { phases: PhaseNode[] }) {
+  const names = phases.length ? phases.map((p) => displayPhase(p.name || p.phaseId)) : null;
+  const count = names?.length ?? SKELETON_PHASES;
+  return (
+    <div
+      role="status"
+      aria-busy="true"
+      aria-label="Compiling the workflow"
+      className="space-y-4"
+      data-testid="recompose-grid-loading"
+    >
+      <p className="text-xs text-muted-foreground">Compiling the workflow — usually under 30 s</p>
+      {Array.from({ length: count }, (_, phaseIndex) => (
+        <div key={names?.[phaseIndex] ?? phaseIndex} className="min-w-0">
+          {names ? (
+            <p className="text-xs font-semibold text-foreground">{names[phaseIndex]}</p>
+          ) : (
+            <Skeleton className="h-4 w-28" />
+          )}
+          <div className="mt-1.5 grid gap-1.5 sm:grid-cols-2">
+            {Array.from({ length: SKELETON_ROWS_PER_PHASE }, (_row, rowIndex) => (
+              <Skeleton key={rowIndex} className="h-9 rounded-md" />
+            ))}
+          </div>
+        </div>
+      ))}
+    </div>
   );
 }
