@@ -9,10 +9,24 @@ export interface BlockField {
   key: string;
   label: string;
   // text: single-line input · textarea: multi-line · csv: comma-separated → string[]
-  kind: 'text' | 'textarea' | 'csv';
+  // select: one of `options` (an unexpected stored value is still offered)
+  // boolean: a Yes/No choice stored as true/false
+  kind: 'text' | 'textarea' | 'csv' | 'select' | 'boolean';
+  options?: readonly string[];
   placeholder?: string;
   help?: string;
+  // Rendered only while another field holds the given value.
+  showWhen?: { key: string; equals: string };
+  // Legacy fields sit behind a collapsed "Legacy" disclosure.
+  group?: 'legacy';
 }
+
+export const isFieldVisible = (field: BlockField, form: Record<string, unknown>) =>
+  !field.showWhen || form[field.showWhen.key] === field.showWhen.equals;
+
+/** A stored boolean (or its 'true'/'false' string form) as a Yes/No label; '' when unset. */
+export const booleanFieldText = (value: unknown): '' | 'Yes' | 'No' =>
+  value === true || value === 'true' ? 'Yes' : value === false || value === 'false' ? 'No' : '';
 
 // Whether this type's body editor is shown, and what to call it.
 export interface BlockTypeForm {
@@ -32,14 +46,15 @@ export const SIMPLE_BLOCK_FORMS: Partial<Record<BlockType, BlockTypeForm>> = {
       {
         key: 'tier',
         label: 'Tier',
-        kind: 'text',
-        placeholder: 'judgment | balanced | templated',
-        help: 'Work-shaped model class (V2 agent frontmatter). The Admin/project tier-model configuration decides which model each tier runs.',
+        kind: 'select',
+        options: ['judgment', 'balanced', 'templated'],
+        help: 'How demanding the agent’s work is. Platform and space model settings decide which model runs each tier.',
       },
       {
         key: 'modelOverride',
         label: 'Model override (legacy)',
         kind: 'text',
+        group: 'legacy',
         placeholder: 'opus | sonnet',
         help: 'Raw model pin from pre-tier baselines. Beats the fallback row but not a tier row or the flat CLI selection.',
       },
@@ -56,7 +71,7 @@ export const SIMPLE_BLOCK_FORMS: Partial<Record<BlockType, BlockTypeForm>> = {
         label: 'Knowledge examples',
         kind: 'csv',
         placeholder: 'tech-stack.md, infrastructure-preferences.md',
-        help: 'Example team-knowledge files this agent reads (V2 agent frontmatter).',
+        help: 'Example team-knowledge files this agent reads.',
       },
     ],
     bodyLabel: 'Persona',
@@ -93,14 +108,15 @@ export const SIMPLE_BLOCK_FORMS: Partial<Record<BlockType, BlockTypeForm>> = {
       {
         key: 'layer',
         label: 'Layer',
-        kind: 'text',
-        placeholder: 'org | team | project | phase',
+        kind: 'select',
+        options: ['org', 'team', 'project', 'phase'],
         help: 'Chain: org → team → team-learnings → project → project-learnings → phase → stage; later layers win.',
       },
       {
         key: 'phase',
-        label: 'Phase (when layer = phase)',
+        label: 'Phase',
         kind: 'text',
+        showWhen: { key: 'layer', equals: 'phase' },
         placeholder: 'ideation | inception | construction | operation',
         help: 'A phase rule attaches to every stage in that phase.',
       },
@@ -164,10 +180,9 @@ export const SIMPLE_BLOCK_FORMS: Partial<Record<BlockType, BlockTypeForm>> = {
     fields: [
       {
         key: 'terminal',
-        label: 'Terminal',
-        kind: 'text',
-        placeholder: 'true | false',
-        help: 'A terminal artifact is a deliberate end-of-flow output no stage consumes.',
+        label: 'Final output',
+        kind: 'boolean',
+        help: 'Not consumed by any stage.',
       },
     ],
     bodyLabel: 'Notes',
@@ -185,8 +200,7 @@ export const SIMPLE_BLOCK_FORMS: Partial<Record<BlockType, BlockTypeForm>> = {
       {
         key: 'userInvocable',
         label: 'User-invocable',
-        kind: 'text',
-        placeholder: 'true | false',
+        kind: 'boolean',
         help: 'Whether the user can invoke this skill directly as a slash command.',
       },
       {

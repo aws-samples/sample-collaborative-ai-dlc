@@ -118,3 +118,18 @@ export const stageBusinessRolesQuery = () =>
     ({ signal }) => blocksService.list('stage', { signal }).then((d) => d.businessRoles ?? []),
     { staleTime: 60_000, gcTime: KEEP },
   );
+
+export const blockQuery = (blockType: BlockType, blockId: string) =>
+  read(qk.block(blockType, blockId), ({ signal }) =>
+    blocksService.get(blockType, blockId, { signal }),
+  );
+
+export const blockBodyQuery = (blockType: BlockType, blockId: string) =>
+  read(qk.blockBody(blockType, blockId), ({ signal }) =>
+    blocksService.getBody(blockType, blockId, { signal }).then((d) => d.body),
+  );
+
+export const blockScriptQuery = (blockType: BlockType, blockId: string) =>
+  read(qk.blockScript(blockType, blockId), ({ signal }) =>
+    blocksService.getScript(blockType, blockId, { signal }).then((d) => d.script),
+  );
