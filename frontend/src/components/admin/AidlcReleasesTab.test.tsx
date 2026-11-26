@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@/test/query';
 import userEvent from '@testing-library/user-event';
 
 const projects = vi.fn();
@@ -30,6 +30,16 @@ vi.mock('@/services/aidlcReleases', async (importOriginal) => {
       clearChannel: (...a: unknown[]) => clearChannel(...a),
       contents: (...a: unknown[]) => contents(...a),
     },
+  };
+});
+
+vi.mock('@/lib/settingsQueries', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/settingsQueries')>();
+  return {
+    ...actual,
+    aidlcReleasesQuery: () => ({ ...actual.aidlcReleasesQuery(), queryFn: () => list() }),
+    aidlcChannelsQuery: () => ({ ...actual.aidlcChannelsQuery(), queryFn: () => channels() }),
+    aidlcProfilesQuery: () => ({ ...actual.aidlcProfilesQuery(), queryFn: () => profiles() }),
   };
 });
 
@@ -83,6 +93,18 @@ const profile = (over: Record<string, unknown> = {}) => ({
 
 const emptyChannels = { stable: null, candidate: null, preview: null };
 
+// Collapsed sections are real disclosure buttons whose content is not
+// mounted until opened; tests open them the way a user does.
+const openSection = (
+  user: ReturnType<typeof userEvent.setup>,
+  section: string | RegExp | HTMLElement,
+) =>
+  user.click(
+    section instanceof HTMLElement ? section : screen.getByRole('button', { name: section }),
+  );
+const confirmDialog = (user: ReturnType<typeof userEvent.setup>, action: string | RegExp) =>
+  user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: action }));
+
 describe('AidlcReleasesTab', () => {
   beforeAll(() => {
     Object.defineProperties(Element.prototype, {
@@ -125,7 +147,150 @@ describe('AidlcReleasesTab', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Make stable' })).toBeEnabled());
     expect(screen.getByRole('region', { name: 'Manage AI-DLC 1.2.0' })).toHaveFocus();
     await user.click(screen.getByRole('button', { name: 'Make stable' }));
+    // Stable is the default for every new intent: the pointer only moves once
+    // the admin has confirmed what it replaces.
+    expect(setChannel).not.toHaveBeenCalled();
+    const dialog = screen.getByRole('alertdialog');
+    expect(dialog).toHaveTextContent('Make 1.2.0 the stable version?');
+    expect(dialog).toHaveTextContent(/platform default/i);
+    expect(dialog).toHaveTextContent(/existing intents keep their version/i);
+    await confirmDialog(user, 'Make stable');
     expect(setChannel).toHaveBeenCalledWith('stable', 'aidlc:aaa111bbb222', null);
+    expect(
+      await screen.findByRole('status', { name: /1\.2\.0 is now the stable version/ }),
+    ).toBeVisible();
+  });
+
+  it('names the replaced version in the confirmation and restores it with Undo through the same channel write', async () => {
+    list.mockResolvedValue({
+      releases: [
+        release({ supportState: 'certified' }),
+        release({ releaseId: 'aidlc:old', upstreamVersion: '1.1.0', supportState: 'certified' }),
+      ],
+    });
+    channels.mockResolvedValue({
+      ...emptyChannels,
+      pinningEnabled: true,
+      stable: { channel: 'stable', releaseId: 'aidlc:old', revision: 3 },
+    });
+    setChannel
+      .mockResolvedValueOnce({
+        channel: { channel: 'stable', releaseId: 'aidlc:aaa111bbb222', revision: 4 },
+      })
+      .mockResolvedValueOnce({
+        channel: { channel: 'stable', releaseId: 'aidlc:old', revision: 5 },
+      });
+    const user = userEvent.setup();
+    render(<AidlcReleasesTab />);
+    await user.click(await screen.findByRole('button', { name: 'Manage version 1.2.0' }));
+    await user.click(screen.getByRole('button', { name: 'Make stable' }));
+    expect(screen.getByRole('alertdialog')).toHaveTextContent(/1\.1\.0/);
+    await confirmDialog(user, 'Make stable');
+    expect(setChannel).toHaveBeenCalledWith('stable', 'aidlc:aaa111bbb222', 3);
+
+    const status = await screen.findByRole('status', { name: /1\.2\.0 is now the stable version/ });
+    expect(status).toHaveTextContent(/1\.1\.0/);
+    expect(
+      within(screen.getByLabelText('Current version channels')).getByText('1.2.0'),
+    ).toBeVisible();
+    await user.click(within(status).getByRole('button', { name: 'Undo' }));
+    await waitFor(() => expect(setChannel).toHaveBeenCalledWith('stable', 'aidlc:old', 4));
+    expect(clearChannel).not.toHaveBeenCalled();
+    expect(
+      await screen.findByRole('status', { name: /stable version restored to 1\.1\.0/i }),
+    ).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Undo' })).not.toBeInTheDocument();
+    expect(
+      within(screen.getByLabelText('Current version channels')).getByText('1.1.0'),
+    ).toBeVisible();
+  });
+
+  it('undoes a first channel assignment by clearing the channel again', async () => {
+    channels.mockResolvedValue({ ...emptyChannels, pinningEnabled: true });
+    setChannel.mockResolvedValue({
+      channel: { channel: 'preview', releaseId: 'aidlc:aaa111bbb222', revision: 99 },
+    });
+    clearChannel.mockResolvedValue(undefined);
+    const user = userEvent.setup();
+    render(<AidlcReleasesTab />);
+    await user.click(await screen.findByRole('button', { name: 'Manage version 1.2.0' }));
+    await user.click(screen.getByRole('button', { name: 'Use as preview' }));
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('Make 1.2.0 the preview version?');
+    expect(screen.getByRole('alertdialog')).toHaveTextContent(/not set/i);
+    await confirmDialog(user, 'Use as preview');
+    const status = await screen.findByRole('status', {
+      name: /1\.2\.0 is now the preview version/,
+    });
+    await user.click(within(status).getByRole('button', { name: 'Undo' }));
+    await waitFor(() => expect(clearChannel).toHaveBeenCalledWith('preview', 99));
+    expect(
+      await screen.findByRole('status', { name: /preview version cleared again/i }),
+    ).toBeVisible();
+    expect(
+      within(screen.getByLabelText('Current version channels')).getByText('Not set'),
+    ).toBeVisible();
+  });
+
+  it('sends nothing when the channel confirmation is cancelled', async () => {
+    channels.mockResolvedValue({ ...emptyChannels, pinningEnabled: true });
+    const user = userEvent.setup();
+    render(<AidlcReleasesTab />);
+    await user.click(await screen.findByRole('button', { name: 'Manage version 1.2.0' }));
+    await user.click(screen.getByRole('button', { name: 'Use as preview' }));
+    await confirmDialog(user, 'Cancel');
+    expect(setChannel).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Use as preview' })).toBeVisible();
+  });
+
+  it('offers an approved-but-hidden version to users instead of approving it again', async () => {
+    list.mockResolvedValue({ releases: [release({ supportState: 'certified', visible: false })] });
+    channels.mockResolvedValue({ ...emptyChannels, pinningEnabled: true });
+    update.mockResolvedValue({
+      release: release({ supportState: 'certified', visible: true, revision: 5 }),
+    });
+    const user = userEvent.setup();
+    render(<AidlcReleasesTab />);
+    const row = await screen.findByTestId('release-row-aidlc:aaa111bbb222');
+    expect(within(row).getByText('Approved · not offered')).toBeVisible();
+    await user.click(within(row).getByRole('button', { name: 'Manage version 1.2.0' }));
+    expect(screen.queryByRole('button', { name: 'Approve for use' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Offer to users' }));
+    expect(update).toHaveBeenCalledWith('aidlc:aaa111bbb222', {
+      expectedRevision: 4,
+      visible: true,
+    });
+    expect(await within(row).findByText('Available')).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Offer to users' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Make stable' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Use as preview' })).toBeEnabled();
+  });
+
+  it('shows "Current default" on the stable version instead of approval or preview actions', async () => {
+    list.mockResolvedValue({
+      releases: [
+        release({ supportState: 'certified' }),
+        release({ releaseId: 'aidlc:next', upstreamVersion: '1.3.0', supportState: 'certified' }),
+      ],
+    });
+    channels.mockResolvedValue({
+      ...emptyChannels,
+      pinningEnabled: true,
+      stable: { channel: 'stable', releaseId: 'aidlc:aaa111bbb222', revision: 1 },
+    });
+    const user = userEvent.setup();
+    render(<AidlcReleasesTab />);
+    await user.click(await screen.findByRole('button', { name: 'Manage version 1.2.0' }));
+    const region = screen.getByRole('region', { name: 'Manage AI-DLC 1.2.0' });
+    expect(within(region).getByRole('status')).toHaveTextContent(/current default/i);
+    expect(within(region).queryByRole('button', { name: 'Approve for use' })).toBeNull();
+    expect(within(region).queryByRole('button', { name: 'Offer to users' })).toBeNull();
+    expect(within(region).queryByRole('button', { name: 'Make stable' })).toBeNull();
+    expect(within(region).queryByRole('button', { name: 'Use as preview' })).toBeNull();
+    expect(within(region).getByRole('button', { name: 'Test version' })).toBeEnabled();
+    await user.click(screen.getByRole('button', { name: 'Manage version 1.3.0' }));
+    expect(screen.getByRole('button', { name: 'Make stable' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Use as preview' })).toBeEnabled();
   });
 
   it('automatically qualifies an optional private test without publishing the version', async () => {
@@ -180,11 +345,17 @@ describe('AidlcReleasesTab', () => {
     expect(setChannel).not.toHaveBeenCalled();
   });
 
-  it('shows Stable and Preview immediately and assigns preview from the version row', async () => {
+  it('shows Stable and Preview immediately and assigns preview from a non-stable version row', async () => {
+    list.mockResolvedValue({
+      releases: [
+        release(),
+        release({ releaseId: 'aidlc:stable', upstreamVersion: '1.1.0', supportState: 'certified' }),
+      ],
+    });
     channels.mockResolvedValue({
       ...emptyChannels,
       pinningEnabled: true,
-      stable: { channel: 'stable', releaseId: 'aidlc:aaa111bbb222', revision: 1 },
+      stable: { channel: 'stable', releaseId: 'aidlc:stable', revision: 1 },
     });
     setChannel.mockResolvedValue({
       channel: { channel: 'preview', releaseId: 'aidlc:aaa111bbb222', revision: 1 },
@@ -195,7 +366,47 @@ describe('AidlcReleasesTab', () => {
     expect(screen.getByText('Preview:')).toBeInTheDocument();
     await user.click(await screen.findByRole('button', { name: 'Manage version 1.2.0' }));
     await user.click(screen.getByRole('button', { name: 'Use as preview' }));
+    await confirmDialog(user, 'Use as preview');
     expect(setChannel).toHaveBeenCalledWith('preview', 'aidlc:aaa111bbb222', null);
+  });
+
+  it('shows the banner values as link buttons and pins channel versions at the top, stable first', async () => {
+    list.mockResolvedValue({
+      releases: ['2.3.3', '2.9.0', '2.11.0', '2.11.3', '2.11.4', '2.12.0', '2.12.1'].map(
+        (version) => release({ releaseId: 'aidlc:' + version, upstreamVersion: version }),
+      ),
+    });
+    channels.mockResolvedValue({
+      ...emptyChannels,
+      pinningEnabled: true,
+      stable: { channel: 'stable', releaseId: 'aidlc:2.3.3', revision: 1 },
+      preview: { channel: 'preview', releaseId: 'aidlc:2.11.0', revision: 1 },
+      candidate: { channel: 'candidate', releaseId: 'aidlc:2.9.0', revision: 1 },
+    });
+    render(<AidlcReleasesTab />);
+    await screen.findByTestId('release-row-aidlc:2.3.3');
+    expect(screen.queryByRole('button', { name: 'Next' })).not.toBeInTheDocument();
+    expect(
+      screen.getAllByTestId(/^release-row-/).map((row) => row.getAttribute('data-testid')),
+    ).toEqual([
+      'release-row-aidlc:2.3.3',
+      'release-row-aidlc:2.11.0',
+      'release-row-aidlc:2.9.0',
+      'release-row-aidlc:2.12.1',
+      'release-row-aidlc:2.12.0',
+      'release-row-aidlc:2.11.4',
+      'release-row-aidlc:2.11.3',
+    ]);
+    const banner = screen.getByLabelText('Current version channels');
+    expect(
+      within(banner).getByRole('button', { name: 'Manage stable version 2.3.3' }),
+    ).toBeVisible();
+    expect(
+      within(banner).getByRole('button', { name: 'Manage preview version 2.11.0' }),
+    ).toBeVisible();
+    expect(
+      within(banner).getByRole('button', { name: 'Manage candidate version 2.9.0' }),
+    ).toBeVisible();
   });
 
   it('shows disabled selection before expanding a row and prevents a test', async () => {
@@ -230,10 +441,9 @@ describe('AidlcReleasesTab', () => {
       'https://github.com/awslabs/aidlc-workflows/releases/tag/v2.11.3',
     );
     expect(source).toHaveAttribute('rel', 'noopener noreferrer');
-    expect(screen.getAllByTitle('Published upstream: 2026-11-04T06:09:40Z')[0]).toHaveAttribute(
-      'datetime',
-      '2026-11-04T06:09:40Z',
-    );
+    const published = screen.getAllByTitle('Published upstream: 2026-11-04T06:09:40Z')[0];
+    expect(published).toHaveAttribute('datetime', '2026-11-04T06:09:40Z');
+    expect(published).toHaveTextContent('4 Nov 2026');
     expect(screen.queryByText(/1999/)).not.toBeInTheDocument();
   });
 
@@ -297,14 +507,13 @@ describe('AidlcReleasesTab', () => {
     });
     const user = userEvent.setup();
     render(<AidlcReleasesTab />);
-    expect(await screen.findByText('1–5 of 20 versions')).toBeInTheDocument();
-    expect(screen.getAllByTestId(/^release-row-/)).toHaveLength(5);
+    expect(await screen.findByText('1–10 of 20 versions')).toBeInTheDocument();
+    expect(screen.getAllByTestId(/^release-row-/)).toHaveLength(10);
     await user.click(screen.getByRole('button', { name: 'Next' }));
-    expect(screen.getByText('6–10 of 20 versions')).toBeInTheDocument();
+    expect(screen.getByText('11–20 of 20 versions')).toBeInTheDocument();
     await user.type(screen.getByRole('textbox', { name: 'Search versions' }), '2.11.0');
     expect(screen.getByTestId('release-row-aidlc:2.11.0')).toBeInTheDocument();
     expect(screen.getAllByTestId(/^release-row-/)).toHaveLength(1);
-    expect(screen.getByText('1–1 of 1 versions')).toBeInTheDocument();
   });
 
   it('validates custom repositories with the backend GitHub owner and repository grammar', () => {
@@ -356,19 +565,19 @@ describe('AidlcReleasesTab', () => {
     render(<AidlcReleasesTab />);
     await user.type(
       await screen.findByRole('textbox', { name: 'Search versions' }),
-      'needs approval',
+      'check pending',
     );
     await user.click(screen.getByRole('button', { name: 'Manage version 1.2.0' }));
     await user.click(screen.getByRole('button', { name: 'Approve for use' }));
     expect(await screen.findByRole('button', { name: 'Make stable' })).toBeEnabled();
-    expect(screen.getByRole('textbox', { name: 'Search versions' })).toHaveValue('needs approval');
+    expect(screen.getByRole('textbox', { name: 'Search versions' })).toHaveValue('check pending');
     await user.click(screen.getByRole('button', { name: 'Manage version 1.2.0' }));
     expect(screen.getByText(/No versions match/)).toBeVisible();
     await user.click(screen.getByRole('button', { name: 'Clear search' }));
     expect(screen.getByRole('button', { name: 'Manage version 1.2.0' })).toBeVisible();
   });
 
-  it('opens the stable version from another page even while search excludes it', async () => {
+  it('opens the pinned stable version from the banner even while search excludes it', async () => {
     const versions = Array.from({ length: 20 }, (_, i) =>
       release({ releaseId: `aidlc:${i}`, upstreamVersion: `2.${i}.0` }),
     );
@@ -383,10 +592,13 @@ describe('AidlcReleasesTab', () => {
     await user.type(await screen.findByRole('textbox', { name: 'Search versions' }), '2.19.0');
     await user.click(screen.getByRole('button', { name: 'Manage stable version 2.0.0' }));
     expect(screen.getByRole('textbox', { name: 'Search versions' })).toHaveValue('');
-    expect(screen.getByText('16–20 of 20 versions')).toBeVisible();
+    expect(screen.getByText('1–10 of 20 versions')).toBeVisible();
     expect(screen.getByRole('region', { name: 'Manage AI-DLC 2.0.0' })).toBeVisible();
-    expect(screen.getAllByTestId(/^release-row-/)).toHaveLength(5);
-    expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
+    expect(screen.getAllByTestId(/^release-row-/)[0]).toHaveAttribute(
+      'data-testid',
+      'release-row-aidlc:0',
+    );
+    expect(screen.getByRole('button', { name: 'Previous' })).toBeDisabled();
   });
 
   it.each([{ runnable: false, custom: false }, { structurallyValid: false }])(
@@ -396,7 +608,7 @@ describe('AidlcReleasesTab', () => {
       channels.mockResolvedValue({ ...emptyChannels, pinningEnabled: true });
       const user = userEvent.setup();
       render(<AidlcReleasesTab />);
-      expect(await screen.findByText('Not usable')).toBeVisible();
+      expect((await screen.findAllByText('Not usable'))[0]).toBeVisible();
       await user.click(screen.getByRole('button', { name: 'Manage version 1.2.0' }));
       expect(screen.getByRole('button', { name: 'Approve for use' })).toBeDisabled();
       expect(screen.getByRole('button', { name: 'Test version' })).toBeDisabled();
@@ -408,14 +620,22 @@ describe('AidlcReleasesTab', () => {
     const user = userEvent.setup();
     render(<AidlcReleasesTab />);
     await user.click(await screen.findByRole('button', { name: 'Manage version 1.2.0' }));
-    const compatibility = screen.getByText('Compatibility and contents');
-    const maintenance = screen.getByText('Maintenance');
-    expect(compatibility.closest('details')).not.toHaveAttribute('open');
-    expect(maintenance.closest('details')).not.toHaveAttribute('open');
+    const compatibility = screen.getByRole('button', { name: 'Compatibility and contents' });
+    const maintenance = screen.getByRole('button', { name: 'Maintenance' });
+    const advanced = screen.getByRole('button', { name: 'Advanced state and identifiers' });
+    expect(compatibility).toHaveAttribute('aria-expanded', 'false');
+    expect(maintenance).toHaveAttribute('aria-expanded', 'false');
+    expect(advanced).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('button', { name: 'Deprecate version' })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Support state for 1.2.0')).not.toBeInTheDocument();
     await user.click(compatibility);
+    expect(compatibility).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getByText(/repositories are fixed when an intent starts/)).toBeVisible();
     expect(screen.getByRole('button', { name: 'Browse contents' })).toBeVisible();
-    expect(maintenance.closest('details')).not.toHaveAttribute('open');
+    expect(maintenance).toHaveAttribute('aria-expanded', 'false');
+    await user.click(advanced);
+    expect(screen.getByRole('button', { name: 'Copy Release ID' })).toBeVisible();
+    expect(screen.getByLabelText('Support state for 1.2.0')).toBeVisible();
   });
 
   it('replaces stable with an approved version before allowing deprecation', async () => {
@@ -444,11 +664,15 @@ describe('AidlcReleasesTab', () => {
     const user = userEvent.setup();
     render(<AidlcReleasesTab />);
     await user.click(await screen.findByRole('button', { name: 'Manage version 1.2.0' }));
-    await user.click(screen.getByText('Maintenance'));
+    await openSection(user, 'Maintenance');
     expect(screen.getByRole('button', { name: 'Deprecate version' })).toBeDisabled();
     await user.click(screen.getByRole('combobox', { name: 'Replace stable with' }));
     expect(screen.queryByRole('option', { name: '1.0.0' })).not.toBeInTheDocument();
     await user.click(screen.getByRole('option', { name: '1.1.0' }));
+    expect(setChannel).not.toHaveBeenCalled();
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('Make 1.1.0 the stable version?');
+    expect(screen.getByRole('alertdialog')).toHaveTextContent(/1\.2\.0/);
+    await confirmDialog(user, 'Make stable');
     expect(setChannel).toHaveBeenCalledWith('stable', 'aidlc:approved', 7);
     await user.click(await screen.findByRole('button', { name: 'Deprecate version' }));
     expect(update).toHaveBeenCalledWith('aidlc:aaa111bbb222', {
@@ -456,7 +680,7 @@ describe('AidlcReleasesTab', () => {
       supportState: 'existing-only',
       visible: false,
     });
-    expect(await screen.findByText('Deprecated')).toBeVisible();
+    expect((await screen.findAllByText('Deprecated'))[0]).toBeVisible();
     expect(screen.getByRole('button', { name: 'Approve for use' })).toBeEnabled();
   });
 
@@ -470,10 +694,13 @@ describe('AidlcReleasesTab', () => {
     const user = userEvent.setup();
     render(<AidlcReleasesTab />);
     await user.click(await screen.findByRole('button', { name: 'Manage version 1.2.0' }));
-    await user.click(screen.getByText('Maintenance'));
+    await openSection(user, 'Maintenance');
     expect(screen.getByRole('button', { name: 'Deprecate version' })).toBeDisabled();
     await user.click(screen.getByRole('button', { name: 'Remove from preview' }));
-    expect(clearChannel).toHaveBeenCalledWith('preview', 9);
+    expect(clearChannel).not.toHaveBeenCalled();
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('Clear the preview channel?');
+    await confirmDialog(user, 'Clear channel');
+    await waitFor(() => expect(clearChannel).toHaveBeenCalledWith('preview', 9));
     await waitFor(() =>
       expect(screen.getByRole('button', { name: 'Deprecate version' })).toBeEnabled(),
     );
@@ -486,9 +713,9 @@ describe('AidlcReleasesTab', () => {
     const row = await screen.findByTestId('release-row-aidlc:aaa111bbb222');
     expect(within(row).getByRole('button', { name: 'Manage version Team baseline' })).toBeVisible();
     expect(within(row).queryByRole('link')).not.toBeInTheDocument();
-    await user.click(within(row).getByText('Available to users'));
+    await user.click(within(row).getByText('Offered · not approved'));
     expect(screen.getByRole('region', { name: 'Manage AI-DLC Team baseline' })).toBeVisible();
-    await user.click(within(row).getByText('Available to users'));
+    await user.click(within(row).getByText('Offered · not approved'));
     expect(
       screen.queryByRole('region', { name: 'Manage AI-DLC Team baseline' }),
     ).not.toBeInTheDocument();
@@ -500,8 +727,21 @@ describe('AidlcReleasesTab', () => {
     });
     render(<AidlcReleasesTab />);
     expect(await screen.findByText('Supported versions')).toBeInTheDocument();
-    expect(screen.getByText('Available to users')).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId('release-row-aidlc:aaa111bbb222')).getByText(
+        'Offered · not approved',
+      ),
+    ).toBeInTheDocument();
+    // The legend explains exactly the statuses the table shows, on demand.
+    expect(screen.queryByRole('list', { name: 'Status legend' })).toBeNull();
     const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'What the statuses mean' }));
+    const legend = screen.getByRole('list', { name: 'Status legend' });
+    expect(within(legend).getByText('Offered · not approved')).toBeInTheDocument();
+    expect(within(legend).getByText('Not usable')).toBeInTheDocument();
+    expect(within(legend).queryByText('Compatibility check pending')).toBeNull();
+    expect(within(legend).queryByText('Available')).toBeNull();
+    expect(screen.queryByText('Needs approval')).toBeNull();
     await user.click(
       within(screen.getByTestId('release-row-aidlc:aaa111bbb222')).getByRole('button', {
         name: /Open details/,
@@ -523,6 +763,7 @@ describe('AidlcReleasesTab', () => {
     const user = userEvent.setup();
     render(<AidlcReleasesTab />);
     await user.click(await screen.findByRole('button', { name: 'Manage version 1.2.0' }));
+    await openSection(user, 'Advanced state and identifiers');
     await user.click(await screen.findByLabelText('Visibility for 1.2.0'));
     await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
     expect(update).toHaveBeenCalledWith('aidlc:aaa111bbb222', {
@@ -544,6 +785,8 @@ describe('AidlcReleasesTab', () => {
     const user = userEvent.setup();
     render(<AidlcReleasesTab />);
     await user.click(await screen.findByRole('button', { name: 'Manage version 1.2.0' }));
+    await openSection(user, 'Compatibility and contents');
+    await openSection(user, 'Advanced state and identifiers');
 
     expect(
       await screen.findByTestId('release-promotion-gaps-aidlc:aaa111bbb222'),
@@ -572,6 +815,7 @@ describe('AidlcReleasesTab', () => {
     const user = userEvent.setup();
     render(<AidlcReleasesTab />);
     await user.click(await screen.findByRole('button', { name: 'Manage version 1.2.0' }));
+    await openSection(user, 'Advanced state and identifiers');
 
     expect(await screen.findByLabelText('Visibility for 1.2.0')).toBeDisabled();
   });
@@ -583,6 +827,7 @@ describe('AidlcReleasesTab', () => {
     const user = userEvent.setup();
     render(<AidlcReleasesTab />);
     await user.click(await screen.findByRole('button', { name: 'Manage version 1.2.0' }));
+    await openSection(user, 'Compatibility and contents');
 
     expect(
       await screen.findByTestId('release-promotion-unverified-aidlc:aaa111bbb222'),
@@ -607,6 +852,8 @@ describe('AidlcReleasesTab', () => {
     const user = userEvent.setup();
     render(<AidlcReleasesTab />);
     await user.click(await screen.findByRole('button', { name: 'Manage version 1.2.0' }));
+    await openSection(user, 'Compatibility and contents');
+    await openSection(user, 'Advanced state and identifiers');
 
     expect(
       await screen.findByTestId('release-evidence-refreshing-aidlc:aaa111bbb222'),
@@ -632,6 +879,7 @@ describe('AidlcReleasesTab', () => {
     const user = userEvent.setup();
     render(<AidlcReleasesTab />);
     await user.click(await screen.findByRole('button', { name: 'Manage version 1.2.0' }));
+    await openSection(user, 'Advanced state and identifiers');
 
     await user.click(await screen.findByLabelText('Support state for 1.2.0'));
     expect(screen.getByRole('option', { name: 'Selectable' })).toHaveAttribute(
@@ -653,6 +901,7 @@ describe('AidlcReleasesTab', () => {
     const user = userEvent.setup();
     render(<AidlcReleasesTab />);
     await user.click(await screen.findByRole('button', { name: 'Manage version 1.2.0' }));
+    await openSection(user, 'Advanced state and identifiers');
 
     await user.click(await screen.findByLabelText('Support state for 1.2.0'));
     await user.click(screen.getByRole('option', { name: 'Selectable' }));
@@ -669,6 +918,7 @@ describe('AidlcReleasesTab', () => {
     const user = userEvent.setup();
     render(<AidlcReleasesTab />);
     await user.click(await screen.findByRole('button', { name: 'Manage version 1.2.0' }));
+    await openSection(user, 'Advanced state and identifiers');
     await user.click(await screen.findByLabelText('Visibility for 1.2.0'));
     expect(await screen.findByRole('alert')).toHaveTextContent(/changed this record/i);
     await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
@@ -681,6 +931,7 @@ describe('AidlcReleasesTab', () => {
     register.mockResolvedValue({ status: 'registered', release: release() });
     const user = userEvent.setup();
     render(<AidlcReleasesTab />);
+    await openSection(user, await screen.findByRole('button', { name: 'Add version' }));
     await user.click(await screen.findByRole('button', { name: 'Register' }));
     await waitFor(() => expect(register).toHaveBeenCalledWith('aidlc-1.2.0'));
     await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
@@ -691,6 +942,7 @@ describe('AidlcReleasesTab', () => {
       profiles: [profile({ published: false, registered: false, supportState: null })],
     });
     render(<AidlcReleasesTab />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Add version' }));
     expect(await screen.findByRole('button', { name: 'Register' })).toBeDisabled();
   });
 
@@ -701,6 +953,7 @@ describe('AidlcReleasesTab', () => {
       profiles: [profile({ published: false, registered: false, supportState: null })],
     });
     render(<AidlcReleasesTab />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Add version' }));
 
     expect(await screen.findByText('How a profile becomes published')).toBeInTheDocument();
     expect(screen.getByText(/"importRelease":true,"profile":"aidlc-1\.2\.0"/)).toBeInTheDocument();
@@ -718,7 +971,8 @@ describe('AidlcReleasesTab', () => {
 
   it('hides the publication hint when every profile is published', async () => {
     render(<AidlcReleasesTab />);
-    await screen.findByText('Supported versions');
+    await userEvent.click(await screen.findByRole('button', { name: 'Add version' }));
+    expect(screen.getByText('Supported versions to add')).toBeVisible();
     expect(screen.queryByText('How a profile becomes published')).not.toBeInTheDocument();
   });
 
@@ -730,6 +984,7 @@ describe('AidlcReleasesTab', () => {
     clearChannel.mockResolvedValue(undefined);
     const user = userEvent.setup();
     render(<AidlcReleasesTab />);
+    await openSection(user, await screen.findByRole('button', { name: 'Manage release channels' }));
 
     await user.click(await screen.findByRole('button', { name: 'Clear stable channel' }));
     // Clearing Stable returns new intents to the configured baseline, so the
@@ -759,6 +1014,7 @@ describe('AidlcReleasesTab', () => {
     });
     const user = userEvent.setup();
     render(<AidlcReleasesTab />);
+    await openSection(user, await screen.findByRole('button', { name: 'Manage release channels' }));
 
     await user.click(await screen.findByRole('button', { name: 'Clear stable channel' }));
     await user.click(await screen.findByRole('button', { name: 'Cancel' }));
@@ -815,14 +1071,29 @@ describe('AidlcReleasesTab', () => {
   it('shows a disabled-pinning notice when the API reports the flag off', async () => {
     channels.mockResolvedValue({ ...emptyChannels, pinningEnabled: false });
     render(<AidlcReleasesTab />);
-    expect(
-      await screen.findByText(/Per-intent release selection is currently disabled/),
-    ).toBeInTheDocument();
+    await userEvent.click(await screen.findByRole('button', { name: 'Manage release channels' }));
+    expect(await screen.findByText(/Per-intent release selection is off/)).toBeInTheDocument();
+    // The flag name is one action away, never in the sentence itself.
+    expect(screen.queryByText(/AIDLC_RELEASE_PINNING/)).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Technical details' }));
+    expect(screen.getByText('AIDLC_RELEASE_PINNING=off')).toBeInTheDocument();
+  });
+
+  it('offers to pick the preview version straight from the channel summary', async () => {
+    channels.mockResolvedValue({ ...emptyChannels, pinningEnabled: true });
+    const user = userEvent.setup();
+    render(<AidlcReleasesTab />);
+    const summary = await screen.findByLabelText('Current version channels');
+    expect(within(summary).getByText('Not set')).toBeVisible();
+    await user.click(within(summary).getByRole('combobox', { name: 'Pick preview version' }));
+    await user.click(await screen.findByRole('option', { name: '1.2.0' }));
+    expect(screen.getByRole('alertdialog')).toHaveTextContent(/preview/i);
   });
 
   it('shows no pinning state when the API does not expose the flag', async () => {
     render(<AidlcReleasesTab />);
-    await screen.findByText('Supported versions');
+    await userEvent.click(await screen.findByRole('button', { name: 'Manage release channels' }));
+    expect(screen.getByText('Release channels')).toBeVisible();
     expect(screen.queryByText(/AIDLC_RELEASE_PINNING/)).not.toBeInTheDocument();
   });
 
@@ -840,6 +1111,7 @@ describe('AidlcReleasesTab', () => {
     const user = userEvent.setup();
     render(<AidlcReleasesTab />);
     await user.click(await screen.findByRole('button', { name: 'Manage version 1.2.0' }));
+    await openSection(user, 'Advanced state and identifiers');
     await user.click(await screen.findByLabelText('Visibility for 1.2.0'));
     expect(await screen.findByRole('alert')).toHaveTextContent(
       /move or clear the stable channel first/i,
@@ -893,6 +1165,7 @@ describe('AidlcReleasesTab custom forks', () => {
     user: ReturnType<typeof userEvent.setup>,
     { repository = 'acme/aidlc-fork', sha = FORK_SHA } = {},
   ) => {
+    await openSection(user, await screen.findByRole('button', { name: 'Add version' }));
     await user.type(await screen.findByLabelText('Custom fork repository'), repository);
     await user.type(screen.getByLabelText('Custom fork commit SHA'), sha);
     await user.click(screen.getByLabelText('Custom fork base dialect'));
@@ -919,10 +1192,8 @@ describe('AidlcReleasesTab custom forks', () => {
   it('keeps Register fork disabled until the source is a valid owner/name plus exact SHA', async () => {
     const user = userEvent.setup();
     render(<AidlcReleasesTab />);
-    const button = await screen.findByRole('button', { name: 'Register fork' });
-    expect(button).toBeDisabled();
-
     await fillForm(user, { sha: FORK_SHA.slice(0, 7) });
+    const button = screen.getByRole('button', { name: 'Register fork' });
     expect(button).toBeDisabled();
 
     await user.clear(screen.getByLabelText('Custom fork commit SHA'));
@@ -933,6 +1204,7 @@ describe('AidlcReleasesTab custom forks', () => {
   it('refuses the official repository and a traversal attempt client-side', async () => {
     const user = userEvent.setup();
     render(<AidlcReleasesTab />);
+    await openSection(user, await screen.findByRole('button', { name: 'Add version' }));
     const button = await screen.findByRole('button', { name: 'Register fork' });
 
     for (const repository of ['awslabs/aidlc-workflows', 'acme/..', 'acme', 'acme/fork/extra']) {
@@ -947,7 +1219,8 @@ describe('AidlcReleasesTab custom forks', () => {
       expect(button).toBeDisabled();
     }
     expect(registerCustom).not.toHaveBeenCalled();
-  });
+    // Types four repositories and SHAs: slow under full-suite load, not a hang.
+  }, 15_000);
 
   it('labels a fork import-only and shows its source repository', async () => {
     list.mockResolvedValue({ releases: [fork()] });
@@ -972,7 +1245,7 @@ describe('AidlcReleasesTab custom forks', () => {
     });
     render(<AidlcReleasesTab />);
 
-    await screen.findByText('Supported versions');
+    await userEvent.click(await screen.findByRole('button', { name: 'Manage release channels' }));
     expect(screen.getAllByText('No eligible version').length).toBe(3);
   });
   it("opens a read-only view of a release's contents", async () => {

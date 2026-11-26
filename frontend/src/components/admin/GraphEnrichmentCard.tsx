@@ -8,87 +8,43 @@
 // the NEXT intent — never a run mid-flight. Usefulness is measurable in the
 // intent Audit view (enrichment token spend vs. compact-read adoption).
 
-import { useEffect, useState } from 'react';
 import { Sparkles } from 'lucide-react';
-import { Switch } from '@/components/ui/switch';
-import { Skeleton } from '@/components/ui/skeleton';
-import { agentsService } from '@/services/agents';
-import { SettingsCard } from '@/components/settings/SettingsCard';
-import { SaveStatusButton, type SaveResult } from '@/components/settings/SaveStatusButton';
+import { AgentToggleCard } from './AgentToggleCard';
 
-type Mode = 'off' | 'llm';
+export type GraphEnrichmentMode = 'off' | 'llm';
 
-export function GraphEnrichmentCard() {
-  const [savedMode, setSavedMode] = useState<Mode>('off');
-  const [mode, setMode] = useState<Mode>('off');
-  const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [saveResult, setSaveResult] = useState<SaveResult>(null);
+export const GRAPH_ENRICHMENT_DEFAULT: GraphEnrichmentMode = 'off';
 
-  useEffect(() => {
-    agentsService
-      .getSettings()
-      .then((s) => {
-        const value: Mode = s.deriveEnrichment === 'llm' ? 'llm' : 'off';
-        setSavedMode(value);
-        setMode(value);
-      })
-      .catch((e) => console.error('Failed to load agent settings:', e))
-      .finally(() => setLoading(false));
-  }, []);
+export const graphEnrichmentSummary = (mode: GraphEnrichmentMode) =>
+  mode === 'llm' ? 'On' : 'Off';
 
-  const save = async () => {
-    setSaving(true);
-    setSaveResult(null);
-    try {
-      await agentsService.updateSettings({ deriveEnrichment: mode });
-      setSavedMode(mode);
-      setSaveResult('saved');
-    } catch (e) {
-      console.error('Failed to save graph enrichment mode:', e);
-      setSaveResult('error');
-    } finally {
-      setSaving(false);
-      setTimeout(() => setSaveResult((prev) => (prev === 'saved' ? null : prev)), 4000);
-    }
-  };
+interface Props {
+  value: GraphEnrichmentMode;
+  onChange: (value: GraphEnrichmentMode) => void;
+  disabled?: boolean;
+  defaultOpen: boolean;
+}
 
+export function GraphEnrichmentCard({ value, onChange, disabled, defaultOpen }: Props) {
   return (
-    <SettingsCard
+    <AgentToggleCard
       icon={<Sparkles />}
-      title="Graph Enrichment"
+      title="Graph enrichment"
+      summary={graphEnrichmentSummary(value)}
       description="Optional LLM summaries (gist + key claims) on derived graph nodes, generated after each approved artifact."
-    >
-      {loading ? (
-        <Skeleton className="h-9 w-full" />
-      ) : (
-        <div className="space-y-4">
-          <div className="flex items-start justify-between gap-4">
-            <div className="space-y-1">
-              <label htmlFor="graph-enrichment-switch" className="text-xs font-medium">
-                LLM summaries on derived artifacts
-              </label>
-              <p className="text-[11px] text-muted-foreground">
-                One bounded call per approved artifact via the configured agent CLI — adds model
-                cost, never changes graph topology. Applies to intents created after saving; spend
-                and impact show up in each intent&apos;s Audit view.
-              </p>
-            </div>
-            <Switch
-              id="graph-enrichment-switch"
-              checked={mode === 'llm'}
-              onCheckedChange={(checked) => setMode(checked ? 'llm' : 'off')}
-            />
-          </div>
-          <SaveStatusButton
-            onClick={save}
-            disabled={mode === savedMode}
-            saving={saving}
-            label="Save Enrichment"
-            result={saveResult}
-          />
-        </div>
-      )}
-    </SettingsCard>
+      switchId="graph-enrichment-switch"
+      switchLabel="LLM summaries on derived artifacts"
+      help={
+        <>
+          One bounded call per approved artifact via the configured agent CLI — adds model cost,
+          never changes graph topology. Applies to intents created after saving; spend and impact
+          show up in each intent&apos;s Audit view.
+        </>
+      }
+      checked={value === 'llm'}
+      onCheckedChange={(checked) => onChange(checked ? 'llm' : 'off')}
+      disabled={disabled}
+      defaultOpen={defaultOpen}
+    />
   );
 }

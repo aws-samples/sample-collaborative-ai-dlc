@@ -3,7 +3,7 @@
 // visibility, and point the stable/candidate/preview channels. Selection-only:
 // nothing here changes what an already-pinned intent runs.
 
-import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState, type ComponentProps } from 'react';
 import {
   Check,
   Copy,
@@ -25,6 +25,7 @@ import {
   type AidlcRelease,
   type RegistrableProfile,
   type ReleaseChannelName,
+  type ReleaseChannelPointer,
   type ReleaseChannels,
   type ReleaseSupportState,
 } from '@/services/aidlcReleases';
@@ -37,7 +38,9 @@ import {
   DialogTitle,
   DialogDescription,
 } from '@/components/ui/dialog';
+import { RefreshIndicator } from '@/components/settings/RefreshIndicator';
 import { SettingsCard } from '@/components/settings/SettingsCard';
+import { useSettingsQuery } from '@/components/settings/useSettingsQuery';
 import { ReleaseContentsDialog } from '@/components/releases/ReleaseContentsDialog';
 import {
   AlertDialog,
@@ -49,11 +52,17 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
+import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Disclosure } from '@/components/ui/disclosure';
+import { ErrorState } from '@/components/ui/empty-state';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
+import { TechnicalDetails } from '@/components/ui/technical-details';
+import { aidlcChannelsQuery, aidlcProfilesQuery, aidlcReleasesQuery } from '@/lib/settingsQueries';
+import { formatAbsolute } from '@/lib/timeAgo';
 import {
   Select,
   SelectContent,
@@ -63,6 +72,18 @@ import {
 } from '@/components/ui/select';
 
 const CHANNELS: ReleaseChannelName[] = ['stable', 'candidate', 'preview'];
+// Order of the channel banner and of the rows pinned at the top of the table.
+const PINNED_CHANNELS: ReleaseChannelName[] = ['stable', 'preview', 'candidate'];
+const CHANNEL_TITLE: Record<ReleaseChannelName, string> = {
+  stable: 'Stable',
+  candidate: 'Candidate',
+  preview: 'Preview',
+};
+const CHANNEL_ACTION: Record<ReleaseChannelName, string> = {
+  stable: 'Make stable',
+  candidate: 'Use as candidate',
+  preview: 'Use as preview',
+};
 
 // Mirrors the backend grammar (lambda/shared/aidlc-custom-source.js): a fork is
 // identified by exactly `owner/name` on GitHub, or `gitlab:<namespace>/<project>`
@@ -134,7 +155,11 @@ const republishCommand = (profileId: string, importerRevision: number) =>
 
 const OPERATOR_RUNBOOK_PATH = 'docs/concepts/aidlc-release-compatibility.md';
 
-const PAGE_SIZE = 5;
+// Ten per page, but a registry of up to twelve versions is one screen: paging
+// two or three rows would hide more than it saves.
+const PAGE_SIZE = 10;
+const SHOW_ALL_UP_TO = 12;
+const pageSizeFor = (total: number) => (total <= SHOW_ALL_UP_TO ? Math.max(total, 1) : PAGE_SIZE);
 
 function unusableReason(release: AidlcRelease) {
   if (release.structurallyValid === false)
@@ -154,21 +179,53 @@ function versionStatus(release: AidlcRelease, channels: ReleaseChannels | null) 
   return release.importerStale && status !== 'Not usable' ? `${status} · Upgrade needed` : status;
 }
 
+// Two facts describe a usable version: whether an admin approved it (the
+// compatibility check passed) and whether users can pick it for new intents.
+// Every label names the fact that is missing, so no two read as synonyms. The
+// legend shows only the statuses the table currently renders.
+const STATUS_LEGEND: Readonly<Record<string, string>> = {
+  Stable: 'The default for new intents.',
+  Preview: 'Offered to users who opt in; not the default.',
+  Candidate: 'Offered to users who opt in; not the default.',
+  Available: 'Approved and offered to users.',
+  'Approved · not offered': 'Checked and approved, hidden from users.',
+  'Offered · not approved': 'Users can pick it; compatibility not approved.',
+  'Compatibility check pending': 'Approve to run the check and offer it.',
+  'Compatibility issue': 'Some platform values are not honoured by this version.',
+  Deprecated: 'Existing intents only; not offered for new ones.',
+  'Not usable': 'Cannot run on this platform.',
+};
+
+// A row's status is one legend key, or channel titles joined with " · ".
+const legendEntries = (statuses: Iterable<string>) =>
+  [...new Set(statuses)]
+    .map((status) => status.replace(/ · Upgrade needed$/, ''))
+    .flatMap((status) => (status in STATUS_LEGEND ? [status] : status.split(' · ')))
+    .filter((status, index, all) => all.indexOf(status) === index && status in STATUS_LEGEND)
+    .map((status) => ({ status, meaning: STATUS_LEGEND[status] }));
+
 function baseVersionStatus(release: AidlcRelease, channels: ReleaseChannels | null) {
   if (unusableReason(release)) return 'Not usable';
   if (!release.fidelityEvidenceStale && release.unhonouredValues?.length)
     return 'Compatibility issue';
   if (release.supportState === 'existing-only') return 'Deprecated';
-  if (!release.visible && release.supportState === 'certified') return 'Approved · hidden';
+  if (!release.visible && release.supportState === 'certified') return 'Approved · not offered';
   if (isReleaseSelectable(release)) {
     const assigned = CHANNELS.filter(
       (channel) => channels?.[channel]?.releaseId === release.releaseId,
     );
-    if (assigned.length)
-      return assigned.map((channel) => channel[0].toUpperCase() + channel.slice(1)).join(' · ');
-    return release.supportState === 'certified' ? 'Approved' : 'Available to users';
+    if (assigned.length) return assigned.map((channel) => CHANNEL_TITLE[channel]).join(' · ');
+    return release.supportState === 'certified' ? 'Available' : 'Offered · not approved';
   }
-  return 'Needs approval';
+  return 'Compatibility check pending';
+}
+
+type StatusBadgeVariant = NonNullable<ComponentProps<typeof Badge>['variant']>;
+function statusBadgeVariant(status: string): StatusBadgeVariant {
+  if (status.startsWith('Stable')) return 'default';
+  if (status === 'Compatibility issue' || status.includes('Upgrade needed')) return 'warning';
+  if (status === 'Not usable' || status === 'Deprecated') return 'outline';
+  return 'secondary';
 }
 
 function sourceMetadata(release: AidlcRelease, profiles: RegistrableProfile[]) {
@@ -199,15 +256,16 @@ function sourceMetadata(release: AidlcRelease, profiles: RegistrableProfile[]) {
 function UpstreamDate({ date }: { date: string }) {
   return (
     <time dateTime={date} title={'Published upstream: ' + date}>
-      {new Date(date).toLocaleDateString(undefined, {
-        day: 'numeric',
-        month: 'short',
-        year: 'numeric',
-        timeZone: 'UTC',
-      })}
+      {formatAbsolute(date, { includeTime: false, timeZone: 'UTC' })}
     </time>
   );
 }
+
+const RELEASES = aidlcReleasesQuery();
+const CHANNELS_QUERY = aidlcChannelsQuery();
+const PROFILES = aidlcProfilesQuery();
+const NO_RELEASES: AidlcRelease[] = [];
+const NO_PROFILES: RegistrableProfile[] = [];
 
 export function AidlcReleasesTab() {
   const [selectedReleaseId, setSelectedReleaseId] = useState<string | null>(null);
@@ -220,14 +278,27 @@ export function AidlcReleasesTab() {
     setError(null);
     setSelectedReleaseId((current) => (current === releaseId ? null : releaseId));
     let index = matchingReleases.findIndex((release) => release.releaseId === releaseId);
+    let total = matchingReleases.length;
     if (index < 0) {
       setSearch('');
       index = sortedReleases.findIndex((release) => release.releaseId === releaseId);
+      total = sortedReleases.length;
     }
-    setPage(Math.max(0, Math.floor(index / PAGE_SIZE)));
+    setPage(Math.max(0, Math.floor(index / pageSizeFor(total))));
   };
 
-  const [releases, setReleases] = useState<AidlcRelease[]>([]);
+  // Channels and the release list gate the tab; profiles (seconds to compute)
+  // only feed "Add version" and fill in on their own.
+  const releasesQuery = useSettingsQuery(RELEASES);
+  const channelsQuery = useSettingsQuery(CHANNELS_QUERY);
+  const profilesQuery = useSettingsQuery(PROFILES);
+  const releases = releasesQuery.data?.releases ?? NO_RELEASES;
+  const { setData: patchReleaseList } = releasesQuery;
+  const setReleases = useCallback(
+    (update: (previous: AidlcRelease[]) => AidlcRelease[]) =>
+      patchReleaseList((list) => ({ ...list, releases: update(list.releases) })),
+    [patchReleaseList],
+  );
   const [testRelease, setTestRelease] = useState<AidlcRelease | null>(null);
   const [contentsReleaseId, setContentsReleaseId] = useState<string | null>(null);
   const [testProjects, setTestProjects] = useState<Project[]>([]);
@@ -256,11 +327,16 @@ export function AidlcReleasesTab() {
       cancelled = true;
     };
   }, [testRelease]);
-  const [channels, setChannels] = useState<ReleaseChannels | null>(null);
-  const [profiles, setProfiles] = useState<RegistrableProfile[]>([]);
-  const [currentImporterRevision, setCurrentImporterRevision] = useState<number | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [loadFailed, setLoadFailed] = useState(false);
+  const channels = channelsQuery.data ?? null;
+  const { setData: patchChannels } = channelsQuery;
+  const setChannels = (update: (previous: ReleaseChannels) => ReleaseChannels) =>
+    patchChannels(update);
+  const profiles = profilesQuery.data?.profiles ?? NO_PROFILES;
+  const currentImporterRevision = releasesQuery.data?.currentImporterRevision ?? null;
+  const loading = releasesQuery.loading || channelsQuery.loading;
+  const loadError =
+    (!releasesQuery.data && releasesQuery.error) || (!channelsQuery.data && channelsQuery.error);
+  const loadFailed = !loading && Boolean(loadError);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
@@ -269,6 +345,19 @@ export function AidlcReleasesTab() {
   const [customSha, setCustomSha] = useState('');
   const [customBaseProfile, setCustomBaseProfile] = useState('');
   const [pendingClearChannel, setPendingClearChannel] = useState<ReleaseChannelName | null>(null);
+  // Pointing a channel at a version changes what every NEW intent on that
+  // channel runs (Stable: every new intent by default), so it is confirmed
+  // with the replaced version named, then kept reversible for one step.
+  const [pendingChannelChange, setPendingChannelChange] = useState<{
+    channel: ReleaseChannelName;
+    releaseId: string;
+  } | null>(null);
+  const [lastChannelChange, setLastChannelChange] = useState<{
+    channel: ReleaseChannelName;
+    previous: ReleaseChannelPointer | null;
+    next: ReleaseChannelPointer;
+    undone: boolean;
+  } | null>(null);
   // A closure upgrade changes what every NEW intent on this release runs, so it
   // is confirmed like a channel clear rather than fired on one click.
   const [pendingUpgrade, setPendingUpgrade] = useState<{
@@ -276,38 +365,26 @@ export function AidlcReleasesTab() {
     importerRevision: number;
   } | null>(null);
 
+  // After a mutation: the authoritative registry state. Profiles refresh in
+  // the background and never fail the mutation.
+  const { reload: reloadReleases } = releasesQuery;
+  const { reload: reloadChannels } = channelsQuery;
+  const { reload: reloadProfiles } = profilesQuery;
   const refetch = useCallback(async () => {
-    const [releasesRes, channelsRes, profilesRes] = await Promise.all([
-      aidlcReleasesService.list(),
-      aidlcReleasesService.channels(),
-      aidlcReleasesService.profiles(),
-    ]);
-    setReleases(releasesRes.releases);
-    setCurrentImporterRevision(releasesRes.currentImporterRevision ?? null);
-    setChannels(channelsRes);
-    setProfiles(profilesRes.profiles);
+    void reloadProfiles();
+    const [releasesRes, channelsRes] = await Promise.all([reloadReleases(), reloadChannels()]);
+    if (!releasesRes || !channelsRes) throw new Error('Failed to load the registry');
     setNoteDrafts({});
-  }, []);
+  }, [reloadChannels, reloadProfiles, reloadReleases]);
 
-  // Initial load and the load-failure Retry share this path. A failed load
-  // leaves the registry state unknown, so the render below shows the error
-  // alone — never the "No release registered yet" empty states, which would
-  // read as an authoritative (and wrong) answer.
-  const load = useCallback(() => {
-    setLoading(true);
-    setLoadFailed(false);
+  // The load-failure Retry. A failed load leaves the registry state unknown,
+  // so the render below shows the error alone — never the "No release
+  // registered yet" empty states, which would read as an authoritative (and
+  // wrong) answer.
+  const load = () => {
     setError(null);
-    return refetch()
-      .catch((e) => {
-        setLoadFailed(true);
-        setError(e instanceof Error ? e.message : 'Failed to load the registry');
-      })
-      .finally(() => setLoading(false));
-  }, [refetch]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
+    void refetch().catch(() => undefined);
+  };
 
   useEffect(() => {
     if (busy || !mutationTrigger.current) return;
@@ -341,6 +418,7 @@ export function AidlcReleasesTab() {
           );
         } else {
           setError(CONFLICT_MESSAGE);
+          setLastChannelChange(null);
           await refetch().catch(() => {});
         }
       } else if (e instanceof ApiError && e.body?.code === 'release_capability_unhandled') {
@@ -436,7 +514,35 @@ export function AidlcReleasesTab() {
         pointer?.revision ?? null,
       );
       setChannels((prev) => (prev ? { ...prev, [channel]: next } : prev));
+      setLastChannelChange({ channel, previous: pointer, next, undone: false });
     });
+
+  const requestChannelChange = (channel: ReleaseChannelName, releaseId: string) => {
+    if (channels?.[channel]?.releaseId === releaseId) return;
+    setPendingChannelChange({ channel, releaseId });
+  };
+
+  // Undo is the inverse write with the revision the change returned: the
+  // previous pointer is set again, or the channel is cleared when the change
+  // was its first assignment. Nothing is replayed from a cache.
+  const undoChannelChange = () => {
+    const change = lastChannelChange;
+    if (!change || change.undone) return;
+    return runMutation(`channel:${change.channel}`, async () => {
+      if (change.previous) {
+        const { channel: restored } = await aidlcReleasesService.setChannel(
+          change.channel,
+          change.previous.releaseId,
+          change.next.revision,
+        );
+        setChannels((prev) => (prev ? { ...prev, [change.channel]: restored } : prev));
+      } else {
+        await aidlcReleasesService.clearChannel(change.channel, change.next.revision);
+        setChannels((prev) => (prev ? { ...prev, [change.channel]: null } : prev));
+      }
+      setLastChannelChange({ ...change, undone: true });
+    });
+  };
 
   // Clearing Stable changes which version new intents use: they return to the
   // configured platform baseline. Existing pins remain unchanged.
@@ -446,6 +552,7 @@ export function AidlcReleasesTab() {
     return runMutation(`channel:${channel}`, async () => {
       await aidlcReleasesService.clearChannel(channel, pointer.revision);
       setChannels((prev) => (prev ? { ...prev, [channel]: null } : prev));
+      setLastChannelChange(null);
     });
   };
 
@@ -454,9 +561,47 @@ export function AidlcReleasesTab() {
     setPendingClearChannel(channel);
   };
 
+  const versionNamed = (releaseId: string | undefined) => {
+    if (!releaseId) return null;
+    const release = releases.find((row) => row.releaseId === releaseId);
+    return release ? releaseLabel(release) : releaseId;
+  };
+
+  const channelChangeTitle = (change: NonNullable<typeof lastChannelChange>) => {
+    const title = CHANNEL_TITLE[change.channel];
+    if (!change.undone)
+      return `${versionNamed(change.next.releaseId)} is now the ${title.toLowerCase()} version`;
+    return change.previous
+      ? `${title} version restored to ${versionNamed(change.previous.releaseId)}`
+      : `${title} version cleared again`;
+  };
+
+  const channelChangeConsequence = ({
+    channel,
+    releaseId,
+  }: NonNullable<typeof pendingChannelChange>) => {
+    const next = versionNamed(releaseId);
+    const current = versionNamed(channels?.[channel]?.releaseId);
+    if (channel === 'stable')
+      return `New intents will start on ${next} by default; today they start on ${current ?? 'the platform default'}. Existing intents keep their version.`;
+    const title = CHANNEL_TITLE[channel];
+    return `New intents will be able to opt in to ${next} as ${title}${current ? `, replacing ${current}` : ` (${title} is not set today)`}. The default (Stable) does not change, and existing intents keep their version.`;
+  };
+
   const selectedRelease =
     releases.find((release) => release.releaseId === selectedReleaseId) ?? null;
+  // Versions a channel points at come first (Stable, Preview, Candidate): the
+  // version in use is the first answer, whatever its number. The rest is newest
+  // first, custom forks last.
+  const pinnedRank = (release: AidlcRelease) => {
+    const index = PINNED_CHANNELS.findIndex(
+      (channel) => channels?.[channel]?.releaseId === release.releaseId,
+    );
+    return index < 0 ? PINNED_CHANNELS.length : index;
+  };
   const sortedReleases = releases.toSorted((left, right) => {
+    const rank = pinnedRank(left) - pinnedRank(right);
+    if (rank !== 0) return rank;
     const leftCustom = left.releaseId.startsWith('aidlc-custom:');
     const rightCustom = right.releaseId.startsWith('aidlc-custom:');
     if (leftCustom !== rightCustom) return leftCustom ? 1 : -1;
@@ -477,13 +622,15 @@ export function AidlcReleasesTab() {
         .toLowerCase()
         .includes(search.trim().toLowerCase()),
   );
+  const pageSize = pageSizeFor(matchingReleases.length);
+  const paginated = matchingReleases.length > pageSize;
   const currentPage = Math.min(
     page,
-    Math.max(0, Math.ceil(matchingReleases.length / PAGE_SIZE) - 1),
+    Math.max(0, Math.ceil(matchingReleases.length / pageSize) - 1),
   );
   const visibleReleases = matchingReleases.slice(
-    currentPage * PAGE_SIZE,
-    (currentPage + 1) * PAGE_SIZE,
+    currentPage * pageSize,
+    (currentPage + 1) * pageSize,
   );
   const offerable = releases.filter(isReleaseSelectable);
   const channelOptions = (channel: ReleaseChannelName) =>
@@ -499,6 +646,15 @@ export function AidlcReleasesTab() {
     );
   const pinningEnabled = channels?.pinningEnabled;
   const unpublishedProfiles = profiles.filter((profile) => !profile.published);
+  // A pointer whose target no longer exists or is no longer selectable: new
+  // intents cannot follow that channel, so it is said before the table.
+  const isStalePointer = (channel: ReleaseChannelName) => {
+    const pointer = channels?.[channel] ?? null;
+    if (!pointer) return false;
+    const pointed = releases.find((r) => r.releaseId === pointer.releaseId);
+    return !pointed || !isReleaseSelectable(pointed);
+  };
+  const staleChannels = PINNED_CHANNELS.filter(isStalePointer);
 
   const handleCopyPublishCommand = async (profileId: string) => {
     await navigator.clipboard.writeText(publishCommand(profileId));
@@ -533,6 +689,10 @@ export function AidlcReleasesTab() {
     const canMakeStable =
       isReleaseSelectable(release) &&
       (release.supportState === 'certified' || profile?.currentPlatformBaseline);
+    // The version new intents already run: approving, offering or previewing it
+    // cannot apply, so the row states the fact instead of offering them.
+    const isCurrentDefault = channels?.stable?.releaseId === release.releaseId;
+    const approved = release.supportState === 'certified';
     return (
       <div
         ref={versionDetails}
@@ -548,13 +708,62 @@ export function AidlcReleasesTab() {
         )}
         {cannotUse && <p className="text-sm text-muted-foreground">{cannotUse}</p>}
         {promotionGaps.length > 0 && (
-          <p role="status" className="text-sm text-amber-700 dark:text-amber-400">
+          <p role="status" className="text-sm text-warning-fg">
             Compatibility issues prevent use. See Compatibility and contents for the unsupported
             behavior.
           </p>
         )}
+        {release.importerStale && currentImporterRevision !== null && (
+          <Alert
+            tone="warning"
+            title="Upgrade needed for new intents"
+            data-testid={`release-stale-${release.releaseId}`}
+          >
+            <p className="text-xs text-muted-foreground">
+              This closure was imported by importer revision {release.importerRevision}; the
+              platform now imports revision {currentImporterRevision}. New intents created on it
+              miss methodology fields newer mappers read. Upgrading only changes what NEW intents
+              pin — existing intents keep their closure.
+            </p>
+            {!upgradePublished && (
+              <>
+                <p className="text-xs text-muted-foreground">
+                  Publish the revision {currentImporterRevision} closure first:
+                </p>
+                <code className="block break-all rounded bg-muted px-2 py-1 font-mono text-2xs text-foreground">
+                  {republishCommand(release.profileId, currentImporterRevision)}
+                </code>
+              </>
+            )}
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="mt-1 gap-1.5"
+              disabled={rowBusy || !upgradePublished}
+              onClick={() =>
+                setPendingUpgrade({
+                  release,
+                  importerRevision: currentImporterRevision,
+                })
+              }
+              aria-label={`Upgrade closure for ${releaseLabel(release)}`}
+            >
+              <RefreshCw className="h-3 w-3" />
+              Upgrade closure
+            </Button>
+          </Alert>
+        )}
+        {isCurrentDefault && (
+          <p role="status" className="text-sm">
+            <span className="font-medium">Current default.</span>{' '}
+            <span className="text-muted-foreground">
+              New intents start on this version. Existing intents keep their version.
+            </span>
+          </p>
+        )}
         <div className="space-y-3">
-          {(release.supportState !== 'certified' || !release.visible) && (
+          {!isCurrentDefault && !approved && (
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
               <Button
                 size="sm"
@@ -570,14 +779,28 @@ export function AidlcReleasesTab() {
               </p>
             </div>
           )}
-          {canMakeStable && channels?.stable?.releaseId !== release.releaseId && (
+          {!isCurrentDefault && approved && !release.visible && (
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+              <Button
+                size="sm"
+                disabled={rowBusy || promotionGaps.length > 0 || !!cannotUse}
+                onClick={() => void patchRelease(release, { visible: true })}
+              >
+                Offer to users
+              </Button>
+              <p className="text-xs text-muted-foreground">
+                Already approved. Let users choose this version for new intents.
+              </p>
+            </div>
+          )}
+          {canMakeStable && !isCurrentDefault && (
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
               <Button
                 size="sm"
                 disabled={
                   rowBusy || pinningEnabled !== true || promotionGaps.length > 0 || !!cannotUse
                 }
-                onClick={() => void setChannelPointer('stable', release.releaseId)}
+                onClick={() => requestChannelChange('stable', release.releaseId)}
               >
                 Make stable
               </Button>
@@ -586,23 +809,25 @@ export function AidlcReleasesTab() {
               </p>
             </div>
           )}
-          {isReleaseSelectable(release) && channels?.preview?.releaseId !== release.releaseId && (
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={
-                  rowBusy || pinningEnabled !== true || promotionGaps.length > 0 || !!cannotUse
-                }
-                onClick={() => void setChannelPointer('preview', release.releaseId)}
-              >
-                Use as preview
-              </Button>
-              <p className="text-xs text-muted-foreground">
-                Offer as an opt-in version, without changing the default.
-              </p>
-            </div>
-          )}
+          {isReleaseSelectable(release) &&
+            !isCurrentDefault &&
+            channels?.preview?.releaseId !== release.releaseId && (
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={
+                    rowBusy || pinningEnabled !== true || promotionGaps.length > 0 || !!cannotUse
+                  }
+                  onClick={() => requestChannelChange('preview', release.releaseId)}
+                >
+                  Use as preview
+                </Button>
+                <p className="text-xs text-muted-foreground">
+                  Offer as an opt-in version, without changing the default.
+                </p>
+              </div>
+            )}
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
             <Button
               ref={testTrigger}
@@ -624,26 +849,18 @@ export function AidlcReleasesTab() {
             </p>
           </div>
         </div>
-        {channels?.stable?.releaseId === release.releaseId && (
-          <p role="status" className="text-xs text-muted-foreground">
-            This is the default for new intents. Existing intents keep their version.
-          </p>
-        )}
-        {!canMakeStable && !cannotUse && release.supportState !== 'certified' && (
+        {!canMakeStable && !cannotUse && !approved && (
           <p className="text-xs text-muted-foreground">Approval also enables Make stable.</p>
         )}
-        <details className="border-t pt-3">
-          <summary className="cursor-pointer text-xs font-medium">
-            Compatibility and contents
-          </summary>
-          <div className="mt-3 space-y-3 text-xs text-muted-foreground">
+        <Disclosure variant="section" title="Compatibility and contents" headingLevel={3}>
+          <div className="space-y-3 text-xs text-muted-foreground">
             <p>
               In Collaborative, repositories are fixed when an intent starts. To add a repository,
               start a new intent.
             </p>
             {promotionGaps.length > 0 && (
               <p
-                className="text-[11px] text-amber-600 dark:text-amber-400"
+                className="text-xs text-warning-fg"
                 data-testid={`release-promotion-gaps-${release.releaseId}`}
               >
                 Cannot promote: this build cannot honour{' '}
@@ -654,19 +871,13 @@ export function AidlcReleasesTab() {
               </p>
             )}
             {evidenceRefreshing && (
-              <p
-                className="text-[11px] text-muted-foreground"
-                data-testid={`release-evidence-refreshing-${release.releaseId}`}
-              >
+              <p data-testid={`release-evidence-refreshing-${release.releaseId}`}>
                 Capability evidence is being refreshed for this record; the server verifies its
                 immutable closure before promotion.
               </p>
             )}
             {compatibilityEvidenceMissing && (
-              <p
-                className="text-[11px] text-muted-foreground"
-                data-testid={`release-promotion-unverified-${release.releaseId}`}
-              >
+              <p data-testid={`release-promotion-unverified-${release.releaseId}`}>
                 Capability evidence is not cached for this legacy record; the server will verify its
                 immutable closure before promotion.
               </p>
@@ -689,10 +900,9 @@ export function AidlcReleasesTab() {
               <p>Inspect this version’s workflow, stages, agents and prompts.</p>
             </div>
           </div>
-        </details>
-        <details className="border-t pt-3" open={release.importerStale === true}>
-          <summary className="cursor-pointer text-xs font-medium">Maintenance</summary>
-          <div className="mt-3 space-y-3">
+        </Disclosure>
+        <Disclosure variant="section" title="Maintenance" headingLevel={3}>
+          <div className="space-y-3">
             <p className="text-xs text-muted-foreground">
               Change availability for new intents. Existing intents keep their version.
             </p>
@@ -704,7 +914,7 @@ export function AidlcReleasesTab() {
                 <Select
                   value=""
                   disabled={rowBusy || stableAlternatives.length === 0 || pinningEnabled !== true}
-                  onValueChange={(value) => void setChannelPointer('stable', value)}
+                  onValueChange={(value) => requestChannelChange('stable', value)}
                 >
                   <SelectTrigger
                     id="replacement-stable"
@@ -736,7 +946,7 @@ export function AidlcReleasesTab() {
                     size="sm"
                     variant="outline"
                     disabled={rowBusy}
-                    onClick={() => void clearChannelPointer(channel)}
+                    onClick={() => confirmClearChannel(channel)}
                   >
                     Remove from {channel}
                   </Button>
@@ -764,105 +974,6 @@ export function AidlcReleasesTab() {
                 </p>
               </div>
             )}
-            <details className="border-t pt-3" open={release.importerStale === true}>
-              <summary className="cursor-pointer text-xs font-medium">
-                Import details and advanced state
-              </summary>
-              <div className="mt-3 space-y-3">
-                <p className="font-mono text-[11px] text-muted-foreground break-all">
-                  {release.releaseId}
-                  {release.closureDigest ? ` · closure ${release.closureDigest.slice(0, 12)}…` : ''}
-                </p>
-                {release.importerStale && currentImporterRevision !== null && (
-                  <div
-                    className="flex flex-wrap items-start gap-2 rounded border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[12px] text-amber-600 dark:text-amber-400"
-                    data-testid={`release-stale-${release.releaseId}`}
-                  >
-                    <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                    <span className="min-w-0 flex-1">
-                      This closure was imported by importer revision {release.importerRevision}; the
-                      platform now imports revision {currentImporterRevision}. New intents created
-                      on it miss methodology fields newer mappers read. Upgrading only changes what
-                      NEW intents pin — existing intents keep their closure.
-                      {!upgradePublished && (
-                        <>
-                          {' '}
-                          Publish the revision {currentImporterRevision} closure first:
-                          <code className="mt-1 block break-all rounded bg-muted px-2 py-1 font-mono text-[11px] text-foreground">
-                            {republishCommand(release.profileId, currentImporterRevision)}
-                          </code>
-                        </>
-                      )}
-                    </span>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      className="h-7 shrink-0 gap-1.5 text-xs"
-                      disabled={rowBusy || !upgradePublished}
-                      onClick={() =>
-                        setPendingUpgrade({
-                          release,
-                          importerRevision: currentImporterRevision,
-                        })
-                      }
-                      aria-label={`Upgrade closure for ${releaseLabel(release)}`}
-                    >
-                      <RefreshCw className="h-3 w-3" />
-                      Upgrade closure
-                    </Button>
-                  </div>
-                )}
-                <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs text-muted-foreground">Support state</span>
-                    <Select
-                      value={release.supportState}
-                      onValueChange={(v) =>
-                        patchRelease(release, { supportState: v as ReleaseSupportState })
-                      }
-                      disabled={rowBusy}
-                    >
-                      <SelectTrigger
-                        className="h-8 w-44"
-                        aria-label={`Support state for ${releaseLabel(release)}`}
-                      >
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {SUPPORT_STATE_OPTIONS.map((option) => (
-                          <SelectItem
-                            key={option.value}
-                            value={option.value}
-                            disabled={
-                              (promotionGaps.length > 0 || !!cannotUse) &&
-                              ['selectable', 'certified'].includes(option.value) &&
-                              option.value !== release.supportState
-                            }
-                          >
-                            {option.label}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <label className="flex items-center gap-2 text-xs text-muted-foreground">
-                    Visible to users
-                    <Switch
-                      checked={release.visible}
-                      onCheckedChange={(checked) => patchRelease(release, { visible: checked })}
-                      disabled={
-                        rowBusy ||
-                        (!release.visible &&
-                          promotionGaps.length > 0 &&
-                          ['selectable', 'certified'].includes(release.supportState))
-                      }
-                      aria-label={`Visibility for ${releaseLabel(release)}`}
-                    />
-                  </label>
-                </div>
-              </div>
-            </details>
             <div className="flex items-center gap-2">
               <Input
                 value={noteDraft ?? release.notes ?? ''}
@@ -888,7 +999,67 @@ export function AidlcReleasesTab() {
               </Button>
             </div>
           </div>
-        </details>
+        </Disclosure>
+        <Disclosure variant="section" title="Advanced state and identifiers" headingLevel={3}>
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
+              <div className="flex items-center gap-2">
+                <span className="text-xs text-muted-foreground">Support state</span>
+                <Select
+                  value={release.supportState}
+                  onValueChange={(v) =>
+                    patchRelease(release, { supportState: v as ReleaseSupportState })
+                  }
+                  disabled={rowBusy}
+                >
+                  <SelectTrigger
+                    className="h-8 w-44"
+                    aria-label={`Support state for ${releaseLabel(release)}`}
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {SUPPORT_STATE_OPTIONS.map((option) => (
+                      <SelectItem
+                        key={option.value}
+                        value={option.value}
+                        disabled={
+                          (promotionGaps.length > 0 || !!cannotUse) &&
+                          ['selectable', 'certified'].includes(option.value) &&
+                          option.value !== release.supportState
+                        }
+                      >
+                        {option.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                Visible to users
+                <Switch
+                  checked={release.visible}
+                  onCheckedChange={(checked) => patchRelease(release, { visible: checked })}
+                  disabled={
+                    rowBusy ||
+                    (!release.visible &&
+                      promotionGaps.length > 0 &&
+                      ['selectable', 'certified'].includes(release.supportState))
+                  }
+                  aria-label={`Visibility for ${releaseLabel(release)}`}
+                />
+              </label>
+            </div>
+            <TechnicalDetails
+              title="Identifiers"
+              defaultOpen
+              items={[
+                { label: 'Release ID', value: release.releaseId, copy: true },
+                { label: 'Closure digest', value: release.closureDigest, copy: true },
+              ]}
+            />
+          </div>
+        </Disclosure>
       </div>
     );
   };
@@ -897,8 +1068,12 @@ export function AidlcReleasesTab() {
     return (
       <div className="space-y-6" data-testid="aidlc-releases-skeleton">
         <div className="grid gap-3 sm:grid-cols-3">
-          {CHANNELS.map((channel) => (
-            <Skeleton key={channel} className="h-24 w-full rounded-md" />
+          {CHANNELS.map((channel, index) => (
+            <Skeleton
+              key={channel}
+              label={index === 0 ? 'Loading AI-DLC versions' : undefined}
+              className="h-24 w-full rounded-md"
+            />
           ))}
         </div>
         <Skeleton className="h-56 w-full" />
@@ -914,9 +1089,9 @@ export function AidlcReleasesTab() {
           className="rounded border border-destructive/20 bg-destructive/10 px-3 py-2 text-sm text-destructive"
           role="alert"
         >
-          {error ?? 'Failed to load the registry'}
+          {loadError instanceof Error ? loadError.message : 'Failed to load the registry'}
         </div>
-        <Button type="button" size="sm" variant="outline" onClick={() => void load()}>
+        <Button type="button" size="sm" variant="outline" onClick={load}>
           Retry
         </Button>
       </div>
@@ -935,18 +1110,18 @@ export function AidlcReleasesTab() {
       )}
 
       {pinningEnabled !== true && (
-        <div
-          role="status"
-          className="rounded-md border border-amber-500/30 bg-amber-500/10 p-3 text-sm"
-        >
+        <Alert tone="warning">
           {pinningEnabled === false
             ? 'Version selection is disabled for this deployment. Enable AI-DLC release pinning before testing or using a version. Existing pinned intents are unchanged.'
             : 'Version selection availability could not be confirmed. Refresh before testing or using a version.'}
-        </div>
+        </Alert>
       )}
       <section aria-label="Supported versions" className="space-y-4">
         <div>
-          <h2 className="text-base font-semibold">Supported versions</h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-base font-semibold">Supported versions</h2>
+            <RefreshIndicator active={releasesQuery.refreshing || channelsQuery.refreshing} />
+          </div>
           <p className="mt-1 text-sm text-muted-foreground">
             Stable is the default for new intents. Existing intents keep their version.
           </p>
@@ -955,43 +1130,133 @@ export function AidlcReleasesTab() {
           className="flex flex-wrap gap-x-6 gap-y-2 text-sm"
           aria-label="Current version channels"
         >
-          {(['stable', 'preview', 'candidate'] as const)
-            .filter((channel) => channel !== 'candidate' || channels?.candidate)
-            .map((channel) => {
+          {PINNED_CHANNELS.filter((channel) => channel !== 'candidate' || channels?.candidate).map(
+            (channel) => {
               const pointer = channels?.[channel];
               const version = releases.find((release) => release.releaseId === pointer?.releaseId);
               return (
-                <div key={channel} className="flex items-center gap-2">
+                <div key={channel} className="flex min-h-6 items-center gap-2">
                   <span className="text-muted-foreground">
-                    {channel === 'stable'
-                      ? 'Stable (default)'
-                      : channel === 'preview'
-                        ? 'Preview'
-                        : 'Candidate'}
-                    :
+                    {channel === 'stable' ? 'Stable (default)' : CHANNEL_TITLE[channel]}:
                   </span>
                   {version ? (
-                    <button
+                    <Button
                       type="button"
+                      variant="link"
+                      size="sm"
+                      className="h-auto p-0 font-mono text-sm font-semibold"
                       onClick={() => openVersion(version.releaseId)}
-                      className="font-semibold underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       aria-label={`Manage ${channel} version ${releaseLabel(version)}`}
                     >
                       {releaseLabel(version)}
-                    </button>
+                    </Button>
                   ) : (
-                    <span>
-                      {pointer
-                        ? 'Unavailable'
-                        : channel === 'stable'
-                          ? 'Platform default'
-                          : 'Not set'}
+                    <span className="flex items-center gap-2">
+                      <span>
+                        {pointer
+                          ? 'Unavailable'
+                          : channel === 'stable'
+                            ? 'Platform default'
+                            : 'Not set'}
+                      </span>
+                      {!pointer && channel !== 'stable' && channelOptions(channel).length > 0 && (
+                        <Select
+                          value=""
+                          onValueChange={(v) => requestChannelChange(channel, v)}
+                          disabled={busy !== null}
+                        >
+                          <SelectTrigger
+                            className="h-7 w-auto gap-1 px-2 text-xs"
+                            aria-label={`Pick ${channel} version`}
+                          >
+                            <SelectValue placeholder="Pick…" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {channelOptions(channel).map((release) => (
+                              <SelectItem key={release.releaseId} value={release.releaseId}>
+                                {releaseLabel(release)}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      )}
                     </span>
                   )}
                 </div>
               );
-            })}
+            },
+          )}
         </div>
+        {staleChannels.map((channel) => (
+          <Alert
+            key={channel}
+            tone="warning"
+            live
+            title={`Stale pointer on ${CHANNEL_TITLE[channel]}`}
+            action={
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={busy !== null}
+                onClick={() => confirmClearChannel(channel)}
+              >
+                Clear {channel}
+              </Button>
+            }
+          >
+            <p className="text-xs text-muted-foreground">
+              Its target is no longer selectable, so new intents cannot follow this channel. Point
+              it at another version or clear it.
+            </p>
+          </Alert>
+        ))}
+        {lastChannelChange && (
+          <Alert
+            tone="success"
+            live
+            aria-label={channelChangeTitle(lastChannelChange)}
+            title={channelChangeTitle(lastChannelChange)}
+            action={
+              <span className="flex items-center gap-1">
+                {!lastChannelChange.undone && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={busy !== null}
+                    loading={busy === `channel:${lastChannelChange.channel}`}
+                    onClick={() => void undoChannelChange()}
+                  >
+                    Undo
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="ghost"
+                  className="h-8 w-8"
+                  aria-label="Dismiss"
+                  onClick={() => setLastChannelChange(null)}
+                >
+                  <X className="h-4 w-4" />
+                </Button>
+              </span>
+            }
+          >
+            <p className="text-xs text-muted-foreground">
+              {lastChannelChange.undone
+                ? 'New intents are back on the version they used before. Existing intents were never affected.'
+                : `New intents on ${CHANNEL_TITLE[lastChannelChange.channel]} use it from now on; existing intents keep their version.${
+                    lastChannelChange.previous
+                      ? ` Previously ${versionNamed(lastChannelChange.previous.releaseId)}.`
+                      : lastChannelChange.channel === 'stable'
+                        ? ' Previously the platform default.'
+                        : ' This channel was not set before.'
+                  }`}
+            </p>
+          </Alert>
+        )}
         {releases.length === 0 ? (
           <p className="text-sm text-muted-foreground">
             No versions have been added yet. Open Add version below.
@@ -1089,7 +1354,7 @@ export function AidlcReleasesTab() {
                             )}
                           </div>
                           {source.date && (
-                            <span className="block text-[11px] text-muted-foreground sm:hidden">
+                            <span className="block text-2xs text-muted-foreground sm:hidden">
                               <UpstreamDate date={source.date} />
                             </span>
                           )}
@@ -1101,10 +1366,10 @@ export function AidlcReleasesTab() {
                             <span aria-label="No upstream release date">—</span>
                           )}
                         </td>
-                        <td
-                          className={`py-2 text-xs ${status.includes('Stable') ? 'font-semibold' : status === 'Compatibility issue' ? 'text-amber-700 dark:text-amber-400' : 'text-muted-foreground'}`}
-                        >
-                          {status}
+                        <td className="py-2 pr-2">
+                          <Badge variant={statusBadgeVariant(status)} size="sm">
+                            {status}
+                          </Badge>
                         </td>
                         <td className="w-9 py-2 text-right">
                           <Button
@@ -1138,13 +1403,28 @@ export function AidlcReleasesTab() {
                 No versions match “{search}”. Try another version, status or repository.
               </p>
             )}
-            <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-              <span role="status">
-                {matchingReleases.length
-                  ? `${currentPage * PAGE_SIZE + 1}–${Math.min((currentPage + 1) * PAGE_SIZE, matchingReleases.length)} of ${matchingReleases.length} versions`
-                  : '0 versions'}
-              </span>
-              {matchingReleases.length > PAGE_SIZE && (
+            <Disclosure variant="inline" title="What the statuses mean">
+              <ul
+                aria-label="Status legend"
+                className="flex flex-wrap gap-x-4 gap-y-1.5 pt-1 text-2xs text-muted-foreground"
+              >
+                {legendEntries(
+                  matchingReleases.map((release) => versionStatus(release, channels)),
+                ).map((entry) => (
+                  <li key={entry.status} className="flex items-center gap-1.5">
+                    <Badge variant={statusBadgeVariant(entry.status)} size="sm">
+                      {entry.status}
+                    </Badge>
+                    <span>{entry.meaning}</span>
+                  </li>
+                ))}
+              </ul>
+            </Disclosure>
+            {paginated && (
+              <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                <span role="status">
+                  {`${currentPage * pageSize + 1}–${Math.min((currentPage + 1) * pageSize, matchingReleases.length)} of ${matchingReleases.length} versions`}
+                </span>
                 <div className="flex gap-1">
                   <Button
                     variant="ghost"
@@ -1160,7 +1440,7 @@ export function AidlcReleasesTab() {
                   <Button
                     variant="ghost"
                     size="sm"
-                    disabled={(currentPage + 1) * PAGE_SIZE >= matchingReleases.length}
+                    disabled={(currentPage + 1) * pageSize >= matchingReleases.length}
                     onClick={() => {
                       setSelectedReleaseId(null);
                       setPage(currentPage + 1);
@@ -1169,41 +1449,48 @@ export function AidlcReleasesTab() {
                     Next
                   </Button>
                 </div>
-              )}
-            </div>
+              </div>
+            )}
           </>
         )}
       </section>
 
-      <details className="border-t">
-        <summary className="cursor-pointer list-none px-4 py-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-          Manage release channels
-          <span className="ml-2 text-xs font-normal text-muted-foreground">
-            Clear assignments or manage Candidate
-          </span>
-        </summary>
-        <div className="px-4 pb-4">
+      <Disclosure
+        variant="section"
+        title="Manage release channels"
+        description="Clear assignments or manage Candidate"
+        headingLevel={2}
+      >
+        <div className="pb-2">
           <SettingsCard
             icon={<Milestone />}
             title="Release channels"
             description="Named pointers new intents can follow — the stable channel is the default pin for every new intent."
           >
             {pinningEnabled === false && (
-              <div className="mb-3 flex items-start gap-1.5 rounded border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[12px] text-amber-600 dark:text-amber-400">
-                <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                <span>
-                  Per-intent release selection is currently disabled (
-                  <code className="font-mono">AIDLC_RELEASE_PINNING</code> is off). New intents
-                  ignore these channels and use the platform baseline; already-pinned intents keep
-                  their release.
-                </span>
-              </div>
+              <Alert tone="warning" className="mb-3">
+                <p className="text-xs">
+                  Per-intent release selection is off. New intents ignore these channels and use the
+                  platform baseline; already-pinned intents keep their release.
+                </p>
+              </Alert>
             )}
             {pinningEnabled === true && (
-              <p className="mb-3 text-[11px] text-muted-foreground">
-                Per-intent release selection is enabled (
-                <code className="font-mono">AIDLC_RELEASE_PINNING</code>).
+              <p className="mb-3 text-2xs text-muted-foreground">
+                Per-intent release selection is on.
               </p>
+            )}
+            {pinningEnabled !== undefined && pinningEnabled !== null && (
+              <TechnicalDetails
+                className="mb-3"
+                items={[
+                  {
+                    label: 'Feature flag',
+                    value: `AIDLC_RELEASE_PINNING=${pinningEnabled ? 'on' : 'off'}`,
+                    copy: true,
+                  },
+                ]}
+              />
             )}
             <div className="grid gap-3 sm:grid-cols-3">
               {CHANNELS.map((channel) => {
@@ -1212,22 +1499,19 @@ export function AidlcReleasesTab() {
                 const pointed = pointer
                   ? (releases.find((r) => r.releaseId === pointer.releaseId) ?? null)
                   : null;
-                // A stale pointer names a release that no longer exists or is no
-                // longer selectable — new intents can't follow it, so it must be
-                // moved or cleared.
-                const stale = pointer !== null && (!pointed || !isReleaseSelectable(pointed));
+                const stale = isStalePointer(channel);
                 return (
                   <div key={channel} className="rounded-md border p-3 space-y-2">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-semibold capitalize">{channel}</span>
                       <span className="flex items-center gap-1">
                         {pointer ? (
-                          <Badge variant="secondary" className="font-mono text-[10px]">
+                          <Badge variant="secondary" size="sm" className="font-mono">
                             {pointed ? releaseLabel(pointed) : pointer.releaseId}
                           </Badge>
                         ) : (
-                          <Badge variant="outline" className="text-[10px]">
-                            unset
+                          <Badge variant="outline" size="sm">
+                            Not set
                           </Badge>
                         )}
                         {pointer && (
@@ -1235,7 +1519,7 @@ export function AidlcReleasesTab() {
                             type="button"
                             variant="ghost"
                             size="icon"
-                            className="h-5 w-5 shrink-0"
+                            className="h-6 w-6 shrink-0"
                             disabled={busy === `channel:${channel}`}
                             onClick={() => confirmClearChannel(channel)}
                             aria-label={`Clear ${channel} channel`}
@@ -1247,7 +1531,7 @@ export function AidlcReleasesTab() {
                       </span>
                     </div>
                     {stale && (
-                      <p className="flex items-start gap-1 text-[11px] text-amber-600 dark:text-amber-400">
+                      <p className="flex items-start gap-1 text-2xs text-warning-fg">
                         <TriangleAlert className="mt-0.5 h-3 w-3 shrink-0" />
                         <span>
                           Stale pointer — its target is no longer selectable, so new intents cannot
@@ -1257,7 +1541,7 @@ export function AidlcReleasesTab() {
                     )}
                     <Select
                       value={pointer?.releaseId ?? ''}
-                      onValueChange={(v) => setChannelPointer(channel, v)}
+                      onValueChange={(v) => requestChannelChange(channel, v)}
                       disabled={busy !== null || options.length === 0}
                     >
                       <SelectTrigger className="h-8" aria-label={`${channel} channel release`}>
@@ -1277,29 +1561,40 @@ export function AidlcReleasesTab() {
                 );
               })}
             </div>
-            <p className="mt-3 text-[11px] text-muted-foreground">
+            <p className="mt-3 text-2xs text-muted-foreground">
               Only visible, runnable releases in a selectable or certified state can hold a channel;
               the stable channel additionally requires certification (except the current platform
               baseline). Moving a pointer never touches existing intents.
             </p>
           </SettingsCard>
         </div>
-      </details>
+      </Disclosure>
 
-      <details className="border-t">
-        <summary className="cursor-pointer list-none px-4 py-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-          Add version{' '}
-          <span className="ml-2 text-xs font-normal text-muted-foreground">
-            Choose a supported version or a custom source
-          </span>
-        </summary>
-        <div className="space-y-4 px-4 pb-4">
+      <Disclosure
+        variant="section"
+        title="Add version"
+        description="Choose a supported version or a custom source"
+        headingLevel={2}
+      >
+        <div className="space-y-4 pb-2">
           <SettingsCard
             icon={<ListChecks />}
             title="Supported versions to add"
             description="Upstream AI-DLC versions the importer may bring in — register a published one to create its registry record."
           >
-            {profiles.length === 0 ? (
+            {profilesQuery.loading ? (
+              <div className="space-y-2">
+                <Skeleton label="Loading supported versions" className="h-10 w-full" />
+                <Skeleton className="h-10 w-full" />
+              </div>
+            ) : !profilesQuery.data && profilesQuery.error ? (
+              <ErrorState
+                size="section"
+                title="Supported versions could not be loaded"
+                description="Registering a supported version needs the importer's profile list."
+                onRetry={() => void reloadProfiles()}
+              />
+            ) : profiles.length === 0 ? (
               <p className="text-sm text-muted-foreground">No allowlisted profile.</p>
             ) : (
               <div className="divide-y rounded-md border">
@@ -1313,26 +1608,26 @@ export function AidlcReleasesTab() {
                       {profile.upstreamVersion || profile.upstreamRef.slice(0, 7)}
                     </span>
                     {profile.upstreamChannel && (
-                      <Badge variant="outline" className="text-[10px]">
+                      <Badge variant="outline" size="sm">
                         {profile.upstreamChannel}
                       </Badge>
                     )}
                     {profile.trustTier && (
-                      <Badge variant="outline" className="text-[10px]">
+                      <Badge variant="outline" size="sm">
                         {profile.trustTier}
                       </Badge>
                     )}
                     {profile.currentPlatformBaseline && (
-                      <Badge variant="secondary" className="text-[10px]">
+                      <Badge variant="secondary" size="sm">
                         platform baseline
                       </Badge>
                     )}
                     {!profile.runnable && (
-                      <Badge variant="destructive" className="text-[10px]">
+                      <Badge variant="destructive" size="sm">
                         import-only, not runnable
                       </Badge>
                     )}
-                    <span className="text-[11px] text-muted-foreground">
+                    <span className="text-2xs text-muted-foreground">
                       {profile.published ? 'published' : 'not published'}
                       {' · '}
                       {profile.registered
@@ -1380,23 +1675,23 @@ export function AidlcReleasesTab() {
             {unpublishedProfiles.length > 0 && (
               <div className="mt-3 space-y-2 rounded-md border bg-muted/20 px-3 py-2.5">
                 <p className="text-xs font-medium">How a profile becomes published</p>
-                <p className="text-[11px] leading-relaxed text-muted-foreground">
+                <p className="text-2xs leading-relaxed text-muted-foreground">
                   Publishing happens outside this page: the seed lambda&apos;s
                   <span className="font-mono"> importRelease </span>
                   mode fetches the pinned upstream commit and writes its immutable closure to S3.
                   Preview with <span className="font-mono">dryRun</span> first, then re-run without
                   it:
                 </p>
-                <code className="block break-all rounded bg-muted px-2 py-1.5 font-mono text-[11px]">
+                <code className="block break-all rounded bg-muted px-2 py-1.5 font-mono text-2xs">
                   {publishCommand(unpublishedProfiles[0].profileId)}
                 </code>
-                <p className="text-[11px] leading-relaxed text-muted-foreground">
+                <p className="text-2xs leading-relaxed text-muted-foreground">
                   Full sequence and verification commands: see the operator runbook in
                   <span className="font-mono"> {OPERATOR_RUNBOOK_PATH}</span>.
                 </p>
               </div>
             )}
-            <p className="mt-3 text-[11px] text-muted-foreground">
+            <p className="mt-3 text-2xs text-muted-foreground">
               Registration records import evidence; it does not make a release offerable. Promote it
               via its support state above once reviewed.
             </p>
@@ -1458,7 +1753,7 @@ export function AidlcReleasesTab() {
               >
                 Register fork
               </Button>
-              <p className="text-[11px] text-muted-foreground">
+              <p className="text-2xs text-muted-foreground">
                 The fork&apos;s closure must already be published by the seed lambda&apos;s
                 <span className="font-mono"> importRelease </span>
                 custom mode. The base dialect only says how the fork&apos;s frontmatter is parsed —
@@ -1472,7 +1767,7 @@ export function AidlcReleasesTab() {
             </div>
           </SettingsCard>
         </div>
-      </details>
+      </Disclosure>
 
       {contentsReleaseId && (
         <ReleaseContentsDialog
@@ -1546,6 +1841,37 @@ export function AidlcReleasesTab() {
               }}
             >
               Upgrade closure
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog
+        open={pendingChannelChange !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingChannelChange(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              Make {versionNamed(pendingChannelChange?.releaseId)} the{' '}
+              {pendingChannelChange?.channel} version?
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {pendingChannelChange && channelChangeConsequence(pendingChannelChange)}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                const change = pendingChannelChange;
+                setPendingChannelChange(null);
+                if (change) void setChannelPointer(change.channel, change.releaseId);
+              }}
+            >
+              {pendingChannelChange ? CHANNEL_ACTION[pendingChannelChange.channel] : 'Confirm'}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

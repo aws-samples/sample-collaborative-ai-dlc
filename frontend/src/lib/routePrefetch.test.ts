@@ -92,6 +92,12 @@ describe('route prefetch execution', () => {
     expect(detailReads()).toHaveLength(1);
   });
 
+  it('same pathname with a new settings tab is a different target', () => {
+    prefetchHref('/admin?tab=agents', { user: admin, currentHref: '/admin?tab=users' });
+    expect(preload).toHaveBeenCalledTimes(1);
+    expect(apiGet).toHaveBeenCalledWith('/agents/settings', expect.anything());
+  });
+
   it('non-admin and closed sessions warm neither code nor data', () => {
     prefetchHref('/workflows');
     expect(preload).not.toHaveBeenCalled();
@@ -124,6 +130,18 @@ describe('route prefetch execution', () => {
       '/projects/p/intents/i?artifactContent=separate',
       expect.anything(),
     );
+  });
+
+  it('warms the workflow composer compile on hover intent, never at idle', async () => {
+    apiGet.mockResolvedValue({ id: 'w', readOnly: true, blocks: [] });
+    const compiles = () =>
+      apiGet.mock.calls.filter(([path]) => String(path).startsWith('/workflows/w/compiled'));
+    prefetchHref('/workflows/w', { user: admin, trigger: 'idle' });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(compiles()).toHaveLength(0);
+    prefetchHref('/workflows/w', { user: admin, trigger: 'hover' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(compiles()).toHaveLength(1);
   });
 
   it('schedules compiled from the committed critical detail, including a cached detail', async () => {

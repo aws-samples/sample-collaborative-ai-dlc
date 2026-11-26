@@ -1,52 +1,68 @@
-// Platform-wide custom MCP servers card (Admin → Agents tab). Self-loads from
-// agent settings (SSM-backed) and saves through agentsService, mirroring
-// DefaultModelsCard. The editor + validation live in CustomMcpServersSection;
-// these servers are merged UNDER each project's own set at intent create.
+// Platform-wide custom MCP servers card (Admin › Agents). The tab passes the
+// loaded settings in and gets the re-read record back after a save, so this
+// card never fetches on its own. The editor + validation live in
+// CustomMcpServersSection; these servers are merged UNDER each project's own
+// set at intent create.
 
-import { useEffect, useState } from 'react';
-import { agentsService } from '@/services/agents';
-import { CustomMcpServersSection } from '@/components/settings/CustomMcpServersSection';
+import { useState } from 'react';
+import { Plug } from 'lucide-react';
+import { agentsService, type AgentSettings } from '@/services/agents';
+import { Disclosure } from '@/components/ui/disclosure';
+import {
+  CustomMcpServersSection,
+  countMcpServers,
+  mcpServersSummary,
+} from '@/components/settings/CustomMcpServersSection';
+import { NESTED_DISCLOSURE_CLASS } from './AgentToggleCard';
 
-export function GlobalMcpServersCard() {
-  const [value, setValue] = useState('{}');
-  const [mcpSecretsSet, setMcpSecretsSet] = useState<Record<string, boolean>>({});
-  const [gatewayOnly, setGatewayOnly] = useState(false);
+interface Props {
+  settings: AgentSettings;
+  onSettingsChange: (settings: AgentSettings) => void;
+  defaultOpen?: boolean;
+}
 
-  useEffect(() => {
-    agentsService
-      .getSettings()
-      .then((s) => {
-        setValue(s.customMcpServers ?? '{}');
-        setMcpSecretsSet(s.mcpSecretsSet ?? {});
-        setGatewayOnly(s.runtimeMcpCredentials === 'gateway_only');
-      })
-      .catch((e) => console.error('Failed to load global MCP servers:', e));
-  }, []);
+export function GlobalMcpServersCard({ settings, onSettingsChange, defaultOpen = false }: Props) {
+  const [value, setValue] = useState(settings.customMcpServers ?? '{}');
+  const gatewayOnly = settings.runtimeMcpCredentials === 'gateway_only';
+
+  const reread = async () => {
+    const fresh = await agentsService.getSettings();
+    setValue(fresh.customMcpServers ?? '{}');
+    onSettingsChange(fresh);
+  };
 
   const save = async (next: string) => {
     await agentsService.updateSettings({ customMcpServers: next });
-    // Reload the canonical stored value from the server.
-    const fresh = await agentsService.getSettings();
-    setValue(fresh.customMcpServers ?? '{}');
-    setMcpSecretsSet(fresh.mcpSecretsSet ?? {});
+    await reread();
   };
 
   const saveSecrets = async (secrets: Record<string, string>) => {
     await agentsService.updateSettings({ mcpSecrets: secrets });
-    const fresh = await agentsService.getSettings();
-    setMcpSecretsSet(fresh.mcpSecretsSet ?? {});
+    await reread();
   };
 
   return (
-    <CustomMcpServersSection
-      value={value}
-      onChange={setValue}
-      onSave={save}
-      canEdit={true}
-      description="Custom MCP servers injected into every agent session across all spaces. A space's own MCP servers are merged on top (space wins when names collide)."
-      mcpSecretsSet={mcpSecretsSet}
-      onSaveSecrets={saveSecrets}
-      gatewayOnly={gatewayOnly}
-    />
+    <Disclosure
+      variant="card"
+      icon={<Plug />}
+      title="MCP servers"
+      headingLevel={3}
+      summary={mcpServersSummary(countMcpServers(settings.customMcpServers))}
+      description="Custom MCP servers injected into every agent session across all spaces. A space's own servers are merged on top (space wins when names collide)."
+      defaultOpen={defaultOpen}
+      className={NESTED_DISCLOSURE_CLASS}
+    >
+      <CustomMcpServersSection
+        value={value}
+        onChange={setValue}
+        onSave={save}
+        canEdit={true}
+        embedded
+        description=""
+        mcpSecretsSet={settings.mcpSecretsSet ?? {}}
+        onSaveSecrets={saveSecrets}
+        gatewayOnly={gatewayOnly}
+      />
+    </Disclosure>
   );
 }

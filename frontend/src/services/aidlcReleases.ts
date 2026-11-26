@@ -1,5 +1,13 @@
 import type { StagePermissions } from './workflows';
 import { api } from './api';
+import { queryClient, type FetchMode } from '../lib/queryClient';
+import { qk } from '../lib/queryKeys';
+import {
+  aidlcChannelsQuery,
+  aidlcProfilesQuery,
+  aidlcReleasesQuery,
+  SETTINGS_STALE_MS,
+} from '../lib/settingsQueries';
 import type { Block, BlockType } from './blocks';
 import { currentSessionEpoch } from './sessionExpiry';
 
@@ -194,40 +202,22 @@ export interface UpgradeReleaseClosureResult {
 export const isReleaseSelectable = (release: AidlcRelease): boolean =>
   release.runnable && release.visible && SELECTABLE_SUPPORT_STATES.includes(release.supportState);
 
-// The intent pages only need the channels read to learn the pinning flag and
-// the stable default, so they share one short-lived lookup instead of calling
-// GET /aidlc-release-channels on every mount. Failures are never cached, and a
-// channel move or clear drops the cached value.
-export const SHARED_CHANNELS_TTL_MS = 30_000;
+// Channels, releases and profiles live in the query cache (qk.aidlcChannels,
+// qk.aidlcReleases, qk.aidlcProfiles), shared by the admin tab and the intent
+// pages, which only need the pinning flag and the stable default. A channel
+// move or clear invalidates the channels; a release write invalidates the
+// releases and the profiles (they carry registration and support state).
+export const SHARED_CHANNELS_TTL_MS = SETTINGS_STALE_MS;
 
-let sharedChannelsEntry: {
-  request: Promise<ReleaseChannels>;
-  expiresAt: number;
-  sessionEpoch: number;
-} | null = null;
+const channels = (mode?: FetchMode): Promise<ReleaseChannels> =>
+  queryClient.fetchQuery({ ...aidlcChannelsQuery(), ...mode });
 
-const invalidateSharedChannels = () => {
-  sharedChannelsEntry = null;
-};
+const invalidateChannels = () =>
+  void queryClient.invalidateQueries({ queryKey: qk.aidlcChannels() });
 
-const sharedChannels = (): Promise<ReleaseChannels> => {
-  if (
-    sharedChannelsEntry &&
-    sharedChannelsEntry.expiresAt > Date.now() &&
-    sharedChannelsEntry.sessionEpoch === currentSessionEpoch()
-  ) {
-    return sharedChannelsEntry.request;
-  }
-  const entry = {
-    request: api.get<ReleaseChannels>('/aidlc-release-channels'),
-    expiresAt: Date.now() + SHARED_CHANNELS_TTL_MS,
-    sessionEpoch: currentSessionEpoch(),
-  };
-  entry.request.catch(() => {
-    if (sharedChannelsEntry === entry) sharedChannelsEntry = null;
-  });
-  sharedChannelsEntry = entry;
-  return entry.request;
+const invalidateReleases = () => {
+  void queryClient.invalidateQueries({ queryKey: qk.aidlcReleases() });
+  void queryClient.invalidateQueries({ queryKey: qk.aidlcProfiles() });
 };
 
 // ── Release contents (issue #607) ──
@@ -341,8 +331,8 @@ const stableReleaseCatalog = async (
   types?: readonly BlockType[],
 ): Promise<StableReleaseCatalog | null> => {
   try {
-    const channels = await sharedChannels();
-    const releaseId = channels.pinningEnabled === true ? channels.stable?.releaseId : null;
+    const pointers = await channels();
+    const releaseId = pointers.pinningEnabled === true ? pointers.stable?.releaseId : null;
     if (!releaseId) return null;
     const contents = await cachedReleaseContents(releaseId, types);
     return { releaseId, release: contents.release, contents };
@@ -384,28 +374,38 @@ export const releaseDisplayLabel = (
 export const aidlcReleasesService = {
   // Non-admins only receive visible + selectable/certified records.
   // `currentImporterRevision` is returned to platform admins only.
-  list: () =>
-    api.get<{ releases: AidlcRelease[]; currentImporterRevision?: number }>('/aidlc-releases'),
+  list: (mode?: FetchMode) => queryClient.fetchQuery({ ...aidlcReleasesQuery(), ...mode }),
   // Register a PUBLISHED profile (platform-admin). Idempotent per closure.
   register: (profileId: string) =>
-    api.post<RegisterReleaseResult>('/aidlc-releases', { profileId }),
+    api.post<RegisterReleaseResult>('/aidlc-releases', { profileId }).finally(invalidateReleases),
   // Register a PUBLISHED custom fork closure (platform-admin). The resulting
   // record is import-only until an admin promotes it through the fidelity guard.
   registerCustom: (input: RegisterCustomReleaseInput) =>
-    api.post<RegisterReleaseResult>('/aidlc-releases', { custom: input }),
-  // Support-state decision (platform-admin, CAS on expectedRevision).
+    api
+      .post<RegisterReleaseResult>('/aidlc-releases', { custom: input })
+      .finally(invalidateReleases),
+  // Support-state decision (platform-admin, CAS on expectedRevision). The
+  // record is embedded in its catalog, so cached contents go too.
   update: (releaseId: string, input: UpdateReleaseInput) =>
-    api.patch<{ release: AidlcRelease }>(`/aidlc-releases/${encodeURIComponent(releaseId)}`, input),
+    api
+      .patch<{ release: AidlcRelease }>(`/aidlc-releases/${encodeURIComponent(releaseId)}`, input)
+      .finally(() => {
+        invalidateReleases();
+        invalidateReleaseContents();
+      }),
   // Move the record onto the closure a newer importer revision published for the
   // same source SHA (platform-admin, CAS). Existing intents keep their closure.
   upgradeClosure: (releaseId: string, input: UpgradeReleaseClosureInput) =>
     api
       .patch<UpgradeReleaseClosureResult>(`/aidlc-releases/${encodeURIComponent(releaseId)}`, input)
-      .finally(invalidateReleaseContents),
-  channels: () => api.get<ReleaseChannels>('/aidlc-release-channels'),
-  // Cached channels read for the intent pages (see sharedChannels above).
-  sharedChannels,
-  invalidateSharedChannels,
+      .finally(() => {
+        invalidateReleases();
+        invalidateReleaseContents();
+      }),
+  channels,
+  // Kept for the intent pages: the same cached read as `channels`.
+  sharedChannels: channels,
+  invalidateSharedChannels: invalidateChannels,
   // Move a channel pointer (platform-admin, CAS). `expectedRevision: null` is
   // the explicit "the pointer does not exist yet" assertion.
   setChannel: (channel: ReleaseChannelName, releaseId: string, expectedRevision: number | null) =>
@@ -417,14 +417,14 @@ export const aidlcReleasesService = {
           expectedRevision,
         },
       )
-      .finally(invalidateSharedChannels),
+      .finally(invalidateChannels),
   // Clear a channel pointer entirely (platform-admin, CAS on the pointer's
   // current revision; a stale value 409s).
   clearChannel: (channel: ReleaseChannelName, expectedRevision: number) =>
     api
       .delete(`/aidlc-release-channels/${encodeURIComponent(channel)}`, { expectedRevision })
-      .finally(invalidateSharedChannels),
-  profiles: () => api.get<{ profiles: RegistrableProfile[] }>('/aidlc-release-profiles'),
+      .finally(invalidateChannels),
+  profiles: (mode?: FetchMode) => queryClient.fetchQuery({ ...aidlcProfilesQuery(), ...mode }),
   // A release's catalog (read-only). `types` narrows the listing; omitted,
   // every block type is returned. Admins may read any registered release,
   // everybody else only a selectable one.

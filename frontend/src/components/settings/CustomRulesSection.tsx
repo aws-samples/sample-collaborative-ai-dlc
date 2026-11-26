@@ -40,7 +40,7 @@ interface Props {
   canEdit: boolean;
   /** One-line description; the "Maximum N…" sentence is appended automatically. */
   description: string;
-  /** Card title. Defaults to "Custom Agent Rules". */
+  /** Card title. Defaults to "Custom rules". */
   title?: string;
   /** Report outcomes to the parent so messages render at its chosen location. */
   onSuccess?: (msg: string) => void;
@@ -55,7 +55,7 @@ export function CustomRulesSection({
   onRefresh,
   canEdit,
   description,
-  title = 'Custom Agent Rules',
+  title = 'Custom rules',
   onSuccess,
   onError,
   onClearMessages,
@@ -214,69 +214,74 @@ export function CustomRulesSection({
         className="gap-1.5"
       >
         <Upload className="h-3.5 w-3.5" />
-        {uploading ? 'Uploading…' : 'Upload File'}
+        {uploading ? 'Uploading…' : 'Upload file'}
       </Button>
     </>
   ) : null;
+
+  const limits = `Maximum ${MAX_CUSTOM_RULES} documents, 100 KB each. Only .md files.`;
+
+  const list =
+    docs.length === 0 ? (
+      <p className="py-2 text-sm text-muted-foreground">
+        {canEdit
+          ? 'No custom rules yet. Upload Markdown files the agent should follow in this space.'
+          : 'No custom rules for this space.'}
+      </p>
+    ) : (
+      <ul className="divide-y divide-border rounded-md border">
+        {docs.map((doc) => (
+          <li key={doc.filename} className="flex items-center justify-between gap-2 px-3 py-2">
+            <span className="truncate font-mono text-xs">{doc.filename}</span>
+            {canEdit && (
+              <div className="flex shrink-0 items-center gap-1">
+                <Button
+                  asChild={!!doc.downloadUrl}
+                  size="icon"
+                  variant="ghost"
+                  className="h-7 w-7 text-muted-foreground hover:text-foreground"
+                  disabled={!doc.downloadUrl}
+                  aria-label={`Download ${doc.filename}`}
+                >
+                  {doc.downloadUrl ? (
+                    <a
+                      href={doc.downloadUrl}
+                      download={doc.filename}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      <Download aria-hidden="true" className="h-3.5 w-3.5" />
+                    </a>
+                  ) : (
+                    <Download aria-hidden="true" className="h-3.5 w-3.5" />
+                  )}
+                </Button>
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  className="h-7 w-7 text-muted-foreground hover:text-destructive"
+                  onClick={() => setConfirmDelete(doc.filename)}
+                  disabled={uploading}
+                  aria-label={`Delete ${doc.filename}`}
+                >
+                  <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />
+                </Button>
+              </div>
+            )}
+          </li>
+        ))}
+      </ul>
+    );
 
   return (
     <>
       <SettingsCard
         icon={<FileText />}
         title={title}
-        description={
-          canEdit
-            ? `${description} Maximum ${MAX_CUSTOM_RULES} documents, 100 KB each. Only .md files.`
-            : description
-        }
+        description={canEdit ? `${description} ${limits}` : description}
         headerAction={uploadButton}
       >
-        {docs.length === 0 ? (
-          <p className="text-sm text-muted-foreground text-center py-4">No custom rules.</p>
-        ) : (
-          <div className="divide-y divide-border border rounded-md">
-            {docs.map((doc) => (
-              <div key={doc.filename} className="px-3 py-2 flex items-center justify-between gap-2">
-                <span className="font-mono text-xs truncate">{doc.filename}</span>
-                {canEdit && (
-                  <div className="flex items-center gap-1 shrink-0">
-                    <Button
-                      asChild={!!doc.downloadUrl}
-                      size="icon"
-                      variant="ghost"
-                      className="h-7 w-7 text-muted-foreground hover:text-foreground"
-                      disabled={!doc.downloadUrl}
-                      title="Download"
-                    >
-                      {doc.downloadUrl ? (
-                        <a
-                          href={doc.downloadUrl}
-                          download={doc.filename}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                        >
-                          <Download className="h-3.5 w-3.5" />
-                        </a>
-                      ) : (
-                        <Download className="h-3.5 w-3.5" />
-                      )}
-                    </Button>
-                    <Button
-                      size="icon"
-                      variant="ghost"
-                      className="h-7 w-7 text-muted-foreground hover:text-destructive"
-                      onClick={() => setConfirmDelete(doc.filename)}
-                      disabled={uploading}
-                      title="Delete"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </Button>
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
+        {list}
       </SettingsCard>
 
       {/* Confirm Replace */}
@@ -290,8 +295,8 @@ export function CustomRulesSection({
           <AlertDialogHeader>
             <AlertDialogTitle>
               {confirmReplace && confirmReplace.conflicts.length === 1
-                ? 'Replace File?'
-                : 'Replace Files?'}
+                ? 'Replace this file?'
+                : 'Replace these files?'}
             </AlertDialogTitle>
             <AlertDialogDescription>
               {confirmReplace && (
@@ -331,7 +336,7 @@ export function CustomRulesSection({
                   }
                 }}
               >
-                Skip Conflicts
+                Skip existing files
               </AlertDialogAction>
             )}
             <AlertDialogAction
@@ -343,7 +348,7 @@ export function CustomRulesSection({
                 }
               }}
             >
-              {confirmReplace && confirmReplace.conflicts.length === 1 ? 'Replace' : 'Replace All'}
+              {confirmReplace && confirmReplace.conflicts.length === 1 ? 'Replace' : 'Replace all'}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -358,13 +363,13 @@ export function CustomRulesSection({
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Delete File?</AlertDialogTitle>
+            <AlertDialogTitle>Delete this rule?</AlertDialogTitle>
             <AlertDialogDescription>
               {confirmDelete && (
                 <>
-                  Permanently delete{' '}
-                  <span className="font-mono font-semibold text-foreground">{confirmDelete}</span>?
-                  This cannot be undone.
+                  <span className="font-mono font-semibold text-foreground">{confirmDelete}</span>{' '}
+                  is removed from the agent context of every new stage in this space. This cannot be
+                  undone.
                 </>
               )}
             </AlertDialogDescription>
@@ -372,12 +377,12 @@ export function CustomRulesSection({
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction
+              variant="destructive"
               onClick={() => {
                 if (confirmDelete) handleDelete(confirmDelete);
               }}
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
-              Delete
+              Delete file
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

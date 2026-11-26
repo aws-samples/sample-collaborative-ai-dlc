@@ -1,159 +1,209 @@
 // Platform Admin — tabbed replacement for the old single-scroll Admin page.
-// Four tabs grouped by concern:
-//   Users          → platform-admin role management
-//   Agents         → agent credentials + default models
-//   Source Control → GitHub (auth mode + OAuth/App config) and GitLab OAuth
-//   Trackers       → Jira OAuth, git-backed tracker status, data migration
+// Six tabs grouped by concern:
+//   Users           → platform-admin role management and business roles
+//   Agents          → credentials, CLIs, models, advanced toggles (one save) + sandboxing
+//   Environments    → managed environments and tools
+//   AI-DLC versions → registered releases and their channels
+//   Source Control  → GitHub (OAuth/App), GitLab, Bitbucket OAuth and CodeCommit
+//   Trackers        → Jira OAuth, git-backed tracker status, data migration
 //
 // The active tab is synced to the URL (?tab=…) so views are deep-linkable and
-// survive refreshes. Tracker-provider statuses are fetched once here and
-// shared by the Source Control and Trackers tabs (both render the same
+// survive refreshes. The page never waits for data: each tab reads through the
+// query cache and shows its own section skeletons, so a return to a tab
+// renders its last values at once. Tracker-provider statuses are one cached
+// read shared by the Source Control and Trackers tabs (both render the same
 // underlying per-platform OAuth slots).
 //
-// The deployment strip under the header is page-level context rather than a
-// setting: it is shown on every tab because the canonical hostname it reports
-// is what the OAuth callback URLs on two of them are built from.
+// The deployment chip next to the title is page-level context rather than a
+// setting, shown on every tab: the canonical hostname it reports is what the
+// OAuth callback URLs are built from.
 
+import { Suspense, useEffect, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router';
-import { Bot, Boxes, ClipboardList, GitBranch, Milestone, Shield, Users } from 'lucide-react';
+import { Bot, Boxes, ClipboardList, GitBranch, Milestone, Users } from 'lucide-react';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { useTrackerProviders } from '@/hooks/useTrackerProviders';
-import { DeploymentInfoCard } from '@/components/admin/DeploymentInfoCard';
-import { UserManagementCard } from '@/components/admin/UserManagementCard';
+import { Skeleton } from '@/components/ui/skeleton';
+import { SettingsSectionSelect } from '@/components/settings/SettingsSectionSelect';
+import { DeploymentChip } from '@/components/admin/DeploymentInfoCard';
 import { BusinessRolesCard } from '@/components/admin/BusinessRolesCard';
-import { AgentCredentialsCard } from '@/components/admin/AgentCredentialsCard';
-import { AgentClisCard } from '@/components/admin/AgentClisCard';
-import { AgentSandboxingCard } from '@/components/admin/AgentSandboxingCard';
-import { DefaultModelsCard } from '@/components/admin/DefaultModelsCard';
-import { GlobalMcpServersCard } from '@/components/admin/GlobalMcpServersCard';
-import { GraphEnrichmentCard } from '@/components/admin/GraphEnrichmentCard';
-import { StageSkippingCard } from '@/components/admin/StageSkippingCard';
-import { ComposerCard } from '@/components/admin/ComposerCard';
-import { AidlcReleasesTab } from '@/components/admin/AidlcReleasesTab';
-import { SourceControlTab } from '@/components/admin/tabs/SourceControlTab';
-import { TrackersTab } from '@/components/admin/tabs/TrackersTab';
-import { EnvironmentsTab } from '@/components/admin/tabs/EnvironmentsTab';
+import {
+  adminSettingsTarget,
+  prefetchSettingsTab,
+  scheduleSettingsSiblings,
+  type AdminTab,
+} from '@/lib/settingsPrefetch';
+import { ADMIN_TAB_PAGES } from '@/lib/settingsTabs';
 
-const TAB_IDS = [
-  'users',
-  'agents',
-  'environments',
-  'aidlc-versions',
-  'source-control',
-  'trackers',
-] as const;
-type TabId = (typeof TAB_IDS)[number];
+// One chunk per tab: the page shell (header, tab strip) paints from this
+// chunk alone, and a tab's code is fetched when it is opened or hovered.
+const {
+  users: UsersTab,
+  agents: AgentsTab,
+  environments: EnvironmentsTab,
+  'aidlc-versions': AidlcReleasesTab,
+  'source-control': SourceControlTab,
+  trackers: TrackersTab,
+} = ADMIN_TAB_PAGES;
+
+type TabId = AdminTab;
 const DEFAULT_TAB: TabId = 'users';
+const TAB_OPTIONS = [
+  { value: 'users', label: 'Users' },
+  { value: 'agents', label: 'Agents' },
+  { value: 'environments', label: 'Environments' },
+  { value: 'aidlc-versions', label: 'AI-DLC versions' },
+  { value: 'source-control', label: 'Source Control' },
+  { value: 'trackers', label: 'Trackers' },
+] as const;
 
-const isTabId = (value: string | null): value is TabId =>
-  value !== null && (TAB_IDS as readonly string[]).includes(value);
+// The route renders behind ProtectedRoute requirePlatformAdmin.
+const PLATFORM_ADMIN = { isPlatformAdmin: true };
+
+const prefetchTab = (tab: TabId) => () =>
+  prefetchSettingsTab({ page: 'admin', tab }, PLATFORM_ADMIN);
+
+// The tab's own section skeletons take over once its chunk has loaded.
+function TabPanel({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <Suspense
+      fallback={
+        <div className="space-y-4">
+          <Skeleton label={`Loading ${label}`} className="h-40 w-full" />
+          <Skeleton className="h-24 w-full" />
+        </div>
+      }
+    >
+      {children}
+    </Suspense>
+  );
+}
 
 export default function PlatformAdmin() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const tabParam = searchParams.get('tab');
-  const activeTab: TabId = isTabId(tabParam) ? tabParam : DEFAULT_TAB;
+  const { tab: activeTab, subtab: activeSubtab } = adminSettingsTarget(searchParams);
 
+  // Once this tab's own reads have ended, warm the other tabs at idle.
+  useEffect(
+    () =>
+      scheduleSettingsSiblings(
+        { page: 'admin', tab: activeTab, subtab: activeSubtab },
+        PLATFORM_ADMIN,
+      ),
+    [activeTab, activeSubtab],
+  );
+
+  // A section change replaces the entry, as before; sub-tabs record history.
   const selectTab = (value: string) => {
     setSearchParams(
       (prev) => {
         const next = new URLSearchParams(prev);
         if (value === DEFAULT_TAB) next.delete('tab');
         else next.set('tab', value);
+        next.delete('subtab');
         return next;
       },
       { replace: true },
     );
   };
 
-  // Tracker-provider OAuth slot statuses — shared by two tabs.
-  const { providers, loading: providersLoading, refresh: refreshProviders } = useTrackerProviders();
+  const agentSubtab = searchParams.get('subtab') === 'sandboxing' ? 'sandboxing' : 'general';
+  const selectAgentSubtab = (value: string) => {
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev);
+      if (value === 'general') next.delete('subtab');
+      else next.set('subtab', value);
+      return next;
+    });
+  };
+  const environmentSubtab = searchParams.get('subtab') === 'tools' ? 'tools' : 'environments';
+  const selectEnvironmentSubtab = (value: string) => {
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev);
+      if (value === 'environments') next.delete('subtab');
+      else next.set('subtab', value);
+      return next;
+    });
+  };
+
+  const trigger = (tab: TabId, icon: ReactNode, label: string) => (
+    <TabsTrigger
+      value={tab}
+      className="shrink-0 gap-1.5 whitespace-nowrap px-3.5"
+      onPointerEnter={prefetchTab(tab)}
+      onFocus={prefetchTab(tab)}
+    >
+      {icon} {label}
+    </TabsTrigger>
+  );
 
   return (
     <div className="h-full overflow-y-auto">
       <div className="space-y-6">
         <div>
-          <h1 className="text-xl font-bold tracking-tight">Platform Admin</h1>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <h1 className="text-xl font-bold tracking-tight">Platform Admin</h1>
+            <DeploymentChip />
+          </div>
           <p className="mt-0.5 text-sm text-muted-foreground">
             Users, agents, source control and issue trackers — all platform-wide settings.
           </p>
         </div>
 
-        <DeploymentInfoCard />
-
         <Tabs value={activeTab} onValueChange={selectTab}>
-          <TabsList className="h-10 max-w-full gap-1 overflow-x-auto bg-muted/60 p-1">
-            <TabsTrigger value="users" className="gap-1.5 px-3.5">
-              <Users className="h-3.5 w-3.5" /> Users
-            </TabsTrigger>
-            <TabsTrigger value="agents" className="gap-1.5 px-3.5">
-              <Bot className="h-3.5 w-3.5" /> Agents
-            </TabsTrigger>
-            <TabsTrigger value="environments" className="gap-1.5 px-3.5">
-              <Boxes className="h-3.5 w-3.5" /> Environments
-            </TabsTrigger>
-            <TabsTrigger value="aidlc-versions" className="gap-1.5 px-3.5">
-              <Milestone className="h-3.5 w-3.5" /> AI-DLC versions
-            </TabsTrigger>
-            <TabsTrigger value="source-control" className="gap-1.5 px-3.5">
-              <GitBranch className="h-3.5 w-3.5" /> Source Control
-            </TabsTrigger>
-            <TabsTrigger value="trackers" className="gap-1.5 px-3.5">
-              <ClipboardList className="h-3.5 w-3.5" /> Trackers
-            </TabsTrigger>
+          <SettingsSectionSelect
+            ariaLabel="Platform settings section"
+            value={activeTab}
+            options={TAB_OPTIONS}
+            onValueChange={selectTab}
+            onOptionIntent={(tab) => prefetchTab(tab as TabId)()}
+          />
+          <TabsList className="hidden h-10 max-w-full flex-nowrap gap-1 overflow-x-auto bg-muted/60 p-1 [touch-action:pan-x] md:flex">
+            {trigger('users', <Users className="h-3.5 w-3.5" />, 'Users')}
+            {trigger('agents', <Bot className="h-3.5 w-3.5" />, 'Agents')}
+            {trigger('environments', <Boxes className="h-3.5 w-3.5" />, 'Environments')}
+            {trigger('aidlc-versions', <Milestone className="h-3.5 w-3.5" />, 'AI-DLC versions')}
+            {trigger('source-control', <GitBranch className="h-3.5 w-3.5" />, 'Source Control')}
+            {trigger('trackers', <ClipboardList className="h-3.5 w-3.5" />, 'Trackers')}
           </TabsList>
 
           <TabsContent value="users" className="mt-5 space-y-6">
-            <UserManagementCard />
+            <TabPanel label="users">
+              <UsersTab />
+            </TabPanel>
             <BusinessRolesCard />
           </TabsContent>
 
           <TabsContent value="agents" className="mt-5">
-            <Tabs defaultValue="general">
-              <TabsList className="mb-5">
-                <TabsTrigger value="general" className="gap-1.5">
-                  <Bot className="h-3.5 w-3.5" /> General
-                </TabsTrigger>
-                <TabsTrigger value="sandboxing" className="gap-1.5">
-                  <Shield className="h-3.5 w-3.5" /> Sandboxing
-                </TabsTrigger>
-              </TabsList>
-              <TabsContent value="general" className="space-y-6">
-                <AgentCredentialsCard />
-                <AgentClisCard />
-                <DefaultModelsCard />
-                <GlobalMcpServersCard />
-                <GraphEnrichmentCard />
-                <StageSkippingCard />
-                <ComposerCard />
-              </TabsContent>
-              <TabsContent value="sandboxing" forceMount className="data-[state=inactive]:hidden">
-                <AgentSandboxingCard />
-              </TabsContent>
-            </Tabs>
+            <TabPanel label="agent settings">
+              <AgentsTab activeTab={agentSubtab} onTabChange={selectAgentSubtab} />
+            </TabPanel>
           </TabsContent>
 
           <TabsContent value="environments" className="mt-5">
-            <EnvironmentsTab />
+            <TabPanel label="environments">
+              <EnvironmentsTab
+                activeTab={environmentSubtab}
+                onTabChange={selectEnvironmentSubtab}
+              />
+            </TabPanel>
           </TabsContent>
 
           <TabsContent value="aidlc-versions" className="mt-5">
-            <AidlcReleasesTab />
+            <TabPanel label="AI-DLC versions">
+              <AidlcReleasesTab />
+            </TabPanel>
           </TabsContent>
 
           <TabsContent value="source-control" className="mt-5">
-            <SourceControlTab
-              providers={providers}
-              providersLoading={providersLoading}
-              onProvidersChanged={refreshProviders}
-            />
+            <TabPanel label="source control">
+              <SourceControlTab />
+            </TabPanel>
           </TabsContent>
 
           <TabsContent value="trackers" className="mt-5">
-            <TrackersTab
-              providers={providers}
-              providersLoading={providersLoading}
-              onProvidersChanged={refreshProviders}
-            />
+            <TabPanel label="trackers">
+              <TrackersTab />
+            </TabPanel>
           </TabsContent>
         </Tabs>
       </div>

@@ -2,7 +2,11 @@ import { api } from './api';
 import { queryClient, type FetchMode } from '../lib/queryClient';
 import { afterWrite, refreshAfterWrite } from '../lib/afterWrite';
 import { qk } from '../lib/queryKeys';
-import { personalCredentialsQuery, projectCredentialsQuery } from '../lib/settingsQueries';
+import {
+  agentsSettingsQuery,
+  personalCredentialsQuery,
+  projectCredentialsQuery,
+} from '../lib/settingsQueries';
 import { invalidateAllCapabilities } from '../lib/capabilitiesRegistry';
 import type { StructuredQuestion, StructuredAnswer } from './questions';
 import type { AgentCli, CliModels, TierModels } from './projects';
@@ -349,10 +353,6 @@ export interface TaskAgentStatus {
   executionStatus: string | null;
 }
 
-// Settings are one platform record shared by every admin card: one request
-// serves all concurrent readers, and every write through PUT /agents/settings
-// invalidates it so the next reader gets the saved value.
-const SETTINGS_STALE_MS = 30_000;
 // Capabilities start a runtime session server-side, so they are cached long
 // and never prefetched; `force` (explicit verify) always goes to the backend.
 const CAPABILITIES_STALE_MS = 5 * 60_000;
@@ -404,14 +404,10 @@ export const agentsService = {
   getStageRoleEnforcement: () =>
     api.get<{ enforceStageRoles: boolean }>('/agents/settings?section=stageRoles'),
 
-  async getSettings(): Promise<AgentSettings> {
-    return queryClient.fetchQuery({
-      queryKey: qk.agentsSettings(),
-      staleTime: SETTINGS_STALE_MS,
-      gcTime: 5 * 60_000,
-      queryFn: ({ signal }) => api.get<AgentSettings>('/agents/settings', { signal }),
-    });
-  },
+  // One platform record shared by every admin card: one request serves all
+  // concurrent readers, and every write through PUT /agents/settings
+  // invalidates it so the next reader gets the saved value.
+  getSettings: (): Promise<AgentSettings> => queryClient.fetchQuery(agentsSettingsQuery()),
 
   async updateSettings(update: AgentSettingsUpdate): Promise<{ saved: boolean }> {
     return afterSettingsWrite(api.put<{ saved: boolean }>('/agents/settings', update));

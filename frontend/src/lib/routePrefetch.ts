@@ -109,12 +109,13 @@ export function hrefWantsData(href: string, user: RouteCtx['user']): boolean {
 export function preloadHref(href: string, user: RouteCtx['user']): void {
   const target = resolve(href, user);
   if (!target || !canPreloadOnHover()) return;
-  preloadCode(target.route);
+  preloadCode(target.route, target.ctx);
 }
 
-function preloadCode(route: NonNullable<ReturnType<typeof resolve>>['route']) {
+function preloadCode(route: NonNullable<ReturnType<typeof resolve>>['route'], ctx: RouteCtx) {
   try {
     void route.preload().catch(() => undefined);
+    route.entry.preloadMore?.(ctx);
   } catch {
     /* optional code warming */
   }
@@ -133,7 +134,7 @@ function executePrefetch(href: string, options: PrefetchHrefOptions): void {
   // Query freshness and in-flight sharing decide what is requested again.
   const key = hrefKey(href);
   const { route, ctx } = target;
-  preloadCode(route);
+  preloadCode(route, ctx);
   const heavy =
     typeof route.entry.heavy === 'function' ? route.entry.heavy(ctx) : route.entry.heavy;
   if (!canPreloadOnHover() || (heavy && !imminent)) return;
