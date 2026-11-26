@@ -18,7 +18,7 @@ export function GraphFilterBar({
 }: GraphFilterBarProps) {
   return (
     <div className="flex items-center gap-1.5 px-4 py-1.5 border-b bg-muted/20 shrink-0 flex-wrap">
-      <span className="text-[10px] uppercase font-medium text-muted-foreground mr-1">Type:</span>
+      <span className="mr-1 text-2xs font-medium text-muted-foreground">Show types</span>
       {[...presentTypes].map((type) => {
         const cfg = getNodeCfg(type);
         const active = typeFilters.has(type);
@@ -27,9 +27,11 @@ export function GraphFilterBar({
         return (
           <button
             key={type}
+            type="button"
+            aria-pressed={active}
             onClick={() => onToggleTypeFilter(type)}
             className={cn(
-              'flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-medium border transition-all',
+              'inline-flex h-6 items-center gap-1.5 rounded-full border px-2 text-2xs font-medium transition-colors',
               active
                 ? 'border-foreground/20 bg-foreground/8 text-foreground shadow-sm'
                 : 'border-transparent bg-muted/50 text-muted-foreground hover:bg-muted hover:text-foreground',
@@ -40,16 +42,16 @@ export function GraphFilterBar({
               style={{ backgroundColor: cfg.color }}
             />
             {cfg.label}
-            <span className="text-muted-foreground/50 tabular-nums">{count}</span>
+            <span className="tabular-nums text-muted-foreground">{count}</span>
           </button>
         );
       })}
       {typeFilters.size > 0 && (
         <button
           onClick={onClearAll}
-          className="text-[10px] text-muted-foreground hover:text-foreground ml-2 underline underline-offset-2"
+          className="ml-2 text-2xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
         >
-          Clear all
+          Show all types
         </button>
       )}
     </div>
