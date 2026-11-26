@@ -28,7 +28,8 @@ export function ComputeBadge({
   return (
     <Badge
       variant="outline"
-      className={cn('gap-1 px-1.5 py-0 text-[10px] font-medium', className)}
+      size="sm"
+      className={cn('font-medium', className)}
       title={`Compute type: ${computeTypeLabel(value.type)} · Architecture: ${value.architecture}`}
     >
       <Server className="h-3 w-3" aria-hidden="true" />
@@ -92,7 +93,7 @@ export function ComputeSelector({ value, cells, disabled, onChange }: ComputeSel
             );
           })}
         </ToggleGroup>
-        <p className="text-[11px] leading-relaxed text-muted-foreground">
+        <p className="text-2xs leading-relaxed text-muted-foreground">
           {selectedType?.description}
           {instanceTypes.length > 0 && (
             <>
@@ -140,7 +141,7 @@ export function ComputeSelector({ value, cells, disabled, onChange }: ComputeSel
             );
           })}
         </ToggleGroup>
-        <ul className="space-y-0.5 text-[11px] leading-relaxed text-muted-foreground">
+        <ul className="space-y-0.5 text-2xs leading-relaxed text-muted-foreground">
           {ARCHITECTURE_OPTIONS.map((option) => {
             const reason = capabilityReason(cellFor(cells, value.type, option.value)?.reason);
             return reason ? (
@@ -158,7 +159,7 @@ export function ComputeSelector({ value, cells, disabled, onChange }: ComputeSel
         </ul>
       </div>
 
-      <p className="text-[11px] text-muted-foreground">
+      <p className="text-2xs text-muted-foreground">
         Both choices are fixed when the environment is created.
       </p>
     </div>

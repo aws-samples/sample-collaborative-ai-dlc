@@ -31,10 +31,10 @@ export function MigrateTrackerCard({
   if (!needsMigration) return null;
 
   return (
-    <Card className="mb-6 border-amber-500/40 bg-amber-500/5">
+    <Card className="mb-6 border-warning/40 bg-warning/5">
       <CardHeader className="pb-3">
         <CardTitle className="text-base flex items-center gap-2">
-          <AlertCircle className="h-4 w-4 text-amber-600 dark:text-amber-400" />
+          <AlertCircle className="h-4 w-4 text-warning-fg" />
           Migrate to the new tracker data model
         </CardTitle>
       </CardHeader>

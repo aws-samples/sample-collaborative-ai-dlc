@@ -6,6 +6,10 @@ import {
   type GitFileContent,
   type GitProvider,
 } from './gitProvider';
+import { queryClient, type FetchMode } from '../lib/queryClient';
+import { afterWrite } from '../lib/afterWrite';
+import { qk } from '../lib/queryKeys';
+import { sourceControlStatusQuery } from '../lib/settingsQueries';
 import { collectListPages } from './pagination';
 import type { ProjectRepo } from './projects';
 
@@ -183,17 +187,24 @@ export const repoListSource = (
     ?.authType === 'github-app'
     ? 'github-app'
     : 'oauth';
+// Bindings show in the status view.
+const bindingWrite = <T>(projectId: string, write: Promise<T>): Promise<T> =>
+  afterWrite(write, qk.sourceControlStatus(projectId));
 
 export const sourceControlService = {
-  getStatus: (projectId: string) =>
-    api.get<ProjectSourceControlStatus>(`/projects/${projectId}/source-control`),
+  getStatus: (projectId: string, mode?: FetchMode) =>
+    queryClient.fetchQuery({ ...sourceControlStatusQuery(projectId), ...mode }),
 
   bind: (projectId: string, providers: SourceControlProviderSelection) =>
-    api.put<ProjectSourceControlStatus>(`/projects/${projectId}/source-control`, {
-      providers,
-    }),
+    bindingWrite(
+      projectId,
+      api.put<ProjectSourceControlStatus>(`/projects/${projectId}/source-control`, {
+        providers,
+      }),
+    ),
 
-  unbind: (projectId: string) => api.delete(`/projects/${projectId}/source-control`),
+  unbind: (projectId: string) =>
+    bindingWrite(projectId, api.delete(`/projects/${projectId}/source-control`)),
 
   // One request per page of branches; a page after the first that fails keeps
   // the branches already read.

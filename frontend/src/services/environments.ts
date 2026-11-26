@@ -1,4 +1,15 @@
 import { api } from './api';
+import { queryClient, type FetchMode } from '../lib/queryClient';
+import { afterWrite } from '../lib/afterWrite';
+import { qk } from '../lib/queryKeys';
+import { invalidateAllCapabilities } from '../lib/capabilitiesRegistry';
+import {
+  environmentCapabilitiesQuery,
+  environmentDefaultQuery,
+  environmentDetailQuery,
+  environmentListQuery,
+  toolsQuery,
+} from '../lib/settingsQueries';
 
 export type EnvironmentStatus =
   | 'DRAFT'
@@ -335,14 +346,28 @@ const environmentPath = (environmentId: string) =>
 const revisionPath = (environmentId: string, revisionId: string) =>
   `${environmentPath(environmentId)}/revisions/${encodeURIComponent(revisionId)}`;
 
+// Reads go through lib/settingsQueries and are fresh for 30 s; the registry
+// polls the selected detail while it builds.
+// Every write invalidates the whole environments prefix so an in-flight read
+// started before the write is replaced instead of joined.
+const write = <T>(request: Promise<T>): Promise<T> => afterWrite(request, qk.environments());
+
+// Publishing, retiring or changing the default moves the environment that
+// projects resolve to, and capability readers rarely pin a revision.
+const runtimeWrite = <T>(request: Promise<T>): Promise<T> =>
+  write(request).finally(invalidateAllCapabilities);
+
 export const environmentsService = {
-  list: (publishedOnly = false) =>
-    api.get<ManagedEnvironment[]>(`/environments${publishedOnly ? '?published=true' : ''}`),
-  capabilities: () => api.get<EnvironmentCapabilities>('/environments/capabilities'),
-  getDefault: () => api.get<DefaultEnvironment>('/environments/settings/default'),
+  list: (publishedOnly = false, mode?: FetchMode) =>
+    queryClient.fetchQuery({ ...environmentListQuery(publishedOnly), ...mode }),
+  capabilities: (mode?: FetchMode) =>
+    queryClient.fetchQuery({ ...environmentCapabilitiesQuery(), ...mode }),
+  getDefault: (mode?: FetchMode) =>
+    queryClient.fetchQuery({ ...environmentDefaultQuery(), ...mode }),
   setDefault: (environmentId: string) =>
-    api.put<DefaultEnvironment>('/environments/settings/default', { environmentId }),
-  get: (environmentId: string) => api.get<EnvironmentDetail>(environmentPath(environmentId)),
+    runtimeWrite(api.put<DefaultEnvironment>('/environments/settings/default', { environmentId })),
+  get: (environmentId: string, mode?: FetchMode) =>
+    queryClient.fetchQuery({ ...environmentDetailQuery(environmentId), ...mode }),
   create: (input: {
     environmentId?: string;
     name: string;
@@ -350,7 +375,7 @@ export const environmentsService = {
     baseEnvironmentId: string;
     compute?: ComputeSelection;
     recipe: EnvironmentRecipeInput;
-  }) => api.post<EnvironmentMutationResult>('/environments', input),
+  }) => write(api.post<EnvironmentMutationResult>('/environments', input)),
   update: (
     environmentId: string,
     input: {
@@ -359,30 +384,40 @@ export const environmentsService = {
       baseEnvironmentId: string;
       recipe: EnvironmentRecipeInput;
     },
-  ) => api.put<EnvironmentMutationResult>(environmentPath(environmentId), input),
+  ) => write(api.put<EnvironmentMutationResult>(environmentPath(environmentId), input)),
   build: (environmentId: string, revisionId: string) =>
-    api.post<EnvironmentMutationResult>(`${revisionPath(environmentId, revisionId)}/build`, {}),
+    write(
+      api.post<EnvironmentMutationResult>(`${revisionPath(environmentId, revisionId)}/build`, {}),
+    ),
   retry: (environmentId: string, revisionId: string) =>
-    api.post<EnvironmentMutationResult>(`${revisionPath(environmentId, revisionId)}/retry`, {}),
+    write(
+      api.post<EnvironmentMutationResult>(`${revisionPath(environmentId, revisionId)}/retry`, {}),
+    ),
   acceptFindings: (environmentId: string, revisionId: string) =>
-    api.post<EnvironmentMutationResult>(
-      `${revisionPath(environmentId, revisionId)}/acknowledge`,
-      {},
+    write(
+      api.post<EnvironmentMutationResult>(
+        `${revisionPath(environmentId, revisionId)}/acknowledge`,
+        {},
+      ),
     ),
   publish: (environmentId: string, revisionId: string) =>
-    api.post<ManagedEnvironment & { revision: EnvironmentRevision }>(
-      `${revisionPath(environmentId, revisionId)}/publish`,
-      {},
+    runtimeWrite(
+      api.post<ManagedEnvironment & { revision: EnvironmentRevision }>(
+        `${revisionPath(environmentId, revisionId)}/publish`,
+        {},
+      ),
     ),
   rebuild: (environmentId: string) =>
-    api.post<EnvironmentMutationResult>(`${environmentPath(environmentId)}/rebuild`, {}),
+    write(api.post<EnvironmentMutationResult>(`${environmentPath(environmentId)}/rebuild`, {})),
   rebuildAll: (environmentIds?: string[]) =>
-    api.post<{ builds: EnvironmentMutationResult[] }>(
-      '/environments/rebuild',
-      environmentIds ? { environmentIds } : {},
+    write(
+      api.post<{ builds: EnvironmentMutationResult[] }>(
+        '/environments/rebuild',
+        environmentIds ? { environmentIds } : {},
+      ),
     ),
   retire: (environmentId: string) =>
-    api.post<ManagedEnvironment>(`${environmentPath(environmentId)}/retire`, {}),
+    runtimeWrite(api.post<ManagedEnvironment>(`${environmentPath(environmentId)}/retire`, {})),
   logs: (environmentId: string, revisionId: string) =>
     api.get<{
       buildId?: string | null;
@@ -397,9 +432,13 @@ const toolPath = (toolId: string) => `/tools/${encodeURIComponent(toolId)}`;
 const toolVersionPath = (toolId: string, versionId: string) =>
   `${toolPath(toolId)}/versions/${encodeURIComponent(versionId)}`;
 
+// Both tool lists, and the environments whose form offers published tools.
+const toolWrite = <T>(request: Promise<T>): Promise<T> =>
+  afterWrite(request, qk.environments(), qk.toolLists());
+
 export const toolsService = {
-  list: (publishedOnly = false) =>
-    api.get<ManagedTool[]>(`/tools${publishedOnly ? '?published=true' : ''}`),
+  list: (publishedOnly = false, mode?: FetchMode) =>
+    queryClient.fetchQuery({ ...toolsQuery(publishedOnly), ...mode }),
   get: (toolId: string) => api.get<ManagedTool>(toolPath(toolId)),
   create: (input: {
     toolId?: string;
@@ -407,32 +446,38 @@ export const toolsService = {
     description?: string;
     category?: string;
     publisher?: string;
-  }) => api.post<ManagedTool>('/tools', input),
+  }) => toolWrite(api.post<ManagedTool>('/tools', input)),
   update: (
     toolId: string,
     input: { name?: string; description?: string; category?: string; publisher?: string },
-  ) => api.put<ManagedTool>(toolPath(toolId), input),
+  ) => toolWrite(api.put<ManagedTool>(toolPath(toolId), input)),
   createVersion: (toolId: string, definition: ToolVersionDefinition) =>
-    api.post<ToolMutationResult>(`${toolPath(toolId)}/versions`, { definition }),
+    toolWrite(api.post<ToolMutationResult>(`${toolPath(toolId)}/versions`, { definition })),
   updateVersion: (toolId: string, versionId: string, definition: ToolVersionDefinition) =>
-    api.put<ToolMutationResult>(toolVersionPath(toolId, versionId), { definition }),
+    toolWrite(api.put<ToolMutationResult>(toolVersionPath(toolId, versionId), { definition })),
   build: (toolId: string, versionId: string) =>
-    api.post<ToolMutationResult>(`${toolVersionPath(toolId, versionId)}/build`, {}),
+    toolWrite(api.post<ToolMutationResult>(`${toolVersionPath(toolId, versionId)}/build`, {})),
   retry: (toolId: string, versionId: string) =>
-    api.post<ToolMutationResult>(`${toolVersionPath(toolId, versionId)}/retry`, {}),
+    toolWrite(api.post<ToolMutationResult>(`${toolVersionPath(toolId, versionId)}/retry`, {})),
   // The image and scan the administrator reviewed: the platform refuses the
   // decision when either changed after the dialog opened.
   acceptFindings: (
     toolId: string,
     versionId: string,
     reviewed: { imageDigest: string | null; scanEvaluatedAt: string | null },
-  ) => api.post<ToolMutationResult>(`${toolVersionPath(toolId, versionId)}/acknowledge`, reviewed),
+  ) =>
+    toolWrite(
+      api.post<ToolMutationResult>(`${toolVersionPath(toolId, versionId)}/acknowledge`, reviewed),
+    ),
   publish: (toolId: string, versionId: string) =>
-    api.post<ToolMutationResult>(`${toolVersionPath(toolId, versionId)}/publish`, {}),
+    toolWrite(api.post<ToolMutationResult>(`${toolVersionPath(toolId, versionId)}/publish`, {})),
+  // Recommending a version updates the environments that track the tool.
   recommend: (toolId: string, versionId: string) =>
-    api.put<{ tool: ManagedTool; environments: ManagedEnvironment[] }>(
-      `${toolPath(toolId)}/recommended`,
-      { versionId },
+    toolWrite(
+      api.put<{ tool: ManagedTool; environments: ManagedEnvironment[] }>(
+        `${toolPath(toolId)}/recommended`,
+        { versionId },
+      ),
     ),
   logs: (toolId: string, versionId: string) =>
     api.get<{
