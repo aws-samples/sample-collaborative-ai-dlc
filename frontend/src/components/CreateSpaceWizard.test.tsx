@@ -174,6 +174,18 @@ vi.mock('../services/trackers', () => ({
     listProviders: vi.fn(),
   },
 }));
+// useTrackerProviders reads through the shared query; route it to the mock above.
+vi.mock('@/lib/settingsQueries', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/settingsQueries')>();
+  const { trackersService } = await import('../services/trackers');
+  return {
+    ...actual,
+    trackerProvidersQuery: () => ({
+      ...actual.trackerProvidersQuery(),
+      queryFn: () => trackersService.listProviders(),
+    }),
+  };
+});
 vi.mock('../services/gitProvider', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../services/gitProvider')>();
   return {

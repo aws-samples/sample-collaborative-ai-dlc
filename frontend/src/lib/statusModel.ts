@@ -8,6 +8,7 @@
 // intent page does.
 
 import {
+  Archive,
   Ban,
   CircleAlert,
   CircleCheck,
@@ -20,12 +21,15 @@ import {
   Clock,
   GitMerge,
   GitPullRequestDraft,
+  History,
   Hourglass,
   LoaderCircle,
   MessageCircleQuestion,
   PencilLine,
   RefreshCw,
+  Rocket,
   Settings,
+  ShieldQuestion,
   TriangleAlert,
   Undo2,
   Wifi,
@@ -39,6 +43,11 @@ import { useQueryData } from '@/hooks/useQueryData';
 import { qk } from '@/lib/queryKeys';
 import type { ConnectionStatus } from '@/services/realtime';
 import type {
+  EnvironmentRevisionStatus,
+  EnvironmentStatus,
+  ToolVersionStatus,
+} from '@/services/environments';
+import type {
   Intent,
   IntentGate,
   IntentSensorRun,
@@ -48,7 +57,16 @@ import type {
   UnitState,
 } from '@/services/intents';
 
-export type StatusKind = 'intent' | 'stage' | 'gate' | 'unit' | 'connection' | 'config' | 'sensor';
+export type StatusKind =
+  | 'intent'
+  | 'stage'
+  | 'gate'
+  | 'unit'
+  | 'connection'
+  | 'config'
+  | 'sensor'
+  | 'revision'
+  | 'tool';
 
 export type StatusTone =
   | 'neutral'
@@ -78,6 +96,10 @@ export type StageStatusKey = StageState | 'TIMED_OUT';
 export type UnitStatusKey = UnitState | 'WAITING_INPUT' | 'NEEDS_RECOVERY';
 export type ConfigStatusKey = 'configured' | 'incomplete' | 'error' | 'none' | 'unknown';
 export type SensorStatusKey = 'passed' | 'advisory' | 'inconclusive' | 'not_run' | 'blocking';
+/** Managed environments and their revisions share one vocabulary. */
+export type RevisionStatusKey = EnvironmentStatus | EnvironmentRevisionStatus;
+/** Tool versions add display-only states: the ECR scan could not inspect the image. */
+export type ToolStatusKey = ToolVersionStatus | 'SCAN_UNAVAILABLE' | 'SCAN_EXPIRED';
 
 export interface StatusKeyMap {
   intent: IntentStatus;
@@ -87,9 +109,19 @@ export interface StatusKeyMap {
   connection: ConnectionStatus;
   config: ConfigStatusKey;
   sensor: SensorStatusKey;
+  revision: RevisionStatusKey;
+  tool: ToolStatusKey;
 }
 
 type Registry = { [K in StatusKind]: Record<StatusKeyMap[K], StatusEntry> };
+
+const REVISION_IN_PROGRESS: StatusEntry = {
+  label: 'In progress',
+  tone: 'running',
+  icon: LoaderCircle,
+  help: 'The platform is building and checking this revision.',
+  live: true,
+};
 
 export const STATUS_REGISTRY: Registry = {
   intent: {
@@ -398,6 +430,125 @@ export const STATUS_REGISTRY: Registry = {
       tone: 'danger',
       icon: CircleX,
       help: 'A required check failed and the run is held until it is resolved.',
+    },
+  },
+  revision: {
+    DRAFT: {
+      label: 'Ready to build',
+      tone: 'neutral',
+      icon: PencilLine,
+      help: 'The definition is saved; nothing has been built yet.',
+    },
+    QUEUED: REVISION_IN_PROGRESS,
+    BUILDING: REVISION_IN_PROGRESS,
+    SCANNING: REVISION_IN_PROGRESS,
+    VERIFYING: REVISION_IN_PROGRESS,
+    SECURITY_REVIEW: {
+      label: 'Action required',
+      tone: 'warning',
+      icon: ShieldQuestion,
+      help: 'Package findings need an administrator decision before this revision continues.',
+    },
+    READY: {
+      label: 'Ready to publish',
+      tone: 'info',
+      icon: Rocket,
+      help: 'Every check passed; publish to make it available to spaces.',
+    },
+    PUBLISHED: {
+      label: 'Published',
+      tone: 'success',
+      icon: CircleCheck,
+      help: 'Spaces can use this revision.',
+    },
+    UPDATE_AVAILABLE: {
+      label: 'Update available',
+      tone: 'warning',
+      icon: TriangleAlert,
+      help: 'A newer base image exists; rebuild to pick it up.',
+    },
+    FAILED: {
+      label: 'Needs attention',
+      tone: 'danger',
+      icon: CircleX,
+      help: 'The last build or check failed and needs a correction or a retry.',
+    },
+    SUPERSEDED: {
+      label: 'Previous revision',
+      tone: 'neutral',
+      icon: History,
+      help: 'A newer revision replaced this one.',
+    },
+    RETIRED: {
+      label: 'Retired',
+      tone: 'neutral',
+      icon: Archive,
+      help: 'This environment is read-only and cannot be assigned to new spaces.',
+    },
+  },
+  tool: {
+    DRAFT: {
+      label: 'Draft',
+      tone: 'neutral',
+      icon: PencilLine,
+      help: 'The definition is saved; start the build when it looks correct.',
+    },
+    QUEUED: {
+      label: 'Queued',
+      tone: 'running',
+      icon: LoaderCircle,
+      help: 'The build is waiting to start.',
+      live: true,
+    },
+    BUILDING: {
+      label: 'Building',
+      tone: 'running',
+      icon: LoaderCircle,
+      help: 'CodeBuild is creating the tool artifact.',
+      live: true,
+    },
+    SCANNING: {
+      label: 'Checking image',
+      tone: 'running',
+      icon: LoaderCircle,
+      help: 'ECR is inspecting the image packages.',
+      live: true,
+    },
+    SECURITY_REVIEW: {
+      label: 'Review required',
+      tone: 'warning',
+      icon: ShieldQuestion,
+      help: 'Package findings need an administrator decision before publishing.',
+    },
+    SCAN_UNAVAILABLE: {
+      label: 'Scan unavailable',
+      tone: 'neutral',
+      icon: CircleHelp,
+      help: 'ECR could not scan this image. This is a scan limitation, not a vulnerability.',
+    },
+    SCAN_EXPIRED: {
+      label: 'Scan expired',
+      tone: 'neutral',
+      icon: CircleHelp,
+      help: 'ECR no longer scans this image. Rebuild the version to build and scan a new image.',
+    },
+    READY: {
+      label: 'Ready to publish',
+      tone: 'info',
+      icon: Rocket,
+      help: 'Build and checks are complete; publish to offer it to environments.',
+    },
+    PUBLISHED: {
+      label: 'Published',
+      tone: 'success',
+      icon: CircleCheck,
+      help: 'Environments can select this version.',
+    },
+    FAILED: {
+      label: 'Needs attention',
+      tone: 'danger',
+      icon: CircleX,
+      help: 'The last build or check failed and needs a correction or a retry.',
     },
   },
 };

@@ -1,11 +1,19 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const get = vi.fn();
+const post = vi.fn();
+const del = vi.fn();
 vi.mock('./api', () => ({
-  api: { get: (...a: unknown[]) => get(...a) },
+  api: {
+    get: (...a: unknown[]) => get(...a),
+    post: (...a: unknown[]) => post(...a),
+    delete: (...a: unknown[]) => del(...a),
+  },
   ApiError: class ApiError extends Error {},
 }));
 
+import { queryClient } from '../lib/queryClient';
+import { projectsService } from './projects';
 import { sourceControlService } from './sourceControl';
 
 const pageOf = (path: string) => new URLSearchParams(path.split('?')[1]).get('page');
@@ -53,5 +61,43 @@ describe('sourceControlService.listBranches', () => {
     await expect(sourceControlService.listBranches('p1', 'gitlab', 'g/p')).rejects.toThrow(
       'Source-control provider operation failed',
     );
+  });
+});
+
+describe('sourceControlService.getStatus after a repository change', () => {
+  beforeEach(() => {
+    queryClient.clear();
+    get.mockReset().mockResolvedValue({ ready: true, repositories: [] });
+    post.mockReset().mockResolvedValue({});
+    del.mockReset().mockResolvedValue({});
+  });
+
+  const statusReads = () =>
+    get.mock.calls.filter(([path]) => String(path).endsWith('/source-control')).length;
+
+  // The status depends on the viewer's role in the space, so a screen that
+  // mounts again reads it again; screens mounted together share the request.
+  it('reads the status on every mount, one request for concurrent reads', async () => {
+    await Promise.all([sourceControlService.getStatus('p1'), sourceControlService.getStatus('p1')]);
+    expect(statusReads()).toBe(1);
+    get.mockResolvedValueOnce({ ready: false, repositories: [] });
+    expect(await sourceControlService.getStatus('p1')).toEqual({ ready: false, repositories: [] });
+    expect(statusReads()).toBe(2);
+  });
+
+  // SourceControlBindingSection re-reads the status when the repositories change.
+  it.each([
+    ['added', () => projectsService.addRepo('p1', { url: 'https://github.com/a/b' } as never)],
+    ['removed', () => projectsService.removeRepo('p1', 'https://github.com/a/b')],
+  ])('restarts a status read in flight when a repository is %s', async (_n, write) => {
+    let answer: (value: unknown) => void = () => {};
+    get
+      .mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+      .mockResolvedValueOnce({ ready: false, repositories: [] });
+    const reading = sourceControlService.getStatus('p1');
+    await write();
+    answer({ ready: true, repositories: [] });
+    expect(await reading).toEqual({ ready: false, repositories: [] });
+    expect(statusReads()).toBe(2);
   });
 });

@@ -1,15 +1,15 @@
+import { useState } from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor } from '@/test/query';
 import userEvent from '@testing-library/user-event';
+import type { CodeCommitAdminConfig } from '@/services/codecommit';
 
-const getConfig = vi.fn();
 const updateConfig = vi.fn();
 vi.mock('@/services/codecommit', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/services/codecommit')>();
   return {
     ...actual,
     codecommitAdminService: {
-      getConfig: (...args: unknown[]) => getConfig(...args),
       updateConfig: (...args: unknown[]) => updateConfig(...args),
     },
   };
@@ -21,7 +21,7 @@ import { ApiError } from '@/services/api';
 const EXTERNAL_ID = 'aidlc:0f8fad5b-d9cb-469f-a165-70867728950e';
 const ROLE = 'arn:aws:iam::123456789012:role/aidlc-codecommit';
 
-const baseConfig = (overrides: Record<string, unknown> = {}) => ({
+const baseConfig = (overrides: Partial<CodeCommitAdminConfig> = {}): CodeCommitAdminConfig => ({
   principals: [
     'arn:aws:iam::999999999999:role/aidlc-credential-broker',
     'arn:aws:iam::999999999999:role/aidlc-source-control',
@@ -51,51 +51,65 @@ beforeEach(() => {
   window.HTMLElement.prototype.scrollIntoView = vi.fn();
 });
 
-describe('CodeCommitSourceControlCard', () => {
-  it('first setup: shows the form with the setup guide hidden until opened — Not configured', async () => {
-    getConfig.mockResolvedValue(baseConfig());
-    const user = userEvent.setup();
-    render(<CodeCommitSourceControlCard />);
+// The tab owns the config and feeds the fresh one back after a save.
+function Harness({
+  initial,
+  onSaved,
+}: {
+  initial: CodeCommitAdminConfig;
+  onSaved: (fresh: CodeCommitAdminConfig) => void;
+}) {
+  const [config, setConfig] = useState(initial);
+  return (
+    <CodeCommitSourceControlCard
+      config={config}
+      onSaved={(fresh) => {
+        setConfig(fresh);
+        onSaved(fresh);
+      }}
+    />
+  );
+}
 
-    expect(await screen.findByText('Not configured')).toBeInTheDocument();
-    // Labeled fields for region and role ARN.
-    expect(screen.getByLabelText('Role ARN')).toBeInTheDocument();
-    expect(screen.getByLabelText('Repository region')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Test & save' })).toBeInTheDocument();
+describe('CodeCommitSourceControlCard (CodeCommit method)', () => {
+  it('first setup: the form is open and the IAM policies sit inside a collapsed setup guide', async () => {
+    const user = userEvent.setup();
+    render(<CodeCommitSourceControlCard config={baseConfig()} onSaved={vi.fn()} />);
+
+    expect(screen.getByLabelText('Role ARN')).toBeVisible();
     // Setup guide hidden by default, like the other providers.
     const toggle = screen.getByRole('button', { name: 'Setup guide' });
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
     expect(screen.queryByTestId('codecommit-trust-policy')).not.toBeInTheDocument();
     expect(screen.queryByText(EXTERNAL_ID)).not.toBeInTheDocument();
-
-    // Opened: the policies and the id.
     await user.click(toggle);
     expect(toggle).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getByTestId('codecommit-trust-policy')).toHaveTextContent(EXTERNAL_ID);
     expect(screen.getByTestId('codecommit-permissions-policy')).toHaveTextContent(
       'ListRepositories',
     );
-    expect(screen.getByText(EXTERNAL_ID)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Test & save' })).toBeVisible();
   });
 
   it('first setup: the permissions policy is filled from the typed role ARN before any save', async () => {
-    getConfig.mockResolvedValue(
-      baseConfig({
-        permissionsPolicy: {
-          Statement: [
-            {
-              Sid: 'UseTaggedRepositories',
-              Resource: 'arn:aws:codecommit:<region>:<account-id>:*',
-            },
-          ],
-        },
-      }),
-    );
     const user = userEvent.setup();
-    render(<CodeCommitSourceControlCard />);
-
-    await user.click(await screen.findByRole('button', { name: 'Setup guide' }));
-    const policy = screen.getByTestId('codecommit-permissions-policy');
+    render(
+      <CodeCommitSourceControlCard
+        config={baseConfig({
+          permissionsPolicy: {
+            Statement: [
+              {
+                Sid: 'UseTaggedRepositories',
+                Resource: 'arn:aws:codecommit:<region>:<account-id>:*',
+              },
+            ],
+          },
+        })}
+        onSaved={vi.fn()}
+      />,
+    );
+    await user.click(screen.getByRole('button', { name: 'Setup guide' }));
+    const policy = await screen.findByTestId('codecommit-permissions-policy');
     expect(policy).toHaveTextContent('<account-id>');
     await user.type(screen.getByLabelText('Role ARN'), ROLE);
     expect(screen.getByTestId('codecommit-permissions-policy')).toHaveTextContent(
@@ -107,15 +121,14 @@ describe('CodeCommitSourceControlCard', () => {
     expect(updateConfig).not.toHaveBeenCalled();
   });
 
-  it('Test & save sends role + region and shows the configured summary on success', async () => {
-    getConfig.mockResolvedValue(baseConfig());
-    updateConfig.mockResolvedValue(baseConfig({ roleArn: ROLE, region: 'us-east-1' }));
+  it('Test & save sends role + region, reports the fresh config and shows the summary', async () => {
+    const onSaved = vi.fn();
+    const fresh = baseConfig({ roleArn: ROLE, region: 'us-east-1' });
+    updateConfig.mockResolvedValue(fresh);
     const user = userEvent.setup();
-    render(<CodeCommitSourceControlCard />);
+    render(<Harness initial={baseConfig()} onSaved={onSaved} />);
 
-    await screen.findByLabelText('Role ARN');
     await user.type(screen.getByLabelText('Role ARN'), ROLE);
-    // Pick a region via the Radix select.
     await user.click(screen.getByLabelText('Repository region'));
     await user.click(await screen.findByRole('option', { name: 'us-east-1' }));
     await user.click(screen.getByRole('button', { name: 'Test & save' }));
@@ -123,32 +136,33 @@ describe('CodeCommitSourceControlCard', () => {
     await waitFor(() =>
       expect(updateConfig).toHaveBeenCalledWith({ roleArn: ROLE, region: 'us-east-1' }),
     );
-    // Configured summary: region + role, no edit form.
+    expect(onSaved).toHaveBeenCalledWith(fresh);
     expect(await screen.findByText('Connected in us-east-1.')).toBeInTheDocument();
-    expect(screen.getByText(ROLE)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Change' })).toBeInTheDocument();
     expect(screen.queryByLabelText('Role ARN')).not.toBeInTheDocument();
   });
 
   it('change: the policy follows the new role ARN and region, not the saved ones', async () => {
-    getConfig.mockResolvedValue(
-      baseConfig({
-        roleArn: ROLE,
-        region: 'us-east-1',
-        permissionsPolicy: {
-          Statement: [
-            {
-              Sid: 'UseTaggedRepositories',
-              Resource: 'arn:aws:codecommit:<region>:<account-id>:*',
-            },
-          ],
-        },
-      }),
-    );
     const user = userEvent.setup();
-    render(<CodeCommitSourceControlCard />);
+    render(
+      <CodeCommitSourceControlCard
+        config={baseConfig({
+          roleArn: ROLE,
+          region: 'us-east-1',
+          permissionsPolicy: {
+            Statement: [
+              {
+                Sid: 'UseTaggedRepositories',
+                Resource: 'arn:aws:codecommit:<region>:<account-id>:*',
+              },
+            ],
+          },
+        })}
+        onSaved={vi.fn()}
+      />,
+    );
 
-    await user.click(await screen.findByRole('button', { name: 'Change' }));
+    await user.click(screen.getByRole('button', { name: 'Change' }));
     await user.clear(screen.getByLabelText('Role ARN'));
     await user.type(screen.getByLabelText('Role ARN'), 'arn:aws:iam::210987654321:role/new-role');
     await user.click(screen.getByLabelText('Repository region'));
@@ -164,17 +178,16 @@ describe('CodeCommitSourceControlCard', () => {
   });
 
   it('trust error (424): shows "Nothing was saved" with the hint and ties it to the field', async () => {
-    getConfig.mockResolvedValue(baseConfig());
     updateConfig.mockRejectedValue(
       new ApiError(424, 'Trust check failed', {
         error: 'The role refused the platform.',
         hint: 'Check the trust policy lists the 3 platform principals and this exact external ID.',
       }),
     );
+    const onSaved = vi.fn();
     const user = userEvent.setup();
-    render(<CodeCommitSourceControlCard />);
+    render(<CodeCommitSourceControlCard config={baseConfig()} onSaved={onSaved} />);
 
-    await screen.findByLabelText('Role ARN');
     await user.type(screen.getByLabelText('Role ARN'), ROLE);
     await user.click(screen.getByLabelText('Repository region'));
     await user.click(await screen.findByRole('option', { name: 'us-east-1' }));
@@ -184,32 +197,43 @@ describe('CodeCommitSourceControlCard', () => {
     expect(alert).toHaveTextContent('Nothing was saved.');
     expect(alert).toHaveTextContent('The role refused the platform.');
     expect(alert).toHaveTextContent(/exact external ID/i);
-    // Nothing persisted: still editable, badge still "Not configured".
+    expect(onSaved).not.toHaveBeenCalled();
     expect(screen.getByLabelText('Role ARN')).toBeInTheDocument();
-    expect(screen.getByText('Not configured')).toBeInTheDocument();
-    // The invalid role field points at the error for assistive tech.
     const field = screen.getByLabelText('Role ARN');
     expect(field).toHaveAttribute('aria-invalid', 'true');
     expect(field.getAttribute('aria-describedby')).toBe(alert.id);
   });
 
-  it('configured: starts collapsed to a summary and never shows the role ARN until expanded', async () => {
-    getConfig.mockResolvedValue(baseConfig({ roleArn: ROLE, region: 'eu-west-1' }));
-    render(<CodeCommitSourceControlCard />);
+  it('configured: a summary with Change and the role ARN one action away, no open form', async () => {
+    const user = userEvent.setup();
+    render(
+      <CodeCommitSourceControlCard
+        config={baseConfig({ roleArn: ROLE, region: 'eu-west-1' })}
+        onSaved={vi.fn()}
+      />,
+    );
 
-    expect(await screen.findByText('Configured')).toBeInTheDocument();
-    expect(screen.getByText('Connected in eu-west-1.')).toBeInTheDocument();
-    expect(screen.getByText(ROLE)).toBeInTheDocument();
-    // The setup guide is collapsed, so the trust policy is not shown yet.
+    expect(screen.getByText('Connected in eu-west-1.')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Change' })).toBeVisible();
+    expect(screen.queryByLabelText('Role ARN')).not.toBeInTheDocument();
+    expect(screen.queryByText(ROLE)).not.toBeInTheDocument();
     expect(screen.queryByTestId('codecommit-trust-policy')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Technical details' }));
+    expect(screen.getByText(ROLE)).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Copy Role ARN' })).toBeVisible();
   });
 
   it('configured: the setup guide opens from the same toggle as the other providers', async () => {
-    getConfig.mockResolvedValue(baseConfig({ roleArn: ROLE, region: 'eu-west-1' }));
     const user = userEvent.setup();
-    render(<CodeCommitSourceControlCard />);
+    render(
+      <CodeCommitSourceControlCard
+        config={baseConfig({ roleArn: ROLE, region: 'eu-west-1' })}
+        onSaved={vi.fn()}
+      />,
+    );
 
-    const toggle = await screen.findByRole('button', { name: 'Setup guide' });
+    const toggle = screen.getByRole('button', { name: 'Setup guide' });
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
     await user.click(toggle);
 
@@ -217,14 +241,5 @@ describe('CodeCommitSourceControlCard', () => {
     expect(screen.getByTestId('codecommit-trust-policy')).toHaveTextContent(EXTERNAL_ID);
     // One toggle only: no separate "Setup guide" button next to Change.
     expect(screen.getAllByRole('button', { name: /setup guide/i })).toHaveLength(1);
-  });
-
-  it('a non-admin (403) sees an error, never the principals or external id', async () => {
-    getConfig.mockRejectedValue(new ApiError(403, 'Platform admin required', {}));
-    render(<CodeCommitSourceControlCard />);
-
-    expect(await screen.findByText('Platform admin required')).toBeInTheDocument();
-    expect(screen.queryByText(EXTERNAL_ID)).not.toBeInTheDocument();
-    expect(screen.queryByText(/aidlc-credential-broker/)).not.toBeInTheDocument();
   });
 });

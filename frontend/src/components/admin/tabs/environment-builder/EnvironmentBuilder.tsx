@@ -103,7 +103,7 @@ const ENVIRONMENT_PROCESS_STEPS = [
   },
   {
     label: 'Publish',
-    description: 'Make the revision available to projects.',
+    description: 'Make the revision available to spaces.',
   },
 ] as const;
 
@@ -425,7 +425,7 @@ export function EnvironmentBuilder({
                     disabled={disabled}
                     className="h-9 font-mono text-sm"
                   />
-                  <p className="text-[11px] text-muted-foreground">
+                  <p className="text-2xs text-muted-foreground">
                     {form.environmentId.trim()
                       ? `Saved as ${environmentIdPreview(form.environmentId)}`
                       : `Generated as ${environmentIdPreview(form.name)}`}
@@ -514,19 +514,19 @@ export function EnvironmentBuilder({
                       <p className="text-xs font-medium">
                         Inherited from {baseEnvironment?.name ?? 'the selected base'}
                       </p>
-                      <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">
+                      <p className="mt-0.5 text-2xs leading-relaxed text-muted-foreground">
                         Protected runtime behavior remains unchanged. Add or override catalog tools
                         below.
                       </p>
                       <div className="mt-2 flex flex-wrap gap-1.5">
-                        <Badge variant="secondary" className="text-[10px]">
+                        <Badge variant="secondary" size="sm">
                           Node.js{protectedVersions.node ? ` ${protectedVersions.node}` : ''}
                         </Badge>
-                        <Badge variant="secondary" className="text-[10px]">
+                        <Badge variant="secondary" size="sm">
                           Python{protectedVersions.python ? ` ${protectedVersions.python}` : ''}
                         </Badge>
                         {composition.inherited.map((tool) => (
-                          <Badge key={tool.toolId} variant="outline" className="text-[10px]">
+                          <Badge key={tool.toolId} variant="outline" size="sm">
                             {tool.name} {tool.version}
                           </Badge>
                         ))}
@@ -545,11 +545,6 @@ export function EnvironmentBuilder({
           <Section
             title="Tools"
             description="Add published tools. Dependencies are included automatically."
-            badge={
-              <Badge variant="secondary" className="text-[10px]">
-                {selectedSummary.length} included
-              </Badge>
-            }
           >
             <div className="space-y-3">
               <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
@@ -629,29 +624,29 @@ export function EnvironmentBuilder({
                             <div className="flex flex-wrap items-center gap-1.5">
                               <span className="text-xs font-semibold">{tool.name}</span>
                               {inheritedTool && !selected && (
-                                <Badge variant="secondary" className="text-[9px]">
+                                <Badge variant="secondary" size="sm">
                                   Inherited
                                 </Badge>
                               )}
                               {selected && (
-                                <Badge variant="outline" className="text-[9px]">
+                                <Badge variant="outline" size="sm">
                                   Added here
                                 </Badge>
                               )}
                               {required && (
-                                <Badge variant="secondary" className="text-[9px]">
+                                <Badge variant="secondary" size="sm">
                                   Required
                                 </Badge>
                               )}
                             </div>
-                            <p className="mt-0.5 line-clamp-2 text-[11px] leading-relaxed text-muted-foreground">
+                            <p className="mt-0.5 line-clamp-2 text-2xs leading-relaxed text-muted-foreground">
                               {required
                                 ? `Added automatically for ${[
                                     ...(composition.requiredBy.get(tool.toolId) ?? []),
                                   ].join(', ')}`
                                 : `${displayedPublisher} · ${tool.category}`}
                             </p>
-                            <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-[10px] text-muted-foreground">
+                            <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-2xs text-muted-foreground">
                               {(effective?.definition.version ||
                                 inheritedTool?.version ||
                                 recommended) && (
@@ -707,7 +702,7 @@ export function EnvironmentBuilder({
                             </Select>
                           )}
                           {required ? (
-                            <div className="flex h-8 items-center gap-1.5 rounded-md border bg-muted/40 px-2.5 text-[10px] font-medium text-muted-foreground">
+                            <div className="flex h-8 items-center gap-1.5 rounded-md border bg-muted/40 px-2.5 text-2xs font-medium text-muted-foreground">
                               <Check className="h-3 w-3" />
                               Automatic
                             </div>
@@ -736,7 +731,7 @@ export function EnvironmentBuilder({
                               )}
                             </Button>
                           ) : inheritedTool ? (
-                            <div className="flex h-8 items-center gap-1.5 rounded-md border bg-muted/40 px-2.5 text-[10px] font-medium text-muted-foreground">
+                            <div className="flex h-8 items-center gap-1.5 rounded-md border bg-muted/40 px-2.5 text-2xs font-medium text-muted-foreground">
                               <Check className="h-3 w-3" />
                               Included
                             </div>
@@ -757,7 +752,7 @@ export function EnvironmentBuilder({
                         </div>
                       </div>
                       {(effective?.definition.dependencies.length ?? 0) > 0 && (
-                        <div className="mt-2 flex items-start gap-1.5 border-t pt-2 text-[10px] text-muted-foreground">
+                        <div className="mt-2 flex items-start gap-1.5 border-t pt-2 text-2xs text-muted-foreground">
                           <Info className="mt-px h-3 w-3 shrink-0" />
                           Requires {effective?.definition.dependencies.join(', ')}. Missing
                           dependencies use their recommended published version.
@@ -772,7 +767,7 @@ export function EnvironmentBuilder({
                     <p className="mt-2 text-xs font-medium">
                       {tools.length === 0 ? 'No published tools yet' : 'No tools match this view'}
                     </p>
-                    <p className="mt-1 text-[11px] text-muted-foreground">
+                    <p className="mt-1 text-2xs text-muted-foreground">
                       {tools.length === 0
                         ? 'Publish a tool version before composing an environment.'
                         : 'Try another search or show all tools.'}
@@ -799,19 +794,12 @@ export function EnvironmentBuilder({
                       </span>
                     </span>
                   </span>
-                  <span className="flex items-center gap-2">
-                    {customSettingCount > 0 && (
-                      <Badge variant="secondary" className="text-[10px]">
-                        {customSettingCount}
-                      </Badge>
+                  <ChevronDown
+                    className={cn(
+                      'h-4 w-4 text-muted-foreground transition-transform',
+                      advancedOpen && 'rotate-180',
                     )}
-                    <ChevronDown
-                      className={cn(
-                        'h-4 w-4 text-muted-foreground transition-transform',
-                        advancedOpen && 'rotate-180',
-                      )}
-                    />
-                  </span>
+                  />
                 </button>
               </CollapsibleTrigger>
               <CollapsibleContent>
@@ -819,7 +807,7 @@ export function EnvironmentBuilder({
                   <div className="space-y-2">
                     <div>
                       <h5 className="text-xs font-semibold">Debian packages</h5>
-                      <p className="mt-0.5 text-[11px] text-muted-foreground">
+                      <p className="mt-0.5 text-2xs text-muted-foreground">
                         Every package needs an exact version.
                       </p>
                     </div>
@@ -838,7 +826,7 @@ export function EnvironmentBuilder({
                   <div className="space-y-2">
                     <div>
                       <h5 className="text-xs font-semibold">Environment variables</h5>
-                      <p className="mt-0.5 text-[11px] text-muted-foreground">
+                      <p className="mt-0.5 text-2xs text-muted-foreground">
                         Variables are visible to platform administrators. Do not add secrets.
                       </p>
                     </div>
@@ -859,7 +847,7 @@ export function EnvironmentBuilder({
                   <div className="space-y-2">
                     <div>
                       <h5 className="text-xs font-semibold">Build commands</h5>
-                      <p className="mt-0.5 text-[11px] text-muted-foreground">
+                      <p className="mt-0.5 text-2xs text-muted-foreground">
                         Commands run while the image is built. Protected runtime behavior cannot be
                         changed.
                       </p>
@@ -876,7 +864,7 @@ export function EnvironmentBuilder({
           </Collapsible>
         </div>
 
-        <aside className="space-y-3 xl:sticky xl:top-0">
+        <aside aria-label="Composition summary" className="space-y-3 xl:sticky xl:top-0">
           <div className="rounded-xl border bg-card p-4 shadow-sm">
             <div className="flex items-center gap-2">
               <CircleGauge className="h-4 w-4 text-primary" />
@@ -903,7 +891,7 @@ export function EnvironmentBuilder({
                   <span className="text-xs text-muted-foreground">Projected image</span>
                   <span
                     className={cn(
-                      'font-mono text-[10px] font-medium',
+                      'font-mono text-2xs font-medium',
                       composition.projectedSize !== null &&
                         composition.projectedSize > RUNTIME_IMAGE_LIMIT_BYTES &&
                         'text-destructive',
@@ -928,12 +916,10 @@ export function EnvironmentBuilder({
 
               {selectedSummary.length > 0 && (
                 <div className="border-t pt-3">
-                  <p className="mb-2 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
-                    Effective tools
-                  </p>
+                  <p className="mb-2 text-2xs font-medium text-muted-foreground">Effective tools</p>
                   <div className="flex flex-wrap gap-1.5">
                     {selectedSummary.map(({ tool, version, inherited }) => (
-                      <Badge key={tool.toolId} variant="outline" className="max-w-full text-[9px]">
+                      <Badge key={tool.toolId} variant="outline" size="sm" className="max-w-full">
                         <span className="truncate">{tool.name}</span>
                         <span className="ml-1 font-mono text-muted-foreground">
                           {version
@@ -947,11 +933,9 @@ export function EnvironmentBuilder({
               )}
 
               {issues.length > 0 && (
-                <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-2.5">
-                  <p className="text-[11px] font-medium text-amber-800 dark:text-amber-200">
-                    Before saving
-                  </p>
-                  <ul className="mt-1.5 space-y-1 text-[10px] leading-relaxed text-amber-800/90 dark:text-amber-200/90">
+                <div className="rounded-lg border border-warning/30 bg-warning/10 p-2.5">
+                  <p className="text-2xs font-medium text-warning-fg">Before saving</p>
+                  <ul className="mt-1.5 space-y-1 text-2xs leading-relaxed text-foreground/80">
                     {issues.map((issue) => (
                       <li key={issue} className="flex items-start gap-1.5">
                         <span aria-hidden="true">•</span>
@@ -982,7 +966,7 @@ export function EnvironmentBuilder({
           <div className="rounded-xl border bg-muted/20 p-3">
             <div className="flex items-start gap-2">
               <Box className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-              <p className="text-[10px] leading-relaxed text-muted-foreground">
+              <p className="text-2xs leading-relaxed text-muted-foreground">
                 Saving creates an immutable draft revision. Build and publish it from the Revisions
                 view when the definition is ready.
               </p>

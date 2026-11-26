@@ -33,6 +33,7 @@ export const qk = {
   gitRepositorySearch: (provider: string, instance: string | undefined, term: string) =>
     [...gitRepositoriesKey(provider, instance), 'search', term.trim()] as const,
   projects: () => ['projects'] as const,
+  environments: () => ['environments'] as const,
   agentsSettings: () => ['agents', 'settings'] as const,
   projectIntents: (projectId: string) => ['project', projectId, 'intents'] as const,
   spaceMetrics: (projectId: string, window: string) =>
@@ -69,6 +70,7 @@ export const qk = {
   projectCredentials: (projectId: string) => ['project', projectId, 'agent-credentials'] as const,
   spaceNotificationSettings: (projectId: string) =>
     ['project', projectId, 'notification-settings'] as const,
+  sourceControlStatus: (projectId: string) => ['project', projectId, 'source-control'] as const,
   // CLI availability and model lists of a space (hooks/useProjectCapabilities.ts).
   projectCapabilities: (projectId: string) => ['project', projectId, 'agent-capabilities'] as const,
   personalCredentials: () => ['me', 'agent-credentials'] as const,
@@ -78,8 +80,17 @@ export const qk = {
   platformNotificationSettings: () => ['admin', 'notification-settings'] as const,
   slackNotificationSettings: () => ['admin', 'notification-settings', 'slack'] as const,
   notificationDevices: () => ['me', 'notification-devices'] as const,
+  adminUsers: () => ['admin', 'users'] as const,
+  trackerMigration: () => ['admin', 'tracker-migration'] as const,
   gitAdminConfig: (provider: 'github' | 'codecommit') => ['admin', 'git', provider] as const,
   trackerProviders: () => ['trackers', 'providers'] as const,
+  environmentList: (publishedOnly: boolean) => ['environments', 'list', publishedOnly] as const,
+  environmentDefault: () => ['environments', 'default'] as const,
+  environmentDetail: (environmentId: string) => ['environments', 'detail', environmentId] as const,
+  environmentCapabilities: () => ['environments', 'capabilities'] as const,
+  // ['tools'] covers both lists.
+  toolLists: () => ['tools'] as const,
+  tools: (publishedOnly: boolean) => ['tools', publishedOnly] as const,
   // --- end settings ---
   // --- notifications (bell, panel and page; factories in lib/notificationQueries.ts) ---
   // The count and the list sit under one prefix, which every mark-read refreshes.

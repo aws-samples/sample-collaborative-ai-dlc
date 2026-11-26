@@ -17,6 +17,8 @@ import {
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
+import { RelativeTime } from '@/components/ui/relative-time';
+import { TechnicalDetails } from '@/components/ui/technical-details';
 import {
   Select,
   SelectContent,
@@ -27,19 +29,22 @@ import {
 import type {
   EnvironmentDetail,
   EnvironmentRevision,
-  EnvironmentScanFinding,
   ManagedEnvironment,
 } from '@/services/environments';
 import { environmentsService } from '@/services/environments';
 import { cn } from '@/lib/utils';
+import { TONE_CLASSES, getStatus } from '@/lib/statusModel';
+import { StatusPill } from '@/components/ui/status-pill';
 import { ecrImageConsoleUrl, httpsHref, scanFindingsNote } from '@/lib/ecrConsole';
 import { isCatalogRecipe } from './model';
 import {
   ACTIVE_REVISION_STATUSES,
   Disclosure,
+  SEVERITIES,
   severityClass,
-  statusClass,
-  StatusBadge,
+  severityLabel,
+  severityRank,
+  sortedFindings,
 } from './ui';
 
 const securityFindingsAcceptedAt = (revision: EnvironmentRevision) =>
@@ -119,7 +124,7 @@ function Lifecycle({ revision }: { revision: EnvironmentRevision }) {
             : revision.status === 'VERIFYING'
               ? 'AgentCore is starting the runtime and checking its behavior.'
               : revision.status === 'READY'
-                ? 'All checks are complete. Publish this revision when it is ready for projects.'
+                ? 'All checks are complete. Publish this revision when it is ready for spaces.'
                 : ['PUBLISHED', 'SUPERSEDED'].includes(revision.status)
                   ? 'This immutable revision has completed the lifecycle.'
                   : revision.failure?.detail || 'This revision needs attention before continuing.';
@@ -133,12 +138,13 @@ function Lifecycle({ revision }: { revision: EnvironmentRevision }) {
               <span className="absolute right-1/2 top-[13px] -z-0 h-px w-full bg-border" />
             )}
             <span
+              role="img"
               aria-label={`${stage.label}: ${
                 stage.complete ? 'complete' : stage.active ? 'current' : 'pending'
               }`}
               className={cn(
                 'relative z-10 mx-auto flex h-5 w-5 items-center justify-center rounded-full border bg-background',
-                stage.complete && 'border-emerald-500 bg-emerald-500 text-white',
+                stage.complete && 'border-agent-success bg-agent-success text-primary-foreground',
                 stage.active && 'border-primary bg-primary text-primary-foreground',
               )}
             >
@@ -152,7 +158,7 @@ function Lifecycle({ revision }: { revision: EnvironmentRevision }) {
             </span>
             <span
               className={cn(
-                'mt-1 block truncate text-[9px] text-muted-foreground',
+                'mt-1 block truncate text-2xs text-muted-foreground',
                 stage.active && 'font-medium text-foreground',
               )}
             >
@@ -163,7 +169,7 @@ function Lifecycle({ revision }: { revision: EnvironmentRevision }) {
       </div>
       <div
         role="status"
-        className="mt-2 flex flex-col gap-2 border-t px-1 pt-2 text-[11px] text-muted-foreground sm:flex-row sm:items-center sm:justify-between"
+        className="mt-2 flex flex-col gap-2 border-t px-1 pt-2 text-2xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between"
       >
         <div className="flex min-w-0 items-start gap-2">
           {waiting && <Loader2 className="mt-0.5 h-3.5 w-3.5 shrink-0 animate-spin text-primary" />}
@@ -180,7 +186,7 @@ function Lifecycle({ revision }: { revision: EnvironmentRevision }) {
           {ecrUrl && revision.imageDigest && (
             <Button size="sm" variant="outline" asChild>
               <a href={ecrUrl} target="_blank" rel="noreferrer">
-                Open ECR <ExternalLink className="h-3.5 w-3.5" />
+                Open image in AWS <ExternalLink className="h-3.5 w-3.5" />
               </a>
             </Button>
           )}
@@ -190,39 +196,25 @@ function Lifecycle({ revision }: { revision: EnvironmentRevision }) {
   );
 }
 
-const revisionRole = (environment: ManagedEnvironment, revision: EnvironmentRevision): string => {
+// The status is the one word that describes a revision (the same registry as every
+// badge on the page); "Latest" only marks the newest definition when it is not the
+// published one, so the two never read as competing states.
+const revisionQualifier = (
+  environment: ManagedEnvironment,
+  revision: EnvironmentRevision,
+): string | null => {
   const current = environment.currentRevisionId === revision.revisionId;
   const published = environment.publishedRevisionId === revision.revisionId;
-  if (current && published) return 'Current published revision';
-  if (current) return 'Current revision';
-  if (published) return 'Published revision';
-  return 'Previous revision';
+  return current && !published && revision.status !== 'PUBLISHED' ? 'Latest' : null;
 };
 
-const SEVERITIES = [
-  ['CRITICAL', 'Critical'],
-  ['HIGH', 'High'],
-  ['MEDIUM', 'Medium'],
-  ['LOW', 'Low'],
-  ['INFORMATIONAL', 'Informational'],
-  ['UNTRIAGED', 'Untriaged'],
-  ['UNDEFINED', 'Undefined'],
-] as const;
-const severityRank = (severity: string) => {
-  const rank = SEVERITIES.findIndex(([key]) => key === severity);
-  return rank === -1 ? SEVERITIES.length : rank;
+// Revision ids are `<prefix>-<number>[-<hash>]`; the number is the name a
+// person uses, the full id stays in the technical details.
+const REVISION_ID_RE = /^[a-z]+-(\d+)(?:-[0-9a-f]+)?$/i;
+const revisionLabel = (revisionId: string) => {
+  const match = REVISION_ID_RE.exec(revisionId);
+  return match ? `Revision ${match[1]}` : revisionId;
 };
-const findingCollator = new Intl.Collator('en', { numeric: true });
-
-// The severity and ID rule of compareScanFindings in the API, for revisions
-// scanned before it ordered IDs by number (CVE-2026-58055 before
-// CVE-2026-6238). The sort is stable, so the stored package order stays.
-const sortedFindings = (findings: EnvironmentScanFinding[]) =>
-  findings.toSorted(
-    (left, right) =>
-      severityRank(left.severity) - severityRank(right.severity) ||
-      findingCollator.compare(left.id, right.id),
-  );
 
 function EvidenceContent({ revision }: { revision: EnvironmentRevision }) {
   const findings = sortedFindings(revision.scanFindings?.findings ?? []);
@@ -257,13 +249,13 @@ function EvidenceContent({ revision }: { revision: EnvironmentRevision }) {
         <div className="rounded-xl border p-3">
           <div className="flex items-center justify-between gap-2">
             <h4 className="text-xs font-semibold">Image</h4>
-            {revision.imageDigest && <CircleCheck className="h-4 w-4 text-emerald-600" />}
+            {revision.imageDigest && <CircleCheck className="h-4 w-4 text-agent-success-fg" />}
           </div>
-          <p className="mt-2 text-[11px] text-muted-foreground">
+          <p className="mt-2 text-2xs text-muted-foreground">
             {revision.imageDigest ? 'Built successfully' : 'Not built yet'}
           </p>
           {revision.imageSizeBytes ? (
-            <p className="mt-1 font-mono text-[10px] text-muted-foreground">
+            <p className="mt-1 font-mono text-2xs text-muted-foreground">
               {(revision.imageSizeBytes / 1024 / 1024).toFixed(1)} MiB
             </p>
           ) : null}
@@ -272,12 +264,12 @@ function EvidenceContent({ revision }: { revision: EnvironmentRevision }) {
           <div className="flex items-center justify-between gap-2">
             <h4 className="text-xs font-semibold">Image check</h4>
             {acceptedAt || incomplete ? (
-              <ShieldAlert className="h-4 w-4 text-amber-600" />
+              <ShieldAlert className="h-4 w-4 text-warning-fg" />
             ) : revision.scanFindings && critical + high === 0 ? (
-              <ShieldCheck className="h-4 w-4 text-emerald-600" />
+              <ShieldCheck className="h-4 w-4 text-agent-success-fg" />
             ) : null}
           </div>
-          <p className="mt-2 text-[11px] text-muted-foreground">
+          <p className="mt-2 text-2xs text-muted-foreground">
             {acceptedAt
               ? 'Findings accepted'
               : incomplete
@@ -289,36 +281,36 @@ function EvidenceContent({ revision }: { revision: EnvironmentRevision }) {
                     : 'Not scanned yet'}
           </p>
           {acceptedAt && (
-            <p className="mt-1 text-[10px] text-muted-foreground">
-              Accepted{acceptedBy ? ` by ${acceptedBy}` : ''}{' '}
-              <time dateTime={acceptedAt}>{new Date(acceptedAt).toLocaleString()}</time>
+            <p className="mt-1 text-2xs text-muted-foreground">
+              Accepted{acceptedBy ? ` by ${acceptedBy}` : ''} <RelativeTime value={acceptedAt} />
             </p>
           )}
         </div>
         <div className="rounded-xl border p-3">
           <div className="flex items-center justify-between gap-2">
             <h4 className="text-xs font-semibold">Runtime</h4>
-            {revision.verification && <CircleCheck className="h-4 w-4 text-emerald-600" />}
+            {revision.verification && <CircleCheck className="h-4 w-4 text-agent-success-fg" />}
           </div>
-          <p className="mt-2 text-[11px] text-muted-foreground">
+          <p className="mt-2 text-2xs text-muted-foreground">
             {revision.verification ? 'Validation recorded' : 'Not validated yet'}
           </p>
           {revision.runtimeVersion && (
-            <p className="mt-1 font-mono text-[10px] text-muted-foreground">
+            <p className="mt-1 font-mono text-2xs text-muted-foreground">
               Version {revision.runtimeVersion}
             </p>
           )}
         </div>
       </div>
 
-      {revision.imageDigest && (
-        <Disclosure
-          title="Technical image details"
-          contentClassName="font-mono text-[10px] text-muted-foreground"
-        >
-          <p className="break-all">{revision.imageDigest}</p>
-        </Disclosure>
-      )}
+      <TechnicalDetails
+        items={[
+          { label: 'Environment ID', value: revision.environmentId, copy: true },
+          { label: 'Revision ID', value: revision.revisionId, copy: true },
+          ...(revision.imageDigest
+            ? [{ label: 'Image digest', value: revision.imageDigest, copy: true }]
+            : []),
+        ]}
+      />
 
       {findingsNote && (
         <div
@@ -364,23 +356,24 @@ function EvidenceContent({ revision }: { revision: EnvironmentRevision }) {
               >
                 <Badge
                   variant="outline"
-                  className={cn('w-fit font-mono text-[10px]', severityClass(finding.severity))}
+                  size="sm"
+                  className={cn('w-fit border-transparent', severityClass(finding.severity))}
                 >
-                  {finding.severity}
+                  {severityLabel(finding.severity)}
                 </Badge>
                 {httpsHref(finding.uri) ? (
                   <a
                     href={httpsHref(finding.uri) ?? undefined}
                     target="_blank"
                     rel="noreferrer"
-                    className="truncate font-mono text-[11px] text-primary hover:underline"
+                    className="truncate font-mono text-2xs text-primary hover:underline"
                   >
                     {finding.id}
                   </a>
                 ) : (
-                  <span className="truncate font-mono text-[11px]">{finding.id}</span>
+                  <span className="truncate font-mono text-2xs">{finding.id}</span>
                 )}
-                <span className="font-mono text-[11px] text-muted-foreground">
+                <span className="font-mono text-2xs text-muted-foreground">
                   {finding.packageName ?? 'Unknown package'}
                   {finding.packageVersion ? ` ${finding.packageVersion}` : ''}
                 </span>
@@ -403,7 +396,7 @@ function EvidenceContent({ revision }: { revision: EnvironmentRevision }) {
           icon={<FileCode2 className="h-3.5 w-3.5 text-muted-foreground" />}
           contentClassName="p-0"
         >
-          <pre className="max-h-96 overflow-auto bg-muted/20 p-3 font-mono text-[11px] leading-relaxed">
+          <pre className="max-h-96 overflow-auto bg-muted/20 p-3 font-mono text-2xs leading-relaxed">
             {revision.generatedDockerfile}
           </pre>
         </Disclosure>
@@ -431,7 +424,7 @@ function Evidence({ revision }: { revision: EnvironmentRevision }) {
           >
             <span>
               <span className="block text-xs font-semibold">Details and evidence</span>
-              <span className="mt-0.5 block text-[10px] text-muted-foreground">
+              <span className="mt-0.5 block text-2xs text-muted-foreground">
                 Image, package checks, runtime verification, and generated Dockerfile.
               </span>
             </span>
@@ -509,16 +502,18 @@ export function EnvironmentRevisionWorkspace({
                   {detail.revisions.map((revision) => (
                     <SelectItem key={revision.revisionId} value={revision.revisionId}>
                       <span className="flex min-w-0 items-center gap-2">
-                        <span>{revisionRole(environment, revision)}</span>
-                        <span className="truncate font-mono text-[10px] text-muted-foreground">
-                          {revision.revisionId}
-                        </span>
+                        <span>{revisionLabel(revision.revisionId)}</span>
+                        {revisionQualifier(environment, revision) ? (
+                          <span className="text-2xs text-muted-foreground">
+                            {revisionQualifier(environment, revision)}
+                          </span>
+                        ) : null}
+                        <StatusPill kind="revision" status={revision.status} />
                       </span>
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
-              <StatusBadge status={selectedRevision.status} technical />
               <Button
                 size="icon"
                 variant="ghost"
@@ -542,12 +537,8 @@ export function EnvironmentRevisionWorkspace({
                 />
               </Button>
             </div>
-            <p className="mt-1.5 flex flex-wrap gap-x-2 text-[10px] text-muted-foreground">
-              <span>{revisionRole(environment, selectedRevision)}</span>
-              <span aria-hidden="true">·</span>
-              <span className="font-mono">{selectedRevision.revisionId}</span>
-              <span aria-hidden="true">·</span>
-              <span>Created {new Date(selectedRevision.createdAt).toLocaleString()}</span>
+            <p className="mt-1.5 text-2xs text-muted-foreground">
+              <RelativeTime prefix="Created" value={selectedRevision.createdAt} />
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -606,7 +597,10 @@ export function EnvironmentRevisionWorkspace({
             {selectedRevision.status === 'SECURITY_REVIEW' && findingsAcceptedAt && (
               <Badge
                 variant="outline"
-                className={cn('gap-1.5 py-1.5', statusClass('SECURITY_REVIEW'))}
+                className={cn(
+                  'gap-1.5 border-transparent py-1.5',
+                  TONE_CLASSES[getStatus('revision', 'SECURITY_REVIEW').tone].pill,
+                )}
               >
                 <ShieldCheck className="h-3.5 w-3.5" />
                 Accepted · validation pending
