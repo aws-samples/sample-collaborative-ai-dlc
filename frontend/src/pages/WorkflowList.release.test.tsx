@@ -380,6 +380,16 @@ describe('WorkflowList presentation', () => {
     expect(putPhases).not.toHaveBeenCalled();
   });
 
+  it('opens the fork dialog for the workflow the composer asked to fork', async () => {
+    list.mockResolvedValue({
+      workflows: [summary({ id: 'aidlc-v2', name: 'AI-DLC v2', readOnly: true })],
+    });
+    renderList('?fork=aidlc-v2');
+
+    expect(await screen.findByRole('dialog', { name: 'New workflow' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Fork from (optional)')).toHaveValue('aidlc-v2');
+  });
+
   it('shows one empty state with one call to action', async () => {
     renderList('');
 

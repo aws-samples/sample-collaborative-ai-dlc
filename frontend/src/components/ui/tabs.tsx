@@ -2,7 +2,25 @@ import * as React from 'react';
 import * as TabsPrimitive from '@radix-ui/react-tabs';
 import { cn } from '@/lib/utils';
 
-const Tabs = TabsPrimitive.Root;
+// Radix reports one mouse click twice (mousedown, then the focus it moves)
+// when `value` follows the URL and has not re-rendered in between, so a tab
+// that navigates would push two history entries. Report a value once per event.
+const Tabs = React.forwardRef<
+  React.ComponentRef<typeof TabsPrimitive.Root>,
+  React.ComponentPropsWithoutRef<typeof TabsPrimitive.Root>
+>(({ onValueChange, ...props }, ref) => {
+  const reported = React.useRef<string | null>(null);
+  const reportOnce = (value: string) => {
+    if (reported.current === value) return;
+    reported.current = value;
+    setTimeout(() => {
+      reported.current = null;
+    });
+    onValueChange?.(value);
+  };
+  return <TabsPrimitive.Root ref={ref} onValueChange={reportOnce} {...props} />;
+});
+Tabs.displayName = TabsPrimitive.Root.displayName;
 
 const TabsList = React.forwardRef<
   React.ComponentRef<typeof TabsPrimitive.List>,

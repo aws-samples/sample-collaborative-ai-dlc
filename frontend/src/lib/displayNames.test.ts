@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  commonPrefix,
   commonSuffix,
   displayBlockLabel,
   displayCli,
@@ -9,6 +10,7 @@ import {
   displayProvider,
   displayStageName,
   humanizeSlug,
+  stripCommonPrefix,
   stripCommonSuffix,
 } from './displayNames';
 
@@ -158,5 +160,32 @@ describe('stripCommonSuffix', () => {
     [[], []],
   ])('%o → %o', (labels, expected) => {
     expect(stripCommonSuffix(labels)).toEqual(expected);
+  });
+});
+
+describe('stripCommonPrefix', () => {
+  it('removes the longest run of leading words every label shares', () => {
+    const labels = ['Retail Store Checkout', 'Retail Store Cart'];
+    expect(commonPrefix(labels)).toBe('Retail Store');
+    expect(stripCommonPrefix(labels)).toEqual(['Checkout', 'Cart']);
+  });
+
+  it.each([
+    [['Collab-dev Bugfix'], ['Collab-dev Bugfix']],
+    [
+      ['Collab-dev Bugfix', 'MVP'],
+      ['Collab-dev Bugfix', 'MVP'],
+    ],
+    [
+      ['Collab-dev', 'Collab-dev Bugfix'],
+      ['Collab-dev', 'Collab-dev Bugfix'],
+    ],
+    [
+      ['Collaboration Bugfix', 'Collab-dev MVP'],
+      ['Collaboration Bugfix', 'Collab-dev MVP'],
+    ],
+    [[], []],
+  ])('leaves %o unchanged', (labels, expected) => {
+    expect(stripCommonPrefix(labels)).toEqual(expected);
   });
 });

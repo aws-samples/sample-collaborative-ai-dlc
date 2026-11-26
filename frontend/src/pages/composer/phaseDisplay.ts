@@ -31,7 +31,19 @@ const isLegacyHiddenInitializationSkeleton = (phases: PhaseNode[]) => {
   });
 };
 
+// The lane a placement shows in. A path no phase holds any more (its phase was
+// removed; PUT /phases keeps the placements) shows as Unphased (null), the
+// same rule for the lanes and the scope builder.
 export const displayPhasePathForPlacement = (
+  placement: Placement,
+  phases: PhaseNode[],
+  stagesById: Record<string, Block>,
+) => {
+  const path = semanticPhasePath(placement, phases, stagesById);
+  return path !== null && phases.some((phase) => phase.path === path) ? path : null;
+};
+
+const semanticPhasePath = (
   placement: Placement,
   phases: PhaseNode[],
   stagesById: Record<string, Block>,
