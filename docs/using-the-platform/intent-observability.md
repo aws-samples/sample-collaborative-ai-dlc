@@ -107,10 +107,11 @@ During parallel construction, the list shows one row per unit lane (with a unit 
 
 The **Graph** button opens the intent's knowledge graph — the traceability view:
 
-- The **Artifacts** layer shows the canonical documents and their produces/consumes/derived-from relationships.
-- The **Items & Units** layer adds the derived granular graph: typed items (stories, requirements, components, decisions) and the unit-of-work DAG, with traceability edges such as _covers_, _implements_, _depends on_, and _cites_. When the intent has code traceability, this layer becomes **Items, Units & Code** and also renders `CodeFile` nodes — the source files each construction stage changed — linked to their unit and, where a stage produced a `traceability.json`, to the requirements and stories they implement. One current revision is shown per unit and file; a re-run or rewind supersedes only that unit's prior revision.
+- **Focus** (the default) shows the intent's own documents and their recorded relationships, closest to the intent first, a few at a time: the summary row says how many records are shown and **Show N more** adds the next ones. **Everything** shows the whole network; shared team knowledge and learning rules are grouped into one card that expands on click.
+- The record-type chips under the summary filter the graph by type. The search box covers every record, including hidden and shared ones; choosing a result reveals it on the canvas and opens its details.
+- **View → Show items & work units** adds the derived granular graph: typed items (stories, requirements, components, decisions) and the unit-of-work DAG, with traceability edges such as _covers_, _implements_, _depends on_, and _cites_. When the intent has code traceability, the option reads **Show items, work units & code files** and also renders `CodeFile` nodes — the source files each construction stage changed — linked to their unit and, where a stage produced a `traceability.json`, to the requirements and stories they implement. One current revision is shown per unit and file; a re-run or rewind supersedes only that unit's prior revision.
 
-Selecting a node shares the same drill-down as the observability page.
+Selecting a node opens its details: the record's content, its relationships, **Open document** and **Discuss** where the record has them, and the stage that produced it. Arrow keys move between nodes and `/` jumps to the search.
 
 ## The audit page
 
