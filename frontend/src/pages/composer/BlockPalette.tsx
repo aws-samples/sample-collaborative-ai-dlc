@@ -12,6 +12,8 @@ import {
 } from '@/components/ui/select';
 import { Plus, Pencil } from 'lucide-react';
 import type { Block } from '@/services/blocks';
+import { displayPhase } from '@/lib/displayNames';
+import { stageLabel } from './phaseDisplay';
 
 const ALL_PHASES = '__all__';
 
@@ -20,10 +22,6 @@ interface BlockPaletteProps {
   placedStageIds: Set<string>;
   readOnly: boolean;
   onAdd: (stageId: string) => void;
-}
-
-function titleCase(s: string): string {
-  return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
 export function BlockPalette({ stages, placedStageIds, readOnly, onAdd }: BlockPaletteProps) {
@@ -46,8 +44,10 @@ export function BlockPalette({ stages, placedStageIds, readOnly, onAdd }: BlockP
     }
     if (!filter) return true;
     const query = filter.toLowerCase();
+    const label = stageLabel(stage.id, stage);
     return (
       stage.name.toLowerCase().includes(query) ||
+      label.name.toLowerCase().includes(query) ||
       (typeof stage.description === 'string' && stage.description.toLowerCase().includes(query))
     );
   });
@@ -55,7 +55,7 @@ export function BlockPalette({ stages, placedStageIds, readOnly, onAdd }: BlockP
   return (
     <div className="w-full border rounded-lg flex flex-col bg-muted/40">
       <div className="border-b p-2.5 bg-muted/30">
-        <p className="text-xs font-medium">Library stages</p>
+        <p className="text-sm font-medium">Library stages</p>
         <div className="mt-2 flex items-center gap-2">
           <Select value={phaseFilter} onValueChange={setPhaseFilter}>
             <SelectTrigger className="h-7 w-28 text-xs">
@@ -65,7 +65,7 @@ export function BlockPalette({ stages, placedStageIds, readOnly, onAdd }: BlockP
               <SelectItem value={ALL_PHASES}>All phases</SelectItem>
               {phaseOptions.map((phase) => (
                 <SelectItem key={phase} value={phase}>
-                  {titleCase(phase)}
+                  {displayPhase(phase)}
                 </SelectItem>
               ))}
             </SelectContent>
@@ -86,6 +86,8 @@ export function BlockPalette({ stages, placedStageIds, readOnly, onAdd }: BlockP
           const placed = placedStageIds.has(stage.id);
           const draggable = !placed && !readOnly;
           const defaultGrouping = typeof stage.phase === 'string' ? stage.phase : null;
+          const label = stageLabel(stage.id, stage);
+          const fullName = label.variant ? `${label.name} (${label.variant})` : label.name;
 
           return (
             <div
@@ -105,59 +107,63 @@ export function BlockPalette({ stages, placedStageIds, readOnly, onAdd }: BlockP
               }}
             >
               <div className="flex items-center gap-1.5">
-                <span className="font-medium truncate">{stage.name}</span>
-                {stage.readOnly && (
-                  <Badge variant="outline" className="h-4 px-1 text-[8px] shrink-0">
-                    SYSTEM
-                  </Badge>
-                )}
-                {placed && (
-                  <Badge variant="secondary" className="h-4 px-1 text-[8px] shrink-0">
-                    placed
-                  </Badge>
-                )}
-                <span className="ml-auto flex items-center gap-0.5 shrink-0">
+                <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                  <span className="truncate text-sm font-medium">{label.name}</span>
+                  {label.variant && (
+                    <Badge
+                      variant="outline"
+                      size="sm"
+                      className="shrink-0 font-medium text-muted-foreground"
+                    >
+                      {label.variant}
+                    </Badge>
+                  )}
+                  {placed && (
+                    <Badge variant="secondary" size="sm" className="shrink-0 font-medium">
+                      In workflow
+                    </Badge>
+                  )}
+                </span>
+                <span className="ml-auto flex shrink-0 items-center gap-0.5">
                   <Button
                     variant="ghost"
                     size="icon"
-                    className="h-5 w-5 opacity-0 group-hover:opacity-100 transition-opacity"
+                    className="h-7 w-7 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 group-focus-within:opacity-100"
                     title="Open in Block Library"
-                    aria-label={`Open ${stage.name} in Block Library`}
+                    aria-label={`Open ${fullName} in Block Library`}
                     onClick={(e) => {
                       e.stopPropagation();
                       navigate(`/blocks/stage/${stage.id}`);
                     }}
                   >
-                    <Pencil className="h-3 w-3" />
+                    <Pencil className="h-3.5 w-3.5" />
                   </Button>
                   <Button
                     variant="ghost"
                     size="icon"
-                    className="h-5 w-5"
+                    className="h-7 w-7"
                     title="Add to workflow"
-                    aria-label={`Add ${stage.name} to workflow`}
+                    aria-label={`Add ${fullName} to workflow`}
                     onClick={(e) => {
                       e.stopPropagation();
                       onAdd(stage.id);
                     }}
                     disabled={!draggable}
                   >
-                    <Plus className="h-3 w-3" />
+                    <Plus className="h-3.5 w-3.5" />
                   </Button>
                 </span>
               </div>
               {defaultGrouping && (
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 mt-1 text-[10px] text-muted-foreground">
-                  <span>
-                    <span className="opacity-70">Recommended:</span>{' '}
-                    <span className="font-medium text-foreground/80">
-                      {titleCase(defaultGrouping)}
-                    </span>
+                <p className="mt-1 text-2xs text-muted-foreground">
+                  Recommended phase:{' '}
+                  <span className="font-medium text-foreground/80">
+                    {displayPhase(defaultGrouping)}
                   </span>
-                </div>
+                </p>
               )}
               {stage.description && (
-                <p className="text-[10px] text-muted-foreground mt-0.5 line-clamp-1">
+                <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">
                   {stage.description}
                 </p>
               )}

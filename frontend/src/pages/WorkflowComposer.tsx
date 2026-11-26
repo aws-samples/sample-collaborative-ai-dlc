@@ -1,11 +1,13 @@
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { useParams, useNavigate, useSearchParams } from 'react-router';
+import { useState, useEffect, useCallback, useMemo, useRef, useId } from 'react';
+import { useParams, useNavigate, useSearchParams, Link } from 'react-router';
 import {
   workflowsService,
   type Workflow,
+  type WorkflowSummary,
   type PhaseNodeInput,
   type CompiledWorkflow,
   type ExecutionPreview,
+  type ExecutionPreviewIssue,
 } from '@/services/workflows';
 import { blocksService, type Block } from '@/services/blocks';
 import { WorkflowInsights } from '@/components/blocks/WorkflowInsights';
@@ -14,61 +16,90 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
-import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { Alert, AlertDescription } from '@/components/ui/alert';
+import { TechnicalDetails } from '@/components/ui/technical-details';
+import { PageHeader } from '@/components/ui/page-header';
+import { Disclosure } from '@/components/ui/disclosure';
+import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
+import { Skeleton } from '@/components/ui/skeleton';
+import { LoadingState } from '@/components/ui/empty-state';
 import {
-  ArrowLeft,
-  AlertCircle,
-  CheckCircle2,
-  X,
-  Lock,
-  Loader2,
-  Plus,
-  GitBranch,
-} from 'lucide-react';
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from '@/components/ui/sheet';
+import { CheckCircle2, X, Lock, Loader2, Plus, GitBranch } from 'lucide-react';
 import { BlockPalette } from './composer/BlockPalette';
 import { PhaseLanes } from './composer/PhaseLanes';
 import { StageEditModal } from './composer/StageEditModal';
 import { DEFAULT_PHASE_NODES } from './composer/defaultPhases';
 import { ScopeBuilder } from './composer/ScopeBuilder';
-import { displayPhasePathForPlacement, visibleWorkflowPhases } from './composer/phaseDisplay';
+import {
+  displayPhasePathForPlacement,
+  stageLabel,
+  visibleWorkflowPhases,
+} from './composer/phaseDisplay';
 import { mergeReleaseLibraryBlocks } from '@/components/blocks/stageReferenceOptions';
-import { loadWorkflowLibraryRelease } from './composer/workflowLibraryRelease';
+import {
+  loadWorkflowLibraryRelease,
+  type WorkflowLibraryRelease,
+} from './composer/workflowLibraryRelease';
 import type { ReleaseBlock } from '@/services/aidlcReleases';
+import { useUnsavedChangesGuard } from '@/components/UnsavedChangesGuard';
+import { queryClient } from '@/lib/queryClient';
+import {
+  blocksQuery,
+  workflowCompiledQuery,
+  workflowDetailQuery,
+  workflowPreviewQuery,
+} from '@/lib/authoringQueries';
+import { useQueryData } from '@/hooks/useQueryData';
+import { qk } from '@/lib/queryKeys';
+import { commonPrefix, humanizeSlug, stripCommonPrefix } from '@/lib/displayNames';
+import { cn } from '@/lib/utils';
+import {
+  countedPlacements,
+  describePlanIssue,
+  formatIssueCounts,
+  formatPlanCounts,
+  formatPlanShape,
+  issueStageIds,
+  planSummary,
+  type DescribedPlanIssue,
+  type PlanIssueNames,
+} from '@/lib/planSummary';
 
-// The compiled view over a release's library when one is in force. A release
-// that cannot be read falls back to the live library rather than failing the
-// page: the composer still works, its check is just the unpinned one.
-const compiledOver = (workflowId: string, libraryRelease: string | null, allowFallback = true) =>
-  libraryRelease
-    ? (() => {
-        const request = workflowsService.compiled(
-          workflowId,
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          libraryRelease,
-        );
-        return allowFallback ? request.catch(() => workflowsService.compiled(workflowId)) : request;
-      })()
-    : workflowsService.compiled(workflowId);
+// The compiled view is cached per workflow + library release
+// (workflowCompiledQuery): within its window a reopened composer reuses the
+// ~2 s compile. A release that cannot be read falls back to the live library
+// unless it was explicitly selected.
+type ReleaseRef = Pick<WorkflowLibraryRelease, 'releaseId' | 'explicit'> | null;
+const compiledQuery = (workflowId: string, release: ReleaseRef) =>
+  workflowCompiledQuery(workflowId, release?.releaseId ?? null, {
+    explicit: release?.explicit ?? false,
+  });
+
+// What the cache already holds for this workflow: the detail and the stage
+// and scope libraries.
+const cachedDetail = (workflowId: string | undefined) =>
+  workflowId
+    ? queryClient.getQueryState<Workflow>(workflowDetailQuery(workflowId).queryKey)?.data
+    : undefined;
+const cachedBlocks = (type: 'stage' | 'scope') =>
+  queryClient.getQueryState<Block[]>(blocksQuery(type).queryKey)?.data;
 
 // The release a merged library entry came from, or null for a library block.
 const releaseOrigin = (block: Block | undefined): string | null =>
   block?.source === 'release' && typeof block.releaseId === 'string' ? block.releaseId : null;
 
-async function loadComposerState(workflowId: string, requestedLibraryRelease: string | null) {
-  const [workflow, stages, scopes] = await Promise.all([
-    workflowsService.get(workflowId),
-    blocksService.list('stage'),
-    blocksService.list('scope'),
-  ]);
-  const release = await loadWorkflowLibraryRelease(workflow.readOnly, requestedLibraryRelease);
-  const compiled = await compiledOver(workflowId, release?.releaseId ?? null, !release?.explicit);
-  return { workflow, stages: stages.blocks, scopes: scopes.blocks, release, compiled };
-}
+const plural = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`;
 
+// The board's caption when the plan check could not use the release new
+// intents run, or names the version the author selected.
 function WorkflowReleaseStatus({
   release,
   compiled,
@@ -76,6 +107,7 @@ function WorkflowReleaseStatus({
   previewSettled,
   previewFailed,
   activeScope,
+  className,
 }: {
   release: { releaseId: string; label: string; explicit: boolean } | null;
   compiled: CompiledWorkflow | null;
@@ -84,37 +116,38 @@ function WorkflowReleaseStatus({
   // No preview could be read at all, so there was no plan check to report.
   previewFailed: boolean;
   activeScope: string | null;
+  className?: string;
 }) {
   if (!release) return null;
   if (activeScope && previewSettled && previewFailed)
     return (
-      <span
-        className="text-xs text-amber-600 dark:text-amber-400"
+      <p
+        className={cn('text-xs text-warning-fg', className)}
         data-testid="composer-plan-check-unavailable"
         title={release.releaseId}
       >
         Plan check unavailable: the execution preview couldn&apos;t be loaded
-      </span>
+      </p>
     );
   const checked =
     compiled?.libraryRelease === release.releaseId &&
     previewSettled &&
     (!activeScope || preview?.libraryRelease === release.releaseId);
+  // An explicitly chosen version is named once it checked; the stable default needs no caption.
   if (checked)
-    return (
-      <span
-        className="text-xs text-muted-foreground"
+    return release.explicit ? (
+      <p
+        className={cn('text-xs text-muted-foreground', className)}
         data-testid="composer-library-release"
         title={release.releaseId}
       >
-        Checked against {release.label}
-        {release.explicit ? ' (selected version)' : ' (stable)'}, as new intents run it
-      </span>
-    );
+        Checked against {release.label} (selected version)
+      </p>
+    ) : null;
   if (!compiled || !previewSettled) return null;
   return (
-    <span
-      className="text-xs text-amber-600 dark:text-amber-400"
+    <p
+      className={cn('text-xs text-warning-fg', className)}
       data-testid="composer-library-release-unavailable"
       title={release.releaseId}
     >
@@ -122,29 +155,47 @@ function WorkflowReleaseStatus({
       {release.explicit
         ? ' could not be checked. The selected version was not substituted.'
         : " (stable) couldn't be read: checked against the library only, which new intents don't run"}
-    </span>
+    </p>
   );
 }
 
 export default function WorkflowComposer() {
   const navigate = useNavigate();
   const { workflowId } = useParams<{ workflowId: string }>();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const requestedLibraryRelease = searchParams.get('libraryRelease') || null;
+  const requestedView = searchParams.get('view');
+  const normalizeView = (view: string | null): 'compose' | 'scopes' | 'validate' =>
+    view === 'scopes' || view === 'validate' ? view : 'compose';
+  const libraryReleaseQuery = requestedLibraryRelease
+    ? `?libraryRelease=${encodeURIComponent(requestedLibraryRelease)}`
+    : '';
 
-  const [workflow, setWorkflow] = useState<Workflow | null>(null);
-  const [stageLib, setStageLib] = useState<Block[]>([]);
-  const [scopeLib, setScopeLib] = useState<Block[]>([]);
+  // Seeded from the cache so a warm open paints the header and lanes in the
+  // first frame; the load below revalidates.
+  const [workflow, setWorkflow] = useState<Workflow | null>(() => cachedDetail(workflowId) ?? null);
+  const [stageLib, setStageLib] = useState<Block[]>(() => cachedBlocks('stage') ?? []);
+  const [scopeLib, setScopeLib] = useState<Block[]>(() => cachedBlocks('scope') ?? []);
+  // The stage library has arrived, so the lanes can name stages.
+  const [libraryReady, setLibraryReady] = useState(() => cachedBlocks('stage') !== undefined);
+  // The scope library has arrived, so the Scopes panel can name and reuse scopes.
+  const [scopesReady, setScopesReady] = useState(() => cachedBlocks('scope') !== undefined);
   const [compiled, setCompiled] = useState<CompiledWorkflow | null>(null);
+  // The compiled view has answered (or failed) for the current load.
+  const [compiledSettled, setCompiledSettled] = useState(false);
   const [preview, setPreview] = useState<ExecutionPreview | null>(null);
   const [previewSettled, setPreviewSettled] = useState(false);
   const [previewFailed, setPreviewFailed] = useState(false);
   // The selected version's plan check failed. Kept apart from load and save
   // errors so the next check, failed or not, replaces it.
   const [previewError, setPreviewError] = useState<string | null>(null);
-  const [workbenchMode, setWorkbenchMode] = useState<'compose' | 'scopes' | 'validate'>('compose');
+  const [workbenchMode, setWorkbenchMode] = useState<'compose' | 'scopes' | 'validate'>(() =>
+    normalizeView(requestedView),
+  );
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [diagramOpen, setDiagramOpen] = useState(false);
+  const [loading, setLoading] = useState(() => cachedDetail(workflowId) === undefined);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
@@ -173,46 +224,101 @@ export default function WorkflowComposer() {
   const readOnly = workflow?.readOnly ?? false;
 
   // The workflow and release the loaded state belongs to. Until the current
-  // request key has loaded, nothing from a previous key may be shown, edited
-  // or refreshed: a failed switch must not leave the old version in charge.
+  // request key has resolved its release, nothing from a previous key may be
+  // shown, edited or refreshed: a failed switch must not leave the old version
+  // in charge. The compiled view and the preview follow, in parallel.
   const requestKey = `${workflowId ?? ''}\n${requestedLibraryRelease ?? ''}`;
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const loadedKeyRef = useRef<string | null>(null);
   const contextReady = loadedKey === requestKey;
+  // Nothing is editable until the (workflow, version) pair has loaded: the
+  // palette, lanes and scopes would otherwise act on the raw library.
+  const locked = readOnly || !contextReady;
 
   const loadGeneration = useRef(0);
   // A route or release change owns a new load; stale responses cannot retarget it.
+  // Order: the workflow alone renders the header; the stage library the
+  // lanes (the scope library only the Scopes panel); the release then starts
+  // the compiled view and the preview together. Each read is served from the
+  // cache when fresh, so a warm open makes no request until the release.
   const load = useCallback(async () => {
     const generation = ++loadGeneration.current;
+    const current = () => generation === loadGeneration.current;
     loadedKeyRef.current = null;
     setLoadedKey(null);
-    setWorkflow(null);
+    const seeded = cachedDetail(workflowId);
+    const seededStages = cachedBlocks('stage');
+    const seededScopes = cachedBlocks('scope');
+    setWorkflow(seeded ?? null);
     setCompiled(null);
+    setCompiledSettled(false);
     setLibraryRelease(null);
-    setStageLib([]);
-    setScopeLib([]);
+    setStageLib(seededStages ?? []);
+    setScopeLib(seededScopes ?? []);
+    setLibraryReady(seededStages !== undefined);
+    setScopesReady(seededScopes !== undefined);
     setSuccess(null);
     releaseScopesRef.current = null;
     if (!workflowId) return;
-    setLoading(true);
+    setLoading(seeded === undefined);
     setError(null);
+    let release: WorkflowLibraryRelease | null = null;
     try {
-      const result = await loadComposerState(workflowId, requestedLibraryRelease);
-      if (generation !== loadGeneration.current) return;
-      const { release } = result;
+      const stagesRequest = queryClient.fetchQuery(blocksQuery('stage'));
+      const scopesRequest = queryClient.fetchQuery(blocksQuery('scope'));
+      stagesRequest
+        .then((stages) => {
+          if (!current()) return;
+          setStageLib(stages);
+          setLibraryReady(true);
+        })
+        .catch(() => undefined);
+      scopesRequest
+        .then((scopes) => {
+          if (!current()) return;
+          setScopeLib(scopes);
+          setScopesReady(true);
+        })
+        .catch(() => undefined);
+      const nextWorkflow = await queryClient.fetchQuery(workflowDetailQuery(workflowId));
+      if (!current()) return;
+      setWorkflow(nextWorkflow);
+      setLoading(false);
+      const releaseRequest = loadWorkflowLibraryRelease(
+        nextWorkflow.readOnly,
+        requestedLibraryRelease,
+      );
+      releaseRequest.catch(() => undefined);
+      const [stages, scopes] = await Promise.all([stagesRequest, scopesRequest]);
+      if (!current()) return;
+      release = await releaseRequest;
+      if (!current()) return;
       setLibraryRelease(release);
-      setWorkflow(result.workflow);
-      setStageLib(mergeReleaseLibraryBlocks(result.stages, release?.stages ?? null));
+      setStageLib(mergeReleaseLibraryBlocks(stages, release?.stages ?? null));
+      setLibraryReady(true);
       releaseScopesRef.current = release?.scopes ?? null;
-      setScopeLib(mergeReleaseLibraryBlocks(result.scopes, release?.scopes ?? null));
-      setCompiled(result.compiled);
+      setScopeLib(mergeReleaseLibraryBlocks(scopes, release?.scopes ?? null));
+      setScopesReady(true);
       loadedKeyRef.current = requestKey;
       setLoadedKey(requestKey);
     } catch (e) {
-      if (generation === loadGeneration.current)
+      if (current()) {
+        setWorkflow(null);
         setError(e instanceof Error ? e.message : 'Failed to load workflow');
+        setLoading(false);
+        setCompiledSettled(true);
+      }
+      return;
+    }
+    // The compiled view is derived: when it fails the editor stays usable and
+    // the error says why the plan check is missing.
+    try {
+      const view = await queryClient.fetchQuery(compiledQuery(workflowId, release));
+      if (current()) setCompiled(view);
+    } catch (e) {
+      if (current()) setError(e instanceof Error ? e.message : 'Failed to compile workflow');
     } finally {
-      if (generation === loadGeneration.current) setLoading(false);
+      if (current()) setCompiledSettled(true);
     }
   }, [workflowId, requestedLibraryRelease, requestKey]);
 
@@ -223,9 +329,9 @@ export default function WorkflowComposer() {
     if (!workflowId || loadedKeyRef.current !== requestKey) return;
     try {
       const [wf, comp, scopes] = await Promise.all([
-        workflowsService.get(workflowId),
-        compiledOver(workflowId, libraryRelease?.releaseId ?? null, !libraryRelease?.explicit),
-        blocksService.list('scope'),
+        queryClient.fetchQuery({ ...workflowDetailQuery(workflowId), staleTime: 0 }),
+        queryClient.fetchQuery({ ...compiledQuery(workflowId, libraryRelease), staleTime: 0 }),
+        queryClient.fetchQuery({ ...blocksQuery('scope'), staleTime: 0 }),
       ]);
       if (generation !== loadGeneration.current || loadedKeyRef.current !== requestKey) return;
       setWorkflow(wf);
@@ -233,9 +339,13 @@ export default function WorkflowComposer() {
       // Same precedence as the load: the member's library scopes over the
       // release's. A scope created since the load is in the library now, so a
       // later add reuses it instead of creating it again.
-      setScopeLib(mergeReleaseLibraryBlocks(scopes.blocks, releaseScopesRef.current));
-    } catch {
-      // silent — the optimistic state is good enough for now
+      setScopeLib(mergeReleaseLibraryBlocks(scopes, releaseScopesRef.current));
+    } catch (e) {
+      setError(
+        `The latest workflow state could not be refreshed. ${
+          e instanceof Error ? e.message : 'Try reloading this workflow.'
+        }`,
+      );
     }
   }, [workflowId, libraryRelease, requestKey]);
 
@@ -253,15 +363,53 @@ export default function WorkflowComposer() {
   const fail = (e: unknown) => setError(e instanceof Error ? e.message : 'Action failed');
 
   // ── META ──
-  const [name, setName] = useState('');
-  const [objective, setObjective] = useState('');
+  const [name, setName] = useState(() => workflow?.name ?? '');
+  const [objective, setObjective] = useState(() => workflow?.objective ?? '');
+  const metaDirty = Boolean(
+    workflow && (name !== workflow.name || objective !== workflow.objective),
+  );
+  useUnsavedChangesGuard(metaDirty);
+  // The fields follow the workflow while they are untouched: a cached detail
+  // revalidated by the load re-seeds them; an edit in progress is kept.
+  const seededMeta = useRef<{ id: string; name: string; objective: string } | null>(
+    workflow ? { id: workflow.id, name: workflow.name, objective: workflow.objective } : null,
+  );
   useEffect(() => {
-    if (workflow) {
-      setName(workflow.name);
-      setObjective(workflow.objective);
-    }
-  }, [workflow]);
+    if (!workflow) return;
+    const previous = seededMeta.current;
+    seededMeta.current = { id: workflow.id, name: workflow.name, objective: workflow.objective };
+    const pristine =
+      previous === null ||
+      previous.id !== workflow.id ||
+      (name === previous.name && objective === previous.objective);
+    if (!pristine) return;
+    setName(workflow.name);
+    setObjective(workflow.objective);
+    // Only the workflow's own fields re-seed; typing must not re-run this.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workflow?.id, workflow?.name, workflow?.objective]);
+  useEffect(() => {
+    setWorkbenchMode(normalizeView(requestedView));
+  }, [requestedView]);
+  useEffect(() => {
+    if (!metaDirty) return;
+    const warnBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', warnBeforeUnload);
+    return () => window.removeEventListener('beforeunload', warnBeforeUnload);
+  }, [metaDirty]);
 
+  const changeWorkbenchMode = (mode: string) => {
+    const nextMode = normalizeView(mode);
+    setSearchParams((current) => {
+      const next = new URLSearchParams(current);
+      if (nextMode === 'compose') next.delete('view');
+      else next.set('view', nextMode);
+      return next;
+    });
+  };
   const saveMeta = async () => {
     if (!workflowId) return;
     setSaving(true);
@@ -271,7 +419,6 @@ export default function WorkflowComposer() {
       await refresh();
     } catch (e) {
       fail(e);
-      await refresh();
     } finally {
       setSaving(false);
     }
@@ -408,6 +555,7 @@ export default function WorkflowComposer() {
       } else {
         await workflowsService.addPlacement(workflowId, { stageId, phasePath });
       }
+      flash(existing ? 'Stage moved.' : 'Stage placed.');
       await refresh();
     } catch (e) {
       fail(e);
@@ -514,6 +662,7 @@ export default function WorkflowComposer() {
           await workflowsService.updatePlacement(workflowId, u.stageId, { order: u.order });
         }
       }
+      flash('Stage order saved.');
       await refresh();
     } catch (e) {
       fail(e);
@@ -554,6 +703,7 @@ export default function WorkflowComposer() {
     setSaving(true);
     try {
       await workflowsService.removeScopeRef(workflowId, scopeId);
+      flash('Scope removed.');
       await refresh();
     } catch (e) {
       fail(e);
@@ -675,6 +825,9 @@ export default function WorkflowComposer() {
     setSaving(false);
   };
 
+  const listedWorkflows = useQueryData<WorkflowSummary[]>(loading ? qk.workflows() : null);
+  const listSummary = listedWorkflows?.find((summary) => summary.id === workflowId);
+
   const stagesById = useMemo(
     () => Object.fromEntries(stageLib.map((s) => [s.id, s])) as Record<string, Block>,
     [stageLib],
@@ -717,23 +870,18 @@ export default function WorkflowComposer() {
     setPreviewSettled(false);
     setPreviewFailed(false);
     setPreviewError(null);
-    workflowsService
-      .executionPreview(
-        workflowId,
-        activeScope,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        libraryRelease?.releaseId ?? null,
+    // Same fallback as the compiled view; the label then says the release was
+    // not used. An explicit selection never changes versions.
+    queryClient
+      .fetchQuery(
+        workflowPreviewQuery(
+          workflowId,
+          activeScope,
+          workflow?.version,
+          libraryRelease?.releaseId ?? null,
+          { explicit: libraryRelease?.explicit },
+        ),
       )
-      // Same fallback as the compiled view; the label below then says the
-      // release was not used. An explicit selection never changes versions.
-      .catch((previewError) => {
-        if (!libraryRelease || libraryRelease.explicit) throw previewError;
-        return workflowsService.executionPreview(workflowId, activeScope);
-      })
       .then((next) => {
         if (!cancelled) setPreview(next);
       })
@@ -756,25 +904,21 @@ export default function WorkflowComposer() {
     };
   }, [activeScope, workflowId, workflow?.version, libraryRelease, contextReady]);
 
+  // The placements on the board: the one denominator every count uses.
+  const boardPlacements = useMemo(
+    () => (workflow ? countedPlacements(workflow.placements, workflow.phases, stagesById) : []),
+    [workflow, stagesById],
+  );
+
   const stageMeta = useMemo(() => {
     const meta: Record<string, { number: string; name: string; phase: string }> = {};
     if (workflow) {
-      const initializationPaths = new Set(
-        workflow.phases
-          .filter((phase) => phase.phaseId === 'initialization')
-          .map((phase) => phase.path),
-      );
-      const ordered = workflow.placements.toSorted((a, b) => {
-        const ap = displayPhasePathForPlacement(a, workflow.phases, stagesById) ?? '';
-        const bp = displayPhasePathForPlacement(b, workflow.phases, stagesById) ?? '';
-        return ap === bp ? a.order - b.order : ap.localeCompare(bp);
-      });
-      ordered
-        .filter(
-          (placement) =>
-            !initializationPaths.has(placement.phasePath ?? '') &&
-            stagesById[placement.stageId]?.phase !== 'initialization',
-        )
+      boardPlacements
+        .toSorted((a, b) => {
+          const ap = displayPhasePathForPlacement(a, workflow.phases, stagesById) ?? '';
+          const bp = displayPhasePathForPlacement(b, workflow.phases, stagesById) ?? '';
+          return ap === bp ? a.order - b.order : ap.localeCompare(bp);
+        })
         .forEach((p, i) => {
           const block = stagesById[p.stageId];
           const phase = displayPhasePathForPlacement(p, workflow.phases, stagesById);
@@ -786,7 +930,7 @@ export default function WorkflowComposer() {
         });
     }
     return meta;
-  }, [stagesById, workflow]);
+  }, [boardPlacements, stagesById, workflow]);
 
   // Source of truth for scope membership is placement.scopeMembership. The
   // backend's compiled.scopeGrid is the same data transposed (scope→stage), but
@@ -840,25 +984,116 @@ export default function WorkflowComposer() {
     };
   }, [compiledView, workflow, stagesById]);
 
+  // One sentence for the whole page: which scope, how much of the
+  // workflow it runs, and whether the plan has issues. Every count on the page
+  // comes from planSummary over the board's placements.
+  const scopeName = useCallback(
+    (scopeId: string) =>
+      scopeLib.find((block) => block.id === scopeId)?.name ?? humanizeSlug(scopeId),
+    [scopeLib],
+  );
+  const stageName = useCallback(
+    (stageId: string) => {
+      const label = stageLabel(stageId, stagesById[stageId]);
+      return label.variant ? `${label.name} (${label.variant})` : label.name;
+    },
+    [stagesById],
+  );
+  // The Validate scope picker drops the prefix every scope shares ("Collab-dev")
+  // and shows it once, like the Scopes panel does.
+  const scopePicker = useMemo(() => {
+    const fullNames = scopeIds.map(scopeName);
+    const short = stripCommonPrefix(fullNames);
+    return {
+      prefix: commonPrefix(fullNames),
+      shortName: new Map(scopeIds.map((scopeId, index) => [scopeId, short[index]])),
+    };
+  }, [scopeIds, scopeName]);
+  const summary = useMemo(() => planSummary(preview, boardPlacements), [preview, boardPlacements]);
+  const boardStageIds = useMemo(
+    () => new Set(boardPlacements.map((placement) => placement.stageId)),
+    [boardPlacements],
+  );
+  const issueCount = summary.errors + summary.warnings;
+  const issueNames = useMemo<PlanIssueNames>(
+    () => ({ stageName, scopeName, scope: activeScope ? scopeName(activeScope) : null }),
+    [stageName, scopeName, activeScope],
+  );
+  const planIssues = useMemo(
+    () => [
+      ...(preview?.errors ?? []).map((issue) => ({
+        severity: 'error' as const,
+        issue,
+        described: describePlanIssue(issue, issueNames),
+      })),
+      ...(preview?.warnings ?? []).map((issue) => ({
+        severity: 'warning' as const,
+        issue,
+        described: describePlanIssue(issue, issueNames),
+      })),
+    ],
+    [preview, issueNames],
+  );
   const branchIssuesByStage = useMemo(() => {
     const issues: Record<string, string[]> = {};
-    for (const issue of [...(preview?.errors ?? []), ...(preview?.warnings ?? [])]) {
-      const refs = Array.isArray(issue.ref) ? issue.ref : [];
-      const stageIds = issue.stageId
-        ? [issue.stageId]
-        : refs.filter((ref): ref is string => typeof ref === 'string');
-      for (const stageId of stageIds) {
-        (issues[stageId] ??= []).push(issue.message);
+    for (const { described } of planIssues) {
+      for (const stageId of described.stageIds) {
+        (issues[stageId] ??= []).push(described.sentence);
       }
     }
     return issues;
-  }, [preview]);
+  }, [planIssues]);
 
-  if (loading) {
-    return <div className="text-sm text-muted-foreground">Loading…</div>;
+  if (loading && listSummary) {
+    // The list row already names the workflow: its header paints at once and
+    // only the board waits for the detail.
+    return (
+      <div className="h-full overflow-y-auto">
+        <div className="flex flex-col gap-4">
+          <PageHeader
+            title={listSummary.name}
+            backTo={{ href: `/workflows${libraryReleaseQuery}`, label: 'Back to workflows' }}
+            subtitle={
+              listSummary.objective && listSummary.objective.trim() !== listSummary.name.trim()
+                ? listSummary.objective
+                : undefined
+            }
+          />
+          <LoadingState label="Loading workflow" lines={4} />
+        </div>
+      </div>
+    );
   }
-  if (!workflow || !contextReady) {
-    return <div className="text-sm text-destructive">{error ?? 'Not found'}</div>;
+  if (loading) {
+    return (
+      <div
+        role="status"
+        aria-busy="true"
+        aria-label="Loading workflow"
+        className="flex flex-col gap-4"
+      >
+        <span className="sr-only">Loading workflow</span>
+        <Skeleton className="h-8 w-28" />
+        <Skeleton className="h-7 w-72" />
+        <Skeleton className="h-4 w-96 max-w-full" />
+        <Skeleton className="h-9 w-64" />
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {Array.from({ length: 4 }, (_, index) => (
+            <Skeleton key={index} className="h-72" />
+          ))}
+        </div>
+      </div>
+    );
+  }
+  if (!workflow) {
+    return (
+      <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive">
+        <span>{error ?? 'Workflow not found.'}</span>
+        <Button type="button" variant="outline" size="sm" onClick={() => void load()}>
+          Retry
+        </Button>
+      </div>
+    );
   }
 
   const placedStageIds = new Set(workflow.placements.map((p) => p.stageId));
@@ -875,79 +1110,112 @@ export default function WorkflowComposer() {
     path: p.path,
     name: p.name,
   }));
+  const validateHref = `/workflows/${workflow.id}?${new URLSearchParams({
+    ...(requestedLibraryRelease ? { libraryRelease: requestedLibraryRelease } : {}),
+    view: 'validate',
+  }).toString()}`;
+  const scopesHref = `/workflows/${workflow.id}?${new URLSearchParams({
+    ...(requestedLibraryRelease ? { libraryRelease: requestedLibraryRelease } : {}),
+    view: 'scopes',
+  }).toString()}`;
+  const hasGraph = Boolean(graphCompiled && graphCompiled.graph.nodes.length > 0);
 
   return (
     <div className="h-full overflow-y-auto">
       <div className="flex flex-col gap-4">
-        <div className="flex items-center gap-3">
-          <Button
-            variant="ghost"
-            size="sm"
-            className="gap-1.5"
-            onClick={() =>
-              navigate(
-                requestedLibraryRelease
-                  ? `/workflows?libraryRelease=${encodeURIComponent(requestedLibraryRelease)}`
-                  : '/workflows',
-              )
-            }
-          >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            Back
-          </Button>
-          <div className="h-5 w-px bg-border" />
-          <h1 className="text-xl font-semibold tracking-tight">{workflow.name}</h1>
-          {readOnly && (
-            <Badge variant="outline" className="gap-1 text-[10px] ml-auto">
-              <Lock className="h-2.5 w-2.5" />
-              SYSTEM · read-only
-            </Badge>
-          )}
-          {saving && (
-            <Badge variant="secondary" className="gap-1.5 text-[10px] ml-auto animate-pulse">
-              <Loader2 className="h-2.5 w-2.5 animate-spin" />
-              Saving…
-            </Badge>
-          )}
-        </div>
+        <PageHeader
+          title={workflow.name}
+          backTo={{ href: `/workflows${libraryReleaseQuery}`, label: 'Back to workflows' }}
+          subtitle={
+            workflow.objective && workflow.objective.trim() !== workflow.name.trim()
+              ? workflow.objective
+              : undefined
+          }
+          meta={
+            <>
+              {metaDirty && (
+                <Badge variant="warning" size="sm">
+                  Unsaved changes
+                </Badge>
+              )}
+              {saving && (
+                <Badge variant="secondary" size="sm" aria-live="polite">
+                  <Loader2 aria-hidden="true" className="animate-spin" />
+                  Saving…
+                </Badge>
+              )}
+            </>
+          }
+          primaryAction={
+            !readOnly && metaDirty ? (
+              <Button size="sm" onClick={saveMeta} loading={saving} disabled={!contextReady}>
+                Save details
+              </Button>
+            ) : undefined
+          }
+        />
 
         {readOnly && (
-          <p className="text-xs text-muted-foreground">
-            This is a shipped baseline workflow and cannot be edited. Fork it from the Workflows
-            list to customize.
-          </p>
+          <SystemWorkflowCallout
+            onFork={() =>
+              navigate(
+                `/workflows?${new URLSearchParams({
+                  fork: workflow.id,
+                  ...(requestedLibraryRelease ? { libraryRelease: requestedLibraryRelease } : {}),
+                }).toString()}`,
+              )
+            }
+          />
+        )}
+
+        {!readOnly && (
+          <Disclosure
+            title="Workflow details"
+            variant="section"
+            open={detailsOpen || metaDirty}
+            onOpenChange={setDetailsOpen}
+          >
+            <WorkflowDetailsForm
+              name={name}
+              objective={objective}
+              onNameChange={setName}
+              onObjectiveChange={setObjective}
+            />
+          </Disclosure>
         )}
 
         {previewError && (
-          <div className="bg-destructive/5 border border-destructive/20 text-destructive px-4 py-3 rounded-md flex items-start gap-2 text-sm">
-            <AlertCircle className="h-4 w-4 mt-0.5 shrink-0" />
-            <span>{previewError}</span>
-          </div>
+          <Alert tone="danger" live>
+            <AlertDescription className="text-foreground">{previewError}</AlertDescription>
+          </Alert>
         )}
 
         {error && (
-          <div className="bg-destructive/5 border border-destructive/20 text-destructive px-4 py-3 rounded-md flex items-start justify-between gap-3 text-sm">
-            <div className="flex items-start gap-2">
-              <AlertCircle className="h-4 w-4 mt-0.5 shrink-0" />
-              <span>{error}</span>
-            </div>
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-6 w-6 text-destructive hover:text-destructive"
-              onClick={() => setError(null)}
-            >
-              <X className="h-3.5 w-3.5" />
-            </Button>
-          </div>
+          <Alert
+            tone="danger"
+            live
+            action={
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-7 w-7"
+                aria-label="Dismiss error"
+                onClick={() => setError(null)}
+              >
+                <X aria-hidden="true" className="h-3.5 w-3.5" />
+              </Button>
+            }
+          >
+            <AlertDescription className="text-foreground">{error}</AlertDescription>
+          </Alert>
         )}
         {success && (
           <div
             role="status"
-            className="bg-agent-success/10 border border-agent-success/20 text-agent-success px-4 py-3 rounded-md flex items-start justify-between gap-3 text-sm"
+            className="flex items-start justify-between gap-3 rounded-md border border-agent-success/20 bg-agent-success/10 px-4 py-3 text-sm text-agent-success-fg"
           >
             <div className="flex items-start gap-2">
-              <CheckCircle2 className="h-4 w-4 mt-0.5 shrink-0" />
+              <CheckCircle2 aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
               <span>{success}</span>
             </div>
             <Button
@@ -957,23 +1225,58 @@ export default function WorkflowComposer() {
               aria-label="Dismiss confirmation"
               onClick={() => setSuccess(null)}
             >
-              <X className="h-3.5 w-3.5" />
+              <X aria-hidden="true" className="h-3.5 w-3.5" />
             </Button>
           </div>
         )}
 
-        <WorkflowTopBar
-          workflow={workflow}
-          name={name}
-          objective={objective}
-          readOnly={readOnly}
-          activeScope={activeScope}
-          preview={preview}
-          saving={saving}
-          onNameChange={setName}
-          onObjectiveChange={setObjective}
-          onSaveMeta={saveMeta}
-        />
+        <p className="text-sm text-muted-foreground" data-testid="composer-plan-sentence">
+          {activeScope ? (
+            <>
+              {activeScope === workflow.defaultScope ? 'Default scope ' : 'Scope '}
+              <span className="font-medium text-foreground">{scopeName(activeScope)}</span>
+              {summary.stagesInScope !== null && (
+                <>
+                  {' runs '}
+                  <span
+                    className="font-medium tabular-nums text-foreground"
+                    data-testid="composer-plan-counts"
+                  >
+                    {formatPlanCounts(summary)}
+                  </span>
+                </>
+              )}
+              {' · '}
+              {!previewSettled ? (
+                <span>Checking the plan…</span>
+              ) : previewFailed ? (
+                <span className="text-warning-fg">Plan check unavailable</span>
+              ) : issueCount > 0 ? (
+                <span className={summary.errors ? 'text-destructive' : 'text-warning-fg'}>
+                  {formatIssueCounts(summary)}
+                </span>
+              ) : preview?.valid ? (
+                <span className="text-agent-success-fg">Plan valid</span>
+              ) : (
+                <span className="text-destructive">Plan blocked</span>
+              )}
+              {' · '}
+              <Link
+                to={validateHref}
+                className="underline underline-offset-4 hover:text-foreground"
+              >
+                {issueCount > 0 ? 'View issues' : 'View plan'}
+              </Link>
+            </>
+          ) : (
+            <>
+              No scope yet, so nothing can run.{' '}
+              <Link to={scopesHref} className="underline underline-offset-4 hover:text-foreground">
+                Add a scope
+              </Link>
+            </>
+          )}
+        </p>
 
         {!readOnly && workflow.needsDefaultResponsibilities && (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border p-3">
@@ -983,7 +1286,7 @@ export default function WorkflowComposer() {
             <Button
               variant="outline"
               size="sm"
-              disabled={saving}
+              disabled={saving || !contextReady}
               onClick={async () => {
                 if (!workflowId) return;
                 setSaving(true);
@@ -1012,113 +1315,255 @@ export default function WorkflowComposer() {
           </div>
         )}
 
-        <div className="flex flex-wrap items-center gap-3">
-          <Tabs
-            value={workbenchMode}
-            onValueChange={(value) => setWorkbenchMode(value as 'compose' | 'scopes' | 'validate')}
-          >
+        <Tabs
+          value={workbenchMode}
+          onValueChange={changeWorkbenchMode}
+          className="flex flex-col gap-4"
+        >
+          <div className="flex flex-wrap items-center gap-3">
             <TabsList className="h-9">
               <TabsTrigger value="compose">Compose</TabsTrigger>
               <TabsTrigger value="scopes">Scopes</TabsTrigger>
               <TabsTrigger value="validate">Validate</TabsTrigger>
             </TabsList>
-          </Tabs>
 
-          <WorkflowReleaseStatus
-            release={libraryRelease}
-            compiled={compiled}
-            preview={preview}
-            previewSettled={previewSettled}
-            previewFailed={previewFailed}
-            activeScope={activeScope}
-          />
-
-          <div className="ml-auto flex flex-wrap items-center gap-2">
-            <Popover open={paletteOpen} onOpenChange={setPaletteOpen}>
-              <PopoverTrigger asChild>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="h-8 gap-1.5 text-xs"
-                  disabled={readOnly}
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  Add existing stage
-                </Button>
-              </PopoverTrigger>
-              <PopoverContent align="end" className="w-[28rem] max-w-[calc(100vw-2rem)] p-2">
-                <BlockPalette
-                  stages={visibleStageLib}
-                  placedStageIds={placedStageIds}
-                  readOnly={readOnly}
-                  onAdd={(stageId) => addPlacement(stageId)}
-                />
-              </PopoverContent>
-            </Popover>
+            {!readOnly && (
+              <div className="ml-auto flex flex-wrap items-center gap-2">
+                <Popover open={paletteOpen} onOpenChange={setPaletteOpen}>
+                  <PopoverTrigger asChild>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="h-8 gap-1.5 text-xs"
+                      disabled={!contextReady}
+                    >
+                      <Plus aria-hidden="true" className="h-3.5 w-3.5" />
+                      Add existing stage
+                    </Button>
+                  </PopoverTrigger>
+                  <PopoverContent align="end" className="w-[28rem] max-w-[calc(100vw-2rem)] p-2">
+                    <BlockPalette
+                      stages={visibleStageLib}
+                      placedStageIds={placedStageIds}
+                      readOnly={locked}
+                      onAdd={(stageId) => addPlacement(stageId)}
+                    />
+                  </PopoverContent>
+                </Popover>
+              </div>
+            )}
           </div>
-        </div>
 
-        <main className="min-h-[calc(100vh-18rem)] min-w-0 rounded-md border bg-card/40 p-3">
-          {workbenchMode === 'compose' && (
-            <PhaseLanes
-              phases={workflow.phases}
-              placements={workflow.placements}
-              stagesById={stagesById}
-              readOnly={readOnly}
-              compiled={compiled}
-              branchIssues={branchIssuesByStage}
-              onDropStage={onDropStage}
-              onReorderPlacement={onReorderPlacement}
-              onRemovePlacement={removePlacement}
-              onAddPhase={createPhase}
-              editingPhasePath={editingPhasePath}
-              onStartPhaseRename={setEditingPhasePath}
-              onCancelPhaseRename={() => setEditingPhasePath(null)}
-              onRenamePhase={renamePhase}
-              onRemovePhase={removePhase}
-              onApplySkeleton={applySkeleton}
-              onOpenStage={setEditingStageId}
-            />
-          )}
+          <TabsContent value={workbenchMode} asChild>
+            <section
+              aria-label="Workflow stages"
+              className="mt-0 min-h-[calc(100vh-18rem)] min-w-0 rounded-md border bg-card/40 p-3 focus-visible:ring-inset focus-visible:ring-offset-0"
+            >
+              <WorkflowReleaseStatus
+                release={libraryRelease}
+                compiled={compiled}
+                preview={preview}
+                previewSettled={previewSettled}
+                previewFailed={previewFailed}
+                activeScope={activeScope}
+                className="mb-3 border-b pb-2"
+              />
+              {!libraryReady ? (
+                <LoadingState label="Loading stages" lines={4} className="border-0" />
+              ) : (
+                <>
+                  {workbenchMode === 'compose' && (
+                    <PhaseLanes
+                      phases={workflow.phases}
+                      placements={workflow.placements}
+                      stagesById={stagesById}
+                      readOnly={locked}
+                      compiled={compiled}
+                      branchIssues={branchIssuesByStage}
+                      onDropStage={onDropStage}
+                      onReorderPlacement={onReorderPlacement}
+                      onRemovePlacement={removePlacement}
+                      onAddPhase={createPhase}
+                      editingPhasePath={editingPhasePath}
+                      onStartPhaseRename={setEditingPhasePath}
+                      onCancelPhaseRename={() => setEditingPhasePath(null)}
+                      onRenamePhase={renamePhase}
+                      onRemovePhase={removePhase}
+                      onApplySkeleton={applySkeleton}
+                      onOpenStage={setEditingStageId}
+                    />
+                  )}
 
-          {workbenchMode === 'scopes' && (
-            <ScopeBuilder
-              workflow={workflow}
-              scopeLib={scopeLib}
-              stagesById={stagesById}
-              activeScope={activeScope}
-              readOnly={readOnly}
-              preview={preview}
-              onSelectScope={setActiveScope}
-              onRemoveScope={removeScope}
-              onSaveScope={saveScopeMembership}
-            />
-          )}
+                  {workbenchMode === 'scopes' && !scopesReady && (
+                    <LoadingState label="Loading scopes" lines={3} className="border-0" />
+                  )}
+                  {workbenchMode === 'scopes' && scopesReady && (
+                    <ScopeBuilder
+                      workflow={workflow}
+                      scopeLib={scopeLib}
+                      stagesById={stagesById}
+                      activeScope={activeScope}
+                      readOnly={locked}
+                      busy={saving}
+                      preview={preview}
+                      summary={summary}
+                      onSelectScope={setActiveScope}
+                      onRemoveScope={removeScope}
+                      onSaveScope={saveScopeMembership}
+                    />
+                  )}
 
-          {workbenchMode === 'validate' && (
-            <div className="space-y-4">
-              {graphCompiled && graphCompiled.graph.nodes.length > 0 ? (
+                  {workbenchMode === 'validate' && (
+                    <div className="space-y-4">
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        {scopeIds.length > 1 ? (
+                          <div
+                            role="group"
+                            aria-label="Scope to check"
+                            className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5"
+                          >
+                            {scopePicker.prefix && (
+                              <span className="mr-1 text-xs text-muted-foreground">
+                                {scopePicker.prefix} scopes
+                              </span>
+                            )}
+                            {scopeIds.map((scopeId) => (
+                              <Button
+                                key={scopeId}
+                                type="button"
+                                variant={scopeId === activeScope ? 'secondary' : 'ghost'}
+                                size="sm"
+                                className="h-7 px-2.5 text-xs"
+                                aria-pressed={scopeId === activeScope}
+                                aria-label={scopeName(scopeId)}
+                                title={scopePicker.prefix ? scopeName(scopeId) : undefined}
+                                onClick={() => setActiveScope(scopeId)}
+                              >
+                                {scopePicker.shortName.get(scopeId)}
+                              </Button>
+                            ))}
+                          </div>
+                        ) : (
+                          <span />
+                        )}
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={!hasGraph}
+                          onClick={() => setDiagramOpen(true)}
+                        >
+                          <GitBranch aria-hidden="true" className="h-3.5 w-3.5" />
+                          View dependency diagram
+                        </Button>
+                      </div>
+
+                      {activeScope && (
+                        <p
+                          className="text-sm text-muted-foreground"
+                          data-testid="composer-validate-summary"
+                        >
+                          <span className="font-medium text-foreground">
+                            {scopeName(activeScope)}
+                          </span>
+                          {summary.stagesInScope !== null && (
+                            <>
+                              {' runs '}
+                              <span
+                                className="font-medium tabular-nums text-foreground"
+                                data-testid="validate-plan-counts"
+                              >
+                                {formatPlanCounts(summary)}
+                              </span>
+                            </>
+                          )}
+                          {previewSettled && !previewFailed && (
+                            <>
+                              {' · '}
+                              {issueCount > 0 ? (
+                                <span
+                                  className={
+                                    summary.errors ? 'text-destructive' : 'text-warning-fg'
+                                  }
+                                >
+                                  {formatIssueCounts(summary)}
+                                </span>
+                              ) : (
+                                <span className="text-agent-success-fg">No issues</span>
+                              )}
+                              {summary.missingInputs > 0 && (
+                                <>
+                                  {' · '}
+                                  {plural(summary.missingInputs, 'input')} produced outside this
+                                  scope
+                                </>
+                              )}
+                            </>
+                          )}
+                        </p>
+                      )}
+
+                      <PlanIssuesTable
+                        issues={planIssues}
+                        settled={previewSettled}
+                        failed={previewFailed}
+                        scopeLabel={activeScope ? scopeName(activeScope) : null}
+                        stageName={stageName}
+                        onOpenStage={setEditingStageId}
+                      />
+
+                      {preview?.plan && <PlanSummary preview={preview} />}
+
+                      <WorkflowInsights
+                        compiled={compiled}
+                        loading={!compiledSettled}
+                        stageName={stageName}
+                        countedStageIds={boardStageIds}
+                      />
+                    </div>
+                  )}
+                </>
+              )}
+            </section>
+          </TabsContent>
+        </Tabs>
+
+        <Sheet open={diagramOpen} onOpenChange={setDiagramOpen}>
+          <SheetContent
+            side="bottom"
+            className="flex h-[85vh] flex-col gap-4 overflow-hidden"
+            aria-describedby={undefined}
+          >
+            <SheetHeader className="pr-8 text-left">
+              <SheetTitle>Stage dependencies</SheetTitle>
+              <SheetDescription>
+                {activeScope ? scopeName(activeScope) : 'All stages'}
+                {summary.stagesInScope !== null ? ` · ${formatPlanCounts(summary)} run` : ''}
+                {!readOnly && activeScope
+                  ? ' · Use the EXEC/SKIP switch on a stage to change its membership.'
+                  : ''}
+              </SheetDescription>
+            </SheetHeader>
+            <div className="min-h-0 flex-1 overflow-auto">
+              {hasGraph && graphCompiled && (
                 <WorkflowScopeGraph
                   compiled={graphCompiled}
                   scopes={scopeIds.length > 0 ? scopeIds : undefined}
                   defaultScope={workflow.defaultScope ?? undefined}
                   activeScope={activeScope}
                   onActiveScopeChange={setActiveScope}
+                  hideScopeSelector
+                  hideSummary
                   scopeDescriptions={scopeDescriptions}
                   stageMeta={stageMeta}
                   phases={visiblePhases}
-                  readOnly={readOnly}
+                  readOnly={locked}
                   onToggleScope={toggleCell}
                 />
-              ) : (
-                <p className="p-6 text-sm italic text-muted-foreground">
-                  Place stages and compile the workflow to preview execution.
-                </p>
               )}
-              <WorkflowInsights compiled={compiled} />
             </div>
-          )}
-        </main>
+          </SheetContent>
+        </Sheet>
 
         <StageEditModal
           stageId={editingStageId}
@@ -1148,108 +1593,194 @@ export default function WorkflowComposer() {
   );
 }
 
-function WorkflowTopBar({
-  workflow,
-  name,
-  objective,
-  readOnly,
-  activeScope,
-  preview,
-  saving,
-  onNameChange,
-  onObjectiveChange,
-  onSaveMeta,
-}: {
-  workflow: Workflow;
-  name: string;
-  objective: string;
-  readOnly: boolean;
-  activeScope: string | null;
-  preview: ExecutionPreview | null;
-  saving: boolean;
-  onNameChange: (name: string) => void;
-  onObjectiveChange: (objective: string) => void;
-  onSaveMeta: () => void;
-}) {
-  const branchStages =
-    preview?.plan?.stages.filter((stage) => stage.forEach === 'unit-of-work') ?? [];
-  const degraded = branchStages.filter((stage) => stage.forEachDegraded).length;
-  const issueCount = (preview?.errors.length ?? 0) + (preview?.warnings.length ?? 0);
-  const firstIssue = preview?.errors[0] ?? preview?.warnings[0] ?? null;
-
+// The one place a system workflow says it cannot be edited; its action
+// is the way out.
+function SystemWorkflowCallout({ onFork }: { onFork: () => void }) {
+  const titleId = useId();
   return (
-    <section className="rounded-md border bg-background p-3">
-      <div className="flex flex-wrap items-end gap-3">
-        <div className="min-w-[12rem] flex-[1_1_14rem] space-y-1.5 xl:max-w-[18rem]">
-          <Label className="text-[11px]">Name</Label>
-          <Input
-            className="h-8"
-            value={name}
-            onChange={(e) => onNameChange(e.target.value)}
-            disabled={readOnly}
-          />
-        </div>
-        <div className="min-w-[18rem] flex-[999_1_24rem] space-y-1.5">
-          <Label className="text-[11px]">Objective</Label>
-          <Input
-            className="h-8"
-            value={objective}
-            onChange={(e) => onObjectiveChange(e.target.value)}
-            placeholder="The end-to-end outcome this workflow delivers"
-            disabled={readOnly}
-          />
-        </div>
-        <div className="flex min-w-[14rem] flex-[1_1_auto] flex-wrap items-center gap-2 sm:justify-end">
-          <Badge variant="outline">v{workflow.version}</Badge>
-          <Badge variant={workflow.status === 'PUBLISHED' ? 'default' : 'secondary'}>
-            {workflow.status}
-          </Badge>
-          {workflow.defaultScope && (
-            <Badge variant="outline">Default: {workflow.defaultScope}</Badge>
-          )}
-          <Button size="sm" className="h-8" onClick={onSaveMeta} disabled={readOnly || saving}>
-            {saving ? 'Saving...' : 'Save workflow'}
-          </Button>
-        </div>
-      </div>
-
-      <div className="mt-3 flex min-w-0 flex-wrap items-center gap-2 border-t pt-3 text-xs">
-        <Badge variant={preview?.valid ? 'default' : preview ? 'destructive' : 'outline'}>
-          {preview ? (preview.valid ? 'Valid' : 'Blocked') : 'No scope'}
-        </Badge>
-        {activeScope && <Badge variant="outline">Scope: {activeScope}</Badge>}
-        {preview?.plan && (
-          <>
-            <Metric label="Stages" value={String(preview.plan.stages.length)} />
-            <Metric label="Sections" value={String(preview.plan.sections.length)} />
-            <Metric label="Branches" value={String(branchStages.length)} icon="branch" />
-            {degraded > 0 && <Metric label="Degraded" value={String(degraded)} />}
-          </>
-        )}
-        {issueCount > 0 && (
-          <div className="flex min-w-[12rem] flex-1 items-center gap-2 truncate text-muted-foreground">
-            <Badge variant={preview?.errors.length ? 'destructive' : 'outline'}>
-              {issueCount} issue{issueCount === 1 ? '' : 's'}
-            </Badge>
-            {firstIssue && (
-              <span className="truncate">
-                <span className="font-medium text-foreground">{firstIssue.code}</span>:{' '}
-                {firstIssue.message}
-              </span>
-            )}
-          </div>
-        )}
-      </div>
-    </section>
+    <Alert
+      tone="neutral"
+      icon={<Lock />}
+      aria-labelledby={titleId}
+      title={<span id={titleId}>This is the shipped AI-DLC workflow and can&apos;t be edited</span>}
+    >
+      <AlertDescription>
+        Fork it to get an editable copy with the same phases, stages and scopes.
+      </AlertDescription>
+      <Button type="button" size="sm" className="mt-2" onClick={onFork}>
+        Fork workflow
+      </Button>
+    </Alert>
   );
 }
 
-function Metric({ label, value, icon }: { label: string; value: string; icon?: 'branch' }) {
+function WorkflowDetailsForm({
+  name,
+  objective,
+  onNameChange,
+  onObjectiveChange,
+}: {
+  name: string;
+  objective: string;
+  onNameChange: (name: string) => void;
+  onObjectiveChange: (objective: string) => void;
+}) {
+  const id = useId();
   return (
-    <Badge variant="outline" className="gap-1.5">
-      {icon === 'branch' && <GitBranch className="h-3 w-3" />}
-      <span className="text-muted-foreground">{label}</span>
-      <span>{value}</span>
-    </Badge>
+    <div className="grid gap-3 sm:grid-cols-[minmax(12rem,1fr)_minmax(18rem,2fr)]">
+      <div className="space-y-1.5">
+        <Label htmlFor={`${id}-name`} className="text-xs">
+          Name
+        </Label>
+        <Input
+          id={`${id}-name`}
+          className="h-9"
+          value={name}
+          onChange={(e) => onNameChange(e.target.value)}
+        />
+      </div>
+      <div className="space-y-1.5">
+        <Label htmlFor={`${id}-objective`} className="text-xs">
+          Objective
+        </Label>
+        <Input
+          id={`${id}-objective`}
+          className="h-9"
+          value={objective}
+          onChange={(e) => onObjectiveChange(e.target.value)}
+          placeholder="The end-to-end outcome this workflow delivers"
+        />
+      </div>
+    </div>
+  );
+}
+
+type PlanIssueRow = {
+  severity: 'error' | 'warning';
+  issue: ExecutionPreviewIssue;
+  described: DescribedPlanIssue;
+};
+
+type PlanIssueTableRow = PlanIssueRow & { id: string };
+
+function planIssueColumns(
+  stageName: (stageId: string) => string,
+  onOpenStage: (stageId: string) => void,
+): DataTableColumn<PlanIssueTableRow>[] {
+  return [
+    {
+      id: 'stage',
+      header: 'Stage',
+      width: '16rem',
+      cell: (row) => {
+        const stageIds = issueStageIds(row.issue);
+        if (stageIds.length === 0) return <span className="font-normal">Workflow</span>;
+        return (
+          <span className="flex flex-wrap gap-x-2">
+            {stageIds.map((stageId) => (
+              <Button
+                key={stageId}
+                type="button"
+                variant="link"
+                size="sm"
+                className="h-auto p-0 text-sm font-medium"
+                onClick={() => onOpenStage(stageId)}
+              >
+                {stageName(stageId)}
+              </Button>
+            ))}
+          </span>
+        );
+      },
+    },
+    {
+      id: 'severity',
+      header: 'Severity',
+      width: '7rem',
+      cell: (row) =>
+        row.severity === 'error' ? (
+          <Badge variant="destructive" size="sm">
+            Error
+          </Badge>
+        ) : (
+          <Badge variant="warning" size="sm">
+            Warning
+          </Badge>
+        ),
+    },
+    {
+      id: 'message',
+      header: 'Message',
+      cell: (row) => (
+        <span className="break-words">
+          {row.described.sentence}
+          <span className="sr-only"> ({row.issue.code})</span>
+        </span>
+      ),
+    },
+  ];
+}
+
+// Validate: the plan's issues as a readable list; the diagram is a Sheet.
+function PlanIssuesTable({
+  issues,
+  settled,
+  failed,
+  scopeLabel,
+  stageName,
+  onOpenStage,
+}: {
+  issues: PlanIssueRow[];
+  settled: boolean;
+  failed: boolean;
+  scopeLabel: string | null;
+  stageName: (stageId: string) => string;
+  onOpenStage: (stageId: string) => void;
+}) {
+  const columns = useMemo(() => planIssueColumns(stageName, onOpenStage), [stageName, onOpenStage]);
+  const rows = issues.map((row, index) => ({ ...row, id: `${row.issue.code}-${index}` }));
+  const empty = !settled ? (
+    <LoadingState label="Checking the plan" lines={2} className="border-0" />
+  ) : failed ? (
+    <p className="px-4 py-6 text-sm text-warning-fg">
+      Plan check unavailable: the execution preview couldn&apos;t be loaded.
+    </p>
+  ) : (
+    <p className="px-4 py-6 text-sm text-muted-foreground">
+      No issues{scopeLabel ? ` for ${scopeLabel}` : ''}: every stage in scope has its inputs.
+    </p>
+  );
+  return (
+    <div className="space-y-2">
+      <DataTable
+        aria-label="Plan issues"
+        caption="Execution plan issues for the selected scope"
+        columns={columns}
+        rows={rows}
+        getRowId={(row) => row.id}
+        empty={empty}
+      />
+      {rows.length > 0 && (
+        <TechnicalDetails
+          title="Engine messages"
+          items={rows.map((row, index) => ({
+            label: `${index + 1} · ${row.issue.code}`,
+            value: row.issue.message,
+            copy: true,
+          }))}
+        />
+      )}
+    </div>
+  );
+}
+
+// The plan's shape in a few words (was "Plan details" badges).
+function PlanSummary({ preview }: { preview: ExecutionPreview }) {
+  const shape = formatPlanShape(preview.plan);
+  if (!shape) return null;
+  return (
+    <p className="text-xs text-muted-foreground">
+      <span className="font-medium text-foreground">Plan</span> · {shape}
+    </p>
   );
 }
