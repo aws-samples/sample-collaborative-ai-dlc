@@ -12,6 +12,7 @@ import { matchPath } from 'react-router';
 import type { QueryKey, FetchQueryOptions as QueryOptions } from '@tanstack/react-query';
 import { knownQueryBytes, queryClient } from '@/lib/queryClient';
 import { intentDetailQuery, intentCompiledQuery } from '@/lib/intentEntry';
+import { intentGraphQuery } from '@/hooks/useIntentGraph';
 import { projectIntentsQuery, projectsQuery } from '@/hooks/useProjectsCache';
 import { personalCredentialsQuery } from '@/lib/settingsQueries';
 import { idleCandidates } from '@/lib/idleCandidates';
@@ -171,7 +172,10 @@ export const APP_ROUTES: readonly RouteEntry[] = [
     page: pages.IntentGraphPage,
     // The graph decodes to up to ~380 KB.
     heavy: true,
-    critical: intentCritical,
+    critical: (ctx) => [
+      ...intentCritical(ctx),
+      intentGraphQuery(param(ctx, 'projectId'), param(ctx, 'intentId')),
+    ],
   },
   {
     path: '/space/:projectId/intent/:intentId/observability',
