@@ -1,59 +1,59 @@
 // Client-side view over the intent knowledge graph (GET .../intents/{id}/graph)
-// — the v2 port of v1's useSprintGraph. One module-level SWR cache is shared
-// by every consumer (workbench popovers, the derived-items section, and the
-// graph page), with in-flight dedup so a page full of artifact cards causes
-// exactly one network fetch. `invalidateIntentGraph` is the refresh signal —
+// — the v2 port of v1's useSprintGraph. The graph lives in the query cache under
+// qk.intentGraph, so every consumer (workbench popovers, the derived-items
+// section, the graph page, a hover prefetch) shares one entry and one
+// in-flight request. `invalidateIntentGraph` is the refresh signal —
 // IntentContext calls it on the `agent.derived` realtime broadcast, so the
 // derived layer updates moments after a stage's derive completes.
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useMemo } from 'react';
 import { intentsService, type IntentGraphEdge, type IntentGraphNode } from '@/services/intents';
+import { queryClient } from '@/lib/queryClient';
+import { queryOptions, useQuery } from '@tanstack/react-query';
+import { qk } from '@/lib/queryKeys';
 
-const CACHE_MAX = 20;
+const FRESH_MS = 30_000;
 
 interface GraphEntry {
   nodes: IntentGraphNode[];
   edges: IntentGraphEdge[];
 }
 
-const cache = new Map<string, GraphEntry>();
-const versions = new Map<string, number>();
-const inflight = new Map<string, Promise<GraphEntry>>();
-const listeners = new Set<() => void>();
-
-const cacheKey = (projectId: string, intentId: string) => `${projectId}#${intentId}`;
-
-function trimCache() {
-  while (cache.size > CACHE_MAX) {
-    const oldest = cache.keys().next().value!;
-    cache.delete(oldest);
-  }
+async function fetchGraph(
+  projectId: string,
+  intentId: string,
+  ctx: { signal: AbortSignal },
+): Promise<GraphEntry> {
+  const { nodes, edges } = await intentsService.graph(projectId, intentId, ctx);
+  // Endpoints refer to logical record IDs. Repeated projections of the same
+  // vertex/relationship must not become stacked cards or duplicate neighbors.
+  return {
+    nodes: [...new Map(nodes.map((node) => [node.id, node])).values()],
+    edges: [
+      ...new Map(
+        edges.map((edge) => [JSON.stringify([edge.source, edge.target, edge.label]), edge]),
+      ).values(),
+    ],
+  };
 }
 
-// Bump the version for one intent's graph — every mounted hook refetches.
+/** Query options for one intent graph; graph payloads are large, so 'detail' retention. */
+export function intentGraphQuery(projectId: string, intentId: string) {
+  return queryOptions({
+    queryKey: qk.intentGraph(projectId, intentId),
+    queryFn: ({ signal }) => fetchGraph(projectId, intentId, { signal }),
+    staleTime: FRESH_MS,
+  });
+}
+
+// Mounted consumers share one replacement request; an unobserved graph is
+// evicted so the next mount loads instead of showing the obsolete one.
 // Safe to call from anywhere (realtime handlers, manual reload buttons).
 export function invalidateIntentGraph(projectId: string, intentId: string): void {
-  const k = cacheKey(projectId, intentId);
-  versions.set(k, (versions.get(k) ?? 0) + 1);
-  listeners.forEach((l) => l());
-}
-
-function fetchGraph(projectId: string, intentId: string): Promise<GraphEntry> {
-  const k = cacheKey(projectId, intentId);
-  const pending = inflight.get(k);
-  if (pending) return pending;
-  const p = intentsService
-    .graph(projectId, intentId)
-    .then(({ nodes, edges }) => {
-      cache.set(k, { nodes, edges });
-      trimCache();
-      return { nodes, edges };
-    })
-    .finally(() => {
-      inflight.delete(k);
-    });
-  inflight.set(k, p);
-  return p;
+  const key = qk.intentGraph(projectId, intentId);
+  void queryClient.cancelQueries({ queryKey: key }, { silent: true });
+  void queryClient.invalidateQueries({ queryKey: key });
+  queryClient.removeQueries({ queryKey: key, type: 'inactive' });
 }
 
 // One neighbor of a node — both directions, with the humanizable edge label.
@@ -85,48 +85,13 @@ export interface IntentGraphView {
 const EMPTY: GraphEntry = { nodes: [], edges: [] };
 
 export function useIntentGraph(projectId: string, intentId: string): IntentGraphView {
-  const k = cacheKey(projectId, intentId);
-  const [entry, setEntry] = useState<GraphEntry | null>(() => cache.get(k) ?? null);
-  const [loading, setLoading] = useState(() => !cache.get(k));
-  const [error, setError] = useState<string | null>(null);
-  const [version, setVersion] = useState(() => versions.get(k) ?? 0);
-
-  // Subscribe to invalidations (version bumps re-run the fetch effect).
-  useEffect(() => {
-    const listener = () => setVersion(versions.get(k) ?? 0);
-    listeners.add(listener);
-    return () => {
-      listeners.delete(listener);
-    };
-  }, [k]);
-
-  useEffect(() => {
-    if (!projectId || !intentId) return;
-    let cancelled = false;
-    const hit = cache.get(k);
-    if (hit) {
-      setEntry(hit);
-      setLoading(false);
-    } else {
-      setLoading(true);
-    }
-    setError(null);
-    fetchGraph(projectId, intentId)
-      .then((fresh) => {
-        if (!cancelled) setEntry(fresh);
-      })
-      .catch(() => {
-        if (!cancelled) setError('Failed to load knowledge graph');
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [k, projectId, intentId, version]);
-
-  const { nodes, edges } = entry ?? EMPTY;
+  const query = useQuery({
+    ...intentGraphQuery(projectId, intentId),
+    enabled: Boolean(projectId && intentId),
+  });
+  const { nodes, edges } = query.data ?? EMPTY;
+  const loading = query.data === undefined && !query.error;
+  const error = query.error ? 'Failed to load knowledge graph' : null;
 
   // Adjacency index: edges under BOTH endpoints, nodes by id.
   const { nodeIndex, edgesByNode } = useMemo(() => {

@@ -6,12 +6,13 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Disclosure } from '@/components/ui/disclosure';
 import { KeyValueList, type KeyValueItem } from '@/components/ui/key-value-list';
+import { RelativeTime } from '@/components/ui/relative-time';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { TechnicalDetails, type TechnicalDetailItem } from '@/components/ui/technical-details';
-import { SHARED_KNOWLEDGE_TYPES } from './graphTypes';
 import { ArtifactMarkdown } from '@/components/intent/ArtifactMarkdown';
-import { X, ArrowRight, ArrowLeft, ChevronRight } from 'lucide-react';
-import { type LayoutNode, getNodeCfg, EDGE_LABELS } from './graphTypes';
+import { X, ArrowRight, ArrowLeft, ChevronRight, FileText, MessageSquare } from 'lucide-react';
+import { type LayoutNode, getNodeCfg, EDGE_LABELS, SHARED_KNOWLEDGE_TYPES } from './graphTypes';
+import { useGraphPageChrome } from './GraphPageContext';
 
 export interface GraphNodePanelProps {
   selectedNodeData: LayoutNode;
@@ -35,6 +36,10 @@ export function GraphNodePanel({
   const cfg = getNodeCfg(selectedNodeData.type);
   const Icon = cfg.icon;
   const nodeEdges = edges.filter((e) => e.source === selectedNode || e.target === selectedNode);
+  const actions = useGraphPageChrome()?.nodeActions;
+  const openDocument = actions?.openDocument?.(selectedNodeData) ?? null;
+  const discuss = actions?.discuss?.(selectedNodeData) ?? null;
+  const producedBy = actions?.producedBy?.(selectedNodeData) ?? null;
 
   return (
     <section
@@ -67,6 +72,22 @@ export function GraphNodePanel({
         >
           {selectedNodeData.label}
         </h2>
+        {(openDocument || discuss) && (
+          <div className="mt-2.5 flex flex-wrap items-center gap-2">
+            {openDocument && (
+              <Button size="xs" onClick={openDocument}>
+                <FileText aria-hidden="true" />
+                Open document
+              </Button>
+            )}
+            {discuss && (
+              <Button size="xs" variant="outline" onClick={discuss}>
+                <MessageSquare aria-hidden="true" />
+                Discuss
+              </Button>
+            )}
+          </div>
+        )}
       </div>
 
       <ScrollArea className="min-h-0 flex-1">
@@ -79,6 +100,18 @@ export function GraphNodePanel({
           )}
 
           <NodeDetailContent node={selectedNodeData} />
+
+          {producedBy && (producedBy.stage || producedBy.at) && (
+            <p className="text-xs text-muted-foreground">
+              {producedBy.stage ? `Produced by ${producedBy.stage}` : 'Produced'}
+              {producedBy.at ? (
+                <>
+                  {' · '}
+                  <RelativeTime value={producedBy.at} />
+                </>
+              ) : null}
+            </p>
+          )}
 
           <RelatedRecords
             key={selectedNode}

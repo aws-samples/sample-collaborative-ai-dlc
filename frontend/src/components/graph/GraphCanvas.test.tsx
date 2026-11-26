@@ -904,3 +904,103 @@ describe('GraphCanvas network legibility (G1, G2, G3)', () => {
     }
   });
 });
+
+describe('GraphCanvas driven by the intent graph page', () => {
+  function Page({
+    focusNodeId = null,
+    focusRequestId = 0,
+    searchRef,
+  }: {
+    focusNodeId?: string | null;
+    focusRequestId?: number;
+    searchRef: React.RefObject<HTMLInputElement | null>;
+  }) {
+    return (
+      <TooltipProvider>
+        <input ref={searchRef} aria-label="Search complete graph inventory" />
+        <GraphCanvas
+          nodes={NODES}
+          edges={EDGES}
+          inventorySearchRef={searchRef}
+          focusNodeId={focusNodeId}
+          focusRequestId={focusRequestId}
+        />
+      </TooltipProvider>
+    );
+  }
+
+  async function renderPage(props: Omit<Parameters<typeof Page>[0], 'searchRef'> = {}) {
+    const searchRef = { current: null as HTMLInputElement | null };
+    let result: ReturnType<typeof render>;
+    await act(async () => {
+      result = render(<Page {...props} searchRef={searchRef} />);
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(16);
+    });
+    const update = async (next: Omit<Parameters<typeof Page>[0], 'searchRef'>) => {
+      await act(async () => {
+        result.rerender(<Page {...next} searchRef={searchRef} />);
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(16);
+      });
+    };
+    return { ...result!, update };
+  }
+
+  const centre = (svg: Element) => {
+    const [x, y, w, h] = svg.getAttribute('viewBox')!.split(' ').map(Number);
+    return [x + w / 2, y + h / 2];
+  };
+  const nodeAt = (name: string) =>
+    screen
+      .getByRole('button', { name })
+      .getAttribute('transform')!
+      .match(/translate\(([^,]+), ([^)]+)\)/)!
+      .slice(1)
+      .map(Number);
+
+  it('selects a record chosen in the inventory, re-centres on a repeated choice and closes on clear', async () => {
+    const { container, update } = await renderPage();
+    const svg = container.querySelector('svg[role="group"]')!;
+    expect(screen.queryByRole('textbox', { name: 'Search nodes' })).not.toBeInTheDocument();
+
+    await update({ focusNodeId: 'n3', focusRequestId: 1 });
+    expect(screen.getByRole('heading', { name: 'Gamma' })).toBeInTheDocument();
+    const gamma = nodeAt('Task: Gamma');
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Fit to content' }));
+    });
+    expect(Math.abs(centre(svg)[0] - gamma[0])).toBeGreaterThan(20);
+    await update({ focusNodeId: 'n3', focusRequestId: 2 });
+    expect(Math.abs(centre(svg)[0] - gamma[0])).toBeLessThan(2);
+    expect(Math.abs(centre(svg)[1] - gamma[1])).toBeLessThan(2);
+
+    await update({ focusNodeId: null, focusRequestId: 2 });
+    expect(screen.queryByRole('heading', { name: 'Gamma' })).not.toBeInTheDocument();
+  });
+
+  it('sends / to the page search and leaves a document editor opened from the graph alone', async () => {
+    await renderPage();
+    const pageSearch = screen.getByRole('textbox', { name: 'Search complete graph inventory' });
+
+    expect(fireEvent.keyDown(window, { key: '/' })).toBe(false);
+    expect(pageSearch).toHaveFocus();
+    pageSearch.blur();
+
+    const editor = document.createElement('div');
+    editor.setAttribute('contenteditable', 'true');
+    const line = document.createElement('div');
+    editor.append(line);
+    document.body.append(editor);
+    editor.focus();
+    for (const key of ['f', '/', 's', '1', '2', '-', '0', 'Escape']) {
+      expect(fireEvent.keyDown(line, { key }), key).toBe(true);
+    }
+    expect(editor).toHaveFocus();
+    expect(pageSearch).not.toHaveFocus();
+    editor.remove();
+  });
+});

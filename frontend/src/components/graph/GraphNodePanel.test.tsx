@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { GraphEdge } from '@/services/sprintGraph';
 import type { LayoutNode } from './graphTypes';
 import { renderWikiLinks, GraphNodePanel } from './GraphNodePanel';
+import { GraphPageProvider, type GraphNodeActions } from './GraphPageContext';
 
 const rule: LayoutNode = {
   id: 'rule-id',
@@ -68,9 +69,9 @@ const nodeMap = new Map([
   [architecture.id, architecture],
 ]);
 
-function renderPanel(node: LayoutNode, panelEdges = edges) {
+function renderPanel(node: LayoutNode, actions?: GraphNodeActions, panelEdges = edges) {
   const onSelectNode = vi.fn();
-  render(
+  const ui = (
     <GraphNodePanel
       selectedNodeData={node}
       edges={panelEdges}
@@ -78,7 +79,10 @@ function renderPanel(node: LayoutNode, panelEdges = edges) {
       selectedNode={node.id}
       onSelectNode={onSelectNode}
       headingRef={createRef<HTMLHeadingElement>()}
-    />,
+    />
+  );
+  render(
+    actions ? <GraphPageProvider value={{ nodeActions: actions }}>{ui}</GraphPageProvider> : ui,
   );
   return { onSelectNode };
 }
@@ -120,24 +124,52 @@ describe('GraphNodePanel', () => {
     );
   });
 
-  it('presents a document as type, title and rendered excerpt', () => {
-    renderPanel(architecture, [{ source: intent.id, target: architecture.id, label: 'CONTAINS' }]);
+  it('presents a document as type, title, actions, rendered excerpt and provenance', () => {
+    const openDocument = vi.fn();
+    const discuss = vi.fn();
+    renderPanel(
+      architecture,
+      {
+        openDocument: (node) => () => openDocument(node),
+        discuss: (node) => () => discuss(node),
+        producedBy: () => ({ stage: 'Reverse engineering', at: '2026-08-04T10:00:00Z' }),
+      },
+      [{ source: intent.id, target: architecture.id, label: 'CONTAINS' }],
+    );
 
     const region = screen.getByRole('region', { name: 'Artifact details' });
     expect(within(region).getByText('Artifact')).toBeInTheDocument();
-    expect(
-      screen.getByRole('heading', { name: 'Architecture — Retail Store Sample Application' }),
-    ).toBeInTheDocument();
+    const heading = screen.getByRole('heading', {
+      name: 'Architecture — Retail Store Sample Application',
+    });
+    const open = screen.getByRole('button', { name: 'Open document' });
+    const discussButton = screen.getByRole('button', { name: 'Discuss' });
+    expect(Boolean(heading.compareDocumentPosition(open) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(
+      true,
+    );
+
+    fireEvent.click(open);
+    expect(openDocument).toHaveBeenCalledWith(architecture);
+    fireEvent.click(discussButton);
+    expect(discuss).toHaveBeenCalledWith(architecture);
 
     const excerpt = screen.getByRole('region', { name: 'Excerpt' });
     expect(within(excerpt).getByRole('heading', { name: 'System Overview' })).toBeInTheDocument();
     expect(within(excerpt).queryByText(/^# Architecture/)).not.toBeInTheDocument();
 
+    expect(screen.getByText(/Produced by Reverse engineering/)).toBeInTheDocument();
     expect(screen.queryByText('si-a6909fa6bfe3fee9')).not.toBeInTheDocument();
     expect(screen.queryByText('5230')).not.toBeInTheDocument();
+
     fireEvent.click(screen.getByRole('button', { name: 'Technical details' }));
     expect(screen.getByText('si-a6909fa6bfe3fee9')).toBeInTheDocument();
     expect(screen.getByText('5230')).toBeInTheDocument();
+  });
+
+  it('omits document actions when the page provides none', () => {
+    renderPanel(architecture);
+    expect(screen.queryByRole('button', { name: 'Open document' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Discuss' })).not.toBeInTheDocument();
   });
 
   it('keeps a hub readable and lets the user reach the remaining relationships', () => {
@@ -187,7 +219,7 @@ describe('GraphNodePanel', () => {
   it('keeps long raw content readable on demand without repeating it in technical details', () => {
     const fullContent = 'Original learning rule. '.repeat(30);
     const node = { ...rule, content: fullContent, contentPreview: 'A shorter preview.' };
-    renderPanel(node, []);
+    renderPanel(node, undefined, []);
 
     expect(screen.queryByText('A shorter preview.')).not.toBeInTheDocument();
     const excerpt = screen.getByRole('region', { name: 'Excerpt' });
@@ -205,7 +237,9 @@ describe('GraphNodePanel', () => {
   });
 
   it('never renders text below the 11 px floor', () => {
-    renderPanel(architecture, [{ source: intent.id, target: architecture.id, label: 'CONTAINS' }]);
+    renderPanel(architecture, undefined, [
+      { source: intent.id, target: architecture.id, label: 'CONTAINS' },
+    ]);
     fireEvent.click(screen.getByRole('button', { name: 'Technical details' }));
     const html = document.body.innerHTML;
     expect(html).not.toMatch(/text-\[(?:[0-9]|10)px\]/);
@@ -219,7 +253,7 @@ describe('GraphNodePanel', () => {
       contentPreview:
         '## Context\n\nThis checklist verifies WCAG 2.1 AA compliance per [[requirements]] req-badge-accessibility, [[stories|user stories]] story-badge-a11y, and [[design/wireframes]] annotations.',
     };
-    renderPanel(checklist, []);
+    renderPanel(checklist, undefined, []);
 
     const excerpt = screen.getByRole('region', { name: 'Excerpt' });
     expect(excerpt.textContent).not.toMatch(/\[\[|\]\]/);
@@ -243,7 +277,7 @@ describe('GraphNodePanel', () => {
       contentPreview:
         '# Architecture Decisions\n\nIt applies them within the context of the existing [[architecture]], [[component-inventory]], [[stories]], and [[team…',
     };
-    renderPanel(decisions, []);
+    renderPanel(decisions, undefined, []);
 
     const excerpt = screen.getByRole('region', { name: 'Excerpt' });
     expect(excerpt.innerHTML).not.toMatch(/\[\[|\]\]/);
