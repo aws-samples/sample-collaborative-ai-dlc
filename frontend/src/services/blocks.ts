@@ -1,4 +1,6 @@
-import { api } from './api';
+import { api, type ApiGetOptions } from './api';
+import { afterWrite } from '../lib/afterWrite';
+import { qk } from '../lib/queryKeys';
 import type { BusinessRole } from './projects';
 import type { StagePermissions } from './workflows';
 
@@ -77,15 +79,30 @@ export interface BlockInput {
   [key: string]: unknown;
 }
 
+// Compiled workflow views resolve stage and scope blocks by id and show their
+// names, so a write to either type also makes every cached workflow view stale.
+const WORKFLOW_INPUT_TYPES: readonly BlockType[] = ['stage', 'scope'];
+
+/** Runs a block write, then marks that type's list (and dependent workflow views) stale. */
+const blockWrite = <T>(type: BlockType, request: Promise<T>): Promise<T> =>
+  afterWrite(
+    request,
+    qk.blocks(type),
+    ...(WORKFLOW_INPUT_TYPES.includes(type) ? [['workflow']] : []),
+  );
+
 export const blocksService = {
-  list: (type: BlockType) =>
-    api.get<{ blocks: Block[]; businessRoles?: BusinessRole[] }>(`/blocks/${type}`),
+  // Raw reads: cached callers go through lib/authoringQueries.ts, which uses
+  // these as fetchers (a cached read here would deadlock a same-key fetcher).
+  list: (type: BlockType, options?: ApiGetOptions) =>
+    api.get<{ blocks: Block[]; businessRoles?: BusinessRole[] }>(`/blocks/${type}`, options),
   get: (type: BlockType, id: string) => api.get<Block>(`/blocks/${type}/${id}`),
   getBody: (type: BlockType, id: string) => api.get<{ body: string }>(`/blocks/${type}/${id}/body`),
   getScript: (type: BlockType, id: string) =>
     api.get<{ script: string }>(`/blocks/${type}/${id}/script`),
-  create: (type: BlockType, input: BlockInput) => api.post<Block>(`/blocks/${type}`, input),
+  create: (type: BlockType, input: BlockInput) =>
+    blockWrite(type, api.post<Block>(`/blocks/${type}`, input)),
   update: (type: BlockType, id: string, input: BlockInput) =>
-    api.put<Block>(`/blocks/${type}/${id}`, input),
-  delete: (type: BlockType, id: string) => api.delete(`/blocks/${type}/${id}`),
+    blockWrite(type, api.put<Block>(`/blocks/${type}/${id}`, input)),
+  delete: (type: BlockType, id: string) => blockWrite(type, api.delete(`/blocks/${type}/${id}`)),
 };

@@ -1,7 +1,17 @@
 import type { Block } from '@/services/blocks';
 import type { PhaseNode, Placement } from '@/services/workflows';
+import { displayBlockLabel, type BlockLabel } from '@/lib/displayNames';
 
 const LEGACY_VISIBLE_PHASES = ['ideation', 'inception', 'construction', 'operation'];
+
+export type StageLabel = BlockLabel;
+
+/**
+ * Primary label for a stage card: the block's display name when it has one,
+ * else the humanized slug, with a trailing "(variant)" split off for a badge.
+ */
+export const stageLabel = (stageId: string, block: Block | undefined): StageLabel =>
+  displayBlockLabel(stageId, block?.name);
 
 export const visibleWorkflowPhases = (phases: PhaseNode[]) =>
   phases
