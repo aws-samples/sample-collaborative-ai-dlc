@@ -5,7 +5,7 @@
 // have side effects and a redirect resolves to its target.
 //
 // Query descriptors here must come from the factories the pages read with
-// (lib/intentEntry.ts, …), never from literal keys.
+// (lib/intentEntry.ts, lib/authoringQueries.ts, …), never from literal keys.
 
 import type { ComponentType, LazyExoticComponent } from 'react';
 import { matchPath } from 'react-router';
@@ -16,6 +16,8 @@ import { intentGraphQuery } from '@/hooks/useIntentGraph';
 import { projectIntentsQuery, projectsQuery } from '@/hooks/useProjectsCache';
 import { personalCredentialsQuery } from '@/lib/settingsQueries';
 import { idleCandidates } from '@/lib/idleCandidates';
+import { workflowsListQuery } from '@/lib/authoringQueries';
+import type { WorkflowSummary } from '@/services/workflows';
 import type { IntentDetail } from '@/services/intents';
 import type { Project } from '@/services/projects';
 import { trackerIssuesFirstPageQuery } from '@/services/trackers';
@@ -130,6 +132,11 @@ export const APP_ROUTES: readonly RouteEntry[] = [
     path: '/workflows',
     page: pages.WorkflowList,
     requires: 'platformAdmin',
+    critical: () => [workflowsListQuery()],
+    idleNext: (ctx) => {
+      const first = ctx.peek<WorkflowSummary[]>(qk.workflows())?.[0];
+      return first ? [`/workflows/${first.id}`] : [];
+    },
   },
   {
     path: '/workflows/:workflowId',

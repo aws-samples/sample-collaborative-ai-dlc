@@ -9,9 +9,14 @@ import {
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
+import { Alert } from '@/components/ui/alert';
+import { KeyValueList } from '@/components/ui/key-value-list';
+import { Disclosure } from '@/components/ui/disclosure';
+import { LoadingState } from '@/components/ui/empty-state';
 import { Loader2, Lock, Library, Package } from 'lucide-react';
 import { blocksService, type Block } from '@/services/blocks';
 import { aidlcReleasesService } from '@/services/aidlcReleases';
+import { stageLabel } from './phaseDisplay';
 import {
   StageEditor,
   type StageForm,
@@ -28,6 +33,11 @@ const loadStage = (stageId: string, stageReleaseId: string | null): Promise<Bloc
   stageReleaseId
     ? aidlcReleasesService.block(stageReleaseId, 'stage', stageId).then((detail) => detail.block)
     : blocksService.get('stage', stageId);
+
+const releaseLabel = (releaseId: string) => {
+  const version = /^aidlc:(\d+\.\d+[\w.-]*)$/.exec(releaseId);
+  return version ? `AI-DLC ${version[1]}` : 'the selected AI-DLC release';
+};
 
 interface StageEditModalProps {
   stageId: string | null;
@@ -55,6 +65,7 @@ export function StageEditModal({
   const navigate = useNavigate();
   const [form, setForm] = useState<StageForm>({});
   const [stageName, setStageName] = useState('');
+  const [description, setDescription] = useState('');
   const [readOnly, setReadOnly] = useState(false);
   const [referenceOptions, setReferenceOptions] = useState<StageReferenceOptions>({});
   const [referenceOptionsLoading, setReferenceOptionsLoading] = useState(false);
@@ -78,6 +89,7 @@ export function StageEditModal({
       .then((block) => {
         setReadOnly(Boolean(stageReleaseId) || block.readOnly);
         setStageName(block.name);
+        setDescription(block.description ?? '');
         const {
           id: _,
           blockId: _b,
@@ -126,19 +138,21 @@ export function StageEditModal({
       .finally(() => setReferenceOptionsLoading(false));
   }, [stageId, libraryReleaseId]);
 
+  const responsibilitiesChanged = Boolean(
+    responsibilities && !responsibilities.readOnly && permissions !== responsibilities.permissions,
+  );
+  const blockChanged =
+    !loadedBlock ||
+    stageName !== loadedBlock.name ||
+    JSON.stringify(form) !== JSON.stringify(loadedBlock.form);
+  // Save stays off until the stage or its responsibilities differ from what was loaded.
+  const dirty = loadedBlock !== null && (blockChanged || responsibilitiesChanged);
+
   const handleSave = async () => {
-    if (!stageId || readOnly || referenceOptionsLoading || error) return;
+    if (!stageId || readOnly || referenceOptionsLoading || error || !dirty) return;
     setSaving(true);
     setSaveError(null);
     try {
-      const responsibilitiesChanged =
-        responsibilities &&
-        !responsibilities.readOnly &&
-        permissions !== responsibilities.permissions;
-      const blockChanged =
-        !loadedBlock ||
-        stageName !== loadedBlock.name ||
-        JSON.stringify(form) !== JSON.stringify(loadedBlock.form);
       if (blockChanged) {
         await blocksService.update('stage', stageId, {
           name: stageName,
@@ -148,7 +162,7 @@ export function StageEditModal({
         // block now holds, not what the dialog first loaded.
         setLoadedBlock({ name: stageName, form });
       }
-      if (responsibilitiesChanged) await responsibilities.onSave(permissions);
+      if (responsibilitiesChanged) await responsibilities?.onSave(permissions);
       onSaved();
       onClose();
     } catch (e) {
@@ -158,6 +172,17 @@ export function StageEditModal({
     }
   };
 
+  const openLibrary = () => {
+    navigate(
+      `/blocks/stage${libraryReleaseId ? `?libraryRelease=${encodeURIComponent(libraryReleaseId)}` : ''}`,
+    );
+    onClose();
+  };
+
+  const title = stageId
+    ? stageLabel(stageId, { name: stageName } as Block)
+    : { name: 'Stage', variant: null };
+
   return (
     <Dialog
       open={stageId !== null}
@@ -165,73 +190,86 @@ export function StageEditModal({
         if (!open) onClose();
       }}
     >
-      <DialogContent className="max-w-2xl h-[80vh] flex flex-col">
+      <DialogContent className="flex max-h-[85vh] max-w-2xl flex-col">
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            {stageName || 'Stage'}
+          <DialogTitle className="flex flex-wrap items-center gap-2">
+            {title.name}
+            {title.variant && (
+              <Badge variant="outline" size="sm" className="font-medium text-muted-foreground">
+                {title.variant}
+              </Badge>
+            )}
             {stageReleaseId ? (
-              <Badge variant="outline" className="gap-1 text-[10px]">
-                <Package className="h-2.5 w-2.5" />
+              <Badge variant="outline" size="sm" className="font-medium text-muted-foreground">
+                <Package aria-hidden="true" />
                 Release
               </Badge>
             ) : (
               readOnly && (
-                <Badge variant="outline" className="gap-1 text-[10px]">
-                  <Lock className="h-2.5 w-2.5" />
-                  SYSTEM
+                <Badge variant="outline" size="sm" className="font-medium text-muted-foreground">
+                  <Lock aria-hidden="true" />
+                  System
                 </Badge>
               )
             )}
           </DialogTitle>
         </DialogHeader>
 
-        {loading && (
-          <div className="flex-1 flex items-center justify-center">
-            <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
-          </div>
-        )}
+        {loading && <LoadingState label="Loading stage" lines={4} className="border-0" />}
 
         {!loading && readOnly && (
-          <div className="bg-muted/50 border rounded-md px-3 py-2 text-xs text-muted-foreground flex items-center gap-2 mb-2">
-            <Lock className="h-3.5 w-3.5 shrink-0" />
-            <span>
+          <Alert tone="neutral" icon={<Lock aria-hidden="true" />}>
+            <p>
               {stageReleaseId
-                ? 'This stage is part of the selected AI-DLC release — read-only. To customize it, create a stage with the same id in the Block Library.'
-                : 'This is a system stage — read-only. To customize its gates, create your own stage in the Block Library.'}
-            </span>
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-6 gap-1 text-[10px] ml-auto shrink-0"
-              onClick={() => {
-                navigate(
-                  `/blocks/stage${libraryReleaseId ? `?libraryRelease=${encodeURIComponent(libraryReleaseId)}` : ''}`,
-                );
-                onClose();
-              }}
-            >
-              <Library className="h-3 w-3" />
-              Block Library
+                ? `This stage comes from ${releaseLabel(stageReleaseId)} and cannot be edited here. A stage with the same id in your library takes its place.`
+                : 'System stages cannot be edited. A stage with the same id in your library takes its place.'}
+            </p>
+            <Button variant="outline" size="xs" className="mt-1" onClick={openLibrary}>
+              <Library aria-hidden="true" />
+              Customize in Block Library
             </Button>
-          </div>
+          </Alert>
         )}
 
         {(error ?? saveError) && <p className="text-xs text-destructive">{error ?? saveError}</p>}
 
-        {!loading && (
-          <div className="flex-1 overflow-y-auto pr-1">
+        {!loading && readOnly && (
+          <div className="flex-1 space-y-4 overflow-y-auto pr-1">
+            <KeyValueList items={[{ label: 'Description', value: description }]} />
+            <StageEditor
+              readOnly
+              value={form}
+              onChange={setForm}
+              referenceOptions={referenceOptions}
+              responsibilities={
+                responsibilities && (
+                  <Disclosure variant="inline" title="Responsibilities">
+                    <StageResponsibilitiesFields
+                      value={permissions}
+                      roles={responsibilities.roles}
+                      readOnly
+                    />
+                  </Disclosure>
+                )
+              }
+            />
+          </div>
+        )}
+
+        {!loading && !readOnly && (
+          <div className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-1">
             <StageEditor
               key={stageId}
               value={form}
               onChange={setForm}
-              disabled={readOnly || referenceOptionsLoading || Boolean(error)}
+              disabled={referenceOptionsLoading || Boolean(error)}
               referenceOptions={referenceOptions}
               responsibilities={
                 responsibilities && (
                   <StageResponsibilitiesFields
                     value={permissions}
                     roles={responsibilities.roles}
-                    readOnly={readOnly || responsibilities.readOnly}
+                    readOnly={responsibilities.readOnly}
                     disabled={saving || referenceOptionsLoading || Boolean(error)}
                     onChange={setPermissions}
                   />
@@ -242,18 +280,23 @@ export function StageEditModal({
         )}
 
         {!loading && !readOnly && (
-          <DialogFooter>
-            <Button variant="ghost" size="sm" onClick={onClose}>
-              Cancel
-            </Button>
-            <Button
-              size="sm"
-              disabled={saving || referenceOptionsLoading || Boolean(error)}
-              onClick={handleSave}
-            >
-              {saving && <Loader2 className="h-3 w-3 mr-1 animate-spin" />}
-              Save
-            </Button>
+          <DialogFooter className="items-center gap-2 sm:justify-between">
+            <span className="text-xs text-muted-foreground" aria-live="polite">
+              {dirty ? 'Unsaved changes' : 'No changes yet'}
+            </span>
+            <span className="flex gap-2">
+              <Button variant="ghost" size="sm" onClick={onClose}>
+                Cancel
+              </Button>
+              <Button
+                size="sm"
+                disabled={saving || referenceOptionsLoading || Boolean(error) || !dirty}
+                onClick={handleSave}
+              >
+                {saving && <Loader2 className="h-3 w-3 mr-1 animate-spin" />}
+                Save
+              </Button>
+            </span>
           </DialogFooter>
         )}
       </DialogContent>
