@@ -1,9 +1,9 @@
 // OAuth-app credential form for one provider (client id / client secret +
-// collapsible setup guide). Card-free so it can live inside the GitHub
-// source-control card, the GitLab card, or the Jira tracker card alike.
+// setup guide). Card-free so it can live inside the GitHub, GitLab or Bitbucket
+// method of the Source Control tab, or the Jira tracker card alike.
 //
 // Progressive disclosure: once credentials are stored the form collapses to a
-// compact summary row with a "Rotate" action — no wall of empty inputs.
+// summary with a "Rotate" action; the callback URL stays one action away.
 //
 // One OAuth app per platform: for GitHub/GitLab these credentials power BOTH
 // repo operations (clone/push/PRs) and issue browsing — the parent card's copy
@@ -13,11 +13,13 @@ import { useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { TechnicalDetails } from '@/components/ui/technical-details';
 import { CheckCircle2, ExternalLink, RefreshCw, ShieldCheck } from 'lucide-react';
 import { trackersService } from '@/services/trackers';
 import { getTrackerProvider } from '@/lib/trackerProviders';
 import { appOrigin } from '@/lib/appOrigin';
 import { SaveStatusButton, type SaveResult } from '@/components/settings/SaveStatusButton';
+import { useUnsavedChangesGuard } from '@/components/UnsavedChangesGuard';
 import { SetupGuideToggle } from '@/components/admin/SetupGuideToggle';
 
 interface Props {
@@ -44,7 +46,18 @@ export function OAuthAppConfigForm({ providerId, configured, onSaved }: Props) {
   // Built from the deployment's canonical origin, not the browsing origin — see
   // lib/appOrigin. This value has to match the redirect URI the backend sends.
   const callbackUrl = meta.callbackPath ? `${appOrigin()}${meta.callbackPath}` : null;
+  const technicalDetails = callbackUrl ? (
+    <TechnicalDetails
+      items={[
+        { label: 'Homepage URL', value: appOrigin(), copy: true },
+        { label: 'Callback URL', value: callbackUrl, copy: true },
+      ]}
+      defaultOpen={!configured}
+    />
+  ) : null;
 
+  const dirty = editing && (clientId.trim() !== '' || clientSecret.trim() !== '');
+  useUnsavedChangesGuard(dirty, { guardSearchParams: ['tab'] });
   const canSave = clientId.trim() !== '' && clientSecret.trim() !== '' && !saving;
 
   const handleSave = async () => {
@@ -75,28 +88,26 @@ export function OAuthAppConfigForm({ providerId, configured, onSaved }: Props) {
 
   if (!editing) {
     return (
-      <div className="flex items-center justify-between gap-3 rounded-lg border border-dashed px-3.5 py-2.5">
-        <p className="flex items-center gap-2 text-xs text-muted-foreground">
-          {justRotated ? (
-            <>
-              <CheckCircle2 className="h-3.5 w-3.5 text-agent-success" />
-              <span className="text-agent-success">Credentials updated</span>
-            </>
-          ) : (
-            <>
-              <ShieldCheck className="h-3.5 w-3.5 text-agent-success" />
-              Credentials stored securely
-            </>
-          )}
-        </p>
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={() => setEditing(true)}
-          className="h-7 gap-1.5 px-2.5 text-xs text-muted-foreground hover:text-foreground"
-        >
-          <RefreshCw className="h-3 w-3" /> Rotate
-        </Button>
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="flex items-center gap-2 text-sm">
+            {justRotated ? (
+              <>
+                <CheckCircle2 aria-hidden="true" className="h-4 w-4 text-agent-success-fg" />
+                <span className="text-agent-success-fg">Credentials updated</span>
+              </>
+            ) : (
+              <>
+                <ShieldCheck aria-hidden="true" className="h-4 w-4 text-agent-success-fg" />
+                Credentials stored securely
+              </>
+            )}
+          </p>
+          <Button type="button" variant="outline" size="sm" onClick={() => setEditing(true)}>
+            <RefreshCw aria-hidden="true" className="h-3.5 w-3.5" /> Rotate
+          </Button>
+        </div>
+        {technicalDetails}
       </div>
     );
   }
@@ -132,7 +143,7 @@ export function OAuthAppConfigForm({ providerId, configured, onSaved }: Props) {
           />
         </div>
       </div>
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <SaveStatusButton
           onClick={handleSave}
           disabled={!canSave}
@@ -143,9 +154,10 @@ export function OAuthAppConfigForm({ providerId, configured, onSaved }: Props) {
         />
         {configured && (
           <Button
+            type="button"
             variant="ghost"
             size="sm"
-            className="mt-1 h-8 text-xs text-muted-foreground"
+            className="mt-1 text-muted-foreground"
             onClick={() => {
               setEditing(false);
               setClientId('');
@@ -166,28 +178,23 @@ export function OAuthAppConfigForm({ providerId, configured, onSaved }: Props) {
             rel="noopener noreferrer"
             className="inline-flex items-center gap-1 font-medium text-foreground underline-offset-2 hover:underline"
           >
-            Open {guide.label} <ExternalLink className="h-3 w-3" />
+            Open {guide.label} <ExternalLink aria-hidden="true" className="h-3 w-3" />
           </a>
           <ol className="list-decimal list-inside space-y-1 leading-relaxed">
             {guide.steps.map((step, i) => (
               <li key={i}>{step}</li>
             ))}
           </ol>
-          {guide.scopeNote && (
-            <p className="text-[11px] text-amber-600 dark:text-amber-400">
-              Note: {guide.scopeNote}
-            </p>
-          )}
-          {callbackUrl && (
-            <div className="space-y-1">
-              <p className="font-medium text-foreground">Authorization callback URL</p>
-              <code className="block break-all rounded-md border bg-background px-2 py-1.5 font-mono text-[11px]">
-                {callbackUrl}
-              </code>
-            </div>
-          )}
+          {guide.scopeNote && <p className="text-2xs text-warning-fg">Note: {guide.scopeNote}</p>}
+          <p className="text-2xs">
+            The URLs below use this deployment’s canonical hostname (the Terraform{' '}
+            <code className="font-mono">app_domain</code>); changing it requires a redeploy and
+            updating the provider.
+          </p>
         </SetupGuideToggle>
       )}
+
+      {technicalDetails}
     </div>
   );
 }

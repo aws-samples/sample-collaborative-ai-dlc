@@ -3,56 +3,78 @@
 // admin gate and rejects self-demotion (SELF_DEMOTION_FORBIDDEN), so the last
 // administrator can never lock the platform out of its Admin page.
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
+import { Building2, Loader2, ShieldCheck, ShieldOff, Users } from 'lucide-react';
+import { RefreshIndicator } from '@/components/settings/RefreshIndicator';
+import { SettingsCard } from '@/components/settings/SettingsCard';
+import { useSettingsQuery } from '@/components/settings/useSettingsQuery';
+import { Alert } from '@/components/ui/alert';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { ErrorState } from '@/components/ui/empty-state';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
-import { CheckCircle2, XCircle, Loader2, Users, ShieldCheck, Building2 } from 'lucide-react';
-import { adminUsersService, type AdminUser } from '@/services/adminUsers';
 import { useAuth } from '@/contexts/AuthContext';
+import { adminUsersQuery } from '@/lib/settingsQueries';
+import { adminUsersService, type AdminUser } from '@/services/adminUsers';
 import { ApiError } from '@/services/api';
-import { SettingsCard } from '@/components/settings/SettingsCard';
+
+const SELF_REVOKE_REASON = 'You cannot remove your own admin role';
+
+const displayLabel = (u: AdminUser) => u.displayName || u.email || u.username;
+
+// The email is a second line only when it adds information (CF19).
+const secondaryEmail = (u: AdminUser) =>
+  u.email && u.email !== displayLabel(u) ? u.email : undefined;
 
 const initials = (u: AdminUser) => {
-  const source = u.displayName || u.email || u.username;
-  const parts = source
+  const parts = displayLabel(u)
     .replace(/@.*$/, '')
     .split(/[\s._-]+/)
     .filter(Boolean);
   return ((parts[0]?.[0] ?? '?') + (parts[1]?.[0] ?? '')).toUpperCase();
 };
 
+const ADMIN_USERS = adminUsersQuery();
+
+// Admins first, then by name. Sorted copy: the cached list is shared.
+const sortUsers = (list: AdminUser[]) =>
+  list.toSorted((a, b) => {
+    if (a.platformAdmin !== b.platformAdmin) return a.platformAdmin ? -1 : 1;
+    return displayLabel(a).localeCompare(displayLabel(b));
+  });
+
+interface PendingChange {
+  user: AdminUser;
+  grant: boolean;
+}
+
 export function UserManagementCard() {
   const { user: currentUser } = useAuth();
-  const [users, setUsers] = useState<AdminUser[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const query = useSettingsQuery(ADMIN_USERS);
+  const users = useMemo(() => sortUsers(query.data ?? []), [query.data]);
+  const loading = query.loading;
+  const loadError =
+    query.data === undefined && query.error
+      ? query.error instanceof Error
+        ? query.error.message
+        : 'Failed to load users'
+      : null;
   const [filter, setFilter] = useState('');
-  // Username of the row whose role toggle is in flight (one at a time).
-  const [togglingUsername, setTogglingUsername] = useState<string | null>(null);
+  const [pending, setPending] = useState<PendingChange | null>(null);
+  const [submitting, setSubmitting] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
-
-  const load = useCallback(async () => {
-    setLoadError(null);
-    try {
-      const list = await adminUsersService.list();
-      // Admins first, then alphabetically by display name/email.
-      list.sort((a, b) => {
-        if (a.platformAdmin !== b.platformAdmin) return a.platformAdmin ? -1 : 1;
-        return (a.displayName || a.email).localeCompare(b.displayName || b.email);
-      });
-      setUsers(list);
-    } catch (e) {
-      console.error('Failed to load users:', e);
-      setLoadError(e instanceof Error ? e.message : 'Failed to load users');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    load();
-  }, [load]);
+  const retry = () => void query.reload();
 
   const filtered = useMemo(() => {
     const q = filter.trim().toLowerCase();
@@ -65,143 +87,221 @@ export function UserManagementCard() {
     );
   }, [users, filter]);
 
-  const toggleAdmin = async (target: AdminUser) => {
-    setTogglingUsername(target.username);
+  const confirmChange = async () => {
+    if (!pending) return;
+    const { user: target, grant } = pending;
+    setSubmitting(true);
     setActionError(null);
     try {
-      await adminUsersService.setPlatformAdmin(target.username, !target.platformAdmin);
-      setUsers((prev) =>
-        prev.map((u) =>
-          u.username === target.username ? { ...u, platformAdmin: !target.platformAdmin } : u,
-        ),
+      await adminUsersService.setPlatformAdmin(target.username, grant);
+      // Patch the cached list with the answer; setData supersedes the reread
+      // the write started, and the patch equals what the server now holds.
+      query.setData((prev) =>
+        prev.map((u) => (u.username === target.username ? { ...u, platformAdmin: grant } : u)),
       );
     } catch (e) {
       console.error('Failed to update platform-admin role:', e);
       const body = e instanceof ApiError ? (e.body as { error?: string } | undefined) : undefined;
       setActionError(body?.error || (e instanceof Error ? e.message : 'Failed to update role'));
     } finally {
-      setTogglingUsername(null);
+      setSubmitting(false);
+      setPending(null);
     }
   };
 
-  const isSelf = (u: AdminUser) => u.username === currentUser?.username;
+  // The signed-in identity may carry the sub where the user pool row carries
+  // the username (or the reverse); either match is the same person.
+  const isSelf = (u: AdminUser) =>
+    Boolean(currentUser) &&
+    (u.username === currentUser?.username || u.userId === currentUser?.userId);
 
-  const adminCount = users.filter((u) => u.platformAdmin).length;
+  // A row offers at most one action, as an inline button.
+  const renderRoleAction = (u: AdminUser) => {
+    // A role managed by SSO already says "Managed by <provider>".
+    if (u.roleManagedExternally) return null;
+    const grant = !u.platformAdmin;
+    const disabledReason = !grant && isSelf(u) ? SELF_REVOKE_REASON : undefined;
+    const reasonId = disabledReason ? `user-action-reason-${u.username}` : undefined;
+    return (
+      <>
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          disabled={Boolean(disabledReason)}
+          title={disabledReason}
+          aria-describedby={reasonId}
+          onClick={() => setPending({ user: u, grant })}
+          className={
+            !grant && !disabledReason ? 'text-destructive hover:text-destructive' : undefined
+          }
+        >
+          {grant ? <ShieldCheck aria-hidden="true" /> : <ShieldOff aria-hidden="true" />}
+          {grant ? 'Make admin' : 'Revoke admin'}
+        </Button>
+        {reasonId ? (
+          <span id={reasonId} className="sr-only">
+            {disabledReason}
+          </span>
+        ) : null}
+      </>
+    );
+  };
+
+  const pendingLabel = pending ? displayLabel(pending.user) : '';
+  const pendingEmail = pending ? secondaryEmail(pending.user) : undefined;
+  const pendingWho = pendingEmail ? `${pendingLabel} (${pendingEmail})` : pendingLabel;
 
   return (
     <SettingsCard
       icon={<Users />}
       title="User Management"
-      badge={
-        !loading &&
-        !loadError && (
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium leading-4 text-muted-foreground">
-            {users.length} user{users.length === 1 ? '' : 's'} · {adminCount} admin
-            {adminCount === 1 ? '' : 's'}
-          </span>
-        )
-      }
-      description="Manage Cognito roles and review roles supplied by enterprise identity providers."
+      badge={!loading && !loadError ? <RefreshIndicator active={query.refreshing} /> : null}
+      description="Choose who administers the platform. Roles from your company directory are shown read-only."
     >
       <div className="space-y-3">
         {loading ? (
           <div className="space-y-2">
-            <Skeleton className="h-9 w-full" />
+            <Skeleton label="Loading users" className="h-9 w-full" />
             <Skeleton className="h-12 w-full" />
             <Skeleton className="h-12 w-full" />
           </div>
         ) : loadError ? (
-          <p className="text-xs text-destructive">{loadError}</p>
+          <ErrorState
+            size="section"
+            title="Couldn't load users"
+            description={loadError}
+            onRetry={retry}
+          />
         ) : (
           <>
             <Input
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
               placeholder="Filter by name, email or username…"
-              className="text-sm h-9"
+              aria-label="Filter users"
+              className="h-9 text-sm"
             />
-            {actionError && (
-              <p className="text-xs text-destructive flex items-center gap-1">
-                <XCircle className="h-3.5 w-3.5 shrink-0" /> {actionError}
-              </p>
-            )}
-            <div className="rounded-lg border divide-y">
+            {actionError ? (
+              <Alert
+                tone="danger"
+                live
+                title="The role was not changed"
+                action={
+                  <Button size="xs" variant="ghost" onClick={() => setActionError(null)}>
+                    Dismiss
+                  </Button>
+                }
+              >
+                <p className="text-xs">{actionError}</p>
+              </Alert>
+            ) : null}
+            <ul aria-label="Users" className="divide-y rounded-lg border">
               {filtered.length === 0 ? (
-                <p className="text-xs text-muted-foreground px-3 py-4">No users match.</p>
+                <li className="px-3 py-4 text-xs text-muted-foreground">No users match.</li>
               ) : (
-                filtered.map((u) => (
-                  <div key={u.username} className="flex items-center gap-3 px-3.5 py-2.5">
-                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary/10 text-[11px] font-semibold text-primary">
-                      {initials(u)}
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <p className="text-sm font-medium text-foreground truncate flex items-center gap-1.5">
-                        {u.displayName || u.email || u.username}
-                        {isSelf(u) && (
-                          <span className="text-[10px] text-muted-foreground font-normal">
-                            (you)
-                          </span>
-                        )}
-                        {!u.enabled && (
-                          <span className="rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-                            disabled
-                          </span>
-                        )}
-                        {u.accessGranted === false && (
-                          <span className="rounded-full bg-destructive/10 px-1.5 py-0.5 text-[10px] font-medium text-destructive">
-                            access denied
-                          </span>
-                        )}
-                      </p>
-                      <div className="min-w-0 space-y-0.5 text-[11px] text-muted-foreground">
-                        <p className="truncate">{u.email}</p>
-                        {u.roleManagedExternally && (
-                          <p className="flex min-w-0 items-center gap-1">
-                            <Building2 className="h-3 w-3 shrink-0" />
-                            <span className="truncate">
-                              Managed by {u.identityProvider || 'enterprise SSO'}
-                            </span>
-                          </p>
-                        )}
-                      </div>
-                    </div>
-                    {u.platformAdmin && (
-                      <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-agent-success/10 px-2 py-0.5 text-[10px] font-medium text-agent-success">
-                        <ShieldCheck className="h-3 w-3" /> Admin
-                      </span>
-                    )}
-                    {u.roleManagedExternally ? (
-                      <span className="shrink-0 text-[11px] text-muted-foreground">Read only</span>
-                    ) : (
-                      <Button
-                        size="sm"
-                        variant={u.platformAdmin ? 'outline' : 'default'}
-                        className="gap-1.5 shrink-0 h-7 text-xs"
-                        disabled={togglingUsername !== null || (u.platformAdmin && isSelf(u))}
-                        title={
-                          u.platformAdmin && isSelf(u)
-                            ? 'You cannot remove your own platform-admin role'
-                            : undefined
-                        }
-                        onClick={() => toggleAdmin(u)}
+                filtered.map((u) => {
+                  const label = displayLabel(u);
+                  const email = secondaryEmail(u);
+                  return (
+                    <li key={u.username} className="group flex items-center gap-3 px-3.5 py-2.5">
+                      <div
+                        aria-hidden="true"
+                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary/10 text-2xs font-semibold text-primary"
                       >
-                        {togglingUsername === u.username ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : u.platformAdmin ? (
-                          <XCircle className="h-3.5 w-3.5" />
-                        ) : (
-                          <CheckCircle2 className="h-3.5 w-3.5" />
-                        )}
-                        {u.platformAdmin ? 'Revoke admin' : 'Make admin'}
-                      </Button>
-                    )}
-                  </div>
-                ))
+                        {initials(u)}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-sm font-medium text-foreground">
+                          <span className="max-w-full truncate">{label}</span>
+                          {isSelf(u) ? (
+                            <span className="shrink-0 text-2xs font-normal text-muted-foreground">
+                              (you)
+                            </span>
+                          ) : null}
+                          {!u.enabled ? (
+                            <Badge variant="secondary" size="sm">
+                              Disabled
+                            </Badge>
+                          ) : null}
+                          {u.accessGranted === false ? (
+                            <Badge variant="warning" size="sm">
+                              Access denied
+                            </Badge>
+                          ) : null}
+                          {u.platformAdmin ? (
+                            <Badge
+                              size="sm"
+                              className="border-transparent bg-agent-success/15 text-agent-success-fg"
+                            >
+                              <ShieldCheck aria-hidden="true" /> Admin
+                            </Badge>
+                          ) : null}
+                        </p>
+                        {email || u.roleManagedExternally ? (
+                          <div className="min-w-0 space-y-0.5 text-xs text-muted-foreground">
+                            {email ? <p className="truncate">{email}</p> : null}
+                            {u.roleManagedExternally ? (
+                              <p className="flex min-w-0 items-center gap-1">
+                                <Building2 aria-hidden="true" className="h-3 w-3 shrink-0" />
+                                <span className="truncate">
+                                  Managed by {u.identityProvider || 'enterprise SSO'}
+                                </span>
+                              </p>
+                            ) : null}
+                          </div>
+                        ) : null}
+                      </div>
+                      <div className="flex shrink-0 items-center">{renderRoleAction(u)}</div>
+                    </li>
+                  );
+                })
               )}
-            </div>
+            </ul>
           </>
         )}
       </div>
+
+      <AlertDialog
+        open={pending !== null}
+        onOpenChange={(open) => {
+          if (!open && !submitting) setPending(null);
+        }}
+      >
+        {pending ? (
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>
+                {pending.grant
+                  ? `Make ${pendingLabel} a platform admin?`
+                  : `Revoke admin from ${pendingLabel}?`}
+              </AlertDialogTitle>
+              <AlertDialogDescription>
+                {pending.grant
+                  ? `${pendingWho} will be able to manage every space, user and platform setting.`
+                  : `${pendingWho} will lose access to Platform Admin and keep only their space memberships.`}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel disabled={submitting}>Cancel</AlertDialogCancel>
+              <AlertDialogAction
+                variant={pending.grant ? 'default' : 'destructive'}
+                disabled={submitting}
+                aria-busy={submitting || undefined}
+                onClick={(event) => {
+                  event.preventDefault();
+                  void confirmChange();
+                }}
+              >
+                {submitting ? (
+                  <Loader2 aria-hidden="true" className="motion-safe:animate-spin" />
+                ) : null}
+                {pending.grant ? 'Make admin' : 'Revoke admin'}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        ) : null}
+      </AlertDialog>
     </SettingsCard>
   );
 }

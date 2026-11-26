@@ -1,4 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { toolsQuery } from '@/lib/settingsQueries';
+import { queryClient, type FetchMode } from '@/lib/queryClient';
+import { qk } from '@/lib/queryKeys';
 import {
   Check,
   CheckCircle2,
@@ -20,6 +24,7 @@ import {
   TriangleAlert,
   Wrench,
 } from 'lucide-react';
+import { Alert, AlertDescription } from '@/components/ui/alert';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -34,6 +39,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Input } from '@/components/ui/input';
+import { RelativeTime } from '@/components/ui/relative-time';
 import { Label } from '@/components/ui/label';
 import {
   Select,
@@ -58,9 +64,19 @@ import {
 } from '@/services/environments';
 import { rustInstallerScript } from './tool-presets';
 import { ApiError } from '@/services/api';
+import { TONE_CLASSES, getStatus, type ToolStatusKey } from '@/lib/statusModel';
+import { StatusPill } from '@/components/ui/status-pill';
 import { cn } from '@/lib/utils';
+import {
+  Disclosure,
+  FindingsPreview,
+  LIST_CONTROLS_MIN_ITEMS,
+  ProcessOverview,
+  severityClass,
+  severityLabel,
+  sortedFindings,
+} from './environment-builder/ui';
 import { ecrImageConsoleUrl, httpsHref, scanFindingsNote } from '@/lib/ecrConsole';
-import { Disclosure, ProcessOverview } from './environment-builder/ui';
 import { toolVersionArchitecture } from './environment-builder/model';
 
 // Each architecture keeps its own recommended version per tool family.
@@ -86,6 +102,92 @@ const PRESET_LABELS: Record<VerificationPreset, string> = {
   maven: 'Apache Maven',
   gradle: 'Gradle',
   dotnet: '.NET SDK',
+};
+
+interface PresetExample {
+  version: string;
+  distribution: string;
+  publisher: string;
+  alternative?: string;
+  downloadUrl: Record<ToolArchitecture, string>;
+}
+
+const PRESET_EXAMPLES: Record<VerificationPreset, PresetExample> = {
+  generic: {
+    version: '1.0.0',
+    distribution: 'Tool name',
+    publisher: 'Publisher',
+    downloadUrl: {
+      arm64: 'https://publisher.example/tool-1.0.0-linux-arm64.tar.gz',
+      x86_64: 'https://publisher.example/tool-1.0.0-linux-x64.tar.gz',
+    },
+  },
+  java: {
+    version: '21.0.8.9.1',
+    distribution: 'Amazon Corretto',
+    publisher: 'Amazon Web Services',
+    alternative: 'Amazon Corretto',
+    downloadUrl: {
+      arm64:
+        'https://corretto.aws/downloads/resources/21.0.8.9.1/amazon-corretto-21.0.8.9.1-linux-aarch64.tar.gz',
+      x86_64:
+        'https://corretto.aws/downloads/resources/21.0.8.9.1/amazon-corretto-21.0.8.9.1-linux-x64.tar.gz',
+    },
+  },
+  go: {
+    version: '1.25.0',
+    distribution: 'Go',
+    publisher: 'The Go project',
+    downloadUrl: {
+      arm64: 'https://go.dev/dl/go1.25.0.linux-arm64.tar.gz',
+      x86_64: 'https://go.dev/dl/go1.25.0.linux-amd64.tar.gz',
+    },
+  },
+  rust: {
+    version: '1.89.0',
+    distribution: 'Rust',
+    publisher: 'The Rust Project',
+    downloadUrl: {
+      arm64: 'https://static.rust-lang.org/dist/rust-1.89.0-aarch64-unknown-linux-gnu.tar.gz',
+      x86_64: 'https://static.rust-lang.org/dist/rust-1.89.0-x86_64-unknown-linux-gnu.tar.gz',
+    },
+  },
+  maven: {
+    version: '3.9.11',
+    distribution: 'Apache Maven',
+    publisher: 'The Apache Software Foundation',
+    downloadUrl: {
+      arm64:
+        'https://dlcdn.apache.org/maven/maven-3/3.9.11/binaries/apache-maven-3.9.11-bin.tar.gz',
+      x86_64:
+        'https://dlcdn.apache.org/maven/maven-3/3.9.11/binaries/apache-maven-3.9.11-bin.tar.gz',
+    },
+  },
+  gradle: {
+    version: '9.0.0',
+    distribution: 'Gradle',
+    publisher: 'Gradle Inc.',
+    downloadUrl: {
+      arm64: 'https://services.gradle.org/distributions/gradle-9.0.0-bin.zip',
+      x86_64: 'https://services.gradle.org/distributions/gradle-9.0.0-bin.zip',
+    },
+  },
+  dotnet: {
+    version: '8.0.408',
+    distribution: '.NET SDK',
+    publisher: 'Microsoft',
+    downloadUrl: {
+      arm64: 'https://download.visualstudio.microsoft.com/dotnet-sdk-8.0.408-linux-arm64.tar.gz',
+      x86_64: 'https://download.visualstudio.microsoft.com/dotnet-sdk-8.0.408-linux-x64.tar.gz',
+    },
+  },
+};
+
+const withArticle = (name: string) => `${/^[aeiou]/i.test(name.trim()) ? 'an' : 'a'} ${name}`;
+const CATEGORY_LABELS: Record<string, string> = {
+  'language-sdk': 'Language SDK',
+  'build-tool': 'Build tool',
+  cli: 'CLI',
 };
 const TOOL_PROCESS_STEPS = [
   {
@@ -257,6 +359,7 @@ interface ToolForm {
 interface Confirmation {
   title: string;
   description: string;
+  details?: ReactNode;
   actionLabel: string;
   onConfirm: () => void;
 }
@@ -444,14 +547,15 @@ const CHECKSUM_PATTERN = {
 
 const validateToolForm = (form: ToolForm, creatingTool: boolean) => {
   const issues: string[] = [];
+  const example = PRESET_EXAMPLES[form.preset];
   if (creatingTool && !form.name.trim()) issues.push('Give the tool family a name.');
   if (!form.version.trim()) {
     issues.push('Enter the exact version.');
   } else if (!VERSION_PATTERN.test(form.version.trim())) {
-    issues.push('The version must start with a number, for example 21.0.8.9.1.');
+    issues.push(`The version must start with a number, for example ${example.version}.`);
   }
   if (!creatingTool && !form.distribution.trim()) {
-    issues.push('Name the distribution, for example Amazon Corretto.');
+    issues.push(`Name the distribution, for example ${example.distribution}.`);
   }
   if (!creatingTool && !form.versionPublisher.trim()) {
     issues.push('Name the publisher for this distribution.');
@@ -519,16 +623,8 @@ const toolErrorMessage = (reason: unknown) => {
   return reason instanceof Error ? reason.message : 'Unable to save the tool version';
 };
 
-const statusClass = (status: string) => {
-  if (status === 'FAILED') return 'border-destructive/30 bg-destructive/10 text-destructive';
-  if (status === 'PUBLISHED' || status === 'READY')
-    return 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300';
-  if (status === 'SECURITY_REVIEW')
-    return 'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300';
-  if (ACTIVE_STATUSES.has(status))
-    return 'border-blue-500/30 bg-blue-500/10 text-blue-700 dark:text-blue-300';
-  return 'bg-muted/50 text-muted-foreground';
-};
+const scanUnavailable = (version: ManagedToolVersion) =>
+  version.status === 'SECURITY_REVIEW' && isScanUnavailable(version);
 
 // ECR could not scan the image (UNSUPPORTED), or no longer scans it
 // (SCAN_ELIGIBILITY_EXPIRED): no finding was checked.
@@ -561,22 +657,15 @@ const scanUnavailableActions = (version: ManagedToolVersion) =>
     ? 'Rebuild the version to build and scan a new image, or continue without a scan.'
     : 'This is a scan limitation, not a detected vulnerability. The platform checks the scan again periodically, for example after enhanced scanning is turned on in the ECR registry settings. You can also rebuild the version or continue without a scan.';
 
-const toolStatusLabel = (version: ManagedToolVersion) => {
-  if (version.status === 'SECURITY_REVIEW') {
-    if (scanExpired(version)) return 'Scan expired';
-    return isScanUnavailable(version) ? 'Scan unavailable' : 'Review required';
-  }
-  const labels: Record<string, string> = {
-    DRAFT: 'Draft',
-    QUEUED: 'Queued',
-    BUILDING: 'Building',
-    SCANNING: 'Checking image',
-    READY: 'Ready to publish',
-    PUBLISHED: 'Published',
-    FAILED: 'Needs attention',
-  };
-  return labels[version.status] ?? version.status.replaceAll('_', ' ');
-};
+const toolStatusKey = (version: ManagedToolVersion): ToolStatusKey =>
+  scanUnavailable(version)
+    ? scanExpired(version)
+      ? 'SCAN_EXPIRED'
+      : 'SCAN_UNAVAILABLE'
+    : version.status;
+
+const toolStatusTone = (version: ManagedToolVersion) =>
+  getStatus('tool', toolStatusKey(version)).tone;
 
 const latestToolVersion = (tool: ManagedTool) => tool.versions[0] ?? null;
 
@@ -609,20 +698,7 @@ const toolSidebarTask = (tool: ManagedTool, version: ManagedToolVersion | null) 
 };
 
 function ToolStatus({ version }: { version: ManagedToolVersion }) {
-  const scanUnavailable = version.status === 'SECURITY_REVIEW' && isScanUnavailable(version);
-  return (
-    <Badge
-      variant="outline"
-      className={cn(
-        'text-[10px] font-medium',
-        scanUnavailable
-          ? 'border-blue-500/30 bg-blue-500/10 text-blue-700 dark:text-blue-300'
-          : statusClass(version.status),
-      )}
-    >
-      {toolStatusLabel(version)}
-    </Badge>
-  );
+  return <StatusPill kind="tool" status={toolStatusKey(version)} className="shrink-0" />;
 }
 
 const ecrConsoleUrl = (imageUri?: string | null) => {
@@ -670,6 +746,8 @@ function ToolLifecycle({
   ];
   const stages = TOOL_PROCESS_STEPS;
   const ecrUrl = ecrConsoleUrl(version.imageUri);
+  const tone = toolStatusTone(version);
+  const StatusIcon = getStatus('tool', toolStatusKey(version)).icon;
 
   const statusMessage =
     version.status === 'DRAFT'
@@ -704,7 +782,8 @@ function ToolLifecycle({
               <span
                 className={cn(
                   'relative z-10 mx-auto flex h-6 w-6 items-center justify-center rounded-full border bg-background',
-                  completed[index] && 'border-emerald-500 bg-emerald-500 text-white',
+                  completed[index] &&
+                    'border-agent-success bg-agent-success text-primary-foreground',
                   active &&
                     !completed[index] &&
                     'border-primary bg-primary text-primary-foreground',
@@ -713,14 +792,14 @@ function ToolLifecycle({
                 {completed[index] ? (
                   <Check className="h-3.5 w-3.5" />
                 ) : active && waiting ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" />
                 ) : (
                   <Circle className="h-3 w-3" />
                 )}
               </span>
               <span
                 className={cn(
-                  'mt-1.5 block truncate text-[10px] text-muted-foreground',
+                  'mt-1.5 block truncate text-2xs text-muted-foreground',
                   active && 'font-medium text-foreground',
                 )}
               >
@@ -732,37 +811,23 @@ function ToolLifecycle({
       </div>
 
       <div
+        data-tone={tone}
         className={cn(
-          'mt-3 flex flex-col gap-3 rounded-lg bg-muted/20 p-2.5 sm:flex-row sm:items-center sm:justify-between',
-          version.status === 'FAILED' && 'border-destructive/30 bg-destructive/5',
-          version.status === 'SECURITY_REVIEW' &&
-            !scanUnsupported &&
-            'border-amber-500/30 bg-amber-500/5',
-          version.status === 'SECURITY_REVIEW' &&
-            scanUnsupported &&
-            'border-blue-500/30 bg-blue-500/5',
+          'mt-3 flex flex-col gap-3 rounded-lg border border-transparent bg-muted/20 p-2.5 sm:flex-row sm:items-center sm:justify-between',
+          tone === 'danger' && 'border-destructive/30 bg-destructive/5',
+          tone === 'warning' && 'border-warning/30 bg-warning/10',
         )}
       >
         <div className="flex min-w-0 items-start gap-2.5">
-          {waiting ? (
-            <Loader2 className="mt-0.5 h-4 w-4 shrink-0 animate-spin text-primary" />
-          ) : version.status === 'SECURITY_REVIEW' ? (
-            scanUnsupported ? (
-              <Info className="mt-0.5 h-4 w-4 shrink-0 text-blue-600" />
-            ) : (
-              <ShieldQuestion className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-            )
-          ) : version.status === 'FAILED' ? (
-            <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
-          ) : (
-            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
-          )}
-          <div>
-            <p className="text-xs font-semibold">{toolStatusLabel(version)}</p>
-            <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">
-              {statusMessage}
-            </p>
-          </div>
+          <StatusIcon
+            aria-hidden="true"
+            className={cn(
+              'mt-0.5 h-4 w-4 shrink-0',
+              TONE_CLASSES[tone].text,
+              waiting && 'motion-safe:animate-spin',
+            )}
+          />
+          <p className="text-xs leading-relaxed text-foreground">{statusMessage}</p>
         </div>
         <div className="flex shrink-0 flex-wrap gap-2">
           {version.buildLogUrl && (
@@ -775,7 +840,7 @@ function ToolLifecycle({
           {ecrUrl && version.imageDigest && (
             <Button size="sm" variant="outline" asChild>
               <a href={ecrUrl} target="_blank" rel="noreferrer">
-                Open ECR <ExternalLink className="h-3.5 w-3.5" />
+                Open image in AWS <ExternalLink className="h-3.5 w-3.5" />
               </a>
             </Button>
           )}
@@ -791,7 +856,8 @@ const SOURCE_TRUST_LABELS = {
 } as const;
 
 function VersionEvidence({ version }: { version: ManagedToolVersion }) {
-  const findings = version.scanFindings?.findings ?? [];
+  // Same order as the accept preview.
+  const findings = sortedFindings(version.scanFindings?.findings ?? []);
   const incomplete = version.scanFindings?.incomplete === true;
   const findingsNote = scanFindingsNote(
     version.scanFindings,
@@ -807,20 +873,18 @@ function VersionEvidence({ version }: { version: ManagedToolVersion }) {
     <div className="space-y-3">
       <div className="grid gap-3 sm:grid-cols-3">
         <div className="rounded-xl border p-3">
-          <p className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
-            Source
-          </p>
+          <p className="text-2xs font-medium text-muted-foreground">Source</p>
           <p className="mt-2 text-xs font-medium">
             {version.source ? SOURCE_TRUST_LABELS[version.source.trustLevel] : 'Waiting for build'}
           </p>
           {version.source && (
             <>
-              <p className="mt-1 text-[10px] text-muted-foreground">Download complete</p>
+              <p className="mt-1 text-2xs text-muted-foreground">Download complete</p>
               <a
                 href={version.source.requestedUrl}
                 target="_blank"
                 rel="noreferrer"
-                className="mt-1 inline-flex items-center gap-1 text-[11px] text-primary hover:underline"
+                className="mt-1 inline-flex items-center gap-1 text-2xs text-primary hover:underline"
               >
                 View download <ExternalLink className="h-3 w-3" />
               </a>
@@ -828,27 +892,23 @@ function VersionEvidence({ version }: { version: ManagedToolVersion }) {
           )}
         </div>
         <div className="rounded-xl border p-3">
-          <p className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
-            Artifact
-          </p>
+          <p className="text-2xs font-medium text-muted-foreground">Artifact</p>
           <p className="mt-2 text-xs font-medium">
             {version.imageDigest ? 'Image created' : 'Waiting for build'}
           </p>
           {version.imageSizeBytes ? (
-            <p className="mt-1 font-mono text-[10px] text-muted-foreground">
+            <p className="mt-1 font-mono text-2xs text-muted-foreground">
               {(version.imageSizeBytes / 1024 / 1024).toFixed(1)} MiB
             </p>
           ) : null}
         </div>
         <div className="rounded-xl border p-3">
-          <p className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
-            Functional check
-          </p>
+          <p className="text-2xs font-medium text-muted-foreground">Functional check</p>
           <p className="mt-2 text-xs font-medium">
             {version.verification ? 'Passed' : 'Waiting for checks'}
           </p>
           {scanUnsupported && scanLimitationAccepted && (
-            <p className="mt-1 text-[10px] text-muted-foreground">
+            <p className="mt-1 text-2xs text-muted-foreground">
               Automated package scan was unavailable and reviewed.
             </p>
           )}
@@ -881,10 +941,14 @@ function VersionEvidence({ version }: { version: ManagedToolVersion }) {
           {findings.map((finding, index) => (
             <div
               key={`${finding.id}-${index}`}
-              className="grid gap-2 px-3 py-2 text-[11px] sm:grid-cols-[7.5rem_minmax(0,1fr)_auto]"
+              className="grid gap-2 px-3 py-2 text-2xs sm:grid-cols-[7.5rem_minmax(0,1fr)_auto]"
             >
-              <Badge variant="outline" className="w-fit font-mono text-[10px]">
-                {finding.severity}
+              <Badge
+                variant="outline"
+                size="sm"
+                className={cn('w-fit border-transparent', severityClass(finding.severity))}
+              >
+                {severityLabel(finding.severity)}
               </Badge>
               <span className="truncate font-mono">{finding.id}</span>
               {httpsHref(finding.uri) ? (
@@ -909,16 +973,16 @@ function VersionEvidence({ version }: { version: ManagedToolVersion }) {
         </div>
       )}
       {version.securityFindingsAcceptedAt && (
-        <p className="text-[11px] text-muted-foreground">
+        <p className="text-2xs text-muted-foreground">
           {scanUnsupported ? 'Automated scan limitation' : 'Package findings'} reviewed by{' '}
-          {version.securityFindingsAcceptedBy ?? 'an administrator'} on{' '}
-          {new Date(version.securityFindingsAcceptedAt).toLocaleString()}.
+          {version.securityFindingsAcceptedBy ?? 'an administrator'}{' '}
+          <RelativeTime value={version.securityFindingsAcceptedAt} />.
         </p>
       )}
       {(version.source || version.imageDigest || version.scanFindings) && (
         <Disclosure
           title="Technical details"
-          contentClassName="space-y-2 font-mono text-[10px] text-muted-foreground"
+          contentClassName="space-y-2 font-mono text-2xs text-muted-foreground"
         >
           {version.source && <p className="break-all">Source SHA-256: {version.source.sha256}</p>}
           {version.imageDigest && <p className="break-all">Image: {version.imageDigest}</p>}
@@ -959,7 +1023,7 @@ function VersionDetails({ tool, version }: { tool: ManagedTool; version: Managed
           >
             <span>
               <span className="block text-xs font-semibold">Details and evidence</span>
-              <span className="mt-0.5 block text-[10px] text-muted-foreground">
+              <span className="mt-0.5 block text-2xs text-muted-foreground">
                 Source, image, checks, and technical metadata.
               </span>
             </span>
@@ -1029,6 +1093,8 @@ function ToolVersionForm({
 }) {
   const [advancedOpen, setAdvancedOpen] = useState(editing);
   const issues = validateToolForm(form, creatingTool);
+  const example = PRESET_EXAMPLES[form.preset];
+  const typeLabel = PRESET_LABELS[form.preset];
   const applyPreset = (preset: VerificationPreset) => {
     const defaults = presetDefaults(preset, form.version, form.architecture);
     onChange({
@@ -1054,7 +1120,7 @@ function ToolVersionForm({
             ? 'New tool family'
             : editing
               ? `Edit ${form.name} ${form.version}`
-              : `Add a ${form.name} distribution or version`}
+              : `Add ${withArticle(form.name)} distribution or version`}
         </h3>
         <Button variant="ghost" size="sm" onClick={onCancel}>
           Cancel
@@ -1064,14 +1130,15 @@ function ToolVersionForm({
       <ProcessOverview steps={[...TOOL_PROCESS_STEPS]} />
 
       {!creatingTool && !editing && (
-        <div className="flex items-start gap-2 rounded-lg border border-blue-500/25 bg-blue-500/5 p-3">
-          <Info className="mt-0.5 h-4 w-4 shrink-0 text-blue-600" />
-          <p className="text-[11px] leading-relaxed text-muted-foreground">
-            Alternatives that provide the same capability belong in this tool family. For example,
-            add Amazon Corretto here as another Java JDK distribution, then publish it and make it
-            recommended. {PRESET_LABELS[form.preset]} settings are applied automatically.
-          </p>
-        </div>
+        <Alert tone="info">
+          <AlertDescription className="text-2xs">
+            Alternatives that provide the same capability belong in this tool family.{' '}
+            {example.alternative
+              ? `For example, add ${example.alternative} here as another ${typeLabel} distribution, then publish it and make it recommended.`
+              : `For example, add a newer ${typeLabel} version here, then publish it and make it recommended.`}{' '}
+            {typeLabel} settings are applied automatically.
+          </AlertDescription>
+        </Alert>
       )}
 
       {creatingTool && (
@@ -1164,7 +1231,7 @@ function ToolVersionForm({
                 id="tool-distribution"
                 value={form.distribution}
                 onChange={(event) => onChange({ ...form, distribution: event.target.value })}
-                placeholder="Amazon Corretto"
+                placeholder={example.distribution}
                 disabled={disabled}
               />
             </div>
@@ -1176,7 +1243,7 @@ function ToolVersionForm({
                 id="tool-version-publisher"
                 value={form.versionPublisher}
                 onChange={(event) => onChange({ ...form, versionPublisher: event.target.value })}
-                placeholder="Amazon Web Services"
+                placeholder={example.publisher}
                 disabled={disabled}
               />
             </div>
@@ -1221,7 +1288,7 @@ function ToolVersionForm({
                 expectedVersion: defaults.verification.versionCommand.expected,
               });
             }}
-            placeholder="21.0.8.9.1"
+            placeholder={example.version}
             disabled={disabled || editing}
             className="font-mono"
           />
@@ -1246,7 +1313,7 @@ function ToolVersionForm({
                 <SelectItem value="x86_64">x86_64 (x86_64 Instances)</SelectItem>
               </SelectContent>
             </Select>
-            <p className="text-[11px] text-muted-foreground">
+            <p className="text-2xs text-muted-foreground">
               Each architecture is a separate version with its own download, checksum, build, and
               security review. Add the other architecture as another version of this tool.
             </p>
@@ -1261,28 +1328,23 @@ function ToolVersionForm({
             type="url"
             value={form.sourceUrl}
             onChange={(event) => onChange({ ...form, sourceUrl: event.target.value })}
-            placeholder={
-              form.architecture === 'x86_64'
-                ? 'https://publisher.example/tool-linux-x64.tar.gz'
-                : 'https://publisher.example/tool-linux-arm64.tar.gz'
-            }
+            placeholder={example.downloadUrl[form.architecture]}
             disabled={disabled}
             className="font-mono text-xs"
           />
-          <p className="text-[11px] text-muted-foreground">
+          <p className="text-2xs text-muted-foreground">
             Use the publisher's direct `.tar.gz` or `.zip` download. The platform stores the exact
             file, builds it, and runs the checks automatically.
           </p>
         </div>
       </div>
 
-      <div className="flex items-start gap-2 rounded-lg border bg-muted/15 p-3">
-        <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
-        <p className="text-[11px] leading-relaxed text-muted-foreground">
+      <Alert tone="neutral" icon={<CheckCircle2 />}>
+        <AlertDescription className="text-2xs">
           For standard Java, Go, Rust, Maven, Gradle, and .NET archives, these fields are normally
           enough. Open Advanced options only when the archive layout or verification is unusual.
-        </p>
-      </div>
+        </AlertDescription>
+      </Alert>
 
       <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen}>
         <section className="rounded-xl border">
@@ -1293,7 +1355,7 @@ function ToolVersionForm({
             >
               <span>
                 <span className="block text-xs font-semibold">Advanced options</span>
-                <span className="mt-0.5 block text-[11px] text-muted-foreground">
+                <span className="mt-0.5 block text-2xs text-muted-foreground">
                   Only for non-standard archives or custom runtime requirements.
                 </span>
               </span>
@@ -1347,7 +1409,7 @@ function ToolVersionForm({
                   disabled={disabled}
                   className="font-mono text-xs sm:col-span-2"
                 />
-                <p className="text-[11px] text-muted-foreground sm:col-span-2">
+                <p className="text-2xs text-muted-foreground sm:col-span-2">
                   When both values are supplied and independently match, the version is marked
                   Publisher verified. Otherwise it is still securely pinned to the platform-computed
                   SHA-256.
@@ -1358,7 +1420,7 @@ function ToolVersionForm({
                 <div className="flex items-center justify-between gap-3">
                   <div>
                     <p className="text-xs font-medium">Generated archive installation</p>
-                    <p className="text-[11px] text-muted-foreground">
+                    <p className="text-2xs text-muted-foreground">
                       Extract the verified archive without executing publisher code.
                     </p>
                   </div>
@@ -1403,7 +1465,7 @@ function ToolVersionForm({
                       disabled={disabled}
                       className="min-h-40 font-mono text-xs"
                     />
-                    <p className="text-[11px] text-muted-foreground">
+                    <p className="text-2xs text-muted-foreground">
                       Runs without AWS credentials, metadata access, host mounts, Docker access, or
                       private network access. Public internet downloads are permitted and make the
                       script non-reproducible; the resulting artifact digest remains immutable.
@@ -1453,7 +1515,7 @@ function ToolVersionForm({
                       ))}
                     </div>
                   ) : (
-                    <p className="text-[11px] text-muted-foreground">No catalog dependencies</p>
+                    <p className="text-2xs text-muted-foreground">No catalog dependencies</p>
                   )}
                 </div>
                 <div className="space-y-1.5">
@@ -1603,7 +1665,7 @@ function ToolVersionForm({
                       ))}
                     </div>
                   ) : (
-                    <p className="text-[11px] text-muted-foreground">
+                    <p className="text-2xs text-muted-foreground">
                       Optional text files mounted read-only for custom networkless verification.
                     </p>
                   )}
@@ -1615,11 +1677,8 @@ function ToolVersionForm({
       </Collapsible>
 
       {issues.length > 0 && (
-        <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-3">
-          <p className="text-xs font-medium text-amber-800 dark:text-amber-200">
-            Before starting the build
-          </p>
-          <ul className="mt-1.5 space-y-1 text-[11px] text-amber-800/90 dark:text-amber-200/90">
+        <Alert tone="neutral" title="Before starting the build">
+          <ul className="space-y-1 text-xs text-muted-foreground">
             {issues.map((issue) => (
               <li key={issue} className="flex items-start gap-1.5">
                 <span aria-hidden="true">•</span>
@@ -1627,7 +1686,7 @@ function ToolVersionForm({
               </li>
             ))}
           </ul>
-        </div>
+        </Alert>
       )}
 
       <Button
@@ -1643,15 +1702,25 @@ function ToolVersionForm({
   );
 }
 
+const TOOLS_POLL_MS = 8000;
+// The list another visit already read renders in the first frame; the mount
+// read revalidates it (no request while fresh).
+const cachedTools = () => {
+  const snapshot = queryClient.getQueryState<ManagedTool[]>(qk.tools(false));
+  return snapshot?.data;
+};
+
 export function ToolsRegistry() {
-  const [tools, setTools] = useState<ManagedTool[]>([]);
-  const [selectedToolId, setSelectedToolId] = useState<string | null>(null);
+  const [tools, setTools] = useState<ManagedTool[]>(() => cachedTools() ?? []);
+  const [selectedToolId, setSelectedToolId] = useState<string | null>(
+    () => cachedTools()?.[0]?.toolId ?? null,
+  );
   const [selectedVersionId, setSelectedVersionId] = useState<string | null>(null);
   const [creatingTool, setCreatingTool] = useState(false);
   const [creatingVersion, setCreatingVersion] = useState(false);
   const [editingVersionId, setEditingVersionId] = useState<string | null>(null);
   const [form, setForm] = useState<ToolForm>(emptyForm());
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => cachedTools() === undefined);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
@@ -1674,21 +1743,36 @@ export function ToolsRegistry() {
     };
   }, []);
 
-  const load = useCallback(async (preferredToolId?: string, preferredVersionId?: string) => {
-    const values = await toolsService.list();
-    setTools(values);
-    setSelectedToolId((current) => {
-      const candidate = preferredToolId ?? current;
-      return candidate && values.some((tool) => tool.toolId === candidate)
-        ? candidate
-        : (values[0]?.toolId ?? null);
-    });
-    if (preferredVersionId) setSelectedVersionId(preferredVersionId);
-    return values;
-  }, []);
+  const applyList = useCallback(
+    (values: ManagedTool[], preferredToolId?: string, preferredVersionId?: string) => {
+      setTools(values);
+      setSelectedToolId((current) => {
+        const candidate = preferredToolId ?? current;
+        return candidate && values.some((tool) => tool.toolId === candidate)
+          ? candidate
+          : (values[0]?.toolId ?? null);
+      });
+      if (preferredVersionId) setSelectedVersionId(preferredVersionId);
+      return values;
+    },
+    [],
+  );
+  const load = useCallback(
+    async (
+      preferredToolId?: string,
+      preferredVersionId?: string,
+      mode: FetchMode = { staleTime: 0 },
+    ) =>
+      applyList(
+        await queryClient.fetchQuery({ ...toolsQuery(), ...mode }),
+        preferredToolId,
+        preferredVersionId,
+      ),
+    [applyList],
+  );
 
   useEffect(() => {
-    void load()
+    void load(undefined, undefined, {})
       .catch((reason) =>
         setError(reason instanceof Error ? reason.message : 'Failed to load tools'),
       )
@@ -1706,7 +1790,9 @@ export function ToolsRegistry() {
       null,
     [selectedTool, selectedVersionId],
   );
+  const showListControls = tools.length >= LIST_CONTROLS_MIN_ITEMS;
   const filteredTools = useMemo(() => {
+    if (!showListControls) return tools;
     const query = search.trim().toLowerCase();
     return tools.filter(
       (tool) =>
@@ -1717,7 +1803,7 @@ export function ToolsRegistry() {
           tool.description.toLowerCase().includes(query) ||
           tool.publisher.toLowerCase().includes(query)),
     );
-  }, [filter, search, tools]);
+  }, [filter, search, showListControls, tools]);
   const missingDependencies = useMemo(
     () =>
       (selectedVersion?.definition.dependencies ?? []).filter((toolId) => {
@@ -1743,11 +1829,18 @@ export function ToolsRegistry() {
     }
   }, [selectedTool, selectedVersionId]);
 
+  // While the selected version builds: visible tabs only, never overlapping.
+  const building = Boolean(selectedVersion && ACTIVE_STATUSES.has(selectedVersion.status));
+  const polledTools = useQuery({
+    ...toolsQuery(),
+    enabled: building,
+    staleTime: TOOLS_POLL_MS,
+    refetchInterval: building ? TOOLS_POLL_MS : false,
+    refetchOnWindowFocus: true,
+  });
   useEffect(() => {
-    if (!selectedVersion || !ACTIVE_STATUSES.has(selectedVersion.status)) return;
-    const timer = window.setInterval(() => void load(selectedToolId ?? undefined), 8000);
-    return () => window.clearInterval(timer);
-  }, [load, selectedToolId, selectedVersion]);
+    if (polledTools.data) applyList(polledTools.data);
+  }, [polledTools.data, applyList]);
 
   const run = async (name: string, action: () => Promise<unknown>) => {
     setBusy(name);
@@ -1826,6 +1919,9 @@ export function ToolsRegistry() {
         : version.scanFindings?.incomplete
           ? `The scan has more findings than the platform reads. The part it read holds ${critical} Critical and ${high} High package findings, and the unread findings may include more. Review the complete findings in ECR first. Continuing records your review without a complete count and allows this version to be published.`
           : `ECR found ${critical} Critical and ${high} High package findings. Continuing records your review and allows this version to be published.`,
+      details: scanUnsupported ? undefined : (
+        <FindingsPreview findings={version.scanFindings?.findings ?? []} />
+      ),
       actionLabel: scanUnsupported ? 'Continue after review' : 'Accept findings',
       onConfirm: () =>
         void run('accept', async () => {
@@ -1930,30 +2026,35 @@ export function ToolsRegistry() {
           </div>
         ) : (
           <div className="grid min-w-0 gap-5 lg:grid-cols-[250px_minmax(0,1fr)]">
-            <aside className="self-start rounded-xl border bg-muted/10 p-2 lg:sticky lg:top-0">
-              <div className="space-y-2 p-1">
-                <div className="relative">
-                  <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
-                  <Input
-                    aria-label="Search tools"
-                    value={search}
-                    onChange={(event) => setSearch(event.target.value)}
-                    placeholder="Search tools"
-                    className="h-9 bg-background pl-8 text-xs"
-                  />
+            <aside
+              aria-label="Tools"
+              className="self-start rounded-xl border bg-muted/10 p-2 lg:sticky lg:top-0"
+            >
+              {showListControls && (
+                <div className="space-y-2 p-1">
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
+                    <Input
+                      aria-label="Search tools"
+                      value={search}
+                      onChange={(event) => setSearch(event.target.value)}
+                      placeholder="Search tools"
+                      className="h-9 bg-background pl-8 text-xs"
+                    />
+                  </div>
+                  <Select value={filter} onValueChange={(value) => setFilter(value as ToolFilter)}>
+                    <SelectTrigger aria-label="Filter tools" className="h-8 bg-background text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">All tools</SelectItem>
+                      <SelectItem value="attention">Needs attention</SelectItem>
+                      <SelectItem value="progress">In progress</SelectItem>
+                      <SelectItem value="published">Published</SelectItem>
+                    </SelectContent>
+                  </Select>
                 </div>
-                <Select value={filter} onValueChange={(value) => setFilter(value as ToolFilter)}>
-                  <SelectTrigger aria-label="Filter tools" className="h-8 bg-background text-xs">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="all">All tools</SelectItem>
-                    <SelectItem value="attention">Needs attention</SelectItem>
-                    <SelectItem value="progress">In progress</SelectItem>
-                    <SelectItem value="published">Published</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
+              )}
 
               <div className="mt-1 max-h-[680px] space-y-1 overflow-y-auto">
                 {creatingTool && (
@@ -1962,15 +2063,15 @@ export function ToolsRegistry() {
                       <Plus className="h-3.5 w-3.5 text-primary" />
                       <span className="text-xs font-semibold">New tool</span>
                     </div>
-                    <p className="mt-1 text-[10px] text-muted-foreground">
+                    <p className="mt-1 text-2xs text-muted-foreground">
                       Unsaved family and first version
                     </p>
                   </div>
                 )}
                 {filteredTools.map((tool) => {
                   const version = latestToolVersion(tool);
-                  const needsAttention =
-                    version?.status === 'SECURITY_REVIEW' || version?.status === 'FAILED';
+                  const tone = version ? toolStatusTone(version) : 'neutral';
+                  const needsAttention = tone === 'warning' || tone === 'danger';
                   return (
                     <button
                       key={tool.toolId}
@@ -1991,10 +2092,11 @@ export function ToolsRegistry() {
                     >
                       <span className="flex items-start justify-between gap-2">
                         <span className="min-w-0">
-                          <span className="block truncate text-xs font-semibold">{tool.name}</span>
-                          <span className="mt-0.5 block truncate text-[10px] text-muted-foreground">
-                            <span className="font-mono">{tool.toolId}</span> ·{' '}
-                            {tool.category.replaceAll('-', ' ')}
+                          <span className="line-clamp-2 break-words text-xs font-semibold">
+                            {tool.name}
+                          </span>
+                          <span className="mt-0.5 block text-2xs text-muted-foreground">
+                            {CATEGORY_LABELS[tool.category] ?? tool.category}
                           </span>
                         </span>
                         {version ? (
@@ -2002,18 +2104,20 @@ export function ToolsRegistry() {
                         ) : (
                           <Badge
                             variant="outline"
-                            className="shrink-0 bg-muted/50 px-1.5 py-0 text-[10px] text-muted-foreground"
+                            size="sm"
+                            className="shrink-0 border-transparent bg-muted text-muted-foreground"
                           >
-                            Not created
+                            No version yet
                           </Badge>
                         )}
                       </span>
                       <span
                         className={cn(
-                          'mt-1.5 block text-[10px] font-medium text-muted-foreground',
-                          needsAttention && 'text-amber-700 dark:text-amber-300',
+                          'mt-1.5 flex items-center gap-1 text-2xs font-medium text-muted-foreground',
+                          needsAttention && TONE_CLASSES[tone].text,
                         )}
                       >
+                        {needsAttention && <TriangleAlert className="h-3 w-3 shrink-0" />}
                         {toolSidebarTask(tool, version)}
                       </span>
                     </button>
@@ -2084,35 +2188,34 @@ export function ToolsRegistry() {
                         >
                           <SelectTrigger
                             aria-label="Tool version"
-                            className="h-8 w-72 font-mono text-xs"
+                            className="h-9 w-full max-w-sm text-xs"
                           >
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
                             {selectedTool.versions.map((version) => (
                               <SelectItem key={version.versionId} value={version.versionId}>
-                                {version.definition.distribution ??
-                                  version.definition.publisher ??
-                                  selectedTool.publisher}{' '}
-                                {version.definition.version}
-                                {toolVersionArchitecture(version) === 'x86_64'
-                                  ? ' · x86_64'
-                                  : ''} ·{' '}
-                                {toolStatusLabel(version)}
+                                <span className="flex min-w-0 items-center gap-2">
+                                  <span>
+                                    {version.definition.distribution ??
+                                      version.definition.publisher ??
+                                      selectedTool.publisher}{' '}
+                                    {version.definition.version}
+                                  </span>
+                                  {toolVersionArchitecture(version) === 'x86_64' ? (
+                                    <Badge variant="secondary" size="sm">
+                                      x86_64
+                                    </Badge>
+                                  ) : null}
+                                  <ToolStatus version={version} />
+                                </span>
                               </SelectItem>
                             ))}
                           </SelectContent>
                         </Select>
-                        {selectedVersion && <ToolStatus version={selectedVersion} />}
-                        {selectedVersion &&
-                          toolVersionArchitecture(selectedVersion) === 'x86_64' && (
-                            <Badge variant="secondary" className="text-[10px]">
-                              x86_64
-                            </Badge>
-                          )}
                         {selectedVersion && isRecommended(selectedTool, selectedVersion) && (
-                          <Badge variant="outline" className="gap-1 text-[10px]">
-                            <Star className="h-3 w-3 fill-amber-400 text-amber-500" />
+                          <Badge variant="outline" size="sm" className="gap-1">
+                            <Star className="h-3 w-3 fill-warning text-warning" />
                             Recommended
                           </Badge>
                         )}
@@ -2289,16 +2392,40 @@ export function ToolsRegistry() {
                       {missingDependencies.length > 0 &&
                         selectedVersion &&
                         ['DRAFT', 'FAILED', 'READY'].includes(selectedVersion.status) && (
-                          <div className="border-l-2 border-amber-500/60 pl-3 text-xs text-amber-700 dark:text-amber-300">
-                            Publish and recommend{' '}
-                            {missingDependencies
+                          <Alert
+                            tone="warning"
+                            title={`Publish and recommend ${missingDependencies
                               .map(
                                 (toolId) =>
                                   tools.find((tool) => tool.toolId === toolId)?.name ?? toolId,
                               )
-                              .join(', ')}{' '}
-                            before building this version.
-                          </div>
+                              .join(', ')} before building this version.`}
+                            action={
+                              <div className="flex flex-wrap gap-2">
+                                {missingDependencies.map((toolId) => (
+                                  <Button
+                                    key={toolId}
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={() => {
+                                      setCreatingVersion(false);
+                                      setEditingVersionId(null);
+                                      setSelectedToolId(toolId);
+                                    }}
+                                  >
+                                    Open{' '}
+                                    {tools.find((tool) => tool.toolId === toolId)?.name ?? toolId}
+                                  </Button>
+                                ))}
+                              </div>
+                            }
+                          >
+                            <AlertDescription className="text-xs">
+                              {selectedTool.name} runs on top of{' '}
+                              {missingDependencies.length === 1 ? 'this tool' : 'these tools'}, so a
+                              recommended published version must exist first.
+                            </AlertDescription>
+                          </Alert>
                         )}
                       {selectedVersion && (
                         <>
@@ -2327,9 +2454,11 @@ export function ToolsRegistry() {
                 </div>
               )}
               {error && (
-                <div className="whitespace-pre-line rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-xs text-destructive">
-                  {error}
-                </div>
+                <Alert tone="danger" live>
+                  <AlertDescription className="whitespace-pre-line text-xs">
+                    {error}
+                  </AlertDescription>
+                </Alert>
               )}
             </div>
           </div>
@@ -2347,6 +2476,7 @@ export function ToolsRegistry() {
             <AlertDialogTitle>{confirmation?.title}</AlertDialogTitle>
             <AlertDialogDescription>{confirmation?.description}</AlertDialogDescription>
           </AlertDialogHeader>
+          {confirmation?.details}
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction

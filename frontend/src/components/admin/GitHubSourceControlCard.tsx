@@ -1,69 +1,65 @@
-// GitHub OAuth and GitHub App credentials coexist at platform level. Projects
-// choose one auth type when their repositories are bound.
+// GitHub App method of the Source Control tab. The tab owns the config read and
+// its status; this component renders one known config as a summary (verified)
+// or a form (first setup, incomplete, failed verification, rotate/change).
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { CircleCheck, KeyRound } from 'lucide-react';
+import { Alert } from '@/components/ui/alert';
+import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Skeleton } from '@/components/ui/skeleton';
-import { Bot, Users } from 'lucide-react';
-import { GitHubIcon } from '@/components/icons/git-providers';
+import { TechnicalDetails } from '@/components/ui/technical-details';
+import { ConfigStatusBadge } from '@/components/settings/ConfigStatusBadge';
+import { SaveStatusButton, type SaveResult } from '@/components/settings/SaveStatusButton';
+import { useUnsavedChangesGuard } from '@/components/UnsavedChangesGuard';
 import {
   githubAdminService,
   type GitHubAdminConfig,
   type GitHubAdminConfigUpdate,
 } from '@/services/gitProvider';
-import { SettingsCard } from '@/components/settings/SettingsCard';
-import { ConfigStatusBadge } from '@/components/settings/ConfigStatusBadge';
-import { SaveStatusButton, type SaveResult } from '@/components/settings/SaveStatusButton';
-import { OAuthAppConfigForm } from './OAuthAppConfigForm';
 
 interface Props {
-  oauthConfigured: boolean;
-  onOAuthSaved: () => void;
+  config: GitHubAdminConfig;
+  onSaved: (fresh: GitHubAdminConfig) => void;
 }
 
-export function GitHubSourceControlCard({ oauthConfigured, onOAuthSaved }: Props) {
-  const [config, setConfig] = useState<GitHubAdminConfig | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [appId, setAppId] = useState('');
+export function GitHubSourceControlCard({ config, onSaved }: Props) {
+  const [editing, setEditing] = useState(!config.appConfigured);
+  const [appId, setAppId] = useState(config.appId ?? '');
   const [privateKey, setPrivateKey] = useState('');
   const [saving, setSaving] = useState(false);
   const [saveResult, setSaveResult] = useState<SaveResult>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [focusKey, setFocusKey] = useState(false);
+  const keyField = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
-    githubAdminService
-      .getConfig()
-      .then((next) => {
-        setConfig(next);
-        setAppId(next.appId ?? '');
-      })
-      .catch((error) => {
-        console.error('Failed to load GitHub integration config:', error);
-        setLoadError(error instanceof Error ? error.message : 'Failed to load configuration');
-      })
-      .finally(() => setLoading(false));
-  }, []);
+    if (focusKey && editing) {
+      keyField.current?.focus();
+      setFocusKey(false);
+    }
+  }, [editing, focusKey]);
 
-  const hasAppChanges =
-    config !== null && (appId.trim() !== (config.appId ?? '') || privateKey.trim() !== '');
+  const storedAppId = config.appId ?? '';
+  const hasChanges = appId.trim() !== storedAppId || privateKey.trim() !== '';
+  useUnsavedChangesGuard(editing && hasChanges, { guardSearchParams: ['tab'] });
 
-  const handleSaveApp = async () => {
-    if (!config) return;
+  const handleSave = async () => {
     setSaving(true);
     setSaveResult(null);
     setErrorMessage(null);
     try {
       const update: GitHubAdminConfigUpdate = {};
-      if (appId.trim() !== (config.appId ?? '')) update.appId = appId.trim();
+      if (appId.trim() !== storedAppId) update.appId = appId.trim();
       if (privateKey.trim()) update.privateKey = privateKey;
 
       const fresh = await githubAdminService.updateConfig(update);
-      setConfig(fresh);
       setAppId(fresh.appId ?? '');
       setPrivateKey('');
+      setEditing(!fresh.appConfigured);
       setSaveResult('saved');
+      onSaved(fresh);
+      setTimeout(() => setSaveResult((previous) => (previous === 'saved' ? null : previous)), 4000);
     } catch (error) {
       setSaveResult('error');
       const body = (error as { body?: { error?: string } })?.body;
@@ -72,122 +68,119 @@ export function GitHubSourceControlCard({ oauthConfigured, onOAuthSaved }: Props
       );
     } finally {
       setSaving(false);
-      setTimeout(() => setSaveResult((previous) => (previous === 'saved' ? null : previous)), 4000);
     }
   };
 
-  return (
-    <SettingsCard
-      icon={<GitHubIcon />}
-      title="GitHub"
-      badge={
-        config && (
-          <ConfigStatusBadge
-            ok={oauthConfigured || config.appConfigured}
-            okLabel={
-              oauthConfigured && config.appConfigured
-                ? 'OAuth + App ready'
-                : oauthConfigured
-                  ? 'OAuth ready'
-                  : 'App ready'
-            }
-            notOkLabel="Setup needed"
-            notOkTone="warning"
+  const cancel = () => {
+    setEditing(false);
+    setAppId(storedAppId);
+    setPrivateKey('');
+    setSaveResult(null);
+    setErrorMessage(null);
+  };
+
+  if (!editing && config.appConfigured) {
+    return (
+      <div className="space-y-3">
+        <p className="flex items-start gap-2 text-sm">
+          <CircleCheck
+            aria-hidden="true"
+            className="mt-0.5 h-4 w-4 shrink-0 text-agent-success-fg"
           />
-        )
-      }
-      description="Configure both integrations; each space chooses OAuth delegation or the GitHub App."
-    >
-      {loading ? (
-        <div className="space-y-3">
-          <Skeleton className="h-20 w-full" />
-          <Skeleton className="h-36 w-full" />
+          <span>
+            App verified as{' '}
+            <span className="font-medium">{config.appIdentity || 'the platform GitHub App'}</span>
+            {config.privateKeySet ? ' · private key stored' : ''}.
+          </span>
+        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => {
+              setEditing(true);
+              setFocusKey(true);
+            }}
+          >
+            <KeyRound aria-hidden="true" className="h-3.5 w-3.5" />
+            Rotate key
+          </Button>
+          <Button type="button" size="sm" variant="ghost" onClick={() => setEditing(true)}>
+            Change
+          </Button>
+          {saveResult === 'saved' ? (
+            <span className="text-xs text-agent-success-fg">Saved and verified</span>
+          ) : null}
         </div>
-      ) : loadError ? (
-        <p className="text-xs text-destructive">{loadError}</p>
-      ) : (
-        <div className="space-y-6">
-          <section className="space-y-2.5">
-            <div className="flex items-center gap-2">
-              <Users className="h-4 w-4 text-muted-foreground" />
-              <p className="text-xs font-semibold">OAuth app</p>
-              <ConfigStatusBadge ok={oauthConfigured} />
-            </div>
-            <p className="text-[11px] text-muted-foreground">
-              Owners and admins can explicitly delegate their connected identity to a space.
-            </p>
-            <OAuthAppConfigForm
-              providerId="github-issues"
-              configured={oauthConfigured}
-              onSaved={onOAuthSaved}
-            />
-          </section>
+        <TechnicalDetails items={[{ label: 'App ID', value: config.appId, copy: true }]} />
+      </div>
+    );
+  }
 
-          <section className="space-y-3 border-t pt-5">
-            <div className="flex items-center gap-2">
-              <Bot className="h-4 w-4 text-muted-foreground" />
-              <p className="text-xs font-semibold">GitHub App</p>
-              <ConfigStatusBadge ok={Boolean(config?.appConfigured)} />
-            </div>
-            <p className="text-[11px] text-muted-foreground">
-              Install the App on any organization or personal account. Installation and repository
-              permissions are discovered and verified when a space is bound.
-            </p>
-            {config?.appIdentity && (
-              <p className="text-[11px] text-muted-foreground">
-                Authenticated as <span className="font-mono">{config.appIdentity}</span>
-              </p>
-            )}
-            {config?.appConfigurationError && (
-              <p className="text-[11px] text-destructive">{config.appConfigurationError}</p>
-            )}
-
-            <div className="space-y-1.5">
-              <Label htmlFor="github-app-id" className="text-xs">
-                App ID
-              </Label>
-              <Input
-                id="github-app-id"
-                value={appId}
-                onChange={(event) => setAppId(event.target.value)}
-                placeholder="e.g. 123456"
-                className="h-9 font-mono text-sm"
-                autoComplete="off"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <Label htmlFor="github-app-private-key" className="flex items-center gap-2 text-xs">
-                Private Key (PEM)
-                {config?.privateKeySet && <ConfigStatusBadge ok okLabel="Set" />}
-              </Label>
-              <textarea
-                id="github-app-private-key"
-                value={privateKey}
-                onChange={(event) => setPrivateKey(event.target.value)}
-                placeholder={
-                  config?.privateKeySet
-                    ? 'Paste a new key to rotate, or leave blank'
-                    : '-----BEGIN RSA PRIVATE KEY-----'
-                }
-                rows={4}
-                className="w-full rounded-md border border-input bg-background px-3 py-2 font-mono text-[11px] shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                autoComplete="off"
-              />
-            </div>
-
-            <SaveStatusButton
-              onClick={handleSaveApp}
-              disabled={!hasAppChanges}
-              saving={saving}
-              label="Save GitHub App Settings"
-              result={saveResult}
-              savedMessage="Saved and verified"
-              errorMessage={errorMessage}
-            />
-          </section>
-        </div>
-      )}
-    </SettingsCard>
+  return (
+    <div className="space-y-3">
+      {config.appConfigurationError ? (
+        <Alert tone="danger" live title="The saved App failed verification">
+          <p className="text-xs text-muted-foreground">{config.appConfigurationError}</p>
+        </Alert>
+      ) : null}
+      <div className="space-y-1.5">
+        <Label htmlFor="github-app-id" className="text-xs">
+          App ID
+        </Label>
+        <Input
+          id="github-app-id"
+          value={appId}
+          onChange={(event) => setAppId(event.target.value)}
+          placeholder="e.g. 123456"
+          className="h-9 font-mono text-sm"
+          autoComplete="off"
+        />
+      </div>
+      <div className="space-y-1.5">
+        <Label htmlFor="github-app-private-key" className="flex items-center gap-2 text-xs">
+          Private key (PEM)
+          {config.privateKeySet && <ConfigStatusBadge status="configured" label="Key stored" />}
+        </Label>
+        <textarea
+          id="github-app-private-key"
+          ref={keyField}
+          value={privateKey}
+          onChange={(event) => setPrivateKey(event.target.value)}
+          placeholder={
+            config.privateKeySet
+              ? 'Paste a new key to rotate, or leave blank'
+              : '-----BEGIN RSA PRIVATE KEY-----'
+          }
+          rows={4}
+          className="w-full rounded-md border border-input bg-background px-3 py-2 font-mono text-xs shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          autoComplete="off"
+        />
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <SaveStatusButton
+          onClick={handleSave}
+          disabled={!hasChanges}
+          saving={saving}
+          label="Save GitHub App settings"
+          result={saveResult}
+          savedMessage="Saved and verified"
+          errorMessage={errorMessage}
+        />
+        {config.appConfigured ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="mt-1 text-muted-foreground"
+            onClick={cancel}
+            disabled={saving}
+          >
+            Cancel
+          </Button>
+        ) : null}
+      </div>
+    </div>
   );
 }

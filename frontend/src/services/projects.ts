@@ -1,4 +1,6 @@
 import { api, type ApiGetOptions } from './api';
+import { afterWrite } from '../lib/afterWrite';
+import { qk } from '../lib/queryKeys';
 import type { GitProvider } from './gitProvider';
 import type { ProjectEnvironmentAssignment } from './environments';
 import { invalidateAllCapabilities } from '../lib/capabilitiesRegistry';
@@ -261,10 +263,17 @@ export const projectsService = {
 
   // Repos
   listRepos: (projectId: string) => api.get<ProjectRepo[]>(`/projects/${projectId}/repos`),
+  // The source-control status lists the space's repositories.
   addRepo: (projectId: string, input: AddRepoInput) =>
-    api.post<ProjectRepo>(`/projects/${projectId}/repos`, input),
+    afterWrite(
+      api.post<ProjectRepo>(`/projects/${projectId}/repos`, input),
+      qk.sourceControlStatus(projectId),
+    ),
   removeRepo: (projectId: string, repoUrl: string) =>
-    api.delete(`/projects/${projectId}/repos?url=${encodeURIComponent(repoUrl)}`),
+    afterWrite(
+      api.delete(`/projects/${projectId}/repos?url=${encodeURIComponent(repoUrl)}`),
+      qk.sourceControlStatus(projectId),
+    ),
 
   // Members
   getStageRoleEnforcement: (projectId: string) =>

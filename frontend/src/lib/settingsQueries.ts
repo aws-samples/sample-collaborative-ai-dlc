@@ -1,9 +1,19 @@
 import { api } from '@/services/api';
 import { queryOptions, type QueryFunctionContext, type QueryKey } from '@tanstack/react-query';
 import { qk } from './queryKeys';
+import type { AdminUser } from '@/services/adminUsers';
 import type { AgentCredentialStatus, SpaceAgentCredentialStatus } from '@/services/agents';
 import type { CodeCommitAdminConfig } from '@/services/codecommit';
+import type {
+  DefaultEnvironment,
+  EnvironmentCapabilities,
+  EnvironmentDetail,
+  ManagedEnvironment,
+  ManagedTool,
+} from '@/services/environments';
 import type { GitHubAdminConfig, GitProviderStatus } from '@/services/gitProvider';
+import type { TrackerMigrationStatus } from '@/services/projects';
+import type { ProjectSourceControlStatus } from '@/services/sourceControl';
 import type { TrackerConnection, TrackerProviderStatus } from '@/services/trackers';
 
 const SETTINGS_STALE_MS = 30_000;
@@ -19,6 +29,8 @@ const summary = <T>(queryKey: QueryKey, path: string, staleTime = SETTINGS_STALE
 
 // ── Platform ──
 
+export const adminUsersQuery = () => summary<AdminUser[]>(qk.adminUsers(), '/admin/users');
+
 export const trackerProvidersQuery = () =>
   summary<TrackerProviderStatus[]>(
     qk.trackerProviders(),
@@ -28,6 +40,13 @@ export const trackerProvidersQuery = () =>
 
 export const trackerConnectionsQuery = () =>
   summary<TrackerConnection[]>(qk.trackerConnections(), '/trackers');
+
+export const trackerMigrationQuery = () =>
+  summary<TrackerMigrationStatus>(
+    qk.trackerMigration(),
+    '/admin/tracker-migration/status',
+    PROVIDER_CONFIG_STALE_MS,
+  );
 
 export const githubAdminConfigQuery = () =>
   summary<GitHubAdminConfig>(
@@ -46,12 +65,45 @@ export const codecommitAdminConfigQuery = () =>
 export const githubStatusQuery = () =>
   summary<GitProviderStatus>(qk.githubStatus(), '/github/status');
 
+export const environmentListQuery = (publishedOnly = false) =>
+  summary<ManagedEnvironment[]>(
+    qk.environmentList(publishedOnly),
+    `/environments${publishedOnly ? '?published=true' : ''}`,
+  );
+
+export const environmentDefaultQuery = () =>
+  summary<DefaultEnvironment>(qk.environmentDefault(), '/environments/settings/default');
+
+// Starts a runtime probe server-side: read on mount only, never prefetch.
+export const environmentCapabilitiesQuery = () =>
+  summary<EnvironmentCapabilities>(qk.environmentCapabilities(), '/environments/capabilities');
+
+// Builds move a revision on their own: the registry polls the selected detail
+// while it builds, and writes invalidate every environment read.
+export const environmentDetailQuery = (environmentId: string) =>
+  summary<EnvironmentDetail>(
+    qk.environmentDetail(environmentId),
+    `/environments/${encodeURIComponent(environmentId)}`,
+  );
+
+export const toolsQuery = (publishedOnly = false) =>
+  summary<ManagedTool[]>(
+    qk.tools(publishedOnly),
+    `/tools${publishedOnly ? '?published=true' : ''}`,
+  );
+
 // ── Space ──
 
 export const projectCredentialsQuery = (projectId: string) =>
   summary<SpaceAgentCredentialStatus>(
     qk.projectCredentials(projectId),
     `/projects/${projectId}/agent-credentials`,
+  );
+
+export const sourceControlStatusQuery = (projectId: string) =>
+  summary<ProjectSourceControlStatus>(
+    qk.sourceControlStatus(projectId),
+    `/projects/${projectId}/source-control`,
   );
 
 // ── Account ──

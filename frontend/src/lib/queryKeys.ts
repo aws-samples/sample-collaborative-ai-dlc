@@ -31,6 +31,7 @@ export interface TrackerIssuesRequest {
 // so two different requests can never share an entry.
 export const qk = {
   projects: () => ['projects'] as const,
+  environments: () => ['environments'] as const,
   agentsSettings: () => ['agents', 'settings'] as const,
   agentCapabilities: (withModels: boolean, projectId: Part) =>
     ['agents', 'capabilities', withModels, norm(projectId ?? undefined)] as const,
@@ -97,9 +98,18 @@ export const qk = {
   projectCredentials: (projectId: string) => ['project', projectId, 'agent-credentials'] as const,
   sourceControlStatus: (projectId: string) => ['project', projectId, 'source-control'] as const,
   personalCredentials: () => ['me', 'agent-credentials'] as const,
+  adminUsers: () => ['admin', 'users'] as const,
+  trackerMigration: () => ['admin', 'tracker-migration'] as const,
   gitAdminConfig: (provider: 'github' | 'codecommit') => ['admin', 'git', provider] as const,
   trackerProviders: () => ['trackers', 'providers'] as const,
   trackerConnections: () => ['trackers', 'connections'] as const,
   githubStatus: () => ['github', 'status'] as const,
+  environmentList: (publishedOnly: boolean) => ['environments', 'list', publishedOnly] as const,
+  environmentDefault: () => ['environments', 'default'] as const,
+  environmentDetail: (environmentId: string) => ['environments', 'detail', environmentId] as const,
+  environmentCapabilities: () => ['environments', 'capabilities'] as const,
+  // ['tools'] covers both lists.
+  toolLists: () => ['tools'] as const,
+  tools: (publishedOnly: boolean) => ['tools', publishedOnly] as const,
   // --- end settings ---
 } satisfies Record<string, (...args: never[]) => QueryKey>;
