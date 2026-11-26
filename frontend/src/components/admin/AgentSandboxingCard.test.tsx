@@ -1,5 +1,7 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@/test/query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createMemoryRouter, Link, RouterProvider } from 'react-router';
+import { UnsavedChangesGuard } from '@/components/UnsavedChangesGuard';
 import { AgentSandboxingCard } from './AgentSandboxingCard';
 import { ApiError } from '@/services/api';
 import type { SandboxSettings, SandboxSettingsUpdate } from '@/services/agents';
@@ -9,6 +11,13 @@ const { getSettings, updateSandbox } = vi.hoisted(() => ({
   updateSandbox: vi.fn(),
 }));
 vi.mock('@/services/agents', () => ({ agentsService: { getSettings, updateSandbox } }));
+vi.mock('@/lib/settingsQueries', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/settingsQueries')>();
+  return {
+    ...actual,
+    agentsSettingsQuery: () => ({ ...actual.agentsSettingsQuery(), queryFn: () => getSettings() }),
+  };
+});
 
 const basic = {
   network: {
@@ -77,14 +86,26 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+const JSON_EDITOR = 'Sandbox configuration · JSON';
+const jsonEditor = () => screen.getByRole('textbox', { name: JSON_EDITOR }) as HTMLTextAreaElement;
+// The expert editor is one click away; most tests work in it.
+const openJson = async () => {
+  if (!screen.queryByRole('textbox', { name: JSON_EDITOR })) {
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Edit JSON' }));
+    });
+  }
+};
 const show = async () => {
   await act(async () => {
     render(<AgentSandboxingCard />);
   });
+  await openJson();
 };
 const edit = (value: string) => {
-  fireEvent.change(screen.getByRole('textbox'), { target: { value } });
+  fireEvent.change(jsonEditor(), { target: { value } });
 };
+const field = (name: string) => screen.getByRole('textbox', { name });
 const pauseTyping = async () => {
   await act(async () => {
     await vi.advanceTimersByTimeAsync(800);
@@ -96,6 +117,38 @@ const click = async (role: 'button' | 'switch', name: string) => {
   });
 };
 
+describe('sandbox draft guard', () => {
+  it('asks before the sub-tab switch drops an edit that is not saved yet', async () => {
+    const router = createMemoryRouter(
+      [
+        {
+          path: '*',
+          element: (
+            <UnsavedChangesGuard>
+              <Link to="/admin?tab=agents">General</Link>
+              <AgentSandboxingCard />
+            </UnsavedChangesGuard>
+          ),
+        },
+      ],
+      { initialEntries: ['/admin?tab=agents&subtab=sandboxing'] },
+    );
+    await act(async () => {
+      render(<RouterProvider router={router} />);
+    });
+    await openJson();
+    // Invalid JSON is never autosaved, so it is only in the editor.
+    edit('{');
+    await act(async () => {
+      fireEvent.click(screen.getByRole('link', { name: 'General' }));
+    });
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('Discard unsaved changes?');
+    await click('button', 'Keep editing');
+    expect(router.state.location.search).toBe('?tab=agents&subtab=sandboxing');
+    expect(jsonEditor()).toHaveValue('{');
+  });
+});
+
 describe('sandbox JSON settings', () => {
   it.each([null, restricted])(
     'enables the starter in one click without applying a draft: %j',
@@ -104,11 +157,9 @@ describe('sandbox JSON settings', () => {
       saved.draft = draft;
       saved.enabled = false;
       await show();
-      expect(JSON.parse((screen.getByRole('textbox') as HTMLTextAreaElement).value)).toEqual(
-        draft ?? basic,
-      );
+      expect(JSON.parse(jsonEditor().value)).toEqual(draft ?? basic);
       expect(screen.getByText('Beta')).toBeInTheDocument();
-      expect(screen.getByRole('switch')).toBeEnabled();
+      expect(screen.getByRole('switch', { name: 'Enable sandboxing for new runs' })).toBeEnabled();
       if (!draft) {
         expect(screen.getByRole('button', { name: 'Apply configuration' })).toBeDisabled();
       }
@@ -179,7 +230,7 @@ describe('sandbox JSON settings', () => {
     await click('button', 'Apply configuration');
     expect(screen.getByRole('button', { name: 'Apply configuration' })).toBeDisabled();
     expect(screen.getByText('Applied configuration')).toBeInTheDocument();
-    expect(screen.getByRole('textbox')).toHaveValue(JSON.stringify(restricted));
+    expect(jsonEditor()).toHaveValue(JSON.stringify(restricted));
     await pauseTyping();
     expect(updateSandbox).toHaveBeenCalledTimes(1);
   });
@@ -196,9 +247,9 @@ describe('sandbox JSON settings', () => {
     await click('switch', 'Enable sandboxing for new runs');
     expect(saved.applied).toMatchObject({ settings: basic });
     expect(saved.enabled).toBe(true);
-    expect(screen.getByRole('textbox')).toHaveValue('{');
+    expect(jsonEditor()).toHaveValue('{');
     await click('button', 'Restore applied');
-    expect(JSON.parse((screen.getByRole('textbox') as HTMLTextAreaElement).value)).toEqual(basic);
+    expect(JSON.parse(jsonEditor().value)).toEqual(basic);
   });
 
   it('debounces valid drafts without applying or toggling them', async () => {
@@ -225,7 +276,7 @@ describe('sandbox JSON settings', () => {
     await click('switch', 'Enable sandboxing for new runs');
     expect(saved.enabled).toBe(false);
     expect(saved.draft).toEqual(basic);
-    expect(screen.getByRole('textbox')).toHaveValue('{');
+    expect(jsonEditor()).toHaveValue('{');
   });
 
   it('shows backend SRT errors without saving or repeatedly sending the same invalid edit', async () => {
@@ -255,7 +306,7 @@ describe('sandbox JSON settings', () => {
     edit(JSON.stringify(restricted));
     await pauseTyping();
     expect(screen.getByRole('alert')).toHaveTextContent('Service unavailable');
-    expect(screen.getByRole('textbox')).toHaveAttribute('aria-invalid', 'false');
+    expect(jsonEditor()).toHaveAttribute('aria-invalid', 'false');
     expect(screen.getByRole('button', { name: 'Apply configuration' })).toBeEnabled();
     await click('button', 'Apply configuration');
     expect(saved.applied?.settings).toEqual(restricted);
@@ -271,9 +322,7 @@ describe('sandbox JSON settings', () => {
     expect(saved.enabled).toBe(false);
     edit('{');
     await click('button', 'Restore applied');
-    expect(JSON.parse((screen.getByRole('textbox') as HTMLTextAreaElement).value)).toEqual(
-      restricted,
-    );
+    expect(JSON.parse(jsonEditor().value)).toEqual(restricted);
     expect(screen.getByRole('button', { name: 'Apply configuration' })).toBeDisabled();
   });
 
@@ -294,7 +343,7 @@ describe('sandbox JSON settings', () => {
     await act(async () => {
       finish(structuredClone(saved));
     });
-    expect(screen.getByRole('textbox')).toHaveValue(JSON.stringify(next));
+    expect(jsonEditor()).toHaveValue(JSON.stringify(next));
     await pauseTyping();
     expect(saved.draft).toEqual(next);
     expect(saved.revision).toBe(6);
@@ -306,12 +355,12 @@ describe('sandbox JSON settings', () => {
     edit(JSON.stringify(restricted));
     await pauseTyping();
     expect(screen.getByRole('alert')).toHaveTextContent('Another administrator changed');
-    expect(screen.getByRole('textbox')).toHaveValue(JSON.stringify(restricted));
-    expect(screen.getByRole('switch')).toBeDisabled();
+    expect(jsonEditor()).toHaveValue(JSON.stringify(restricted));
+    expect(screen.getByRole('switch', { name: 'Enable sandboxing for new runs' })).toBeDisabled();
     await pauseTyping();
     expect(updateSandbox).toHaveBeenCalledTimes(1);
     await click('button', 'Reload settings');
-    expect(screen.getByRole('textbox')).toHaveValue(JSON.stringify(basic, null, 2));
+    expect(jsonEditor()).toHaveValue(JSON.stringify(basic, null, 2));
   });
 
   it('does not overwrite edits with a late schema error for an older draft', async () => {
@@ -330,7 +379,7 @@ describe('sandbox JSON settings', () => {
       reject(new ApiError(400, 'Old schema error'));
     });
     expect(screen.queryByText('Old schema error')).not.toBeInTheDocument();
-    expect(screen.getByRole('textbox')).toHaveValue('{');
+    expect(jsonEditor()).toHaveValue('{');
   });
 });
 
@@ -338,45 +387,30 @@ describe('network access help', () => {
   const writeText = vi.fn().mockResolvedValue(undefined);
   beforeEach(() => {
     vi.stubGlobal('navigator', { clipboard: { writeText } });
-    vi.stubGlobal('matchMedia', vi.fn().mockReturnValue({ matches: false }));
   });
 
   const openHelp = async () => {
-    const details = screen.getByText('Network access help').closest('details')!;
-    details.scrollIntoView = vi.fn();
     await click('button', 'Network access help');
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
     });
-    return details;
   };
 
-  it.each([false, true])(
-    'opens, focuses and scrolls to help (reduced motion: %s)',
-    async (reduced) => {
-      vi.mocked(window.matchMedia).mockReturnValue({ matches: reduced } as MediaQueryList);
-      await show();
-      const button = screen.getByRole('button', { name: 'Network access help' });
-      expect(button).toHaveAttribute('aria-expanded', 'false');
-      const details = await openHelp();
-      expect(details.open).toBe(true);
-      expect(details.querySelector('summary')).toHaveFocus();
-      expect(details.scrollIntoView).toHaveBeenCalledWith({
-        behavior: reduced ? 'instant' : 'smooth',
-        block: 'start',
-      });
-      expect(button).toHaveAttribute('aria-expanded', 'true');
-      await act(async () => {
-        fireEvent.click(details.querySelector('summary')!);
-        await vi.advanceTimersByTimeAsync(0);
-      });
-      expect(button).toHaveAttribute('aria-expanded', 'false');
-      expect(updateSandbox).not.toHaveBeenCalled();
-    },
-  );
+  it('keeps the harness examples collapsed and opens them without changing the policy', async () => {
+    await show();
+    const button = screen.getByRole('button', { name: 'Network access help' });
+    expect(button).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText('registry.npmjs.org')).not.toBeInTheDocument();
+    await openHelp();
+    expect(button).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByText('registry.npmjs.org')).toBeVisible();
+    await openHelp();
+    expect(button).toHaveAttribute('aria-expanded', 'false');
+    expect(updateSandbox).not.toHaveBeenCalled();
+  });
 
   it.each(['eu-central-1', 'us-west-2'])(
-    'copies the four harness examples using %s without changing the policy',
+    'adds the four harness examples using %s to the allowed domains in one click each',
     async (bedrockRegion) => {
       getSettings.mockResolvedValueOnce({ sandbox: structuredClone(saved), bedrockRegion });
       await show();
@@ -404,14 +438,33 @@ describe('network access help', () => {
         ['Codex', [`bedrock-mantle.${bedrockRegion}.api.aws`]],
       ] as const;
       for (const [name, domains] of examples) {
-        await click('button', `Copy ${name} allowedDomains`);
-        const fragment = writeText.mock.lastCall![0];
-        expect(JSON.parse(`{${fragment}}`)).toEqual({ allowedDomains: domains });
         expect(
-          screen.getByText(fragment, { exact: true, collapseWhitespace: false }),
+          screen.getByText(`"allowedDomains": ${JSON.stringify(domains, null, 2)}`, {
+            exact: true,
+            collapseWhitespace: false,
+          }),
         ).toBeVisible();
+        await click('button', `Add ${name} domains to the allowed list`);
+        expect(
+          screen.getByRole('button', { name: `Add ${name} domains to the allowed list` }),
+        ).toBeDisabled();
       }
-      expect(screen.getAllByRole('button', { name: /^Copy / })).toHaveLength(4);
+      expect(screen.getAllByRole('button', { name: /^Add .* to the allowed list$/ })).toHaveLength(
+        4,
+      );
+      expect(screen.queryByRole('button', { name: /^Copy / })).not.toBeInTheDocument();
+      // Shared Bedrock hosts are added once.
+      expect(field('Allowed domains')).toHaveValue(
+        [
+          '*.kiro.dev',
+          'q.us-east-1.amazonaws.com',
+          'codewhisperer.us-east-1.amazonaws.com',
+          `bedrock-runtime.${bedrockRegion}.amazonaws.com`,
+          `bedrock.${bedrockRegion}.amazonaws.com`,
+          'models.dev',
+          `bedrock-mantle.${bedrockRegion}.api.aws`,
+        ].join('\n'),
+      );
       expect(screen.getByText('registry.npmjs.org')).toBeVisible();
       expect(screen.getByText('pypi.org')).toBeVisible();
       expect(screen.getByText('repo.maven.apache.org')).toBeVisible();
@@ -419,8 +472,11 @@ describe('network access help', () => {
       expect(screen.getByText('api.github.com')).toBeVisible();
       expect(screen.getByText('aws-mcp.eu-central-1.api.aws')).toBeVisible();
       await pauseTyping();
-      expect(screen.getByRole('textbox')).toHaveValue(JSON.stringify(basic, null, 2));
-      expect(updateSandbox).not.toHaveBeenCalled();
+      expect(updateSandbox).toHaveBeenCalledTimes(1);
+      expect(saved.draft?.network).toMatchObject({
+        allowedDomains: expect.arrayContaining([`bedrock-mantle.${bedrockRegion}.api.aws`]),
+      });
+      expect(saved.applied?.settings).toEqual(basic);
       expect(getSettings).toHaveBeenCalledTimes(1);
     },
   );
@@ -433,18 +489,25 @@ describe('network access help', () => {
     });
     await show();
     await openHelp();
-    await click('button', 'Copy Claude Code with a gateway key allowedDomains');
-    expect(writeText).toHaveBeenCalledWith('"allowedDomains": [\n  "gateway.example.com"\n]');
+    await click('button', 'Add Claude Code with a gateway key domains to the allowed list');
+    expect(field('Allowed domains')).toHaveValue('gateway.example.com');
     // IAM mode still calls Amazon Bedrock, so its example stays.
-    await click('button', 'Copy Claude Code allowedDomains');
-    expect(writeText.mock.lastCall![0]).toContain('bedrock-runtime.eu-central-1.amazonaws.com');
-    expect(screen.getAllByRole('button', { name: /^Copy / })).toHaveLength(5);
+    await click('button', 'Add Claude Code domains to the allowed list');
+    expect(field('Allowed domains')).toHaveValue(
+      'gateway.example.com\nbedrock-runtime.eu-central-1.amazonaws.com\nbedrock.eu-central-1.amazonaws.com',
+    );
+    expect(screen.getAllByRole('button', { name: /^Add .* to the allowed list$/ })).toHaveLength(5);
   });
 
   it('keeps a region placeholder with an older backend instead of guessing a region', async () => {
     getSettings.mockResolvedValueOnce({ sandbox: structuredClone(saved) });
     await show();
     await openHelp();
+    // A placeholder cannot be added to the list, so these examples are copied instead.
+    await click('button', 'Add Kiro domains to the allowed list');
+    expect(field('Allowed domains')).toHaveValue(
+      '*.kiro.dev\nq.us-east-1.amazonaws.com\ncodewhisperer.us-east-1.amazonaws.com',
+    );
     await click('button', 'Copy Codex allowedDomains');
     expect(writeText).toHaveBeenCalledWith(
       '"allowedDomains": [\n  "bedrock-mantle.<bedrock_region>.api.aws"\n]',
@@ -453,16 +516,123 @@ describe('network access help', () => {
   });
 
   it('reports a clipboard failure without changing unsaved edits', async () => {
+    getSettings.mockResolvedValueOnce({ sandbox: structuredClone(saved) });
     writeText.mockRejectedValueOnce(new Error('Clipboard denied'));
     await show();
     edit('{');
     await openHelp();
-    await click('button', 'Copy Kiro allowedDomains');
+    await click('button', 'Copy Codex allowedDomains');
     expect(
       screen.getByText('Copy unavailable. Select the example and copy it manually.'),
     ).toBeVisible();
-    expect(screen.getByRole('textbox')).toHaveValue('{');
+    expect(jsonEditor()).toHaveValue('{');
     await pauseTyping();
     expect(updateSandbox).not.toHaveBeenCalled();
+  });
+});
+
+describe('common settings (CF18)', () => {
+  const render0 = async () => {
+    await act(async () => {
+      render(<AgentSandboxingCard />);
+    });
+  };
+
+  it('keeps the JSON editor collapsed until Edit JSON is chosen, with its status on the row', async () => {
+    saved.enabled = false;
+    await render0();
+    expect(screen.getByText('Inactive')).toBeInTheDocument();
+    expect(screen.queryByRole('textbox', { name: JSON_EDITOR })).not.toBeInTheDocument();
+    const toggle = screen.getByRole('button', { name: 'Edit JSON' });
+    expect(toggle).toHaveAccessibleDescription('Applied configuration');
+    await click('button', 'Edit JSON');
+    expect(JSON.parse(jsonEditor().value)).toEqual(basic);
+    expect(screen.getByRole('button', { name: 'Format JSON' })).toBeInTheDocument();
+  });
+
+  it('edits the three common network settings as fields and autosaves them as the draft', async () => {
+    await render0();
+    expect(
+      screen.getByRole('switch', { name: 'Only allow the domains listed below' }),
+    ).not.toBeChecked();
+    await click('switch', 'Only allow the domains listed below');
+    fireEvent.change(field('Allowed domains'), {
+      target: { value: 'registry.npmjs.org\npypi.org\n' },
+    });
+    fireEvent.change(field('Denied domains'), { target: { value: 'example.com' } });
+    await pauseTyping();
+    expect(updateSandbox).toHaveBeenCalledTimes(1);
+    expect(saved.draft).toEqual({
+      ...basic,
+      network: {
+        ...basic.network,
+        strictAllowlist: true,
+        allowedDomains: ['registry.npmjs.org', 'pypi.org'],
+        deniedDomains: ['example.com'],
+      },
+    });
+    expect(saved.applied?.settings).toEqual(basic);
+    expect(screen.getByRole('button', { name: 'Apply configuration' })).toBeEnabled();
+    // The expert editor shows the same configuration.
+    await click('button', 'Edit JSON');
+    expect(JSON.parse(jsonEditor().value).network.allowedDomains).toEqual([
+      'registry.npmjs.org',
+      'pypi.org',
+    ]);
+  });
+
+  it('reflects JSON edits in the fields and locks them while the JSON is invalid', async () => {
+    await show();
+    edit(JSON.stringify(restricted));
+    expect(field('Denied domains')).toHaveValue('example.com');
+    edit('{');
+    expect(field('Denied domains')).toBeDisabled();
+    expect(
+      screen.getByRole('switch', { name: 'Only allow the domains listed below' }),
+    ).toBeDisabled();
+    expect(screen.getByText('Fix the JSON to edit these fields.')).toBeInTheDocument();
+    await pauseTyping();
+    expect(updateSandbox).not.toHaveBeenCalled();
+  });
+
+  it('hides network restrictions while sandboxing is off', async () => {
+    saved.enabled = false;
+    await render0();
+    expect(screen.queryByRole('heading', { name: 'Network restrictions' })).toBeNull();
+    expect(
+      screen.queryByRole('switch', { name: 'Only allow the domains listed below' }),
+    ).toBeNull();
+    expect(screen.queryByRole('textbox', { name: 'Denied domains' })).toBeNull();
+    expect(
+      screen.getByText('Turn on sandboxing to configure network restrictions.'),
+    ).toBeInTheDocument();
+    await click('switch', 'Enable sandboxing for new runs');
+    expect(screen.getByRole('heading', { name: 'Network restrictions' })).toBeInTheDocument();
+  });
+
+  it('shows the allow list only when the strict switch is on or it already holds domains', async () => {
+    await render0();
+    expect(screen.queryByRole('textbox', { name: 'Allowed domains' })).toBeNull();
+    expect(field('Denied domains')).toBeInTheDocument();
+    await click('switch', 'Only allow the domains listed below');
+    fireEvent.change(field('Allowed domains'), { target: { value: 'registry.npmjs.org' } });
+    await click('switch', 'Only allow the domains listed below');
+    // Configured domains never disappear when the switch goes off again.
+    expect(field('Allowed domains')).toHaveValue('registry.npmjs.org');
+    expect(screen.getByText('Kept for when the switch above is turned on.')).toBeInTheDocument();
+  });
+
+  it('says why Apply configuration is disabled', async () => {
+    await show();
+    const apply = screen.getByRole('button', { name: 'Apply configuration' });
+    expect(apply).toBeDisabled();
+    expect(apply).toHaveAccessibleDescription('No changes to apply. Changes apply to new runs.');
+    edit('{');
+    expect(apply).toHaveAccessibleDescription('Fix the configuration to apply it.');
+    edit(JSON.stringify(restricted));
+    expect(apply).toBeEnabled();
+    expect(apply).toHaveAccessibleDescription(
+      'Changes apply to new runs. Running intents keep their settings.',
+    );
   });
 });

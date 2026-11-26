@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@/test/query';
 import userEvent from '@testing-library/user-event';
 
 const defaults = vi.fn();
@@ -231,5 +231,32 @@ describe('Bedrock IAM wizard', () => {
     expect(
       screen.getByRole('checkbox', { name: 'I already have an inference role' }),
     ).not.toBeChecked();
+  });
+
+  it('keeps optional and technical sections behind design-system disclosures', async () => {
+    const user = userEvent.setup();
+    render(<BedrockIamWizard scope="platform" onSubmit={vi.fn()} onClose={vi.fn()} />);
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Generate AWS setup' })).toBeEnabled(),
+    );
+    expect(document.querySelector('details')).toBeNull();
+    const externalId = screen.getByRole('button', { name: 'External ID (optional)' });
+    expect(externalId).toHaveAttribute('aria-expanded', 'false');
+    expect(
+      screen.queryByLabelText('External ID required by your AWS administrator'),
+    ).not.toBeInTheDocument();
+    await user.click(externalId);
+    expect(screen.getByLabelText('External ID required by your AWS administrator')).toBeVisible();
+
+    await user.click(screen.getByRole('button', { name: 'Generate AWS setup' }));
+    await screen.findByText('# inference account commands');
+    const policies = screen.getByRole('button', { name: 'Role and trust policies' });
+    expect(policies).toHaveAttribute('aria-expanded', 'false');
+    expect(
+      screen.queryByRole('button', { name: 'Copy Inference role trust policy' }),
+    ).not.toBeInTheDocument();
+    await user.click(policies);
+    expect(screen.getByRole('button', { name: 'Copy Inference role trust policy' })).toBeVisible();
+    expect(document.querySelector('details')).toBeNull();
   });
 });

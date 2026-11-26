@@ -90,6 +90,12 @@ describe('route prefetch execution', () => {
     expect(detailReads()).toHaveLength(1);
   });
 
+  it('same pathname with a new settings tab is a different target', () => {
+    prefetchHref('/admin?tab=agents', { user: admin, currentHref: '/admin?tab=users' });
+    expect(preload).toHaveBeenCalledTimes(1);
+    expect(apiGet).toHaveBeenCalledWith('/agents/settings', expect.anything());
+  });
+
   it('non-admin and closed sessions warm neither code nor data', () => {
     prefetchHref('/workflows');
     expect(preload).not.toHaveBeenCalled();

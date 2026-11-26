@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor } from '@/test/query';
 import userEvent from '@testing-library/user-event';
 
 const list = vi.fn();
@@ -21,6 +21,16 @@ vi.mock('@/services/aidlcReleases', async (importOriginal) => {
       setChannel: vi.fn(),
       clearChannel: vi.fn(),
     },
+  };
+});
+
+vi.mock('@/lib/settingsQueries', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/settingsQueries')>();
+  return {
+    ...actual,
+    aidlcReleasesQuery: () => ({ ...actual.aidlcReleasesQuery(), queryFn: () => list() }),
+    aidlcChannelsQuery: () => ({ ...actual.aidlcChannelsQuery(), queryFn: () => channels() }),
+    aidlcProfilesQuery: () => ({ ...actual.aidlcProfilesQuery(), queryFn: () => profiles() }),
   };
 });
 
@@ -87,8 +97,13 @@ describe('AidlcReleasesTab closure upgrades', () => {
     const user = userEvent.setup();
     render(<AidlcReleasesTab />);
     await userEvent.click(await screen.findByRole('button', { name: 'Manage version 2.9.0' }));
-    await userEvent.click(screen.getByText('Maintenance'));
 
+    // The upgrade is the one thing to do on a stale closure: it is answered
+    // first, not buried under Maintenance.
+    expect(screen.getByRole('button', { name: 'Maintenance' })).toHaveAttribute(
+      'aria-expanded',
+      'false',
+    );
     expect(screen.getByTestId(`release-stale-${RELEASE_ID}`)).toHaveTextContent(
       'importer revision 1',
     );
@@ -130,7 +145,6 @@ describe('AidlcReleasesTab closure upgrades', () => {
     const user = userEvent.setup();
     render(<AidlcReleasesTab />);
     await userEvent.click(await screen.findByRole('button', { name: 'Manage version 2.9.0' }));
-    await userEvent.click(screen.getByText('Maintenance'));
     await user.click(await screen.findByRole('button', { name: 'Upgrade closure for 2.9.0' }));
     await user.click(await screen.findByRole('button', { name: 'Cancel' }));
     expect(upgradeClosure).not.toHaveBeenCalled();
@@ -143,7 +157,8 @@ describe('AidlcReleasesTab closure upgrades', () => {
     });
     render(<AidlcReleasesTab />);
     await userEvent.click(await screen.findByRole('button', { name: 'Manage version 2.9.0' }));
-    await userEvent.click(screen.getByText('Maintenance'));
+    await userEvent.click(screen.getByRole('button', { name: 'Maintenance' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Advanced state and identifiers' }));
 
     expect(await screen.findByText('Supported versions')).toBeInTheDocument();
     expect(screen.queryByText(/stale closure/)).not.toBeInTheDocument();
@@ -154,7 +169,6 @@ describe('AidlcReleasesTab closure upgrades', () => {
     profiles.mockResolvedValue({ profiles: [profile({ published: false })] });
     render(<AidlcReleasesTab />);
     await userEvent.click(await screen.findByRole('button', { name: 'Manage version 2.9.0' }));
-    await userEvent.click(screen.getByText('Maintenance'));
 
     const button = await screen.findByRole('button', { name: 'Upgrade closure for 2.9.0' });
     expect(button).toBeDisabled();
@@ -172,7 +186,6 @@ describe('AidlcReleasesTab closure upgrades', () => {
     const user = userEvent.setup();
     render(<AidlcReleasesTab />);
     await userEvent.click(await screen.findByRole('button', { name: 'Manage version 2.9.0' }));
-    await userEvent.click(screen.getByText('Maintenance'));
 
     await user.click(await screen.findByRole('button', { name: 'Upgrade closure for 2.9.0' }));
     await user.click(await screen.findByRole('button', { name: 'Upgrade closure' }));

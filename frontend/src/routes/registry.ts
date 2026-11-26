@@ -13,7 +13,12 @@ import type { QueryKey, FetchQueryOptions as QueryOptions } from '@tanstack/reac
 import { knownQueryBytes, queryClient } from '@/lib/queryClient';
 import { intentDetailQuery, intentCompiledQuery } from '@/lib/intentEntry';
 import { projectIntentsQuery } from '@/hooks/useProjectsCache';
-import { personalCredentialsQuery } from '@/lib/settingsQueries';
+import {
+  ACCOUNT_SETTINGS_TARGET,
+  adminSettingsTarget,
+  settingsPrimary,
+} from '@/lib/settingsPrefetch';
+import { preloadSettingsTab } from '@/lib/settingsTabs';
 import { idleCandidates } from '@/lib/idleCandidates';
 import type { IntentDetail } from '@/services/intents';
 import { qk } from '@/lib/queryKeys';
@@ -45,6 +50,8 @@ export interface RouteEntry {
   heavy?: boolean | ((ctx: RouteCtx) => boolean);
   /** Likely next hrefs from this page, for idle warming. At most 3. */
   idleNext?: (ctx: RouteCtx) => string[];
+  /** Code the target needs beyond its page chunk (a settings tab), loaded with it. */
+  preloadMore?: (ctx: RouteCtx) => void;
   /** Pages rendered in this page's Outlet; `path` relative, '' for the index. Chunk only. */
   children?: readonly { path: string; page: RoutePage }[];
 }
@@ -106,12 +113,14 @@ export const APP_ROUTES: readonly RouteEntry[] = [
   {
     path: '/account/settings',
     page: pages.AccountSettings,
-    critical: () => [personalCredentialsQuery()],
+    critical: () => settingsPrimary(ACCOUNT_SETTINGS_TARGET),
   },
   {
     path: '/admin',
     page: pages.PlatformAdmin,
     requires: 'platformAdmin',
+    critical: (ctx) => settingsPrimary(adminSettingsTarget(ctx.search)),
+    preloadMore: (ctx) => preloadSettingsTab('admin', adminSettingsTarget(ctx.search).tab),
   },
   {
     path: '/observability',

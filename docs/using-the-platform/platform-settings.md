@@ -4,7 +4,7 @@ The **Admin** page holds all platform-wide settings: users, agents, source contr
 
 The page is organized into tabs.
 
-A read-only **Deployment** strip sits above the tabs, showing the canonical application URL, environment, and region. The hostname it reports is the one the backend puts in its OAuth redirect URIs, so it is what every provider's callback URL must match. If you are browsing a hostname other than the canonical one — a deployment with a custom domain still answers on the CloudFront domain and on every alias — the strip says so, because the callback URLs shown further down deliberately use the canonical hostname rather than the one in the address bar.
+A read-only **Deployment** chip next to the page title shows the environment and region; hover it to see the canonical application URL. The chip is hidden when the deployment reports neither. The canonical hostname is the one the backend puts in its OAuth redirect URIs, so it is what every provider's callback URL must match, and the OAuth app forms on the **Source Control** and **Trackers** tabs build their callback URLs from it. If you are browsing a hostname other than the canonical one — a deployment with a custom domain still answers on the CloudFront domain and on every alias — the form for an OAuth app you are setting up warns you beside its callback URL, because that URL deliberately uses the canonical hostname rather than the one in the address bar. Forms for apps whose credentials are already stored don't repeat the warning.
 
 The hostname itself is not editable here. It is set by the `app_domain` Terraform variable, and changing it needs a certificate, a CloudFront update, and a frontend rebuild. See [Setup → Custom domain](../getting-started/setup.md#custom-domain).
 
