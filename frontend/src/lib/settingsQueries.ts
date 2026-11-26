@@ -2,7 +2,12 @@ import { api } from '@/services/api';
 import { queryOptions, type QueryFunctionContext, type QueryKey } from '@tanstack/react-query';
 import { qk } from './queryKeys';
 import type { AdminUser } from '@/services/adminUsers';
-import type { AgentCredentialStatus, SpaceAgentCredentialStatus } from '@/services/agents';
+import type {
+  AgentCredentialStatus,
+  AgentSettings,
+  SpaceAgentCredentialStatus,
+} from '@/services/agents';
+import type { AidlcRelease, RegistrableProfile, ReleaseChannels } from '@/services/aidlcReleases';
 import type { CodeCommitAdminConfig } from '@/services/codecommit';
 import type {
   DefaultEnvironment,
@@ -16,8 +21,10 @@ import type { TrackerMigrationStatus } from '@/services/projects';
 import type { ProjectSourceControlStatus } from '@/services/sourceControl';
 import type { TrackerConnection, TrackerProviderStatus } from '@/services/trackers';
 
-const SETTINGS_STALE_MS = 30_000;
+export const SETTINGS_STALE_MS = 30_000;
 const PROVIDER_CONFIG_STALE_MS = 60_000;
+// Slow to compute (seconds) and changes only on deploy or registration.
+const AIDLC_PROFILES_STALE_MS = 10 * 60_000;
 
 const get =
   <T>(path: string) =>
@@ -30,6 +37,9 @@ const summary = <T>(queryKey: QueryKey, path: string, staleTime = SETTINGS_STALE
 // ── Platform ──
 
 export const adminUsersQuery = () => summary<AdminUser[]>(qk.adminUsers(), '/admin/users');
+
+export const agentsSettingsQuery = () =>
+  summary<AgentSettings>(qk.agentsSettings(), '/agents/settings');
 
 export const trackerProvidersQuery = () =>
   summary<TrackerProviderStatus[]>(
@@ -91,6 +101,27 @@ export const toolsQuery = (publishedOnly = false) =>
     qk.tools(publishedOnly),
     `/tools${publishedOnly ? '?published=true' : ''}`,
   );
+
+export interface AidlcReleaseList {
+  releases: AidlcRelease[];
+  currentImporterRevision?: number;
+}
+
+export const aidlcReleasesQuery = () =>
+  summary<AidlcReleaseList>(qk.aidlcReleases(), '/aidlc-releases');
+
+export const aidlcChannelsQuery = () =>
+  summary<ReleaseChannels>(qk.aidlcChannels(), '/aidlc-release-channels');
+
+export const aidlcProfilesQuery = () =>
+  queryOptions({
+    ...summary<{ profiles: RegistrableProfile[] }>(
+      qk.aidlcProfiles(),
+      '/aidlc-release-profiles',
+      AIDLC_PROFILES_STALE_MS,
+    ),
+    gcTime: AIDLC_PROFILES_STALE_MS,
+  });
 
 // ── Space ──
 

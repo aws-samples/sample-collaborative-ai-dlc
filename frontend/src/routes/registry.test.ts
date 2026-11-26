@@ -44,9 +44,15 @@ import {
   blockQuery,
   blockScriptQuery,
   blocksQuery,
+  workflowCompiledQuery,
   workflowDetailQuery,
   workflowsListQuery,
 } from '@/lib/authoringQueries';
+import {
+  aidlcChannelsQuery,
+  personalCredentialsQuery,
+  trackerProvidersQuery,
+} from '@/lib/settingsQueries';
 import { qk } from '@/lib/queryKeys';
 import { trackerIssuesFirstPageQuery } from '@/services/trackers';
 import type { QueryKey } from '@/lib/queryClient';
@@ -223,7 +229,9 @@ describe('route descriptors use the page factories', () => {
       '/space/p1/intent/i1/graph',
       [intentDetailQuery('p1', 'i1').queryKey, intentGraphQuery('p1', 'i1').queryKey],
     ],
-    ['/workflows', [workflowsListQuery().queryKey]],
+    ['/workflows', [workflowsListQuery().queryKey, aidlcChannelsQuery().queryKey]],
+    ['/account/settings', [personalCredentialsQuery().queryKey]],
+    ['/admin?tab=trackers', [trackerProvidersQuery().queryKey]],
     [
       '/workflows/w1',
       [
@@ -261,6 +269,46 @@ describe('route descriptors use the page factories', () => {
     );
     expect(route.entry.dependent!(ctxFor(href), [[{ id: 'p1', trackers: [] }]])).toEqual([]);
     expect(route.entry.dependent!(ctxFor(href), [undefined])).toEqual([]);
+  });
+
+  it('warms the compiled view over the release the composer will compile over', () => {
+    const keysFor = (href: string, workflow: unknown, cached?: Record<string, unknown>) =>
+      resolveRoute(href)!.entry.dependent!(ctxFor(href, cached), [workflow]).map(
+        (query) => query.queryKey,
+      );
+    const channels = (over: Record<string, unknown>) => ({
+      [JSON.stringify(qk.aidlcChannels())]: {
+        stable: null,
+        candidate: null,
+        preview: null,
+        ...over,
+      },
+    });
+    const draft = { id: 'w1', readOnly: false };
+
+    expect(keysFor('/workflows/w1', undefined)).toEqual([]);
+    expect(keysFor('/workflows/w1', { id: 'w1', readOnly: true })).toEqual([
+      workflowCompiledQuery('w1', null).queryKey,
+    ]);
+    expect(keysFor('/workflows/w1?libraryRelease=aidlc:2', draft)).toEqual([
+      workflowCompiledQuery('w1', 'aidlc:2', { explicit: true }).queryKey,
+    ]);
+    // The stable release is only known once the channels are cached.
+    expect(keysFor('/workflows/w1', draft)).toEqual([]);
+    expect(
+      keysFor(
+        '/workflows/w1',
+        draft,
+        channels({ pinningEnabled: true, stable: { releaseId: 'aidlc:3' } }),
+      ),
+    ).toEqual([workflowCompiledQuery('w1', 'aidlc:3').queryKey]);
+    expect(
+      keysFor(
+        '/workflows/w1',
+        draft,
+        channels({ pinningEnabled: false, stable: { releaseId: 'aidlc:3' } }),
+      ),
+    ).toEqual([workflowCompiledQuery('w1', null).queryKey]);
   });
 
   it('marks the graph page heavy', () => {

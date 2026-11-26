@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen } from '@/test/query';
 import { TierModelsSection } from './TierModelsSection';
 import { UNPRICED_MODEL_NOTE } from './UnpricedModelNote';
 
@@ -35,10 +35,8 @@ describe('TierModelsSection', () => {
     );
     expect(screen.queryByTestId('admin-tier-model-balanced-codex-unpriced')).toBeNull();
     expect(screen.queryByTestId('admin-tier-model-templated-codex-unpriced')).toBeNull();
-    // The option keeps the name the catalogue gave it.
-    expect(screen.getByTestId('admin-tier-model-judgment-codex')).toHaveTextContent(
-      /^openai\.gpt-7-nova$/,
-    );
+    // The cell shows the human model name (CF20).
+    expect(screen.getByTestId('admin-tier-model-judgment-codex')).toHaveTextContent(/^GPT-7 Nova$/);
   });
 
   it('says once per CLI when its list is the last one read, not the current one', () => {
@@ -54,5 +52,19 @@ describe('TierModelsSection', () => {
     renderSection({});
 
     expect(screen.queryByTestId('admin-tier-model-source-codex')).toBeNull();
+  });
+
+  it('names columns by CLI, keeps row descriptions at the 11 px floor and inherits with one wording', () => {
+    renderSection({}, { inheritedModels: { codex: 'openai.gpt-6.1-terra' } });
+
+    expect(screen.getByRole('columnheader', { name: /Codex/ })).toBeInTheDocument();
+    expect(screen.getByTestId('admin-tier-model-judgment-codex')).toHaveTextContent(
+      'Default · GPT-6.1 Terra',
+    );
+    expect(screen.getByTestId('admin-tier-model-judgment-claude')).toHaveAttribute(
+      'placeholder',
+      'Default · CLI built-in',
+    );
+    expect(document.querySelector('[class*="text-[10px]"]')).toBeNull();
   });
 });

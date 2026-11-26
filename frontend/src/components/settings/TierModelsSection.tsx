@@ -10,8 +10,12 @@
 // though saved fallback values keep resolving in the backend.
 //
 // Every unset cell shows what it actually inherits (the caller passes the
-// effective per-CLI defaults) instead of a bare "Not set".
+// effective per-CLI defaults) with the same "Default · …" wording as the
+// per-CLI pickers, and every model is named for people (displayModel) with
+// its raw id one glance away inside the option.
 
+import * as SelectPrimitive from '@radix-ui/react-select';
+import { Check } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import {
   Select,
@@ -23,12 +27,16 @@ import {
 import type { AgentModel, ModelListSources } from '@/services/agents';
 import type { CliModels, RuntimeModelCli, TierModels, TierModelRow } from '@/services/projects';
 import { AGENT_CLIS, AGENT_CLI_METADATA } from '@/lib/agentCli';
+import { displayModel } from '@/lib/displayNames';
 import { UnpricedModelNote } from '@/components/settings/UnpricedModelNote';
 import { CachedModelListNote } from '@/components/settings/CachedModelListNote';
 
 // Radix Select can't hold an empty-string value, so the "unset" choice carries
 // this sentinel; it maps back to '' (cleared) on change.
-const MODEL_DEFAULT_SENTINEL = '__default__';
+export const MODEL_DEFAULT_SENTINEL = '__default__';
+
+/** What an unset per-CLI default resolves to. */
+export const CLI_BUILT_IN_LABEL = 'CLI built-in';
 
 // The rows the editor exposes (fallback is legacy-only, see header).
 export const TIER_MODEL_ROWS: { row: TierModelRow; label: string; description: string }[] = [
@@ -55,6 +63,54 @@ export function canonicalTierModels(models: TierModels = {}): TierModels {
   }, {});
 }
 
+/**
+ * Human name for a model id: displayModel when it knows the id, otherwise the
+ * catalogue's own name, otherwise the id itself.
+ */
+export function modelLabel(id: string, name?: string): string {
+  const display = displayModel(id);
+  if (display !== id) return display;
+  return name?.trim() || id;
+}
+
+/** "Default · Claude Sonnet 4.6" / "Default · CLI built-in" — the one wording for an inherited value. */
+export function defaultLabel(inherited?: string): string {
+  return `Default · ${inherited ? modelLabel(inherited) : CLI_BUILT_IN_LABEL}`;
+}
+
+/**
+ * A model choice: the human name is the option text (what the trigger shows);
+ * the raw id stays visible in the list for people who need it. Composed on the
+ * Radix primitive because ui/select's SelectItem puts every child in ItemText.
+ */
+export function ModelSelectItem({ model }: { model: AgentModel }) {
+  const label = modelLabel(model.id, model.name);
+  return (
+    <SelectPrimitive.Item
+      value={model.id}
+      className="relative flex w-full cursor-default select-none items-center gap-2 rounded-sm py-1.5 pl-8 pr-2 text-sm outline-none focus:bg-accent focus:text-accent-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50"
+    >
+      <span className="absolute left-2 flex h-3.5 w-3.5 items-center justify-center">
+        <SelectPrimitive.ItemIndicator>
+          <Check className="h-4 w-4" />
+        </SelectPrimitive.ItemIndicator>
+      </span>
+      <SelectPrimitive.ItemText>{label}</SelectPrimitive.ItemText>
+      {label !== model.id && (
+        <span className="min-w-0 truncate font-mono text-2xs text-muted-foreground">
+          {model.id}
+        </span>
+      )}
+    </SelectPrimitive.Item>
+  );
+}
+
+/** Options for a saved id the list does not carry: keeps the selection visible. */
+export function withSavedOption(options: AgentModel[], current: string): AgentModel[] {
+  if (!current || options.some((option) => option.id === current)) return options;
+  return [{ id: current, name: current }, ...options];
+}
+
 interface Props {
   value: TierModels;
   onChange: (next: TierModels) => void;
@@ -69,14 +125,6 @@ interface Props {
    *  models, for the project card merged with the global tier config). */
   inheritedModels?: CliModels;
 }
-
-// Short display name for an inherited model id (the id's last path segment,
-// truncated) so the placeholder stays readable inside a narrow cell.
-const inheritLabel = (model?: string) => {
-  if (!model) return 'Default';
-  const short = model.split('/').pop() ?? model;
-  return `Default (${short.length > 28 ? `${short.slice(0, 27)}…` : short})`;
-};
 
 export function TierModelsSection({
   value,
@@ -94,16 +142,22 @@ export function TierModelsSection({
 
   return (
     <div className="overflow-x-auto">
-      <table className="w-full border-separate border-spacing-y-1.5">
+      <table className="w-full min-w-[640px] border-separate border-spacing-y-1.5">
         <thead>
           <tr>
-            <th className="w-40 pr-3 text-left text-[11px] font-medium text-muted-foreground" />
+            <th
+              scope="col"
+              className="w-44 pr-3 text-left text-2xs font-medium text-muted-foreground"
+            >
+              <span className="sr-only">Tier</span>
+            </th>
             {AGENT_CLIS.map((cli) => (
               <th
                 key={cli}
-                className="pr-2 text-left text-[11px] font-medium text-muted-foreground"
+                scope="col"
+                className="pr-2 text-left text-2xs font-medium text-muted-foreground"
               >
-                {AGENT_CLI_METADATA[cli].modelLabel}
+                {AGENT_CLI_METADATA[cli].label}
                 <CachedModelListNote
                   source={modelSources[cli]}
                   short
@@ -118,20 +172,16 @@ export function TierModelsSection({
             <tr key={row}>
               <td className="pr-3 align-middle">
                 <span className="text-xs font-semibold text-foreground">{label}</span>
-                <span className="block text-[10px] leading-tight text-muted-foreground">
+                <span className="block text-2xs leading-tight text-muted-foreground">
                   {description}
                 </span>
               </td>
               {AGENT_CLIS.map((cli) => {
                 const options = modelOptions[cli] ?? [];
                 const current = value[row]?.[cli] || '';
-                const optionIds = new Set(options.map((o) => o.id));
-                const extraOption: AgentModel[] =
-                  current && !optionIds.has(current)
-                    ? [{ id: current, name: `${current} (custom)` }]
-                    : [];
                 const cellId = `${idPrefix}-tier-model-${row}-${cli}`;
-                const placeholder = inheritLabel(inheritedModels[cli]);
+                const placeholder = defaultLabel(inheritedModels[cli]);
+                const accessibleName = `${label} · ${AGENT_CLI_METADATA[cli].label}`;
                 return (
                   <td key={cli} className="pr-2 align-middle">
                     {modelsLoaded && options.length > 0 ? (
@@ -145,29 +195,41 @@ export function TierModelsSection({
                         <SelectTrigger
                           id={cellId}
                           data-testid={cellId}
+                          aria-label={accessibleName}
                           className="h-8 text-xs disabled:cursor-default"
                         >
                           <SelectValue placeholder={placeholder} />
                         </SelectTrigger>
                         <SelectContent>
                           <SelectItem value={MODEL_DEFAULT_SENTINEL}>{placeholder}</SelectItem>
-                          {[...extraOption, ...options].map((m) => (
-                            <SelectItem key={m.id} value={m.id}>
-                              <span className="font-mono text-xs">{m.name}</span>
-                            </SelectItem>
+                          {withSavedOption(options, current).map((m) => (
+                            <ModelSelectItem key={m.id} model={m} />
                           ))}
                         </SelectContent>
                       </Select>
                     ) : (
-                      <Input
-                        id={cellId}
-                        data-testid={cellId}
-                        value={current}
-                        onChange={(e) => setCell(row, cli, e.target.value)}
-                        placeholder={placeholder}
-                        className="h-8 font-mono text-xs"
-                        disabled={disabled}
-                      />
+                      <>
+                        <Input
+                          id={cellId}
+                          data-testid={cellId}
+                          aria-label={accessibleName}
+                          value={current}
+                          onChange={(e) => setCell(row, cli, e.target.value)}
+                          placeholder={placeholder}
+                          className="h-8 font-mono text-xs"
+                          disabled={disabled}
+                          aria-describedby={
+                            current && modelLabel(current) !== current
+                              ? `${cellId}-reads-as`
+                              : undefined
+                          }
+                        />
+                        {current && modelLabel(current) !== current && (
+                          <p id={`${cellId}-reads-as`} className="text-2xs text-muted-foreground">
+                            Reads as {modelLabel(current)}
+                          </p>
+                        )}
+                      </>
                     )}
                     <UnpricedModelNote
                       options={options}

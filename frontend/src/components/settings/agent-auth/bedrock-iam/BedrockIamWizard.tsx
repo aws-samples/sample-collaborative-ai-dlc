@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { CheckCircle2, Copy, Download, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { Disclosure } from '@/components/ui/disclosure';
 import { Input } from '@/components/ui/input';
 import {
   Dialog,
@@ -228,11 +229,12 @@ export function BedrockIamWizard({
                 deployment.
               </p>
             )}
-            <details className="text-sm">
-              <summary className="cursor-pointer text-muted-foreground">
-                External ID (optional)
-              </summary>
-              <label className="mt-3 block space-y-1">
+            <Disclosure
+              variant="inline"
+              title="External ID (optional)"
+              defaultOpen={Boolean(externalId)}
+            >
+              <label className="block space-y-1 text-sm">
                 External ID required by your AWS administrator
                 <Input
                   value={externalId}
@@ -240,7 +242,7 @@ export function BedrockIamWizard({
                   disabled={busy}
                 />
               </label>
-            </details>
+            </Disclosure>
           </div>
         )}
         {step === 1 && setup && (
@@ -260,11 +262,8 @@ export function BedrockIamWizard({
               'bedrock-application-setup.sh',
               setup.applicationCommands,
             )}
-            <details>
-              <summary className="cursor-pointer text-sm font-medium">
-                Role and trust policies
-              </summary>
-              <div className="mt-3 space-y-3">
+            <Disclosure variant="row" title="Role and trust policies">
+              <div className="space-y-3">
                 {codePanel(
                   'Inference role trust policy',
                   'bedrock-trust-policy.json',
@@ -281,7 +280,7 @@ export function BedrockIamWizard({
                   JSON.stringify(setup.assumeRolePolicy, null, 2),
                 )}
               </div>
-            </details>
+            </Disclosure>
           </div>
         )}
         {step === 2 && setup && (
@@ -325,7 +324,7 @@ export function BedrockIamWizard({
               </p>
             )}
             {verified && (
-              <p role="status" className="flex items-start gap-2 text-sm text-emerald-600">
+              <p role="status" className="flex items-start gap-2 text-sm text-agent-success-fg">
                 <CheckCircle2 className="h-4 w-4 shrink-0" />
                 Role connected; {modelCount} Claude inference profiles found. Model invocation
                 permissions and Codex model availability are checked when used.
@@ -387,11 +386,8 @@ export function BedrockIamWizard({
                         administrator can also use the policies below to add the missing access.
                       </p>
                     )}
-                    <details>
-                      <summary className="cursor-pointer text-sm font-medium">
-                        Required permissions for this deployment
-                      </summary>
-                      <p className="my-3 text-sm text-muted-foreground">
+                    <Disclosure variant="row" title="Required permissions for this deployment">
+                      <p className="mb-3 text-sm text-muted-foreground">
                         These describe this deployment&apos;s access. Add them to the role&apos;s
                         existing permissions, keeping its other trust relationships and policies.
                       </p>
@@ -412,7 +408,7 @@ export function BedrockIamWizard({
                           JSON.stringify(setup.assumeRolePolicy, null, 2),
                         )}
                       </div>
-                    </details>
+                    </Disclosure>
                   </section>
                 )}
               </div>

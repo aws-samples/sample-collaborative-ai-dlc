@@ -111,5 +111,8 @@ export const qk = {
   // ['tools'] covers both lists.
   toolLists: () => ['tools'] as const,
   tools: (publishedOnly: boolean) => ['tools', publishedOnly] as const,
+  aidlcReleases: () => ['aidlc', 'releases'] as const,
+  aidlcChannels: () => ['aidlc', 'channels'] as const,
+  aidlcProfiles: () => ['aidlc', 'profiles'] as const,
   // --- end settings ---
 } satisfies Record<string, (...args: never[]) => QueryKey>;

@@ -14,18 +14,26 @@ import { knownQueryBytes, queryClient } from '@/lib/queryClient';
 import { intentDetailQuery, intentCompiledQuery } from '@/lib/intentEntry';
 import { intentGraphQuery } from '@/hooks/useIntentGraph';
 import { projectIntentsQuery, projectsQuery } from '@/hooks/useProjectsCache';
-import { personalCredentialsQuery } from '@/lib/settingsQueries';
+import { aidlcChannelsQuery } from '@/lib/settingsQueries';
+import {
+  ACCOUNT_SETTINGS_TARGET,
+  adminSettingsTarget,
+  settingsPrimary,
+} from '@/lib/settingsPrefetch';
+import { preloadSettingsTab } from '@/lib/settingsTabs';
 import { idleCandidates } from '@/lib/idleCandidates';
 import {
   blockBodyQuery,
   blockQuery,
   blockScriptQuery,
   blocksQuery,
+  workflowCompiledQuery,
   workflowDetailQuery,
   workflowsListQuery,
 } from '@/lib/authoringQueries';
 import { BLOCK_TYPES, type Block, type BlockType } from '@/services/blocks';
-import type { WorkflowSummary } from '@/services/workflows';
+import type { Workflow, WorkflowSummary } from '@/services/workflows';
+import type { ReleaseChannels } from '@/services/aidlcReleases';
 import type { IntentDetail } from '@/services/intents';
 import type { Project } from '@/services/projects';
 import { trackerIssuesFirstPageQuery } from '@/services/trackers';
@@ -58,6 +66,8 @@ export interface RouteEntry {
   heavy?: boolean | ((ctx: RouteCtx) => boolean);
   /** Likely next hrefs from this page, for idle warming. At most 3. */
   idleNext?: (ctx: RouteCtx) => string[];
+  /** Code the target needs beyond its page chunk (a settings tab), loaded with it. */
+  preloadMore?: (ctx: RouteCtx) => void;
   /** Pages rendered in this page's Outlet; `path` relative, '' for the index. Chunk only. */
   children?: readonly { path: string; page: RoutePage }[];
 }
@@ -67,6 +77,22 @@ const param = (ctx: RouteCtx, name: string): string => ctx.params[name] ?? '';
 const blockType = (ctx: RouteCtx): BlockType | null => {
   const type = ctx.params.type ?? 'stage';
   return (BLOCK_TYPES as readonly string[]).includes(type) ? (type as BlockType) : null;
+};
+
+// The library release the composer compiles over (loadWorkflowLibraryRelease):
+// none for a SYSTEM workflow, the selected version, else the stable release
+// when pinning is on. Undefined while the channels are not cached yet.
+const composerRelease = (
+  ctx: RouteCtx,
+  workflow: Workflow,
+): { releaseId: string | null; explicit: boolean } | undefined => {
+  if (workflow.readOnly) return { releaseId: null, explicit: false };
+  const selected = ctx.search.get('libraryRelease');
+  if (selected) return { releaseId: selected, explicit: true };
+  const channels = ctx.peek<ReleaseChannels>(qk.aidlcChannels());
+  if (!channels) return undefined;
+  const stable = channels.pinningEnabled === true ? channels.stable?.releaseId : null;
+  return { releaseId: stable ?? null, explicit: false };
 };
 
 const blockEditorPath = (type: BlockType, block: Pick<Block, 'id'>) =>
@@ -113,12 +139,14 @@ export const APP_ROUTES: readonly RouteEntry[] = [
   {
     path: '/account/settings',
     page: pages.AccountSettings,
-    critical: () => [personalCredentialsQuery()],
+    critical: () => settingsPrimary(ACCOUNT_SETTINGS_TARGET),
   },
   {
     path: '/admin',
     page: pages.PlatformAdmin,
     requires: 'platformAdmin',
+    critical: (ctx) => settingsPrimary(adminSettingsTarget(ctx.search)),
+    preloadMore: (ctx) => preloadSettingsTab('admin', adminSettingsTarget(ctx.search).tab),
   },
   {
     path: '/observability',
@@ -178,7 +206,7 @@ export const APP_ROUTES: readonly RouteEntry[] = [
     path: '/workflows',
     page: pages.WorkflowList,
     requires: 'platformAdmin',
-    critical: () => [workflowsListQuery()],
+    critical: () => [workflowsListQuery(), aidlcChannelsQuery()],
     idleNext: (ctx) => {
       const first = ctx.peek<WorkflowSummary[]>(qk.workflows())?.[0];
       return first ? [`/workflows/${first.id}`] : [];
@@ -193,6 +221,19 @@ export const APP_ROUTES: readonly RouteEntry[] = [
       blocksQuery('stage'),
       blocksQuery('scope'),
     ],
+    // ~2 s server compile: warmed on hover/focus intent and on press, like the
+    // intent pages' compile, never at idle.
+    dependent: (ctx, [workflow]) => {
+      if (!workflow) return [];
+      const release = composerRelease(ctx, workflow as Workflow);
+      return release
+        ? [
+            workflowCompiledQuery(param(ctx, 'workflowId'), release.releaseId, {
+              explicit: release.explicit,
+            }),
+          ]
+        : [];
+    },
   },
   {
     path: '/space/:projectId',
