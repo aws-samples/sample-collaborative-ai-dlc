@@ -1,8 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, act, fireEvent } from '@testing-library/react';
+import { render, screen, act, fireEvent } from '@/test/query';
+import userEvent from '@testing-library/user-event';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { GraphCanvas } from './GraphCanvas';
 import type { GraphNode, GraphEdge } from '@/services/sprintGraph';
+import { MIN_READABLE_CARD_W, NODE_W } from './graphTypes';
 
 const NODES: GraphNode[] = [
   { id: 'n1', type: 'Intent', label: 'Alpha' },
@@ -17,9 +19,25 @@ const EDGES: GraphEdge[] = [
 
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
+  // The toolbar reads a desktop media query; jsdom has no matchMedia.
+  Object.defineProperty(window, 'matchMedia', {
+    writable: true,
+    configurable: true,
+    value: vi.fn().mockImplementation((query: string) => ({
+      matches: query.includes('min-width'),
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })),
+  });
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
@@ -37,6 +55,286 @@ async function renderCanvas() {
   });
   return result!;
 }
+
+function touchPointer(id: number, x: number, y: number) {
+  return { pointerId: id, pointerType: 'touch', button: 0, clientX: x, clientY: y };
+}
+
+describe('GraphCanvas dense graph camera', () => {
+  it('opens a large graph around the intent and preserves fit-to-content for the whole map', async () => {
+    const nodes: GraphNode[] = [
+      { id: 'intent-root', type: 'Intent', label: 'Intent' },
+      ...Array.from({ length: 187 }, (_, index) => ({
+        id: `record-${index}`,
+        type: 'Artifact',
+        label: `Record ${index}`,
+      })),
+    ];
+    const edges: GraphEdge[] = nodes.slice(1).map((node) => ({
+      source: 'intent-root',
+      target: node.id,
+      label: 'CONTAINS',
+    }));
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.classList.contains('flex-1') && this.classList.contains('relative')) {
+        return {
+          x: 0,
+          y: 0,
+          left: 0,
+          top: 0,
+          width: 1000,
+          height: 650,
+          right: 1000,
+          bottom: 650,
+          toJSON: () => ({}),
+        } as DOMRect;
+      }
+      return originalRect.call(this);
+    });
+    let result: ReturnType<typeof render>;
+    await act(async () => {
+      result = render(
+        <TooltipProvider>
+          <GraphCanvas nodes={nodes} edges={edges} />
+        </TooltipProvider>,
+      );
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(16);
+    });
+
+    const svg = result!.container.querySelector(
+      '[aria-label="Knowledge graph with 188 visible nodes"]',
+    ) as SVGSVGElement;
+    expect(svg).not.toBeNull();
+    const initial = svg.getAttribute('viewBox')!.split(' ').map(Number);
+    expect(initial[0] + initial[2] / 2).toBeCloseTo(0);
+    expect(initial[1] + initial[3] / 2).toBeCloseTo(0);
+    expect(initial[2]).toBeLessThan(1200);
+
+    await act(async () => {
+      const zoomIn = screen.getByRole('button', { name: 'Zoom in' });
+      for (let index = 0; index < 6; index++) fireEvent.click(zoomIn);
+    });
+    await act(async () => {
+      const root = screen.getByRole('button', { name: 'Intent: Intent' });
+      root.focus();
+      fireEvent.keyDown(root, { key: 'ArrowRight' });
+    });
+    const nextNode = screen.getByRole('button', { name: 'Artifact: Record 0' });
+    expect(nextNode).toHaveFocus();
+    const focusedNode = nextNode.getAttribute('transform')!.match(/translate\(([^,]+), ([^)]+)\)/)!;
+    const focusedView = svg.getAttribute('viewBox')!.split(' ').map(Number);
+    expect(focusedView[0] + focusedView[2] / 2).toBeCloseTo(Number(focusedNode[1]));
+    expect(focusedView[1] + focusedView[3] / 2).toBeCloseTo(Number(focusedNode[2]));
+
+    await act(async () => {
+      screen.getByRole('button', { name: 'Fit to content' }).click();
+    });
+    const fitted = svg.getAttribute('viewBox')!.split(' ').map(Number);
+    expect(fitted[2]).toBeGreaterThan(initial[2] * 2);
+  });
+});
+
+describe('GraphCanvas touch navigation', () => {
+  it('starts small mobile graphs at a readable card scale', async () => {
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.classList.contains('flex-1') && this.classList.contains('relative')) {
+        return {
+          x: 0,
+          y: 0,
+          left: 0,
+          top: 0,
+          width: 390,
+          height: 700,
+          right: 390,
+          bottom: 700,
+          toJSON: () => ({}),
+        } as DOMRect;
+      }
+      return originalRect.call(this);
+    });
+    const { container } = await renderCanvas();
+    const svg = container.querySelector('svg[role="group"]') as SVGSVGElement;
+    const viewBox = svg.getAttribute('viewBox')!.split(' ').map(Number);
+    expect((NODE_W * 390) / viewBox[2]).toBeGreaterThanOrEqual(MIN_READABLE_CARD_W);
+  });
+
+  it('fits a focused mobile map to the width: every card readable and inside the canvas', async () => {
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.classList.contains('flex-1') && this.classList.contains('relative')) {
+        return {
+          x: 0,
+          y: 0,
+          left: 0,
+          top: 0,
+          width: 390,
+          height: 560,
+          right: 390,
+          bottom: 560,
+          toJSON: () => ({}),
+        } as DOMRect;
+      }
+      return originalRect.call(this);
+    });
+    const nodes: GraphNode[] = [
+      { id: 'intent', type: 'Intent', label: 'Show cart item count badge in the store header' },
+      ...[
+        'Bolt Plan',
+        'Architecture',
+        'Architecture Decisions',
+        'Build vs Buy',
+        'A11y',
+        'API',
+        'Q',
+      ].map((label, index) => ({ id: `a-${index}`, type: 'Artifact', label })),
+    ];
+    const edges: GraphEdge[] = nodes
+      .slice(1)
+      .map((node) => ({ source: 'intent', target: node.id, label: 'CONTAINS' }));
+    let result: ReturnType<typeof render>;
+    await act(async () => {
+      result = render(
+        <TooltipProvider>
+          <GraphCanvas nodes={nodes} edges={edges} />
+        </TooltipProvider>,
+      );
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(16);
+    });
+    const svg = result!.container.querySelector('svg[role="group"]') as SVGSVGElement;
+    const [vx, vy, vw, vh] = svg.getAttribute('viewBox')!.split(' ').map(Number);
+    const scale = 390 / vw;
+    expect(NODE_W * scale).toBeGreaterThanOrEqual(MIN_READABLE_CARD_W);
+    const cards = [...svg.querySelectorAll<SVGGElement>('g[role="button"]')];
+    expect(cards).toHaveLength(8);
+    for (const card of cards) {
+      const [, x, y] = card
+        .getAttribute('transform')!
+        .match(/translate\(([^,]+), ([^)]+)\)/)!
+        .map(Number);
+      expect(
+        (x - NODE_W / 2 - vx) * scale,
+        card.getAttribute('aria-label')!,
+      ).toBeGreaterThanOrEqual(0);
+      expect((x + NODE_W / 2 - vx) * scale, card.getAttribute('aria-label')!).toBeLessThanOrEqual(
+        390,
+      );
+      expect((y - 28 - vy) * scale).toBeGreaterThanOrEqual(0);
+      expect((y + 28 - vy) * scale).toBeLessThanOrEqual(vh * scale);
+    }
+  });
+
+  it('pans with one finger on the canvas and leaves a node tap available to inspect', async () => {
+    const { container } = await renderCanvas();
+    const svg = container.querySelector('svg[role="group"]') as SVGSVGElement;
+    Object.defineProperty(svg, 'clientWidth', { configurable: true, value: 390 });
+    Object.defineProperty(svg, 'clientHeight', { configurable: true, value: 600 });
+    const before = svg.getAttribute('viewBox')!.split(' ').map(Number);
+
+    fireEvent.pointerDown(svg, touchPointer(1, 100, 100));
+    fireEvent.pointerMove(svg, touchPointer(1, 140, 130));
+    fireEvent.pointerUp(svg, touchPointer(1, 140, 130));
+    const after = svg.getAttribute('viewBox')!.split(' ').map(Number);
+    expect(after[0]).not.toBe(before[0]);
+    expect(after[1]).not.toBe(before[1]);
+
+    const beta = screen.getByRole('button', { name: 'Artifact: Beta' });
+    fireEvent.pointerDown(beta, touchPointer(2, 200, 200));
+    fireEvent.pointerUp(beta, touchPointer(2, 200, 200));
+    fireEvent.click(beta);
+    expect(screen.getByRole('region', { name: 'Artifact details' })).toBeInTheDocument();
+  });
+
+  it('does not open a node inspector after a touch drag starts on that node', async () => {
+    const { container } = await renderCanvas();
+    const svg = container.querySelector('svg[role="group"]') as SVGSVGElement;
+    Object.defineProperty(svg, 'clientWidth', { configurable: true, value: 390 });
+    Object.defineProperty(svg, 'clientHeight', { configurable: true, value: 600 });
+    const beta = screen.getByRole('button', { name: 'Artifact: Beta' });
+    fireEvent.pointerDown(beta, touchPointer(3, 200, 200));
+    fireEvent.pointerMove(svg, touchPointer(3, 250, 230));
+    fireEvent.pointerUp(svg, touchPointer(3, 250, 230));
+    fireEvent.click(beta);
+    expect(screen.queryByRole('region', { name: 'Artifact details' })).not.toBeInTheDocument();
+  });
+
+  it('keeps mouse background panning and suppresses a mouse drag click', async () => {
+    vi.spyOn(SVGSVGElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      width: 390,
+      height: 600,
+      right: 390,
+      bottom: 600,
+      toJSON: () => ({}),
+    } as DOMRect);
+    const { container } = await renderCanvas();
+    const svg = container.querySelector('svg[role="group"]') as SVGSVGElement;
+    const before = svg.getAttribute('viewBox')!.split(' ').map(Number);
+    fireEvent.pointerDown(svg, {
+      pointerId: 4,
+      pointerType: 'mouse',
+      button: 0,
+      clientX: 100,
+      clientY: 100,
+    });
+    fireEvent.pointerMove(svg, {
+      pointerId: 4,
+      pointerType: 'mouse',
+      button: 0,
+      clientX: 150,
+      clientY: 140,
+    });
+    fireEvent.pointerUp(svg, {
+      pointerId: 4,
+      pointerType: 'mouse',
+      button: 0,
+      clientX: 150,
+      clientY: 140,
+    });
+    const after = svg.getAttribute('viewBox')!.split(' ').map(Number);
+    expect(after[0]).not.toBe(before[0]);
+    expect(after[1]).not.toBe(before[1]);
+
+    const beta = screen.getByRole('button', { name: 'Artifact: Beta' });
+    fireEvent.pointerDown(beta, {
+      pointerId: 5,
+      pointerType: 'mouse',
+      button: 0,
+      clientX: 200,
+      clientY: 200,
+    });
+    fireEvent.pointerMove(svg, {
+      pointerId: 5,
+      pointerType: 'mouse',
+      button: 0,
+      clientX: 260,
+      clientY: 220,
+    });
+    fireEvent.pointerUp(svg, {
+      pointerId: 5,
+      pointerType: 'mouse',
+      button: 0,
+      clientX: 260,
+      clientY: 220,
+    });
+    fireEvent.click(beta);
+    expect(screen.queryByRole('region', { name: 'Artifact details' })).not.toBeInTheDocument();
+  });
+});
 
 describe('GraphCanvas zoom widget', () => {
   it('renders fit-to-content button and no recenter button', async () => {
@@ -67,6 +365,141 @@ describe('GraphCanvas zoom widget', () => {
     expect(zoomOut).toBeInTheDocument();
     expect(fitBtn).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /recenter/i })).toBeNull();
+  });
+});
+
+describe('GraphCanvas keyboard node access', () => {
+  it('exposes every visible node while keeping a single tab stop', async () => {
+    await renderCanvas();
+
+    const alpha = screen.getByRole('button', { name: 'Intent: Alpha' });
+    const beta = screen.getByRole('button', { name: 'Artifact: Beta' });
+    const gamma = screen.getByRole('button', { name: 'Task: Gamma' });
+    expect([alpha, beta, gamma].filter((node) => node.tabIndex === 0)).toHaveLength(1);
+
+    alpha.focus();
+    fireEvent.keyDown(alpha, { key: 'ArrowRight' });
+    expect(document.activeElement).toBe(beta);
+
+    fireEvent.keyDown(beta, { key: 'Enter' });
+    expect(screen.getByRole('region', { name: 'Artifact details' })).toBeInTheDocument();
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Beta' }));
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('region', { name: 'Artifact details' })).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(beta);
+    expect(gamma).toBeInTheDocument();
+  });
+
+  it('follows relationship controls to connected nodes and restores focus after closing', async () => {
+    await renderCanvas();
+
+    const alpha = screen.getByRole('button', { name: 'Intent: Alpha' });
+    alpha.focus();
+    fireEvent.keyDown(alpha, { key: ' ' });
+
+    const leadsToBeta = screen.getByRole('button', { name: /leads to: contains: beta/i });
+    fireEvent.click(leadsToBeta);
+    expect(screen.getByRole('heading', { name: 'Beta' })).toHaveFocus();
+
+    const leadsToGamma = screen.getByRole('button', { name: /leads to: produces: gamma/i });
+    fireEvent.click(leadsToGamma);
+    expect(screen.getByRole('heading', { name: 'Gamma' })).toHaveFocus();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close node details' }));
+    expect(screen.queryByRole('region', { name: 'Task details' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Task: Gamma' })).toHaveFocus();
+  });
+
+  it('continues to select graph nodes with pointer clicks', async () => {
+    await renderCanvas();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Intent: Alpha' }));
+    expect(screen.getByRole('region', { name: 'Intent details' })).toBeInTheDocument();
+  });
+
+  it('keeps the focused card focused when the data changes', async () => {
+    const { rerender } = await renderCanvas();
+    const beta = screen.getByRole('button', { name: 'Artifact: Beta' });
+    beta.focus();
+
+    await act(async () => {
+      rerender(
+        <TooltipProvider>
+          <GraphCanvas
+            nodes={[...NODES, { id: 'n4', type: 'Artifact', label: 'Delta' }]}
+            edges={[...EDGES, { source: 'n1', target: 'n4', label: 'CONTAINS' }]}
+          />
+        </TooltipProvider>,
+      );
+    });
+    expect(screen.queryByText('Arranging layout')).not.toBeInTheDocument();
+    await act(async () => {
+      vi.advanceTimersByTime(16);
+    });
+
+    expect(screen.getByRole('button', { name: 'Artifact: Delta' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Artifact: Beta' })).toBe(beta);
+    expect(beta).toHaveFocus();
+  });
+
+  it('keeps every card in place when the data narrows to a subset', async () => {
+    const { container, rerender } = await renderCanvas();
+    const position = (name: string) =>
+      screen.getByRole('button', { name }).getAttribute('transform');
+    const before = [position('Intent: Alpha'), position('Artifact: Beta')];
+
+    await act(async () => {
+      rerender(
+        <TooltipProvider>
+          <GraphCanvas nodes={NODES.slice(0, 2)} edges={EDGES.slice(0, 1)} />
+        </TooltipProvider>,
+      );
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(16);
+    });
+
+    expect(container.querySelector('svg[role="group"]')).toHaveAttribute(
+      'aria-label',
+      'Knowledge graph with 2 visible nodes',
+    );
+    expect([position('Intent: Alpha'), position('Artifact: Beta')]).toEqual(before);
+  });
+});
+
+describe('GraphCanvas shortcut scope', () => {
+  it('lets Escape close the View menu without closing the node panel', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    await renderCanvas();
+    fireEvent.click(screen.getByRole('button', { name: 'Intent: Alpha' }));
+
+    await user.click(screen.getByRole('button', { name: 'View' }));
+    expect(screen.getByRole('menu', { name: 'View' })).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+
+    expect(screen.queryByRole('menu', { name: 'View' })).not.toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Intent details' })).toBeInTheDocument();
+  });
+
+  it('leaves keys typed in a contenteditable editor and browser shortcuts alone', async () => {
+    await renderCanvas();
+    const editor = document.createElement('div');
+    editor.setAttribute('contenteditable', 'true');
+    document.body.append(editor);
+    editor.focus();
+
+    expect(fireEvent.keyDown(editor, { key: 'f' })).toBe(true);
+    expect(fireEvent.keyDown(editor, { key: '/' })).toBe(true);
+    fireEvent.keyDown(editor, { key: 's' });
+    expect(editor).toHaveFocus();
+    expect(screen.queryByRole('button', { name: 'Close statistics' })).not.toBeInTheDocument();
+
+    editor.blur();
+    expect(fireEvent.keyDown(window, { key: 'f', metaKey: true })).toBe(true);
+    expect(fireEvent.keyDown(window, { key: 'f', ctrlKey: true })).toBe(true);
+    expect(screen.getByRole('textbox', { name: 'Search nodes' })).not.toHaveFocus();
+    editor.remove();
   });
 });
 
@@ -171,5 +604,303 @@ describe('GraphCanvas wheel and pinch zoom', () => {
     });
     const svg = canvasSvg(result!.container);
     expect(wheel(svg, { ctrlKey: true, deltaY: -5 }).defaultPrevented).toBe(true);
+  });
+});
+
+describe('GraphCanvas network legibility (G1, G2, G3)', () => {
+  const sizeCanvas = (width: number, height: number) => {
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.classList.contains('flex-1') && this.classList.contains('relative')) {
+        return {
+          x: 0,
+          y: 0,
+          left: 0,
+          top: 0,
+          width,
+          height,
+          right: width,
+          bottom: height,
+          toJSON: () => ({}),
+        } as DOMRect;
+      }
+      if (this.tagName === 'SECTION') {
+        return {
+          x: width - 320,
+          y: 0,
+          left: width - 320,
+          top: 0,
+          width: 320,
+          height,
+          right: width,
+          bottom: height,
+          toJSON: () => ({}),
+        } as DOMRect;
+      }
+      if (this.getAttribute('aria-label') === 'Graph zoom controls') {
+        return {
+          x: width - 50,
+          y: 200,
+          left: width - 50,
+          top: 200,
+          width: 38,
+          height: 170,
+          right: width - 12,
+          bottom: 370,
+          toJSON: () => ({}),
+        } as DOMRect;
+      }
+      return originalRect.call(this);
+    });
+  };
+
+  const network: GraphNode[] = [
+    {
+      id: 'intent',
+      type: 'Intent',
+      label: 'Cart page: item quantity selector resets to 1 after reload',
+    },
+    ...[
+      'Dependencies',
+      'Code Structure',
+      'Architecture',
+      'Business Overview',
+      'API Documentation',
+      'Component Inventory',
+      'Code Quality Assessment',
+    ].map((head, index) => ({
+      id: `art-${index}`,
+      type: 'Artifact',
+      label: `${head} — Retail Store Sample Application`,
+      artifactType: head.toLowerCase().replace(/\s+/g, '-'),
+    })),
+    { id: 'q-1', type: 'Question', label: 'Which repository?' },
+    { id: 'd-1', type: 'Discussion', label: 'Architecture review' },
+    ...Array.from({ length: 59 }, (_, index) => ({
+      id: `tk-${index}`,
+      type: 'TeamKnowledge',
+      label: `Knowledge ${index}`,
+    })),
+    ...Array.from({ length: 124 }, (_, index) => ({
+      id: `lr-${index}`,
+      type: 'LearningRule',
+      label: `Rule ${index}`,
+    })),
+  ];
+  const networkEdges: GraphEdge[] = [
+    ...network
+      .filter((node) => node.type === 'Artifact')
+      .map((node) => ({ source: 'intent', target: node.id, label: 'CONTAINS' })),
+    { source: 'q-1', target: 'intent', label: 'DISCUSSES' },
+    ...network
+      .filter((node) => node.type === 'TeamKnowledge' || node.type === 'LearningRule')
+      .map((node) => ({ source: node.id, target: 'intent', label: 'INFORMS' })),
+  ];
+
+  async function renderNetwork(width = 1180, height = 780) {
+    sizeCanvas(width, height);
+    let result: ReturnType<typeof render>;
+    await act(async () => {
+      result = render(
+        <TooltipProvider>
+          <GraphCanvas nodes={network} edges={networkEdges} />
+        </TooltipProvider>,
+      );
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(32);
+    });
+    return result!;
+  }
+
+  function nodeBoxesWithin(svg: SVGSVGElement, canvasWidth: number, canvasHeight: number) {
+    const [vx, vy, vw, vh] = svg.getAttribute('viewBox')!.split(' ').map(Number);
+    const scale = canvasWidth / vw;
+    return [...svg.querySelectorAll<SVGGElement>('g[role="button"]')].map((element) => {
+      const [, x, y] = element
+        .getAttribute('transform')!
+        .match(/translate\(([^,]+), ([^)]+)\)/)!
+        .map(Number);
+      return {
+        name: element.getAttribute('aria-label'),
+        left: (x - NODE_W / 2 - vx) * scale,
+        right: (x + NODE_W / 2 - vx) * scale,
+        top: (y - 28 - vy) * scale,
+        bottom: (y + 28 - vy) * scale,
+        cardWidth: NODE_W * scale,
+        canvasWidth,
+        canvasHeight,
+        viewHeightPx: vh * scale,
+      };
+    });
+  }
+
+  it('groups shared knowledge into one card and fits every card inside the canvas, clear of the zoom bar', async () => {
+    const { container } = await renderNetwork();
+    const svg = container.querySelector('svg[role="group"]') as SVGSVGElement;
+    expect(svg).toHaveAttribute('aria-label', 'Knowledge graph with 11 visible nodes');
+
+    const cluster = screen.getByRole('button', { name: /^Team knowledge: 183 shared records/ });
+    expect(cluster).toHaveAttribute('aria-expanded', 'false');
+
+    const boxes = nodeBoxesWithin(svg, 1180, 780);
+    expect(boxes).toHaveLength(11);
+    for (const box of boxes) {
+      expect(box.left, box.name!).toBeGreaterThanOrEqual(0);
+      expect(box.top, box.name!).toBeGreaterThanOrEqual(0);
+      expect(box.bottom, box.name!).toBeLessThanOrEqual(780);
+      // Right inset reserved for the vertical zoom bar (50px from the edge).
+      expect(box.right, box.name!).toBeLessThanOrEqual(1180 - 50);
+      expect(box.cardWidth).toBeGreaterThanOrEqual(MIN_READABLE_CARD_W);
+    }
+  });
+
+  it('strips the suffix shared by sibling documents and clamps labels with CSS, not an ellipsis', async () => {
+    await renderNetwork();
+    expect(screen.getByRole('button', { name: 'Artifact: Dependencies' })).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Artifact: Code Quality Assessment' }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Retail Store Sample/ })).not.toBeInTheDocument();
+    const intent = screen.getByRole('button', { name: /^Intent: Cart page/ });
+    const text = intent.querySelector('.line-clamp-2')!.textContent!;
+    expect(text).toBe(network[0].label);
+    expect(text).not.toContain('…');
+  });
+
+  it('shows the relation label in a pill beside a highlighted edge, above the cards and clear of the arrow head', async () => {
+    const { container } = await renderNetwork();
+    await act(async () => {
+      fireEvent.mouseEnter(screen.getByRole('button', { name: 'Artifact: Architecture' }));
+    });
+    const svg = container.querySelector('svg[role="group"]') as SVGSVGElement;
+    const label = [...svg.querySelectorAll('text')].find((t) => t.textContent === 'contains')!;
+    expect(label).toBeDefined();
+    const pill = label.previousElementSibling as SVGRectElement;
+    expect(pill.tagName).toBe('rect');
+    expect(Number(pill.getAttribute('rx'))).toBeGreaterThan(0);
+    const lastCard = [...svg.querySelectorAll('g[role="button"]')].at(-1)!;
+    expect(
+      Boolean(lastCard.compareDocumentPosition(label) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
+    const [lx, ly] = [Number(label.getAttribute('x')), Number(label.getAttribute('y'))];
+    const nearestArrowHead = Math.min(
+      ...[...svg.querySelectorAll('line')].map((line) =>
+        Math.hypot(lx - Number(line.getAttribute('x2')), ly - Number(line.getAttribute('y2'))),
+      ),
+    );
+    expect(nearestArrowHead).toBeGreaterThan(30);
+  });
+
+  it('expands the cluster on click into its members and offers to group them again', async () => {
+    const { container } = await renderNetwork();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /^Team knowledge: 183 shared records/ }));
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(200);
+    });
+    const svg = container.querySelector('svg[role="group"]') as SVGSVGElement;
+    expect(svg).toHaveAttribute('aria-label', 'Knowledge graph with 193 visible nodes');
+    expect(screen.getByRole('button', { name: 'Learning Rule: Rule 7' })).toBeInTheDocument();
+    expect(screen.queryByRole('region')).not.toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Group team knowledge' }));
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(200);
+    });
+    expect(container.querySelector('svg[role="group"]')).toHaveAttribute(
+      'aria-label',
+      'Knowledge graph with 11 visible nodes',
+    );
+    expect(screen.getByRole('button', { name: /^Team knowledge: 183/ })).toBeInTheDocument();
+  });
+
+  it('refits the uncovered area when the inspector opens and keeps node positions on close', async () => {
+    const { container } = await renderNetwork();
+    const svg = container.querySelector('svg[role="group"]') as SVGSVGElement;
+    const positionsBefore = [...svg.querySelectorAll('g[role="button"]')].map((g) =>
+      g.getAttribute('transform'),
+    );
+    const viewBefore = svg.getAttribute('viewBox');
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Artifact: Architecture' }));
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(100);
+    });
+    expect(screen.getByRole('region', { name: 'Artifact details' })).toBeInTheDocument();
+    const boxes = nodeBoxesWithin(svg, 1180, 780);
+    for (const box of boxes) {
+      expect(box.right, box.name!).toBeLessThanOrEqual(1180 - 320);
+      expect(box.left, box.name!).toBeGreaterThanOrEqual(0);
+      expect(box.cardWidth).toBeGreaterThanOrEqual(MIN_READABLE_CARD_W);
+    }
+    expect(svg.getAttribute('viewBox')).not.toBe(viewBefore);
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Close node details' }));
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(100);
+    });
+    const positionsAfter = [...svg.querySelectorAll('g[role="button"]')].map((g) =>
+      g.getAttribute('transform'),
+    );
+    expect(positionsAfter).toEqual(positionsBefore);
+    for (const box of nodeBoxesWithin(svg, 1180, 780)) {
+      expect(box.right, box.name!).toBeLessThanOrEqual(1180 - 50);
+      expect(box.left, box.name!).toBeGreaterThanOrEqual(0);
+    }
+  });
+
+  it('refits when a type filter narrows the map', async () => {
+    const { container } = await renderNetwork();
+    const svg = container.querySelector('svg[role="group"]') as SVGSVGElement;
+    const viewBefore = svg.getAttribute('viewBox')!.split(' ').map(Number);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /filter/i }));
+    });
+    await act(async () => {
+      const chips = screen.getAllByRole('button', { name: /^Question/ });
+      fireEvent.click(chips.find((chip) => chip.tagName === 'BUTTON')!);
+      vi.advanceTimersByTime(32);
+    });
+    expect(svg).toHaveAttribute('aria-label', 'Knowledge graph with 1 visible nodes');
+    const viewAfter = svg.getAttribute('viewBox')!.split(' ').map(Number);
+    expect(viewAfter[2]).toBeLessThan(viewBefore[2]);
+    const [box] = nodeBoxesWithin(svg, 1180, 780);
+    expect(box.left).toBeGreaterThanOrEqual(0);
+    expect(box.right).toBeLessThanOrEqual(1180 - 50);
+  });
+
+  it('lays the hierarchy out as phase bands and fits them', async () => {
+    const { container } = await renderNetwork(1440, 900);
+    await act(async () => {
+      fireEvent.keyDown(window, { key: '2' });
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(100);
+    });
+    const svg = container.querySelector('svg[role="group"]') as SVGSVGElement;
+    const bandLabels = [...svg.querySelectorAll('text')].map((t) => t.textContent);
+    expect(bandLabels).toEqual(
+      expect.arrayContaining(
+        ['INTENT', 'IDEATION', 'INCEPTION', 'CONVERSATION', 'TEAM KNOWLEDGE'].map(
+          (l) => l[0] + l.slice(1).toLowerCase(),
+        ),
+      ),
+    );
+    for (const box of nodeBoxesWithin(svg, 1440, 900)) {
+      expect(box.left, box.name!).toBeGreaterThanOrEqual(0);
+      expect(box.right, box.name!).toBeLessThanOrEqual(1440 - 50);
+      expect(box.top, box.name!).toBeGreaterThanOrEqual(0);
+      expect(box.bottom, box.name!).toBeLessThanOrEqual(900);
+    }
   });
 });

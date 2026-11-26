@@ -12,9 +12,14 @@ export function GraphKeyboardHelp({ onClose }: GraphKeyboardHelpProps) {
         <div className="px-4 py-2 border-b flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Keyboard className="h-3.5 w-3.5 text-muted-foreground" />
-            <span className="text-xs font-semibold">Keyboard Shortcuts</span>
+            <span className="text-xs font-semibold">Keyboard shortcuts</span>
           </div>
-          <button onClick={onClose} className="text-muted-foreground hover:text-foreground">
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close keyboard shortcuts"
+            className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground hover:text-foreground"
+          >
             <X className="h-3.5 w-3.5" />
           </button>
         </div>
@@ -22,9 +27,11 @@ export function GraphKeyboardHelp({ onClose }: GraphKeyboardHelpProps) {
           <div className="grid grid-cols-2 gap-x-8 gap-y-1">
             {[
               ['f or /', 'Search nodes'],
-              ['1', 'Force layout'],
-              ['2', 'Hierarchical layout'],
-              ['c', 'Toggle clusters'],
+              ['← / →', 'Navigate visible nodes'],
+              ['Enter / Space', 'Open node details'],
+              ['1', 'Automatic layout'],
+              ['2', 'Hierarchy layout'],
+              ['c', 'Group by type'],
               ['m', 'Toggle minimap'],
               ['s', 'Toggle statistics'],
               ['+ / -', 'Zoom in / out'],
@@ -33,10 +40,10 @@ export function GraphKeyboardHelp({ onClose }: GraphKeyboardHelpProps) {
               ['?', 'This help'],
             ].map(([key, desc]) => (
               <div key={key} className="flex items-center gap-2 py-0.5">
-                <kbd className="inline-flex h-5 items-center rounded border bg-muted px-1.5 font-mono text-[10px] font-medium text-muted-foreground min-w-[28px] justify-center">
+                <kbd className="inline-flex h-5 items-center rounded border bg-muted px-1.5 min-w-7 justify-center font-mono text-2xs font-medium text-muted-foreground">
                   {key}
                 </kbd>
-                <span className="text-[11px] text-muted-foreground">{desc}</span>
+                <span className="text-xs text-muted-foreground">{desc}</span>
               </div>
             ))}
           </div>
