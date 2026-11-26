@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { act, renderHook, waitFor } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@/test/query';
 
 vi.mock('../services/intents', () => ({
   intentsService: { graph: vi.fn() },
@@ -7,6 +7,9 @@ vi.mock('../services/intents', () => ({
 
 import { intentsService, type IntentKnowledgeGraph } from '../services/intents';
 import { useIntentGraph, invalidateIntentGraph } from './useIntentGraph';
+import { queryClient } from '../lib/queryClient';
+import { qk } from '../lib/queryKeys';
+import { bindUserCache, endUserCache } from '../lib/persistentCache';
 
 const graphMock = vi.mocked(intentsService.graph);
 
@@ -88,6 +91,46 @@ describe('useIntentGraph', () => {
     expect(graphMock).toHaveBeenCalledTimes(1);
   });
 
+  it('presents a repeated projection as one record and one relationship', async () => {
+    const { projectId, intentId } = freshIds();
+    graphMock.mockResolvedValue({
+      nodes: [...GRAPH.nodes, GRAPH.nodes[0]],
+      edges: [...GRAPH.edges, GRAPH.edges[0]],
+    });
+    const { result } = renderHook(() => useIntentGraph(projectId, intentId));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.nodes).toHaveLength(GRAPH.nodes.length);
+    expect(result.current.edges).toHaveLength(GRAPH.edges.length);
+  });
+
+  it('keeps one node and the recorded edges when unit lanes author the same artifact id', async () => {
+    const { projectId, intentId } = freshIds();
+    const lane = (stageInstanceId: string) => ({
+      id: 'functional-design',
+      type: 'Artifact',
+      label: 'Functional design',
+      createdByStageInstanceId: stageInstanceId,
+    });
+    const contains = { source: 'intent-1', target: 'functional-design', label: 'CONTAINS' };
+    graphMock.mockResolvedValue({
+      nodes: [GRAPH.nodes[0], lane('si-a'), lane('si-b')],
+      edges: [contains, contains],
+    });
+    const { result } = renderHook(() => useIntentGraph(projectId, intentId));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.nodes.map((node) => node.id)).toEqual(['intent-1', 'functional-design']);
+    expect(result.current.edges).toEqual([contains]);
+    expect(result.current.getNeighbors('intent-1')).toEqual([
+      {
+        id: 'functional-design',
+        type: 'Artifact',
+        label: 'Functional design',
+        edgeLabel: 'CONTAINS',
+        direction: 'outgoing',
+      },
+    ]);
+  });
+
   it('dedupes concurrent consumers into one network fetch (in-flight sharing)', async () => {
     const { projectId, intentId } = freshIds();
     const a = renderHook(() => useIntentGraph(projectId, intentId));
@@ -159,6 +202,100 @@ describe('useIntentGraph', () => {
     });
     act(() => invalidateIntentGraph(projectId, intentId));
     await waitFor(() => expect(result.current.nodes).toHaveLength(7));
+    expect(graphMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('uses the fresh graph on return, and never shows the previous intent after a denied read', async () => {
+    const first = freshIds();
+    const second = freshIds();
+    const { result, rerender } = renderHook(
+      ({ projectId, intentId }) => useIntentGraph(projectId, intentId),
+      { initialProps: first },
+    );
+    await waitFor(() => expect(result.current.nodes).toHaveLength(6));
+    graphMock.mockRejectedValueOnce(new Error('Denied'));
+    rerender(second);
+    expect(result.current.nodes).toEqual([]);
+    await waitFor(() => expect(result.current.error).toBeTruthy());
+    expect(result.current.nodes).toEqual([]);
+    rerender(first);
+    expect(result.current.nodes).toHaveLength(6);
+    await waitFor(() => expect(graphMock).toHaveBeenCalledTimes(3));
+    expect(result.current.nodes).toHaveLength(6);
+  });
+
+  it('a late response cannot overwrite a newer realtime invalidation', async () => {
+    const { projectId, intentId } = freshIds();
+    let settle!: (value: typeof GRAPH) => void;
+    graphMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          settle = resolve;
+        }),
+    );
+    const hook = renderHook(() => useIntentGraph(projectId, intentId));
+    act(() => invalidateIntentGraph(projectId, intentId));
+    await waitFor(() => expect(hook.result.current.nodes).toHaveLength(6));
+    await act(async () => settle({ nodes: [], edges: [] }));
+    hook.unmount();
+    const next = renderHook(() => useIntentGraph(projectId, intentId));
+    expect(next.result.current.nodes).toHaveLength(6);
+    await waitFor(() => expect(graphMock).toHaveBeenCalledTimes(3));
+  });
+
+  it('stores the graph in queryCache under qk.intentGraph', async () => {
+    const { projectId, intentId } = freshIds();
+    const { result } = renderHook(() => useIntentGraph(projectId, intentId));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    const snapshot = queryClient.getQueryState<{ nodes: unknown[] }>(
+      qk.intentGraph(projectId, intentId),
+    );
+    expect(snapshot?.data?.nodes).toHaveLength(6);
+  });
+
+  it('invalidating an unmounted graph evicts it, so the next mount loads fresh', async () => {
+    const { projectId, intentId } = freshIds();
+    const first = renderHook(() => useIntentGraph(projectId, intentId));
+    await waitFor(() => expect(first.result.current.nodes).toHaveLength(6));
+    first.unmount();
+
+    invalidateIntentGraph(projectId, intentId);
+    expect(queryClient.getQueryState(qk.intentGraph(projectId, intentId))?.data).toBeUndefined();
+
+    graphMock.mockResolvedValue({ nodes: [GRAPH.nodes[0]], edges: [] });
+    const next = renderHook(() => useIntentGraph(projectId, intentId));
+    expect(next.result.current.loading).toBe(true);
+    expect(next.result.current.nodes).toEqual([]);
+    await waitFor(() => expect(next.result.current.nodes).toHaveLength(1));
+    expect(graphMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('drops the graph at sign-out, so the next session reads it again', async () => {
+    const { projectId, intentId } = freshIds();
+    const first = renderHook(() => useIntentGraph(projectId, intentId));
+    await waitFor(() => expect(first.result.current.nodes).toHaveLength(6));
+    first.unmount();
+
+    endUserCache('logout');
+    bindUserCache('graph-test');
+    const next = renderHook(() => useIntentGraph(projectId, intentId));
+    expect(next.result.current.loading).toBe(true);
+    expect(next.result.current.nodes).toEqual([]);
+    await waitFor(() => expect(next.result.current.nodes).toHaveLength(6));
+    expect(graphMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('shows the cached graph on a remount and replaces it with the current one', async () => {
+    const { projectId, intentId } = freshIds();
+    const work = renderHook(() => useIntentGraph(projectId, intentId));
+    await waitFor(() => expect(work.result.current.nodes).toHaveLength(6));
+    work.unmount();
+
+    // A rewind supersedes the documents; no refresh event has arrived.
+    graphMock.mockResolvedValue({ nodes: [GRAPH.nodes[0]], edges: [] });
+    const graphPage = renderHook(() => useIntentGraph(projectId, intentId));
+    expect(graphPage.result.current.nodes).toHaveLength(6);
+    await waitFor(() => expect(graphPage.result.current.nodes).toHaveLength(1));
     expect(graphMock).toHaveBeenCalledTimes(2);
   });
 

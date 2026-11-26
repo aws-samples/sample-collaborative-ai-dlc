@@ -1257,3 +1257,189 @@ describe('GraphCanvas relations, lineage and replay', () => {
     expect(svg).toHaveAttribute('data-graph-lod', 'near');
   });
 });
+
+describe('GraphCanvas driven by the intent graph page', () => {
+  function Page({
+    nodes = NODES,
+    edges = EDGES,
+    focusNodeId = null,
+    focusRequestId = 0,
+    searchRef,
+  }: {
+    nodes?: GraphNode[];
+    edges?: GraphEdge[];
+    focusNodeId?: string | null;
+    focusRequestId?: number;
+    searchRef: React.RefObject<HTMLInputElement | null>;
+  }) {
+    return (
+      <TooltipProvider>
+        <input ref={searchRef} aria-label="Search complete graph inventory" />
+        <GraphCanvas
+          nodes={nodes}
+          edges={edges}
+          inventorySearchRef={searchRef}
+          focusNodeId={focusNodeId}
+          focusRequestId={focusRequestId}
+        />
+      </TooltipProvider>
+    );
+  }
+
+  async function renderPage(props: Omit<Parameters<typeof Page>[0], 'searchRef'> = {}) {
+    const searchRef = { current: null as HTMLInputElement | null };
+    let result: ReturnType<typeof render>;
+    await act(async () => {
+      result = render(<Page {...props} searchRef={searchRef} />);
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(16);
+    });
+    const update = async (next: Omit<Parameters<typeof Page>[0], 'searchRef'>) => {
+      await act(async () => {
+        result.rerender(<Page {...next} searchRef={searchRef} />);
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(16);
+      });
+    };
+    return { ...result!, update };
+  }
+
+  const centre = (svg: Element) => {
+    const [x, y, w, h] = svg.getAttribute('viewBox')!.split(' ').map(Number);
+    return [x + w / 2, y + h / 2];
+  };
+  const nodeAt = (name: string) =>
+    screen
+      .getByRole('button', { name })
+      .getAttribute('transform')!
+      .match(/translate\(([^,]+), ([^)]+)\)/)!
+      .slice(1)
+      .map(Number);
+
+  it('selects a record chosen in the inventory, re-centres on a repeated choice and closes on clear', async () => {
+    const { container, update } = await renderPage();
+    const svg = container.querySelector('svg[role="group"]')!;
+    expect(screen.queryByRole('textbox', { name: 'Search nodes' })).not.toBeInTheDocument();
+
+    await update({ focusNodeId: 'n3', focusRequestId: 1 });
+    expect(screen.getByRole('heading', { name: 'Gamma' })).toBeInTheDocument();
+    const gamma = nodeAt('Task: Gamma');
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Fit to content' }));
+    });
+    expect(Math.abs(centre(svg)[0] - gamma[0])).toBeGreaterThan(20);
+    await update({ focusNodeId: 'n3', focusRequestId: 2 });
+    expect(Math.abs(centre(svg)[0] - gamma[0])).toBeLessThan(2);
+    expect(Math.abs(centre(svg)[1] - gamma[1])).toBeLessThan(2);
+
+    await update({ focusNodeId: null, focusRequestId: 2 });
+    expect(screen.queryByRole('heading', { name: 'Gamma' })).not.toBeInTheDocument();
+  });
+
+  const DELTA = 'Task: Delta';
+  const withDelta = {
+    nodes: [...NODES, { id: 'n4', type: 'Task', label: 'Delta' }],
+    edges: [...EDGES, { source: 'n2', target: 'n4', label: 'PRODUCES' }],
+  };
+  const openCard = async (name: string | RegExp) => {
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name }));
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(16);
+    });
+  };
+
+  it('keeps a record opened after a choice, and the camera on it, when the data changes', async () => {
+    const { container, update } = await renderPage();
+    const svg = container.querySelector('svg[role="group"]')!;
+    await update({ focusNodeId: 'n3', focusRequestId: 1 });
+    expect(screen.getByRole('heading', { name: 'Gamma' })).toBeInTheDocument();
+
+    await openCard('Artifact: Beta');
+    expect(screen.getByRole('heading', { name: 'Beta' })).toBeInTheDocument();
+
+    await update({ ...withDelta, focusNodeId: 'n3', focusRequestId: 1 });
+    expect(screen.getByRole('button', { name: DELTA })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Beta' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Gamma' })).not.toBeInTheDocument();
+    const gamma = nodeAt('Task: Gamma');
+    expect(Math.hypot(centre(svg)[0] - gamma[0], centre(svg)[1] - gamma[1])).toBeGreaterThan(20);
+  });
+
+  it('leaves a chosen record closed after the person closes it and the data changes', async () => {
+    const { update } = await renderPage();
+    await update({ focusNodeId: 'n3', focusRequestId: 1 });
+    expect(screen.getByRole('heading', { name: 'Gamma' })).toBeInTheDocument();
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'Escape' });
+    });
+    expect(screen.queryByRole('heading', { name: 'Gamma' })).not.toBeInTheDocument();
+
+    await update({ ...withDelta, focusNodeId: 'n3', focusRequestId: 1 });
+    expect(screen.getByRole('button', { name: DELTA })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Gamma' })).not.toBeInTheDocument();
+  });
+
+  it('keeps the current record when a relation expands the team knowledge group after a choice', async () => {
+    const knowledge: GraphNode[] = Array.from({ length: 4 }, (_, index) => ({
+      id: `tk-${index}`,
+      type: 'TeamKnowledge',
+      label: `Knowledge ${index}`,
+    }));
+    const graph = {
+      nodes: [...NODES, ...knowledge],
+      edges: [
+        ...EDGES,
+        ...knowledge.map((node) => ({ source: node.id, target: 'n1', label: 'INFORMS' })),
+      ],
+    };
+    const { container, update } = await renderPage(graph);
+    await update({ ...graph, focusNodeId: 'n3', focusRequestId: 1 });
+    expect(screen.getByRole('heading', { name: 'Gamma' })).toBeInTheDocument();
+
+    await openCard(/^Intent: Alpha/);
+    await openCard(/comes from: informs: team knowledge/i);
+    expect(container.querySelector('svg[role="group"]')).toHaveAttribute(
+      'aria-label',
+      'Knowledge graph with 7 visible nodes',
+    );
+    expect(screen.getByRole('heading', { name: 'Alpha' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Gamma' })).not.toBeInTheDocument();
+  });
+
+  it('clearing the choice leaves a record opened after it open', async () => {
+    const { update } = await renderPage();
+    await update({ focusNodeId: 'n3', focusRequestId: 1 });
+    await openCard('Artifact: Beta');
+    expect(screen.getByRole('heading', { name: 'Beta' })).toBeInTheDocument();
+
+    await update({ focusNodeId: null, focusRequestId: 1 });
+    expect(screen.getByRole('heading', { name: 'Beta' })).toBeInTheDocument();
+  });
+
+  it('sends / to the page search and leaves a document editor opened from the graph alone', async () => {
+    await renderPage();
+    const pageSearch = screen.getByRole('textbox', { name: 'Search complete graph inventory' });
+
+    expect(fireEvent.keyDown(window, { key: '/' })).toBe(false);
+    expect(pageSearch).toHaveFocus();
+    pageSearch.blur();
+
+    const editor = document.createElement('div');
+    editor.setAttribute('contenteditable', 'true');
+    const line = document.createElement('div');
+    editor.append(line);
+    document.body.append(editor);
+    editor.focus();
+    for (const key of ['f', '/', 's', '1', '2', '-', '0', 'Escape']) {
+      expect(fireEvent.keyDown(line, { key }), key).toBe(true);
+    }
+    expect(editor).toHaveFocus();
+    expect(pageSearch).not.toHaveFocus();
+    editor.remove();
+  });
+});

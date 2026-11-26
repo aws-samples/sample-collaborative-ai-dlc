@@ -7,6 +7,7 @@ import {
   useCallback,
   useMemo,
   type ReactNode,
+  type RefObject,
   type SetStateAction,
 } from 'react';
 import { type GraphNode, type GraphEdge } from '@/services/sprintGraph';
@@ -135,6 +136,12 @@ export interface GraphCanvasProps {
   error?: string | null;
   emptyState?: ReactNode;
   headerLeading?: ReactNode;
+  /** The intent inventory searches the whole dataset; other canvases filter their own nodes. */
+  inventorySearchRef?: RefObject<HTMLInputElement | null>;
+  /** Select and center a node that was chosen from the complete inventory. */
+  focusNodeId?: string | null;
+  /** Increment to repeat a focus command when the same node is chosen again. */
+  focusRequestId?: number;
 }
 
 interface PanGesture {
@@ -172,18 +179,35 @@ export function GraphCanvas({
   error,
   emptyState,
   headerLeading,
+  inventorySearchRef,
+  focusNodeId,
+  focusRequestId,
 }: GraphCanvasProps) {
   // Shared knowledge (team knowledge, learning rules) collapses into one card
-  // until the person opens it.
+  // until the person opens it, or the inventory targets one of its members.
   const [knowledgeExpanded, setKnowledgeExpanded] = useState(false);
+  const focusIsSharedMember = useMemo(
+    () =>
+      Boolean(
+        focusNodeId &&
+        clusterSharedKnowledge(sourceNodes, [], { expanded: true }).cluster?.memberIds.includes(
+          focusNodeId,
+        ),
+      ),
+    [sourceNodes, focusNodeId],
+  );
   const clustered = useMemo(
-    () => clusterSharedKnowledge(sourceNodes, sourceEdges, { expanded: knowledgeExpanded }),
-    [sourceNodes, sourceEdges, knowledgeExpanded],
+    () =>
+      clusterSharedKnowledge(sourceNodes, sourceEdges, {
+        expanded: knowledgeExpanded || focusIsSharedMember,
+      }),
+    [sourceNodes, sourceEdges, knowledgeExpanded, focusIsSharedMember],
   );
   const rawNodes = clustered.nodes;
   const rawEdges = clustered.edges;
   const knowledgeCluster = clustered.cluster;
-  const knowledgeIsExpanded = Boolean(knowledgeCluster) && knowledgeExpanded;
+  const knowledgeIsExpanded =
+    Boolean(knowledgeCluster) && (knowledgeExpanded || focusIsSharedMember);
 
   // Internal layout state
   const [nodes, setNodes] = useState<LayoutNode[]>([]);
@@ -242,10 +266,13 @@ export function GraphCanvas({
 
   const svgRef = useRef<SVGSVGElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
-  const searchRef = useRef<HTMLInputElement>(null);
+  const localSearchRef = useRef<HTMLInputElement>(null);
+  const searchRef = inventorySearchRef ?? localSearchRef;
   const nodeElements = useRef(new Map<string, SVGGElement>());
   const nodePanelHeadingRef = useRef<HTMLHeadingElement>(null);
   const previousSelectedNodeRef = useRef<string | null>(null);
+  const previousExternalFocusRef = useRef<string | null>(null);
+  const appliedExternalFocusRef = useRef<{ nodeId: string; requestId?: number } | null>(null);
   const canvasSize = useCallback(() => {
     const bounds = containerRef.current?.getBoundingClientRect();
     return { width: bounds?.width || 800, height: bounds?.height || 600 };
@@ -776,7 +803,7 @@ export function GraphCanvas({
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [shortcuts]);
+  }, [shortcuts, searchRef]);
 
   // Keep one graph node in the page tab order. Arrow keys move through the
   // visible nodes, while the inspector provides direct navigation to neighbors.
@@ -1334,6 +1361,37 @@ export function GraphCanvas({
     flyTo(focusedViewBoxWithin(node, width, height, insets));
   };
 
+  // Inventory selection keeps the current focused neighborhood on the canvas
+  // and centers the chosen record so it is immediately inspectable.
+  useEffect(() => {
+    const previousFocusNodeId = previousExternalFocusRef.current;
+    const applied = appliedExternalFocusRef.current;
+    if (focusNodeId) {
+      const pending = applied?.nodeId !== focusNodeId || applied.requestId !== focusRequestId;
+      const node =
+        pending && settled ? nodes.find((candidate) => candidate.id === focusNodeId) : undefined;
+      if (node) {
+        appliedExternalFocusRef.current = { nodeId: focusNodeId, requestId: focusRequestId };
+        setTypeFilters((filters) =>
+          filters.size && !filters.has(node.type) ? new Set() : filters,
+        );
+        setSelectedNode(node.id);
+        const { width, height } = canvasSize();
+        flyTo(focusedViewBoxWithin(node, width, height, overlayInsets()));
+      }
+    } else {
+      appliedExternalFocusRef.current = null;
+      // Clearing the choice closes only the chosen record, not one opened since.
+      if (previousFocusNodeId && selectedNodeRef.current === previousFocusNodeId) {
+        setSelectedNode(null);
+      }
+    }
+    previousExternalFocusRef.current = focusNodeId ?? null;
+    // The focus command should run once when the inventory target or layout
+    // settles, not on every force-layout position update.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusNodeId, focusRequestId, settled, canvasSize]);
+
   const toggleTypeFilter = (type: string) => {
     setTypeFilters((prev) => {
       const next = new Set(prev);
@@ -1579,11 +1637,11 @@ export function GraphCanvas({
       <GraphToolbar
         title={title}
         headerLeading={headerLeading}
+        showLocalSearch={!inventorySearchRef}
         layoutMode={layoutMode}
         onLayoutModeChange={setLayoutMode}
         showFilters={showFilters}
         onToggleFilters={() => setShowFilters(!showFilters)}
-        typeFilterCount={typeFilters.size}
         showClusters={showClusters}
         onToggleClusters={() => setShowClusters(!showClusters)}
         showLegend={showLegend}
