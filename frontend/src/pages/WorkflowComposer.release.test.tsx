@@ -223,23 +223,30 @@ describe('default responsibilities', () => {
       const user = userEvent.setup();
       renderComposer();
       await user.click(await screen.findByTitle('Open stage'));
-      const tab = await screen.findByRole('tab', { name: 'Responsibilities' });
+      // An editable stage puts them in a tab; a read-only one is a summary with
+      // the responsibilities folded below it.
+      const toggle = blockReadOnly
+        ? await screen.findByRole('button', { name: 'Responsibilities' })
+        : await screen.findByRole('tab', { name: 'Responsibilities' });
       expect(
         screen.queryByRole('region', { name: 'Stage responsibilities' }),
       ).not.toBeInTheDocument();
-      await user.click(tab);
-      const panel = screen.getByRole('tabpanel', { name: 'Responsibilities' });
+      await user.click(toggle);
+      const panel = screen.getByRole('region', { name: 'Stage responsibilities' });
       expect(panel).toHaveTextContent('Architect');
       expect(panel).toHaveTextContent('Developer');
       expect(screen.getByRole('checkbox', { name: 'Decision Makers: Architect' })).toBeChecked();
       expect(screen.getByRole('checkbox', { name: 'Contributors: Developer' })).toBeChecked();
       for (const checkbox of screen.getAllByRole('checkbox')) expect(checkbox).toBeDisabled();
-      if (blockReadOnly)
+      if (blockReadOnly) {
         expect(screen.queryByRole('button', { name: /Save/ })).not.toBeInTheDocument();
-      else expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled();
-      await user.click(screen.getByRole('tab', { name: 'Overview' }));
-      if (blockReadOnly) expect(screen.getByPlaceholderText('ideation')).toBeDisabled();
-      else expect(screen.getByPlaceholderText('ideation')).toBeEnabled();
+        expect(screen.queryByRole('combobox', { name: 'Phase' })).not.toBeInTheDocument();
+      } else {
+        // Nothing changed: the locked roles never make the dialog dirty.
+        expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+        await user.click(screen.getByRole('tab', { name: 'Phase & agents' }));
+        expect(screen.getByRole('combobox', { name: 'Phase' })).toBeEnabled();
+      }
       expect(updatePlacement).not.toHaveBeenCalled();
       expect(update).not.toHaveBeenCalled();
     },

@@ -1,8 +1,11 @@
 import { useId, useMemo, useState, type ReactNode } from 'react';
-import { GitBranch, Plus, ShieldCheck, X } from 'lucide-react';
+import { Plus, X } from 'lucide-react';
+import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Disclosure } from '@/components/ui/disclosure';
 import { Input } from '@/components/ui/input';
+import { KeyValueList, type KeyValueItem } from '@/components/ui/key-value-list';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
@@ -14,6 +17,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import { displayPhase, displayStageName, humanizeSlug } from '@/lib/displayNames';
 
 export interface StageForm {
   leadAgent?: string;
@@ -40,6 +44,8 @@ export interface ReferenceOption {
   id: string;
   label: string;
   description?: string;
+  // A trailing "(variant)" split off the name ('Collab-dev'), shown as a badge.
+  variant?: string;
   // Where the block comes from ('library', 'SYSTEM', or a release label), shown
   // beside the option when the pickers mix sources.
   source?: string;
@@ -56,12 +62,32 @@ interface Props {
   value: StageForm;
   onChange: (next: StageForm) => void;
   disabled?: boolean;
+  // Release and system stages read as a record, not as a disabled form.
+  readOnly?: boolean;
   referenceOptions?: StageReferenceOptions;
   responsibilities?: ReactNode;
 }
 
-const NONE = '__none__';
 const UNIT_OF_WORK = 'unit-of-work';
+const STANDARD_PHASES = ['initialization', 'ideation', 'inception', 'construction', 'operation'];
+
+const phaseChoices = (current?: string) =>
+  current && !STANDARD_PHASES.includes(current) ? [...STANDARD_PHASES, current] : STANDARD_PHASES;
+
+const RUN_MODE_LABELS: Record<string, string> = {
+  inline: 'Inline',
+  subagent: 'Subagent',
+  'agent-team': 'Agent team',
+};
+const EXECUTION_LABELS: Record<string, string> = {
+  ALWAYS: 'Always',
+  CONDITIONAL: 'Only when a condition holds',
+};
+const HUMAN_VALIDATION_LABELS: Record<string, string> = {
+  none: 'Never required',
+  conditional: 'Asked for when the stage needs it',
+  required: 'Required for every run',
+};
 
 const csvToList = (s: string) =>
   s
@@ -72,21 +98,38 @@ const listToCsv = (l?: string[]) => (l ?? []).join(', ');
 
 const unique = (items: string[]) => [...new Set(items.filter(Boolean))];
 
-const verificationLabel = (stage: StageForm) => {
-  if (stage.humanValidation === 'required') return 'human-gated';
-  if (stage.humanValidation === 'conditional' || stage.reviewer) return 'mixed';
-  return 'self-halting';
+const optionText = (option: ReferenceOption) =>
+  option.variant ? `${option.label} (${option.variant})` : option.label;
+
+const optionLabel = (id: string, options?: ReferenceOption[]) => {
+  const option = options?.find((candidate) => candidate.id === id);
+  return option ? optionText(option) : humanizeSlug(id);
 };
+
+// Picker options name their origin as 'library' (mergeReferenceBlocks); the
+// Block Library page calls the same thing "Shared library".
+const sourceText = (source: string) => (source === 'library' ? 'Shared library' : source);
+
+const VariantBadge = ({ variant }: { variant?: string }) =>
+  variant ? (
+    <Badge variant="outline" size="sm" className="font-medium text-muted-foreground">
+      {variant}
+    </Badge>
+  ) : null;
+
+const joinNames = (names: string[]) => (names.length ? names.join(', ') : undefined);
 
 export function StageEditor({
   value,
   onChange,
   disabled,
+  readOnly,
   referenceOptions = {},
   responsibilities,
 }: Props) {
   const set = (patch: Partial<StageForm>) => onChange({ ...value, ...patch });
-  const summaryBranchId = useId();
+  const idPrefix = useId();
+  const fieldId = (field: string) => `${idPrefix}-${field}`;
 
   const consumes = value.consumes ?? [];
   const branchEnabled = value.forEach === UNIT_OF_WORK;
@@ -94,7 +137,14 @@ export function StageEditor({
   const artifactOutputs = value.produces ?? [];
   const runMode = value.mode ?? 'inline';
   const execution = value.execution ?? 'ALWAYS';
-  const verification = verificationLabel(value);
+
+  if (readOnly)
+    return (
+      <div className="space-y-4">
+        <StageSummary value={value} referenceOptions={referenceOptions} />
+        {responsibilities}
+      </div>
+    );
 
   const setConsumes = (artifacts: string[]) => {
     const prev = new Map(consumes.map((item) => [item.artifact, item]));
@@ -113,50 +163,13 @@ export function StageEditor({
 
   return (
     <div className="space-y-4">
-      <div className="sticky top-0 z-10 rounded-md border bg-background/95 p-3 shadow-sm backdrop-blur">
-        <div className="flex flex-wrap items-center gap-2">
-          <Badge variant="secondary" className="h-6">
-            {value.phase || 'unphased'}
-          </Badge>
-          <Badge variant="outline" className="h-6">
-            {value.leadAgent || 'no lead agent'}
-          </Badge>
-          <Badge variant="outline" className="h-6">
-            {runMode}
-          </Badge>
-          <Badge variant={branchEnabled ? 'default' : 'outline'} className="h-6 gap-1">
-            <GitBranch className="h-3 w-3" />
-            {branchEnabled ? 'unit branch' : 'single run'}
-          </Badge>
-          <Badge variant="outline" className="h-6">
-            {artifactInputs.length} in / {artifactOutputs.length} out
-          </Badge>
-          <Badge variant="outline" className="h-6 gap-1">
-            <ShieldCheck className="h-3 w-3" />
-            {verification}
-          </Badge>
-          <span className="ml-auto flex items-center gap-2">
-            <Label htmlFor={summaryBranchId} className="text-xs">
-              Branch by unit of work
-            </Label>
-            <Switch
-              id={summaryBranchId}
-              checked={branchEnabled}
-              onCheckedChange={(checked) => set({ forEach: checked ? UNIT_OF_WORK : null })}
-              disabled={disabled}
-            />
-          </span>
-        </div>
-      </div>
-
       <Tabs defaultValue="overview" className="w-full">
-        <TabsList className="flex h-auto flex-wrap">
-          <TabsTrigger value="overview">Overview</TabsTrigger>
+        <TabsList className="h-auto flex-wrap justify-start">
+          <TabsTrigger value="overview">Phase &amp; agents</TabsTrigger>
           <TabsTrigger value="flow">Flow</TabsTrigger>
           <TabsTrigger value="run">Run</TabsTrigger>
           <TabsTrigger value="verify">Verify</TabsTrigger>
           {responsibilities && <TabsTrigger value="responsibilities">Responsibilities</TabsTrigger>}
-          <TabsTrigger value="advanced">Advanced</TabsTrigger>
         </TabsList>
 
         {responsibilities && (
@@ -167,15 +180,17 @@ export function StageEditor({
 
         <TabsContent value="overview" className="space-y-4 pt-2">
           <div className="grid gap-4 md:grid-cols-2">
-            <div className="grid gap-2">
-              <Label>Phase</Label>
-              <Input
-                value={value.phase ?? ''}
-                onChange={(e) => set({ phase: e.target.value })}
-                placeholder="ideation"
-                disabled={disabled}
-              />
-            </div>
+            <SelectField
+              label="Phase"
+              value={value.phase ?? ''}
+              values={phaseChoices(value.phase)}
+              labels={Object.fromEntries(
+                phaseChoices(value.phase).map((phase) => [phase, displayPhase(phase)]),
+              )}
+              placeholder="Choose a phase"
+              onChange={(phase) => set({ phase })}
+              disabled={disabled}
+            />
             <ChipPicker
               label="Lead agent"
               single
@@ -196,8 +211,9 @@ export function StageEditor({
           />
           <div className="grid gap-4 md:grid-cols-2">
             <div className="grid gap-2">
-              <Label>Inputs summary</Label>
+              <Label htmlFor={fieldId('inputs')}>Inputs summary</Label>
               <Textarea
+                id={fieldId('inputs')}
                 value={value.inputs ?? ''}
                 onChange={(e) => set({ inputs: e.target.value })}
                 placeholder="Human-readable description of what this stage reads"
@@ -205,8 +221,9 @@ export function StageEditor({
               />
             </div>
             <div className="grid gap-2">
-              <Label>Outputs summary</Label>
+              <Label htmlFor={fieldId('outputs')}>Outputs summary</Label>
               <Textarea
+                id={fieldId('outputs')}
                 value={value.outputs ?? ''}
                 onChange={(e) => set({ outputs: e.target.value })}
                 placeholder="Human-readable description of what this stage writes"
@@ -216,53 +233,46 @@ export function StageEditor({
           </div>
         </TabsContent>
 
-        <TabsContent value="flow" className="space-y-4 pt-2">
-          <ChipPicker
+        <TabsContent value="flow" className="space-y-5 pt-2">
+          <ReferenceList
             label="Artifacts consumed"
             values={artifactInputs}
             options={referenceOptions.artifacts}
             onChange={setConsumes}
             disabled={disabled}
-            placeholder="Add input artifacts"
+            placeholder="Add an input artifact"
+            required={{
+              values: Object.fromEntries(
+                consumes.map((item) => [item.artifact, item.required !== false]),
+              ),
+              onChange: setConsumeRequired,
+            }}
           />
-          {consumes.length > 0 && (
-            <div className="rounded-md border">
-              {consumes.map((item) => (
-                <div
-                  key={item.artifact}
-                  className="flex flex-wrap items-center gap-3 border-b px-3 py-2 text-xs last:border-b-0"
-                >
-                  <span className="font-medium">{item.artifact}</span>
-                  <span className="ml-auto flex items-center gap-2">
-                    <Label htmlFor={`required-${item.artifact}`} className="text-xs">
-                      Required
-                    </Label>
-                    <Switch
-                      id={`required-${item.artifact}`}
-                      checked={item.required !== false}
-                      onCheckedChange={(checked) => setConsumeRequired(item.artifact, checked)}
-                      disabled={disabled}
-                    />
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-          <ChipPicker
+          <ReferenceList
             label="Artifacts produced"
-            values={value.produces ?? []}
+            values={artifactOutputs}
             options={referenceOptions.artifacts}
             onChange={(items) => set({ produces: items })}
             disabled={disabled}
-            placeholder="Add output artifacts"
+            placeholder="Add an output artifact"
           />
-          <ChipPicker
+          <ReferenceList
             label="Dependency stages"
+            help="Stages whose outputs this one needs; they run first."
             values={value.requires ?? []}
             options={referenceOptions.stages}
             onChange={(items) => set({ requires: items })}
             disabled={disabled}
-            placeholder="Add required stages"
+            placeholder="Add a stage"
+          />
+          <ReferenceList
+            label="Waits for"
+            help="Stages that must finish before this one starts, even without a shared artifact."
+            values={value.blocksOn ?? []}
+            options={referenceOptions.stages}
+            onChange={(items) => set({ blocksOn: items })}
+            disabled={disabled}
+            placeholder="Add a stage"
           />
         </TabsContent>
 
@@ -272,6 +282,7 @@ export function StageEditor({
               label="Run mode"
               value={runMode}
               values={['inline', 'subagent', 'agent-team']}
+              labels={RUN_MODE_LABELS}
               onChange={(mode) => set({ mode })}
               disabled={disabled}
             />
@@ -279,14 +290,16 @@ export function StageEditor({
               label="Execution policy"
               value={execution}
               values={['ALWAYS', 'CONDITIONAL']}
+              labels={EXECUTION_LABELS}
               onChange={(next) => set({ execution: next })}
               disabled={disabled}
             />
           </div>
           {execution === 'CONDITIONAL' && (
             <div className="grid gap-2">
-              <Label>Condition</Label>
+              <Label htmlFor={fieldId('condition')}>Condition</Label>
               <Input
+                id={fieldId('condition')}
                 value={value.condition ?? ''}
                 onChange={(e) => set({ condition: e.target.value })}
                 placeholder="e.g. project is brownfield"
@@ -296,22 +309,29 @@ export function StageEditor({
           )}
           <div className="flex items-center justify-between gap-4 rounded-md border p-3">
             <div className="space-y-1">
-              <Label htmlFor="branch-unit-work" className="text-sm">
+              <Label htmlFor={fieldId('branch-unit-work')} className="text-sm">
                 Branch by unit of work
               </Label>
-              {value.forEach && value.forEach !== UNIT_OF_WORK && (
-                <p className="text-xs text-amber-600 dark:text-amber-500">
-                  Current value is unsupported by runtime: {value.forEach}
-                </p>
-              )}
+              <p className="text-xs text-muted-foreground">
+                Run this stage once per unit of work instead of once per intent.
+              </p>
             </div>
             <Switch
-              id="branch-unit-work"
+              id={fieldId('branch-unit-work')}
               checked={branchEnabled}
               onCheckedChange={(checked) => set({ forEach: checked ? UNIT_OF_WORK : null })}
               disabled={disabled}
             />
           </div>
+          {value.forEach && value.forEach !== UNIT_OF_WORK && (
+            <Alert tone="warning" title="Unsupported branching value">
+              <p>
+                This stage is stored with a branching value this platform version does not run (
+                <code className="font-mono text-xs">{value.forEach}</code>). Turn the switch on to
+                branch by unit of work, or off to run once.
+              </p>
+            </Alert>
+          )}
         </TabsContent>
 
         <TabsContent value="verify" className="space-y-4 pt-2">
@@ -334,8 +354,9 @@ export function StageEditor({
               placeholder="Search reviewer agents"
             />
             <div className="grid gap-2">
-              <Label>Reviewer max iterations</Label>
+              <Label htmlFor={fieldId('reviewer-max-iterations')}>Reviewer max iterations</Label>
               <Input
+                id={fieldId('reviewer-max-iterations')}
                 type="number"
                 min={1}
                 value={value.reviewerMaxIterations ?? ''}
@@ -347,65 +368,106 @@ export function StageEditor({
               />
             </div>
           </div>
-          <div className="flex flex-wrap items-center justify-between gap-4 rounded-md border p-3">
-            <div className="space-y-1">
-              <Label htmlFor="human-validation-required" className="text-sm">
-                Human validation required
-              </Label>
-              <SelectField
-                compact
-                label="Human validation mode"
-                value={value.humanValidation ?? 'none'}
-                values={['none', 'conditional', 'required']}
-                onChange={(humanValidation) => set({ humanValidation })}
-                disabled={disabled}
-              />
-            </div>
-            <Switch
-              id="human-validation-required"
-              checked={value.humanValidation === 'required'}
-              onCheckedChange={(checked) => set({ humanValidation: checked ? 'required' : 'none' })}
+          <div className="max-w-md rounded-md border p-3">
+            <SelectField
+              label="Human validation mode"
+              value={value.humanValidation ?? 'none'}
+              values={['none', 'conditional', 'required']}
+              labels={HUMAN_VALIDATION_LABELS}
+              onChange={(humanValidation) => set({ humanValidation })}
               disabled={disabled}
             />
-          </div>
-        </TabsContent>
-
-        <TabsContent value="advanced" className="space-y-4 pt-2">
-          <ManualCsvField
-            label="Manual input artifacts"
-            value={artifactInputs}
-            onChange={setConsumes}
-            disabled={disabled}
-          />
-          <ManualCsvField
-            label="Manual output artifacts"
-            value={value.produces ?? []}
-            onChange={(items) => set({ produces: items })}
-            disabled={disabled}
-          />
-          <ManualCsvField
-            label="Manual stage dependencies"
-            value={value.requires ?? []}
-            onChange={(items) => set({ requires: items })}
-            disabled={disabled}
-          />
-          <ManualCsvField
-            label="Blocks on"
-            value={value.blocksOn ?? []}
-            onChange={(items) => set({ blocksOn: items })}
-            disabled={disabled}
-          />
-          <div className="grid gap-2">
-            <Label>Raw forEach value</Label>
-            <Input
-              value={value.forEach ?? ''}
-              onChange={(e) => set({ forEach: e.target.value || null })}
-              placeholder="unit-of-work"
-              disabled={disabled}
-            />
+            <p className="mt-2 text-xs text-muted-foreground">
+              Choose whether approval is never required, conditional, or required for every run.
+            </p>
           </div>
         </TabsContent>
       </Tabs>
+    </div>
+  );
+}
+
+export function StageSummary({
+  value,
+  referenceOptions = {},
+}: {
+  value: StageForm;
+  referenceOptions?: StageReferenceOptions;
+}) {
+  const consumes = value.consumes ?? [];
+  const perUnit = value.forEach === UNIT_OF_WORK;
+  const mode = RUN_MODE_LABELS[value.mode ?? 'inline'] ?? humanizeSlug(value.mode ?? 'inline');
+  const conditional = (value.execution ?? 'ALWAYS') === 'CONDITIONAL';
+  const agentName = (id: string) => optionLabel(id, referenceOptions.agents);
+  const artifactName = (id: string) => optionLabel(id, referenceOptions.artifacts);
+  const stageName = (id: string) =>
+    referenceOptions.stages?.find((option) => option.id === id)?.label ?? displayStageName(id);
+  const approval =
+    HUMAN_VALIDATION_LABELS[value.humanValidation ?? 'none'] ?? HUMAN_VALIDATION_LABELS.none;
+
+  const items: KeyValueItem[] = [
+    { label: 'Phase', value: value.phase ? displayPhase(value.phase) : undefined },
+    { label: 'Lead agent', value: value.leadAgent ? agentName(value.leadAgent) : undefined },
+    { label: 'Support agents', value: joinNames((value.supportAgents ?? []).map(agentName)) },
+    {
+      label: 'Runs as',
+      value: `${mode}, ${perUnit ? 'once per unit of work' : 'once per intent'}`,
+    },
+    { label: 'When it runs', value: conditional ? 'Only when its condition holds' : 'Always' },
+    ...(conditional ? [{ label: 'Condition', value: value.condition, empty: 'Not set' }] : []),
+    { label: 'Human approval', value: approval },
+    {
+      label: 'Reviewer',
+      value: value.reviewer
+        ? `${agentName(value.reviewer)}${value.reviewerMaxIterations ? ` · up to ${value.reviewerMaxIterations} iterations` : ''}`
+        : undefined,
+      empty: 'None',
+    },
+    {
+      label: 'Sensors',
+      value: joinNames(
+        (value.sensors ?? []).map((id) => optionLabel(id, referenceOptions.sensors)),
+      ),
+      empty: 'None',
+    },
+    {
+      label: 'Artifacts consumed',
+      value: joinNames(
+        consumes.map(
+          (input) => `${artifactName(input.artifact)}${input.required ? '' : ' (optional)'}`,
+        ),
+      ),
+      empty: 'None',
+    },
+    {
+      label: 'Artifacts produced',
+      value: joinNames((value.produces ?? []).map(artifactName)),
+      empty: 'None',
+    },
+    {
+      label: 'Dependency stages',
+      value: joinNames((value.requires ?? []).map(stageName)),
+      empty: 'None',
+    },
+    {
+      label: 'Waits for',
+      value: joinNames((value.blocksOn ?? []).map(stageName)),
+      empty: 'Nothing',
+    },
+  ];
+
+  return (
+    <div className="space-y-5">
+      <KeyValueList items={items} columns={2} />
+      {value.inputs || value.outputs ? (
+        <KeyValueList
+          items={[
+            { label: 'What it reads', value: value.inputs },
+            { label: 'What it writes', value: value.outputs },
+          ]}
+          columns={2}
+        />
+      ) : null}
     </div>
   );
 }
@@ -414,32 +476,31 @@ function SelectField({
   label,
   value,
   values,
+  labels = {},
+  placeholder = label,
   onChange,
   disabled,
-  compact,
 }: {
   label: string;
   value: string;
   values: string[];
+  labels?: Record<string, string>;
+  placeholder?: string;
   onChange: (value: string) => void;
   disabled?: boolean;
-  compact?: boolean;
 }) {
+  const id = useId();
   return (
-    <div className={compact ? 'grid gap-1' : 'grid gap-2'}>
-      {!compact && <Label>{label}</Label>}
-      <Select
-        value={value || NONE}
-        onValueChange={(next) => onChange(next === NONE ? '' : next)}
-        disabled={disabled}
-      >
-        <SelectTrigger className={compact ? 'h-8 w-52 text-xs' : undefined} aria-label={label}>
-          <SelectValue placeholder={label} />
+    <div className="grid gap-2">
+      <Label htmlFor={id}>{label}</Label>
+      <Select value={value} onValueChange={onChange} disabled={disabled}>
+        <SelectTrigger id={id} aria-label={label}>
+          <SelectValue placeholder={placeholder} />
         </SelectTrigger>
         <SelectContent>
           {values.map((item) => (
             <SelectItem key={item} value={item}>
-              {item}
+              {labels[item] ?? humanizeSlug(item)}
             </SelectItem>
           ))}
         </SelectContent>
@@ -448,28 +509,244 @@ function SelectField({
   );
 }
 
-function ManualCsvField({
-  label,
-  value,
-  onChange,
-  disabled,
+function useSuggestions(draft: string, values: string[], options: ReferenceOption[]) {
+  const selected = useMemo(() => new Set(values), [values]);
+  return useMemo(() => {
+    const q = draft.trim().toLowerCase();
+    return options
+      .filter((option) => !selected.has(option.id))
+      .filter((option) => !q || option.id.includes(q) || option.label.toLowerCase().includes(q))
+      .slice(0, 6);
+  }, [draft, options, selected]);
+}
+
+function SuggestionMenu({
+  matches,
+  onPick,
 }: {
-  label: string;
-  value: string[];
-  onChange: (value: string[]) => void;
-  disabled?: boolean;
+  matches: ReferenceOption[];
+  onPick: (id: string) => void;
 }) {
-  const id = useId();
   return (
-    <div className="grid gap-2">
-      <Label htmlFor={id}>{label}</Label>
+    <div className="absolute left-0 right-10 top-9 z-20 rounded-md border bg-popover p-1 shadow-md">
+      {matches.map((option) => (
+        <button
+          key={option.id}
+          type="button"
+          className="block w-full rounded px-2 py-1.5 text-left text-xs hover:bg-accent"
+          onClick={() => onPick(option.id)}
+        >
+          <span className="font-medium">{option.label}</span>
+          {option.variant && <span className="ml-1 text-muted-foreground">({option.variant})</span>}
+          <span className="ml-2 text-muted-foreground">{option.id}</span>
+          {option.source && (
+            <span className="ml-2 rounded border px-1 text-2xs text-muted-foreground">
+              {sourceText(option.source)}
+            </span>
+          )}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function AddReferenceRow({
+  id,
+  label,
+  values,
+  options,
+  onAdd,
+  placeholder,
+}: {
+  id: string;
+  label: string;
+  values: string[];
+  options: ReferenceOption[];
+  onAdd: (id: string) => void;
+  placeholder?: string;
+}) {
+  const [draft, setDraft] = useState('');
+  const matches = useSuggestions(draft, values, options);
+  const add = (item: string) => {
+    const next = item.trim();
+    if (!next) return;
+    onAdd(next);
+    setDraft('');
+  };
+  return (
+    <div className="relative flex gap-2">
       <Input
         id={id}
-        value={listToCsv(value)}
-        onChange={(e) => onChange(csvToList(e.target.value))}
-        placeholder="comma-separated ids"
-        disabled={disabled}
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' || event.key === ',') {
+            event.preventDefault();
+            add(draft);
+          }
+        }}
+        placeholder={placeholder}
+        className="h-8 text-xs"
       />
+      <Button
+        type="button"
+        variant="outline"
+        size="icon"
+        className="h-8 w-8"
+        onClick={() => add(draft)}
+        aria-label={`Add ${label}`}
+      >
+        <Plus className="h-3.5 w-3.5" />
+      </Button>
+      {draft.trim() && matches.length > 0 && <SuggestionMenu matches={matches} onPick={add} />}
+    </div>
+  );
+}
+
+// One relation = one visible control; the text form stays behind a disclosure (B8).
+function ReferenceList({
+  label,
+  help,
+  values,
+  options = [],
+  onChange,
+  disabled,
+  placeholder,
+  required,
+}: {
+  label: string;
+  help?: string;
+  values: string[];
+  options?: ReferenceOption[];
+  onChange: (items: string[]) => void;
+  disabled?: boolean;
+  placeholder?: string;
+  required?: {
+    values: Record<string, boolean>;
+    onChange: (id: string, required: boolean) => void;
+  };
+}) {
+  const id = useId();
+  const add = (item: string) => onChange(unique([...values, item]));
+  const remove = (item: string) => onChange(values.filter((value) => value !== item));
+
+  return (
+    <div role="group" aria-labelledby={`${id}-label`} className="grid gap-2">
+      <Label id={`${id}-label`} htmlFor={`${id}-add`}>
+        {label}
+      </Label>
+      {help && <p className="-mt-1 text-xs text-muted-foreground">{help}</p>}
+      <div className="rounded-md border bg-background">
+        {values.length === 0 ? (
+          <p className="px-3 py-2 text-xs text-muted-foreground">None</p>
+        ) : (
+          <ul aria-label={label} className="divide-y">
+            {values.map((item) => {
+              const option = options.find((candidate) => candidate.id === item);
+              const name = option ? optionText(option) : humanizeSlug(item);
+              return (
+                <li
+                  key={item}
+                  className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2"
+                  title={item}
+                >
+                  <span className="min-w-0 flex-1 basis-48 text-sm">
+                    <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-medium">
+                      <span className="break-words">{option?.label ?? name}</span>
+                      <VariantBadge variant={option?.variant} />
+                    </span>
+                    {option?.source && (
+                      <span className="block truncate text-xs text-muted-foreground">
+                        {sourceText(option.source)}
+                      </span>
+                    )}
+                  </span>
+                  {required && (
+                    <span className="ml-auto flex items-center gap-2">
+                      <Label htmlFor={`${id}-required-${item}`} className="text-xs">
+                        Required
+                      </Label>
+                      <Switch
+                        id={`${id}-required-${item}`}
+                        aria-label={`Required: ${name}`}
+                        checked={required.values[item] !== false}
+                        onCheckedChange={(checked) => required.onChange(item, checked)}
+                        disabled={disabled}
+                      />
+                    </span>
+                  )}
+                  {!disabled && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      className="text-muted-foreground hover:text-destructive"
+                      onClick={() => remove(item)}
+                      aria-label={`Remove ${name}`}
+                    >
+                      <X aria-hidden="true" />
+                      Remove
+                    </Button>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        {!disabled && (
+          <div className="border-t p-2">
+            <AddReferenceRow
+              id={`${id}-add`}
+              label={label}
+              values={values}
+              options={options}
+              onAdd={add}
+              placeholder={placeholder}
+            />
+          </div>
+        )}
+      </div>
+      {!disabled && (
+        <Disclosure variant="inline" title="Edit as text" className="justify-self-start">
+          <CsvField label={label} values={values} onChange={onChange} />
+        </Disclosure>
+      )}
+    </div>
+  );
+}
+
+function CsvField({
+  label,
+  values,
+  onChange,
+}: {
+  label: string;
+  values: string[];
+  onChange: (items: string[]) => void;
+}) {
+  const [draft, setDraft] = useState(() => listToCsv(values));
+  const [editing, setEditing] = useState(false);
+  const text = editing ? draft : listToCsv(values);
+  return (
+    <div className="grid gap-1.5">
+      <Input
+        aria-label={`${label} as text`}
+        value={text}
+        onFocus={() => {
+          setDraft(listToCsv(values));
+          setEditing(true);
+        }}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={() => {
+          setEditing(false);
+          onChange(unique(csvToList(draft)));
+        }}
+        placeholder="comma-separated ids"
+        className="h-8 font-mono text-xs"
+      />
+      <p className="text-xs text-muted-foreground">
+        Comma-separated ids, applied when you leave the field.
+      </p>
     </div>
   );
 }
@@ -492,22 +769,7 @@ function ChipPicker({
   single?: boolean;
 }) {
   const id = useId();
-  const [draft, setDraft] = useState('');
-  const selected = useMemo(() => new Set(values), [values]);
-  const matches = useMemo(() => {
-    const q = draft.trim().toLowerCase();
-    return options
-      .filter((option) => !selected.has(option.id))
-      .filter((option) => !q || option.id.includes(q) || option.label.toLowerCase().includes(q))
-      .slice(0, 6);
-  }, [draft, options, selected]);
-
-  const add = (item: string) => {
-    const next = item.trim();
-    if (!next) return;
-    onChange(single ? [next] : unique([...values, next]));
-    setDraft('');
-  };
+  const add = (item: string) => onChange(single ? [item] : unique([...values, item]));
   const remove = (item: string) => onChange(values.filter((value) => value !== item));
 
   return (
@@ -518,20 +780,21 @@ function ChipPicker({
           {values.length === 0 && <span className="text-xs text-muted-foreground">None</span>}
           {values.map((item) => {
             const option = options.find((candidate) => candidate.id === item);
+            const name = option ? optionText(option) : humanizeSlug(item);
             return (
               <Badge
                 key={item}
                 variant="secondary"
                 className="gap-1"
-                title={option?.source ? `${item} · ${option.source}` : item}
+                title={option?.source ? `${item} · ${sourceText(option.source)}` : item}
               >
-                {option?.label ?? item}
+                {name}
                 {!disabled && (
                   <button
                     type="button"
                     className="rounded-full hover:text-destructive"
                     onClick={() => remove(item)}
-                    aria-label={`Remove ${item}`}
+                    aria-label={`Remove ${name}`}
                   >
                     <X className="h-3 w-3" />
                   </button>
@@ -541,50 +804,14 @@ function ChipPicker({
           })}
         </div>
         {!disabled && (
-          <div className="relative flex gap-2">
-            <Input
-              id={id}
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' || event.key === ',') {
-                  event.preventDefault();
-                  add(draft);
-                }
-              }}
-              placeholder={placeholder}
-              className="h-8 text-xs"
-            />
-            <Button
-              type="button"
-              variant="outline"
-              size="icon"
-              className="h-8 w-8"
-              onClick={() => add(draft)}
-            >
-              <Plus className="h-3.5 w-3.5" />
-            </Button>
-            {draft.trim() && matches.length > 0 && (
-              <div className="absolute left-0 right-10 top-9 z-20 rounded-md border bg-popover p-1 shadow-md">
-                {matches.map((option) => (
-                  <button
-                    key={option.id}
-                    type="button"
-                    className="block w-full rounded px-2 py-1.5 text-left text-xs hover:bg-accent"
-                    onClick={() => add(option.id)}
-                  >
-                    <span className="font-medium">{option.label}</span>
-                    <span className="ml-2 text-muted-foreground">{option.id}</span>
-                    {option.source && (
-                      <span className="ml-2 rounded border px-1 text-[10px] text-muted-foreground">
-                        {option.source}
-                      </span>
-                    )}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
+          <AddReferenceRow
+            id={id}
+            label={label}
+            values={values}
+            options={options}
+            onAdd={add}
+            placeholder={placeholder}
+          />
         )}
       </div>
     </div>

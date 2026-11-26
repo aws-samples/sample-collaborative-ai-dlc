@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   commonSuffix,
+  displayBlockLabel,
   displayCli,
   displayModel,
   displayModels,
@@ -41,6 +42,21 @@ describe('displayStageName', () => {
     ['reverse-engineering', 'Reverse Engineering'],
   ])('prefers a real compiled name (%o) → %s', (compiled, expected) => {
     expect(displayStageName('reverse-engineering', compiled)).toBe(expected);
+  });
+});
+
+describe('displayBlockLabel', () => {
+  it.each([
+    ['build', 'Build and Test (collab-dev)', 'Build and Test', 'Collab-dev'],
+    ['nfr-design', 'Nfr Design', 'NFR Design', null],
+    ['x', 'Accessibility Wcag', 'Accessibility WCAG', null],
+    ['x', 'Build And Test Summary', 'Build and Test Summary', null],
+    ['x', 'Non-functional Requirements', 'Non-functional Requirements', null],
+    ['x', 'AI-DLC Product Agent', 'AI-DLC Product Agent', null],
+    ['domain-design', 'domain-design', 'Domain Design', null],
+    ['domain-design', null, 'Domain Design', null],
+  ])('%s / %s → %s (%s)', (id, name, expected, variant) => {
+    expect(displayBlockLabel(id, name)).toEqual({ name: expected, variant });
   });
 });
 

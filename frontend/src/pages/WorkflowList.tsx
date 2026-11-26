@@ -1,23 +1,34 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useMemo } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
 import {
   workflowsService,
   type WorkflowSummary,
   type CreateWorkflowInput,
 } from '@/services/workflows';
+import { queryClient } from '@/lib/queryClient';
+import { workflowsListQuery } from '@/lib/authoringQueries';
+import { useQuery } from '@tanstack/react-query';
+import { qk } from '@/lib/queryKeys';
 import {
   aidlcReleasesService,
   releaseDisplayLabel,
   type ReleaseWorkflow,
 } from '@/services/aidlcReleases';
 import { ReleaseContentsDialog } from '@/components/releases/ReleaseContentsDialog';
+import { RowActions } from '@/components/RowActions';
 import { DEFAULT_PHASE_NODES } from './composer/defaultPhases';
-import { Card, CardContent } from '@/components/ui/card';
+import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
+import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
+import { Disclosure } from '@/components/ui/disclosure';
+import { DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu';
+import { EmptyState, ErrorState, LoadingState } from '@/components/ui/empty-state';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Skeleton } from '@/components/ui/skeleton';
+import { PageHeader } from '@/components/ui/page-header';
+import { RelativeTime } from '@/components/ui/relative-time';
+import { TechnicalDetails } from '@/components/ui/technical-details';
 import {
   Dialog,
   DialogContent,
@@ -36,10 +47,39 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
-import { Plus, Trash2, Workflow as WorkflowIcon, Lock, Package } from 'lucide-react';
+import {
+  Copy,
+  ExternalLink,
+  GitFork,
+  Lock,
+  Package,
+  Plus,
+  Trash2,
+  Workflow as WorkflowIcon,
+} from 'lucide-react';
 
 // kebab-case, matching the backend id rule.
 const ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+// The seeded baseline is named "… (default)"; the suffix becomes the one
+// Default marker instead of being repeated in every copy of the name.
+const DEFAULT_SUFFIX_RE = /\s*\((default)\)\s*$/i;
+const isDefaultWorkflow = (name: string) => DEFAULT_SUFFIX_RE.test(name);
+const displayWorkflowName = (name: string) => name.replace(DEFAULT_SUFFIX_RE, '').trim() || name;
+
+const normalize = (text: string) => text.trim().toLowerCase();
+const meaningfulDescription = (workflow: { id: string; name: string; objective?: string }) => {
+  const objective = workflow.objective?.trim() ?? '';
+  if (!objective) return null;
+  const normalized = normalize(objective);
+  if (normalized === normalize(workflow.name) || normalized === normalize(workflow.id)) return null;
+  return objective;
+};
+
+const compareWorkflows = (a: WorkflowSummary, b: WorkflowSummary) =>
+  Number(a.readOnly) - Number(b.readOnly) ||
+  Number(isDefaultWorkflow(b.name)) - Number(isDefaultWorkflow(a.name)) ||
+  a.name.localeCompare(b.name);
 
 export default function WorkflowList() {
   const navigate = useNavigate();
@@ -48,11 +88,28 @@ export default function WorkflowList() {
   const libraryReleaseQuery = selectedLibraryRelease
     ? `?libraryRelease=${encodeURIComponent(selectedLibraryRelease)}`
     : '';
-  const [workflows, setWorkflows] = useState<WorkflowSummary[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [showCreate, setShowCreate] = useState(false);
+  // Cache-first: Back within the freshness window renders the rows at once
+  // with no request; a later visit shows them while it revalidates.
+  const listQuery = useMemo(() => workflowsListQuery(), []);
+  const {
+    data: loadedWorkflows,
+    status: listStatus,
+    error: listError,
+    isFetching: listFetching,
+    refetch: reloadList,
+  } = useQuery(listQuery);
+  const workflows = useMemo(() => loadedWorkflows ?? [], [loadedWorkflows]);
+  const loading = listStatus === 'pending';
+  const loadError =
+    loadedWorkflows === undefined && listError
+      ? listError instanceof Error
+        ? listError.message
+        : 'Could not load workflows.'
+      : null;
+  const [createFrom, setCreateFrom] = useState<{ basedOn: string } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<WorkflowSummary | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   // The stable release's workflow, when release pinning is on (issue #607):
   // what a new intent on the release's workflow runs, read-only.
@@ -64,27 +121,14 @@ export default function WorkflowList() {
   const [contentsReleaseId, setContentsReleaseId] = useState<string | null>(null);
   const [selectedReleaseLabel, setSelectedReleaseLabel] = useState<string | null>(null);
   const [selectedReleaseError, setSelectedReleaseError] = useState<string | null>(null);
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const data = await workflowsService.list();
-      setWorkflows(data.workflows);
-    } catch (error) {
-      console.error('Failed to load workflows:', error);
-      setWorkflows([]);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    load();
-  }, [load]);
+  const [stableReleaseError, setStableReleaseError] = useState<string | null>(null);
+  const [releaseRetryToken, setReleaseRetryToken] = useState(0);
 
   useEffect(() => {
     if (selectedLibraryRelease) {
       let cancelled = false;
+      setStableRelease(null);
+      setStableReleaseError(null);
       setSelectedReleaseError(null);
       setSelectedReleaseLabel(null);
       void aidlcReleasesService
@@ -107,198 +151,254 @@ export default function WorkflowList() {
     }
     setSelectedReleaseError(null);
     setSelectedReleaseLabel(null);
+    setStableReleaseError(null);
     let cancelled = false;
-    void aidlcReleasesService.stableCatalog(['stage']).then((stable) => {
-      if (cancelled) return;
-      setStableRelease(
-        stable?.contents.workflow
-          ? {
-              releaseId: stable.releaseId,
-              label: releaseDisplayLabel(stable.release),
-              workflow: stable.contents.workflow,
-            }
-          : null,
-      );
-    });
+    void aidlcReleasesService
+      .stableCatalog(['stage'])
+      .then((stable) => {
+        if (cancelled) return;
+        setStableRelease(
+          stable?.contents.workflow
+            ? {
+                releaseId: stable.releaseId,
+                label: releaseDisplayLabel(stable.release),
+                workflow: stable.contents.workflow,
+              }
+            : null,
+        );
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          setStableRelease(null);
+          setStableReleaseError(
+            error instanceof Error
+              ? error.message
+              : 'The stable AI-DLC version could not be loaded.',
+          );
+        }
+      });
     return () => {
       cancelled = true;
     };
-  }, [selectedLibraryRelease]);
+  }, [selectedLibraryRelease, releaseRetryToken]);
 
   // A workflow created under a selected version is authored against it, so
   // every way to create one waits until that version has been read.
   const releaseReady = !selectedLibraryRelease || Boolean(selectedReleaseLabel);
-  const openCreate = () => {
-    if (releaseReady) setShowCreate(true);
+  const openCreate = (basedOn = '') => {
+    if (releaseReady) setCreateFrom({ basedOn });
   };
 
   const handleDeleteConfirm = async () => {
     if (!confirmDelete) return;
     setDeleting(confirmDelete.id);
+    setDeleteError(null);
     try {
       await workflowsService.delete(confirmDelete.id);
-      setWorkflows(workflows.filter((w) => w.id !== confirmDelete.id));
+      queryClient.setQueryData<WorkflowSummary[]>(qk.workflows(), (previous) =>
+        (previous ?? []).filter((w) => w.id !== confirmDelete.id),
+      );
+      setConfirmDelete(null);
     } catch (error) {
       console.error('Failed to delete workflow:', error);
+      setDeleteError(error instanceof Error ? error.message : 'Could not delete this workflow.');
     } finally {
       setDeleting(null);
-      setConfirmDelete(null);
     }
   };
 
+  const sorted = useMemo(() => workflows.toSorted(compareWorkflows), [workflows]);
+  const nameById = useMemo(
+    () => new Map(workflows.map((w) => [w.id, displayWorkflowName(w.name)])),
+    [workflows],
+  );
+  const workflowHref = (wf: WorkflowSummary) => `/workflows/${wf.id}${libraryReleaseQuery}`;
+
+  const columns = useMemo<DataTableColumn<WorkflowSummary>[]>(
+    () => [
+      {
+        id: 'name',
+        header: 'Workflow',
+        cell: (wf) => {
+          const description = meaningfulDescription(wf);
+          const forkedFrom = wf.basedOn ? (nameById.get(wf.basedOn) ?? wf.basedOn) : null;
+          return (
+            <span className="block min-w-0 py-0.5">
+              <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span className="break-words">{displayWorkflowName(wf.name)}</span>
+                {isDefaultWorkflow(wf.name) ? (
+                  <Badge variant="secondary" size="sm">
+                    Default
+                  </Badge>
+                ) : null}
+                {wf.readOnly ? (
+                  <Badge variant="outline" size="sm" className="text-muted-foreground">
+                    <Lock aria-hidden="true" />
+                    System
+                  </Badge>
+                ) : null}
+              </span>
+              {description ? (
+                <span className="mt-0.5 line-clamp-2 text-xs font-normal leading-snug text-muted-foreground">
+                  {description}
+                </span>
+              ) : null}
+              {forkedFrom ? (
+                <span className="mt-0.5 block text-xs font-normal text-muted-foreground">
+                  Forked from {forkedFrom}
+                </span>
+              ) : null}
+              <span className="mt-1 block text-xs font-normal text-muted-foreground @[34rem]:hidden">
+                <RelativeTime value={wf.updatedAt} prefix="Updated" absoluteAfterDays={0} />
+              </span>
+            </span>
+          );
+        },
+      },
+      {
+        id: 'updated',
+        header: 'Updated',
+        width: '8rem',
+        hideBelow: 'sm',
+        cell: (wf) => (
+          <RelativeTime
+            value={wf.updatedAt}
+            absoluteAfterDays={0}
+            className="text-xs text-muted-foreground"
+          />
+        ),
+      },
+    ],
+    [nameById],
+  );
+
+  const renderRowActions = (wf: WorkflowSummary) => {
+    const name = displayWorkflowName(wf.name);
+    return (
+      <RowActions label={`Actions for workflow ${name}`} disabled={deleting === wf.id}>
+        <DropdownMenuItem onSelect={() => navigate(workflowHref(wf))}>
+          <ExternalLink aria-hidden="true" className="h-4 w-4" />
+          Open
+        </DropdownMenuItem>
+        <DropdownMenuItem disabled={!releaseReady} onSelect={() => openCreate(wf.id)}>
+          <GitFork aria-hidden="true" className="h-4 w-4" />
+          Fork
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => void navigator.clipboard?.writeText(wf.id)}>
+          <Copy aria-hidden="true" className="h-4 w-4" />
+          Copy id
+        </DropdownMenuItem>
+        {!wf.readOnly && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              className="text-destructive focus:text-destructive"
+              onSelect={() => {
+                setDeleteError(null);
+                setConfirmDelete(wf);
+              }}
+            >
+              <Trash2 aria-hidden="true" className="h-4 w-4" />
+              Delete workflow
+            </DropdownMenuItem>
+          </>
+        )}
+      </RowActions>
+    );
+  };
+
+  const showEmptyState = !loading && !loadError && workflows.length === 0;
+  const newWorkflowButton = (
+    <Button onClick={() => openCreate()} disabled={!releaseReady}>
+      <Plus aria-hidden="true" />
+      New workflow
+    </Button>
+  );
+  const retryReleaseButton = (
+    <Button
+      type="button"
+      size="sm"
+      variant="outline"
+      onClick={() => setReleaseRetryToken((token) => token + 1)}
+    >
+      Retry version load
+    </Button>
+  );
+
   return (
-    <div className="h-full">
-      <div>
-        <div className="flex items-end justify-between mb-8">
-          <div className="flex items-center gap-4">
-            <div className="h-14 w-14 rounded-xl bg-primary/10 flex items-center justify-center shrink-0">
-              <WorkflowIcon className="h-7 w-7 text-primary" />
-            </div>
-            <div>
-              <h1 className="text-3xl font-bold tracking-tight">Workflows</h1>
-              <p className="text-sm text-muted-foreground mt-0.5">
-                Compose reusable stages into runnable workflows
-              </p>
-            </div>
-          </div>
-          <Button onClick={openCreate} className="gap-2" disabled={!releaseReady}>
-            <Plus className="h-4 w-4" />
-            New Workflow
-          </Button>
-        </div>
+    <div className="h-full w-full min-w-0">
+      <div className="w-full min-w-0">
+        <PageHeader
+          title="Workflows"
+          subtitle="Compose reusable stages into runnable workflows"
+          primaryAction={showEmptyState ? undefined : newWorkflowButton}
+          className="mb-5"
+        />
 
         {selectedReleaseError && (
-          <p role="alert" className="mb-4 text-sm text-destructive">
-            The selected AI-DLC version could not be loaded for workflow authoring. Choose another
-            version before continuing. {selectedReleaseError}
-          </p>
+          <Alert
+            tone="danger"
+            live
+            title="The selected AI-DLC version could not be loaded"
+            action={retryReleaseButton}
+            className="mb-4"
+          >
+            Choose another version before creating or editing workflows. {selectedReleaseError}
+          </Alert>
         )}
         {selectedLibraryRelease && selectedReleaseLabel && (
-          <p role="status" className="mb-4 rounded-md border bg-muted px-3 py-2 text-sm">
+          <Alert tone="info" className="mb-4">
             New and edited workflows use {selectedReleaseLabel} for versioned stage references.
-          </p>
+          </Alert>
         )}
 
-        {loading ? (
-          <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-            {[1, 2, 3].map((i) => (
-              <Card key={i}>
-                <CardContent className="p-5">
-                  <Skeleton className="h-5 w-2/3 mb-3" />
-                  <Skeleton className="h-4 w-1/3" />
-                </CardContent>
-              </Card>
-            ))}
-          </div>
-        ) : workflows.length === 0 ? (
-          <Card className="border-dashed">
-            <CardContent className="flex flex-col items-center justify-center py-16">
-              <div className="h-14 w-14 rounded-full bg-muted flex items-center justify-center mb-4">
-                <WorkflowIcon className="h-7 w-7 text-muted-foreground" />
-              </div>
-              <h3 className="text-lg font-semibold mb-1">No workflows yet</h3>
-              <p className="text-sm text-muted-foreground mb-6 text-center max-w-sm">
-                Create a workflow to arrange library blocks into your own phases and flow.
-              </p>
-              <Button onClick={openCreate} className="gap-2" disabled={!releaseReady}>
-                <Plus className="h-4 w-4" />
-                New Workflow
-              </Button>
-            </CardContent>
-          </Card>
+        {loadError ? (
+          <ErrorState
+            title="Workflows could not be loaded"
+            description={loadError}
+            onRetry={() => void reloadList()}
+            retrying={listFetching}
+            size="section"
+          />
+        ) : loading ? (
+          <LoadingState label="Loading workflows" lines={4} />
+        ) : showEmptyState ? (
+          <EmptyState
+            icon={WorkflowIcon}
+            title="No workflows yet"
+            description="Create a workflow to arrange library blocks into your own phases and flow."
+            action={newWorkflowButton}
+            size="section"
+          />
         ) : (
-          <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-            {workflows.map((wf) => (
-              <Card
-                key={wf.id}
-                className="group cursor-pointer transition-all hover:shadow-md hover:border-foreground/20"
-                onClick={() => navigate(`/workflows/${wf.id}${libraryReleaseQuery}`)}
-              >
-                <CardContent className="p-5">
-                  <div className="flex items-start justify-between mb-2">
-                    <div className="min-w-0">
-                      <h3 className="font-semibold text-sm truncate">{wf.name}</h3>
-                      <p className="text-[11px] text-muted-foreground/70 font-mono truncate">
-                        {wf.id}
-                      </p>
-                    </div>
-                    {wf.readOnly ? (
-                      <Badge variant="outline" className="h-5 gap-1 text-[9px] shrink-0">
-                        <Lock className="h-2.5 w-2.5" />
-                        SYSTEM
-                      </Badge>
-                    ) : (
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className="h-7 w-7 opacity-0 group-hover:opacity-100 shrink-0"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setConfirmDelete(wf);
-                        }}
-                      >
-                        <Trash2 className="h-3.5 w-3.5 text-destructive" />
-                      </Button>
-                    )}
-                  </div>
-                  {wf.objective && (
-                    <p className="text-xs text-muted-foreground line-clamp-2 mb-2">
-                      {wf.objective}
-                    </p>
-                  )}
-                  <div className="flex items-center gap-2 text-[11px] text-muted-foreground/60">
-                    <span>{wf.status}</span>
-                    {wf.basedOn && <span>· forked from {wf.basedOn}</span>}
-                  </div>
-                </CardContent>
-              </Card>
-            ))}
-          </div>
+          <DataTable
+            aria-label="Workflows"
+            columns={columns}
+            rows={sorted}
+            getRowId={(wf) => wf.id}
+            rowHref={workflowHref}
+            rowClassName={(wf) => (deleting === wf.id ? 'opacity-50' : undefined)}
+            rowActions={renderRowActions}
+          />
         )}
 
         {stableRelease && (
-          <section className="mt-10" data-testid="release-workflow-section">
-            <div className="mb-4 flex flex-wrap items-center gap-2">
-              <Package className="h-4 w-4 text-muted-foreground" />
-              <h2 className="text-base font-semibold">
-                Workflow in {stableRelease.label} (stable)
-              </h2>
-              <span className="font-mono text-[11px] text-muted-foreground break-all">
-                {stableRelease.releaseId}
-              </span>
-            </div>
-            <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-              <Card
-                className="cursor-pointer transition-all hover:shadow-md hover:border-foreground/20"
-                onClick={() => setContentsReleaseId(stableRelease.releaseId)}
-              >
-                <CardContent className="p-5">
-                  <div className="flex items-start justify-between mb-2">
-                    <div className="min-w-0">
-                      <h3 className="font-semibold text-sm truncate">
-                        {stableRelease.workflow.name}
-                      </h3>
-                      <p className="text-[11px] text-muted-foreground/70 font-mono truncate">
-                        {stableRelease.workflow.id}
-                      </p>
-                    </div>
-                    <Badge variant="outline" className="h-5 gap-1 text-[9px] shrink-0">
-                      <Package className="h-2.5 w-2.5" />
-                      RELEASE
-                    </Badge>
-                  </div>
-                  <p className="text-xs text-muted-foreground mb-2">
-                    Intents pinned to this release run this copy of {stableRelease.workflow.id} in
-                    place of the SYSTEM one.
-                  </p>
-                  <div className="text-[11px] text-muted-foreground/60">
-                    {stableRelease.workflow.placements.length} stages ·{' '}
-                    {stableRelease.workflow.scopeRefs.length} scopes · read-only
-                  </div>
-                </CardContent>
-              </Card>
-            </div>
-          </section>
+          <ReleaseWorkflowSection
+            releaseId={stableRelease.releaseId}
+            label={stableRelease.label}
+            workflow={stableRelease.workflow}
+            onViewContents={() => setContentsReleaseId(stableRelease.releaseId)}
+          />
+        )}
+        {stableReleaseError && (
+          <Alert
+            tone="neutral"
+            title="Stable release workflow unavailable"
+            action={retryReleaseButton}
+            className="mt-6"
+          >
+            {stableReleaseError}
+          </Alert>
         )}
       </div>
 
@@ -310,34 +410,51 @@ export default function WorkflowList() {
         />
       )}
 
-      {showCreate && (
+      {createFrom && (
         <CreateWorkflowDialog
-          workflows={workflows}
-          onClose={() => setShowCreate(false)}
+          workflows={sorted}
+          initialBasedOn={createFrom.basedOn}
+          onClose={() => setCreateFrom(null)}
           onCreated={(id) => {
-            setShowCreate(false);
+            setCreateFrom(null);
             navigate(`/workflows/${id}${libraryReleaseQuery}`);
           }}
         />
       )}
 
-      <AlertDialog open={!!confirmDelete} onOpenChange={() => setConfirmDelete(null)}>
+      <AlertDialog
+        open={!!confirmDelete}
+        onOpenChange={(open) => {
+          if (!open && !deleting) setConfirmDelete(null);
+        }}
+      >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Delete Workflow</AlertDialogTitle>
+            <AlertDialogTitle>Delete workflow?</AlertDialogTitle>
             <AlertDialogDescription>
-              Are you sure you want to delete <strong>{confirmDelete?.name}</strong>? Its phase tree
-              and placements are removed; the referenced library blocks are untouched.
+              This removes{' '}
+              <strong>{confirmDelete && displayWorkflowName(confirmDelete.name)}</strong>, its phase
+              tree and its stage placements. The library blocks it references are not affected. This
+              cannot be undone.
             </AlertDialogDescription>
+            {deleteError && (
+              <p role="alert" className="text-sm text-destructive">
+                Workflow was not deleted. {deleteError}
+              </p>
+            )}
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel disabled={!!deleting}>Cancel</AlertDialogCancel>
             <AlertDialogAction
-              onClick={handleDeleteConfirm}
+              variant="destructive"
+              onClick={(event) => {
+                // Stay open until the request settles, so a failure can be shown.
+                event.preventDefault();
+                void handleDeleteConfirm();
+              }}
               disabled={!!deleting}
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
-              {deleting ? 'Deleting...' : 'Delete'}
+              {deleting ? 'Deleting…' : 'Delete workflow'}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -346,23 +463,105 @@ export default function WorkflowList() {
   );
 }
 
+interface ReleaseWorkflowSectionProps {
+  releaseId: string;
+  label: string;
+  workflow: ReleaseWorkflow;
+  onViewContents: () => void;
+}
+
+function ReleaseWorkflowSection({
+  releaseId,
+  label,
+  workflow,
+  onViewContents,
+}: ReleaseWorkflowSectionProps) {
+  const name = displayWorkflowName(workflow.name);
+  const description = meaningfulDescription(workflow);
+  return (
+    <section
+      className="mt-6 w-full min-w-0"
+      aria-label={`Workflow in ${label}`}
+      data-testid="release-workflow-section"
+    >
+      <Disclosure
+        variant="card"
+        headingLevel={2}
+        icon={<Package />}
+        title={`Workflow in ${label}`}
+        description={name}
+        status={
+          <Badge variant="secondary" size="sm">
+            Stable
+          </Badge>
+        }
+      >
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+          <div className="min-w-0 space-y-1">
+            {description ? <p className="text-xs text-muted-foreground">{description}</p> : null}
+            <p className="text-xs text-muted-foreground">
+              Intents pinned to this release run this copy in place of the system workflow with the
+              same id.
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="shrink-0"
+            onClick={onViewContents}
+            aria-label={`View stable release workflow ${name}`}
+          >
+            View stages
+          </Button>
+        </div>
+        <TechnicalDetails
+          className="mt-4"
+          items={[
+            { label: 'Release id', value: releaseId, copy: true },
+            { label: 'Workflow id', value: workflow.id, copy: true },
+          ]}
+        />
+      </Disclosure>
+    </section>
+  );
+}
+
 interface CreateProps {
   workflows: WorkflowSummary[];
+  initialBasedOn?: string;
   onClose: () => void;
   onCreated: (id: string) => void;
 }
 
 // Create blank, or fork an existing workflow (incl. the SYSTEM default).
-function CreateWorkflowDialog({ workflows, onClose, onCreated }: CreateProps) {
+function CreateWorkflowDialog({ workflows, initialBasedOn = '', onClose, onCreated }: CreateProps) {
   const [id, setId] = useState('');
   const [name, setName] = useState('');
   const [objective, setObjective] = useState('');
-  const [basedOn, setBasedOn] = useState('');
+  const [basedOn, setBasedOn] = useState(initialBasedOn);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [createdId, setCreatedId] = useState<string | null>(null);
 
   const submit = async () => {
     setError(null);
+    if (createdId) {
+      setSaving(true);
+      try {
+        await workflowsService.putPhases(createdId, DEFAULT_PHASE_NODES);
+        onCreated(createdId);
+      } catch (e) {
+        setError(
+          `Workflow “${createdId}” exists, but its default phases could not be initialized. Retry setup or open the workflow to continue. ${
+            e instanceof Error ? e.message : ''
+          }`,
+        );
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
     if (!ID_RE.test(id)) return setError('Id must be kebab-case.');
     if (!name.trim()) return setError('Name is required.');
     setSaving(true);
@@ -370,10 +569,23 @@ function CreateWorkflowDialog({ workflows, onClose, onCreated }: CreateProps) {
       const input: CreateWorkflowInput = { id, name, objective };
       if (basedOn) input.basedOn = basedOn;
       const created = await workflowsService.create(input);
-      await workflowsService.putPhases(created.id, DEFAULT_PHASE_NODES);
-      onCreated(created.id);
+      // A fork keeps its source's phase tree, which the backend copies; only a
+      // blank workflow is given the default phases.
+      if (basedOn) return onCreated(created.id);
+      setCreatedId(created.id);
+      try {
+        await workflowsService.putPhases(created.id, DEFAULT_PHASE_NODES);
+        onCreated(created.id);
+      } catch (e) {
+        setError(
+          `Workflow “${created.id}” was created, but its default phases could not be initialized. Retry setup or open the workflow to continue. ${
+            e instanceof Error ? e.message : ''
+          }`,
+        );
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to create workflow');
+    } finally {
       setSaving(false);
     }
   };
@@ -382,41 +594,61 @@ function CreateWorkflowDialog({ workflows, onClose, onCreated }: CreateProps) {
     <Dialog open onOpenChange={onClose}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>New Workflow</DialogTitle>
+          <DialogTitle>New workflow</DialogTitle>
           <DialogDescription>
             Start blank, or fork an existing workflow to reuse its phase tree and placements.
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-4 py-2">
-          {error && <p className="text-sm text-destructive">{error}</p>}
+          {error && (
+            <p role="alert" className="text-sm text-destructive">
+              {error}
+            </p>
+          )}
           <div className="grid gap-2">
-            <Label>Id</Label>
-            <Input value={id} onChange={(e) => setId(e.target.value)} placeholder="my-flow" />
-          </div>
-          <div className="grid gap-2">
-            <Label>Name</Label>
-            <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="My Flow" />
-          </div>
-          <div className="grid gap-2">
-            <Label>Objective</Label>
+            <Label htmlFor="workflow-id">Id</Label>
             <Input
-              value={objective}
-              onChange={(e) => setObjective(e.target.value)}
-              placeholder="The end-to-end outcome this workflow delivers"
+              id="workflow-id"
+              value={id}
+              onChange={(e) => setId(e.target.value)}
+              placeholder="my-flow"
+              disabled={Boolean(createdId)}
             />
           </div>
           <div className="grid gap-2">
-            <Label>Fork from (optional)</Label>
+            <Label htmlFor="workflow-name">Name</Label>
+            <Input
+              id="workflow-name"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="My Flow"
+              disabled={Boolean(createdId)}
+            />
+          </div>
+          <div className="grid gap-2">
+            <Label htmlFor="workflow-objective">Objective</Label>
+            <Input
+              id="workflow-objective"
+              value={objective}
+              onChange={(e) => setObjective(e.target.value)}
+              placeholder="The end-to-end outcome this workflow delivers"
+              disabled={Boolean(createdId)}
+            />
+          </div>
+          <div className="grid gap-2">
+            <Label htmlFor="workflow-based-on">Fork from (optional)</Label>
             <select
+              id="workflow-based-on"
               value={basedOn}
               onChange={(e) => setBasedOn(e.target.value)}
               className="h-9 rounded-md border bg-background px-3 text-sm"
+              disabled={Boolean(createdId)}
             >
               <option value="">— Blank —</option>
               {workflows.map((w) => (
                 <option key={w.id} value={w.id}>
-                  {w.name}
-                  {w.readOnly ? ' (SYSTEM)' : ''}
+                  {displayWorkflowName(w.name)}
+                  {w.readOnly ? ' (System)' : ''}
                 </option>
               ))}
             </select>
@@ -424,10 +656,21 @@ function CreateWorkflowDialog({ workflows, onClose, onCreated }: CreateProps) {
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose} disabled={saving}>
-            Cancel
+            {createdId ? 'Close' : 'Cancel'}
           </Button>
-          <Button onClick={submit} disabled={saving}>
-            {saving ? 'Creating…' : 'Create'}
+          {createdId && (
+            <Button variant="outline" onClick={() => onCreated(createdId)} disabled={saving}>
+              Open workflow
+            </Button>
+          )}
+          <Button onClick={submit} disabled={saving || Boolean(createdId && !error)}>
+            {saving
+              ? createdId
+                ? 'Retrying setup…'
+                : 'Creating…'
+              : createdId
+                ? 'Retry setup'
+                : 'Create'}
           </Button>
         </DialogFooter>
       </DialogContent>

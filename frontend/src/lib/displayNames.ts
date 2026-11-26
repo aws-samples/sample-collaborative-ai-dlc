@@ -68,6 +68,21 @@ export function humanizeSlug(slug: string): string {
   return out.join(' ');
 }
 
+// What the backend's titleCase(slug) produces: every word capitalised, the
+// rest lowercase/digits, no punctuation. A human-written name ("Build and
+// Test", "Non-functional", "(collab-dev)") never matches.
+const TITLE_CASED_SLUG = /^[A-Z][a-z0-9]*(?: [A-Z][a-z0-9]*)*$/;
+
+/**
+ * Re-apply the acronym rule to a name the backend Title-cased from a file
+ * name: 'Accessibility Wcag' → 'Accessibility WCAG'. Names that could have
+ * been written by a person are returned unchanged.
+ */
+function refineTitleCase(name: string): string {
+  const trimmed = name.trim();
+  return TITLE_CASED_SLUG.test(trimmed) ? humanizeSlug(trimmed) : name;
+}
+
 type NamedNode = { name?: string | null } | string | null | undefined;
 
 /** Compiled node name when it is a real name, else the humanized slug. */
@@ -75,6 +90,28 @@ export function displayStageName(slug: string, compiled?: NamedNode): string {
   const name = (typeof compiled === 'string' ? compiled : compiled?.name)?.trim();
   if (name && name !== slug) return name;
   return humanizeSlug(slug);
+}
+
+export interface BlockLabel {
+  name: string;
+  variant: string | null;
+}
+
+const TRAILING_VARIANT = /^(.*\S)\s+\(([^()]+)\)$/;
+
+/**
+ * One naming rule for every library block: the block's real name, the
+ * humanized id when the name is the id or a Title-cased copy of it ("Nfr
+ * Design" → "NFR Design"), and a trailing "(variant)" split off for a badge:
+ * 'Build and Test (collab-dev)' → { name: 'Build and Test', variant: 'Collab-dev' }.
+ */
+export function displayBlockLabel(id: string, name?: string | null): BlockLabel {
+  const raw = displayStageName(id, name);
+  const match = TRAILING_VARIANT.exec(raw);
+  const head = match ? match[1] : raw;
+  const fromSlug = humanizeSlug(id);
+  const refined = head.toLowerCase() === fromSlug.toLowerCase() ? fromSlug : refineTitleCase(head);
+  return { name: refined, variant: match ? capitalize(match[2].trim()) : null };
 }
 
 /** 'inception' → 'Inception'; ordered paths like '02-construction' drop the prefix. */

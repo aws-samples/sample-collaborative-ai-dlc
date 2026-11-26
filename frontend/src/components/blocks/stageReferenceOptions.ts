@@ -1,4 +1,7 @@
-import { blocksService, type Block } from '@/services/blocks';
+import type { Block } from '@/services/blocks';
+import { blocksQuery, stageBusinessRolesQuery } from '@/lib/authoringQueries';
+import { queryClient } from '@/lib/queryClient';
+import { displayBlockLabel } from '@/lib/displayNames';
 import {
   aidlcReleasesService,
   releaseDisplayLabel,
@@ -22,12 +25,16 @@ export interface StageReferenceRelease {
   label: string;
 }
 
-const toOption = (block: Block, source?: string): ReferenceOption => ({
-  id: block.id,
-  label: block.name || block.id,
-  description: typeof block.description === 'string' ? block.description : undefined,
-  ...(source ? { source } : {}),
-});
+const toOption = (block: Block, source?: string): ReferenceOption => {
+  const label = displayBlockLabel(block.id, block.name);
+  return {
+    id: block.id,
+    label: label.name,
+    description: typeof block.description === 'string' ? block.description : undefined,
+    ...(label.variant ? { variant: label.variant } : {}),
+    ...(source ? { source } : {}),
+  };
+};
 
 export const mergeReferenceBlocks = (
   library: Block[],
@@ -75,24 +82,27 @@ export const loadStageReferenceOptions = async (
   businessRoles: BusinessRole[];
 }> => {
   const [agents, artifacts, sensors, stages, selected] = await Promise.all([
-    blocksService.list('agent'),
-    blocksService.list('artifact'),
-    blocksService.list('sensor'),
-    blocksService.list('stage'),
+    // The cached library lists (blocksQuery), shared with the library page.
+    queryClient.fetchQuery(blocksQuery('agent')),
+    queryClient.fetchQuery(blocksQuery('artifact')),
+    queryClient.fetchQuery(blocksQuery('sensor')),
+    queryClient.fetchQuery(blocksQuery('stage')),
     releaseId
       ? aidlcReleasesService.catalog(releaseId, ['agent', 'artifact', 'sensor', 'stage'])
       : aidlcReleasesService.stableCatalog(['agent', 'artifact', 'sensor', 'stage']),
   ]);
+  // Read after the stage list, which seeds it: no second request.
+  const businessRoles = await queryClient.fetchQuery(stageBusinessRolesQuery());
   const label = selected ? releaseDisplayLabel(selected.release) : 'release';
   const merge = (library: Block[], type: 'agent' | 'artifact' | 'sensor' | 'stage') =>
     mergeReferenceBlocks(library, selected ? (selected.contents.blocks[type] ?? []) : null, label);
   return {
-    businessRoles: stages.businessRoles ?? [],
+    businessRoles,
     options: {
-      agents: merge(agents.blocks, 'agent'),
-      artifacts: merge(artifacts.blocks, 'artifact'),
-      sensors: merge(sensors.blocks, 'sensor'),
-      stages: merge(stages.blocks, 'stage').filter((stage) => stage.id !== excludeStageId),
+      agents: merge(agents, 'agent'),
+      artifacts: merge(artifacts, 'artifact'),
+      sensors: merge(sensors, 'sensor'),
+      stages: merge(stages, 'stage').filter((stage) => stage.id !== excludeStageId),
     },
     release: selected ? { releaseId: selected.releaseId, label } : null,
   };
