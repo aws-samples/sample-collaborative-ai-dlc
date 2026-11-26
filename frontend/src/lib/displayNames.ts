@@ -178,7 +178,8 @@ export function displayCli(cli: string): string {
 
 const SUFFIX_SEPARATOR = /\s+[—–-]\s+|:\s+/g;
 
-function splitSuffix(label: string): [head: string, suffix: string] | null {
+/** Split "X — Y" / "X: Y" at its last separator into [X, Y]; null without one. */
+export function splitSuffix(label: string): [head: string, suffix: string] | null {
   let last: RegExpExecArray | null = null;
   for (const match of label.matchAll(SUFFIX_SEPARATOR)) last = match as RegExpExecArray;
   if (!last) return null;

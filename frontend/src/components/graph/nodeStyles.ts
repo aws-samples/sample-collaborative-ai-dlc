@@ -21,8 +21,8 @@ export const NODE_TYPE_BADGES: Record<string, string> = {
   Component: 'bg-sky-500/15 text-sky-600 border-sky-500/30',
   Decision: 'bg-yellow-500/15 text-yellow-700 border-yellow-500/30',
   StoryMapEntry: 'bg-teal-500/15 text-teal-600 border-teal-500/30',
-  Contract: 'bg-indigo-500/15 text-indigo-600 border-indigo-500/30',
-  UnitOfWork: 'bg-amber-500/15 text-amber-600 border-amber-500/30',
+  Contract: 'bg-primary/15 text-primary border-primary/30',
+  UnitOfWork: 'bg-warning/15 text-warning-fg border-warning/30',
   UnitPullRequest: 'bg-cyan-500/15 text-cyan-700 border-cyan-500/30',
 };
 
