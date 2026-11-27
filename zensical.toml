@@ -3,6 +3,7 @@ site_description = "AIDLC Collaborative Workflow"
 site_url = "https://aws-samples.github.io/sample-collaborative-ai-dlc/"
 repo_url = "https://github.com/aws-samples/sample-collaborative-ai-dlc"
 repo_name = "aws-samples/sample-collaborative-ai-dlc"
+edit_uri = "edit/main/docs/"
 extra_css = ["stylesheets/aws-services.css"]
 
 nav = [
@@ -24,6 +25,7 @@ nav = [
     "concepts/data-model.md",
     "concepts/workflows-and-blocks.md",
     "concepts/execution.md",
+    "concepts/aidlc-release-compatibility.md",
   ] },
   { "Using the Platform" = [
     "using-the-platform/projects.md",
@@ -41,6 +43,7 @@ nav = [
     "using-the-platform/real-time-collaboration.md",
     "using-the-platform/git-integration.md",
     "using-the-platform/customer-mcp-servers.md",
+    "using-the-platform/managed-environments.md",
   ] },
   { "Development" = [
     "development/demo-deployment.md",
@@ -48,8 +51,8 @@ nav = [
     "development/ui-conventions.md",
     "development/membership-migration.md",
     "development/pr-quality.md",
+    "development/yjs-operations.md",
   ] },
-  { "Roadmap" = "roadmap/index.md" },
 ]
 
 [theme]
@@ -61,6 +64,7 @@ features = [
   "navigation.top",
   "search.suggest",
   "content.code.copy",
+  "content.action.edit",
 ]
 
 [[theme.palette]]
