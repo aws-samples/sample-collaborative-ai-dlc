@@ -43,7 +43,7 @@ In **Create New Space**, select **GitLab**, select the instance, then connect an
 
 GitHub OAuth and GitHub App configuration remain available at the same time. There is no platform-wide runtime mode:
 
-- A space owner or admin selects **GitHub OAuth** or **GitHub App** for that space's GitHub repositories.
+- A Space Owner selects **GitHub OAuth** or **GitHub App** for that space's GitHub repositories.
 - A space may use only one GitHub authentication type, but different spaces may choose differently.
 - OAuth delegation is explicit. The Owner can delegate only their own connected identity and must confirm that the space may act through it.
 - For GitHub App bindings, the platform discovers and stores the installation for each repository. No global installation ID is configured.
@@ -112,11 +112,11 @@ In **Space Settings → Trackers**:
 - **GitLab Issues**: click **Add GitLab Issues for `<group>/<project>`**. The project path comes from the space's code-host setting. Shown for GitLab-backed spaces.
 - **Jira Cloud**: click **Add Jira project**, pick the Jira project, and confirm that the space may use your Jira account. All space members then use that binding to read issues and post comments, without connecting their own accounts. Automated delivery uses the same account. You can bind multiple Jira projects to the same space.
 
-Jira bindings belong to the space. An owner or admin delegates an account to each bound Jira project; ordinary members never need a personal Jira connection. Reads and comments are limited to that project and, for Product Discovery, its directly linked issues. Comments appear in Jira under the delegating account.
+Jira bindings belong to the space. A Space Owner delegates an account to each bound Jira project; ordinary members never need a personal Jira connection. Reads and comments are limited to that project and, for Product Discovery, its directly linked issues. Comments appear in Jira under the delegating account.
 
-The binding records the Jira site and stable project ID. Renaming a Jira project key preserves access and reconnection to the same project. Reconnecting an account to another site cannot silently redirect existing intents. Disconnecting the account or removing its owner from the space invalidates its bindings. An owner or admin can use **Reconnect**, select the same Jira project, and confirm delegation using their account. Use **Connect another Jira account** in the dialog if a different account or site is needed. Reconnection preserves the binding ID and existing intent references. A different site requires a new binding.
+The binding records the Jira site and stable project ID. Renaming a Jira project key preserves access and reconnection to the same project. Reconnecting an account to another site cannot silently redirect existing intents. Disconnecting the account or removing its owner from the space invalidates its bindings. A Space Owner can use **Reconnect**, select the same Jira project, and confirm delegation using their account. Use **Connect another Jira account** in the dialog if a different account or site is needed. Reconnection preserves the binding ID and existing intent references. A different site requires a new binding.
 
-Bindings created before space delegation was introduced show **Needs reconnection**. An owner or admin must confirm delegation once through **Reconnect**; the platform does not infer consent from the old binding creator. Until then, browsing requires reconnection and delivery synchronization stays queued without consuming write retries. After an owner or admin reconnects, the next scheduled run resumes delivery, including comments for intents already in progress. Missing Jira write scope also pauses delivery without disabling reads. Deploy the projects, trackers, and users Lambdas together with the frontend; there is no table migration.
+Bindings created before space delegation was introduced show **Needs reconnection**. A Space Owner must confirm delegation once through **Reconnect**; the platform does not infer consent from the old binding creator. Until then, browsing requires reconnection and delivery synchronization stays queued without consuming write retries. After a Space Owner reconnects, the next scheduled run resumes delivery, including comments for intents already in progress. Missing Jira write scope also pauses delivery without disabling reads. Deploy the projects, trackers, and users Lambdas together with the frontend; there is no table migration.
 
 Personal Jira account authorization is shared across your spaces. **Add Jira project** refreshes expired access tokens automatically. If an administrator has changed the OAuth client ID, or your authorization has been revoked, this action starts Atlassian authorization and returns you to the same space with the project picker open. Atlassian may require consent or site selection.
 
@@ -193,7 +193,7 @@ If a unit PR closes without merging, or only part of a multi-repository unit mer
 
 After the work finishes, the intent shows a pull request link for each repository with a recorded request. When the app knows a request was closed or merged, it shows that beside the link. A repository with no changes shows **No code changes to review**.
 
-If a pull request is missing or its status is unclear, a project owner can choose **Check for pull requests**. Ready branches offer **Open pull request**. After a retryable failure, **Retry opening pull request** checks the repository before opening a request from the existing changes.
+If a pull request is missing or its status is unclear, a Space Owner can choose **Check for pull requests**. Ready branches offer **Open pull request**. After a retryable failure, **Retry opening pull request** checks the repository before opening a request from the existing changes.
 
 An uncertain previous create request is reconciled with the code host before
 another request is made. Successfully published repositories are preserved.

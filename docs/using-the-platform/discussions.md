@@ -62,7 +62,7 @@ Resolved threads can be reopened by any member.
 
 ## Moderation (redaction)
 
-Space **admins and owners** can redact any message from the message context
+Space **Owners** can redact any message from the message context
 menu. Redaction **replaces** the content with `[redacted by {name}]` — the
 original text is purged from the database while the audit trail (who redacted,
 when) is preserved.
@@ -72,12 +72,12 @@ clients that already rendered it.
 
 ## Roles at a glance
 
-| Action                                  | Member | Admin / Owner |
-| --------------------------------------- | ------ | ------------- |
-| View threads & messages, search         | ✓      | ✓             |
-| Post messages, mention, typing/presence | ✓      | ✓             |
-| Resolve / reopen (audited)              | ✓      | ✓             |
-| Redact a message                        | ✗      | ✓             |
+| Action                                  | Member | Owner |
+| --------------------------------------- | ------ | ----- |
+| View threads & messages, search         | ✓      | ✓     |
+| Post messages, mention, typing/presence | ✓      | ✓     |
+| Resolve / reopen (audited)              | ✓      | ✓     |
+| Redact a message                        | ✗      | ✓     |
 
 Non-members get a 403 on everything, including realtime access.
 
