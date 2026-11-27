@@ -25,6 +25,7 @@ import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
 import { SettingsCard } from '@/components/settings/SettingsCard';
 import { SaveStatusButton, type SaveResult } from '@/components/settings/SaveStatusButton';
 import { AidlcSourceCard } from './AidlcSourceCard';
+import { SpaceDiscoveryCard } from './SpaceDiscoveryCard';
 
 interface Props {
   project: Project;
@@ -152,6 +153,8 @@ export function GeneralTab({ project, canEdit, onProjectUpdated }: Props) {
           )}
         </div>
       </SettingsCard>
+
+      <SpaceDiscoveryCard project={project} canEdit={canEdit} onProjectUpdated={onProjectUpdated} />
 
       <SettingsCard
         icon={<SlidersHorizontal />}

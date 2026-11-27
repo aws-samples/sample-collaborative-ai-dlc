@@ -14,6 +14,7 @@ import {
 import {
   Blocks,
   Bot,
+  Compass,
   Container,
   FolderGit2,
   GitBranch,
@@ -64,6 +65,12 @@ const PAGES: PageEntry[] = [
     path: '/my-work',
     icon: Inbox,
     keywords: ['inbox', 'attention', 'questions'],
+  },
+  {
+    label: 'Browse spaces',
+    path: '/browse-spaces',
+    icon: Compass,
+    keywords: ['discover', 'find', 'join', 'request access', 'directory'],
   },
   {
     label: 'Workflows',
