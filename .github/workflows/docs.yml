@@ -9,6 +9,9 @@ on:
       - 'zensical.toml'
       - 'pyproject.toml'
       - 'uv.lock'
+      - 'scripts/check_docs.py'
+      - 'scripts/docs-outside-menu.toml'
+      - 'frontend/src/**'
   pull_request:
     paths:
       - 'docs/**'
@@ -61,9 +64,9 @@ jobs:
             exit 1
           fi
           cat fixture.err
-          grep -q 'roadmap/index.md' fixture.err
-          grep -q 'orphan.md' fixture.err
-          grep -q 'space admin' fixture.err
+          for expected in 'roadmap/index.md' 'orphan.md' 'space admin'; do
+            grep -q "$expected" fixture.err || { echo "::error::expected '$expected' in the fixture output"; exit 1; }
+          done
 
       - name: Check navigation, orphan pages and terms
         run: uv run python scripts/check_docs.py --phase pre

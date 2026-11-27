@@ -25,6 +25,9 @@ test('docs workflow runs on pull requests without secrets or pull_request_target
   assert.ok(workflow.on.pull_request, 'pull_request trigger');
   assert.equal(workflow.on.pull_request_target, undefined);
   assert.doesNotMatch(JSON.stringify(workflow), /secrets\./);
+  for (const path of ['scripts/check_docs.py', 'frontend/src/**']) {
+    assert.ok(workflow.on.push.paths.includes(path), `push paths include ${path}`);
+  }
   for (const path of [
     'docs/**',
     'zensical.toml',
