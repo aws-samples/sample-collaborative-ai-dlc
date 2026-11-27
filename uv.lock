@@ -27,7 +27,7 @@ docs = [
 [package.metadata]
 
 [package.metadata.requires-dev]
-docs = [{ name = "zensical" }]
+docs = [{ name = "zensical", specifier = "==0.0.39" }]
 
 [[package]]
 name = "colorama"
