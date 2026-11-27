@@ -58,7 +58,7 @@ test('docs workflow installs from the lock, builds strictly and publishes only o
   assert.match(runs, /uv sync --group docs --locked/);
   assert.match(runs, /zensical build --strict/);
   assert.match(runs, /check_docs\.py --phase pre/);
-  assert.match(runs, /check_docs\.py --phase post --min-links [1-9]/);
+  assert.match(runs, /check_docs\.py --phase post/);
   assert.match(runs, /unittest discover/);
   assert.match(runs, /docs-check\/broken/);
   assert.match(workflow.concurrency['cancel-in-progress'], /pull_request/);

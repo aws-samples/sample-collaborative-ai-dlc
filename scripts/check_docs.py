@@ -137,22 +137,41 @@ def app_links(frontend: Path, site_url: str, repo_url: str):
     patterns = [(re.compile(rf"[\"'`]docs/({URL_CHARS}+?\.md)(?:#({URL_CHARS}*))?[\"'`]"), "md")]
     if site_url.strip():
         site = re.escape(site_url.rstrip("/"))
-        patterns.append((re.compile(rf"{site}/([^\s\"'`)<>${{}}\\?#]*?)(?:#({URL_CHARS}*))?{end}"), "url"))
+        patterns.append((re.compile(rf"{site}/([^\s\"'`)<>${{}}\\?#]*?)(?:\?[^\s\"'`)<>#]*)?(?:#({URL_CHARS}*))?{end}"), "url"))
     if repo_url.strip():
         repo = re.escape(repo_url.rstrip("/"))
         patterns.append((re.compile(rf"{repo}/(?:blob|tree)/[\w.-]+/docs/({URL_CHARS}+?\.md)(?:#({URL_CHARS}*))?{end}"), "md"))
+    for path, number, line in source_lines(frontend):
+        for pattern, kind in patterns:
+            for match in pattern.finditer(line):
+                target, anchor = match.group(1), match.group(2)
+                yield path, number, kind, target, unquote(anchor) if anchor else anchor
+
+
+def source_lines(frontend: Path):
+    """Yield (file, line number, text) for the app's code lines, without tests and comments."""
     for path in sorted(frontend.rglob("*")):
         if path.suffix not in {".ts", ".tsx"} or ".test." in path.name or "__tests__" in path.parts:
             continue
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-            if line.lstrip().startswith(("//", "*", "/*")):
-                continue
-            for pattern, kind in patterns:
-                for match in pattern.finditer(line):
-                    target, anchor = match.group(1), match.group(2)
-                    if kind == "url" and PurePosixPath(target).suffix:
-                        continue  # an asset, not a page
-                    yield path, number, kind, target, unquote(anchor) if anchor else anchor
+            if not line.lstrip().startswith(("//", "*", "/*")):
+                yield path, number, line
+
+
+def raw_link_count(frontend: Path, site_url: str, repo_url: str) -> int:
+    """Count every mention of the docs in the app, with a pattern much looser than app_links().
+
+    This is the invariant behind the link check: if the strict extractor finds fewer
+    links than there are mentions, some link has a shape the extractor does not know,
+    and it would go unchecked.
+    """
+    forms = [r"(?<![\w/.-])docs/[\w./-]*\.md"]
+    if site_url.strip():
+        forms.insert(0, re.escape(site_url.rstrip("/")) + "/")
+    if repo_url.strip():
+        forms.insert(0, re.escape(repo_url.rstrip("/")) + r"/(?:blob|tree)/[\w.-]+/docs/")
+    pattern = re.compile("|".join(forms))
+    return sum(len(pattern.findall(line)) for _, _, line in source_lines(frontend))
 
 
 def built_page(site: Path, kind: str, target: str) -> Path:
@@ -165,17 +184,18 @@ def built_page(site: Path, kind: str, target: str) -> Path:
 
 
 def check_app_links(
-    config: dict, root: Path, site: Path, frontend: Path, min_links: int = 0
+    config: dict, root: Path, site: Path, frontend: Path
 ) -> list[str]:
     if not site.is_dir():
         return [f"{site} does not exist. Build the site first: uv run zensical build --strict"]
     if not frontend.is_dir():
-        return []
+        return [f"{frontend} does not exist; pass the app sources with --frontend."]
+    site_url, repo_url = config.get("site_url", ""), config.get("repo_url", "")
     errors, cache, found = [], {}, 0
-    for path, number, kind, target, anchor in app_links(
-        frontend, config.get("site_url", ""), config.get("repo_url", "")
-    ):
+    for path, number, kind, target, anchor in app_links(frontend, site_url, repo_url):
         found += 1
+        if kind == "url" and PurePosixPath(target).suffix:
+            continue  # an asset, not a page
         where = f"{path.relative_to(root).as_posix()}:{number}"
         html_file = built_page(site, kind, target)
         if not html_file.is_file():
@@ -188,10 +208,12 @@ def check_app_links(
                 f"{where}: the app links to '{target}#{anchor}', but the built page has no "
                 "such anchor. Restore the heading or update the link."
             )
-    if found < min_links:
+    raw = raw_link_count(frontend, site_url, repo_url)
+    if found == 0 or found < raw:
         errors.append(
-            f"found {found} docs link(s) in {frontend.name}/, expected at least {min_links}. "
-            "If the app's docs links moved or changed shape, update the patterns in app_links()."
+            f"recognised {found} docs link(s) in {frontend.name}/ but it mentions the docs {raw} "
+            "time(s), so some links are not being checked. If a link has a new shape (for example "
+            "built from a template placeholder), make it a plain string or teach app_links() the shape."
         )
     return errors
 
@@ -202,7 +224,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--phase", choices=["pre", "post", "all"], default="all")
     parser.add_argument("--site", type=Path, help="built site directory (default: site_dir)")
     parser.add_argument("--frontend", type=Path, help="app sources (default: <root>/frontend/src)")
-    parser.add_argument("--min-links", type=int, default=0, help="fail if fewer app links are found")
     parser.add_argument("--outside-menu", type=Path, help="default: <root>/scripts/docs-outside-menu.toml")
     args = parser.parse_args(argv)
 
@@ -221,7 +242,6 @@ def main(argv: list[str] | None = None) -> int:
             root,
             (args.site or default_site).resolve(),
             (args.frontend or root / "frontend" / "src").resolve(),
-            args.min_links,
         )
     for error in errors:
         print(f"error: {error}", file=sys.stderr)

@@ -207,13 +207,28 @@ class AppLinkTests(Project):
 
     def test_unrelated_paths_are_not_docs_links_when_urls_are_unset(self):
         write(self.root, {"zensical.toml": 'site_name = "t"\nnav = ["index.md"]\n'})
-        self.assertEqual(self.links("fetch('/api/x'); const h = '/health';\n"), [])
+        errors = self.links("fetch('/api/x'); const h = '/health';\n")
+        self.assertEqual(len(errors), 1)
+        self.assertIn("recognised 0 docs link(s)", errors[0])
+        self.assertNotIn("api/x", errors[0])
 
-    def test_too_few_links_found_fails(self):
-        write(self.root, {"frontend/src/Card.tsx": "const a = 1;\n"})
+    def test_no_links_at_all_fails(self):
+        (error,) = self.links("const a = 1;\n")
+        self.assertIn("recognised 0 docs link(s)", error)
+
+    def test_link_shape_the_extractor_misses_fails(self):
+        source = (
+            f'const ok = "{SITE_URL}guide/page/";\n'
+            f"const slug = (s: string) => `{SITE_URL}guide/${{s}}/`;\n"
+        )
+        (error,) = self.links(source)
+        self.assertIn("recognised 1 docs link(s)", error)
+        self.assertIn("mentions the docs 2 time(s)", error)
+
+    def test_missing_frontend_dir_fails(self):
         config, _, site = check_docs.load_config(self.root)
-        errors = check_docs.check_app_links(config, self.root, site, self.root / "frontend/src", 1)
-        self.assertIn("found 0 docs link(s)", errors[0])
+        (error,) = check_docs.check_app_links(config, self.root, site, self.root / "nowhere")
+        self.assertIn("--frontend", error)
 
     def test_relative_frontend_path_is_accepted(self):
         write(self.root, {"frontend/src/Card.tsx": f'const a = "{SITE_URL}guide/page/";\n'})
@@ -221,10 +236,10 @@ class AppLinkTests(Project):
         self.assertEqual(code, 0)
 
     def test_comments_and_test_files_are_not_checked(self):
-        self.assertEqual(self.links("// see docs/missing.md\n * docs/missing.md\n"), [])
-        self.assertEqual(
-            self.links("const a = 'docs/missing.md';\n", "frontend/src/Card.test.tsx"), []
-        )
+        ok = f"const ok = '{SITE_URL}guide/';\n"
+        self.assertEqual(self.links(ok + "// see docs/missing.md\n * docs/missing.md\n"), [])
+        write(self.root, {"frontend/src/Card.test.tsx": "const a = 'docs/missing.md';\n"})
+        self.assertEqual(self.links(ok), [])
 
     def test_unbuilt_site_says_how_to_build(self):
         shutil.rmtree(self.root / "site")
@@ -238,7 +253,7 @@ class AppLinkTests(Project):
             self.skipTest("site/ is not built; run zensical build --strict first")
         config, _, _ = check_docs.load_config(ROOT)
         links = list(check_docs.app_links(ROOT / "frontend/src", config["site_url"], config["repo_url"]))
-        self.assertGreaterEqual(len(links), 3, "the app's three known docs links were not found")
+        self.assertTrue(links, "no docs links were found in frontend/src")
         self.assertEqual(check_docs.check_app_links(config, ROOT, site, ROOT / "frontend/src"), [])
 
 
