@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef } from 'react';
 import { FileCheck, FileQuestion, MoreHorizontal } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import type { IntentGate } from '@/services/intents';
@@ -57,7 +57,13 @@ export function gateTabLabel(gate: IntentGate): string {
 
 interface PendingQuestionsTabsProps {
   gates: IntentGate[];
+  /**
+   * The selected question, owned by the page so the tabs and the outcome
+   * callout's Answer shortcuts share one selection. An id that is not pending
+   * (or null) shows the first question.
+   */
   activeGateId: string | null;
+  onSelectGate: (humanTaskId: string) => void;
   renderGateCard: (gate: IntentGate) => React.ReactNode;
   /** Short scan context per tab (stage name, unit lane) — null hides the prefix. */
   gateContext?: (gate: IntentGate) => string | null;
@@ -79,44 +85,25 @@ export const gateCardId = (humanTaskId: string) => `gate-card-${humanTaskId}`;
 export function PendingQuestionsTabs({
   gates,
   activeGateId,
+  onSelectGate: setSelectedId,
   renderGateCard,
   gateContext,
   revealValidationSignal = 0,
 }: PendingQuestionsTabsProps) {
   const headingId = useId();
-  const [selectedId, setSelectedId] = useState<string>(
-    () => activeGateId ?? gates[0]?.humanTaskId ?? '',
-  );
-
-  // Stable string signature for gate-set identity (avoids object/Set deps).
-  // NUL delimiter — cannot appear in task ids, so splits are always exact.
-  const gateIdSig = gates.map((g) => g.humanTaskId).join('\u0000');
-
+  const selectedGate = gates.find((g) => g.humanTaskId === activeGateId) ?? gates[0] ?? null;
+  const revealTarget = useRef({ gates, selectedGate, setSelectedId });
+  revealTarget.current = { gates, selectedGate, setSelectedId };
   useEffect(() => {
-    setSelectedId((current) => {
-      const ids = gateIdSig.split('\u0000');
-      if (ids.includes(current)) return current;
-      if (activeGateId && ids.includes(activeGateId)) return activeGateId;
-      return ids[0] ?? '';
-    });
-  }, [activeGateId, gateIdSig]);
-
-  // A new reveal request re-selects once; later gate changes never undo a manual tab pick,
-  // so the gate list is read through a ref instead of being an effect dependency.
-  const gatesRef = useRef(gates);
-  gatesRef.current = gates;
-  useEffect(() => {
-    if (revealValidationSignal === 0) return;
-    setSelectedId((current) => {
-      const all = gatesRef.current;
-      if (all.find((g) => g.humanTaskId === current)?.kind === 'validation') return current;
-      return all.find((g) => g.kind === 'validation')?.humanTaskId ?? current;
-    });
+    if (!revealValidationSignal) return;
+    const current = revealTarget.current;
+    if (current.selectedGate?.kind === 'validation') return;
+    const validation = current.gates.find((gate) => gate.kind === 'validation');
+    if (validation) current.setSelectedId(validation.humanTaskId);
   }, [revealValidationSignal]);
 
-  const selectedGate = gates.find((g) => g.humanTaskId === selectedId) ?? gates[0] ?? null;
-
   if (!selectedGate) return null;
+  const selectedId = selectedGate.humanTaskId;
 
   const heading = <QuestionsHeading id={headingId} gate={selectedGate} />;
   const regionProps = { id: PENDING_GATES_ANCHOR_ID, role: 'region' as const, 'aria-label': 'Pending questions' };
