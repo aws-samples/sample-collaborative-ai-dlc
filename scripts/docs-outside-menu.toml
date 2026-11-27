@@ -1,0 +1,7 @@
+# Pages under docs/ that are published but deliberately not in the menu
+# (`nav` in zensical.toml). scripts/check_docs.py fails for any page that is in
+# neither place. Keys are paths relative to docs/; each needs a reason.
+[outside_menu]
+"development/agent-authentication-foundation.md" = "Contributor design record for the authentication provider contract; reached from the pages that link to it."
+"development/bedrock-iam-rebuild.md" = "Contributor design record for the Bedrock IAM provider, built on the authentication foundation."
+"development/recovery-ownership.md" = "Contributor reference for the run and stage ownership tokens; linked from AGENTS.md."
