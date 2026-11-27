@@ -764,7 +764,7 @@ Available Cognito groups:
 | `member`            | Regular platform user                                                                                                                         |
 | `approver`, `owner` | Legacy v1 groups, kept for existing installs; no longer checked by the v2 authorization model                                                 |
 
-Day-to-day access to a space's intents, discussions, and settings is governed by **space membership** (owner / admin / member roles managed per space in **Space Settings → Members**), not by Cognito groups — see [Spaces and settings](../using-the-platform/projects.md).
+Day-to-day access to a space's intents, discussions, and settings is governed by **space membership** (Owner, Member, and Viewer roles managed per space in **Space Settings → Members**), not by Cognito groups — see [Spaces and settings](../using-the-platform/projects.md).
 
 ## Set up the frontend
 
