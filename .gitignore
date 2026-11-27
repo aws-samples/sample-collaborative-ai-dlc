@@ -61,6 +61,8 @@ test/fixtures/oidc-idp/.role-claim.zip
 
 # Documentation build output
 site/
+# lychee link check cache (external links workflow)
+.lycheecache
 
 # E2E test run artifacts (generated screenshots, reports, summaries)
 test/e2e/artifacts/
