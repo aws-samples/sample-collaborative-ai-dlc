@@ -365,6 +365,9 @@ module "networking" {
   project_name                      = var.project_name
   environment                       = var.environment
   vpc_block_public_access_exclusion = var.vpc_block_public_access_exclusion
+  enable_vpc_flow_logs              = var.enable_vpc_flow_logs
+  iam_role_path                     = var.iam_role_path
+  iam_permissions_boundary_arn      = var.iam_permissions_boundary_arn
 }
 
 # Optional AWS WAF web ACLs

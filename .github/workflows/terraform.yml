@@ -103,6 +103,9 @@ jobs:
       - name: Managed environments IAM and configuration tests (mock providers)
         run: terraform test -filter=tests/managed-environments.tftest.hcl
 
+      - name: Networking flow logs tests (mock providers)
+        run: terraform test -filter=tests/networking.tftest.hcl
+
       - name: MCP Gateway interceptor and invocation isolation tests (mock providers)
         run: terraform test -filter=tests/mcp-gateway.tftest.hcl
 
