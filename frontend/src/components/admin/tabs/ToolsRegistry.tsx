@@ -300,7 +300,7 @@ const emptyForm = (tool?: ManagedTool | null): ToolForm => {
     stripComponents: defaults.stripComponents,
     installerScript: defaults.installerScript,
     executables: defaults.executables.map((entry) => `${entry.name}=${entry.path}`).join('\n'),
-    dependencies: [],
+    dependencies: defaults.dependencies,
     aptPackages: defaults.aptPackages,
     environmentVariables: defaults.environmentVariables,
     versionCommand: defaults.verification.versionCommand.argv.join(' '),
