@@ -2350,6 +2350,10 @@ test('installer creates permanent administrators with v1 and v2 roles', () => {
   const update = run('bash', [installer, 'update', '--version', '2.0.0'], { env: upgradeEnv });
   assert.equal(update.status, 0, update.stderr);
   assert.match(update.stdout, /Application URL:\s+https:\/\/example\.invalid/);
+  assert.deepEqual(
+    update.stdout.match(/^Phase .+ took \d+m\d{2}s\.$/gm)?.map((line) => line.split(' took')[0]),
+    ['Phase checkout', 'Phase state backup', 'Phase plan', 'Phase apply', 'Phase frontend'],
+  );
   upgradeAws = readFileSync(upgradeEnv.AIDLC_AWS_LOG, 'utf8');
   assert.match(
     upgradeAws,
