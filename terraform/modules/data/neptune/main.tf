@@ -18,12 +18,16 @@ resource "aws_security_group" "neptune" {
     cidr_blocks = [var.vpc_cidr]
   }
 
+  # Clients connect inbound, and security groups are stateful. The module uses
+  # no Neptune feature that opens connections from the cluster (bulk loader,
+  # ML, full-text search), so egress stays inside the VPC. Revisit
+  # this rule if one of them is added.
   egress {
-    description = "Allow all egress for Neptune internal operations (SNS, CloudWatch)"
+    description = "Allow egress only within the VPC"
     from_port   = 0
     to_port     = 0
     protocol    = "-1"
-    cidr_blocks = ["0.0.0.0/0"]
+    cidr_blocks = [var.vpc_cidr]
   }
 
   tags = var.tags
