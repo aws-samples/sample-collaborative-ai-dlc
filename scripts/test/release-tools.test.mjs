@@ -2664,6 +2664,7 @@ test('installer deploys an unchanged release again only with --reapply', () => {
     [
       '#!/usr/bin/env bash',
       'printf "%s %s\\n" "$3" "$(grep -c bedrock_gateway_url "$AIDLC_CONFIG_DIR/environments/$1.tfvars")" >> "$AIDLC_DEPLOY_LOG"',
+      'if [[ "$3" == apply ]]; then exit "${AIDLC_FAKE_APPLY_EXIT:-0}"; fi',
       '',
     ].join('\n'),
     { mode: 0o755 },
@@ -2683,6 +2684,10 @@ test('installer deploys an unchanged release again only with --reapply', () => {
   const checkout = readlinkSync(currentLink);
   assert.match(checkout, /releases\/v2\.2\.0$/);
   assert.deepEqual(deployments(), ['plan 0', 'apply 0']);
+  assert.deepEqual(installed.stdout.match(/^Phase \w+ took/gm), [
+    'Phase plan took',
+    'Phase apply took',
+  ]);
 
   appendFileSync(
     join(env.XDG_CONFIG_HOME, 'collaborative-ai-dlc/terraform/environments/dev.tfvars'),
@@ -2699,6 +2704,15 @@ test('installer deploys an unchanged release again only with --reapply', () => {
   assert.match(reapplied.stdout, /Update from AI-DLC v2\.2\.0 complete/);
   assert.deepEqual(deployments(), ['plan 0', 'apply 0', 'plan 1', 'apply 1']);
   assert.equal(readlinkSync(currentLink), checkout);
+
+  // A failed phase stops the update with its own status and prints no time for it.
+  const failedApply = run('bash', [installer, 'update', '--reapply'], {
+    env: { ...env, AIDLC_FAKE_APPLY_EXIT: '3' },
+  });
+  assert.equal(failedApply.status, 3, failedApply.stderr);
+  assert.match(failedApply.stdout, /^Phase plan took/m);
+  assert.doesNotMatch(failedApply.stdout, /^Phase (apply|frontend) took/m);
+  assert.doesNotMatch(failedApply.stdout, /Update from AI-DLC v2\.2\.0 complete/);
 
   // A tracked branch whose commit has not moved behaves the same way.
   const refEnv = managedEnv(mkdtempSync(join(tmpdir(), 'aidlc-reapply-ref-')), repository);
