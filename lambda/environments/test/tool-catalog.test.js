@@ -144,6 +144,15 @@ describe('managed tool catalog', () => {
     },
   );
 
+  it('keys the java requirement on the verification preset, not the family name', () => {
+    const generic = normalizeToolVersionDefinition({
+      ...mavenTemplate.version,
+      dependencies: [],
+      verification: { ...mavenTemplate.version.verification, preset: 'generic' },
+    });
+    expect(generic.dependencies).toEqual([]);
+  });
+
   it('generates a credentialless sandbox, archive inspection, SBOM, and networkless verifier', async () => {
     const context = generateToolBuildContext({
       tool: javaTemplate,
