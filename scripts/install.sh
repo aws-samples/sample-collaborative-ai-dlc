@@ -1000,6 +1000,8 @@ deploy_v1() {
 }
 
 # Prints how long a deployment phase took, so that updates can be compared.
+# Call it as a plain statement: inside `if`, `||` or `&&`, bash ignores errexit
+# in the phase, which would then run past a failure and still print its time.
 timed_phase() {
     local name="$1" start="$SECONDS" elapsed
     shift
