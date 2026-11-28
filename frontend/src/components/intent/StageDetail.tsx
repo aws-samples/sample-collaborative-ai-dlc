@@ -20,6 +20,7 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { cn } from '@/lib/utils';
 import { useIntent, stageRowKey, type IntentStageRow } from '@/contexts/IntentContext';
+import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
 import { stageDurations, useTick } from '@/components/intent/stageStyle';
 import {
   SensorChips,
@@ -122,8 +123,11 @@ function gateNoun(gates: IntentGate[]): string {
   return nouns.size === 1 ? [...nouns][0] : 'decision';
 }
 
-/** One line about open gates, addressed to the reader only when they can decide. */
-export function openGateLine(gates: IntentGate[], canAnswer: boolean): string {
+/**
+ * "1 question waiting for you" — the one line a stage shows about its open
+ * gates; "… waiting for an answer" for a reader who cannot answer them.
+ */
+export function openGateLine(gates: IntentGate[], canAnswer = true): string {
   return `${plural(gates.length, gateNoun(gates))} waiting for ${canAnswer ? 'you' : 'an answer'}`;
 }
 
@@ -467,7 +471,7 @@ export function StageDetail({
             <MessageCircleQuestion aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
             {openGateLine(canAnswer ? answerableGates : openGates, canAnswer)}
           </p>
-          <Button asChild size="xs">
+          <Button asChild size="xs" variant={canAnswer ? 'default' : 'outline'}>
             {/* This stage's own gate: with two lanes waiting, the bare Work
                 page would open whichever question it selects first. */}
             <Link to={`${workPath}/review/${encodeURIComponent(nextGate.humanTaskId)}`}>
