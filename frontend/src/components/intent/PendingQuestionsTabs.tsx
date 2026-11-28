@@ -23,11 +23,6 @@ export function gateQuestionCount(gate: IntentGate): number {
   }
 }
 
-/** What the heading counts: every question the person must answer, across gates. */
-export function countQuestions(gates: IntentGate[]): number {
-  return gates.reduce((sum, gate) => sum + gateQuestionCount(gate), 0);
-}
-
 function QuestionsHeading({ id, gate }: { id?: string; gate: IntentGate }) {
   const review = gate.kind === 'validation';
   const Icon = review ? FileCheck : FileQuestion;

@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { useState } from 'react';
 import { render, screen, within } from '@/test/query';
 import userEvent from '@testing-library/user-event';
-import { PendingQuestionsTabs, countQuestions, gateTabLabel } from './PendingQuestionsTabs';
+import { PendingQuestionsTabs, gateTabLabel } from './PendingQuestionsTabs';
 import type { IntentGate } from '@/services/intents';
 
 const gate = (over: Partial<IntentGate> = {}): IntentGate =>
@@ -127,7 +127,7 @@ describe('PendingQuestionsTabs — header label', () => {
     renderTabs([gate(), gate({ humanTaskId: 'h2', kind: 'validation', questions: null })]);
     expect(screen.getByText('Questions for you')).toBeInTheDocument();
     await userEvent.click(screen.getByRole('tab', { name: /Review required/ }));
-    expect(screen.getByText('Review required', { selector: 'span.text-sm' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Review required' })).toBeInTheDocument();
   });
 
   it('exposes the region anchor the intent header scrolls to', () => {
@@ -136,5 +136,23 @@ describe('PendingQuestionsTabs — header label', () => {
       'id',
       'pending-gates',
     );
+  });
+});
+
+describe('PendingQuestionsTabs — heading', () => {
+  // The heading carries no number; the tabs and each card's "Q1 / 2" do.
+  it('names the section without counting questions or gates', () => {
+    renderTabs([
+      gate({
+        humanTaskId: 'h1',
+        questions: JSON.stringify([
+          { text: 'A?', type: 'single', options: [] },
+          { text: 'B?', type: 'single', options: [] },
+        ]),
+      }),
+      gate({ humanTaskId: 'h2', kind: 'approval', questions: null, prompt: 'Approve the plan' }),
+    ]);
+    expect(screen.getByRole('heading', { name: 'Questions for you' })).toBeInTheDocument();
+    expect(screen.getAllByRole('tab')).toHaveLength(2);
   });
 });
