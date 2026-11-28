@@ -221,6 +221,43 @@ describe('managed tool control API', () => {
     });
   });
 
+  it.each(['SECURITY_REVIEW', 'READY'])(
+    'refuses to retry a %s Maven version without java before any side effect',
+    async (status) => {
+      const maven = SYSTEM_TOOL_TEMPLATES.find((tool) => tool.toolId === 'maven');
+      const stored = {
+        toolId: 'maven',
+        versionId: 'tv-maven-3',
+        status,
+        buildAttempt: 1,
+        definition: { ...maven.version, version: '3.9.16', dependencies: [] },
+      };
+      const store = {
+        ...baseStore(),
+        getTool: vi.fn().mockResolvedValue(maven),
+        getVersion: vi.fn().mockResolvedValue(stored),
+        updateVersion: vi.fn(),
+      };
+      const s3Client = { send: vi.fn() };
+      const codebuildClient = { send: vi.fn() };
+      const handler = createToolsHandler({ store, s3Client, codebuildClient });
+
+      const response = await handler({
+        httpMethod: 'POST',
+        path: '/tools/maven/versions/tv-maven-3/retry',
+        ...claims(),
+      });
+
+      expect(response.statusCode).toBe(400);
+      expect(JSON.parse(response.body).issues).toEqual([
+        { path: 'dependencies', message: 'maven tools require the java dependency' },
+      ]);
+      expect(store.updateVersion).not.toHaveBeenCalled();
+      expect(s3Client.send).not.toHaveBeenCalled();
+      expect(codebuildClient.send).not.toHaveBeenCalled();
+    },
+  );
+
   it('keeps dependent seeded tools pending until their dependency is recommended', async () => {
     const maven = SYSTEM_TOOL_TEMPLATES.find((tool) => tool.toolId === 'maven');
     const draft = {
