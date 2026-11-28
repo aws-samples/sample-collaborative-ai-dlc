@@ -123,6 +123,12 @@ variable "vpc_block_public_access_exclusion" {
   default     = false
 }
 
+variable "enable_vpc_flow_logs" {
+  description = "Publish flow logs for all VPC traffic to a CloudWatch Logs group (7-day retention, 30 in prod). Disable when the account already collects flow logs centrally."
+  type        = bool
+  default     = true
+}
+
 variable "bedrock_model" {
   description = "Bedrock inference profile ID for the primary model. E.g. us.anthropic.claude-sonnet-4-6"
   type        = string
