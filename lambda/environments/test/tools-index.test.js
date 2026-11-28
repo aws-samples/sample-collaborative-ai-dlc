@@ -147,6 +147,117 @@ describe('managed tool control API', () => {
     });
   });
 
+  it('rejects a new Maven version without the java dependency before storing it', async () => {
+    const maven = SYSTEM_TOOL_TEMPLATES.find((tool) => tool.toolId === 'maven');
+    const store = {
+      ...baseStore(),
+      getTool: vi.fn().mockResolvedValue(maven),
+      createVersion: vi.fn(),
+    };
+    const handler = createToolsHandler({ store });
+
+    const response = await handler({
+      httpMethod: 'POST',
+      path: '/tools/maven/versions',
+      body: JSON.stringify({ ...maven.version, version: '3.9.16', dependencies: [] }),
+      ...claims(),
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(JSON.parse(response.body).issues).toEqual([
+      { path: 'dependencies', message: 'maven tools require the java dependency' },
+    ]);
+    expect(store.createVersion).not.toHaveBeenCalled();
+  });
+
+  it('refuses to retry a stored Gradle version without java until it is edited', async () => {
+    const gradle = SYSTEM_TOOL_TEMPLATES.find((tool) => tool.toolId === 'gradle');
+    const failed = {
+      toolId: 'gradle',
+      versionId: 'tv-gradle-9',
+      status: 'FAILED',
+      buildAttempt: 1,
+      definition: { ...gradle.version, version: '9.9.2', dependencies: [] },
+    };
+    const store = {
+      ...baseStore(),
+      getTool: vi.fn().mockResolvedValue(gradle),
+      getVersion: vi.fn().mockResolvedValue(failed),
+      updateVersion: vi.fn().mockImplementation(async (_toolId, _versionId, patch) => ({
+        ...failed,
+        ...patch,
+      })),
+    };
+    const s3Client = { send: vi.fn() };
+    const codebuildClient = { send: vi.fn() };
+    const handler = createToolsHandler({ store, s3Client, codebuildClient });
+    const request = (httpMethod, path, body) =>
+      handler({ httpMethod, path, body: body && JSON.stringify(body), ...claims() });
+
+    const refused = await request('POST', '/tools/gradle/versions/tv-gradle-9/retry');
+    expect(refused.statusCode).toBe(400);
+    expect(JSON.parse(refused.body).issues).toEqual([
+      { path: 'dependencies', message: 'gradle tools require the java dependency' },
+    ]);
+    expect(store.updateVersion).not.toHaveBeenCalled();
+    expect(s3Client.send).not.toHaveBeenCalled();
+    expect(codebuildClient.send).not.toHaveBeenCalled();
+
+    const stillMissing = await request(
+      'PUT',
+      '/tools/gradle/versions/tv-gradle-9',
+      failed.definition,
+    );
+    expect(stillMissing.statusCode).toBe(400);
+    expect(store.updateVersion).not.toHaveBeenCalled();
+
+    const edited = await request('PUT', '/tools/gradle/versions/tv-gradle-9', {
+      ...failed.definition,
+      dependencies: ['java'],
+    });
+    expect(edited.statusCode).toBe(200);
+    expect(store.updateVersion).toHaveBeenCalledWith('gradle', 'tv-gradle-9', {
+      definition: expect.objectContaining({ dependencies: ['java'] }),
+    });
+  });
+
+  it.each(['SECURITY_REVIEW', 'READY'])(
+    'refuses to retry a %s Maven version without java before any side effect',
+    async (status) => {
+      const maven = SYSTEM_TOOL_TEMPLATES.find((tool) => tool.toolId === 'maven');
+      const stored = {
+        toolId: 'maven',
+        versionId: 'tv-maven-3',
+        status,
+        buildAttempt: 1,
+        definition: { ...maven.version, version: '3.9.16', dependencies: [] },
+      };
+      const store = {
+        ...baseStore(),
+        getTool: vi.fn().mockResolvedValue(maven),
+        getVersion: vi.fn().mockResolvedValue(stored),
+        updateVersion: vi.fn(),
+      };
+      const s3Client = { send: vi.fn() };
+      const codebuildClient = { send: vi.fn() };
+      const handler = createToolsHandler({ store, s3Client, codebuildClient });
+
+      const response = await handler({
+        httpMethod: 'POST',
+        path: '/tools/maven/versions/tv-maven-3/retry',
+        ...claims(),
+      });
+
+      expect(response.statusCode).toBe(400);
+      expect(JSON.parse(response.body).issues).toEqual([
+        { path: 'dependencies', message: 'maven tools require the java dependency' },
+      ]);
+      expect(store.updateVersion).not.toHaveBeenCalled();
+      expect(s3Client.send).not.toHaveBeenCalled();
+      expect(codebuildClient.send).not.toHaveBeenCalled();
+    },
+  );
+
   it('keeps dependent seeded tools pending until their dependency is recommended', async () => {
     const maven = SYSTEM_TOOL_TEMPLATES.find((tool) => tool.toolId === 'maven');
     const draft = {

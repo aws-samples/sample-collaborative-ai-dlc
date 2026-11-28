@@ -120,6 +120,39 @@ describe('managed tool catalog', () => {
     ).toThrow('Invalid tool version definition');
   });
 
+  it.each([mavenTemplate, gradleTemplate])(
+    'requires the java dependency for $toolId versions',
+    (template) => {
+      expect(normalizeToolVersionDefinition(template.version).dependencies).toEqual(['java']);
+      for (const dependencies of [undefined, [], ['go']]) {
+        let error;
+        try {
+          normalizeToolVersionDefinition({ ...template.version, dependencies });
+        } catch (caught) {
+          error = caught;
+        }
+        expect(error).toMatchObject({
+          statusCode: 400,
+          issues: [
+            {
+              path: 'dependencies',
+              message: `${template.toolId} tools require the java dependency`,
+            },
+          ],
+        });
+      }
+    },
+  );
+
+  it('keys the java requirement on the verification preset, not the family name', () => {
+    const generic = normalizeToolVersionDefinition({
+      ...mavenTemplate.version,
+      dependencies: [],
+      verification: { ...mavenTemplate.version.verification, preset: 'generic' },
+    });
+    expect(generic.dependencies).toEqual([]);
+  });
+
   it('generates a credentialless sandbox, archive inspection, SBOM, and networkless verifier', async () => {
     const context = generateToolBuildContext({
       tool: javaTemplate,
