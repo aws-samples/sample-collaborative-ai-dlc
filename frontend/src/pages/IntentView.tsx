@@ -705,7 +705,12 @@ export default function IntentView() {
               projectId={projectId}
               intentId={intentId}
               userName={userName}
-              onAnswer={answerGate}
+              // Once answered, the gate is no longer this page's: back to the
+              // intent, as StageReviewPanel does after a decision.
+              onAnswer={async (gate, input) => {
+                await answerGate(gate, input);
+                navigate(workPath);
+              }}
             />
             <Button
               variant="outline"
