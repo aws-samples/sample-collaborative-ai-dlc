@@ -83,7 +83,7 @@ describe('SensorDiagnostics', () => {
     const secrets = {
       authorization: 'secret-value',
       password: 'hunter2',
-      accessKey: 'AKIAABCDEFGHIJKLMNOP',
+      accessKey: 'AKIAIOSFODNN7EXAMPLE', // pragma: allowlist secret
       githubToken: `ghp_${'a'.repeat(20)}`,
       userInfo: 'alice:password',
       credentialPath: '/home/alice/.aws/credentials',
