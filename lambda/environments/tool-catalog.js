@@ -42,6 +42,9 @@ const VARIABLE_PATTERN = /^[A-Z][A-Z0-9_]{0,63}$/;
 const EXECUTABLE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._+-]*$/;
 const RELATIVE_PATH_PATTERN = /^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[A-Za-z0-9._+/-]+$/;
 const FIXTURE_PATH_PATTERN = /^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[A-Za-z0-9._/-]+$/;
+// Maven and Gradle run on a JVM: their verifier and every environment that
+// selects them need the Java tool installed alongside.
+const JAVA_DEPENDENT_PRESETS = new Set(['maven', 'gradle']);
 
 const exactChecksum = (value, evidenceUrl, algorithm = 'sha256') => ({
   algorithm,
@@ -464,6 +467,10 @@ export const validateToolVersionDefinition = (definition) => {
       if (!TOOL_ID_PATTERN.test(dependency ?? '')) {
         issues.push(issue(`dependencies.${index}`, 'dependency tool id is invalid'));
       }
+    }
+    const preset = definition.verification?.preset;
+    if (JAVA_DEPENDENT_PRESETS.has(preset) && !definition.dependencies?.includes('java')) {
+      issues.push(issue('dependencies', `${preset} tools require the java dependency`));
     }
   }
   validatePackages(definition.aptPackages ?? [], 'aptPackages', issues);

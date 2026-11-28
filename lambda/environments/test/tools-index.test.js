@@ -147,6 +147,29 @@ describe('managed tool control API', () => {
     });
   });
 
+  it('rejects a new Maven version without the java dependency before storing it', async () => {
+    const maven = SYSTEM_TOOL_TEMPLATES.find((tool) => tool.toolId === 'maven');
+    const store = {
+      ...baseStore(),
+      getTool: vi.fn().mockResolvedValue(maven),
+      createVersion: vi.fn(),
+    };
+    const handler = createToolsHandler({ store });
+
+    const response = await handler({
+      httpMethod: 'POST',
+      path: '/tools/maven/versions',
+      body: JSON.stringify({ ...maven.version, version: '3.9.16', dependencies: [] }),
+      ...claims(),
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(JSON.parse(response.body).issues).toEqual([
+      { path: 'dependencies', message: 'maven tools require the java dependency' },
+    ]);
+    expect(store.createVersion).not.toHaveBeenCalled();
+  });
+
   it('keeps dependent seeded tools pending until their dependency is recommended', async () => {
     const maven = SYSTEM_TOOL_TEMPLATES.find((tool) => tool.toolId === 'maven');
     const draft = {
