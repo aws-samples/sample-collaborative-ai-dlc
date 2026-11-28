@@ -91,6 +91,13 @@ run "session_cleanup_survives_disabling_instances" {
   }
   assert {
     condition = (
+      try(jsondecode(aws_iam_role.instances_operator.assume_role_policy).Statement[0].Condition.StringEquals["aws:SourceAccount"], "") == "123456789012" &&
+      jsondecode(aws_iam_role.instances_operator.assume_role_policy).Statement[0].Principal.Service == "bedrock-agentcore.amazonaws.com"
+    )
+    error_message = "Only AgentCore acting for this account may assume the operator role."
+  }
+  assert {
+    condition = (
       local.instances_compute_environment.MANAGED_INSTANCES_OPERATOR_ROLE_ARN == "" &&
       local.instances_compute_environment.MANAGED_INSTANCES_SUBNETS == "[]"
     )
