@@ -999,12 +999,25 @@ deploy_v1() {
     rm -f "$plan"
 }
 
+# Prints how long a deployment phase took, so that updates can be compared.
+timed_phase() {
+    local name="$1" start="$SECONDS" elapsed
+    shift
+    "$@"
+    elapsed=$((SECONDS - start))
+    printf 'Phase %s took %dm%02ds.\n' "$name" $((elapsed / 60)) $((elapsed % 60))
+}
+
+deploy_v2_phase() {
+    local checkout="$1" phase="$2" plan="$3"
+    AIDLC_CONFIG_DIR="$CONFIG_ROOT/terraform" AIDLC_MANAGED_INSTALL=1 \
+        "$checkout/scripts/deploy-terraform.sh" "$ENVIRONMENT" --phase "$phase" --plan-file "$plan"
+}
+
 deploy_v2() {
     local checkout="$1" plan="$2"
-    AIDLC_CONFIG_DIR="$CONFIG_ROOT/terraform" AIDLC_MANAGED_INSTALL=1 \
-        "$checkout/scripts/deploy-terraform.sh" "$ENVIRONMENT" --phase plan --plan-file "$plan"
-    AIDLC_CONFIG_DIR="$CONFIG_ROOT/terraform" AIDLC_MANAGED_INSTALL=1 \
-        "$checkout/scripts/deploy-terraform.sh" "$ENVIRONMENT" --phase apply --plan-file "$plan"
+    timed_phase plan deploy_v2_phase "$checkout" plan "$plan"
+    timed_phase apply deploy_v2_phase "$checkout" apply "$plan"
 }
 
 deploy_frontend() {
@@ -1246,7 +1259,7 @@ update_command() {
     [[ -n "$old_checkout" ]] || { echo "No managed installation. Run install or adopt first." >&2; exit 1; }
     old_version="$(current_version)"
     old_commit="$(git -C "$old_checkout" rev-parse HEAD)"
-    select_checkout
+    timed_phase checkout select_checkout
     checkout="$TARGET_CHECKOUT"
     [[ "$REFRESH_OS_PACKAGES" == 1 ]] && require_os_packages_epoch_support "$checkout"
     cmp="$(version_cmp "$VERSION" "$old_version")"
@@ -1294,12 +1307,12 @@ update_command() {
     [[ -n "$REF" ]] && plan_id="${REF//\//-}-${RESOLVED_COMMIT:0:12}"
     plan="$DATA_ROOT/plans/$plan_id.tfplan"
     if [[ "${AIDLC_TEST_MODE:-0}" != 1 ]]; then
-        backup_state "$checkout"
+        timed_phase "state backup" backup_state "$checkout"
         if [[ "${VERSION%%.*}" -ge 2 ]]; then deploy_v2 "$checkout" "$plan"; else deploy_v1 "$checkout" "$plan"; fi
         local role="owner"
         [[ "${VERSION%%.*}" -ge 2 ]] && role="platform-admin"
         [[ "$AUTH_MODE" == "sso-only" ]] || configure_administrator "$checkout" "$role" "$create_local_admin"
-        deploy_frontend "$checkout"
+        timed_phase frontend deploy_frontend "$checkout"
     fi
     write_config
     switch_current "$checkout"
