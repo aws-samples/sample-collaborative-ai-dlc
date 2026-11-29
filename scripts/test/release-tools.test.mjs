@@ -2143,6 +2143,38 @@ test('installer tracks an explicitly selected branch by immutable commit', () =>
   assert.match(status.stdout, /Source:\s+aidlc-v2@[0-9a-f]{12} \(non-release\)/);
 });
 
+test('installer keeps Terraform providers in a plugin cache shared by its checkouts', () => {
+  const repository = createReleaseRepository();
+  const dir = mkdtempSync(join(tmpdir(), 'aidlc-plugin-cache-'));
+  const env = managedEnv(dir, repository);
+  const installed = run('bash', [installer, 'install', '--ref', 'aidlc-v2'], { env });
+  assert.equal(installed.status, 0, installed.stderr);
+  assert.ok(
+    statSync(join(env.XDG_DATA_HOME, 'collaborative-ai-dlc/terraform-plugin-cache')).isDirectory(),
+  );
+
+  // Every command that runs Terraform exports the cache before it starts.
+  const source = readFileSync(installer, 'utf8');
+  for (const command of ['install_command', 'adopt_command', 'update_command', 'destroy_command']) {
+    const body = source.match(new RegExp(`^${command}\\(\\) \\{[\\s\\S]*?^\\}`, 'm'))?.[0];
+    assert.match(body ?? '', /^ {4}aws_environment\n {4}use_terraform_plugin_cache$/m, command);
+  }
+  const helper = source.match(/^use_terraform_plugin_cache\(\) \{[\s\S]*?^\}$/m)?.[0];
+  const exported = (extra) =>
+    run(
+      'bash',
+      ['-c', `${helper}\nuse_terraform_plugin_cache\nprintf '%s' "$TF_PLUGIN_CACHE_DIR"`],
+      {
+        env: { DATA_ROOT: join(dir, 'root'), ...extra },
+      },
+    );
+  assert.equal(exported({}).stdout, join(dir, 'root/terraform-plugin-cache'));
+  // An operator's own cache is kept.
+  const own = join(dir, 'own-cache');
+  assert.equal(exported({ TF_PLUGIN_CACHE_DIR: own }).stdout, own);
+  assert.ok(statSync(own).isDirectory());
+});
+
 test('installer applies configuration changes on an unchanged tracked branch', () => {
   const repository = createReleaseRepository();
   const dir = mkdtempSync(join(tmpdir(), 'aidlc-ref-config-'));
