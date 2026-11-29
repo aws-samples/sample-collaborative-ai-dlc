@@ -923,6 +923,12 @@ Make sure the bootstrap script completed successfully and that `terraform/enviro
 
 Check CloudWatch Logs for the Yjs collaboration server's ECS service. Common issues: missing IAM permissions, ECR image not found, resource limits exceeded.
 
+**AgentCore amd64 image build fails on an arm64 host (`claude --version` aborts)**
+
+With `enable_instances_compute = true`, Terraform also builds the AgentCore image for `linux/amd64`. On an arm64 host such as a Mac with Apple silicon, that build runs under QEMU, and `apply` can stop at the `claude --version` step of `lambda/agentcore/Dockerfile` (reported in issue #932 with Podman; the Claude Code binary aborts with `ASSERTION FAILED: MemoryExhaustion` under QEMU). Enabling Rosetta in the container runtime does not help the Terraform build, because the BuildKit `docker-container` driver it uses runs amd64 steps with its own QEMU.
+
+Build the amd64 image on an amd64 host or in CI and use [pre-built container images](#pre-built-container-images), or leave `enable_instances_compute` off if you only need microVM environments. When `apply` stops at this step, the Lambda updates in the same apply have already been applied and the frontend deploy has not run yet.
+
 **CloudFront VPC Origin fails with `Block Public Access enabled`**
 
 ```
