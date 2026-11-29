@@ -44,7 +44,11 @@ locals {
       for file in sort(fileset(local.shared_dir, "**/*.{js,mjs,cjs,json}")) :
       filesha256("${local.shared_dir}/${file}")
     ],
-    [filesha256("${path.module}/../../../config/platform-roles.json")]
+    [
+      filesha256("${path.module}/../../../config/platform-roles.json"),
+      # The bundle embeds dependencies resolved from the root lockfile.
+      filesha256("${path.module}/../../../package-lock.json"),
+    ]
   )))
 
   # Without an explicit value, refresh tokens keep their historical lifetimes:
