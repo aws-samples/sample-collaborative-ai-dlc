@@ -312,7 +312,11 @@ a published recommended version of that architecture
 (`TOOL_RECOMMENDED_DEPENDENCY_MISSING`), and a dependency of the other
 architecture is rejected (`TOOL_ARCHITECTURE_MISMATCH`). The platform rejects missing families, self-dependencies,
 dependency cycles, executable collisions, package-version conflicts, and
-environment-variable conflicts.
+environment-variable conflicts. Versions that use the Maven or Gradle
+verification preset must depend on the `java` family. A version without it is
+rejected when it is created, edited, built, or retried: edit a draft or failed
+version to add the dependency, or add a new version. Add other JDK
+distributions as versions of that family rather than as a separate family.
 
 #### Custom verification
 

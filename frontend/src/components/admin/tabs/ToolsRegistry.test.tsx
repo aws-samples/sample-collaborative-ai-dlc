@@ -239,6 +239,133 @@ describe('ToolsRegistry', () => {
     expect(build).toHaveBeenCalledWith('java', 'tv-java-corretto');
   });
 
+  it.each([
+    { toolId: 'maven', name: 'Apache Maven', command: ['mvn', '--version'] },
+    { toolId: 'gradle', name: 'Gradle', command: ['gradle', '--version'] },
+  ] as const)(
+    'keeps the Java dependency on a new $name version',
+    async ({ toolId, name, command }) => {
+      const user = userEvent.setup();
+      const current = {
+        ...publishedVersion,
+        toolId,
+        versionId: `tv-${toolId}-current`,
+        definition: {
+          ...publishedVersion.definition,
+          version: '3.9.11',
+          executables: [{ name: command[0], path: `bin/${command[0]}` }],
+          dependencies: ['java'],
+          environmentVariables: {},
+          verification: {
+            preset: toolId,
+            versionCommand: { argv: [...command], expected: '3.9.11' },
+            script: '',
+            files: [],
+          },
+        },
+      };
+      const tool = {
+        ...goTool,
+        toolId,
+        name,
+        publisher: name,
+        recommendedVersionId: current.versionId,
+        versions: [current],
+      };
+      list.mockResolvedValue([tool]);
+      createVersion.mockResolvedValue({
+        tool,
+        version: { ...current, versionId: `tv-${toolId}-next`, status: 'DRAFT' },
+      });
+
+      render(<ToolsRegistry />);
+
+      await user.click(await screen.findByRole('button', { name: 'Add distribution or version' }));
+      await user.type(screen.getByLabelText('Publisher'), name);
+      await user.type(screen.getByLabelText('Exact version'), '3.9.16');
+      await user.type(
+        screen.getByLabelText('Linux ARM64 download URL'),
+        `https://example.com/${toolId}-3.9.16-bin.tar.gz`,
+      );
+      await user.click(screen.getByRole('button', { name: 'Create and start build' }));
+
+      expect(createVersion).toHaveBeenCalledWith(
+        toolId,
+        expect.objectContaining({
+          version: '3.9.16',
+          dependencies: ['java'],
+          verification: expect.objectContaining({ preset: toolId }),
+        }),
+      );
+    },
+  );
+
+  it.each([
+    { scenario: 'a family without versions', referenceDependencies: null },
+    { scenario: 'a reference version stored without Java', referenceDependencies: [] },
+  ])(
+    'starts a new Apache Maven version with Java from $scenario',
+    async ({ referenceDependencies }) => {
+      const user = userEvent.setup();
+      const reference = referenceDependencies && {
+        ...publishedVersion,
+        toolId: 'maven',
+        versionId: 'tv-maven-old',
+        definition: {
+          ...publishedVersion.definition,
+          version: '3.9.16',
+          executables: [{ name: 'mvn', path: 'bin/mvn' }],
+          dependencies: referenceDependencies,
+          environmentVariables: {},
+          verification: {
+            preset: 'maven' as const,
+            versionCommand: { argv: ['mvn', '--version'], expected: '3.9.16' },
+            script: '',
+            files: [],
+          },
+        },
+      };
+      const tool = {
+        ...goTool,
+        toolId: 'maven',
+        name: 'Apache Maven',
+        publisher: 'Apache Software Foundation',
+        recommendedVersionId: reference ? reference.versionId : undefined,
+        versions: reference ? [reference] : [],
+      };
+      list.mockResolvedValue([tool]);
+      createVersion.mockResolvedValue({
+        tool,
+        version: {
+          ...publishedVersion,
+          toolId: 'maven',
+          versionId: 'tv-maven-next',
+          status: 'DRAFT',
+        },
+      });
+
+      render(<ToolsRegistry />);
+
+      await user.click(await screen.findByRole('button', { name: 'Add distribution or version' }));
+      await user.type(screen.getByLabelText('Publisher'), 'Apache Software Foundation');
+      await user.type(screen.getByLabelText('Exact version'), '3.9.17');
+      await user.type(
+        screen.getByLabelText('Linux ARM64 download URL'),
+        'https://example.com/maven-3.9.17-bin.tar.gz',
+      );
+      await user.click(screen.getByRole('button', { name: 'Create and start build' }));
+
+      expect(createVersion).toHaveBeenCalledWith(
+        'maven',
+        expect.objectContaining({
+          version: '3.9.17',
+          dependencies: ['java'],
+          verification: expect.objectContaining({ preset: 'maven' }),
+        }),
+      );
+    },
+  );
+
   it('requires a publisher for an added distribution instead of inheriting the family publisher', async () => {
     const user = userEvent.setup();
     list.mockResolvedValue([
