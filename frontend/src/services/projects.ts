@@ -108,6 +108,38 @@ export interface Project {
   // omits it. It tells the browser what to offer; the backend checks the flag
   // itself when a native intent is created.
   nativeExecution?: 'enabled' | 'disabled';
+  // Where the space's native intents take AI-DLC from, and the plugins composed
+  // over it. Like `nativeExecution`, only the single-space response of a v2
+  // space reports it. The default is filled in when the space set nothing.
+  aidlcSource?: AidlcSource;
+}
+
+// One Git repository and ref. With `provider`, `repository` is a repository id
+// as a space repository has it (`owner/name`, `gitlab:<host>/<path>`, a
+// CodeCommit ARN), reached through the space's connection to that provider.
+// Without `provider`, it is a public HTTPS URL. An empty `ref` means the newest
+// stable release tag of that repository.
+export interface AidlcSourceReference {
+  provider?: GitProvider;
+  repository: string;
+  ref: string;
+}
+
+export interface AidlcSource extends AidlcSourceReference {
+  // Neither a repository nor a ref is set: upstream AI-DLC at its newest stable
+  // release tag. The plugins do not count.
+  isDefault: boolean;
+  // Composed over AI-DLC in this order.
+  plugins: AidlcSourceReference[];
+}
+
+// What a save sends. It replaces the whole setting. `repository` left out means
+// upstream AI-DLC; `null` for the setting clears source and plugins.
+export interface AidlcSourceInput {
+  provider?: GitProvider;
+  repository?: string;
+  ref?: string;
+  plugins?: AidlcSourceReference[];
 }
 
 export type PrStrategy = 'default' | 'intent-pr' | 'pr-per-unit';
@@ -172,6 +204,7 @@ export interface UpdateProjectInput {
   // names. null clears the setting.
   conversationLanguage?: string | null;
   laneSyncPolicy?: LaneSyncPolicyOverride;
+  aidlcSource?: AidlcSourceInput | null;
 }
 
 export interface AddRepoInput {

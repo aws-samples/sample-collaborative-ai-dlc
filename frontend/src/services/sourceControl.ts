@@ -1,6 +1,44 @@
 import { api } from './api';
-import type { GitComment, GitFile, GitFileContent, GitProvider } from './gitProvider';
+import {
+  gitlabInstanceForRepo,
+  type GitComment,
+  type GitFile,
+  type GitFileContent,
+  type GitProvider,
+} from './gitProvider';
 import { collectListPages } from './pagination';
+import type { ProjectRepo } from './projects';
+
+// A connection a space reaches repositories through: one per provider, and one
+// per GitLab instance. `key` identifies it in lists and selects.
+export interface SourceControlConnection {
+  provider: GitProvider;
+  instance?: string;
+  key: string;
+}
+
+// The connection a repository id belongs to.
+export const sourceControlConnection = (
+  provider: GitProvider,
+  repository: string,
+): SourceControlConnection => {
+  const instance = provider === 'gitlab' ? gitlabInstanceForRepo(repository) : undefined;
+  return { provider, instance, key: instance ? `${provider}:${instance}` : provider };
+};
+
+// The distinct connections of a space's repositories. A repository without a
+// provider of its own uses the space's provider.
+export const sourceControlConnections = (
+  repos: ProjectRepo[] | undefined,
+  fallbackProvider: GitProvider,
+): SourceControlConnection[] => {
+  const distinct = new Map<string, SourceControlConnection>();
+  for (const repo of repos ?? []) {
+    const connection = sourceControlConnection(repo.provider || fallbackProvider, repo.url);
+    distinct.set(connection.key, connection);
+  }
+  return [...distinct.values()];
+};
 
 export type SourceControlAuthType =
   | 'github-oauth'
