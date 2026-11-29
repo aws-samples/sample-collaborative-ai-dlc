@@ -246,30 +246,23 @@ const acquireGuard = async (guardKey) => {
   }
 };
 
-export const getOrCreateDiscussion = async (event, res) => {
-  const scope = resolveScope(event.pathParameters);
-  const caller = getCaller(event);
-  const auth = await authorizeScope(scope, caller.sub, res);
-  if (auth.res) return auth.res;
-
+const parseDiscussionAnchor = (scope, rawBody) => {
   let body;
   try {
-    body = JSON.parse(event.body || '{}');
+    body = JSON.parse(rawBody || '{}');
   } catch {
-    return res(400, { error: 'Invalid JSON body' });
+    return { error: 'Invalid JSON body' };
   }
 
   const entityType = body.entityType;
   if (!scope.entityTypes.includes(entityType)) {
-    return res(400, {
-      error: `Invalid entityType — must be one of ${scope.entityTypes.join(', ')}`,
-    });
+    return { error: `Invalid entityType — must be one of ${scope.entityTypes.join(', ')}` };
   }
   // A self-anchored type (sprint/inception, or intent) targets the scope root.
   const entityId = scope.selfTypes.includes(entityType)
     ? scope.rootId
     : String(body.entityId || '');
-  if (!entityId) return res(400, { error: 'Missing entityId' });
+  if (!entityId) return { error: 'Missing entityId' };
 
   const questionIndex = body.questionIndex;
   const intentQuestion = scope.kind === 'intent' && entityType === 'question';
@@ -277,10 +270,41 @@ export const getOrCreateDiscussion = async (event, res) => {
     questionIndex !== undefined &&
     (!intentQuestion || !Number.isSafeInteger(questionIndex) || questionIndex < 0)
   ) {
-    return res(400, {
-      error: 'questionIndex must be a non-negative integer on an intent question',
-    });
+    return { error: 'questionIndex must be a non-negative integer on an intent question' };
   }
+  return { entityType, entityId, questionIndex, intentQuestion, requestedTitle: body.entityTitle };
+};
+
+// Return null when the caller owns the guard. While a competing creator holds it,
+// return its thread if visible, or ask the client to retry.
+const acquireCreationGuardOrRespond = async (guardKey, findThread, res) => {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (await acquireGuard(guardKey)) return null;
+
+    for (let poll = 0; poll < POLL_ATTEMPTS; poll++) {
+      await sleep(POLL_INTERVAL_MS);
+      const found = await findThread();
+      if (found) return res(200, found);
+    }
+
+    const guard = await ddb.send(
+      new GetCommand({ TableName: locksTable(), Key: { lockId: guardKey } }),
+    );
+    if (guard.Item && guard.Item.expiresAt >= nowSeconds()) break;
+    // A released or expired guard allows one more acquisition attempt.
+  }
+  return res(409, { reason: 'creation_in_progress', retryAfter: 1 });
+};
+
+export const getOrCreateDiscussion = async (event, res) => {
+  const scope = resolveScope(event.pathParameters);
+  const caller = getCaller(event);
+  const auth = await authorizeScope(scope, caller.sub, res);
+  if (auth.res) return auth.res;
+
+  const anchor = parseDiscussionAnchor(scope, event.body);
+  if (anchor.error) return res(400, { error: anchor.error });
+  const { entityType, entityId, questionIndex, intentQuestion, requestedTitle } = anchor;
   const findThread = () =>
     query((g) => findDiscussionByAnchor(g, scope, entityType, entityId, questionIndex));
 
@@ -298,78 +322,53 @@ export const getOrCreateDiscussion = async (event, res) => {
   // Question vertex is the one repairable anchor: a checkpoint parks its gate
   // without a mirror, so the graph can be rebuilt from the gate row below.
   const anchorOk = await query((g) => anchorExistsInScope(g, scope, entityType, entityId));
-  if (!anchorOk && !intentQuestion)
-    return res(404, { error: `${entityType} "${entityId}" not found in ${scope.kind}` });
+  const missingAnchor = { error: `${entityType} "${entityId}" not found in ${scope.kind}` };
+  if (!anchorOk && !intentQuestion) return res(404, missingAnchor);
 
   // Sibling questions share the lock because they can repair the same gate vertex.
   const guardKey = `create:${scope.rootId}:${entityType}:${entityId}`;
 
-  // Two iterations max: a crashed-winner takeover re-runs the acquire once.
-  for (let attempt = 0; attempt < 2; attempt++) {
-    if (await acquireGuard(guardKey)) {
-      // Winner: re-check the anchor (guard against a just-finished creator),
-      // create vertex + edges, delete the guard.
-      const recheck = await findThread();
-      if (recheck) {
-        await releaseGuard(guardKey);
-        return res(200, recheck);
-      }
+  const otherCreatorResponse = await acquireCreationGuardOrRespond(guardKey, findThread, res);
+  if (otherCreatorResponse) return otherCreatorResponse;
 
-      if (!anchorOk && !(await repairQuestionAnchor(scope, entityId))) {
-        await releaseGuard(guardKey);
-        return res(404, { error: `${entityType} "${entityId}" not found in ${scope.kind}` });
-      }
-
-      const id = `disc-${randomUUID()}`;
-      const createdAt = new Date().toISOString();
-      const fetchedTitle =
-        entityType === 'review'
-          ? ''
-          : await query((g) => fetchAnchorTitle(g, scope, entityType, entityId, questionIndex));
-      if (fetchedTitle === null) {
-        await releaseGuard(guardKey);
-        return res(404, { error: 'Question not found in this gate' });
-      }
-      const entityTitle = fetchedTitle || String(body.entityTitle || '');
-
-      await query((g) =>
-        createDiscussionVertex(g, {
-          id,
-          scope,
-          entityType,
-          entityId,
-          entityTitle,
-          questionIndex,
-          createdAt,
-          sub: caller.sub,
-          displayName: caller.displayName,
-        }),
-      );
-
-      await releaseGuard(guardKey);
-
-      const created = await findThread();
-      return res(200, created);
-    }
-
-    // Loser: short retry loop on the anchor lookup.
-    for (let poll = 0; poll < POLL_ATTEMPTS; poll++) {
-      await sleep(POLL_INTERVAL_MS);
-      const found = await findThread();
-      if (found) return res(200, found);
-    }
-
-    const guard = await ddb.send(
-      new GetCommand({ TableName: locksTable(), Key: { lockId: guardKey } }),
-    );
-    if (guard.Item && guard.Item.expiresAt >= nowSeconds()) {
-      // Slow but healthy winner — the frontend retries transparently.
-      return res(409, { reason: 'creation_in_progress', retryAfter: 1 });
-    }
-    // Guard expired (crashed winner) or already deleted — loop and become
-    // the winner via the in-condition expiry check.
+  // A previous creator may have finished just before we acquired the guard.
+  const recheck = await findThread();
+  if (recheck) {
+    await releaseGuard(guardKey);
+    return res(200, recheck);
   }
-  return res(409, { reason: 'creation_in_progress', retryAfter: 1 });
+
+  if (!anchorOk && !(await repairQuestionAnchor(scope, entityId))) {
+    await releaseGuard(guardKey);
+    return res(404, missingAnchor);
+  }
+
+  const fetchedTitle =
+    entityType === 'review'
+      ? ''
+      : await query((g) => fetchAnchorTitle(g, scope, entityType, entityId, questionIndex));
+  if (fetchedTitle === null) {
+    await releaseGuard(guardKey);
+    return res(404, { error: 'Question not found in this gate' });
+  }
+
+  const id = `disc-${randomUUID()}`;
+  const createdAt = new Date().toISOString();
+  await query((g) =>
+    createDiscussionVertex(g, {
+      id,
+      scope,
+      entityType,
+      entityId,
+      entityTitle: fetchedTitle || String(requestedTitle || ''),
+      questionIndex,
+      createdAt,
+      sub: caller.sub,
+      displayName: caller.displayName,
+    }),
+  );
+  await releaseGuard(guardKey);
+  return res(200, await findThread());
 };
 
 export const listMessages = async (event, res) => {
