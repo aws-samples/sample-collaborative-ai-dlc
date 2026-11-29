@@ -1,0 +1,91 @@
+import assert from 'node:assert/strict';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { dirname, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+const modulesDir = join(root, 'terraform/modules');
+
+const terraformDirs = (directory) => {
+  const children = readdirSync(directory).map((name) => join(directory, name));
+  const nested = children.filter((path) => statSync(path).isDirectory()).flatMap(terraformDirs);
+  return children.some((path) => path.endsWith('.tf')) ? [directory, ...nested] : nested;
+};
+// Comments are dropped so a mention of the lockfile in a comment does not count.
+const moduleText = (directory) =>
+  readdirSync(directory)
+    .filter((name) => name.endsWith('.tf'))
+    .map((name) => readFileSync(join(directory, name), 'utf8'))
+    .join('\n')
+    .replace(/^\s*(#|\/\/).*$/gm, '');
+const moduleBlocks = (text) =>
+  [...text.matchAll(/^module "([^"]+)" \{[\s\S]*?^\}/gm)].map(([block, name]) => ({ name, block }));
+
+// The expression of a two-space-indented local, up to the next local or the end of the block.
+const localExpression = (text, name) =>
+  text.match(new RegExp(`^  ${name}\\s*=([\\s\\S]*?)(?=^  [a-z_][a-z0-9_]*\\s*=|^\\})`, 'm'))?.[1];
+const coversLockfile = (directory, text, name, seen = new Set()) => {
+  if (seen.has(name)) return false;
+  seen.add(name);
+  const expression = localExpression(text, name);
+  assert.ok(expression, `missing local "${name}"`);
+  for (const [, ups] of expression.matchAll(
+    /filesha256\("\$\{path\.module\}((?:\/\.\.)+)\/package-lock\.json"\)/g,
+  )) {
+    if (resolve(directory, ups.slice(1)) === root) return true;
+  }
+  return [...expression.matchAll(/local\.([a-z_][a-z0-9_]*)/g)].some(([, next]) =>
+    coversLockfile(directory, text, next, seen),
+  );
+};
+
+// Every module of the upstream Lambda package that builds its package with
+// commands counts as bundled; a new build style is covered by default.
+const lambdaModules = terraformDirs(modulesDir).flatMap((directory) => {
+  const text = moduleText(directory);
+  return moduleBlocks(text)
+    .filter(({ block }) =>
+      /source\s+= "terraform-aws-modules\/lambda\/aws(\/\/[^"]*)?"/.test(block),
+    )
+    .map(({ name, block }) => ({
+      id: `${relative(root, directory)}:${name}`,
+      directory,
+      block,
+      text,
+    }));
+});
+const bundledLambdas = lambdaModules.filter(({ block }) => /^\s*commands\s*=/m.test(block));
+
+test('only aliases and image builds are left out of the bundled Lambda packages', () => {
+  // Guards the parser: a module skipped by mistake would pass the next test.
+  assert.deepEqual(
+    lambdaModules
+      .filter((lambda) => !bundledLambdas.includes(lambda))
+      .map(({ id }) => id)
+      .toSorted(),
+    [
+      'terraform/modules/api/lambda:source_control_runtime_alias',
+      'terraform/modules/api/lambda:v2_orchestrator_alias',
+      'terraform/modules/compute/agentcore:agentcore_docker_build',
+      'terraform/modules/compute/agentcore:agentcore_docker_build_amd64',
+      'terraform/modules/realtime/yjs-server:yjs_docker_build',
+    ],
+  );
+  assert.ok(bundledLambdas.length > 0);
+});
+
+test('every bundled Lambda archive hash covers the root lockfile', () => {
+  // esbuild embeds dependencies resolved from the root package-lock.json, while
+  // the module only hashes source_path and hash_extra. Without the lockfile in
+  // hash_extra, a dependency-only change keeps the archive name and an existing
+  // archive is deployed again with the old dependencies.
+  for (const { id, directory, block, text } of bundledLambdas) {
+    const hashExtra = block.match(/^\s*hash_extra\s+= local\.([a-z_][a-z0-9_]*)\s*$/m)?.[1];
+    assert.ok(hashExtra, `${id} must set hash_extra from a local`);
+    assert.ok(
+      coversLockfile(directory, text, hashExtra),
+      `${id}: local.${hashExtra} must include the root package-lock.json`,
+    );
+  }
+});
