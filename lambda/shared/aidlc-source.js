@@ -1,0 +1,226 @@
+// The AI-DLC source of a space: the Git repository and ref its native intents
+// take AI-DLC from, and the AI-DLC plugins that are composed over it. The
+// design is in docs/development/native-execution-plan.md (D4 to D7, D58 to
+// D68).
+//
+// This module describes and validates the setting, and nothing else. It never
+// contacts a repository: resolving a ref to a commit, cloning and packaging
+// belong to the prepare step of a native intent.
+//
+// A repository reference is `{ provider?, repository, ref }`:
+//   - with `provider`, `repository` is a repository id in the form a space
+//     repository has (`owner/name`, `gitlab:<host>/<path>`, a CodeCommit ARN),
+//     reached through the space's connection to that provider;
+//   - without `provider`, `repository` is a public HTTPS URL, cloned
+//     anonymously;
+//   - `ref` is a tag, a branch or a commit. Empty means the newest stable
+//     release tag of that repository.
+//
+// The setting is one such reference for AI-DLC itself, whose `repository` may
+// be left out (upstream AI-DLC), plus `plugins`, a list of references in the
+// order they are composed.
+import { KNOWN_PROVIDERS } from './git-providers.js';
+import { CODECOMMIT_REPO_ARN_PATTERN, isSafeRef, isValidRepoPath } from './repo-validation.js';
+
+// Upstream AI-DLC. A space that names no repository takes AI-DLC from here.
+export const DEFAULT_AIDLC_REPOSITORY = 'https://github.com/awslabs/aidlc-workflows';
+
+export const MAX_AIDLC_PLUGINS = 20;
+
+const MAX_REPOSITORY_LENGTH = 500;
+const SOURCE_KEYS = ['provider', 'repository', 'ref', 'plugins'];
+const REFERENCE_KEYS = ['provider', 'repository', 'ref'];
+// The host and one path segment of a public URL. The value becomes an argument
+// of `git clone`, so both sets are narrow on purpose: no `%`, no quotes, no
+// spaces, no `$`. The URL parser alone lets most of them through in a host.
+const URL_HOST = /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9.])?$/;
+const URL_PATH_SEGMENT = /^[A-Za-z0-9._~-]+$/;
+
+const isPlainObject = (value) =>
+  value !== null && typeof value === 'object' && !Array.isArray(value);
+
+const isBlank = (value) => value === undefined || value === null || value === '';
+
+// A public HTTPS URL in its canonical form, or the reason it is refused. The
+// reasons never repeat the value: a refused URL may carry a credential, and
+// the message ends up in a response and possibly in a log.
+const publicRepositoryUrl = (value) => {
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    return { message: 'Must be a repository id of a connected provider or an https:// URL.' };
+  }
+  if (url.protocol !== 'https:') return { message: 'Must be an https:// URL.' };
+  if (url.username || url.password) {
+    return { message: 'Must not contain a user name, a password or a token.' };
+  }
+  if (url.search || url.hash) return { message: 'Must not contain a query or a fragment.' };
+  if (!URL_HOST.test(url.hostname)) {
+    return { message: 'Must name a host: letters, digits, "." and "-" only.' };
+  }
+  const segments = url.pathname.split('/').slice(1);
+  while (segments.length > 0 && segments.at(-1) === '') segments.pop();
+  const named =
+    segments.length > 0 &&
+    segments.every(
+      (segment) => URL_PATH_SEGMENT.test(segment) && segment !== '.' && segment !== '..',
+    );
+  if (!named) {
+    return {
+      message:
+        'Must name a repository: path segments of letters, digits, ".", "_", "~" and "-" only.',
+    };
+  }
+  // The parser gives the host in lower case, and a port only when it is not
+  // 443. Rebuilding the URL from the checked parts drops whatever the parser
+  // tolerated (whitespace, a trailing slash, an empty query).
+  const port = url.port ? `:${url.port}` : '';
+  return { value: `https://${url.hostname}${port}/${segments.join('/')}` };
+};
+
+// A repository id of a provider, under the rules of a space repository. A
+// CodeCommit repository is an ARN and nothing else is; a host-qualified
+// `gitlab:` id belongs to GitLab only.
+const providerRepository = (provider, value) => {
+  const isArn = CODECOMMIT_REPO_ARN_PATTERN.test(value);
+  const matchesProvider =
+    (provider === 'codecommit') === isArn &&
+    (provider === 'gitlab' || !value.startsWith('gitlab:'));
+  if (!isValidRepoPath(value) || !matchesProvider) {
+    return { message: `Not a repository id of ${provider}.` };
+  }
+  return { value };
+};
+
+// Normalizes one reference into `{ provider?, repository?, ref }` and adds
+// what is wrong with it to `issues`. `at` is the path prefix of the issues.
+const normalizeReference = (raw, at, issues, allowedKeys) => {
+  const issue = (key, message) => issues.push({ path: `${at}${key}`, message });
+  for (const key of Object.keys(raw)) {
+    if (!allowedKeys.includes(key)) {
+      issue(key, `Unknown key. Allowed: ${allowedKeys.join(', ')}.`);
+    }
+  }
+
+  const reference = { ref: '' };
+
+  let provider = null;
+  if (!isBlank(raw.provider)) {
+    if (KNOWN_PROVIDERS.includes(raw.provider)) provider = raw.provider;
+    else issue('provider', `Must be one of: ${KNOWN_PROVIDERS.join(', ')}.`);
+  }
+
+  if (isBlank(raw.repository) || (typeof raw.repository === 'string' && !raw.repository.trim())) {
+    if (provider) issue('repository', 'A provider needs a repository.');
+  } else if (typeof raw.repository !== 'string') {
+    issue('repository', 'Must be a string.');
+  } else if (raw.repository.length > MAX_REPOSITORY_LENGTH) {
+    issue('repository', `Must be ${MAX_REPOSITORY_LENGTH} characters or fewer.`);
+  } else if (isBlank(raw.provider) || provider) {
+    // An unknown provider is reported above; its repository is not judged.
+    const repository = raw.repository.trim();
+    const result = provider
+      ? providerRepository(provider, repository)
+      : publicRepositoryUrl(repository);
+    if (result.message) issue('repository', result.message);
+    else {
+      if (provider) reference.provider = provider;
+      reference.repository = result.value;
+    }
+  }
+
+  if (!isBlank(raw.ref)) {
+    const ref = typeof raw.ref === 'string' ? raw.ref.trim() : raw.ref;
+    if (ref === '' || isSafeRef(ref)) reference.ref = ref;
+    else issue('ref', 'Must be a tag, a branch or a commit, or empty.');
+  }
+
+  return reference;
+};
+
+// Two references name the same repository. Provider ids compare without case,
+// as the providers do, except CodeCommit, whose names are case-sensitive.
+const repositoryKey = ({ provider, repository }) =>
+  `${provider ?? ''}\n${provider && provider !== 'codecommit' ? repository.toLowerCase() : repository}`;
+
+const normalizePlugins = (raw, issues) => {
+  if (isBlank(raw)) return [];
+  if (!Array.isArray(raw)) {
+    issues.push({ path: 'plugins', message: 'Must be a list.' });
+    return [];
+  }
+  if (raw.length > MAX_AIDLC_PLUGINS) {
+    issues.push({ path: 'plugins', message: `At most ${MAX_AIDLC_PLUGINS} plugins.` });
+    return [];
+  }
+  const seen = new Set();
+  return raw.map((entry, index) => {
+    const at = `plugins[${index}].`;
+    if (!isPlainObject(entry)) {
+      issues.push({ path: `plugins[${index}]`, message: 'Must be an object.' });
+      return null;
+    }
+    const before = issues.length;
+    const plugin = normalizeReference(entry, at, issues, REFERENCE_KEYS);
+    if (!plugin.repository) {
+      // Unlike AI-DLC itself, a plugin has no default repository.
+      if (issues.length === before) {
+        issues.push({ path: `${at}repository`, message: 'A plugin needs a repository.' });
+      }
+      return null;
+    }
+    const key = repositoryKey(plugin);
+    if (seen.has(key)) {
+      issues.push({ path: `${at}repository`, message: 'This repository is already in the list.' });
+    }
+    seen.add(key);
+    return plugin;
+  });
+};
+
+// Validate + normalize a caller-supplied AI-DLC source. Returns
+// `{ valid, issues, value }` like normalizeCliModels. `value` is what is
+// stored: `{ provider?, repository?, ref, plugins }`, or `null` when nothing
+// is set (null, undefined, or an object that sets nothing), which means
+// upstream AI-DLC at its newest stable release tag, without plugins.
+export const normalizeAidlcSource = (raw) => {
+  if (raw === undefined || raw === null) return { valid: true, issues: [], value: null };
+  if (!isPlainObject(raw)) {
+    return {
+      valid: false,
+      issues: [{ path: '', message: 'Must be an object or null.' }],
+      value: null,
+    };
+  }
+  const issues = [];
+  const source = normalizeReference(raw, '', issues, SOURCE_KEYS);
+  const plugins = normalizePlugins(raw.plugins, issues);
+  if (issues.length > 0) return { valid: false, issues, value: null };
+  const unset = !source.repository && !source.ref && plugins.length === 0;
+  return { valid: true, issues, value: unset ? null : { ...source, plugins } };
+};
+
+// The stored property back as a normalized value, or `null` when the space set
+// nothing. A stored value that no longer passes validation also reads as
+// `null`: the property is only written through normalizeAidlcSource, and a
+// value that reaches `git clone` is never taken on trust.
+export const parseStoredAidlcSource = (stored) => {
+  if (!stored) return null;
+  try {
+    return normalizeAidlcSource(JSON.parse(stored)).value;
+  } catch {
+    return null;
+  }
+};
+
+// The setting as the API reports it. The default is filled in, so a reader
+// always sees which repository is used. `isDefault` says that neither a
+// repository nor a ref is set; the plugins do not count.
+export const describeAidlcSource = (value) => ({
+  ...(value?.provider ? { provider: value.provider } : {}),
+  repository: value?.repository ?? DEFAULT_AIDLC_REPOSITORY,
+  ref: value?.ref ?? '',
+  isDefault: !value?.repository && !value?.ref,
+  plugins: value?.plugins ?? [],
+});

@@ -3503,3 +3503,348 @@ describe('GET /projects/:id reports the native-execution flag', () => {
     expect(flagReads()).toHaveLength(0);
   });
 });
+
+// ── AI-DLC source of a space (docs/development/native-execution-plan.md, PR 4) ──
+
+describe('AI-DLC source of a space', () => {
+  const UPSTREAM = 'https://github.com/awslabs/aidlc-workflows';
+  const DEFAULT_SOURCE = { repository: UPSTREAM, ref: '', isDefault: true, plugins: [] };
+  const FLAG = '/collab/dev/native-execution';
+  // Built into the URLs below, so no credential-shaped literal is in this file.
+  const SECRET = 'hunter2secret';
+
+  const getSpace = (sub, projectId) =>
+    handler({ httpMethod: 'GET', pathParameters: { projectId }, ...claims(sub) });
+  const sourceOf = async (sub, projectId) =>
+    JSON.parse((await getSpace(sub, projectId)).body).aidlcSource;
+  const putSpace = (sub, projectId, data) =>
+    handler({
+      httpMethod: 'PUT',
+      pathParameters: { projectId },
+      body: JSON.stringify(data),
+      ...claims(sub),
+    });
+  const storedSource = async (projectId) =>
+    (await g.V().has('Project', 'id', projectId).values('aidlc_source').toList())[0];
+  const newSpace = async () => {
+    const owner = `u-${randomUUID()}`;
+    const { id } = await createProject(owner, { name: 'Space' });
+    return { owner, id };
+  };
+
+  it('reports upstream AI-DLC, marked as the default, for a space that set nothing', async () => {
+    const { owner, id } = await newSpace();
+
+    const res = await getSpace(owner, id);
+
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body).aidlcSource).toEqual(DEFAULT_SOURCE);
+    expect(await storedSource(id)).toBeUndefined();
+  });
+
+  it.each(['member', 'viewer'])('lets a %s read the source', async (role) => {
+    const { owner, id } = await newSpace();
+    const sub = `u-${randomUUID()}`;
+    await addMember(id, sub, role);
+    await putSpace(owner, id, { aidlcSource: { provider: 'github', repository: 'acme/fork' } });
+
+    const res = await getSpace(sub, id);
+
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body)).toMatchObject({
+      userRole: role,
+      aidlcSource: {
+        provider: 'github',
+        repository: 'acme/fork',
+        ref: '',
+        isDefault: false,
+        plugins: [],
+      },
+    });
+  });
+
+  it('answers a non-member with 403 and no source', async () => {
+    const { owner, id } = await newSpace();
+    await putSpace(owner, id, { aidlcSource: { provider: 'github', repository: 'acme/fork' } });
+
+    const res = await getSpace(`stranger-${randomUUID()}`, id);
+
+    expect(res.statusCode).toBe(403);
+    expect(JSON.parse(res.body)).toEqual({ error: 'Access denied' });
+    expect(res.body).not.toContain('acme/fork');
+  });
+
+  it('stores a repository of a provider with its ref and plugins, and reports them', async () => {
+    const { owner, id } = await newSpace();
+    const aidlcSource = {
+      provider: 'gitlab',
+      repository: 'gitlab:git.example.com/acme/aidlc-fork',
+      ref: 'v2.11.5',
+      plugins: [
+        { provider: 'github', repository: 'acme/house-rules', ref: 'v1.2.0' },
+        { repository: 'https://github.com/acme/base-plugin' },
+      ],
+    };
+    const saved = {
+      ...aidlcSource,
+      isDefault: false,
+      plugins: [
+        { provider: 'github', repository: 'acme/house-rules', ref: 'v1.2.0' },
+        { repository: 'https://github.com/acme/base-plugin', ref: '' },
+      ],
+    };
+
+    const res = await putSpace(owner, id, { aidlcSource });
+
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body)).toEqual({
+      id,
+      aidlcSource: saved,
+      updatedAt: NOW.toISOString(),
+    });
+    expect(await sourceOf(owner, id)).toEqual(saved);
+  });
+
+  it('stores a public HTTPS URL in its canonical form', async () => {
+    const { owner, id } = await newSpace();
+
+    const res = await putSpace(owner, id, {
+      aidlcSource: { repository: ' https://GitHub.com/acme/aidlc-fork/ ', ref: 'main' },
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(await sourceOf(owner, id)).toEqual({
+      repository: 'https://github.com/acme/aidlc-fork',
+      ref: 'main',
+      isDefault: false,
+      plugins: [],
+    });
+  });
+
+  it('pins upstream AI-DLC to a ref and keeps plugins beside the default source', async () => {
+    const { owner, id } = await newSpace();
+
+    await putSpace(owner, id, { aidlcSource: { ref: 'v2.11.3' } });
+    expect(await sourceOf(owner, id)).toEqual({
+      ...DEFAULT_SOURCE,
+      ref: 'v2.11.3',
+      isDefault: false,
+    });
+
+    const plugins = [{ provider: 'github', repository: 'acme/house-rules', ref: '' }];
+    await putSpace(owner, id, { aidlcSource: { plugins } });
+    expect(await sourceOf(owner, id)).toEqual({ ...DEFAULT_SOURCE, plugins });
+  });
+
+  it('refuses a URL that contains credentials, repeats none of it, and writes nothing', async () => {
+    const { owner, id } = await newSpace();
+    await putSpace(owner, id, { aidlcSource: { provider: 'github', repository: 'acme/fork' } });
+    const before = await getSpace(owner, id);
+
+    for (const aidlcSource of [
+      { repository: `https://someone:${SECRET}@github.com/acme/fork` },
+      { repository: `https://ghp_${SECRET}@github.com/acme/fork` },
+      { plugins: [{ repository: `https://x-access-token:${SECRET}@github.com/acme/plugin` }] },
+    ]) {
+      const res = await putSpace(owner, id, { name: 'Renamed', aidlcSource });
+
+      expect(res.statusCode).toBe(400);
+      expect(JSON.parse(res.body)).toMatchObject({
+        error: 'Invalid aidlcSource configuration',
+        code: 'aidlc_source_setting_invalid',
+        issues: [{ message: 'Must not contain a user name, a password or a token.' }],
+      });
+      expect(res.body).not.toContain('hunter2secret');
+    }
+    // Neither the source nor the name sent with it changed.
+    expect((await getSpace(owner, id)).body).toBe(before.body);
+  });
+
+  it.each([
+    ['a ref that is no tag, branch or commit', { ref: '--upload-pack=id' }, 'ref'],
+    ['an unknown provider', { provider: 'sourcehut', repository: 'acme/fork' }, 'provider'],
+    ['a provider without a repository', { provider: 'github' }, 'repository'],
+    ['a URL that is not https', { repository: 'http://github.com/acme/fork' }, 'repository'],
+    ['a plugin without a repository', { plugins: [{ ref: 'v1' }] }, 'plugins[0].repository'],
+    [
+      'the same plugin twice',
+      {
+        plugins: [
+          { provider: 'github', repository: 'acme/plugin' },
+          { provider: 'github', repository: 'acme/plugin', ref: 'v2' },
+        ],
+      },
+      'plugins[1].repository',
+    ],
+    ['a field it does not know', { repo: 'acme/fork' }, 'repo'],
+    ['a value that is not an object', 'acme/fork', ''],
+  ])('refuses %s with 400 and writes nothing', async (_name, aidlcSource, path) => {
+    const { owner, id } = await newSpace();
+
+    const res = await putSpace(owner, id, { name: 'Renamed', aidlcSource });
+
+    expect(res.statusCode).toBe(400);
+    const body = JSON.parse(res.body);
+    expect(body.code).toBe('aidlc_source_setting_invalid');
+    expect(body.issues.map((issue) => issue.path)).toEqual([path]);
+    expect(JSON.parse((await getSpace(owner, id)).body)).toMatchObject({
+      name: 'Space',
+      aidlcSource: DEFAULT_SOURCE,
+    });
+    expect(await storedSource(id)).toBeUndefined();
+  });
+
+  it.each([
+    ['null', null],
+    ['an empty object', {}],
+    ['empty fields', { repository: '', ref: '', plugins: [] }],
+  ])('returns to the default when the source is set to %s', async (_name, cleared) => {
+    const { owner, id } = await newSpace();
+    await putSpace(owner, id, {
+      aidlcSource: {
+        provider: 'github',
+        repository: 'acme/fork',
+        plugins: [{ provider: 'github', repository: 'acme/plugin' }],
+      },
+    });
+
+    const res = await putSpace(owner, id, { aidlcSource: cleared });
+
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body).aidlcSource).toEqual(DEFAULT_SOURCE);
+    expect(await sourceOf(owner, id)).toEqual(DEFAULT_SOURCE);
+    expect(await storedSource(id)).toBe('');
+  });
+
+  it('keeps the source when a save does not send it', async () => {
+    const { owner, id } = await newSpace();
+    await putSpace(owner, id, { aidlcSource: { provider: 'github', repository: 'acme/fork' } });
+
+    const res = await putSpace(owner, id, { name: 'Renamed' });
+
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body)).not.toHaveProperty('aidlcSource');
+    expect(JSON.parse((await getSpace(owner, id)).body)).toMatchObject({
+      name: 'Renamed',
+      aidlcSource: { provider: 'github', repository: 'acme/fork', isDefault: false },
+    });
+  });
+
+  it('lets only the Space Owner change the source', async () => {
+    const { owner, id } = await newSpace();
+    await addMember(id, 'source-member', 'member');
+    await addMember(id, 'source-viewer', 'viewer');
+    const aidlcSource = { provider: 'github', repository: 'acme/fork' };
+
+    const member = await putSpace('source-member', id, { aidlcSource });
+    expect(member.statusCode).toBe(403);
+    expect(JSON.parse(member.body)).toEqual({ error: 'Only project owners can update settings' });
+
+    const viewer = await putSpace('source-viewer', id, { aidlcSource });
+    expect(viewer.statusCode).toBe(403);
+    expect(JSON.parse(viewer.body).code).toBe('SPACE_WRITE_FORBIDDEN');
+
+    const stranger = await putSpace(`stranger-${randomUUID()}`, id, { aidlcSource });
+    expect(stranger.statusCode).toBe(403);
+    expect(JSON.parse(stranger.body)).toEqual({ error: 'Access denied' });
+
+    // The owner of another space is a stranger here.
+    const { owner: otherOwner } = await newSpace();
+    expect((await putSpace(otherOwner, id, { aidlcSource })).statusCode).toBe(403);
+
+    expect(await sourceOf(owner, id)).toEqual(DEFAULT_SOURCE);
+    expect(await storedSource(id)).toBeUndefined();
+  });
+
+  it('contacts no repository and no other service when the source is saved', async () => {
+    const { owner, id } = await newSpace();
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    ssmMock.resetHistory();
+    lambdaMock.resetHistory();
+    agentcoreMock.resetHistory();
+    try {
+      const res = await putSpace(owner, id, {
+        aidlcSource: {
+          provider: 'github',
+          repository: 'acme/does-not-exist',
+          ref: 'no-such-tag',
+          plugins: [{ repository: 'https://unreachable.invalid/acme/plugin' }],
+        },
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(ssmMock.calls()).toHaveLength(0);
+      expect(lambdaMock.calls()).toHaveLength(0);
+      expect(agentcoreMock.calls()).toHaveLength(0);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('is saved and reported whatever the native-execution flag says', async () => {
+    const { owner, id } = await newSpace();
+    const aidlcSource = { provider: 'github', repository: 'acme/fork' };
+    // The Lambda keeps the flag for a minute; start well after the other tests.
+    vi.setSystemTime(new Date(NOW.getTime() + 1000 * 3_600_000));
+
+    // Flag off (no parameter): the setting is stored for the day it is on.
+    expect((await putSpace(owner, id, { aidlcSource })).statusCode).toBe(200);
+    expect(JSON.parse((await getSpace(owner, id)).body)).toMatchObject({
+      nativeExecution: 'disabled',
+      aidlcSource: { repository: 'acme/fork', isDefault: false },
+    });
+
+    ssmParams.set(FLAG, 'enabled');
+    vi.setSystemTime(new Date(Date.now() + 60_000));
+    expect(JSON.parse((await getSpace(owner, id)).body)).toMatchObject({
+      nativeExecution: 'enabled',
+      aidlcSource: { repository: 'acme/fork', isDefault: false },
+    });
+  });
+
+  it('leaves the source off the space list', async () => {
+    const { owner, id } = await newSpace();
+    await putSpace(owner, id, { aidlcSource: { provider: 'github', repository: 'acme/fork' } });
+
+    const res = await handler({ httpMethod: 'GET', ...claims(owner) });
+
+    expect(res.statusCode).toBe(200);
+    const [listed] = JSON.parse(res.body);
+    expect(listed.id).toBe(id);
+    expect(listed).not.toHaveProperty('aidlcSource');
+  });
+
+  it('leaves the source off a retired v1 space, which holds no intents', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = randomUUID();
+    await g.addV('Project').property('id', projectId).property('name', 'Legacy').next();
+    await addMember(projectId, sub, 'owner');
+
+    const res = await getSpace(sub, projectId);
+
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body)).toMatchObject({ name: 'Legacy', kind: 'v1' });
+    expect(JSON.parse(res.body)).not.toHaveProperty('aidlcSource');
+  });
+
+  it('reads a stored value that does not pass validation as the default', async () => {
+    const { owner, id } = await newSpace();
+    for (const stored of [
+      '{not json',
+      JSON.stringify({ repository: `https://someone:${SECRET}@github.com/acme/fork` }),
+    ]) {
+      await g
+        .V()
+        .has('Project', 'id', id)
+        .property(gremlin.process.cardinality.single, 'aidlc_source', stored)
+        .next();
+
+      const res = await getSpace(owner, id);
+
+      expect(res.statusCode).toBe(200);
+      expect(JSON.parse(res.body).aidlcSource).toEqual(DEFAULT_SOURCE);
+      expect(res.body).not.toContain('hunter2secret');
+    }
+  });
+});
