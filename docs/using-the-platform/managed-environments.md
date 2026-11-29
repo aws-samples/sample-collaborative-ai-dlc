@@ -99,8 +99,8 @@ definitions:
 | Java JDK       | `21.0.8`        | None             |
 | Go SDK         | `1.27.4`        | None             |
 | Rust Toolchain | `1.100.0`       | None             |
-| Apache Maven   | `3.9.11`        | Recommended Java |
-| Gradle         | `9.0.0`         | Recommended Java |
+| Apache Maven   | `3.9.16`        | Recommended Java |
+| Gradle         | `9.9.3`         | Recommended Java |
 
 The scheduled bootstrap queues independent initial versions for import. Maven
 and Gradle remain drafts until Java has a published recommended version because
