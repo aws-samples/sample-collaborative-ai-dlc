@@ -907,6 +907,13 @@ aws_environment() {
     if [[ -n "$PROFILE" ]]; then export AWS_PROFILE="$PROFILE"; else unset AWS_PROFILE || true; fi
 }
 
+# Each update runs Terraform in a new checkout; a shared plugin cache keeps the
+# providers from being downloaded again. An existing TF_PLUGIN_CACHE_DIR is kept.
+use_terraform_plugin_cache() {
+    export TF_PLUGIN_CACHE_DIR="${TF_PLUGIN_CACHE_DIR:-$DATA_ROOT/terraform-plugin-cache}"
+    mkdir -p "$TF_PLUGIN_CACHE_DIR"
+}
+
 terraform_init() {
     local checkout="$1"
     terraform -chdir="$checkout/terraform" init -reconfigure \
@@ -1128,6 +1135,7 @@ install_command() {
         exit 1
     }
     aws_environment
+    use_terraform_plugin_cache
     local checkout plan role plan_id
     select_checkout
     checkout="$TARGET_CHECKOUT"
@@ -1170,6 +1178,7 @@ adopt_command() {
     [[ "$VERSION" == 1.* ]] || { echo "adopt only supports a v1 release" >&2; exit 1; }
     prompt_admin
     aws_environment
+    use_terraform_plugin_cache
     local checkout source_tfvars source_backend
     checkout="$(checkout_release "$VERSION")"
     confirm "Adopt the v1 deployment from $SOURCE?" || exit 1
@@ -1196,6 +1205,7 @@ update_command() {
     require_commands
     load_config
     aws_environment
+    use_terraform_plugin_cache
     local old_checkout old_version old_commit checkout plan cmp plan_id create_local_admin=0
     old_checkout="$(current_checkout)"
     [[ -n "$old_checkout" ]] || { echo "No managed installation. Run install or adopt first." >&2; exit 1; }
@@ -1270,6 +1280,7 @@ destroy_command() {
 
     require_destroy_commands
     aws_environment
+    use_terraform_plugin_cache
 
     local checkout version destroy_script
     checkout="$(current_checkout)"
