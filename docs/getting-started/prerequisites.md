@@ -74,6 +74,10 @@ export DOCKER_HOST="unix://$HOME/.rd/docker.sock"
 
     Finch does not expose a Docker Engine API socket by default, so there is no socket for `DOCKER_HOST` to use and the Terraform image build cannot run. The same applies to daemonless/CLI-only build tools such as Buildah, nerdctl, Kaniko, and BuildKit. Use Docker, Podman, or another socket-based runtime from the table above.
 
+!!! note "Building amd64 images on an arm64 host"
+
+    On an arm64 machine, such as a Mac with Apple silicon, the `linux/amd64` images are built under emulation: the Yjs image always, and the AgentCore amd64 image when `enable_instances_compute = true`. The AgentCore build runs `claude --version` to check the installed Claude Code CLI, and that binary aborts under QEMU user-mode emulation, so the build fails. Use a runtime that emulates amd64 with Rosetta, or build on an amd64 host. With Podman on macOS, that means the `applehv` machine provider with `rosetta = true` in the `[machine]` section of `containers.conf`; restart the machine and check that `podman machine inspect --format '{{.Rosetta}}'` prints `true`.
+
 You must also have an AWS account with permissions to manage the following services. Services marked _(optional)_ are only needed when the matching feature is enabled. For the resources created in each service and the services called only at runtime, see [AWS services](../concepts/aws-services.md).
 
 | Category      | Services                                                                                                                                                                                |
