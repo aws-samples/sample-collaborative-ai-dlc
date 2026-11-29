@@ -70,16 +70,85 @@ if [[ -n "${AIDLC_BRANDING_DIR:-}" ]]; then
     cp -R "$AIDLC_BRANDING_DIR/." public/branding/
 fi
 
-echo "Building frontend..."
-npm ci --ignore-scripts
-npm run build
+sha256() {
+    if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi | cut -d' ' -f1
+}
+
+# Everything the build reads: the committed frontend tree and root package.json
+# (vite.config.ts takes the app version from it), the Node version, the
+# generated .env files, the branding assets and the VITE_* environment.
+# Prints nothing outside a Git checkout or with local changes, so the
+# deployment builds.
+frontend_build_key() {
+    local file sources
+    sources="$(git rev-parse HEAD:./ HEAD:../package.json 2>/dev/null)" || return 0
+    [[ -z "$(git status --porcelain --untracked-files=all -- . ../package.json 2>/dev/null)" ]] || return 0
+    {
+        printf '%s\n' "$sources"
+        node -e 'const env = process.env;
+for (const name of Object.keys(env).filter((key) => key.startsWith("VITE_")).sort())
+  console.log(JSON.stringify([name, env[name]]));
+console.log(process.version);'
+        for file in .env*; do
+            [[ -f "$file" ]] && printf '%s %s\n' "$file" "$(sha256 < "$file")"
+        done
+        if [[ -d public/branding ]]; then
+            find public/branding -type f | LC_ALL=C sort | while IFS= read -r file; do
+                printf '%s %s\n' "$file" "$(sha256 < "$file")"
+            done
+        fi
+    } | sha256
+}
+
+# The cache keeps one build, staged next to it and moved into place with its
+# key, so an interrupted save never pairs a key with another build.
+save_frontend_build() {
+    local cache="$1" key="$2" staging
+    mkdir -p "$cache" &&
+        find "$cache" -maxdepth 1 -name '.staging.*' -mmin +60 -exec rm -rf {} + &&
+        staging="$(mktemp -d "$cache/.staging.XXXXXX")" &&
+        cp -R dist "$staging/dist" &&
+        printf '%s\n' "$key" > "$staging/key" &&
+        rm -rf "$cache/build" &&
+        mv "$staging" "$cache/build"
+}
+
+# AIDLC_FRONTEND_BUILD_CACHE (set by scripts/install.sh) keeps the last build
+# across checkouts. A reused build is copied with new file times, so the entry
+# point and static files below are always uploaded again.
+BUILD_CACHE="${AIDLC_FRONTEND_BUILD_CACHE:-}"
+BUILD_KEY=""
+BUILD_REASON=""
+if [[ -n "$BUILD_CACHE" ]]; then
+    BUILD_KEY="$(frontend_build_key)"
+    if [[ -z "$BUILD_KEY" ]]; then
+        BUILD_REASON="the checkout has local changes or is not a Git checkout"
+    elif [[ ! -f "$BUILD_CACHE/build/key" || ! -d "$BUILD_CACHE/build/dist" ]]; then
+        BUILD_REASON="no previous build in $BUILD_CACHE"
+    elif [[ "$(cat "$BUILD_CACHE/build/key")" != "$BUILD_KEY" ]]; then
+        BUILD_REASON="the frontend sources or settings changed"
+    fi
+fi
+if [[ -n "$BUILD_KEY" && -z "$BUILD_REASON" ]]; then
+    echo "Frontend sources and settings unchanged; reusing the build in $BUILD_CACHE"
+    rm -rf dist
+    cp -R "$BUILD_CACHE/build/dist" dist
+else
+    echo "Building frontend${BUILD_REASON:+ ($BUILD_REASON)}..."
+    npm ci --ignore-scripts
+    npm run build
+    if [[ -n "$BUILD_KEY" ]] && ! save_frontend_build "$BUILD_CACHE" "$BUILD_KEY"; then
+        echo "Warning: could not save the frontend build in $BUILD_CACHE; the next deployment builds again"
+    fi
+fi
 
 # Upload to S3
 echo "Uploading to S3 bucket: $BUCKET_NAME"
 # Publish hashed chunks before the entry point, and retain previous chunks for
 # already-open tabs. Deleting them during deployment breaks lazy imports in
-# editors that loaded the previous entry point.
-aws s3 sync dist/assets/ s3://$BUCKET_NAME/assets/ --cache-control "public,max-age=31536000,immutable"
+# editors that loaded the previous entry point. Chunk names carry a hash of
+# their content, so --size-only skips the ones the bucket already has.
+aws s3 sync dist/assets/ s3://$BUCKET_NAME/assets/ --cache-control "public,max-age=31536000,immutable" --size-only
 aws s3 sync dist/ s3://$BUCKET_NAME --exclude "assets/*" --cache-control "no-cache"
 
 # Invalidate CloudFront cache if distribution exists
