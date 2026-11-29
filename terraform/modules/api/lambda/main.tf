@@ -38,11 +38,14 @@ locals {
   # is silently NOT redeployed. To fix this, we fold a hash of the entire shared
   # tree into each affected module's `hash_extra`, so any shared-file edit forces
   # a rebuild. Covers nested dirs (e.g. git-providers/) via the "**" glob.
-  shared_dir = "${path.module}/../../../../lambda/shared"
+  # The bundles also embed dependencies resolved from the root lockfile, so its
+  # hash is folded in too: a dependency-only change must rebuild every package.
+  shared_dir         = "${path.module}/../../../../lambda/shared"
+  root_lockfile_hash = filesha256("${path.module}/../../../../package-lock.json")
   shared_sources_hash = sha256(join("", concat([
     for f in sort(fileset(local.shared_dir, "**/*.{js,mjs,cjs,json,cedar}")) :
     filesha256("${local.shared_dir}/${f}")
-  ], [filesha256("${path.module}/../../../../scripts/package-cedar.mjs")])))
+  ], [filesha256("${path.module}/../../../../scripts/package-cedar.mjs"), local.root_lockfile_hash])))
 
   # Neptune IAM resource ARN (scoped to the specific cluster only)
   neptune_resource_arn = "arn:${local.partition}:neptune-db:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:${var.neptune_cluster_resource_id}/*"
@@ -2874,6 +2877,8 @@ module "purge_neptune_lambda" {
       ]
     }
   ]
+  # Bundles npm dependencies only; rebuild when the root lockfile changes.
+  hash_extra = local.root_lockfile_hash
 
   create_role = false
   lambda_role = aws_iam_role.neptune_reader.arn
