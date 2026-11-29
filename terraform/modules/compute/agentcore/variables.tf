@@ -334,8 +334,11 @@ variable "mcp_gateway_custom_targets" {
       can(regex("^arn:aws[a-z-]*:lambda:[a-z0-9-]+:[0-9]{12}:function:[A-Za-z0-9_-]{1,64}(:[A-Za-z0-9_$-]+)?$", t.lambda.function_arn)) &&
       try(length(jsondecode(t.lambda.tool_schema)) > 0 && alltrue([
         for tool in jsondecode(t.lambda.tool_schema) :
+        # `x == tostring(x)` rejects numbers and booleans, which tostring,
+        # trimspace and regex would otherwise accept by converting them.
+        try(tool.name == tostring(tool.name), false) &&
         can(regex("^[A-Za-z0-9_-]{1,64}$", tool.name)) && !strcontains(tool.name, "___") &&
-        try(trimspace(tool.description) != "", false) &&
+        try(tool.description == tostring(tool.description) && trimspace(tool.description) != "", false) &&
         try(contains(["array", "boolean", "integer", "number", "object", "string"], tool.inputSchema.type), false)
       ]), false)
       if t.lambda != null

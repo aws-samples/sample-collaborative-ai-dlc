@@ -947,6 +947,44 @@ run "rejects_lambda_tool_without_description" {
   expect_failures = [var.mcp_gateway_custom_targets]
 }
 
+run "rejects_lambda_tool_with_non_string_description" {
+  command = plan
+  module {
+    source = "./modules/compute/agentcore"
+  }
+  variables {
+    mcp_gateway_custom_targets = {
+      codekb = {
+        lambda = {
+          function_arn = "arn:aws:lambda:eu-central-1:123456789012:function:codekb-tools"
+          tool_schema  = "[{\"name\":\"get_stats\",\"description\":5,\"inputSchema\":{\"type\":\"object\"}}]"
+        }
+        allow = { project_ids = ["p-1"] }
+      }
+    }
+  }
+  expect_failures = [var.mcp_gateway_custom_targets]
+}
+
+run "rejects_lambda_tool_with_non_string_name" {
+  command = plan
+  module {
+    source = "./modules/compute/agentcore"
+  }
+  variables {
+    mcp_gateway_custom_targets = {
+      codekb = {
+        lambda = {
+          function_arn = "arn:aws:lambda:eu-central-1:123456789012:function:codekb-tools"
+          tool_schema  = "[{\"name\":123,\"description\":\"Stats\",\"inputSchema\":{\"type\":\"object\"}}]"
+        }
+        allow = { project_ids = ["p-1"] }
+      }
+    }
+  }
+  expect_failures = [var.mcp_gateway_custom_targets]
+}
+
 run "rejects_lambda_tool_with_unsupported_input_type" {
   command = plan
   module {
