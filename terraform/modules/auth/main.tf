@@ -95,7 +95,7 @@ module "sso_token_lambda" {
     {
       record_sso_claims = {
         effect    = "Allow"
-        actions   = ["dynamodb:PutItem"]
+        actions   = ["dynamodb:PutItem", "dynamodb:ConditionCheckItem"]
         resources = [var.access_table_arn]
         condition = {
           user_items = {

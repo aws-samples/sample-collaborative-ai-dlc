@@ -19,6 +19,21 @@ their role control is read-only because the external IdP is authoritative. See
 
 Day-to-day space access is _not_ managed here — it lives in each space's [Members tab](projects.md#members).
 
+### Delete a user
+
+Platform Admins can select the **trash icon** beside a local or SSO account and
+confirm the deletion. The dialog shows the user's spaces when available.
+You cannot delete yourself or a space's last Owner; assign another Owner first.
+
+Deletion removes the account and all space memberships. Existing work and audit
+history remain. For SSO users, also revoke access at the identity provider to
+prevent them from signing in again as a new account.
+
+Accounts deleted directly in Cognito have their space memberships cleaned up
+after two consecutive hourly checks, normally within one to two hours.
+
+### Business roles
+
 **Business roles → Enforce business roles** sets the default for stage edits and decisions, with or without SSO. New installations start with enforcement on. On the first upgrade that introduces this setting, existing installations start with it off so Owners and Members can continue their work. A Space Owner can turn enforcement on or off for their own space in **Space Settings → Members → Stage responsibilities**. Later changes to the platform default apply only to spaces that follow it. The effective setting applies to the next action, including on questions already open. Connected read-only stage editors and stage action controls refresh access every 30 seconds, so granting a role or disabling enforcement does not require a reload. Active editors recheck access on the next sync or save after the 30-second permission cache expires.
 
 Space Owners can assign business roles in **Space Settings → Members**. When an enterprise SSO connection is configured, the **SSO mappings** section also lets platform admins map company groups or roles to business roles.

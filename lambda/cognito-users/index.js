@@ -33,9 +33,12 @@ import { requirePlatformAdmin, PLATFORM_ADMIN_GROUP } from '../shared/authz.js';
 import { evaluateSsoRoles, parseRoleConfig } from '../shared/sso-roles.js';
 import { BUSINESS_ROLES, businessRoleMappingView } from '../shared/business-roles.js';
 import { membershipStore } from '../shared/space-membership.js';
+import { createUserDeletionService } from '../shared/user-deletion.js';
+import { deletionDdb, openUserDeletionGraph } from '../shared/user-deletion-clients.js';
 import { Logger } from '@aws-lambda-powertools/logger';
 
 const client = new CognitoIdentityProviderClient({});
+const deletionClient = new CognitoIdentityProviderClient({ maxAttempts: 1 });
 
 const logger = new Logger({ persistentKeys: { component: 'cognito-users' } });
 
@@ -108,7 +111,7 @@ const listPlatformAdminUsernames = async (userPoolId) => {
 export const handler = async (event, context) => {
   if (context) logger.addContext(context);
   logSafeEventIfEnabled(logger, event);
-  const response = buildResponse(event, { methods: 'GET,PUT,OPTIONS' });
+  const response = buildResponse(event, { methods: 'GET,PUT,DELETE,OPTIONS' });
   if (event.httpMethod === 'OPTIONS') {
     return response(200, {});
   }
@@ -196,6 +199,65 @@ export const handler = async (event, context) => {
     if (isAdminRoute) {
       const denied = requirePlatformAdmin(event);
       if (denied) return response(denied.statusCode, { error: denied.error, code: denied.code });
+
+      if (event.httpMethod === 'DELETE' && event.pathParameters?.username) {
+        let data;
+        try {
+          data = JSON.parse(event.body || '{}');
+        } catch {
+          return response(400, { error: 'Invalid JSON body' });
+        }
+        if (typeof data?.userId !== 'string' || !data.userId) {
+          return response(400, { error: 'userId is required' });
+        }
+        if (data.userId === requestingUserId) {
+          return response(409, {
+            error: 'You cannot delete your own account. Ask another Platform Admin.',
+            code: 'SELF_DELETION_FORBIDDEN',
+          });
+        }
+        const graph = await openUserDeletionGraph();
+        try {
+          await createUserDeletionService({
+            store: membershipStore,
+            cognito: deletionClient,
+            userPoolId,
+            g: graph.g,
+            ddb: deletionDdb,
+            logger,
+          }).deleteUser({
+            username: decodeURIComponent(event.pathParameters.username),
+            userId: data.userId,
+            actorId: requestingUserId,
+          });
+          return response(204, {});
+        } finally {
+          await graph.close();
+        }
+      }
+
+      // GET /admin/users/{username}/spaces — optional deletion preview
+      if (event.httpMethod === 'GET' && path.endsWith('/spaces')) {
+        const username = event.pathParameters?.username;
+        const userId = event.queryStringParameters?.userId;
+        if (typeof username !== 'string' || !username || typeof userId !== 'string' || !userId) {
+          return response(400, { error: 'username and userId are required' });
+        }
+        const graph = await openUserDeletionGraph();
+        try {
+          const spaces = await createUserDeletionService({
+            store: membershipStore,
+            cognito: deletionClient,
+            userPoolId,
+            g: graph.g,
+            ddb: deletionDdb,
+            logger,
+          }).listSpaces({ username: decodeURIComponent(username), userId });
+          return response(200, spaces);
+        } finally {
+          await graph.close();
+        }
+      }
 
       // GET /admin/users — directory + platform-admin flags
       if (event.httpMethod === 'GET') {
@@ -313,6 +375,9 @@ export const handler = async (event, context) => {
     logger.error('Error handling users request', err);
     return response(err.statusCode || 500, {
       error: err.statusCode ? err.message : 'Internal server error',
+      ...(err.code ? { code: err.code } : {}),
+      ...(err.spaces ? { spaces: err.spaces } : {}),
+      ...(err.accessRemoved ? { accessRemoved: true } : {}),
     });
   }
 };

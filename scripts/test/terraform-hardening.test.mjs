@@ -367,7 +367,9 @@ test('DynamoDB CMK access covers deployment and every runtime caller', () => {
             .join('\n')
             .replaceAll('[0]', '')
         : path === 'terraform/modules/api/lambda/main.tf'
-          ? `${read(path)}\n${read('terraform/modules/api/lambda/membership.tf')}`
+          ? ['main.tf', 'membership.tf', 'user-access-cleanup.tf']
+              .map((file) => read(`terraform/modules/api/lambda/${file}`))
+              .join('\n')
           : read(path);
     assert.deepEqual(
       kmsAuthorizedRoles(source),
