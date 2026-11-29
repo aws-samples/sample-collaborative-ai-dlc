@@ -9,16 +9,14 @@ import { Logger } from '@aws-lambda-powertools/logger';
 import { signRealtimeToken } from '../shared/realtime-token.js';
 import { fetchMembershipRole } from '../shared/space-membership.js';
 import { credentialProviderForCli } from '../shared/agent-credentials.js';
+import { createProcessStore } from '../shared/v2-process-store.js';
+import { legacyQuestionAnchors } from '../shared/question-discussion.js';
 import {
   resolveSelectedAgentCredential,
   executionCredentialBinding,
   prepareAgentInvocation,
 } from '../shared/agent-credential-service.js';
-import {
-  executionMetaKey,
-  humanTaskKey,
-  isHumanTaskAnswerStatus,
-} from '../shared/v2-process-keys.js';
+import { executionMetaKey, isHumanTaskAnswerStatus } from '../shared/v2-process-keys.js';
 import { ddb, ssm, query, cardinality, TextP, __, locksTable } from './clients.js';
 import {
   MESSAGE_ID_RE,
@@ -91,6 +89,19 @@ const REQUEST_ID_RE = /^[A-Za-z0-9._:-]{8,160}$/;
 const MAX_ASSIST_INSTRUCTIONS = 2000;
 const MAX_SELECTED_MESSAGES = 40;
 const processTable = () => process.env.V2_PROCESS_TABLE || '';
+const processStore = createProcessStore({ ddb });
+
+// Only enrich the outgoing DTOs. Historical threads keep their original IDs,
+// stored titles and messages.
+const resolveLegacyQuestionAnchors = async (scope, discussions) => {
+  if (scope.kind !== 'intent') return;
+  const sets = discussions.filter((d) => d.entityType === 'question' && d.questionIndex == null);
+  if (!sets.length) return;
+  const anchors = await query((g) =>
+    legacyQuestionAnchors(g, processTable() ? processStore : null, scope.rootId, sets),
+  );
+  for (const d of sets) Object.assign(d, anchors.get(d.id));
+};
 const pinnedAgentCli = (execution) =>
   execution?.status === 'DRAFT' ? null : (execution?.agentCli ?? null);
 
@@ -176,23 +187,17 @@ export const listDiscussions = async (event, res) => {
       if (a.lastMessageAt !== b.lastMessageAt) return a.lastMessageAt < b.lastMessageAt ? 1 : -1;
       return a.id < b.id ? 1 : -1;
     });
+  await resolveLegacyQuestionAnchors(scope, discussions);
   return res(200, discussions);
 };
 
 // The gate row behind a question anchor, read from the process table (the
 // handler already reads its META row). Null when the table is unwired or the
 // row is gone; the caller decides whether that is a 404.
-const fetchGateRow = async (executionId, humanTaskId) => {
-  if (!processTable()) return null;
-  const { Item } = await ddb.send(
-    new GetCommand({
-      TableName: processTable(),
-      Key: humanTaskKey(executionId, humanTaskId),
-      ConsistentRead: true,
-    }),
-  );
-  return Item ?? null;
-};
+const fetchGateRow = (executionId, humanTaskId) =>
+  processTable()
+    ? processStore.getHumanTask(executionId, humanTaskId, { consistentRead: true })
+    : null;
 
 // Drop a creation guard; a failed release only costs the early-retry shortcut —
 // the guard row's TTL still expires it.
@@ -266,22 +271,37 @@ export const getOrCreateDiscussion = async (event, res) => {
     : String(body.entityId || '');
   if (!entityId) return res(400, { error: 'Missing entityId' });
 
-  const anchorLabel = scope.anchorLabels[entityType];
+  const questionIndex = body.questionIndex;
+  const intentQuestion = scope.kind === 'intent' && entityType === 'question';
+  if (
+    questionIndex !== undefined &&
+    (!intentQuestion || !Number.isSafeInteger(questionIndex) || questionIndex < 0)
+  ) {
+    return res(400, {
+      error: 'questionIndex must be a non-negative integer on an intent question',
+    });
+  }
+  const findThread = () =>
+    query((g) => findDiscussionByAnchor(g, scope, entityType, entityId, questionIndex));
 
   // Fast path: thread already exists — no lock.
-  const existing = await query((g) =>
-    findDiscussionByAnchor(g, anchorLabel, entityId, entityType, scope),
-  );
-  if (existing) return res(200, existing);
+  const existing = await findThread();
+  if (existing) {
+    await resolveLegacyQuestionAnchors(scope, [existing]);
+    return res(200, existing);
+  }
+  if (intentQuestion && questionIndex === undefined) {
+    return res(400, { error: 'Choose a questionIndex to start a question discussion' });
+  }
 
   // Validate the anchor lives in this scope before creating anything. A missing
   // Question vertex is the one repairable anchor: a checkpoint parks its gate
   // without a mirror, so the graph can be rebuilt from the gate row below.
   const anchorOk = await query((g) => anchorExistsInScope(g, scope, entityType, entityId));
-  const repairableGate = entityType === 'question' && scope.kind === 'intent';
-  if (!anchorOk && !repairableGate)
+  if (!anchorOk && !intentQuestion)
     return res(404, { error: `${entityType} "${entityId}" not found in ${scope.kind}` });
 
+  // Sibling questions share the lock because they can repair the same gate vertex.
   const guardKey = `create:${scope.rootId}:${entityType}:${entityId}`;
 
   // Two iterations max: a crashed-winner takeover re-runs the acquire once.
@@ -289,9 +309,7 @@ export const getOrCreateDiscussion = async (event, res) => {
     if (await acquireGuard(guardKey)) {
       // Winner: re-check the anchor (guard against a just-finished creator),
       // create vertex + edges, delete the guard.
-      const recheck = await query((g) =>
-        findDiscussionByAnchor(g, anchorLabel, entityId, entityType, scope),
-      );
+      const recheck = await findThread();
       if (recheck) {
         await releaseGuard(guardKey);
         return res(200, recheck);
@@ -307,7 +325,11 @@ export const getOrCreateDiscussion = async (event, res) => {
       const fetchedTitle =
         entityType === 'review'
           ? ''
-          : await query((g) => fetchAnchorTitle(g, anchorLabel, entityId, scope, entityType));
+          : await query((g) => fetchAnchorTitle(g, scope, entityType, entityId, questionIndex));
+      if (fetchedTitle === null) {
+        await releaseGuard(guardKey);
+        return res(404, { error: 'Question not found in this gate' });
+      }
       const entityTitle = fetchedTitle || String(body.entityTitle || '');
 
       await query((g) =>
@@ -317,6 +339,7 @@ export const getOrCreateDiscussion = async (event, res) => {
           entityType,
           entityId,
           entityTitle,
+          questionIndex,
           createdAt,
           sub: caller.sub,
           displayName: caller.displayName,
@@ -325,18 +348,14 @@ export const getOrCreateDiscussion = async (event, res) => {
 
       await releaseGuard(guardKey);
 
-      const created = await query((g) =>
-        findDiscussionByAnchor(g, anchorLabel, entityId, entityType, scope),
-      );
+      const created = await findThread();
       return res(200, created);
     }
 
     // Loser: short retry loop on the anchor lookup.
     for (let poll = 0; poll < POLL_ATTEMPTS; poll++) {
       await sleep(POLL_INTERVAL_MS);
-      const found = await query((g) =>
-        findDiscussionByAnchor(g, anchorLabel, entityId, entityType, scope),
-      );
+      const found = await findThread();
       if (found) return res(200, found);
     }
 
@@ -1042,7 +1061,9 @@ export const updateDiscussion = async (event, res) => {
   });
 
   const updated = await query((g) => fetchDiscussionInScope(g, scope, discussionId));
-  return res(200, mapDiscussion(updated));
+  const dto = mapDiscussion(updated);
+  await resolveLegacyQuestionAnchors(scope, [dto]);
+  return res(200, dto);
 };
 
 export const redactMessage = async (event, res) => {
@@ -1170,8 +1191,7 @@ export const searchDiscussions = async (event, res) => {
     return res(400, { error: 'Invalid entityType filter' });
   }
 
-  // Message-content matches, each with its parent thread.
-  const messageRows = await query((g) => {
+  const scopedThreads = (g) => {
     let t = g
       .V()
       .has(scope.rootLabel, 'id', scope.rootId)
@@ -1179,7 +1199,12 @@ export const searchDiscussions = async (event, res) => {
       .hasLabel('Discussion');
     if (status) t = t.has('status', status);
     if (entityType) t = t.has('entity_type', entityType);
-    t = t.as('d').out('HAS_MESSAGE').has('content', TextP.containing(q));
+    return t;
+  };
+
+  // Message-content matches, each with its parent thread.
+  const messageRows = await query((g) => {
+    let t = scopedThreads(g).as('d').out('HAS_MESSAGE').has('content', TextP.containing(q));
     if (author) t = t.has('author_id', author);
     return t
       .project('message', 'discussion')
@@ -1189,28 +1214,43 @@ export const searchDiscussions = async (event, res) => {
       .toList();
   });
 
-  // Thread matches on the denormalized entity title (no author filter — the
-  // title has no author).
   const threadRows = author
     ? []
-    : await query((g) => {
-        let t = g
-          .V()
-          .has(scope.rootLabel, 'id', scope.rootId)
-          .out('HAS_DISCUSSION')
-          .hasLabel('Discussion')
-          .has('entity_title', TextP.containing(q));
-        if (status) t = t.has('status', status);
-        if (entityType) t = t.has('entity_type', entityType);
-        return t.valueMap().limit(limit).toList();
-      });
-
+    : await query((g) =>
+        scopedThreads(g).has('entity_title', TextP.containing(q)).limit(limit).valueMap().toList(),
+      );
+  // Historical sets have the first question stored as their title. Search both
+  // that text and the stage title shown in the UI.
+  const setRows =
+    !author && scope.kind === 'intent' && (!entityType || entityType === 'question')
+      ? await query((g) =>
+          scopedThreads(g)
+            .has('entity_type', 'question')
+            .hasNot('question_index')
+            .valueMap()
+            .toList(),
+        )
+      : [];
+  const threadHits = threadRows.map((row) => mapDiscussion(row));
+  const matchedIds = new Set(threadHits.map((d) => d.id));
+  const stageCandidates = setRows
+    .map((row) => mapDiscussion(row))
+    .filter((d) => !matchedIds.has(d.id));
+  const messageHits = messageRows.map((r) => ({
+    discussion: mapDiscussion(r.get('discussion')),
+    message: mapMessage(r.get('message')),
+  }));
+  await resolveLegacyQuestionAnchors(scope, [
+    ...messageHits.map((r) => r.discussion),
+    ...threadHits,
+    ...stageCandidates,
+  ]);
+  const stageHits = stageCandidates.filter((d) =>
+    d.entityTitle.toLowerCase().includes(q.toLowerCase()),
+  );
   const results = [
-    ...messageRows.map((r) => ({
-      discussion: mapDiscussion(r.get('discussion')),
-      message: mapMessage(r.get('message')),
-    })),
-    ...threadRows.map((v) => ({ discussion: mapDiscussion(v) })),
+    ...messageHits,
+    ...[...threadHits, ...stageHits].map((discussion) => ({ discussion })),
   ];
 
   // Deduplicate thread-only hits whose thread already appears via a message
