@@ -205,15 +205,15 @@ export const SYSTEM_TOOL_TEMPLATES = [
     category: 'build-tool',
     publisher: 'Apache Software Foundation',
     version: archiveVersion({
-      version: '3.9.11',
+      version: '3.9.16',
       distribution: 'Apache Maven',
       publisher: 'Apache Software Foundation',
-      url: 'https://archive.apache.org/dist/maven/maven-3/3.9.11/binaries/apache-maven-3.9.11-bin.tar.gz',
+      url: 'https://archive.apache.org/dist/maven/maven-3/3.9.16/binaries/apache-maven-3.9.16-bin.tar.gz',
       checksum:
-        'bcfe4fe305c962ace56ac7b5fc7a08b87d5abd8b7e89027ab251069faebee516b0ded8961445d6d91ec1985dfe30f8153268843c89aa392733d1a3ec956c9978',
+        '831a8591fe20c8243b1dbe7d71e3244f31d1665b0804b2e825e38cbbe5ce0cafb8338851f90780735568773e0a6cd07bbec107cda0b896b008b861075358b6f6',
       checksumAlgorithm: 'sha512',
       checksumEvidenceUrl:
-        'https://archive.apache.org/dist/maven/maven-3/3.9.11/binaries/apache-maven-3.9.11-bin.tar.gz.sha512',
+        'https://archive.apache.org/dist/maven/maven-3/3.9.16/binaries/apache-maven-3.9.16-bin.tar.gz.sha512',
       preset: 'maven',
       executables: [{ name: 'mvn', path: 'bin/mvn' }],
       dependencies: ['java'],
