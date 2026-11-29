@@ -212,7 +212,7 @@ The stage grid shows the stages of the selected scope. Deselect stages you don't
 
 ### Output language
 
-The space's [output language](projects.md#agent) is snapshotted onto the draft and can be overridden here with another BCP 47 tag, or cleared for the default behaviour. The choice is collaborative like the scope, applies to agent prose only (artifacts, questions, summaries, review findings — code and commit messages stay in English), and locks when the intent starts. Changing the space setting later does not affect this intent.
+The space's [output language](projects.md#agent) is snapshotted onto the draft and can be overridden here: pick a language from the list, choose **Other** to enter any other BCP 47 tag, or pick **Default (not set)** for the default behaviour. The choice is collaborative like the scope, applies to agent prose only (artifacts, questions, summaries, review findings — code and commit messages stay in English), and locks when the intent starts. Changing the space setting later does not affect this intent.
 
 ### Start the intent
 
