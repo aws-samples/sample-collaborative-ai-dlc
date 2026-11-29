@@ -38,6 +38,12 @@ bash /tmp/aidlc-install.sh install \
   --admin <administrator-email>
 ```
 
+Terraform providers are kept in `terraform-plugin-cache` under the XDG data
+directory, so a new checkout does not download them again. Set
+`TF_PLUGIN_CACHE_DIR` to use another cache directory. Old provider versions
+are not pruned; the directory is safe to delete, and should not be shared by
+Terraform runs that happen at the same time.
+
 The installer passes non-empty standard proxy variables, including lowercase
 variants, to both Docker Buildx builds. It adds no proxy build arguments in a
 non-proxy environment. Set `TF_VAR_docker_build_args` to a JSON object to
