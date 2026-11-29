@@ -55,7 +55,7 @@ describe('managed tool catalog', () => {
       '1.27.4',
       '1.100.0',
       '3.9.11',
-      '9.0.0',
+      '9.9.3',
     ]);
     expect(javaTemplate.version.source.expectedChecksum).toMatchObject({
       algorithm: 'sha256',
