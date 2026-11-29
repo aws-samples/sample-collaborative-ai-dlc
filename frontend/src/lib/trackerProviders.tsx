@@ -1,5 +1,10 @@
 import type { ReactNode } from 'react';
-import { GitHubIcon, GitLabIcon, BitbucketIcon } from '@/components/icons/git-providers';
+import {
+  GitHubIcon,
+  GitLabIcon,
+  AzureReposIcon,
+  BitbucketIcon,
+} from '@/components/icons/git-providers';
 
 // Single source of truth for tracker-provider metadata on the frontend.
 // Replaces hardcoded `'github-issues'` / `'jira-cloud:cloud'` / callback-path
@@ -109,6 +114,26 @@ export const TRACKER_PROVIDERS: Record<string, TrackerProviderMeta> = {
       ],
       scopeNote:
         'GitLab issues reuse your GitLab connection — connecting GitLab also enables issues.',
+    },
+  },
+  'azure-devops': {
+    id: 'azure-devops',
+    instance: 'public',
+    displayName: 'Azure Repos',
+    tabLabel: 'Azure Repos',
+    panelTitle: 'Azure Repos',
+    resourceLabel: 'Azure repository',
+    callbackPath: '/azure-devops/callback',
+    icon: AzureReposIcon,
+    registration: {
+      url: 'https://entra.microsoft.com/',
+      label: 'Microsoft Entra app registrations',
+      steps: [
+        'Register a web application in the directory backing your Azure DevOps organization.',
+        'Add the callback URL below as a Web redirect URI.',
+        'Add delegated Azure DevOps permissions for vso.code_write, vso.work_write and vso.profile. Grant consent if required by your tenant.',
+        'Create a client secret. Enter its value, the application (client) ID and the directory (tenant) ID.',
+      ],
     },
   },
   'bitbucket-issues': {

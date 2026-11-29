@@ -64,6 +64,7 @@ beforeAll(async () => {
   vi.stubEnv('GITHUB_OAUTH_SECRET_NAME', GITHUB_OAUTH_SECRET_NAME);
   vi.stubEnv('GITLAB_OAUTH_SECRET_NAME', GITLAB_OAUTH_SECRET_NAME);
   vi.stubEnv('BITBUCKET_OAUTH_SECRET_NAME', BITBUCKET_OAUTH_SECRET_NAME);
+  vi.stubEnv('AZURE_DEVOPS_OAUTH_SECRET_NAME', 'azure-oauth-test');
   vi.stubEnv('JIRA_REDIRECT_URI', JIRA_REDIRECT_URI);
   vi.stubEnv('JIRA_TOKEN_SSM_PREFIX', 'aidlc/dev/jira-token');
   vi.stubEnv('SOURCE_CONTROL_FUNCTION', 'source-control-test');
@@ -1502,6 +1503,13 @@ describe('Jira Cloud — GET /trackers/external-projects/jira-cloud/cloud', () =
 
 describe('GET /trackers/providers — operator OAuth-config status', () => {
   it('reports configured: true for all providers when their secrets are populated', async () => {
+    secretsMock.on(GetSecretValueCommand, { SecretId: 'azure-oauth-test' }).resolves({
+      SecretString: JSON.stringify({
+        client_id: 'app',
+        client_secret: 'fixture',
+        tenant: '11111111-2222-3333-4444-555555555555',
+      }),
+    });
     const res = await handler({
       httpMethod: 'GET',
       path: '/trackers/providers',
@@ -1589,6 +1597,23 @@ describe('PUT /trackers/providers/{provider}/oauth-config — admin secret write
     secretsMock.on(PutSecretValueCommand).resolves({});
   });
 
+  it('validates the Entra tenant before storing the three app credentials', async () => {
+    const save = (tenant) =>
+      handler({
+        httpMethod: 'PUT',
+        path: '/trackers/providers/azure-devops/oauth-config',
+        pathParameters: { provider: 'azure-devops' },
+        body: JSON.stringify({ tenant, clientId: 'app', clientSecret: 'fixture' }),
+        ...adminClaims(),
+      });
+    expect((await save('invalid')).statusCode).toBe(400);
+    expect(secretsMock.commandCalls(PutSecretValueCommand)).toHaveLength(0);
+    const tenant = '11111111-2222-3333-4444-555555555555';
+    expect(JSON.parse((await save(tenant)).body)).toEqual({ success: true });
+    expect(
+      JSON.parse(secretsMock.commandCalls(PutSecretValueCommand)[0].args[0].input.SecretString),
+    ).toEqual({ tenant, client_id: 'app', client_secret: 'fixture' });
+  });
   it('writes the Jira OAuth pair to the Jira secret slot', async () => {
     const res = await handler({
       httpMethod: 'PUT',

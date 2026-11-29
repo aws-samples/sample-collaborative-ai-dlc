@@ -66,7 +66,19 @@ export const CodeCommitIcon = ({ className }: { className?: string }) => (
   </svg>
 );
 
+export const AzureReposIcon = ({ className }: { className?: string }) => (
+  <svg
+    role="img"
+    aria-label="Azure Repos"
+    className={className}
+    viewBox="0 0 24 24"
+    fill="currentColor"
+  >
+    <path d="m22.5 2.5 0 18-6 3-9.8-10.1 9.8 2.1V4.1l-10 7.3L1.5 10l5-5.5 10-3.8v3.4z" />
+  </svg>
+);
 const PROVIDER_ICON: Record<GitProvider, typeof GitHubIcon> = {
+  'azure-devops': AzureReposIcon,
   github: GitHubIcon,
   gitlab: GitLabIcon,
   bitbucket: BitbucketIcon,

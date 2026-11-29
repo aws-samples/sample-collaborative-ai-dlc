@@ -7,12 +7,13 @@ import { api } from './api';
 // The set of supported git providers. Kept as a string-literal union (not a TS
 // enum) because the values are wire strings sent to/from the API and stored in
 // the DB — a union assigns directly from those strings with zero runtime cost.
-export type GitProvider = 'github' | 'gitlab' | 'bitbucket' | 'codecommit';
+export type GitProvider = 'github' | 'gitlab' | 'bitbucket' | 'azure-devops' | 'codecommit';
 
 export const GIT_PROVIDER_WEB_URL: Record<Exclude<GitProvider, 'codecommit'>, string> = {
   github: 'https://github.com',
   gitlab: 'https://gitlab.com',
   bitbucket: 'https://bitbucket.org',
+  'azure-devops': 'https://dev.azure.com',
 };
 
 export const gitlabInstanceForRepo = (repo?: string | null) =>
@@ -54,7 +55,8 @@ export const gitBranchWebUrl = (
   branch: string,
 ): string | null => {
   // A CodeCommit repository id is an ARN: its web page is the regional console.
-  if (provider === 'codecommit') return repoWebUrl('codecommit', repo, { branch });
+  if (provider === 'codecommit' || provider === 'azure-devops')
+    return repoWebUrl(provider, repo, { branch });
   if (!provider || !Object.hasOwn(GIT_PROVIDER_WEB_URL, provider)) return null;
   const encodedBranch = branch.split('/').map(encodeURIComponent).join('/');
   const typedProvider = provider as Exclude<GitProvider, 'codecommit'>;
@@ -72,12 +74,17 @@ export const gitBranchWebUrl = (
 // association lives in one place instead of being re-derived with inline
 // ternaries at every call site. Code-host-only providers (Bitbucket has no
 // issues tracker implemented, CodeCommit has no issues at all) map to null.
-export type GitTrackerProviderId = 'github-issues' | 'gitlab-issues' | 'bitbucket-issues';
+export type GitTrackerProviderId =
+  | 'github-issues'
+  | 'gitlab-issues'
+  | 'bitbucket-issues'
+  | 'azure-devops';
 
 const GIT_PROVIDER_TRACKER_ID: Record<GitProvider, GitTrackerProviderId | null> = {
   github: 'github-issues',
   gitlab: 'gitlab-issues',
   bitbucket: 'bitbucket-issues',
+  'azure-devops': 'azure-devops',
   codecommit: null,
 };
 
@@ -89,19 +96,23 @@ export const trackerIdForGitProvider = (provider: GitProvider): GitTrackerProvid
 // trusts the platform with; there is nothing personal to connect.
 export type OAuthGitProvider = Exclude<GitProvider, 'codecommit'>;
 export const isOAuthGitProvider = (provider: GitProvider | ''): provider is OAuthGitProvider =>
-  provider === 'github' || provider === 'gitlab' || provider === 'bitbucket';
+  provider === 'github' ||
+  provider === 'gitlab' ||
+  provider === 'bitbucket' ||
+  provider === 'azure-devops';
 
 export const GIT_PROVIDERS: readonly GitProvider[] = [
   'github',
   'gitlab',
   'bitbucket',
+  'azure-devops',
   'codecommit',
 ];
 export const isGitProvider = (value: unknown): value is GitProvider =>
   typeof value === 'string' && (GIT_PROVIDERS as readonly string[]).includes(value);
 
 export interface GitRepo {
-  id: number;
+  id: number | string;
   name: string;
   fullName: string;
   private: boolean;
@@ -160,7 +171,7 @@ export interface GitFileContent {
 }
 
 export interface GitComment {
-  id: number;
+  id: number | string;
   type: 'review' | 'issue';
   body: string;
   user: { login: string; avatarUrl: string };
@@ -243,12 +254,14 @@ export const gitlabService = gitlabConnectionService();
 // the GitHub service (not GitLab's ?project= query string).
 // =============================================================================
 
-export const bitbucketService: GitProviderService = {
-  getAuthUrl: () => api.get<{ url: string }>('/bitbucket/auth'),
-  getStatus: () => api.get<GitProviderStatus>('/bitbucket/status'),
-  listRepos: () => api.get<GitRepo[]>('/bitbucket/repos'),
-  disconnect: () => api.delete('/bitbucket/disconnect'),
-};
+const oauthService = (provider: 'bitbucket' | 'azure-devops'): GitProviderService => ({
+  getAuthUrl: () => api.get<{ url: string }>(`/${provider}/auth`),
+  getStatus: () => api.get<GitProviderStatus>(`/${provider}/status`),
+  listRepos: () => api.get<GitRepo[]>(`/${provider}/repos`),
+  disconnect: () => api.delete(`/${provider}/disconnect`),
+});
+export const bitbucketService = oauthService('bitbucket');
+const azureService = oauthService('azure-devops');
 
 // =============================================================================
 // Provider lookup — given a `gitProvider` field, return the matching service.
@@ -259,6 +272,7 @@ export const getGitProviderService = (
   instance?: string,
 ): GitProviderService => {
   if (provider === 'gitlab') return instance ? gitlabConnectionService(instance) : gitlabService;
+  if (provider === 'azure-devops') return azureService;
   if (provider === 'bitbucket') return bitbucketService;
   if (provider === 'codecommit') return codecommitStatusService;
   return githubService;
@@ -316,6 +330,7 @@ export interface GitProviderTerminology {
 const GIT_PROVIDER_TERMINOLOGY: Record<GitProvider, GitProviderTerminology> = {
   github: { label: 'GitHub', changeRequest: 'Pull Request', changeRequestShort: 'PR' },
   gitlab: { label: 'GitLab', changeRequest: 'Merge Request', changeRequestShort: 'MR' },
+  'azure-devops': { label: 'Azure Repos', changeRequest: 'Pull Request', changeRequestShort: 'PR' },
   bitbucket: { label: 'Bitbucket', changeRequest: 'Pull Request', changeRequestShort: 'PR' },
   codecommit: { label: 'AWS CodeCommit', changeRequest: 'Pull Request', changeRequestShort: 'PR' },
 };
@@ -347,6 +362,13 @@ export const parseCodeCommitRepo = (repoId: string): CodeCommitRepoRef | null =>
 
 // Human label for a repository id: "owner/repo" as-is, an ARN as "name (region)".
 export const repoDisplayName = (provider: GitProvider, repoId: string): string => {
+  if (provider === 'azure-devops' && repoId.startsWith('azure-devops:')) {
+    try {
+      return decodeURIComponent(repoId.slice('azure-devops:'.length));
+    } catch {
+      return repoId;
+    }
+  }
   if (provider === 'gitlab' && gitlabInstanceForRepo(repoId)) return repoId.slice('gitlab:'.length);
   if (provider !== 'codecommit') return repoId;
   const ref = parseCodeCommitRepo(repoId);
@@ -367,6 +389,14 @@ export const repoWebUrl = (
   repoId: string,
   opts: { branch?: string; path?: string } = {},
 ): string | null => {
+  if (provider === 'azure-devops') {
+    const match = /^azure-devops:([a-z0-9-]+)\/([^/]+)\/([^/]+)$/i.exec(repoId);
+    if (!match) return null;
+    const url = new URL(`https://dev.azure.com/${match[1]}/${match[2]}/_git/${match[3]}`);
+    if (opts.branch) url.searchParams.set('version', `GB${opts.branch}`);
+    if (opts.path) url.searchParams.set('path', `/${opts.path.replace(/^\//, '')}`);
+    return url.toString();
+  }
   const enc = opts.branch ? opts.branch.split('/').map(encodeURIComponent).join('/') : '';
   const sub = opts.path ? `/${opts.path}` : '';
   if (provider === 'codecommit') {

@@ -1,3 +1,4 @@
+import { azureRepoUrl } from '../shared/git-providers/azure-devops-repo.js';
 import { parseGitlabRepo } from '../shared/gitlab-instance.js';
 import { randomUUID } from 'node:crypto';
 import { mapWithConcurrency } from '../shared/concurrency.js';
@@ -32,6 +33,11 @@ const branchUrlFor = (pr, fallbackBranch) => {
   const branch = pr.branch || fallbackBranch;
   if (!branch || !pr.prUrl || !pr.repoId) return null;
   try {
+    if (pr.provider === 'azure-devops') {
+      const url = new URL(azureRepoUrl(pr.repoId));
+      url.searchParams.set('version', `GB${branch}`);
+      return url.toString();
+    }
     const url = new URL(pr.prUrl);
     const encodedBranch = branch.split('/').map(encodeURIComponent).join('/');
     if (pr.provider === 'github') {

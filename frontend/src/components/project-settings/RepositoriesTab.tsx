@@ -29,6 +29,7 @@ import { projectsService, type Project } from '@/services/projects';
 import {
   gitlabInstanceForRepo,
   gitProviderTerminology,
+  repoDisplayName,
   type GitProvider,
   type GitRepo,
 } from '@/services/gitProvider';
@@ -182,7 +183,9 @@ export function RepositoriesTab({ project, canEdit, reload }: Props) {
                     <GitBranch className="h-3.5 w-3.5 text-muted-foreground" />
                   </div>
                   <div className="min-w-0 flex-1 flex items-center gap-2">
-                    <span className="truncate font-mono text-sm">{repo.url}</span>
+                    <span className="truncate font-mono text-sm">
+                      {repoDisplayName(repo.provider ?? provider, repo.url)}
+                    </span>
                     <Badge
                       variant="outline"
                       className={cn(

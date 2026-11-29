@@ -196,6 +196,10 @@ resource "aws_api_gateway_deployment" "main" {
     aws_api_gateway_integration.block_item_get,
     aws_api_gateway_integration.block_item_put,
     aws_api_gateway_integration.block_item_script_get,
+    aws_api_gateway_integration.azure_devops_callback,
+    aws_api_gateway_integration.azure_devops_personal,
+    module.cors_azure_devops_callback,
+    module.cors_azure_devops_personal,
     aws_api_gateway_integration.bitbucket_auth_get,
     aws_api_gateway_integration.bitbucket_callback_get,
     aws_api_gateway_integration.bitbucket_repos_get,
@@ -559,6 +563,11 @@ resource "aws_api_gateway_deployment" "main" {
       # Bitbucket OAuth + repo routes — hashing the resource ids forces a stage
       # redeploy when the Bitbucket routes are first introduced (otherwise the
       # methods exist but the live stage never serves them → 403 on preflight).
+      aws_api_gateway_resource.azure_devops.id,
+      aws_api_gateway_resource.azure_devops_callback.id,
+      aws_api_gateway_resource.azure_devops_personal.id,
+      aws_api_gateway_method.azure_devops_callback.authorization,
+      aws_api_gateway_method.azure_devops_personal.authorization,
       aws_api_gateway_resource.bitbucket.id,
       aws_api_gateway_resource.bitbucket_auth.id,
       aws_api_gateway_resource.bitbucket_callback.id,

@@ -10,12 +10,7 @@ export function GitOAuthCallback({ trackerProviderId }: { trackerProviderId: str
   const meta = getTrackerProvider(trackerProviderId);
   const { back, resume } = useOAuthReturnPath();
   const result = useOAuthExchange(meta.callbackPath, meta.tabLabel);
-  const provider =
-    trackerProviderId === 'gitlab-issues'
-      ? 'gitlab'
-      : trackerProviderId === 'bitbucket-issues'
-        ? 'bitbucket'
-        : 'github';
+  const provider = trackerProviderId.replace(/-issues$/, '');
   useEffect(() => {
     if (!result?.success) return;
     const query = new URLSearchParams({ reopenCreateSpace: '1', gitProvider: provider });

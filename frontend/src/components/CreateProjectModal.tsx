@@ -3,6 +3,7 @@ import {
   GitHubIcon,
   GitLabIcon,
   BitbucketIcon,
+  AzureReposIcon,
   CodeCommitIcon,
 } from '@/components/icons/git-providers';
 import { projectsService, type CreateProjectInput } from '../services/projects';
@@ -41,8 +42,12 @@ interface Props {
 
 // Short name for space naming: the last path segment for owner/repo ids, the
 // repository name for a CodeCommit ARN (whose last ':' segment is the name).
-const repoShortName = (fullName: string) =>
-  (fullName.startsWith('arn:') ? fullName.split(':').pop() : fullName.split('/').pop()) || '';
+const repoShortName = (id: string) => {
+  const fullName = id.startsWith('azure-devops:') ? repoDisplayName('azure-devops', id) : id;
+  return (
+    (fullName.startsWith('arn:') ? fullName.split(':').pop() : fullName.split('/').pop()) || ''
+  );
+};
 
 // Local form shape: gitProvider may be '' before the user selects one.
 type ProjectForm = Omit<CreateProjectInput, 'gitProvider'> & { gitProvider: GitProvider | '' };
@@ -364,6 +369,12 @@ export function CreateProjectModal({
                   <span className="flex items-center gap-2">
                     <BitbucketIcon className="h-4 w-4" />
                     Bitbucket
+                  </span>
+                </SelectItem>
+                <SelectItem value="azure-devops">
+                  <span className="flex items-center gap-2">
+                    <AzureReposIcon className="h-4 w-4" />
+                    Azure Repos
                   </span>
                 </SelectItem>
                 <SelectItem value="codecommit">

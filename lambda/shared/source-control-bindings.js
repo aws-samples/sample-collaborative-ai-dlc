@@ -1,3 +1,4 @@
+import { azureRepoId, parseAzureRepo } from './git-providers/azure-devops-repo.js';
 import {
   BatchWriteCommand,
   GetCommand,
@@ -18,6 +19,7 @@ const AUTH_TYPES = Object.freeze([
   'github-app',
   'gitlab-oauth',
   'bitbucket-oauth',
+  'azure-devops-oauth',
   'codecommit-role',
 ]);
 const AUTH_TYPE_PROVIDER = Object.freeze({
@@ -25,6 +27,7 @@ const AUTH_TYPE_PROVIDER = Object.freeze({
   'github-app': 'github',
   'gitlab-oauth': 'gitlab',
   'bitbucket-oauth': 'bitbucket',
+  'azure-devops-oauth': 'azure-devops',
   'codecommit-role': 'codecommit',
 });
 
@@ -41,6 +44,8 @@ const trimSlashes = (value) => {
 };
 
 const canonicalRepo = (provider, value) => {
+  if (provider === 'azure-devops')
+    return azureRepoId(...parseAzureRepo(value).map((part) => part.toLowerCase()));
   if (!['github', 'gitlab', 'bitbucket', 'codecommit'].includes(provider)) {
     throw new Error(`Unsupported source-control provider: ${provider}`);
   }
