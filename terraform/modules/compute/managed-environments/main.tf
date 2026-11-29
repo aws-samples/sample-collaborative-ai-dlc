@@ -17,10 +17,11 @@ locals {
   })
 
   shared_dir = "${path.module}/../../../../lambda/shared"
-  shared_sources_hash = sha256(join("", [
+  # Also fold in the root lockfile: the bundles embed the resolved dependencies.
+  shared_sources_hash = sha256(join("", concat([
     for f in sort(fileset(local.shared_dir, "**/*.{js,mjs,cjs,json}")) :
     filesha256("${local.shared_dir}/${f}")
-  ]))
+  ], [filesha256("${path.module}/../../../../package-lock.json")])))
 
   managed_runtime_arn                     = "arn:${local.partition}:bedrock-agentcore:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:runtime/*"
   managed_workload_identity_directory_arn = "arn:${local.partition}:bedrock-agentcore:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:workload-identity-directory/default"

@@ -12,11 +12,13 @@ locals {
   # ws-connection bundles lambda/shared/** via esbuild, but the lambda module
   # only hashes its own source_path. Fold the shared tree into hash_extra so a
   # shared-file change rebuilds the package (same as modules/api/lambda).
-  shared_dir = "${path.module}/../../../lambda/shared"
-  shared_sources_hash = sha256(join("", [
+  # Every bundle also embeds dependencies resolved from the root lockfile.
+  shared_dir         = "${path.module}/../../../lambda/shared"
+  root_lockfile_hash = filesha256("${path.module}/../../../package-lock.json")
+  shared_sources_hash = sha256(join("", concat([
     for f in sort(fileset(local.shared_dir, "**/*.{js,mjs,cjs,json}")) :
     filesha256("${local.shared_dir}/${f}")
-  ]))
+  ], [local.root_lockfile_hash])))
 }
 
 # IAM Role for Lambda functions
@@ -148,6 +150,7 @@ module "message_lambda" {
       ]
     }
   ]
+  hash_extra = local.root_lockfile_hash
 
   create_role = false
   lambda_role = aws_iam_role.lambda.arn
@@ -186,6 +189,7 @@ module "authorizer_lambda" {
       ]
     }
   ]
+  hash_extra = local.root_lockfile_hash
 
   create_role = false
   lambda_role = aws_iam_role.lambda.arn

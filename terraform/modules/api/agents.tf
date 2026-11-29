@@ -16,10 +16,11 @@
 
 locals {
   agents_shared_dir = "${path.module}/../../../lambda/shared"
-  agents_shared_sources_hash = sha256(join("", [
+  # Also fold in the root lockfile: the bundle embeds the resolved dependencies.
+  agents_shared_sources_hash = sha256(join("", concat([
     for f in sort(fileset(local.agents_shared_dir, "**/*.{js,mjs,cjs,json}")) :
     filesha256("${local.agents_shared_dir}/${f}")
-  ]))
+  ], [filesha256("${path.module}/../../../package-lock.json")])))
 }
 
 # Agents Lambda
