@@ -22,10 +22,11 @@ locals {
   # Both Lambdas bundle their own directory plus lambda/shared/** (the MCP core
   # and the Gateway authorization live in lambda/shared/mcp); the module only
   # hashes source_path.
-  mcp_shared_sources_hash = sha256(join("", [
+  # Also fold in the root lockfile: the bundles embed the resolved dependencies.
+  mcp_shared_sources_hash = sha256(join("", concat([
     for f in sort(fileset("${path.module}/../../../../lambda/shared", "**/*.{js,mjs,cjs,json}")) :
     filesha256("${path.module}/../../../../lambda/shared/${f}")
-  ]))
+  ], [filesha256("${path.module}/../../../../package-lock.json")])))
   gateway_grant_signer_role_arns = concat([
     "arn:${local.partition}:iam::${data.aws_caller_identity.current.account_id}:role${var.iam_role_path}${var.project_name}-v2-orchestrator-${var.environment}",
     "arn:${local.partition}:iam::${data.aws_caller_identity.current.account_id}:role${var.iam_role_path}${var.project_name}-discussions-${var.environment}",
