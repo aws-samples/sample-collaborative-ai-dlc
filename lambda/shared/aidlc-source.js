@@ -96,6 +96,36 @@ const providerRepository = (provider, value) => {
   return { value };
 };
 
+// The checks of one reference. Like the two above, each returns `{ value }`,
+// or `{ message }` when the field is refused.
+
+const checkProvider = (raw) => {
+  if (isBlank(raw)) return { value: null };
+  if (KNOWN_PROVIDERS.includes(raw)) return { value: raw };
+  return { message: `Must be one of: ${KNOWN_PROVIDERS.join(', ')}.` };
+};
+
+// `provider` is the checked provider, or null for a public URL. No repository
+// is `{ value: null }`: that is upstream for AI-DLC itself, and refused by the
+// caller for a plugin.
+const checkRepository = (raw, provider) => {
+  if (isBlank(raw) || (typeof raw === 'string' && !raw.trim())) {
+    return provider ? { message: 'A provider needs a repository.' } : { value: null };
+  }
+  if (typeof raw !== 'string') return { message: 'Must be a string.' };
+  if (raw.length > MAX_REPOSITORY_LENGTH) {
+    return { message: `Must be ${MAX_REPOSITORY_LENGTH} characters or fewer.` };
+  }
+  return provider ? providerRepository(provider, raw.trim()) : publicRepositoryUrl(raw.trim());
+};
+
+const checkRef = (raw) => {
+  if (isBlank(raw)) return { value: '' };
+  const ref = typeof raw === 'string' ? raw.trim() : raw;
+  if (ref === '' || isSafeRef(ref)) return { value: ref };
+  return { message: 'Must be a tag, a branch or a commit, or empty.' };
+};
+
 // Normalizes one reference into `{ provider?, repository?, ref }` and adds
 // what is wrong with it to `issues`. `at` is the path prefix of the issues.
 const normalizeReference = (raw, at, issues, allowedKeys) => {
@@ -105,41 +135,26 @@ const normalizeReference = (raw, at, issues, allowedKeys) => {
       issue(key, `Unknown key. Allowed: ${allowedKeys.join(', ')}.`);
     }
   }
+  // The value of a field, or undefined when the field is refused.
+  const checked = (key, { value, message }) => {
+    if (message) issue(key, message);
+    return value;
+  };
 
-  const reference = { ref: '' };
+  const provider = checked('provider', checkProvider(raw.provider));
+  // The repository of a refused provider is not judged: which rules apply to
+  // it depends on the provider.
+  const repository =
+    provider === undefined
+      ? undefined
+      : checked('repository', checkRepository(raw.repository, provider));
+  const ref = checked('ref', checkRef(raw.ref));
 
-  let provider = null;
-  if (!isBlank(raw.provider)) {
-    if (KNOWN_PROVIDERS.includes(raw.provider)) provider = raw.provider;
-    else issue('provider', `Must be one of: ${KNOWN_PROVIDERS.join(', ')}.`);
-  }
-
-  if (isBlank(raw.repository) || (typeof raw.repository === 'string' && !raw.repository.trim())) {
-    if (provider) issue('repository', 'A provider needs a repository.');
-  } else if (typeof raw.repository !== 'string') {
-    issue('repository', 'Must be a string.');
-  } else if (raw.repository.length > MAX_REPOSITORY_LENGTH) {
-    issue('repository', `Must be ${MAX_REPOSITORY_LENGTH} characters or fewer.`);
-  } else if (isBlank(raw.provider) || provider) {
-    // An unknown provider is reported above; its repository is not judged.
-    const repository = raw.repository.trim();
-    const result = provider
-      ? providerRepository(provider, repository)
-      : publicRepositoryUrl(repository);
-    if (result.message) issue('repository', result.message);
-    else {
-      if (provider) reference.provider = provider;
-      reference.repository = result.value;
-    }
-  }
-
-  if (!isBlank(raw.ref)) {
-    const ref = typeof raw.ref === 'string' ? raw.ref.trim() : raw.ref;
-    if (ref === '' || isSafeRef(ref)) reference.ref = ref;
-    else issue('ref', 'Must be a tag, a branch or a commit, or empty.');
-  }
-
-  return reference;
+  return {
+    ...(provider && repository ? { provider } : {}),
+    ...(repository ? { repository } : {}),
+    ref: ref ?? '',
+  };
 };
 
 // Two references name the same repository. Provider ids compare without case,

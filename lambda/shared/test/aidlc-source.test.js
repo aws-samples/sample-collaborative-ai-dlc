@@ -86,6 +86,15 @@ describe('normalizeAidlcSource: the repository', () => {
     expect(issues[0].path).toBe(path);
   });
 
+  it('does not judge the repository of a refused provider', () => {
+    // Which rules apply to the repository depends on the provider.
+    for (const repository of [['acme/fork'], 'https://github.com/acme/fork', 'a'.repeat(600)]) {
+      expect(issuesOf({ provider: 'sourcehut', repository }).map((issue) => issue.path)).toEqual([
+        'provider',
+      ]);
+    }
+  });
+
   it('takes a public HTTPS URL when no provider is named', () => {
     expect(valueOf({ repository: 'https://github.com/acme/aidlc-fork' })).toEqual({
       repository: 'https://github.com/acme/aidlc-fork',
