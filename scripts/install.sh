@@ -1041,7 +1041,8 @@ deploy_v2() {
 deploy_frontend() {
     local checkout="$1"
     if [[ "${VERSION%%.*}" -ge 2 ]]; then
-        AIDLC_CONFIG_DIR="$CONFIG_ROOT/terraform" "$checkout/scripts/deploy-frontend.sh" "$ENVIRONMENT"
+        AIDLC_CONFIG_DIR="$CONFIG_ROOT/terraform" AIDLC_FRONTEND_BUILD_CACHE="$DATA_ROOT/frontend-build" \
+            "$checkout/scripts/deploy-frontend.sh" "$ENVIRONMENT"
         return
     fi
     local tf="$checkout/terraform" frontend="$checkout/frontend" pool client domain bucket distribution
