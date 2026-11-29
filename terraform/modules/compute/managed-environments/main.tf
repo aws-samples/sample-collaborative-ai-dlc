@@ -477,6 +477,9 @@ resource "aws_iam_role" "instances_operator" {
       Effect    = "Allow"
       Action    = "sts:AssumeRole"
       Principal = { Service = "bedrock-agentcore.${local.dns_suffix}" }
+      Condition = {
+        StringEquals = { "aws:SourceAccount" = data.aws_caller_identity.current.account_id }
+      }
     }]
   })
   tags = var.tags
