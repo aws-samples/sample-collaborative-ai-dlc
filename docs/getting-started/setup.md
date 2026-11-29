@@ -47,6 +47,8 @@ encrypted and access-restricted.
 
 The password prompt is silent and the permanent password is never stored. The installer keeps immutable tagged checkouts under the XDG data directory, keeps Terraform configuration under the XDG config directory, and only changes `current` after infrastructure, administrator setup, and frontend deployment all succeed.
 
+The data directory also keeps the last frontend build (`frontend-build`). An update reuses it, without `npm ci` and the build, when the committed frontend sources, the root `package.json` (the version shown in the app), the generated settings, the branding assets, the `VITE_*` environment and the Node.js version are all unchanged; a checkout with local changes always builds. It holds one build, is kept after `destroy`, and is safe to delete. A standalone `scripts/deploy-frontend.sh` run reuses a build only when `AIDLC_FRONTEND_BUILD_CACHE` names such a directory.
+
 Use the same script to inspect or update the deployment:
 
 ```bash
