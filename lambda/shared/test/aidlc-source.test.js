@@ -63,6 +63,11 @@ describe('normalizeAidlcSource: the repository', () => {
 
   it.each([
     ['an unknown provider', { provider: 'sourcehut', repository: 'acme/fork' }, 'provider'],
+    [
+      'a provider with spaces around it',
+      { provider: ' github ', repository: 'acme/fork' },
+      'provider',
+    ],
     ['a provider without a repository', { provider: 'github' }, 'repository'],
     ['a URL beside a provider', { provider: 'github', repository: 'https://github.com/a/b' }],
     ['a bare name', { provider: 'github', repository: 'fork' }],
@@ -101,6 +106,8 @@ describe('normalizeAidlcSource: the repository', () => {
       'https://dev.azure.com/acme/platform/_git/aidlc',
       'https://dev.azure.com/acme/platform/_git/aidlc',
     ],
+    ['https://git.example.com/aidlc', 'https://git.example.com/aidlc'],
+    ['https:github.com/acme/fork', 'https://github.com/acme/fork'],
   ])('stores %s in its canonical form', (repository, stored) => {
     expect(valueOf({ repository }).repository).toBe(stored);
   });
@@ -136,6 +143,8 @@ describe('normalizeAidlcSource: the repository', () => {
     ['a shell character in the host', 'https://$(id).example.com/acme/fork'],
     ['a backtick in the host', 'https://`id`.example.com/acme/fork'],
     ['a host that reads as an option', 'https://-oProxyCommand=id/acme/fork'],
+    ['a host that starts with a dash', 'https://-host.example.com/acme/fork'],
+    ['a host that starts with a dot', 'https://.example.com/acme/fork'],
     ['an IPv6 literal', 'https://[::1]/acme/fork'],
     ['a port out of range', 'https://github.com:99999/acme/fork'],
     ['a value that is too long', `https://github.com/acme/${'a'.repeat(500)}`],
@@ -150,6 +159,24 @@ describe('normalizeAidlcSource: the repository', () => {
     expect(valueOf({ repository: 'https://bücher.example/acme/fork' }).repository).toBe(
       'https://xn--bcher-kva.example/acme/fork',
     );
+  });
+
+  it('holds the length limit for what is stored, not only for what was sent', () => {
+    // 80 labels of one non-ASCII letter are short as typed and more than 500
+    // characters in the ASCII form that would be stored.
+    const longHost = `https://${'ü.'.repeat(80)}example/acme/fork`;
+    expect(longHost.length).toBeLessThan(500);
+    expect(issuesOf({ repository: longHost })).toEqual([
+      { path: 'repository', message: 'Must be 500 characters or fewer.' },
+    ]);
+    // Exactly at the limit as typed, two characters over once the slashes
+    // the parser adds are counted.
+    const noSlashes = `https:github.com/acme/${'a'.repeat(478)}`;
+    expect(noSlashes).toHaveLength(500);
+    expect(issuesOf({ repository: noSlashes })).toHaveLength(1);
+    const atTheLimit = `https://github.com/acme/${'a'.repeat(476)}`;
+    expect(atTheLimit).toHaveLength(500);
+    expect(valueOf({ repository: atTheLimit }).repository).toBe(atTheLimit);
   });
 
   it('keeps a climbing path inside the host, as the URL parser resolves it', () => {
@@ -352,19 +379,50 @@ describe('parseStoredAidlcSource', () => {
       ref: 'main',
       plugins: [{ provider: 'github', repository: 'acme/plugin', ref: 'v1' }],
     });
-    expect(parseStoredAidlcSource(JSON.stringify(value))).toEqual(value);
+    expect(parseStoredAidlcSource(JSON.stringify(value))).toEqual({ value, invalid: false });
   });
 
   it.each([
     ['nothing', undefined],
     ['an empty string', ''],
+  ])('reads %s as unset', (_name, stored) => {
+    expect(parseStoredAidlcSource(stored)).toEqual({ value: null, invalid: false });
+  });
+
+  // A reader that acts on the setting can tell "the space set nothing" from
+  // "the space set something the rules no longer take", and refuse the second.
+  it.each([
     ['text that is not JSON', '{not json'],
     ['a value that does not pass validation', JSON.stringify({ repository: 'file:///etc' })],
     [
       'a stored URL with a credential',
       JSON.stringify({ repository: `https://someone:${SECRET}@github.com/acme/fork` }),
     ],
-  ])('reads %s as unset', (_name, stored) => {
-    expect(parseStoredAidlcSource(stored)).toBeNull();
+    [
+      'a valid source with one plugin that does not pass',
+      JSON.stringify({
+        provider: 'github',
+        repository: 'acme/fork',
+        ref: 'v1',
+        plugins: [{ repository: 'http://github.com/acme/plugin' }],
+      }),
+    ],
+  ])('reports %s as invalid, without a value', (_name, stored) => {
+    expect(parseStoredAidlcSource(stored)).toEqual({ value: null, invalid: true });
+  });
+
+  // What a save answers with is what the next read reports: a value that
+  // passes is stored in a form that passes again, unchanged.
+  it.each([
+    [{ repository: 'https://GitHub.com/acme/aidlc-fork/', ref: ' v2.11.5 ' }],
+    [{ repository: 'https:github.com/acme/fork' }],
+    [{ repository: 'https://bücher.example/acme/fork' }],
+    [{ repository: `https://${'ü.'.repeat(40)}example/acme/fork` }],
+    [{ repository: `https://github.com/acme/${'a'.repeat(470)}` }],
+    [{ provider: 'gitlab', repository: ' gitlab:git.example.com/acme/fork ', ref: 'main' }],
+    [{ ref: 'v2.11.3', plugins: [{ repository: 'https://example.com:8443/scm/~team/p.git/' }] }],
+  ])('reads back every value it accepts, unchanged: %j', (raw) => {
+    const value = valueOf(raw);
+    expect(parseStoredAidlcSource(JSON.stringify(value))).toEqual({ value, invalid: false });
   });
 });

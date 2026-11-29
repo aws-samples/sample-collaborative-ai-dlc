@@ -61,11 +61,8 @@ const publicRepositoryUrl = (value) => {
   }
   const segments = url.pathname.split('/').slice(1);
   while (segments.length > 0 && segments.at(-1) === '') segments.pop();
-  const named =
-    segments.length > 0 &&
-    segments.every(
-      (segment) => URL_PATH_SEGMENT.test(segment) && segment !== '.' && segment !== '..',
-    );
+  // The parser has resolved `.` and `..` segments by now.
+  const named = segments.length > 0 && segments.every((segment) => URL_PATH_SEGMENT.test(segment));
   if (!named) {
     return {
       message:
@@ -76,7 +73,13 @@ const publicRepositoryUrl = (value) => {
   // 443. Rebuilding the URL from the checked parts drops whatever the parser
   // tolerated (whitespace, a trailing slash, an empty query).
   const port = url.port ? `:${url.port}` : '';
-  return { value: `https://${url.hostname}${port}/${segments.join('/')}` };
+  const canonical = `https://${url.hostname}${port}/${segments.join('/')}`;
+  // The limit holds for what is stored: the canonical form can be longer than
+  // the input, for example through an internationalised host.
+  if (canonical.length > MAX_REPOSITORY_LENGTH) {
+    return { message: `Must be ${MAX_REPOSITORY_LENGTH} characters or fewer.` };
+  }
+  return { value: canonical };
 };
 
 // A repository id of a provider, under the rules of a space repository. A
@@ -201,16 +204,20 @@ export const normalizeAidlcSource = (raw) => {
   return { valid: true, issues, value: unset ? null : { ...source, plugins } };
 };
 
-// The stored property back as a normalized value, or `null` when the space set
-// nothing. A stored value that no longer passes validation also reads as
-// `null`: the property is only written through normalizeAidlcSource, and a
-// value that reaches `git clone` is never taken on trust.
+// The stored property back as `{ value, invalid }`. `value` is the normalized
+// setting, or `null` when the space set nothing. The property is only written
+// through normalizeAidlcSource, but a value that reaches `git clone` is never
+// taken on trust: it is checked again here. One that no longer passes the
+// rules, for example after they were tightened, comes back as `invalid` with
+// no value. A reader that acts on the setting must refuse an invalid one
+// rather than fall back to the default: the space asked for something else.
 export const parseStoredAidlcSource = (stored) => {
-  if (!stored) return null;
+  if (!stored) return { value: null, invalid: false };
   try {
-    return normalizeAidlcSource(JSON.parse(stored)).value;
+    const { valid, value } = normalizeAidlcSource(JSON.parse(stored));
+    return { value, invalid: !valid };
   } catch {
-    return null;
+    return { value: null, invalid: true };
   }
 };
 

@@ -29,6 +29,7 @@ import {
   type Project,
 } from '@/services/projects';
 import {
+  repoListSource,
   sourceControlConnection,
   sourceControlConnections,
   sourceControlService,
@@ -165,7 +166,13 @@ function ReferenceInputs({
       ? [...connections, connection]
       : connections;
   const repoSource = connection?.provider === 'github' ? githubRepoSource : 'oauth';
-  const repositoryAction = draft.repository ? 'Change repository' : 'Choose repository';
+  // The list stays open after a pick: the pick shows above it, and closing the
+  // list under a keyboard user would drop the focus.
+  const repositoryAction = picking
+    ? 'Close repository list'
+    : draft.repository
+      ? 'Change repository'
+      : 'Choose repository';
 
   const setKind = (kind: ReferenceKind) => {
     setPicking(false);
@@ -275,11 +282,7 @@ function ReferenceInputs({
                     provider={connection.provider}
                     instance={connection.instance}
                     value={draft.repository}
-                    onChange={(repo) => {
-                      if (!repo) return;
-                      setPicking(false);
-                      onChange({ ...draft, repository: repo.fullName });
-                    }}
+                    onChange={(repo) => onChange({ ...draft, repository: repo.fullName })}
                     repoSource={repoSource}
                   />
                 </div>
@@ -352,10 +355,14 @@ function ReferenceText({ reference }: { reference: AidlcSourceReference }) {
 export function AidlcSourceCard({ project, source: saved, canEdit, onProjectUpdated }: Props) {
   // The form shows the saved setting until the owner edits it. The page renders
   // a cached space first and the fresh one after it, so a form that copied the
-  // setting once would keep the stale copy.
-  const savedForm = useMemo(() => formOf(saved), [saved]);
-  const [edited, setEdited] = useState<SourceForm | null>(null);
-  const form = edited ?? savedForm;
+  // setting once would keep the stale copy. An edit belongs to the setting it
+  // started from: a save replaces the whole setting, so an edit made on a stale
+  // copy is dropped when the setting turns out to be another one, instead of
+  // being saved over it. A refresh that brings the same setting keeps the edit.
+  const savedKey = JSON.stringify(saved);
+  const savedForm = useMemo(() => formOf(JSON.parse(savedKey) as AidlcSource), [savedKey]);
+  const [edited, setEdited] = useState<{ base: string; form: SourceForm } | null>(null);
+  const form = edited?.base === savedKey ? edited.form : savedForm;
   const [saving, setSaving] = useState(false);
   const [result, setResult] = useState<SaveResult>(null);
   const [error, setError] = useState<string | null>(null);
@@ -373,11 +380,12 @@ export function AidlcSourceCard({ project, source: saved, canEdit, onProjectUpda
     if (bindingRequested.current) return;
     bindingRequested.current = true;
     sourceControlService.getStatus(project.id).then(
-      (status) => {
-        const bound = status.repositories.find((r) => r.provider === 'github' && r.authType);
-        setGithubRepoSource(bound?.authType === 'github-app' ? 'github-app' : 'oauth');
+      (status) => setGithubRepoSource(repoListSource(status, 'github')),
+      () => {
+        // The member's own list for now; the next picker that opens asks again.
+        bindingRequested.current = false;
+        setGithubRepoSource('oauth');
       },
-      () => setGithubRepoSource('oauth'),
     );
   };
 
@@ -387,7 +395,7 @@ export function AidlcSourceCard({ project, source: saved, canEdit, onProjectUpda
 
   // A refusal names rows by their number, which an edit can change.
   const edit = (next: SourceForm) => {
-    setEdited(next);
+    setEdited({ base: savedKey, form: next });
     setResult((prev) => (prev === 'error' ? null : prev));
   };
   const setPlugin = (plugin: ReferenceDraft) =>
@@ -431,6 +439,7 @@ export function AidlcSourceCard({ project, source: saved, canEdit, onProjectUpda
       {canEdit ? (
         <div className="space-y-4">
           <ReferenceInputs
+            key={form.source.id}
             name="Source"
             allowUpstream
             draft={form.source}

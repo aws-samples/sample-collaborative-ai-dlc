@@ -841,6 +841,20 @@ const handleProjectCustomMcpServers = async (
 // project mcp-secrets bag is derived. Empty string when unconfigured.
 const mcpSecretsPrefix = () => process.env.MCP_SECRETS_SSM_PREFIX || '';
 
+// The AI-DLC source a space stored (shared/aidlc-source.js), or null when it
+// set nothing. A stored value that no longer passes the rules is shown as the
+// default and logged; what is logged is the fact, never the value.
+const storedAidlcSource = (v, projectId) => {
+  const { value, invalid } = parseStoredAidlcSource(getVal(v, 'aidlc_source'));
+  if (invalid) {
+    logger.warn('stored AI-DLC source does not pass the rules; reporting the default', {
+      projectId,
+      code: 'aidlc_source_setting_invalid',
+    });
+  }
+  return value;
+};
+
 // The platform's native-execution flag, for the space detail response. Every
 // open space page polls that response to refresh its permissions, so the flag
 // is read from SSM at most once per minute per warm container; a switch of the
@@ -1552,9 +1566,7 @@ export const handler = async (event, context) => {
             ...(v2Settings.kind === 'v2'
               ? {
                   nativeExecution: await fetchNativeExecution(),
-                  aidlcSource: describeAidlcSource(
-                    parseStoredAidlcSource(getVal(v, 'aidlc_source')),
-                  ),
+                  aidlcSource: describeAidlcSource(storedAidlcSource(v, projectId)),
                 }
               : {}),
           };

@@ -171,6 +171,19 @@ const query = (provider: GitProvider, repository: string, extra?: Record<string,
   return params.toString();
 };
 
+// Which repository list a picker reads for a provider: the installations of the
+// GitHub App when the space is bound through the App, otherwise the member's
+// own connection. Unknown until the status has loaded, which reads as the
+// member's own connection.
+export const repoListSource = (
+  status: ProjectSourceControlStatus | null,
+  provider: GitProvider,
+): 'oauth' | 'github-app' =>
+  status?.repositories.find((repository) => repository.provider === provider && repository.authType)
+    ?.authType === 'github-app'
+    ? 'github-app'
+    : 'oauth';
+
 export const sourceControlService = {
   getStatus: (projectId: string) =>
     api.get<ProjectSourceControlStatus>(`/projects/${projectId}/source-control`),

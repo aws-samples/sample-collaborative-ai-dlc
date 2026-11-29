@@ -3603,6 +3603,9 @@ describe('AI-DLC source of a space', () => {
       updatedAt: NOW.toISOString(),
     });
     expect(await sourceOf(owner, id)).toEqual(saved);
+    // The property holds the setting itself, without what a response adds.
+    const { isDefault: _added, ...setting } = saved;
+    expect(JSON.parse(await storedSource(id))).toEqual(setting);
   });
 
   it('stores a public HTTPS URL in its canonical form', async () => {
@@ -3617,6 +3620,12 @@ describe('AI-DLC source of a space', () => {
       repository: 'https://github.com/acme/aidlc-fork',
       ref: 'main',
       isDefault: false,
+      plugins: [],
+    });
+    // What is stored is the canonical form, not what was sent.
+    expect(JSON.parse(await storedSource(id))).toEqual({
+      repository: 'https://github.com/acme/aidlc-fork',
+      ref: 'main',
       plugins: [],
     });
   });
@@ -3714,6 +3723,26 @@ describe('AI-DLC source of a space', () => {
     expect(JSON.parse(res.body).aidlcSource).toEqual(DEFAULT_SOURCE);
     expect(await sourceOf(owner, id)).toEqual(DEFAULT_SOURCE);
     expect(await storedSource(id)).toBe('');
+  });
+
+  it('keeps the source when the save is refused for another field', async () => {
+    const { owner, id } = await newSpace();
+    await putSpace(owner, id, { aidlcSource: { provider: 'github', repository: 'acme/fork' } });
+    const before = await storedSource(id);
+
+    for (const refused of [
+      { parkReleaseSeconds: -1 },
+      { agentCli: 'unknown' },
+      { prStrategy: 'sometimes' },
+    ]) {
+      const res = await putSpace(owner, id, {
+        aidlcSource: { provider: 'gitlab', repository: 'acme/other' },
+        ...refused,
+      });
+
+      expect(res.statusCode).toBe(400);
+      expect(await storedSource(id)).toBe(before);
+    }
   });
 
   it('keeps the source when a save does not send it', async () => {
@@ -3833,6 +3862,12 @@ describe('AI-DLC source of a space', () => {
     for (const stored of [
       '{not json',
       JSON.stringify({ repository: `https://someone:${SECRET}@github.com/acme/fork` }),
+      // One plugin that does not pass takes the whole setting with it.
+      JSON.stringify({
+        provider: 'github',
+        repository: 'acme/fork',
+        plugins: [{ repository: 'http://github.com/acme/plugin' }],
+      }),
     ]) {
       await g
         .V()

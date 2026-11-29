@@ -125,9 +125,15 @@ const choose = async (user: ReturnType<typeof userEvent.setup>, select: string, 
   await user.click(await screen.findByRole('option', { name: option }));
 };
 
-// The repository list of one row, once it has loaded.
-const repositoryList = async (row = 'Source') =>
-  within(screen.getByRole('group', { name: `${row} repository` })).findByRole('combobox');
+// The open repository list of one row.
+const repositoryList = (row = 'Source') =>
+  within(screen.getByRole('group', { name: `${row} repository` }));
+
+const pickRepository = async (
+  user: ReturnType<typeof userEvent.setup>,
+  repository: string,
+  row = 'Source',
+) => user.click(await repositoryList(row).findByRole('radio', { name: repository }));
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -222,9 +228,13 @@ describe('AidlcSourceCard', () => {
     expect(providerListRepos).not.toHaveBeenCalled();
 
     await user.click(screen.getByRole('button', { name: 'Choose repository for source' }));
-    await user.selectOptions(await repositoryList(), 'acme/aidlc-fork');
+    await pickRepository(user, 'acme/aidlc-fork');
 
-    // The pick is shown as text and the picker is gone.
+    // The list stays open with the pick marked, so the keyboard keeps its place.
+    expect(repositoryList().getByRole('radio', { name: 'acme/aidlc-fork' })).toBeChecked();
+    await user.click(screen.getByRole('button', { name: 'Close repository list for source' }));
+
+    // The pick is shown as text.
     expect(screen.getByText('acme/aidlc-fork')).toBeInTheDocument();
     expect(screen.queryByRole('group', { name: 'Source repository' })).not.toBeInTheDocument();
     expect(
@@ -257,10 +267,11 @@ describe('AidlcSourceCard', () => {
     expect(saveButton()).toBeDisabled();
 
     await user.click(screen.getByRole('button', { name: 'Change repository for source' }));
-    const list = await repositoryList();
 
-    expect(within(list).getByRole('option', { name: /acme\/other/ })).toBeInTheDocument();
-    expect(within(list).queryByRole('option', { name: /private-aidlc/ })).not.toBeInTheDocument();
+    expect(await repositoryList().findByRole('radio', { name: 'acme/other' })).not.toBeChecked();
+    expect(
+      repositoryList().queryByRole('radio', { name: /private-aidlc/ }),
+    ).not.toBeInTheDocument();
     expect(screen.getByText('acme/private-aidlc')).toBeInTheDocument();
     expect(saveButton()).toBeDisabled();
   });
@@ -295,9 +306,9 @@ describe('AidlcSourceCard', () => {
 
     await choose(user, 'Source', 'Repository of a connected provider');
     await user.click(screen.getByRole('button', { name: 'Choose repository for source' }));
-    await user.selectOptions(await repositoryList(), 'acme/app-only');
+    await pickRepository(user, 'acme/app-only');
 
-    expect(screen.getByText('acme/app-only')).toBeInTheDocument();
+    expect(repositoryList().getByRole('radio', { name: 'acme/app-only' })).toBeChecked();
     expect(getStatus).toHaveBeenCalledWith('p1');
     expect(appListRepos).toHaveBeenCalled();
     expect(providerListRepos).not.toHaveBeenCalled();
@@ -313,10 +324,80 @@ describe('AidlcSourceCard', () => {
     await choose(user, 'Source', 'Repository of a connected provider');
     await user.click(screen.getByRole('button', { name: 'Choose repository for source' }));
 
-    expect(
-      within(await repositoryList()).getByRole('option', { name: /acme\/personal/ }),
-    ).toBeInTheDocument();
+    expect(await repositoryList().findByRole('radio', { name: 'acme/personal' })).toBeVisible();
     expect(appListRepos).not.toHaveBeenCalled();
+
+    // The next list that opens asks for the binding again.
+    getStatus.mockResolvedValue(binding('github-app'));
+    appListRepos.mockResolvedValue([repo('acme/app-only')]);
+    await user.click(screen.getByRole('button', { name: 'Close repository list for source' }));
+    await user.click(screen.getByRole('button', { name: 'Choose repository for source' }));
+
+    expect(await repositoryList().findByRole('radio', { name: 'acme/app-only' })).toBeVisible();
+    expect(getStatus).toHaveBeenCalledTimes(2);
+  });
+
+  it('asks for the binding once, however many lists are open', async () => {
+    const user = userEvent.setup();
+    providerListRepos.mockResolvedValue([repo('acme/aidlc-fork'), repo('acme/plugin', 2)]);
+    render(<Harness initial={space()} />);
+
+    await choose(user, 'Source', 'Repository of a connected provider');
+    await user.click(screen.getByRole('button', { name: 'Choose repository for source' }));
+    await user.click(screen.getByRole('button', { name: 'Add plugin' }));
+    await choose(user, 'Plugin 1', 'Repository of a connected provider');
+    await user.click(screen.getByRole('button', { name: 'Choose repository for plugin 1' }));
+
+    // Each row has its own list, and a pick in one leaves the other alone.
+    await pickRepository(user, 'acme/plugin', 'Plugin 1');
+    await pickRepository(user, 'acme/aidlc-fork');
+
+    expect(repositoryList('Plugin 1').getByRole('radio', { name: 'acme/plugin' })).toBeChecked();
+    expect(repositoryList().getByRole('radio', { name: 'acme/aidlc-fork' })).toBeChecked();
+    expect(repositoryList().getByRole('radio', { name: 'acme/plugin' })).not.toBeChecked();
+    expect(getStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it('searches the list of a row and reads a self-managed GitLab through its instance', async () => {
+    const user = userEvent.setup();
+    providerListRepos.mockResolvedValue([
+      repo('gitlab:git.example.com/group/aidlc', 1),
+      repo('gitlab:git.example.com/group/app', 2),
+    ]);
+    render(
+      <Harness
+        initial={space(undefined, {
+          gitProvider: 'gitlab',
+          repos: [
+            { url: 'gitlab:git.example.com/group/app', provider: 'gitlab', role: 'primary' },
+          ] as Project['repos'],
+        })}
+      />,
+    );
+
+    await choose(user, 'Source', 'Repository of a connected provider');
+    expect(screen.getByRole('combobox', { name: 'Source provider' })).toHaveTextContent(
+      'GitLab (git.example.com)',
+    );
+    await user.click(screen.getByRole('button', { name: 'Choose repository for source' }));
+    await repositoryList().findAllByRole('radio');
+    await user.type(repositoryList().getByPlaceholderText('Search repositories...'), 'aidlc');
+
+    expect(repositoryList().getAllByRole('radio')).toHaveLength(1);
+    await pickRepository(user, 'git.example.com/group/aidlc');
+    await user.click(saveButton());
+
+    await waitFor(() => expect(update).toHaveBeenCalled());
+    expect(providerListRepos).toHaveBeenCalledWith('gitlab', 'git.example.com');
+    expect(getStatus).not.toHaveBeenCalled();
+    expect(savedPayload()).toStrictEqual({
+      aidlcSource: {
+        provider: 'gitlab',
+        repository: 'gitlab:git.example.com/group/aidlc',
+        ref: '',
+        plugins: [],
+      },
+    });
   });
 
   it('adds and removes plugins and saves the remaining ones in order', async () => {
@@ -391,7 +472,7 @@ describe('AidlcSourceCard', () => {
     await user.click(screen.getByRole('button', { name: 'Add plugin' }));
     await choose(user, 'Plugin 1', 'Repository of a connected provider');
     await user.click(screen.getByRole('button', { name: 'Choose repository for plugin 1' }));
-    await user.selectOptions(await repositoryList('Plugin 1'), 'acme/plugin-private');
+    await pickRepository(user, 'acme/plugin-private', 'Plugin 1');
     await user.click(saveButton());
 
     await waitFor(() => expect(update).toHaveBeenCalled());
@@ -584,15 +665,15 @@ describe('AidlcSourceCard', () => {
     expect(getStatus).not.toHaveBeenCalled();
   });
 
-  it('follows a space that is refreshed, unless the form was edited', async () => {
+  it('follows a space that is refreshed and keeps an edit made on the same setting', async () => {
     const user = userEvent.setup();
-    const fresh = space({ repository: 'https://github.com/acme/aidlc', ref: 'v2' });
+    const saved = { repository: 'https://github.com/acme/aidlc', ref: 'v2' };
     const props = { canEdit: true, onProjectUpdated: vi.fn() };
     // The settings page renders its cached space first and the fresh one after.
     const { rerender } = render(card(space(), props));
     expect(screen.getByRole('combobox', { name: 'Source' })).toHaveTextContent('AI-DLC upstream');
 
-    rerender(card(fresh, props));
+    rerender(card(space(saved), props));
 
     expect(screen.getByRole('textbox', { name: 'Source repository URL' })).toHaveValue(
       'https://github.com/acme/aidlc',
@@ -600,11 +681,36 @@ describe('AidlcSourceCard', () => {
     expect(screen.queryByText('Default')).not.toBeInTheDocument();
     expect(saveButton()).toBeDisabled();
 
-    // An edit in progress is not thrown away by a refresh.
+    // A refresh that brings the same setting does not throw an edit away.
     await user.type(screen.getByRole('textbox', { name: 'Source ref' }), '.1');
-    rerender(card({ ...fresh, aidlcSource: DEFAULT_SOURCE }, props));
+    rerender(card(space(saved), props));
 
     expect(screen.getByRole('textbox', { name: 'Source ref' })).toHaveValue('v2.1');
     expect(saveButton()).toBeEnabled();
+  });
+
+  it('drops an edit made on a stale setting instead of saving it over the current one', async () => {
+    const user = userEvent.setup();
+    const plugin = { provider: 'github' as const, repository: 'acme/plugin-a', ref: '' };
+    const props = { canEdit: true, onProjectUpdated: vi.fn() };
+    // The cached space predates the plugin the owner saved a moment ago.
+    const { rerender } = render(card(space(), props));
+    await user.click(screen.getByRole('button', { name: 'Add plugin' }));
+    await user.type(
+      screen.getByRole('textbox', { name: 'Plugin 1 repository URL' }),
+      'https://github.com/acme/plugin-b',
+    );
+    expect(saveButton()).toBeEnabled();
+
+    rerender(card(space({ isDefault: true, plugins: [plugin] }), props));
+
+    // The form shows the current setting. A save from the stale form would have
+    // replaced the whole setting and removed the saved plugin.
+    expect(screen.getByText('acme/plugin-a')).toBeInTheDocument();
+    expect(
+      screen.queryByRole('textbox', { name: 'Plugin 1 repository URL' }),
+    ).not.toBeInTheDocument();
+    expect(saveButton()).toBeDisabled();
+    expect(update).not.toHaveBeenCalled();
   });
 });

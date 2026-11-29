@@ -151,6 +151,29 @@ describe('redactEventForLogging', () => {
     expect(JSON.parse(redacted.body)).toEqual({ sandbox: '[REDACTED]' });
     expect(event.body).toContain('private');
   });
+  it('does not log the AI-DLC source of a space, including a refused URL with a credential', () => {
+    const repository = new URL('https://github.com/acme/aidlc-fork');
+    repository.username = 'x-access-token';
+    repository.password = 'private';
+    const plugin = new URL('https://github.com/acme/plugin');
+    plugin.username = 'private';
+    const event = {
+      httpMethod: 'PUT',
+      path: '/projects/p1',
+      body: JSON.stringify({
+        name: 'Space',
+        aidlcSource: {
+          repository: repository.toString(),
+          ref: 'v2.11.5',
+          plugins: [{ repository: plugin.toString() }],
+        },
+      }),
+    };
+    const redacted = redactEventForLogging(event);
+    expect(JSON.parse(redacted.body)).toEqual({ name: 'Space', aidlcSource: '[REDACTED]' });
+    expect(JSON.stringify(redacted)).not.toContain('private');
+    expect(event.body).toContain('private');
+  });
   it.each(sensitiveRouteEvents)('redacts values for $name', ({ event }) => {
     const redacted = redactEventForLogging(event);
     const serialized = JSON.stringify(redacted);
