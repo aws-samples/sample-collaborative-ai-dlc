@@ -58,3 +58,57 @@ export const conversationLanguageLabel = (
     ? `${language.englishName} (${language.nativeName})`
     : language.englishName;
 };
+
+// Languages offered in the output-language picker, so a member chooses a name
+// instead of typing a BCP 47 tag. Any other tag the backend accepts stays
+// available through the picker's "Other" entry.
+const COMMON_LANGUAGE_TAGS = [
+  'ar',
+  'cs',
+  'da',
+  'de',
+  'el',
+  'en',
+  'es',
+  'es-419',
+  'fi',
+  'fr',
+  'he',
+  'hi',
+  'hu',
+  'id',
+  'it',
+  'ja',
+  'ko',
+  'nb',
+  'nl',
+  'pl',
+  'pt-BR',
+  'pt-PT',
+  'ro',
+  'ru',
+  'sv',
+  'th',
+  'tr',
+  'uk',
+  'vi',
+  'zh-Hans',
+  'zh-Hant',
+];
+
+export interface ConversationLanguageOption {
+  tag: string;
+  label: string;
+}
+
+// The common languages as `English name — native name`, sorted by the English
+// name. A tag this runtime cannot name is left out rather than shown raw.
+export const commonConversationLanguages = (): ConversationLanguageOption[] =>
+  COMMON_LANGUAGE_TAGS.flatMap((raw) => {
+    const resolved = resolveConversationLanguage(raw);
+    if ('error' in resolved || !resolved.value) return [];
+    const { tag, englishName, nativeName } = resolved.value;
+    const label =
+      nativeName && nativeName !== englishName ? `${englishName} — ${nativeName}` : englishName;
+    return [{ tag, label }];
+  }).sort((a, b) => a.label.localeCompare(b.label, 'en'));

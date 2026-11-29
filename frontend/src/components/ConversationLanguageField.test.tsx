@@ -1,68 +1,149 @@
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, cleanup } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { ConversationLanguageField } from './ConversationLanguageField';
 
+beforeEach(() => {
+  window.HTMLElement.prototype.hasPointerCapture = vi.fn().mockReturnValue(false);
+  window.HTMLElement.prototype.setPointerCapture = vi.fn();
+  window.HTMLElement.prototype.releasePointerCapture = vi.fn();
+  window.HTMLElement.prototype.scrollIntoView = vi.fn();
+});
 afterEach(cleanup);
 
-const input = () => screen.getByLabelText('Output language') as HTMLInputElement;
+const picker = () => screen.getByRole('combobox', { name: 'Output language' });
+const tagInput = () => screen.getByLabelText('Output language tag') as HTMLInputElement;
+const choose = async (name: string | RegExp) => {
+  await userEvent.click(picker());
+  await userEvent.click(await screen.findByRole('option', { name }));
+};
 
 describe('ConversationLanguageField', () => {
-  it('commits a validated tag on blur, canonicalized', () => {
+  it('commits the tag of a language picked by name', async () => {
     const onChange = vi.fn();
     render(<ConversationLanguageField value={null} onChange={onChange} />);
-    fireEvent.change(input(), { target: { value: 'pt-br' } });
-    fireEvent.blur(input());
+    await choose(/^Brazilian Portuguese/);
     expect(onChange).toHaveBeenCalledWith('pt-BR');
-    expect(input().value).toBe('pt-BR');
   });
 
-  it('shows the display-name preview while typing a valid tag', () => {
-    render(<ConversationLanguageField value={null} onChange={vi.fn()} />);
-    fireEvent.change(input(), { target: { value: 'ko' } });
+  it('shows a listed language by name, with the preview', () => {
+    render(<ConversationLanguageField value="ko" onChange={vi.fn()} />);
+    expect(picker()).toHaveTextContent('Korean — 한국어');
     expect(screen.getByText(/Korean \(한국어\)/)).toBeTruthy();
+    expect(screen.queryByLabelText('Output language tag')).toBeNull();
   });
 
-  it('does not commit an invalid tag and names the problem', () => {
-    const onChange = vi.fn();
-    render(<ConversationLanguageField value={null} onChange={onChange} />);
-    fireEvent.change(input(), { target: { value: 'xx' } });
-    fireEvent.blur(input());
-    expect(onChange).not.toHaveBeenCalled();
-    expect(screen.getByText(/does not name a known language/)).toBeTruthy();
-  });
-
-  it('commits null when the field is emptied', () => {
+  it('commits null when the default is picked', async () => {
     const onChange = vi.fn();
     render(<ConversationLanguageField value="ko" onChange={onChange} />);
-    fireEvent.change(input(), { target: { value: '' } });
-    fireEvent.blur(input());
+    await choose('Default (not set)');
     expect(onChange).toHaveBeenCalledWith(null);
   });
 
-  it('follows a peer edit while not focused', () => {
-    const { rerender } = render(<ConversationLanguageField value="ko" onChange={vi.fn()} />);
-    expect(input().value).toBe('ko');
-    rerender(<ConversationLanguageField value="ja" onChange={vi.fn()} />);
-    expect(input().value).toBe('ja');
+  it('opens Other with the tag of a language the list does not offer', () => {
+    render(<ConversationLanguageField value="ca" onChange={vi.fn()} />);
+    expect(picker()).toHaveTextContent('Other (BCP 47 tag)…');
+    expect(tagInput().value).toBe('ca');
+    expect(screen.getByText(/Catalan \(català\)/)).toBeTruthy();
   });
 
-  it('adopts a peer edit when the member leaves the field untouched', () => {
+  it('commits a validated, canonicalized tag typed under Other', async () => {
     const onChange = vi.fn();
-    const { rerender } = render(<ConversationLanguageField value="ko" onChange={onChange} />);
-    fireEvent.focus(input());
-    rerender(<ConversationLanguageField value="ja" onChange={onChange} />);
-    fireEvent.blur(input());
+    render(<ConversationLanguageField value={null} onChange={onChange} />);
+    await choose('Other (BCP 47 tag)…');
     expect(onChange).not.toHaveBeenCalled();
-    expect(input().value).toBe('ja');
+    fireEvent.change(tagInput(), { target: { value: 'pt-ao' } });
+    fireEvent.blur(tagInput());
+    expect(onChange).toHaveBeenCalledWith('pt-AO');
+    expect(tagInput().value).toBe('pt-AO');
+  });
+
+  it('does not commit a name typed as a tag and names the problem', async () => {
+    const onChange = vi.fn();
+    render(<ConversationLanguageField value={null} onChange={onChange} />);
+    await choose('Other (BCP 47 tag)…');
+    fireEvent.change(tagInput(), { target: { value: 'portuguese' } });
+    fireEvent.blur(tagInput());
+    expect(onChange).not.toHaveBeenCalled();
+    expect(screen.getByText(/is not a well-formed BCP 47 language tag/)).toBeTruthy();
+  });
+
+  it('commits null when the Other field is emptied', () => {
+    const onChange = vi.fn();
+    render(<ConversationLanguageField value="ca" onChange={onChange} />);
+    fireEvent.change(tagInput(), { target: { value: '' } });
+    fireEvent.blur(tagInput());
+    expect(onChange).toHaveBeenCalledWith(null);
+  });
+
+  it('commits the typed tag on Enter', async () => {
+    const onChange = vi.fn();
+    render(<ConversationLanguageField value={null} onChange={onChange} />);
+    await choose('Other (BCP 47 tag)…');
+    fireEvent.change(tagInput(), { target: { value: 'gl' } });
+    fireEvent.keyDown(tagInput(), { key: 'Enter' });
+    expect(onChange).toHaveBeenCalledWith('gl');
+  });
+
+  it('closes Other and clears when Default is picked', async () => {
+    const onChange = vi.fn();
+    const { rerender } = render(<ConversationLanguageField value="ca" onChange={onChange} />);
+    await choose('Default (not set)');
+    expect(onChange).toHaveBeenCalledWith(null);
+    rerender(<ConversationLanguageField value={null} onChange={onChange} />);
+    expect(screen.queryByLabelText('Output language tag')).toBeNull();
+    expect(picker()).toHaveTextContent('Default (not set)');
+  });
+
+  it('disables the picker and the Other field', () => {
+    render(<ConversationLanguageField value="ca" disabled onChange={vi.fn()} />);
+    expect(picker()).toBeDisabled();
+    expect(tagInput()).toBeDisabled();
+  });
+
+  it('reports a pending invalid tag and its correction', async () => {
+    const onInvalidChange = vi.fn();
+    render(
+      <ConversationLanguageField
+        value={null}
+        onChange={vi.fn()}
+        onInvalidChange={onInvalidChange}
+      />,
+    );
+    await choose('Other (BCP 47 tag)…');
+    fireEvent.change(tagInput(), { target: { value: 'portuguese' } });
+    fireEvent.blur(tagInput());
+    expect(onInvalidChange).toHaveBeenLastCalledWith(true);
+    fireEvent.change(tagInput(), { target: { value: 'pt-AO' } });
+    expect(onInvalidChange).toHaveBeenLastCalledWith(false);
+  });
+
+  it('follows a peer edit while the member is not typing', () => {
+    const { rerender } = render(<ConversationLanguageField value="ca" onChange={vi.fn()} />);
+    rerender(<ConversationLanguageField value="eu" onChange={vi.fn()} />);
+    expect(tagInput().value).toBe('eu');
+    rerender(<ConversationLanguageField value="ja" onChange={vi.fn()} />);
+    expect(picker()).toHaveTextContent('Japanese — 日本語');
+    expect(screen.queryByLabelText('Output language tag')).toBeNull();
+  });
+
+  it('adopts a peer edit when the member leaves the Other field untouched', () => {
+    const onChange = vi.fn();
+    const { rerender } = render(<ConversationLanguageField value="ca" onChange={onChange} />);
+    fireEvent.focus(tagInput());
+    rerender(<ConversationLanguageField value="eu" onChange={onChange} />);
+    fireEvent.blur(tagInput());
+    expect(onChange).not.toHaveBeenCalled();
+    expect(tagInput().value).toBe('eu');
   });
 
   it('still commits what the member typed after a peer edit', () => {
     const onChange = vi.fn();
-    const { rerender } = render(<ConversationLanguageField value="ko" onChange={onChange} />);
-    fireEvent.focus(input());
-    rerender(<ConversationLanguageField value="ja" onChange={onChange} />);
-    fireEvent.change(input(), { target: { value: 'de' } });
-    fireEvent.blur(input());
-    expect(onChange).toHaveBeenCalledWith('de');
+    const { rerender } = render(<ConversationLanguageField value="ca" onChange={onChange} />);
+    fireEvent.focus(tagInput());
+    rerender(<ConversationLanguageField value="eu" onChange={onChange} />);
+    fireEvent.change(tagInput(), { target: { value: 'gl' } });
+    fireEvent.blur(tagInput());
+    expect(onChange).toHaveBeenCalledWith('gl');
   });
 });
