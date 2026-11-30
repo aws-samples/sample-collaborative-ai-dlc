@@ -74,6 +74,9 @@ jobs:
       - name: Membership and audit storage tests (mock providers)
         run: terraform test -filter=tests/membership.tftest.hcl
 
+      - name: User access cleanup schedule, permissions and alarms (mock providers)
+        run: terraform test -filter=tests/user-access-cleanup.tftest.hcl
+
       - name: Test Cognito domain provisioning and cutover
         run: terraform test -filter=tests/auth-domain.tftest.hcl
       - name: Test Cognito token lifetimes
@@ -84,6 +87,9 @@ jobs:
 
       - name: Test Neptune instance class defaults and changes
         run: terraform test -filter=tests/neptune-instance-class.tftest.hcl
+
+      - name: Test Neptune egress stays inside the VPC
+        run: terraform test -filter=tests/neptune-egress.tftest.hcl
 
       - name: Verify SSO plan output privacy
         run: node --test ../scripts/test/terraform-sso-privacy.test.mjs
@@ -102,6 +108,9 @@ jobs:
 
       - name: Managed environments IAM and configuration tests (mock providers)
         run: terraform test -filter=tests/managed-environments.tftest.hcl
+
+      - name: Networking flow logs tests (mock providers)
+        run: terraform test -filter=tests/networking.tftest.hcl
 
       - name: MCP Gateway interceptor and invocation isolation tests (mock providers)
         run: terraform test -filter=tests/mcp-gateway.tftest.hcl
