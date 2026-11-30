@@ -489,6 +489,9 @@ export function EnvironmentRegistry() {
         onSelectRevision={setSelectedRevisionId}
         busy={busy}
         onRefresh={() => {
+          // An action's own follow-up read must be the latest read; a refresh
+          // would supersede it and keep the stale form.
+          if (actionPending.current) return Promise.resolve();
           setError(null);
           return loadDetail(environment.environmentId, {
             preserveForm: () => isDirtyRef.current,
