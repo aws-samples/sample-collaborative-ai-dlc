@@ -83,7 +83,14 @@ export const qk = {
     ['workflow', workflowId, 'detail', version ? version : null] as const,
   blocks: (blockType: string) => ['blocks', blockType] as const,
   // The business-role catalog GET /blocks/stage serves next to the stage list.
-  stageBusinessRoles: () => ['blocks', 'stage', 'business-roles'] as const,
+  // Under ['blocks', 'stage'] so stage writes refresh it; '#' is no block id,
+  // so it never shares a prefix with qk.block('stage', id).
+  stageBusinessRoles: () => ['blocks', 'stage', '#business-roles'] as const,
+  block: (blockType: string, blockId: string) => ['blocks', blockType, blockId, 'detail'] as const,
+  blockBody: (blockType: string, blockId: string) =>
+    ['blocks', blockType, blockId, 'body'] as const,
+  blockScript: (blockType: string, blockId: string) =>
+    ['blocks', blockType, blockId, 'script'] as const,
   // --- end authoring ---
   // --- settings (admin, space and account settings; factories in lib/settingsQueries.ts) ---
   // Space-scoped views stay under ['project', id] so deleting a space reaches them.

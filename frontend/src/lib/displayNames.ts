@@ -114,6 +114,12 @@ export function displayBlockLabel(id: string, name?: string | null): BlockLabel 
   return { name: refined, variant: match ? capitalize(match[2].trim()) : null };
 }
 
+/** The block label as one string, for accessible names: 'Build and Test (Collab-dev)'. */
+export function displayBlockName(id: string, name?: string | null): string {
+  const label = displayBlockLabel(id, name);
+  return label.variant ? `${label.name} (${label.variant})` : label.name;
+}
+
 /** 'inception' → 'Inception'; ordered paths like '02-construction' drop the prefix. */
 export const displayPhase = (slug: string): string => humanizeSlug(slug.replace(/^\d+[-_.]/, ''));
 
@@ -211,6 +217,16 @@ export function displayProvider(slug: string): string {
 export function displayCli(cli: string): string {
   const metadata = AGENT_CLI_METADATA[cli as keyof typeof AGENT_CLI_METADATA];
   return metadata?.label ?? humanizeSlug(cli);
+}
+
+const SHARED_AGENT_REFS = new Set(['shared', 'aidlc-shared']);
+
+/** 'aidlc-design-agent' → 'Design Agent'; the shared corpus → 'All agents'. */
+export function displayAgent(agentRef: string): string {
+  const trimmed = agentRef.trim();
+  if (!trimmed) return '';
+  if (SHARED_AGENT_REFS.has(trimmed.toLowerCase())) return 'All agents';
+  return humanizeSlug(trimmed.replace(/^aidlc-/, ''));
 }
 
 const splitWords = (label: string) => label.trim().split(/\s+/).filter(Boolean);

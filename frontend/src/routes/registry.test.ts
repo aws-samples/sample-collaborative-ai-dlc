@@ -39,7 +39,14 @@ vi.mock('./pages', () => pages);
 import { APP_ROUTES, preloadRoute, resolveRoute, type RouteCtx } from './registry';
 import { intentDetailQuery } from '@/lib/intentEntry';
 import { intentGraphQuery } from '@/hooks/useIntentGraph';
-import { blocksQuery, workflowDetailQuery, workflowsListQuery } from '@/lib/authoringQueries';
+import {
+  blockBodyQuery,
+  blockQuery,
+  blockScriptQuery,
+  blocksQuery,
+  workflowDetailQuery,
+  workflowsListQuery,
+} from '@/lib/authoringQueries';
 import { qk } from '@/lib/queryKeys';
 import { trackerIssuesFirstPageQuery } from '@/services/trackers';
 import type { QueryKey } from '@/lib/queryClient';
@@ -225,6 +232,20 @@ describe('route descriptors use the page factories', () => {
         blocksQuery('scope').queryKey,
       ],
     ],
+    ['/blocks', [blocksQuery('stage').queryKey]],
+    ['/blocks/agent', [blocksQuery('agent').queryKey]],
+    ['/blocks/stage/s1', [blockQuery('stage', 's1').queryKey]],
+    [
+      '/blocks/stage/new',
+      [
+        blocksQuery('agent').queryKey,
+        blocksQuery('artifact').queryKey,
+        blocksQuery('sensor').queryKey,
+      ],
+    ],
+    ['/blocks/agent/new', []],
+    ['/blocks/stage/s1?release=aidlc:2', []],
+    ['/blocks/unknown', []],
   ])('%s critical keys', (href, keys) => {
     expect(criticalKeys(href)).toEqual(keys);
   });
@@ -246,12 +267,30 @@ describe('route descriptors use the page factories', () => {
     expect(resolveRoute('/space/p1/intent/i1/graph')?.entry.heavy).toBe(true);
   });
 
-  it('offers the first cached workflow as the idle next page of the list', () => {
+  it('loads a block body and script only when the block has them', () => {
+    const href = '/blocks/sensor/s1';
+    const dependent = resolveRoute(href)!.entry.dependent!;
+    const ctx = ctxFor(href);
+    expect(dependent(ctx, [{ hasBody: true, hasScript: true }]).map((q) => q.queryKey)).toEqual([
+      blockBodyQuery('sensor', 's1').queryKey,
+      blockScriptQuery('sensor', 's1').queryKey,
+    ]);
+    expect(dependent(ctx, [{ hasBody: false, hasScript: false }])).toEqual([]);
+    expect(dependent(ctx, [undefined])).toEqual([]);
+  });
+
+  it('offers the first cached workflow or block as the idle next page of a list', () => {
     const workflows = resolveRoute('/workflows')!.entry.idleNext!;
     expect(workflows(ctxFor('/workflows'))).toEqual([]);
     expect(
       workflows(ctxFor('/workflows', { [JSON.stringify(qk.workflows())]: [{ id: 'aidlc-v2' }] })),
     ).toEqual(['/workflows/aidlc-v2']);
+
+    const blocks = resolveRoute('/blocks/agent')!.entry.idleNext!;
+    expect(blocks(ctxFor('/blocks/agent'))).toEqual([]);
+    expect(
+      blocks(ctxFor('/blocks/agent', { [JSON.stringify(qk.blocks('agent'))]: [{ id: 'a1' }] })),
+    ).toEqual(['/blocks/agent/a1']);
   });
 
   it('derives idle next hrefs from the intent sections', () => {
