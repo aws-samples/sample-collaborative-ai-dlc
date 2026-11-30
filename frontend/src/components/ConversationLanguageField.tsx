@@ -51,10 +51,16 @@ export function ConversationLanguageField({
   const listed = value !== null && languages.some((language) => language.tag === value);
   // "Other" stays open after the member picks it, even before a tag is typed.
   const [otherOpen, setOtherOpen] = useState(false);
-  const showOther = otherOpen || (value !== null && !listed);
+  // While the member is in the Other field it stays mounted, whatever a peer
+  // picks meanwhile; the blur then commits the edit or adopts the peer's value.
+  const [focused, setFocused] = useState(false);
+  const showOther = otherOpen || focused || (value !== null && !listed);
   const [text, setText] = useState(value ?? '');
   const [error, setError] = useState<string | null>(null);
   const focusedRef = useRef(false);
+  // The shared value when the member entered the field, to tell on blur
+  // whether the shared value changed meanwhile.
+  const focusValueRef = useRef<string | null>(null);
   // Whether this member typed since the last commit. A blur without an edit
   // must not write back the value the field showed when it was focused: a
   // peer may have changed the shared language meanwhile.
@@ -70,6 +76,18 @@ export function ConversationLanguageField({
     }
   }, [value]);
 
+  // A field disabled while focused may get no blur: leave the editing state
+  // so the field follows the shared value again.
+  useEffect(() => {
+    if (disabled && focusedRef.current) {
+      focusedRef.current = false;
+      editedRef.current = false;
+      setFocused(false);
+      setText(value ?? '');
+      setError(null);
+    }
+  }, [disabled, value]);
+
   useEffect(() => {
     onInvalidChange?.(error !== null);
   }, [error, onInvalidChange]);
@@ -78,6 +96,9 @@ export function ConversationLanguageField({
     const resolved = resolveConversationLanguage(text);
     if ('error' in resolved) {
       setError(resolved.error);
+      // Keep the field, the text and the error in view even if the shared
+      // value moved to a listed language or Default meanwhile.
+      setOtherOpen(true);
       return;
     }
     setError(null);
@@ -140,16 +161,22 @@ export function ConversationLanguageField({
           }}
           onFocus={() => {
             focusedRef.current = true;
+            focusValueRef.current = value;
+            setFocused(true);
           }}
           onBlur={() => {
             focusedRef.current = false;
+            setFocused(false);
             if (editedRef.current) {
               commit();
               return;
             }
-            // Untouched: adopt whatever the shared value holds now.
+            // Untouched: adopt whatever the shared value holds now, and close
+            // an Other field a peer's change made stale (as the effect does
+            // when the member is not in the field).
             setText(value ?? '');
             setError(null);
+            if (value !== focusValueRef.current) setOtherOpen(false);
           }}
           onKeyDown={(e) => {
             if (e.key === 'Enter') commit();

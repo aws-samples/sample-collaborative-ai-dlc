@@ -156,4 +156,98 @@ describe('ConversationLanguageField', () => {
     fireEvent.blur(tagInput());
     expect(onChange).toHaveBeenCalledWith('gl');
   });
+
+  // A peer's pick of a listed language or Default used to unmount the Other
+  // field under the member's cursor and drop the pending edit.
+  it.each([
+    ['a listed language', 'ja'],
+    ['Default', null],
+  ])('keeps the Other field while the member types and a peer picks %s', async (_, peer) => {
+    const onChange = vi.fn();
+    const { rerender } = render(<ConversationLanguageField value="ca" onChange={onChange} />);
+    await userEvent.click(tagInput());
+    await userEvent.clear(tagInput());
+    await userEvent.type(tagInput(), 'g');
+    rerender(<ConversationLanguageField value={peer} onChange={onChange} />);
+    expect(document.activeElement).toBe(tagInput());
+    await userEvent.type(tagInput(), 'l');
+    expect(tagInput().value).toBe('gl');
+    await userEvent.tab();
+    expect(onChange).toHaveBeenLastCalledWith('gl');
+  });
+
+  it.each([
+    ['a listed language', 'ja', 'Japanese — 日本語'],
+    ['Default', null, 'Default (not set)'],
+  ])(
+    'adopts a peer pick of %s when the member leaves the field untouched',
+    async (_, peer, shown) => {
+      const onChange = vi.fn();
+      const { rerender } = render(<ConversationLanguageField value="ca" onChange={onChange} />);
+      await userEvent.click(tagInput());
+      rerender(<ConversationLanguageField value={peer} onChange={onChange} />);
+      expect(document.activeElement).toBe(tagInput());
+      await userEvent.tab();
+      expect(onChange).not.toHaveBeenCalled();
+      expect(picker()).toHaveTextContent(shown);
+      expect(screen.queryByLabelText('Output language tag')).toBeNull();
+    },
+  );
+
+  it('keeps an invalid edit and its error in view after a peer picks a listed language', async () => {
+    const onChange = vi.fn();
+    const onInvalidChange = vi.fn();
+    const { rerender } = render(
+      <ConversationLanguageField
+        value="ca"
+        onChange={onChange}
+        onInvalidChange={onInvalidChange}
+      />,
+    );
+    await userEvent.click(tagInput());
+    await userEvent.clear(tagInput());
+    await userEvent.type(tagInput(), 'portuguese');
+    rerender(
+      <ConversationLanguageField
+        value="ja"
+        onChange={onChange}
+        onInvalidChange={onInvalidChange}
+      />,
+    );
+    await userEvent.tab();
+    expect(onChange).not.toHaveBeenCalled();
+    expect(tagInput().value).toBe('portuguese');
+    expect(screen.getByText(/BCP 47/, { selector: '.text-destructive' })).toBeTruthy();
+    expect(onInvalidChange).toHaveBeenLastCalledWith(true);
+  });
+
+  it('closes an Other field the member opened when the shared value changes before an untouched blur', async () => {
+    const { rerender } = render(<ConversationLanguageField value="ja" onChange={vi.fn()} />);
+    await choose('Other (BCP 47 tag)…');
+    await userEvent.click(tagInput());
+    rerender(<ConversationLanguageField value="ko" onChange={vi.fn()} />);
+    await userEvent.tab();
+    expect(picker()).toHaveTextContent('Korean — 한국어');
+    expect(screen.queryByLabelText('Output language tag')).toBeNull();
+  });
+
+  it('keeps an Other field the member opened after an untouched blur with no shared change', async () => {
+    render(<ConversationLanguageField value={null} onChange={vi.fn()} />);
+    await choose('Other (BCP 47 tag)…');
+    await userEvent.click(tagInput());
+    await userEvent.tab();
+    expect(tagInput()).toBeTruthy();
+  });
+
+  it('follows the shared value again when the field is disabled while focused', async () => {
+    const onChange = vi.fn();
+    const { rerender } = render(<ConversationLanguageField value="ca" onChange={onChange} />);
+    await userEvent.click(tagInput());
+    await userEvent.type(tagInput(), 'x');
+    rerender(<ConversationLanguageField value="ca" onChange={onChange} disabled />);
+    rerender(<ConversationLanguageField value="ja" onChange={onChange} disabled />);
+    expect(picker()).toHaveTextContent('Japanese — 日本語');
+    expect(screen.queryByLabelText('Output language tag')).toBeNull();
+    expect(onChange).not.toHaveBeenCalled();
+  });
 });
