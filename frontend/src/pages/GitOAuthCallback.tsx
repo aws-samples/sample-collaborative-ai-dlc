@@ -9,7 +9,7 @@ export function GitOAuthCallback({ trackerProviderId }: { trackerProviderId: str
   const navigate = useNavigate();
   const meta = getTrackerProvider(trackerProviderId);
   const { back, resume } = useOAuthReturnPath();
-  const result = useOAuthExchange(meta.callbackPath, meta.tabLabel);
+  const result = useOAuthExchange(meta.callbackPath, meta.tabLabel, meta.callbackMethod);
   const provider = trackerProviderId.replace(/-issues$/, '');
   useEffect(() => {
     if (!result?.success) return;

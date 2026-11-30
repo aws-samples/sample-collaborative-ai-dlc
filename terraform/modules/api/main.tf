@@ -197,6 +197,7 @@ resource "aws_api_gateway_deployment" "main" {
     aws_api_gateway_integration.block_item_put,
     aws_api_gateway_integration.block_item_script_get,
     aws_api_gateway_integration.azure_devops_callback,
+    aws_api_gateway_integration.azure_devops_callback_post,
     aws_api_gateway_integration.azure_devops_personal,
     module.cors_azure_devops_callback,
     module.cors_azure_devops_personal,
@@ -560,13 +561,12 @@ resource "aws_api_gateway_deployment" "main" {
       aws_api_gateway_method.user_agent_credentials_put.id,
       aws_api_gateway_integration.user_agent_credentials_get.id,
       aws_api_gateway_integration.user_agent_credentials_put.id,
-      # Bitbucket OAuth + repo routes — hashing the resource ids forces a stage
-      # redeploy when the Bitbucket routes are first introduced (otherwise the
-      # methods exist but the live stage never serves them → 403 on preflight).
       aws_api_gateway_resource.azure_devops.id,
+      aws_api_gateway_resource.azure_devops.parent_id,
       aws_api_gateway_resource.azure_devops_callback.id,
       aws_api_gateway_resource.azure_devops_personal.id,
       aws_api_gateway_method.azure_devops_callback.authorization,
+      aws_api_gateway_integration.azure_devops_callback_post.id,
       aws_api_gateway_method.azure_devops_personal.authorization,
       aws_api_gateway_resource.bitbucket.id,
       aws_api_gateway_resource.bitbucket_auth.id,
@@ -577,8 +577,6 @@ resource "aws_api_gateway_deployment" "main" {
       aws_api_gateway_resource.bitbucket_repos_owner_repo.id,
       aws_api_gateway_resource.bitbucket_repos_pulls_comments.id,
       aws_api_gateway_method.bitbucket_callback_get.authorization,
-      # CodeCommit routes — same rationale: new resources must force a stage
-      # redeploy or the live stage 403s their preflight.
       aws_api_gateway_resource.codecommit.id,
       aws_api_gateway_resource.codecommit_status.id,
       aws_api_gateway_resource.codecommit_admin.id,

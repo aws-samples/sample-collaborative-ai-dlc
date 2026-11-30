@@ -126,8 +126,8 @@ export const createGitHandler = (provider, routes, instance) => {
     return Item ? buildCtx(Item) : null;
   };
 
-  const handleOAuthCallback = async (query, response) => {
-    const { code, state } = query || {};
+  const handleOAuthCallback = async (params, response) => {
+    const { code, state } = params || {};
     if (!code) return response(400, { error: 'Missing code parameter' });
     if (!state) return response(400, { error: 'Missing state parameter' });
 
@@ -357,6 +357,11 @@ export const createGitHandler = (provider, routes, instance) => {
       // The OAuth redirect identifies the caller through the verified signed state.
       if (httpMethod === 'GET' && path.endsWith('/callback')) {
         return await handleOAuthCallback(queryStringParameters, response);
+      }
+      // Only a dedicated API Gateway callback resource accepts an OAuth form.
+      // A path captured by a repository proxy must still authenticate below.
+      if (httpMethod === 'POST' && event.resource?.endsWith('/callback')) {
+        return await handleOAuthCallback(Object.fromEntries(new URLSearchParams(body)), response);
       }
 
       const userId = getUserId(event);
