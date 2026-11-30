@@ -25,7 +25,7 @@ You can keep refining the prompt with your teammates on the Compose page.
 
 ### Import from tracker
 
-If the space has one or more trackers bound (GitHub Issues, GitLab Issues, Jira Cloud), a tracker panel appears next to the form. Browse open issues and pick one to seed the intent:
+If the space has one or more trackers bound (GitHub Issues, GitLab Issues, Jira Cloud), the **Start from an issue** panel at the top of the creation form lists open issues as soon as the page opens (on a narrow screen, open the panel first). Pick one to seed the intent:
 
 - The issue title becomes the intent title.
 - The issue body and all comments are imported into the prompt (Jira's rich-text body is converted to Markdown; comments are appended chronologically). For GitHub Issues the first 1,000 comments are read, one page of 100 per request; if a later page fails, the comments already read are kept.
@@ -73,21 +73,23 @@ For a Jira Cloud binding the panel follows the bound project's own issue types a
 
 GitHub and GitLab bindings are unchanged.
 
+The AI-DLC version, base branches and repository directories sit under **Run settings**, folded by default; its summary line names the repositories, branches and version that will be used. It opens by itself when the page is reached with a requested version or from an existing intent.
+
 ### AI-DLC version
 
 Shown when the platform offers selectable AI-DLC releases. Pick a release, or keep the default. The intent stays on the chosen version and is never migrated automatically. When the chosen release supports it, an **Autonomous construction** checkbox lets the remaining construction stages run without stopping for approval; the first construction stage, plan approvals, and failures still stop and ask.
 
 ### Base branch
 
-Optional — collapsed by default, and defaulting to each repository's own default branch. Expand the section to pick a different base branch **per repository**: the platform fetches the live branch list from the code host (GitHub and GitLab) and marks each repository's actual default. The intent branch is created off the chosen base, and the pull request opens back onto it.
+Optional — each repository uses its own default branch. Under **Run settings → Repositories**, choose **Change** on a repository to pick a different base branch for it: the platform fetches the live branch list from the code host (GitHub and GitLab) and marks each repository's actual default. The intent branch is created off the chosen base, and the pull request opens back onto it.
 
 Only repositories where you explicitly picked a branch are overridden; all others use their default.
 
 ### Repository directories
 
-Optional — leave blank for a full checkout. For a large repository, expand
-**Repository directories** and enter one repository-relative directory per line
-for each repository, for example `services/api` and `packages/shared`. Include
+Optional — leave blank for a full checkout. For a large repository, choose
+**Change** on its row under **Run settings → Repositories** and enter one
+repository-relative directory per line under **Directories**, for example `services/api` and `packages/shared`. Include
 shared code and tooling needed to build and test the selected component.
 
 The selection is fixed when you create the intent and reused by retries, parallel
@@ -148,7 +150,7 @@ new work. Large history, large root files, or merge conflicts that materialize
 additional files can still exceed it. This option mitigates oversized working
 trees; it does not provide general support for repositories over the limit.
 
-Choose **Continue to Compose**. The platform creates the intent in **DRAFT** state and opens its Compose page.
+Choose **Continue**. The platform creates the intent in **DRAFT** state and opens its Compose page.
 
 Select the desired published environment in **Space Settings -> Environment**
 before creating the intent. Reassigning the space or publishing a newer
@@ -157,7 +159,7 @@ endpoint. See [Managed tools and environments](managed-environments.md#select-an
 
 ## Step 2: Compose
 
-The Compose page is where a draft is finished and started. It is **collaborative**: anyone who opens the same draft edits it with you live, and the header shows how many others are editing. Opening a draft intent from the space page always brings you here.
+The Compose page is where a draft is finished and started. It is **collaborative**: anyone who opens the same draft edits it with you live, and the header shows how many others are editing. Opening a draft intent from the space page always brings you here. While the shared editor connects, you can read the saved title and prompt. Editing and starting the intent become available once the shared document is synchronized.
 
 The title and prompt from step 1 stay editable. The page also has:
 
@@ -182,11 +184,11 @@ intents keep their pinned environment.
 
 ### Agent CLI
 
-Explicitly choose one of the CLIs available to you through your effective personal, space, or platform credentials. The space recommendation is labeled **recommended** but is not selected for you. Unavailable CLIs show why: disabled by an admin, not installed, no credential, or not supported by the [Bedrock gateway](bedrock-gateway.md).
+Explicitly choose one of the CLIs available to you through your effective personal, space, or platform credentials. The space recommendation is labeled **Recommended** but is not selected for you. Once you choose, only your choice is shown; **Change agent** brings the others back. Unavailable CLIs are listed under **Unavailable** with the reason: disabled by an admin, not installed, no credential, or not supported by the [Bedrock gateway](bedrock-gateway.md).
 
 ### Scope
 
-The scope decides **which workflow stages execute**. The **Predefined** picker offers the pinned workflow's built-in scopes ("Built-in stage sets for common work"). Alternatively, **Compose with AI** proposes a scope or a custom stage selection from your prompt (see [AI-DLC terms, mapped to the platform](../getting-started/methodology-map.md)). Pick the smallest scope that honestly covers the work.
+The scope decides **which workflow stages execute**. The **Predefined** picker offers the pinned workflow's built-in scopes ("Built-in stage sets for common work"). Alternatively, **Compose with AI** (folded until the draft has a compose session) proposes a scope or a custom stage selection from your prompt (see [AI-DLC terms, mapped to the platform](../getting-started/methodology-map.md)). Pick the smallest scope that honestly covers the work.
 
 The default `aidlc-v2` workflow, seeded from AI-DLC at the platform's pinned version, has 32 stages across five phases and offers these scopes:
 
@@ -210,13 +212,17 @@ There is no greenfield or brownfield scope: the **workspace detection** stage cl
 
 The stage grid shows the stages of the selected scope. Deselect stages you don't need; a summary line shows how many stages will run and how many fan out per unit of work. **reset to scope** returns a customized selection to its original scope.
 
-### Output language
+### Run options
+
+**Run options** holds the per-intent AI-DLC settings the selected scope offers (on releases that author them) and the output language. It is folded while the draft follows the defaults, and opens when the draft overrides one of them when the page opens, or when the server rejected its output language. Once open, it stays open when the override is cleared.
+
+#### Output language
 
 The space's [output language](projects.md#agent) is snapshotted onto the draft and can be overridden here with another BCP 47 tag, or cleared for the default behaviour. The choice is collaborative like the scope, applies to agent prose only (artifacts, questions, summaries, review findings — code and commit messages stay in English), and locks when the intent starts. Changing the space setting later does not affect this intent.
 
 ### Start the intent
 
-**Start Intent** is enabled once the draft has a prompt, a scope, and an agent CLI. Starting the intent:
+**Start intent** is enabled once the draft has a prompt, a scope, and an agent CLI. Starting the intent:
 
 1. Uses the workflow, runtime settings, and exact managed-environment revision
    snapshotted when the intent was created.

@@ -3,6 +3,7 @@ import { queryClient, type FetchMode } from '../lib/queryClient';
 import { afterWrite, refreshAfterWrite } from '../lib/afterWrite';
 import { qk } from '../lib/queryKeys';
 import { personalCredentialsQuery, projectCredentialsQuery } from '../lib/settingsQueries';
+import { invalidateAllCapabilities } from '../lib/capabilitiesRegistry';
 import type { StructuredQuestion, StructuredAnswer } from './questions';
 import type { AgentCli, CliModels, TierModels } from './projects';
 
@@ -352,6 +353,9 @@ export interface TaskAgentStatus {
 // serves all concurrent readers, and every write through PUT /agents/settings
 // invalidates it so the next reader gets the saved value.
 const SETTINGS_STALE_MS = 30_000;
+// Capabilities start a runtime session server-side, so they are cached long
+// and never prefetched; `force` (explicit verify) always goes to the backend.
+const CAPABILITIES_STALE_MS = 5 * 60_000;
 
 const invalidateSettings = () => refreshAfterWrite(qk.agentsSettings());
 
@@ -369,6 +373,7 @@ function invalidateAllCredentials(): void {
 const afterSettingsWrite = <T>(write: Promise<T>): Promise<T> =>
   write.finally(() => {
     invalidateSettings();
+    invalidateAllCapabilities();
     invalidateAllCredentials();
   });
 
@@ -379,12 +384,19 @@ export const agentsService = {
   // Agent CLI capabilities — which CLIs are installed in the current image.
   // Pass `withModels` to also fetch the per-CLI model lists + v2 runtime CLI
   // availability (drives the project-settings model/CLI pickers).
+  // Read on mount only (never prefetched); a failed probe is not cached.
   async getCapabilities(withModels = false, projectId?: string): Promise<AgentCapabilities> {
     const params = new URLSearchParams();
     if (withModels) params.set('models', '1');
     if (projectId) params.set('projectId', projectId);
     const query = params.toString();
-    return api.get(`/agents/capabilities${query ? `?${query}` : ''}`);
+    return queryClient.fetchQuery({
+      queryKey: qk.agentCapabilities(withModels, projectId ?? null),
+      staleTime: CAPABILITIES_STALE_MS,
+      gcTime: 5 * 60_000,
+      queryFn: ({ signal }) =>
+        api.get<AgentCapabilities>(`/agents/capabilities${query ? `?${query}` : ''}`, { signal }),
+    });
   },
 
   // Agent settings — Bedrock bearer token, Kiro API key + default CLI models
@@ -424,7 +436,7 @@ export const agentsService = {
     return afterWrite(
       api.put<{ saved: boolean }>('/users/me/agent-credentials', update),
       qk.personalCredentials(),
-    );
+    ).finally(invalidateAllCapabilities);
   },
 
   async getProjectCredentials(
@@ -441,7 +453,7 @@ export const agentsService = {
     return afterWrite(
       api.put<{ saved: boolean }>(`/projects/${projectId}/agent-credentials`, update),
       qk.projectCredentials(projectId),
-    );
+    ).finally(invalidateAllCapabilities);
   },
 
   async previewCredentialUpdate(
@@ -481,8 +493,20 @@ export const agentsService = {
     return api.post('/agents/authentication-setup', { ...body, mode, action });
   },
 
-  async getProjectCapabilities(projectId: string, withModels = false): Promise<AgentCapabilities> {
-    return api.get(`/projects/${projectId}/agent-capabilities${withModels ? '?models=1' : ''}`);
+  async getProjectCapabilities(
+    projectId: string,
+    withModels = false,
+    { force = false }: { force?: boolean } = {},
+  ): Promise<AgentCapabilities> {
+    const path = `/projects/${projectId}/agent-capabilities${withModels ? '?models=1' : ''}`;
+    const queryKey = qk.projectCapabilities(projectId, withModels);
+    if (force) void queryClient.cancelQueries({ queryKey, exact: true }, { silent: true });
+    return queryClient.fetchQuery({
+      queryKey,
+      staleTime: force ? 0 : CAPABILITIES_STALE_MS,
+      gcTime: 5 * 60_000,
+      queryFn: ({ signal }) => api.get<AgentCapabilities>(path, { signal }),
+    });
   },
 
   // Probe custom MCP servers inside the AgentCore container (same image/egress

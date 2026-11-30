@@ -12,12 +12,15 @@
 // the interleavings below are the same ones `scope` already has.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { renderHook, act, cleanup } from '@testing-library/react';
+import { renderHook, act, cleanup } from '@/test/query';
 import { useEffect, useState } from 'react';
 import * as Y from 'yjs';
 
 const transport = vi.hoisted(() => ({
   peers: new Map<string, { doc: Y.Doc; flushDocument: ReturnType<typeof vi.fn> }>(),
+  // The transport's connection verdict and its retry, as useYjsDocument reports them.
+  connection: 'synced' as 'connecting' | 'synced' | 'unavailable',
+  retryNow: vi.fn(),
 }));
 const api = vi.hoisted(() => ({
   update: vi.fn(),
@@ -38,7 +41,15 @@ vi.mock('./useYjsDocument', () => ({
       peer.doc.on('update', changed);
       return () => peer.doc.off('update', changed);
     }, [peer]);
-    return { ...peer, synced: true, localRevision, remoteUsers: new Map(), setCursor: vi.fn() };
+    return {
+      ...peer,
+      synced: transport.connection === 'synced',
+      connection: transport.connection,
+      retryNow: transport.retryNow,
+      localRevision,
+      remoteUsers: new Map(),
+      setCursor: vi.fn(),
+    };
   },
 }));
 
@@ -79,6 +90,31 @@ afterEach(() => {
   vi.useRealTimers();
   cleanup();
   transport.peers.clear();
+  transport.connection = 'synced';
+  transport.retryNow.mockReset();
+});
+
+// The page decides what to tell the team from the transport's own verdict, so
+// the draft hook forwards it untouched instead of re-deriving one from `synced`.
+describe('useCollaborativeIntentDraft — collaboration status', () => {
+  it('forwards the connection state and the retry of the shared document', () => {
+    transport.connection = 'unavailable';
+    const { result } = member('Alice');
+
+    expect(result.current.connection).toBe('unavailable');
+    expect(result.current.synced).toBe(false);
+
+    act(() => {
+      result.current.retryNow();
+    });
+    expect(transport.retryNow).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports a synchronized document as synced', () => {
+    const { result } = member('Alice');
+    expect(result.current.connection).toBe('synced');
+    expect(result.current.synced).toBe(true);
+  });
 });
 
 const bothSeeded = (extra = {}) => {

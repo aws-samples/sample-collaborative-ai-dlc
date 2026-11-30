@@ -388,7 +388,12 @@ function IntentsView({
     />
   );
   const newIntentButton = (
-    <Button disabled={readOnly} onClick={() => onNavigate(newIntentPath)} className="gap-1.5">
+    <Button
+      disabled={readOnly}
+      onClick={() => onNavigate(newIntentPath)}
+      data-prefetch-href={newIntentPath}
+      className="gap-1.5"
+    >
       <Plus aria-hidden="true" />
       New intent
     </Button>

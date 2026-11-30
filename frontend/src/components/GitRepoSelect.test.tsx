@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, act } from '@testing-library/react';
+import { render, screen, fireEvent, act, within } from '@/test/query';
+import userEvent from '@testing-library/user-event';
 import type { GitProvider, GitRepo } from '@/services/gitProvider';
 import { GitRepoSelect } from './GitRepoSelect';
 
@@ -25,11 +26,11 @@ vi.mock('@/services/gitProvider', async (importOriginal) => {
   };
 });
 
-const repo = (id: number, fullName: string): GitRepo => ({
+const repo = (id: number, fullName: string, isPrivate = true): GitRepo => ({
   id,
   name: fullName.split('/').at(-1) ?? fullName,
   fullName,
-  private: true,
+  private: isPrivate,
   defaultBranch: 'main',
 });
 
@@ -57,7 +58,9 @@ const renderPicker = async (provider: GitProvider, onChange = vi.fn()) => {
 };
 
 const typeSearch = async (value: string) => {
-  fireEvent.change(screen.getByPlaceholderText('Search repositories...'), { target: { value } });
+  fireEvent.change(screen.getByRole('searchbox', { name: 'Search repositories' }), {
+    target: { value },
+  });
   // Run past the debounce and settle any search request it starts.
   await act(() => vi.advanceTimersByTimeAsync(1000));
 };
@@ -134,7 +137,7 @@ describe('GitRepoSelect, GitHub repositories page by page', () => {
 
     await typeSearch('older');
 
-    expect(screen.getByRole('status')).toHaveTextContent('Loading more repositories...');
+    expect(screen.getByText('Loading more repositories...')).toHaveAttribute('role', 'status');
     expect(screen.queryByText('No matching repositories')).not.toBeInTheDocument();
   });
 
@@ -258,5 +261,43 @@ describe('GitRepoSelect, CodeCommit via the generic path', () => {
 
     expect(await screen.findByText('No repositories available')).toBeInTheDocument();
     expect(screen.queryByText(/Ask your AWS admin/)).not.toBeInTheDocument();
+  });
+});
+
+describe('GitRepoSelect (multiple)', () => {
+  beforeEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('counts selections only, marks private repos with a labelled icon, keeps search pinned', async () => {
+    listReposPage.mockResolvedValue({
+      repos: [repo(1, 'acme/widgets'), repo(2, 'acme/site', false), repo(3, 'acme/docs', false)],
+      nextPage: null,
+    });
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    render(
+      <GitRepoSelect provider="github" multiple value={['acme/widgets']} onChange={onChange} />,
+    );
+
+    const list = await screen.findByRole('group', { name: 'Repositories' });
+    expect(screen.getByRole('status')).toHaveTextContent(/^1 selected$/);
+    expect(document.body.textContent).not.toContain('🔒');
+    const widgets = within(list).getByRole('checkbox', { name: /acme\/widgets/ });
+    expect(widgets).toBeChecked();
+    expect(within(list).getByLabelText('Private')).toBeInTheDocument();
+    expect(within(list).getAllByLabelText('Private')).toHaveLength(1);
+
+    const search = screen.getByRole('searchbox', { name: 'Search repositories' });
+    expect(search.closest('[class*="sticky"]')).not.toBeNull();
+    await user.type(search, 'doc');
+    expect(within(list).queryByRole('checkbox', { name: /acme\/widgets/ })).toBeNull();
+    expect(screen.getByRole('status')).toHaveTextContent(/^1 selected$/);
+
+    await user.click(within(list).getByRole('checkbox', { name: /acme\/docs/ }));
+    expect(onChange).toHaveBeenCalledWith([
+      expect.objectContaining({ fullName: 'acme/widgets' }),
+      expect.objectContaining({ fullName: 'acme/docs' }),
+    ]);
   });
 });

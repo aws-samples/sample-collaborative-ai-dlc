@@ -92,6 +92,8 @@ export function useCollaborativeIntentDraft(
   const {
     doc,
     synced,
+    connection,
+    retryNow,
     awareness,
     remoteUsers,
     setCursor,
@@ -503,6 +505,8 @@ export function useCollaborativeIntentDraft(
   return {
     ...state,
     synced,
+    connection,
+    retryNow,
     hydrated: hydratedDoc === doc,
     awareness,
     remoteUsers,

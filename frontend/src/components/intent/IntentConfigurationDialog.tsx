@@ -1,20 +1,12 @@
-import {
-  Boxes,
-  Check,
-  CirclePause,
-  ExternalLink,
-  GitBranch,
-  LoaderCircle,
-  Workflow,
-  XCircle,
-} from 'lucide-react';
+import { Boxes, ExternalLink, GitBranch, Workflow } from 'lucide-react';
 import { useIntent } from '@/contexts/IntentContext';
 import { AGENT_CLI_METADATA, AGENT_CREDENTIAL_SOURCE_LABELS } from '@/lib/agentCli';
+import { displayProvider, humanizeSlug } from '@/lib/displayNames';
 import { getIntentStageSelection } from '@/lib/intentStageSelection';
 import { getTrackerProvider } from '@/lib/trackerProviders';
 import { formatTrackerSourceLabel } from '@/lib/trackerSourceLabel';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { StatusPill } from '@/components/ui/status-pill';
 import {
   Dialog,
   DialogClose,
@@ -54,13 +46,13 @@ function Definition({
 }) {
   return (
     <div className={cn('min-w-0 space-y-1', wide && 'sm:col-span-2')}>
-      <dt className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+      <dt className="text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
         {label}
       </dt>
       <dd className={cn('break-words text-sm font-medium', code && 'break-all font-mono text-xs')}>
         <span className="block">{value}</span>
         {secondaryValue && (
-          <span className="mt-1 block break-all font-mono text-xs font-normal text-muted-foreground">
+          <span className="mt-1 block text-xs font-normal text-muted-foreground">
             {secondaryValue}
           </span>
         )}
@@ -98,10 +90,12 @@ export function IntentConfigurationDialog({
         entityType: intent.source.resourceType,
       })
     : null;
-  const waiting = intent.status === 'WAITING';
-  const running = intent.status === 'RUNNING' || intent.status === 'CREATED';
-  const succeeded = intent.status === 'SUCCEEDED';
-  const failed = intent.status === 'FAILED';
+  const verificationPill =
+    verification === 'PASSED'
+      ? { kind: 'sensor' as const, status: 'passed' }
+      : verification === 'FAILED'
+        ? { kind: 'config' as const, status: 'error' }
+        : { kind: 'sensor' as const, status: 'not_run' };
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -144,27 +138,21 @@ export function IntentConfigurationDialog({
                   Execution
                 </h3>
               </div>
-              <Badge
-                variant="outline"
-                className={cn(
-                  'shrink-0 gap-1.5 text-[10px]',
-                  waiting && 'border-agent-waiting/30 bg-agent-waiting/10 text-agent-waiting',
-                  running && 'border-agent-running/30 bg-agent-running/10 text-agent-running',
-                  succeeded && 'border-agent-success/30 bg-agent-success/10 text-agent-success',
-                  failed && 'border-destructive/30 bg-destructive/10 text-destructive',
-                )}
-              >
-                {waiting && <CirclePause className="h-3 w-3" />}
-                {running && <LoaderCircle className="h-3 w-3 animate-spin" />}
-                {succeeded && <Check className="h-3 w-3" />}
-                {failed && <XCircle className="h-3 w-3" />}
-                {intent.status}
-              </Badge>
+              <StatusPill
+                kind="intent"
+                status={intent.status}
+                size="md"
+                hint
+                className="shrink-0"
+              />
             </div>
             <dl className="grid gap-x-6 gap-y-4 sm:grid-cols-2">
-              <Definition label="Scope" value={intent.scope ?? 'Default'} />
+              <Definition
+                label="Scope"
+                value={intent.scope ? humanizeSlug(intent.scope) : 'Default'}
+              />
               <div className="min-w-0 space-y-1">
-                <dt className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                <dt className="text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
                   Selected stages
                 </dt>
                 <dd className="flex items-center gap-2">
@@ -199,7 +187,7 @@ export function IntentConfigurationDialog({
                 label="Credentials"
                 value={
                   intent.credentialConnection
-                    ? `${intent.credentialConnection.backend} · ${AGENT_CREDENTIAL_SOURCE_LABELS[intent.credentialConnection.source]} · ${intent.credentialConnection.mechanism}`
+                    ? `${displayProvider(intent.credentialConnection.backend)} · ${AGENT_CREDENTIAL_SOURCE_LABELS[intent.credentialConnection.source].toLowerCase()} credential`
                     : intent.credentialSource
                       ? `${AGENT_CREDENTIAL_SOURCE_LABELS[intent.credentialSource]} key`
                       : 'Selected at next start'
@@ -222,17 +210,15 @@ export function IntentConfigurationDialog({
                 </h3>
               </div>
               {environment && (
-                <Badge
-                  variant="outline"
-                  className={cn(
-                    'shrink-0 gap-1.5 font-mono text-[10px]',
-                    verification === 'PASSED' &&
-                      'border-agent-success/30 bg-agent-success/10 text-agent-success',
-                  )}
-                >
-                  {verification === 'PASSED' && <Check className="h-3 w-3" />}
-                  {verification}
-                </Badge>
+                <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+                  Verification
+                  <StatusPill
+                    kind={verificationPill.kind}
+                    status={verificationPill.status}
+                    size="md"
+                    hint={`Environment verification: ${verification.toLowerCase()}`}
+                  />
+                </span>
               )}
             </div>
 
