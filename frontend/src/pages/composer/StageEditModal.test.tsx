@@ -1,7 +1,7 @@
 // The composer's stage modal: a stage's content comes from where the composer
 // resolved it (a release catalog or the live library).
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor } from '@/test/query';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import type { ComponentProps } from 'react';
@@ -86,7 +86,20 @@ beforeEach(() => {
   update.mockReset();
   releaseBlock.mockReset();
   loadOptions.mockReset().mockResolvedValue({ options: {}, release: null });
+  // Radix Select uses browser APIs that jsdom does not implement.
+  window.HTMLElement.prototype.hasPointerCapture = vi.fn().mockReturnValue(false);
+  window.HTMLElement.prototype.setPointerCapture = vi.fn();
+  window.HTMLElement.prototype.releasePointerCapture = vi.fn();
+  window.HTMLElement.prototype.scrollIntoView = vi.fn();
 });
+
+// The phase is a select over the standard phases (plus a custom current one).
+const choosePhase = async (user: ReturnType<typeof userEvent.setup>, name: string) => {
+  const phase = await screen.findByRole('combobox', { name: 'Phase' });
+  await waitFor(() => expect(phase).toBeEnabled());
+  await user.click(phase);
+  await user.click(screen.getByRole('option', { name }));
+};
 
 describe('StageEditModal stage provenance', () => {
   it('saves only the placement when its responsibilities are the only change', async () => {
@@ -103,7 +116,8 @@ describe('StageEditModal stage provenance', () => {
         onSave: saveResponsibilities,
       },
     });
-    expect(await screen.findByRole('button', { name: 'Save' })).toBeEnabled();
+    // Nothing changed yet, so there is nothing to save.
+    expect(await screen.findByRole('button', { name: 'Save' })).toBeDisabled();
     await user.click(screen.getByRole('tab', { name: 'Responsibilities' }));
     expect(screen.getByRole('checkbox', { name: 'Decision Makers: Architect' })).toBeChecked();
     for (const checkbox of screen.getAllByRole('checkbox')) expect(checkbox).toBeEnabled();
@@ -134,10 +148,7 @@ describe('StageEditModal stage provenance', () => {
         onSave: saveResponsibilities,
       },
     });
-    const phase = await screen.findByPlaceholderText('ideation');
-    await waitFor(() => expect(phase).toBeEnabled());
-    await user.clear(phase);
-    await user.type(phase, 'construction');
+    await choosePhase(user, 'Construction');
     await user.click(screen.getByRole('tab', { name: 'Responsibilities' }));
     await user.click(screen.getByRole('checkbox', { name: 'Decision Makers: Architect' }));
     await user.click(screen.getByRole('button', { name: 'Save' }));
@@ -152,7 +163,9 @@ describe('StageEditModal stage provenance', () => {
   });
 
   it('saves a block correction made after the placement save failed', async () => {
-    get.mockResolvedValue(stageBlock({ phase: 'mine' }));
+    // Loaded as Inception: going back to it after the block saved Construction
+    // is a change from what the block now holds, not from what was loaded.
+    get.mockResolvedValue(stageBlock({ phase: 'inception' }));
     update.mockResolvedValue({});
     const saveResponsibilities = vi
       .fn()
@@ -167,27 +180,22 @@ describe('StageEditModal stage provenance', () => {
         onSave: saveResponsibilities,
       },
     });
-    const phase = await screen.findByPlaceholderText('ideation');
-    await waitFor(() => expect(phase).toBeEnabled());
-    await user.clear(phase);
-    await user.type(phase, 'construction');
+    await choosePhase(user, 'Construction');
     await user.click(screen.getByRole('tab', { name: 'Responsibilities' }));
     await user.click(screen.getByRole('checkbox', { name: 'Decision Makers: Architect' }));
     await user.click(screen.getByRole('button', { name: 'Save' }));
     expect(await screen.findByText('Placement failed')).toBeInTheDocument();
 
-    // Restoring the original phase is a change from what the block now holds.
-    await user.click(screen.getByRole('tab', { name: 'Overview' }));
-    const restored = screen.getByPlaceholderText('ideation');
-    await user.clear(restored);
-    await user.type(restored, 'mine');
+    // A correction is a change from what the block now holds.
+    await user.click(screen.getByRole('tab', { name: 'Phase & agents' }));
+    await choosePhase(user, 'Inception');
     await user.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(onSaved).toHaveBeenCalled());
     expect(update).toHaveBeenCalledTimes(2);
     expect(update).toHaveBeenLastCalledWith(
       'stage',
       'requirements',
-      expect.objectContaining({ phase: 'mine' }),
+      expect.objectContaining({ phase: 'inception' }),
     );
   });
 
@@ -204,10 +212,7 @@ describe('StageEditModal stage provenance', () => {
         onSave: saveResponsibilities,
       },
     });
-    const phase = await screen.findByPlaceholderText('ideation');
-    await waitFor(() => expect(phase).toBeEnabled());
-    await user.clear(phase);
-    await user.type(phase, 'construction');
+    await choosePhase(user, 'Construction');
     await user.click(screen.getByRole('tab', { name: 'Responsibilities' }));
     await user.click(screen.getByRole('checkbox', { name: 'Decision Makers: Architect' }));
     await user.click(screen.getByRole('button', { name: 'Save' }));
@@ -239,9 +244,7 @@ describe('StageEditModal stage provenance', () => {
         onSave: saveResponsibilities,
       },
     });
-    const phase = await screen.findByPlaceholderText('ideation');
-    await user.clear(phase);
-    await user.type(phase, 'construction');
+    await choosePhase(user, 'Construction');
     await user.click(screen.getByRole('tab', { name: 'Responsibilities' }));
     const checkbox = screen.getByRole('checkbox', { name: 'Contributors: Architect' });
     expect(checkbox).toBeDisabled();
@@ -272,12 +275,66 @@ describe('StageEditModal stage provenance', () => {
     });
     renderModal({ stageReleaseId: RELEASE });
 
-    expect(await screen.findByPlaceholderText('ideation')).toHaveValue('release-phase');
+    expect(await screen.findByText('Release Phase')).toBeInTheDocument();
     expect(releaseBlock).toHaveBeenCalledWith(RELEASE, 'stage', 'requirements');
     expect(get).not.toHaveBeenCalled();
     expect(screen.getByText('Release requirements')).toBeInTheDocument();
-    expect(screen.getByPlaceholderText('ideation')).toBeDisabled();
+    // Read-only means a readable list, not a form of disabled fields.
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+    expect(document.querySelectorAll('input:disabled, textarea:disabled')).toHaveLength(0);
     expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument();
+  });
+
+  it('describes a read-only stage in plain words instead of chips', async () => {
+    releaseBlock.mockResolvedValue({
+      block: stageBlock({
+        tenantId: 'SYSTEM',
+        readOnly: true,
+        name: 'Intent Capture',
+        description: 'Turn the request into an intent statement.',
+        phase: 'ideation',
+        leadAgent: 'aidlc-product-agent',
+        supportAgents: ['aidlc-architect-agent'],
+        mode: 'inline',
+        execution: 'ALWAYS',
+        forEach: null,
+        consumes: [],
+        produces: ['intent-statement', 'stakeholder-map', 'intent-capture-questions'],
+        requires: ['workspace-detection'],
+        humanValidation: 'required',
+        source: 'release',
+        releaseId: RELEASE,
+      }),
+      body: '',
+      script: '',
+    });
+    renderModal({ stageReleaseId: RELEASE });
+
+    const dialog = await screen.findByRole('dialog');
+    await screen.findByText('Ideation');
+    expect(dialog).toHaveTextContent('Turn the request into an intent statement.');
+    expect(screen.getByText('Lead agent').nextElementSibling).toHaveTextContent(
+      'AI-DLC Product Agent',
+    );
+    expect(screen.getByText('Human approval').nextElementSibling).toHaveTextContent(
+      'Required for every run',
+    );
+    expect(screen.getByText('Runs as').nextElementSibling).toHaveTextContent(
+      'Inline, once per intent',
+    );
+    expect(screen.getByText('Artifacts consumed').nextElementSibling).toHaveTextContent('None');
+    expect(screen.getByText('Artifacts produced').nextElementSibling).toHaveTextContent(
+      'Intent Statement, Stakeholder Map, Intent Capture Questions',
+    );
+    // The same summary as the editor's: a system stage keeps its dependencies.
+    expect(screen.getByText('Dependency stages').nextElementSibling).toHaveTextContent(
+      'Workspace Detection',
+    );
+    expect(dialog).not.toHaveTextContent('human-gated');
+    expect(dialog).not.toHaveTextContent('aidlc-product-agent');
+    expect(dialog).not.toHaveTextContent('0 in / 3 out');
+    expect(screen.getByRole('button', { name: 'Customize in Block Library' })).toBeInTheDocument();
+    expect(screen.getByText('Release', { selector: 'span' })).toBeInTheDocument();
   });
 
   it('loads a release-only stage from the release', async () => {
@@ -294,7 +351,7 @@ describe('StageEditModal stage provenance', () => {
     });
     renderModal({ stageReleaseId: RELEASE });
 
-    expect(await screen.findByPlaceholderText('ideation')).toHaveValue('inception');
+    expect(await screen.findByText('Inception')).toBeInTheDocument();
     expect(screen.queryByText('Not found')).not.toBeInTheDocument();
   });
 
@@ -304,19 +361,32 @@ describe('StageEditModal stage provenance', () => {
     const user = userEvent.setup();
     const { onSaved } = renderModal({ stageReleaseId: null });
 
-    const phase = await screen.findByPlaceholderText('ideation');
-    expect(phase).toHaveValue('mine');
+    const phase = await screen.findByRole('combobox', { name: 'Phase' });
+    expect(phase).toHaveTextContent('Mine');
     expect(releaseBlock).not.toHaveBeenCalled();
     await waitFor(() => expect(phase).toBeEnabled());
-    await user.clear(phase);
-    await user.type(phase, 'mine too');
+    // Nothing changed yet, so there is nothing to save.
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    expect(screen.getByText('No changes yet')).toBeInTheDocument();
+    await user.click(phase);
+    await user.click(screen.getByRole('option', { name: 'Construction' }));
+    expect(screen.getByText('Unsaved changes')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(onSaved).toHaveBeenCalled());
     expect(update).toHaveBeenCalledWith(
       'stage',
       'requirements',
-      expect.objectContaining({ phase: 'mine too' }),
+      expect.objectContaining({ phase: 'construction' }),
     );
+  });
+
+  it('opens an editable stage on its form, without a summary repeating it', async () => {
+    get.mockResolvedValue(stageBlock({ phase: 'inception', humanValidation: 'required' }));
+    renderModal({ stageReleaseId: null });
+
+    await screen.findByRole('combobox', { name: 'Phase' });
+    expect(screen.queryByRole('button', { name: 'Summary' })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Human approval required/)).not.toBeInTheDocument();
   });
 });
 
@@ -329,15 +399,15 @@ describe('StageEditModal save failure', () => {
     const user = userEvent.setup();
     const { onSaved } = renderModal({ stageReleaseId: null });
 
-    const phase = await screen.findByPlaceholderText('ideation');
-    await waitFor(() => expect(phase).toBeEnabled());
-    await user.clear(phase);
-    await user.type(phase, 'edited');
+    const inputs = await screen.findByLabelText('Inputs summary');
+    await waitFor(() => expect(inputs).toBeEnabled());
+    await user.clear(inputs);
+    await user.type(inputs, 'edited');
     await user.click(screen.getByRole('button', { name: 'Save' }));
 
     expect(await screen.findByText('Conflict')).toBeInTheDocument();
-    expect(phase).toHaveValue('edited');
-    expect(phase).toBeEnabled();
+    expect(inputs).toHaveValue('edited');
+    expect(inputs).toBeEnabled();
     expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled();
 
     await user.click(screen.getByRole('button', { name: 'Save' }));
@@ -345,7 +415,7 @@ describe('StageEditModal save failure', () => {
     expect(update).toHaveBeenLastCalledWith(
       'stage',
       'requirements',
-      expect.objectContaining({ phase: 'edited' }),
+      expect.objectContaining({ inputs: 'edited' }),
     );
   });
 });
@@ -360,8 +430,9 @@ describe('StageEditModal reference lists', () => {
     const user = userEvent.setup();
     const { onSaved } = renderModal({ stageReleaseId: null, libraryReleaseId: null });
 
-    const phase = await screen.findByPlaceholderText('ideation');
-    await waitFor(() => expect(phase).toBeEnabled());
+    const inputs = await screen.findByLabelText('Inputs summary');
+    await waitFor(() => expect(inputs).toBeEnabled());
+    await user.type(inputs, '2');
     await user.click(screen.getByRole('button', { name: 'Save' }));
 
     await waitFor(() => expect(onSaved).toHaveBeenCalled());
