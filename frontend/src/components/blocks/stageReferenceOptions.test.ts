@@ -25,6 +25,7 @@ import {
   mergeReferenceBlocks,
   mergeReleaseLibraryBlocks,
 } from './stageReferenceOptions';
+import { queryClient } from '@/lib/queryClient';
 
 const block = (id: string, tenantId: string, name = id): Block => ({
   id,
@@ -52,8 +53,8 @@ describe('mergeReferenceBlocks', () => {
     const options = mergeReferenceBlocks([block('a', 'default'), block('b', 'SYSTEM')]);
 
     expect(options).toEqual([
-      { id: 'a', label: 'a', description: undefined },
-      { id: 'b', label: 'b', description: undefined },
+      { id: 'a', label: 'A', description: undefined },
+      { id: 'b', label: 'B', description: undefined },
     ]);
   });
 
@@ -77,7 +78,7 @@ describe('mergeReferenceBlocks', () => {
       { id: 'shared', label: 'Team copy', source: 'library' },
       // …the release replaces the SYSTEM baseline…
       { id: 'both', label: 'Release both', source: 'AI-DLC 2.11.0' },
-      { id: 'security-reviewer', label: 'security-reviewer', source: 'AI-DLC 2.11.0' },
+      { id: 'security-reviewer', label: 'Security Reviewer', source: 'AI-DLC 2.11.0' },
       // …and a SYSTEM-only block is not offered: a pinned intent resolves the
       // release and the library, never the SYSTEM rows, so it could not run.
     ]);
@@ -130,6 +131,7 @@ describe('loadStageReferenceOptions', () => {
   });
 
   beforeEach(() => {
+    queryClient.clear();
     list
       .mockReset()
       .mockImplementation((type: string) =>
@@ -174,7 +176,7 @@ describe('loadStageReferenceOptions', () => {
 
     expect(release).toBeNull();
     expect(options.stages).toEqual([
-      { id: 'this-stage', label: 'this-stage', description: undefined },
+      { id: 'this-stage', label: 'This Stage', description: undefined },
     ]);
   });
 

@@ -81,6 +81,9 @@ export const qk = {
   // The service drops version 0 the same way as for compiled views.
   workflowDetail: (workflowId: string, version?: number | null) =>
     ['workflow', workflowId, 'detail', version ? version : null] as const,
+  blocks: (blockType: string) => ['blocks', blockType] as const,
+  // The business-role catalog GET /blocks/stage serves next to the stage list.
+  stageBusinessRoles: () => ['blocks', 'stage', 'business-roles'] as const,
   // --- end authoring ---
   // --- settings (admin, space and account settings; factories in lib/settingsQueries.ts) ---
   // Space-scoped views stay under ['project', id] so deleting a space reaches them.
