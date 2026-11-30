@@ -1,5 +1,8 @@
 import type { AidlcSettingValue } from '../lib/aidlcSettings';
-import { api } from './api';
+import { api, type ApiGetOptions } from './api';
+import { refreshAfterWrite } from '../lib/afterWrite';
+import { notifyIntentListWrite } from '../lib/intentListWrites';
+import { qk } from '../lib/queryKeys';
 import type { AgentCli, ConversationLanguage } from './projects';
 import type { AgentCredentialSource } from './agents';
 
@@ -140,6 +143,8 @@ export interface Intent {
   // field above, which is the unit-lane ladder's per-section decision.
   constructionGateAutonomy?: 'gated' | 'autonomous' | null;
   prStrategy?: 'intent-pr' | 'pr-per-unit' | null;
+  // Effective lane sync policy snapshotted at create (shared/lane-sync-policy.js).
+  laneSyncPolicy?: 'none' | 'before-stage' | null;
   // Per-intent stage skipping (shared/stage-skip.js): the effective mode
   // snapshotted at create and the CONDITIONAL stages deselected at create.
   stageSkipping?: 'enabled' | 'disabled' | null;
@@ -1226,9 +1231,28 @@ export interface IntentListResult {
   truncated: 'cap' | 'error' | null;
 }
 
+const withOptions = <T>(path: string, options?: ApiGetOptions) =>
+  options ? api.get<T>(path, options) : api.get<T>(path);
+
+// Writes that add, remove or re-status an intent make every cached view of the
+// space's list outdated: qk.projectIntents with its status supplements, and
+// the spaces cache the sidebar and dashboard read (notified, not imported).
+// A rejected intent write changes no list, so only success refreshes it.
+const listWrite = <T>(projectId: string, request: Promise<T>): Promise<T> =>
+  request.then((result) => {
+    refreshAfterWrite(qk.projectIntents(projectId));
+    notifyIntentListWrite(projectId);
+    return result;
+  });
+
 export const intentsService = {
-  list: (projectId: string, status?: IntentStatus) =>
-    api.get<Intent[]>(`/projects/${projectId}/intents${status ? `?status=${status}` : ''}`),
+  // `options.signal` lets the query cache cancel the read;
+  // omitted, the request is exactly the plain GET.
+  list: (projectId: string, status?: IntentStatus, options?: ApiGetOptions) =>
+    withOptions<Intent[]>(
+      `/projects/${projectId}/intents${status ? `?status=${status}` : ''}`,
+      options,
+    ),
   listPage: (projectId: string, nextToken?: string | null) =>
     api.get<IntentPage | Intent[]>(
       `/projects/${projectId}/intents?paged=1${
@@ -1271,14 +1295,17 @@ export const intentsService = {
     return { intents: [...byId.values()], truncated: 'cap' };
   },
   // Artifact bodies are paged separately (artifactContents).
-  get: (projectId: string, intentId: string) =>
-    api.get<IntentDetail>(`/projects/${projectId}/intents/${intentId}?artifactContent=separate`),
+  get: (projectId: string, intentId: string, options?: ApiGetOptions) =>
+    withOptions<IntentDetail>(
+      `/projects/${projectId}/intents/${intentId}?artifactContent=separate`,
+      options,
+    ),
   projectMetrics: (projectId: string) =>
     api.get<ProjectMetrics>(`/projects/${projectId}/intents/metrics`),
-  graph: (projectId: string, intentId: string) =>
-    api.get<IntentKnowledgeGraph>(`/projects/${projectId}/intents/${intentId}/graph`),
-  audit: (projectId: string, intentId: string) =>
-    api.get<IntentAudit>(`/projects/${projectId}/intents/${intentId}/audit`),
+  graph: (projectId: string, intentId: string, options?: ApiGetOptions) =>
+    withOptions<IntentKnowledgeGraph>(`/projects/${projectId}/intents/${intentId}/graph`, options),
+  audit: (projectId: string, intentId: string, options?: ApiGetOptions) =>
+    withOptions<IntentAudit>(`/projects/${projectId}/intents/${intentId}/audit`, options),
   // Lazy agent transcript (the detail DTO carries no outputs). `stageInstanceId`
   // scopes to one pane — the literal "intent" is the stage-less workspace/init
   // bucket; `afterSeq` fetches only chunks emitted after a known sequence, and
@@ -1325,7 +1352,7 @@ export const intentsService = {
       { comments },
     ),
   create: (projectId: string, input: CreateIntentInput) =>
-    api.post<Intent>(`/projects/${projectId}/intents`, input),
+    listWrite(projectId, api.post<Intent>(`/projects/${projectId}/intents`, input)),
   // DRAFT-only header edit (the collaborative draft page's auto-save target):
   // title/prompt/scope/composedGrid/skipStageIds. 409 once the intent starts.
   draftEditState: (projectId: string, intentId: string) =>
@@ -1372,18 +1399,23 @@ export const intentsService = {
       agentCli?: AgentCli;
     } = {},
   ) => api.post<ComposeSession>(`/projects/${projectId}/intents/${intentId}/compose`, input),
-  listComposes: (projectId: string, intentId: string) =>
-    api.get<{ composes: ComposeSession[] }>(`/projects/${projectId}/intents/${intentId}/composes`),
+  listComposes: (projectId: string, intentId: string, options?: ApiGetOptions) => {
+    const path = `/projects/${projectId}/intents/${intentId}/composes`;
+    return options
+      ? api.get<{ composes: ComposeSession[] }>(path, options)
+      : api.get<{ composes: ComposeSession[] }>(path);
+  },
   // Presigned PUT for an external analysis report (report-mode input).
   composeReportUpload: (projectId: string, intentId: string) =>
     api.post<{ uploadUrl: string; key: string; expiresIn: number }>(
       `/projects/${projectId}/intents/${intentId}/compose-report-upload`,
       {},
     ),
-  attachments: (projectId: string, intentId: string) =>
-    api.get<{ attachments: IntentAttachment[]; attachmentRevision: number }>(
-      `/projects/${projectId}/intents/${intentId}/attachments`,
-    ),
+  attachments: (projectId: string, intentId: string, options?: ApiGetOptions) => {
+    const path = `/projects/${projectId}/intents/${intentId}/attachments`;
+    type Result = { attachments: IntentAttachment[]; attachmentRevision: number };
+    return options ? api.get<Result>(path, options) : api.get<Result>(path);
+  },
   trackerAttachments: (projectId: string, intentId: string) =>
     api.get<{ attachments?: TrackerAttachmentCandidate[]; reason?: string }>(
       `/projects/${projectId}/intents/${intentId}/attachments/import`,
@@ -1427,9 +1459,13 @@ export const intentsService = {
       skipStageIds?: string[];
       composedGrid?: Record<string, 'EXECUTE' | 'SKIP'> | null;
     },
-  ) => api.post<Intent>(`/projects/${projectId}/intents/${intentId}/start`, input ?? {}),
+  ) =>
+    listWrite(
+      projectId,
+      api.post<Intent>(`/projects/${projectId}/intents/${intentId}/start`, input ?? {}),
+    ),
   cancel: (projectId: string, intentId: string) =>
-    api.post<Intent>(`/projects/${projectId}/intents/${intentId}/cancel`, {}),
+    listWrite(projectId, api.post<Intent>(`/projects/${projectId}/intents/${intentId}/cancel`, {})),
   exportWorkflow: (projectId: string, intentId: string, harness?: NativeExportHarness) =>
     api.post<NativeWorkflowExport>(
       `/projects/${projectId}/intents/${intentId}/export`,
@@ -1438,7 +1474,7 @@ export const intentsService = {
   // Permanent delete: removes the intent's graph data, process state and
   // realtime docs. Owner/admin only; refused (409) while RUNNING.
   delete: (projectId: string, intentId: string) =>
-    api.delete(`/projects/${projectId}/intents/${intentId}`),
+    listWrite(projectId, api.delete(`/projects/${projectId}/intents/${intentId}`)),
   // Steering rewind: restart the run from `fromStageId` (409 while RUNNING —
   // wait for the stage to park or finish). Guidance is optional: with it this
   // is a corrective rewind (a steering row the restarted stage consumes);
