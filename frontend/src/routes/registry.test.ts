@@ -39,7 +39,7 @@ vi.mock('./pages', () => pages);
 import { APP_ROUTES, preloadRoute, resolveRoute, type RouteCtx } from './registry';
 import { intentDetailQuery } from '@/lib/intentEntry';
 import { intentGraphQuery } from '@/hooks/useIntentGraph';
-import { workflowsListQuery } from '@/lib/authoringQueries';
+import { blocksQuery, workflowDetailQuery, workflowsListQuery } from '@/lib/authoringQueries';
 import { qk } from '@/lib/queryKeys';
 import { trackerIssuesFirstPageQuery } from '@/services/trackers';
 import type { QueryKey } from '@/lib/queryClient';
@@ -217,6 +217,14 @@ describe('route descriptors use the page factories', () => {
       [intentDetailQuery('p1', 'i1').queryKey, intentGraphQuery('p1', 'i1').queryKey],
     ],
     ['/workflows', [workflowsListQuery().queryKey]],
+    [
+      '/workflows/w1',
+      [
+        workflowDetailQuery('w1').queryKey,
+        blocksQuery('stage').queryKey,
+        blocksQuery('scope').queryKey,
+      ],
+    ],
   ])('%s critical keys', (href, keys) => {
     expect(criticalKeys(href)).toEqual(keys);
   });

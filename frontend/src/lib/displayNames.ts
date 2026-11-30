@@ -213,6 +213,33 @@ export function displayCli(cli: string): string {
   return metadata?.label ?? humanizeSlug(cli);
 }
 
+const splitWords = (label: string) => label.trim().split(/\s+/).filter(Boolean);
+
+/**
+ * The leading words every label shares (at least two labels), provided each
+ * label keeps at least one word of its own; otherwise null.
+ */
+export function commonPrefix(labels: readonly string[]): string | null {
+  if (labels.length < 2) return null;
+  const wordLists = labels.map(splitWords);
+  const shortest = Math.min(...wordLists.map((words) => words.length));
+  let shared = 0;
+  while (
+    shared < shortest - 1 &&
+    wordLists.every((words) => words[shared] === wordLists[0][shared])
+  )
+    shared += 1;
+  return shared > 0 ? wordLists[0].slice(0, shared).join(' ') : null;
+}
+
+/** Remove the shared leading words (see commonPrefix) from every label. */
+export function stripCommonPrefix(labels: readonly string[]): string[] {
+  const prefix = commonPrefix(labels);
+  if (!prefix) return [...labels];
+  const dropped = splitWords(prefix).length;
+  return labels.map((label) => splitWords(label).slice(dropped).join(' '));
+}
+
 const SUFFIX_SEPARATOR = /\s+[—–-]\s+|:\s+/g;
 
 /** Split "X — Y" / "X: Y" at its last separator into [X, Y]; null without one. */

@@ -1,7 +1,7 @@
 // Reordering stages saves one placement at a time: each update publishes a new
 // workflow version, and parallel updates would conflict with each other.
 import { beforeEach, expect, it, vi } from 'vitest';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@/test/query';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router';
 
