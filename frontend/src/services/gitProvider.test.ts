@@ -53,6 +53,14 @@ describe('repoWebUrl', () => {
       'https://bitbucket.org/ws/slug/src/main',
     );
   });
+  it('links to the Azure Repos homepage when no branch or path is requested', () => {
+    expect(repoWebUrl('azure-devops', 'azure-devops:example/My%20Team/App%20One')).toBe(
+      'https://dev.azure.com/example/My%20Team/_git/App%20One',
+    );
+  });
+  it('returns null when the Azure Repos ID is missing the repository name', () => {
+    expect(repoWebUrl('azure-devops', 'azure-devops:example/My%20Team')).toBeNull();
+  });
   it('displays Azure Repos names and encodes branch and file links', () => {
     const id = 'azure-devops:example/My%20Team/App%20One';
     expect(repoDisplayName('azure-devops', id)).toBe('example/My Team/App One');

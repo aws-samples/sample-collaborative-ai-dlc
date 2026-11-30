@@ -23,6 +23,18 @@ const gitlabRepoWebUrl = (repo: string) =>
     ? `https://${repo.slice('gitlab:'.length)}`
     : `https://gitlab.com/${repo}`;
 
+type RepoWebUrlOptions = { branch?: string; path?: string };
+
+const azureRepoWebUrl = (repoId: string, { branch, path }: RepoWebUrlOptions): string | null => {
+  const match = /^azure-devops:([a-z0-9-]+)\/([^/]+)\/([^/]+)$/i.exec(repoId);
+  if (!match) return null;
+  const [, org, project, repo] = match;
+  const url = new URL(`${GIT_PROVIDER_WEB_URL['azure-devops']}/${org}/${project}/_git/${repo}`);
+  if (branch) url.searchParams.set('version', `GB${branch}`);
+  if (path) url.searchParams.set('path', `/${path.replace(/^\//, '')}`);
+  return url.toString();
+};
+
 export const gitRepoSlug = (repo: string) =>
   repo
     .replace(/^https?:\/\/[^/]+\//, '')
@@ -387,16 +399,9 @@ const consoleHost = (partition: string, region: string) =>
 export const repoWebUrl = (
   provider: GitProvider,
   repoId: string,
-  opts: { branch?: string; path?: string } = {},
+  opts: RepoWebUrlOptions = {},
 ): string | null => {
-  if (provider === 'azure-devops') {
-    const match = /^azure-devops:([a-z0-9-]+)\/([^/]+)\/([^/]+)$/i.exec(repoId);
-    if (!match) return null;
-    const url = new URL(`https://dev.azure.com/${match[1]}/${match[2]}/_git/${match[3]}`);
-    if (opts.branch) url.searchParams.set('version', `GB${opts.branch}`);
-    if (opts.path) url.searchParams.set('path', `/${opts.path.replace(/^\//, '')}`);
-    return url.toString();
-  }
+  if (provider === 'azure-devops') return azureRepoWebUrl(repoId, opts);
   const enc = opts.branch ? opts.branch.split('/').map(encodeURIComponent).join('/') : '';
   const sub = opts.path ? `/${opts.path}` : '';
   if (provider === 'codecommit') {
