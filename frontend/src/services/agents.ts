@@ -357,11 +357,12 @@ const invalidateSettings = () => refreshAfterWrite(qk.agentsSettings());
 
 // Space credential views embed the platform fallback and every view carries
 // the platform authentication mode, so platform writes reach all of them.
+// Like the views' own saves, they restart a read that began before the write.
 function invalidateAllCredentials(): void {
-  void queryClient.invalidateQueries({ queryKey: qk.personalCredentials() });
-  void queryClient.invalidateQueries({
+  const spaceViews = queryClient.getQueryCache().findAll({
     predicate: ({ queryKey }) => queryKey[0] === 'project' && queryKey[2] === 'agent-credentials',
   });
+  refreshAfterWrite(qk.personalCredentials(), ...spaceViews.map((view) => view.queryKey));
 }
 
 // A failed PUT may still have been applied; rereading is always safe.
