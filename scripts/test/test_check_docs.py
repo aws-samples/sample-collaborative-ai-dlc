@@ -134,7 +134,7 @@ class TermsTests(Project):
             with self.subTest(text=text):
                 self.assertEqual(self.terms(text), [])
 
-    def test_migration_note_and_projects_page_are_exempt(self):
+    def test_only_the_migration_note_is_exempt(self):
         self.project(
             '["index.md"]',
             {
@@ -143,7 +143,8 @@ class TermsTests(Project):
                 "using-the-platform/projects.md": "An owner or admin.\n",
             },
         )
-        self.assertEqual(check_docs.check_terms(self.root / "docs"), [])
+        (error,) = check_docs.check_terms(self.root / "docs")
+        self.assertIn("docs/using-the-platform/projects.md:1", error)
 
     def test_message_names_file_line_and_replacement(self):
         (error,) = self.terms("ok\nspace admin here\n")
