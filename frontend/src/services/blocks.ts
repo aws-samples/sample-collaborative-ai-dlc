@@ -1,4 +1,5 @@
 import { api, type ApiGetOptions } from './api';
+import { queryClient } from '../lib/queryClient';
 import { afterWrite } from '../lib/afterWrite';
 import { qk } from '../lib/queryKeys';
 import type { BusinessRole } from './projects';
@@ -83,7 +84,7 @@ export interface BlockInput {
 // names, so a write to either type also makes every cached workflow view stale.
 const WORKFLOW_INPUT_TYPES: readonly BlockType[] = ['stage', 'scope'];
 
-/** Runs a block write, then marks that type's list (and dependent workflow views) stale. */
+/** Runs a block write, then marks that type's list and items (and dependent workflow views) stale. */
 const blockWrite = <T>(type: BlockType, request: Promise<T>): Promise<T> =>
   afterWrite(
     request,
@@ -96,13 +97,22 @@ export const blocksService = {
   // these as fetchers (a cached read here would deadlock a same-key fetcher).
   list: (type: BlockType, options?: ApiGetOptions) =>
     api.get<{ blocks: Block[]; businessRoles?: BusinessRole[] }>(`/blocks/${type}`, options),
-  get: (type: BlockType, id: string) => api.get<Block>(`/blocks/${type}/${id}`),
-  getBody: (type: BlockType, id: string) => api.get<{ body: string }>(`/blocks/${type}/${id}/body`),
-  getScript: (type: BlockType, id: string) =>
-    api.get<{ script: string }>(`/blocks/${type}/${id}/script`),
+  get: (type: BlockType, id: string, options?: ApiGetOptions) =>
+    api.get<Block>(`/blocks/${type}/${id}`, options),
+  getBody: (type: BlockType, id: string, options?: ApiGetOptions) =>
+    api.get<{ body: string }>(`/blocks/${type}/${id}/body`, options),
+  getScript: (type: BlockType, id: string, options?: ApiGetOptions) =>
+    api.get<{ script: string }>(`/blocks/${type}/${id}/script`, options),
   create: (type: BlockType, input: BlockInput) =>
     blockWrite(type, api.post<Block>(`/blocks/${type}`, input)),
   update: (type: BlockType, id: string, input: BlockInput) =>
     blockWrite(type, api.put<Block>(`/blocks/${type}/${id}`, input)),
-  delete: (type: BlockType, id: string) => blockWrite(type, api.delete(`/blocks/${type}/${id}`)),
+  delete: (type: BlockType, id: string) =>
+    blockWrite(
+      type,
+      api.delete(`/blocks/${type}/${id}`).then((result) => {
+        queryClient.removeQueries({ queryKey: ['blocks', type, id] });
+        return result;
+      }),
+    ),
 };

@@ -8,9 +8,9 @@ Platform administrators can tailor the methodology: fork building blocks, edit s
 
 ## The block library
 
-**Workflows → Blocks** opens the library, tabbed by block type: stages, agents, scopes, rules, sensors, artifacts, knowledge, skills, and templates.
+Choose **Block Library** in the sidebar. Every block type has a tab; on narrower screens stages, agents, and scopes keep theirs and the other types are under **More block types**. Each type lists its blocks in a table whose **Source** column separates the editable **Shared library** from read-only **System** blocks. Search by name, description, or block ID. Select a row to open the block; its actions menu copies the block ID and, for library blocks, deletes it after a confirmation.
 
-- **SYSTEM blocks** (the imported AI-DLC baseline) are read-only and marked with a lock badge. They are pinned to an upstream commit and replaced only when an operator re-seeds.
+- **SYSTEM blocks** (the imported AI-DLC baseline) are read-only. They are pinned to an upstream commit and replaced only when an operator re-seeds.
 - **Forking** a SYSTEM block creates an editable copy in the shared user library. The copy **shadows** the SYSTEM block of the same id — every workflow that references the id picks up your version.
 - **Creating** a block from scratch works the same way; the stage editor covers the prompt body, phase, execution mode, lead/support agents, artifacts, sensors, reviewer, human-validation flag, and Decision Maker/Contributor roles in the **Responsibilities** tab.
 

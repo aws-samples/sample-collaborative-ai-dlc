@@ -16,7 +16,15 @@ import { intentGraphQuery } from '@/hooks/useIntentGraph';
 import { projectIntentsQuery, projectsQuery } from '@/hooks/useProjectsCache';
 import { personalCredentialsQuery } from '@/lib/settingsQueries';
 import { idleCandidates } from '@/lib/idleCandidates';
-import { blocksQuery, workflowDetailQuery, workflowsListQuery } from '@/lib/authoringQueries';
+import {
+  blockBodyQuery,
+  blockQuery,
+  blockScriptQuery,
+  blocksQuery,
+  workflowDetailQuery,
+  workflowsListQuery,
+} from '@/lib/authoringQueries';
+import { BLOCK_TYPES, type Block, type BlockType } from '@/services/blocks';
 import type { WorkflowSummary } from '@/services/workflows';
 import type { IntentDetail } from '@/services/intents';
 import type { Project } from '@/services/projects';
@@ -55,6 +63,14 @@ export interface RouteEntry {
 }
 
 const param = (ctx: RouteCtx, name: string): string => ctx.params[name] ?? '';
+
+const blockType = (ctx: RouteCtx): BlockType | null => {
+  const type = ctx.params.type ?? 'stage';
+  return (BLOCK_TYPES as readonly string[]).includes(type) ? (type as BlockType) : null;
+};
+
+const blockEditorPath = (type: BlockType, block: Pick<Block, 'id'>) =>
+  `/blocks/${type}/${block.id}`;
 
 // The intent detail backs every intent page header, so it is critical for all.
 const intentCritical = (ctx: RouteCtx): QueryOptions<any, any, any, any>[] => [
@@ -112,21 +128,51 @@ export const APP_ROUTES: readonly RouteEntry[] = [
     path: '/blocks',
     page: pages.BlockLibrary,
     requires: 'platformAdmin',
+    critical: () => [blocksQuery('stage')],
   },
   {
     path: '/blocks/:type/new',
     page: pages.BlockEditor,
     requires: 'platformAdmin',
+    // A stage form picks agents, artifacts and sensors (the stage list is the 4th, page-owned).
+    critical: (ctx) =>
+      blockType(ctx) === 'stage'
+        ? [blocksQuery('agent'), blocksQuery('artifact'), blocksQuery('sensor')]
+        : [],
   },
   {
     path: '/blocks/:type/:id',
     page: pages.BlockEditor,
     requires: 'platformAdmin',
+    critical: (ctx) => {
+      const type = blockType(ctx);
+      // A release block (?release=) is read from the release, not the library.
+      return type && !ctx.search.get('release') ? [blockQuery(type, param(ctx, 'id'))] : [];
+    },
+    dependent: (ctx, [block]) => {
+      const type = blockType(ctx);
+      if (!type || !block) return [];
+      const { hasBody, hasScript } = block as Block;
+      const id = param(ctx, 'id');
+      return [
+        ...(hasBody ? [blockBodyQuery(type, id)] : []),
+        ...(hasScript ? [blockScriptQuery(type, id)] : []),
+      ];
+    },
   },
   {
     path: '/blocks/:type',
     page: pages.BlockLibrary,
     requires: 'platformAdmin',
+    critical: (ctx) => {
+      const type = blockType(ctx);
+      return type ? [blocksQuery(type)] : [];
+    },
+    idleNext: (ctx) => {
+      const type = blockType(ctx);
+      const first = type ? ctx.peek<Block[]>(qk.blocks(type))?.[0] : undefined;
+      return type && first ? [blockEditorPath(type, first)] : [];
+    },
   },
   {
     path: '/workflows',

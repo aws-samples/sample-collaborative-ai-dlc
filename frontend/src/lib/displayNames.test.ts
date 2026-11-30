@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   commonPrefix,
   commonSuffix,
+  displayAgent,
   displayBlockLabel,
+  displayBlockName,
   displayCli,
   displayModel,
   displayModels,
@@ -60,9 +62,25 @@ describe('displayBlockLabel', () => {
   ])('%s / %s → %s (%s)', (id, name, expected, variant) => {
     expect(displayBlockLabel(id, name)).toEqual({ name: expected, variant });
   });
+
+  it('joins the variant back for accessible names', () => {
+    expect(displayBlockName('x', 'Code Generation (collab-dev)')).toBe(
+      'Code Generation (Collab-dev)',
+    );
+    expect(displayBlockName('x', '(Draft) Research')).toBe('(Draft) Research');
+  });
 });
 
-describe('displayPhase', () => {
+describe('displayAgent / displayPhase', () => {
+  it.each([
+    ['aidlc-design-agent', 'Design Agent'],
+    ['aidlc-shared', 'All agents'],
+    ['shared', 'All agents'],
+    ['', ''],
+  ])('agent %s → %s', (ref, expected) => {
+    expect(displayAgent(ref)).toBe(expected);
+  });
+
   it('drops an ordering prefix from phases', () => {
     expect(displayPhase('02-construction')).toBe('Construction');
   });
