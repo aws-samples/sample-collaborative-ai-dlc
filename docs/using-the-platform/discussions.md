@@ -73,12 +73,13 @@ clients that already rendered it.
 
 ## Roles at a glance
 
-| Action                                  | Viewer | Member | Owner |
-| --------------------------------------- | ------ | ------ | ----- |
-| View threads & messages, search         | ✓      | ✓      | ✓     |
-| Post messages, mention, typing/presence | ✗      | ✓      | ✓     |
-| Resolve / reopen (audited)              | ✗      | ✓      | ✓     |
-| Redact a message                        | ✗      | ✗      | ✓     |
+| Action                          | Viewer | Member | Owner |
+| ------------------------------- | ------ | ------ | ----- |
+| View threads & messages, search | ✓      | ✓      | ✓     |
+| Post messages, mention, typing  | ✗      | ✓      | ✓     |
+| Presence (shown while viewing)  | ✓      | ✓      | ✓     |
+| Resolve / reopen (audited)      | ✗      | ✓      | ✓     |
+| Redact a message                | ✗      | ✗      | ✓     |
 
 Non-members get a 403 on everything, including realtime access.
 
