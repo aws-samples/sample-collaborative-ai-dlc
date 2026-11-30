@@ -14,6 +14,7 @@ In TanStack Query, a _query_ is one piece of server data, stored under a _key_. 
 
 Build keys with the helpers in `lib/queryKeys.ts` (`qk`). Keys are arrays that go from general to specific:
 
+- Platform-wide lists start with their own name, such as `['projects']` or `['agents', 'settings']`.
 - Space data starts with `['project', projectId, …]`.
 - Intent detail starts with `['intent', projectId, intentId, …]`.
 - Workflow detail and compiled workflows start with `['workflow', workflowId, …]`.
@@ -30,7 +31,7 @@ await queryClient.fetchQuery(intentDetailQuery(projectId, intentId));
 await queryClient.prefetchQuery(intentDetailQuery(projectId, intentId));
 ```
 
-The shared helpers live in `lib/authoringQueries.ts` and `lib/intentEntry.ts`. Each one passes TanStack's `signal` to the HTTP call, so the request can be cancelled. HTTP calls stay in the domain service or the authenticated API client. A query must not call a service that itself reads through the same cache.
+The shared helpers live in `lib/settingsQueries.ts`, `lib/authoringQueries.ts`, and `lib/intentEntry.ts`. Each one passes TanStack's `signal` to the HTTP call, so the request can be cancelled. HTTP calls stay in the domain service or the authenticated API client. A query must not call a service that itself reads through the same cache.
 
 Read the standard result fields: `data`, `error`, `isPending`, `isFetching`, `isPlaceholderData`, `dataUpdatedAt`, and `refetch`.
 
@@ -74,7 +75,8 @@ Signing in after a session ended, or switching users, still reloads the whole pa
 Saves go through `afterWrite(write, ...prefixes)` in `lib/afterWrite.ts`. When the save finishes, it marks every key under each given prefix as out of date. It also restarts any read of those keys that started before the save, so whoever waits on that read gets the data after the save. Data a screen is showing reloads at once; other data reloads the next time it is needed.
 
 - Workflow saves refresh the workflow's keys (including its compiled views) and the workflow list.
-- Successful intent changes (create, cancel, delete, and so on) refresh the space's intent lists, including the lists filtered by status. They also re-read the spaces cache (`useProjectsCache`) that the sidebar and dashboard still read outside TanStack Query.
+- Agent settings and credential saves refresh the settings and credential views they change.
+- Successful intent changes (create, cancel, delete, and so on) refresh the space's intent lists, including the lists filtered by status. The spaces view behind the sidebar, the dashboard, and the command palette shows those lists without reloading them on its own, so it re-reads a list it shows as soon as that list is marked out of date.
 
 `afterWrite` refreshes even when the save fails, because the server may have applied the change before the error. Intent changes refresh only when they succeed. Keep this choice in the service, so every caller follows the same rule.
 
@@ -89,7 +91,8 @@ When the user is about to open a page, the app starts loading that page's code a
 - which code to load (the page is split into its own file and loaded on demand);
 - who may open it (for example platform admins only);
 - the data the page needs first, and data that can only be loaded once that first data is known;
-- whether the page is _heavy_ (large data, see below).
+- whether the page is _heavy_ (large data, see below);
+- the pages the user is likely to open next from it.
 
 The page and its prefetch use the same query helper, so they share one key and one request.
 
@@ -117,6 +120,10 @@ The intent graph and very large intents (cached detail over 512 KiB) are heavy. 
 
 Early-loaded data goes into the same cache, under the same memory limit, as any other data. There is no separate store for it.
 
+### Loading the likely next page
+
+`useIdleNext` waits until the current page has its first data. Then, while the browser is idle, it loads the pages the user is likely to open next and the rows the sidebar offers.
+
 The intent detail query starts loading the compiled workflow as soon as the detail arrives for a page that shows it. When the detail was only loaded early, the page's prefetch loads the compiled workflow itself. The intent page reads the shared detail, compiled workflow, and workflow detail queries; it only keeps the live transcript and artifact text of its own.
 
 Never load these early:
@@ -136,9 +143,13 @@ To reload data on a timer, set `refetchInterval` on the query that owns it. Leav
 
 `useVisiblePoll` is only for work that is not a query, such as catching up the transcript panes that are on screen. Do not add another timer to refresh an ordinary query.
 
-## Reading data without keeping it
+## Intent status from the cache
 
-`useQueryData(key)` reads what is already in the cache and re-renders when it changes. It does not send a request and does not keep the data in memory longer. Use it for small status views that should update when data arrives but should not hold on to it.
+`useQueryData(key)` reads what is already in the cache and re-renders when it changes. It does not send a request and does not keep the data in memory longer. Status pills use it: they update when an intent's detail arrives, and fall back to the list summary when the detail is freed.
+
+`useIntentStatus` uses the cached detail only when it is at least as recent as the list summary. So the sidebar shows the same status as the intent page, without keeping every visited intent in memory or sending a request per row.
+
+Filters and counts over a list read the same status through `useIntentStatusReader`, so “Needs your attention”, its count, the space badges and the live dot always agree with the pills.
 
 ## Checklist for changes
 
