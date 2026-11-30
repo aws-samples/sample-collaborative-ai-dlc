@@ -139,6 +139,7 @@ describe('Azure Repos', () => {
     const list = (...value) => response({ value });
     const head = { name: 'refs/heads/build', objectId: 'head-sha' };
     const base = { name: 'refs/heads/main', objectId: 'base-sha' };
+    const fork = { ...pr, pullRequestId: 9, forkSource: { repository: { id: 'fork' } } };
     const writes = (ctx) => ctx.fetchImpl.mock.calls.filter(([, opts]) => opts.method !== 'GET');
     const createRequest = [
       expect.stringMatching(/\/pullrequests\?/),
@@ -167,6 +168,7 @@ describe('Azure Repos', () => {
       const ctx = sequence(
         list(),
         response({ defaultBranch: 'refs/heads/trunk' }),
+        list({ ...fork, targetRefName: 'refs/heads/trunk' }),
         list({ ...pr, targetRefName: 'refs/heads/trunk' }),
         list(),
       );
@@ -180,6 +182,7 @@ describe('Azure Repos', () => {
         draft: true,
       });
       const [lookup] = lookups(ctx);
+      expect(lookups(ctx).map((url) => new URL(url).searchParams.get('$skip'))).toEqual(['0', '1']);
       expect(Object.fromEntries(new URL(lookup).searchParams)).toMatchObject({
         'searchCriteria.sourceRefName': 'refs/heads/build',
         'searchCriteria.targetRefName': 'refs/heads/trunk',
@@ -197,6 +200,24 @@ describe('Azure Repos', () => {
       });
       const [original] = lookups(ctx);
       expect(lookups(ctx)).toEqual([original, original]);
+      expect(writes(ctx)).toEqual([createRequest]);
+    });
+
+    it('creates a PR when the only match comes from a fork', async () => {
+      const ctx = sequence(
+        list(),
+        list(fork),
+        list(),
+        list(head),
+        list(base),
+        response({ aheadCount: 1 }),
+        response(pr),
+        list(),
+      );
+      await expect(provider.createPullRequest(ctx, repo, options)).resolves.toMatchObject({
+        existing: false,
+        prNumber: pr.pullRequestId,
+      });
       expect(writes(ctx)).toEqual([createRequest]);
     });
 

@@ -79,7 +79,7 @@ export const createGitHandler = (provider, routes, instance) => {
             redirectUri: redirectUri(),
           });
         } catch (error) {
-          if (instance && error.status === 502) throw error;
+          if (error.extra?.scope !== 'credential') throw error;
           await invalidateBindingsByCredentialRef(
             ddb,
             oauthCredentialRef(provider.id, item.userId, instance),

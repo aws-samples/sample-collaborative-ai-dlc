@@ -260,46 +260,57 @@ const patchPr = async (ctx, id, n, body) =>
   status(id, await json(ctx, pullUrl(id, n), { method: 'PATCH', body }));
 const setPullRequestDraft = (ctx, id, n, draft) => patchPr(ctx, id, n, { isDraft: draft });
 const reopenPullRequest = (ctx, id, n) => patchPr(ctx, id, n, { status: 'active' });
-const listPrPage = (ctx, id, query) => json(ctx, `${repoApi(id)}/pullrequests`, { query });
-async function listPullRequests(ctx, id, { sourceBranch, includeTerminal = true }) {
-  const out = [];
+async function* sameRepoPullRequests(ctx, id, { sourceBranch, targetBranch, status: prStatus }) {
   const seen = new Set();
   for (let skip = 0; ;) {
     const page = rows(
-      await listPrPage(ctx, id, {
-        'searchCriteria.sourceRefName': HEADS + sourceBranch,
-        'searchCriteria.status': includeTerminal ? 'all' : 'active',
-        $top: 100,
-        $skip: skip,
+      await json(ctx, `${repoApi(id)}/pullrequests`, {
+        query: {
+          'searchCriteria.sourceRefName': HEADS + sourceBranch,
+          ...(targetBranch && { 'searchCriteria.targetRefName': HEADS + targetBranch }),
+          'searchCriteria.status': prStatus,
+          $top: 100,
+          $skip: skip,
+        },
       }),
     );
-    if (!page.length) return out;
+    if (!page.length) return;
     for (const summary of page) {
       if (seen.has(summary.pullRequestId))
         throw new ProviderError(502, 'Repeated pull request in Azure DevOps listing');
       seen.add(summary.pullRequestId);
-      // The list API truncates descriptions to 400 characters. Ownership is
-      // established by the marker at the very end of the full description.
-      const p =
-        typeof summary.description === 'string' && summary.description.length < 400
-          ? summary
-          : await json(ctx, pullUrl(id, summary.pullRequestId));
-      out.push({ ...status(id, p), body: p.description ?? '' });
+      // Azure lists by target repository, including same-named branches in forks.
+      if (!summary.forkSource) yield summary;
     }
     skip += page.length;
   }
 }
+async function listPullRequests(ctx, id, { sourceBranch, includeTerminal = true }) {
+  const out = [];
+  const matches = sameRepoPullRequests(ctx, id, {
+    sourceBranch,
+    status: includeTerminal ? 'all' : 'active',
+  });
+  for await (const summary of matches) {
+    // The list API truncates descriptions to 400 characters. Ownership is
+    // established by the marker at the very end of the full description.
+    const p =
+      typeof summary.description === 'string' && summary.description.length < 400
+        ? summary
+        : await json(ctx, pullUrl(id, summary.pullRequestId));
+    out.push({ ...status(id, p), body: p.description ?? '' });
+  }
+  return out;
+}
 async function findPullRequest(ctx, id, { sourceBranch, targetBranch, state = 'open' }) {
-  const [p] = rows(
-    await listPrPage(ctx, id, {
-      'searchCriteria.sourceRefName': HEADS + sourceBranch,
-      ...(targetBranch && { 'searchCriteria.targetRefName': HEADS + targetBranch }),
-      'searchCriteria.status':
-        { open: 'active', merged: 'completed', closed: 'abandoned' }[state.toLowerCase()] || state,
-      $top: 1,
-    }),
-  );
-  return p ? status(id, p) : null;
+  const matches = sameRepoPullRequests(ctx, id, {
+    sourceBranch,
+    targetBranch,
+    status:
+      { open: 'active', merged: 'completed', closed: 'abandoned' }[state.toLowerCase()] || state,
+  });
+  for await (const p of matches) return status(id, p);
+  return null;
 }
 function description(body = '') {
   if (body.length <= 4000) return body;

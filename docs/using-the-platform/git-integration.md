@@ -154,7 +154,7 @@ Jira delivery comments require `write:jira-work`. For connections created before
 
 If an OAuth token or refresh token is revoked, every dependent space source-control binding is marked invalid. Reconnect the personal account, then have a Space Owner explicitly rebind the affected repositories. Removing the delegating member or uninstalling a GitHub App installation also invalidates dependent bindings.
 
-For GitLab, Bitbucket and Azure Repos, routine token expiry does **not** require reconnecting: their short-lived access tokens are refreshed automatically from the stored refresh token. A reconnect is only needed if that refresh token itself is revoked.
+For GitLab, Bitbucket and Azure Repos, the platform automatically refreshes expired access tokens. If Microsoft Entra requires you to sign in again or renew consent during an Azure Repos refresh, reconnect your personal account and have a Space Owner rebind the affected repositories.
 
 ## Migrating from legacy issue integration
 

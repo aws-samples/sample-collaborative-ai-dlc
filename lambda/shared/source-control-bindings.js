@@ -262,11 +262,9 @@ const invalidateBindingsByCredentialRef = async (ddb, credentialRef, reason, opt
   return bindings.length;
 };
 
-// Persist the invalidation an error calls for. A refused CodeCommit role takes
-// down every legacy per-user binding on the same (role, external ID) pair
-// (same credentialRef), across projects; anything else only the binding that
-// failed. Best-effort: callers are already on an error path and rethrow the
-// original error.
+// A credential-scoped failure invalidates every binding sharing that grant.
+// The same applies to a refused legacy CodeCommit (role, external ID) pair.
+// Repository-level failures affect only the binding that failed.
 //
 // A refused PLATFORM binding is the exception (issue #531): a broken platform
 // trust is the admin's doing, not the space owner's, so it invalidates nothing
@@ -276,12 +274,13 @@ const invalidateBindingsByCredentialRef = async (ddb, credentialRef, reason, opt
 const invalidateBindingsForError = async (ddb, binding, error, options = {}) => {
   const reason = invalidationReasonForError(error);
   if (!reason || !binding) return 0;
-  if (error?.code === 'ROLE_ASSUMPTION_DENIED') {
+  const roleDenied = error?.code === 'ROLE_ASSUMPTION_DENIED';
+  if (roleDenied) {
     const platformExternalId = process.env.CODECOMMIT_EXTERNAL_ID;
     if (platformExternalId && binding.externalId === platformExternalId) return 0;
-    if (binding.credentialRef) {
-      return invalidateBindingsByCredentialRef(ddb, binding.credentialRef, reason, options);
-    }
+  }
+  if (binding.credentialRef && (roleDenied || error?.extra?.scope === 'credential')) {
+    return invalidateBindingsByCredentialRef(ddb, binding.credentialRef, reason, options);
   }
   await markBindingInvalid(ddb, binding, reason, options);
   return 1;

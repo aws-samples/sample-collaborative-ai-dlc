@@ -22,8 +22,19 @@ async function exchange({ clientId, clientSecret, tenant, fetchImpl = fetch }, g
       ...grant,
     }),
   });
-  const data = await res.json();
-  if (!res.ok || !data.access_token)
+  const data = await res.json().catch(() => null);
+  if (!res.ok && grant.grant_type === 'refresh_token') {
+    if (['invalid_grant', 'interaction_required', 'consent_required'].includes(data?.error)) {
+      throw new ProviderError(400, 'Reconnect your Azure Repos account to renew access', {
+        code: 'CREDENTIAL_REFRESH_FAILED',
+        scope: 'credential',
+      });
+    }
+    // A rejected app secret or unavailable token endpoint affects the platform.
+    const status = res.status === 429 || res.status >= 500 ? res.status : 502;
+    throw new ProviderError(status, 'Microsoft Entra token refresh failed');
+  }
+  if (!res.ok || !data?.access_token)
     throw new ProviderError(res.ok ? 502 : res.status, 'Microsoft Entra token exchange failed');
   return {
     accessToken: data.access_token,
