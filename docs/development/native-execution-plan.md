@@ -425,7 +425,7 @@ Acceptance criteria:
 - [x] The setting names plugin sources under the rules of the source: at most 20, in the order given, the same reference once. Added by D58.
 - [x] A refused save writes nothing, not even the other fields of the same request. Added by PR 4.
 - [x] The space list, a v1 space and a save that does not send the setting are as before. The existing tests of the projects Lambda and of the space settings pass unmodified. Added by PR 4 for the rule "flag off means no change"; the one change with the flag off is the new field on the space detail response (D64).
-- [ ] Dev check: with the flag enabled, the General tab of the space settings shows the card. A source and a plugin can be saved and are still there after a reload. A member who is not an Owner sees them and cannot change them. With the flag removed, the card is gone.
+- [x] Dev check: with the flag enabled, the General tab of the space settings shows the card. A source and a plugin can be saved and are still there after a reload. A member who is not an Owner sees them and cannot change them. With the flag removed, the card is gone. Done by the plan owner on 2026-11-30 with this branch deployed to dev. The screenshots in pull request #950 show the card for an unset space, a plugin by URL, the repository list of a connected provider, and a saved source with a plugin.
 
 Verify: `npx vitest run --project=shared --project=projects`, `npm --prefix frontend test`, `npm --prefix frontend run build`. In dev, set the flag and open the space settings.
 
