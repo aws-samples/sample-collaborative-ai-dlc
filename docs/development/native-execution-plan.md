@@ -10,6 +10,7 @@ A member runs an intent with a methodology's own tooling ("native") instead of t
 
 - **Lives in the repository.** The document is committed with PR 1, at the bottom of the stack.
 - **Updated in every PR.** Each PR ticks the criteria it meets and records any change to a decision, a criterion or the order.
+- **Testing steps at the end.** A PR's section ends with the steps of the checks the plan owner makes by hand, and the handover ends with the same steps (D73).
 - **Details per PR.** Details are settled when a PR starts, so the pieces fit together. A decision made there is added to the decisions table.
 - **Risk accepted.** The checks under "Checks to do first" happen inside their PR, not before the work starts. A late surprise is an accepted risk.
 - **Nothing dropped silently.** Postponed work goes into "Open topics". Whoever works on a PR adds a topic as soon as one comes up.
@@ -122,6 +123,7 @@ Settled when a PR started, on the date given. "Plan owner" means the plan owner 
 | D70 | 5   | The image takes Bun 1.4.5, the newest release on 2026-11-30. AI-DLC names 1.4.4 as the minimum, and Bun describes 1.4.5 as a security release on top of 1.4.4.                                                                                                                                                                                                                                                                                                                                                                                                                                                      | Plan owner |
 | D71 | 5   | For PR 5: a rebase of the stack onto `main`, a force-push with lease of the rebased branches of PRs 1 to 4, commits as validated slices land, a push of PR 5's branch, and its pull request as a draft against PR 4's branch, added to the stack (D69). Asked again when the next PR starts.                                                                                                                                                                                                                                                                                                                        | Plan owner |
 | D72 | 5   | PR 5 stays in the stack, on top of PR 4. Its change to the image depends on none of PRs 1 to 4, and platform intents use the same Bun, so it could go to `main` on its own. In the stack, the fix for CVE-2026-111497 reaches `main` only after PRs 1 to 4. The plan document, which exists only in the stack, is updated in the same pull request.                                                                                                                                                                                                                                                                 | Plan owner |
+| D73 | 5   | The section of a PR ends with detailed testing steps for the checks the plan owner makes by hand, and the handover ends with the same steps. "Working on a PR" says what they contain. PR 5 is the first with them; the sections of PRs 1 to 4 stay as they are. Decided on 2026-11-30, after PR 5 was handed over.                                                                                                                                                                                                                                                                                                 | Plan owner |
 | D95 | 4   | The methodology setting has two layers. `lambda/shared/native-methodology.js` knows `id` and `settings`, and which rules belong to which id. The rules of the AI-DLC source stay in `lambda/shared/aidlc-source.js` and know nothing of the envelope. Only `aidlc` exists, so the envelope calls those rules directly; a second methodology adds its id and its rules there (D91). Taken on 2026-12-01, with the nesting.                                                                                                                                                                                           | Proposed   |
 | D96 | 4   | On a save, `id` left out means `aidlc`. Settings that are `null`, or that set nothing, mean the default of that methodology. The default methodology with its default settings removes the property, as `null` for the whole setting does. An unknown key of the envelope and an unknown id are refused, and the settings of an unknown id are not judged. The path of an issue in the settings starts with `settings.`. A response always carries `id`, and the settings with the default filled in.                                                                                                               | Proposed   |
 | D97 | 4   | Nothing is migrated, because `aidlcSource` and the property `aidlc_source` were never on `main`. A save that still sends `aidlcSource` is not refused: the field is ignored, as every unknown field of a space save is. A stored value that is an AI-DLC source without the methodology around it reads as invalid (D66). The space settings have a card for the methodology `aidlc` and show none for an id they do not know.                                                                                                                                                                                      | Proposed   |
@@ -264,8 +266,19 @@ One PR is worked on at a time, in the order of the sequence table. The checkout 
 4. **Do the PR's check first**, if "Checks to do first" lists one, and report the result before building on it.
 5. **Build** the PR's scope and nothing else.
 6. **Validate** as `AGENTS.md` and the PR's "Verify" line say.
-7. **Update this document.** Tick the criteria that are met, record what changed, and add every open topic that came up.
-8. **Hand over** to the plan owner: what ran, what passed, what is left. Commit, push and the pull request happen when the plan owner says so. The pull request is opened as a draft and added to the stack on GitHub, as "Branches" says.
+7. **Update this document.** Tick the criteria that are met, record what changed, add every open topic that came up, and write the testing steps at the end of the PR's section.
+8. **Hand over** to the plan owner: what ran, what passed, what is left. The handover ends with the testing steps. Commit, push and the pull request happen when the plan owner says so. The pull request is opened as a draft and added to the stack on GitHub, as "Branches" says.
+
+The testing steps cover every check that is left to the plan owner, the dev check among them. They can be followed without reading the rest of the section (D73):
+
+- **What to deploy.** The branch and the deploy commands, in their order. The handover also names the head commit.
+- **Every command.** Ready to paste, in the order to run it, from the repository root, without comments inside the command.
+- **What to expect.** For each step, what a command prints or what a page shows. Where it helps, what a failure looks like and what it means.
+- **In the browser.** The page, the actions, and the screenshots the pull request needs.
+- **Afterwards.** What to put back in dev, and what to send back so that the criteria can be ticked.
+- **Not run.** Which of the steps the session could not try itself.
+
+A PR without such a check says so in the same place.
 
 ## Sequence
 
@@ -525,7 +538,77 @@ Acceptance criteria:
 - [x] `terraform/tests/agentcore-image.tftest.hcl` passes.
 - [ ] Dev check: after a deploy of this branch, a command in a session of the core runtime answers 1.4.5 to `bun --version`, and `bunx --package typescript@6 tsc --version` and `bunx --bun eslint@10 --version` fetch and run their tools there. Added by PR 5. The deploy gives the runtime a new image, for platform intents as well.
 
-Verify: build the image for both architectures. `npx vitest run --project=agentcore` with the image's Bun version on `PATH`; without Bun the suite named above is skipped. `terraform -chdir=terraform test -filter=tests/agentcore-image.tftest.hcl`. In dev, run the commands of the dev check with `InvokeAgentRuntimeCommand`, as the dev check of PR 3 did.
+Verify: build the image for both architectures. `npx vitest run --project=agentcore` with the image's Bun version on `PATH`; without Bun the suite named above is skipped. `terraform -chdir=terraform test -filter=tests/agentcore-image.tftest.hcl`. In dev, run the commands of the dev check with `InvokeAgentRuntimeCommand`, as the dev check of PR 3 did; the testing steps give them.
+
+Testing steps for the dev check, the one check left to the plan owner (D73). Run them from the repository root, in a shell with AWS credentials for dev. None of them has run against AWS, because the session that built PR 5 has no access to dev. `in_session` is the function the dev check of PR 3 ran on 2026-11-29, with a timeout of 300 seconds in place of 60. On 2026-11-30 it was run against a local stand-in for the service, which showed the request it sends.
+
+1. **Plan.** Check out the branch and plan the deploy. `./scripts/deploy-frontend.sh dev` is not needed: PR 5 changes nothing in the frontend.
+
+   ```sh
+   git fetch origin
+   git switch feat/native-bun-version
+   git pull --ff-only
+   ./scripts/deploy-terraform.sh dev --phase plan
+   ```
+
+   Expect the image of the core runtime with a new tag, and the runtime changed in place to that image. Lambdas change as well where `main` has moved since the last deploy of dev. No storage resource is added or removed (D57). If the plan removes the file system, do not apply it: the storage variable is then not set for this plan, and the removal deletes every workspace (D55).
+
+2. **Before the apply.** Define the function that step 4 uses, and ask the running image for its Bun. The last line can be left out; it shows that the check tells the two images apart.
+
+   ```sh
+   RUNTIME_ARN="$(terraform -chdir=terraform output -raw agentcore_runtime_arn)"
+
+   in_session() {
+     RUNTIME_ARN="$RUNTIME_ARN" SESSION_ID="$1" SHELL_COMMAND="$2" node --input-type=module -e '
+       import { BedrockAgentCoreClient, InvokeAgentRuntimeCommandCommand } from "@aws-sdk/client-bedrock-agentcore";
+       const client = new BedrockAgentCoreClient({ region: process.env.RUNTIME_ARN.split(":")[3] });
+       const response = await client.send(new InvokeAgentRuntimeCommandCommand({
+         agentRuntimeArn: process.env.RUNTIME_ARN,
+         runtimeSessionId: process.env.SESSION_ID,
+         contentType: "application/json",
+         accept: "application/vnd.amazon.eventstream",
+         body: { command: process.env.SHELL_COMMAND, timeout: 300 },
+       }));
+       for await (const event of response.stream) console.log(JSON.stringify(event));
+     '
+   }
+
+   in_session "bun-check-$(uuidgen)" '/bin/sh -c "bun --version"'
+   ```
+
+   The first argument of `in_session` is a session id and the second a command. A call prints one line per event. Expect `{"chunk":{"contentDelta":{"stdout":"1.4.0\n"}}}` and then `{"chunk":{"contentStop":{"exitCode":0,"status":"COMPLETED"}}}`. The answer is 1.4.5 if dev already runs this branch. The first call of a new session took about 10 seconds on 2026-11-29.
+
+3. **Apply,** after the review of the plan. The apply builds the image and pushes it.
+
+   ```sh
+   ./scripts/deploy-terraform.sh dev --phase apply
+   ```
+
+4. **The check,** in a new session. A session that started before the apply can keep the old image.
+
+   ```sh
+   SESSION="bun-check-$(uuidgen)"
+   in_session "$SESSION" '/bin/sh -c "id; command -v bun; command -v bunx"'
+   in_session "$SESSION" '/bin/sh -c "bun --version"'
+   in_session "$SESSION" '/bin/sh -c "bunx --package typescript@6 tsc --version"'
+   in_session "$SESSION" '/bin/sh -c "bunx --bun eslint@10 --version"'
+   ```
+
+   Every call ends with `"exitCode":0,"status":"COMPLETED"`. Expect, in this order:
+   - `uid=1000(node)`, and one path each for `bun` and `bunx`.
+   - `1.4.5`.
+   - `Version 6.` and the rest of the version. It was `Version 6.0.3` in the amd64 image on 2026-11-30. Before it, `bunx` may report that it resolved and downloaded the package.
+   - `v10.` and the rest of the version. It was `v10.16.0` in the amd64 image on 2026-11-30.
+
+   What a failure means:
+   - **`1.4.0`:** the session runs the old image. Look whether the apply finished, and take a new session id.
+   - **An exit code other than 0 from `bunx`, with an error about the download:** the session does not reach the npm registry. The code sensors of platform intents fetch their tools the same way, so that is a finding about dev, not about Bun.
+   - **`"status":"TIMED_OUT"`:** the command took more than 300 seconds.
+   - **`AccessDeniedException`:** the credentials of the shell lack `bedrock-agentcore:InvokeAgentRuntimeCommand`.
+
+5. **A platform intent, if wanted.** It is not a criterion of PR 5. The new image runs platform intents as well. Where the workflow of an intent has the code sensors `linter` and `type-check`, a run in the UI shows them on the new Bun. Run to its end, the intent also answers the open criterion of PR 3, "A platform intent still runs end to end in dev after the apply".
+
+6. **Afterwards.** Nothing is put back. The sessions end on their own, and dev keeps the image of this branch until the next deploy. Send back the lines that steps 2 and 4 printed. Those of a passing run hold no secret and no account id; an error from AWS can name the runtime's ARN. The dev check is then ticked here and in pull request #953, and the pull request can leave draft (D69).
 
 ### PR 6: Sandbox scope for a workspace
 
