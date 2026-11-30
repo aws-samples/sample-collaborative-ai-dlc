@@ -318,6 +318,24 @@ test('every Lambda module log group expires its events', () => {
   assert.deepEqual(missing, [], 'Lambda modules without a log retention period');
 });
 
+test('VPC flow logs are opt-in and wired to the networking module', () => {
+  const variables = read('terraform/variables.tf');
+  assert.match(variables, /variable "enable_vpc_flow_logs" \{[^}]*\bdefault\s+= false\n/);
+  assert.match(
+    read('terraform/modules/networking/variables.tf'),
+    /variable "enable_vpc_flow_logs" \{[^}]*\bdefault\s+= false\n/,
+  );
+  assert.match(
+    moduleBlock(read('terraform/main.tf'), 'networking'),
+    /enable_vpc_flow_logs\s+= var\.enable_vpc_flow_logs/,
+  );
+  // New managed installations start from the example tfvars.
+  assert.match(
+    read('terraform/environments/dev.tfvars.example'),
+    /^enable_vpc_flow_logs\s+= false$/m,
+  );
+});
+
 test('optional WAF protects CloudFront, API Gateway, and Cognito', () => {
   const variables = read('terraform/variables.tf');
   assert.match(variables, /variable "enable_waf"[\s\S]*?default\s+= false/);

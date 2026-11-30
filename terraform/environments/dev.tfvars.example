@@ -29,9 +29,10 @@ lambda_vpc_scope = "required"
 # one, which keeps inbound internet traffic blocked.
 vpc_block_public_access_exclusion = false
 
-# VPC flow logs (all traffic) to CloudWatch Logs. Set to false when the account
-# already collects flow logs centrally.
-enable_vpc_flow_logs = true
+# VPC flow logs (all traffic) to CloudWatch Logs. Off by default: ingestion is
+# billed per GB and grows with the traffic. Leave false when the account already
+# collects flow logs centrally.
+enable_vpc_flow_logs = false
 
 # Optional AWS WAF protection for CloudFront, API Gateway, and Cognito.
 enable_waf = false
