@@ -53,16 +53,17 @@ arrow in the thread header returns to the thread list.
 
 ## Resolving a thread
 
-Any space member can resolve a thread (the action is fully audited — the
+Any space Owner or Member can resolve a thread (the action is fully audited — the
 resolver's name is shown in the thread header). When resolving you can record
 a **resolution summary** — the durable "what did we decide" — and optionally
 mark one message as the accepted outcome.
 
-Resolved threads can be reopened by any member.
+Resolved threads can be reopened by any Owner or Member. Viewers can read
+threads but not post, resolve, or reopen them.
 
 ## Moderation (redaction)
 
-Space **admins and owners** can redact any message from the message context
+Space **Owners** can redact any message from the message context
 menu. Redaction **replaces** the content with `[redacted by {name}]` — the
 original text is purged from the database while the audit trail (who redacted,
 when) is preserved.
@@ -72,12 +73,12 @@ clients that already rendered it.
 
 ## Roles at a glance
 
-| Action                                  | Member | Admin / Owner |
-| --------------------------------------- | ------ | ------------- |
-| View threads & messages, search         | ✓      | ✓             |
-| Post messages, mention, typing/presence | ✓      | ✓             |
-| Resolve / reopen (audited)              | ✓      | ✓             |
-| Redact a message                        | ✗      | ✓             |
+| Action                                  | Viewer | Member | Owner |
+| --------------------------------------- | ------ | ------ | ----- |
+| View threads & messages, search         | ✓      | ✓      | ✓     |
+| Post messages, mention, typing/presence | ✗      | ✓      | ✓     |
+| Resolve / reopen (audited)              | ✗      | ✓      | ✓     |
+| Redact a message                        | ✗      | ✗      | ✓     |
 
 Non-members get a 403 on everything, including realtime access.
 
