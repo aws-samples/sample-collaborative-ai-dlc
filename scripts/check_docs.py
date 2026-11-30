@@ -175,7 +175,16 @@ def raw_link_count(frontend: Path, site_url: str, repo_url: str) -> int:
 
 
 def built_page(site: Path, kind: str, target: str) -> Path:
-    """Where the generated HTML for a docs path or a published URL path lives."""
+    """Where the generated file for a docs path or a published URL path lives.
+
+    A URL path that names a file (`page/index.html`, `assets/logo.png`) must exist as
+    written; Zensical builds `page.md` as `page/index.html`, so `page.html` is a 404.
+    """
+    if kind == "url":
+        target = unquote(target)
+        named = site / target.lstrip("/")
+        if not target.endswith("/") and PurePosixPath(target).suffix and not (named / "index.html").is_file():
+            return named  # a file, or a directory page whose name has a dot (`guide/v1.2`)
     if kind == "md":
         stem = PurePosixPath(target).with_suffix("")
         target = "" if stem.as_posix() == "index" else stem.as_posix().removesuffix("/index")
@@ -194,16 +203,14 @@ def check_app_links(
     errors, cache, found = [], {}, 0
     for path, number, kind, target, anchor in app_links(frontend, site_url, repo_url):
         found += 1
-        if kind == "url" and PurePosixPath(target).suffix:
-            continue  # an asset, not a page
         where = f"{path.relative_to(root).as_posix()}:{number}"
         html_file = built_page(site, kind, target)
-        if not html_file.is_file():
+        if not html_file.resolve().is_relative_to(site.resolve()) or not html_file.is_file():
             errors.append(
                 f"{where}: the app links to docs page '{target}', which is not in the built "
                 "site. Restore the page or update the link; a URL the app shows must keep working."
             )
-        elif anchor and anchor not in page_ids(html_file, cache):
+        elif anchor and html_file.suffix.lower() == ".html" and anchor not in page_ids(html_file, cache):
             errors.append(
                 f"{where}: the app links to '{target}#{anchor}', but the built page has no "
                 "such anchor. Restore the heading or update the link."

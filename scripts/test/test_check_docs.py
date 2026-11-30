@@ -163,6 +163,10 @@ class AppLinkTests(Project):
                 "site/index.html": "<h1 id='home'>x</h1>",
                 "site/guide/page/index.html": self.PAGE,
                 "site/guide/index.html": "<h1 id='guide'>g</h1>",
+                "site/assets/logo.png": "png",
+                "site/assets/a b.png": "png",
+                "site/guide/v1.2/index.html": "<h1 id='v'>v</h1>",
+                "outside/index.html": "<h1>outside the site</h1>",
             },
         )
 
@@ -204,6 +208,32 @@ class AppLinkTests(Project):
             f"const c = '{SITE_URL}guide/page/#do%6Dains';\n"
         )
         self.assertEqual(self.links(source), [])
+
+    def test_explicit_html_pages_and_their_anchors_are_checked(self):
+        source = (
+            f'const a = "{SITE_URL}guide/page/index.html#domains";\n'
+            f"const b = '{SITE_URL}assets/logo.png#x';\n"
+            f"const c = '{SITE_URL}assets/a%20b.png';\n"
+            f"const d = '{SITE_URL}guide/v1.2';\n"
+        )
+        self.assertEqual(self.links(source), [])
+        (error,) = self.links(f'const a = "{SITE_URL}guide/page/index.html#gone";\n')
+        self.assertIn("guide/page/index.html#gone", error)
+        (error,) = self.links(f'const a = "{SITE_URL}using-the-platform/deleted.html";\n')
+        self.assertIn("using-the-platform/deleted.html", error)
+
+    def test_files_named_in_a_url_must_exist_in_the_site(self):
+        # Zensical builds page.md as page/index.html: page.html and page.md are 404s.
+        source = (
+            f"const a = '{SITE_URL}assets/gone.png';\n"
+            f"const b = '{SITE_URL}guide/page.html';\n"
+            f"const c = '{SITE_URL}guide/page.md';\n"
+            f"const d = '{SITE_URL}../outside/index.html';\n"
+        )
+        errors = self.links(source)
+        self.assertEqual(len(errors), 4, errors)
+        for line in range(1, 5):
+            self.assertTrue(any(f"Card.tsx:{line}:" in e for e in errors), (line, errors))
 
     def test_unrelated_paths_are_not_docs_links_when_urls_are_unset(self):
         write(self.root, {"zensical.toml": 'site_name = "t"\nnav = ["index.md"]\n'})
