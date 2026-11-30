@@ -109,6 +109,7 @@ module "dynamodb_kms_runtime_access" {
     source_control       = aws_iam_role.source_control.name
     trackers             = aws_iam_role.trackers.name
     users                = aws_iam_role.users.name
+    user_access_cleanup  = aws_iam_role.user_access_cleanup.name
     v2_orchestrator      = aws_iam_role.v2_orchestrator.name
     workflows            = aws_iam_role.workflows.name
   }
@@ -432,7 +433,7 @@ resource "aws_iam_role_policy_attachment" "cognito_reader_basic" {
 }
 
 resource "aws_iam_role_policy_attachment" "cognito_reader_vpc" {
-  count = local.all_lambdas_in_vpc ? 1 : 0
+  count = 1
 
   role       = aws_iam_role.cognito_reader.name
   policy_arn = "arn:${local.partition}:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
@@ -452,6 +453,7 @@ resource "aws_iam_role_policy" "cognito_reader" {
           "cognito-idp:AdminGetUser",
           "cognito-idp:AdminAddUserToGroup",
           "cognito-idp:AdminRemoveUserFromGroup",
+          "cognito-idp:AdminDeleteUser",
         ]
         Resource = var.cognito_user_pool_arn
       },
@@ -2810,16 +2812,18 @@ module "discussions_lambda" {
 
 locals {
   cognito_users_environment = {
-    AWS_SDK_UA_APP_ID           = var.aws_sdk_ua_app_id
-    POWERTOOLS_SERVICE_NAME     = local.powertools_service_name
-    POWERTOOLS_LOG_LEVEL        = var.powertools_log_level
-    POWERTOOLS_LOGGER_LOG_EVENT = tostring(var.powertools_log_event)
-    COGNITO_USER_POOL_ID        = var.cognito_user_pool_id
-    ENVIRONMENT                 = var.environment
-    CORS_ALLOWED_ORIGINS        = var.cors_allowed_origins
-    SSO_ROLE_CONFIG             = var.sso_role_config
-    ACCESS_TABLE                = var.access_table_name
-    AUDIT_TABLE                 = var.audit_table_name
+    NEPTUNE_ENDPOINT              = var.neptune_endpoint
+    SOURCE_CONTROL_BINDINGS_TABLE = var.source_control_bindings_table_name
+    AWS_SDK_UA_APP_ID             = var.aws_sdk_ua_app_id
+    POWERTOOLS_SERVICE_NAME       = local.powertools_service_name
+    POWERTOOLS_LOG_LEVEL          = var.powertools_log_level
+    POWERTOOLS_LOGGER_LOG_EVENT   = tostring(var.powertools_log_event)
+    COGNITO_USER_POOL_ID          = var.cognito_user_pool_id
+    ENVIRONMENT                   = var.environment
+    CORS_ALLOWED_ORIGINS          = var.cors_allowed_origins
+    SSO_ROLE_CONFIG               = var.sso_role_config
+    ACCESS_TABLE                  = var.access_table_name
+    AUDIT_TABLE                   = var.audit_table_name
   }
 }
 
@@ -2829,10 +2833,10 @@ module "cognito_users_lambda" {
   version = "~> 8.0"
 
   function_name = "${var.project_name}-cognito-users-${var.environment}"
-  description   = "Cognito user directory + platform-admin role management"
+  description   = "Cognito user directory, platform-admin roles and account deletion"
   handler       = "index.handler"
   runtime       = "nodejs24.x"
-  timeout       = 15
+  timeout       = 25
 
   source_path = [
     {
@@ -2850,12 +2854,20 @@ module "cognito_users_lambda" {
   create_role = false
   lambda_role = aws_iam_role.cognito_reader.arn
 
-  vpc_subnet_ids         = local.all_lambdas_in_vpc ? var.private_subnet_ids : null
-  vpc_security_group_ids = local.all_lambdas_in_vpc ? [aws_security_group.lambda.id] : null
+  vpc_subnet_ids         = var.private_subnet_ids
+  vpc_security_group_ids = [aws_security_group.lambda.id]
 
   environment_variables = local.cognito_users_environment
 
-  depends_on = [aws_iam_role_policy_attachment.cognito_reader_vpc]
+  depends_on = [
+    aws_iam_role_policy_attachment.cognito_reader_vpc,
+    aws_iam_role_policy.user_deletion,
+    module.dynamodb_kms_runtime_access,
+    # Membership writers must honor the deletion marker before deletion is enabled.
+    module.users_lambda,
+    module.projects_lambda,
+    terraform_data.sso_claims_recorder,
+  ]
 
   cloudwatch_logs_retention_in_days = var.environment == "prod" ? 30 : 7
 }
