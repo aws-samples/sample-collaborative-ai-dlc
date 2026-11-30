@@ -49,11 +49,11 @@ import runs; if you leave, the remaining files are shown when you return and can
 be retried manually. Previous error messages are not stored; missing files show
 as **not imported** until retried.
 
-| Tracker       | Attachment support                                                                                                                                                                                                                                                                                                                                                                                     |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| GitHub Issues | Uploaded files and images referenced in the description or comments, including older `/files/` URLs from the bound repository; links to another repository's uploads are skipped. Private images use temporary signed URLs from GitHub's rendered issue/comment content when available, including with GitHub App connections. Other files must be accessible with the project's connected credential. |
-| GitLab Issues | Project Markdown uploads (`/uploads/<secret>/<filename>`) in the description or comments, downloaded through the project's authenticated uploads API.                                                                                                                                                                                                                                                  |
-| Jira Cloud    | Native issue attachments, including files embedded in the description or comments, using the Jira account delegated to the binding. Jira does not identify the originating comment in its attachment list.                                                                                                                                                                                             |
+| Tracker       | Attachment support                                                                                                                                                                                                                                                                                                                                                                                   |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GitHub Issues | Uploaded files and images referenced in the description or comments, including older `/files/` URLs from the bound repository; links to another repository's uploads are skipped. Private images use temporary signed URLs from GitHub's rendered issue/comment content when available, including with GitHub App connections. Other files must be accessible with the space's connected credential. |
+| GitLab Issues | Project Markdown uploads (`/uploads/<secret>/<filename>`) in the description or comments, downloaded through the project's authenticated uploads API.                                                                                                                                                                                                                                                |
+| Jira Cloud    | Native issue attachments, including files embedded in the description or comments, using the Jira account delegated to the binding. Jira does not identify the originating comment in its attachment list.                                                                                                                                                                                           |
 
 Links to arbitrary external storage are not downloaded. Links to supported file
 formats outside GitHub's and GitLab's upload locations are shown as skipped;
@@ -212,7 +212,7 @@ The stage grid shows the stages of the selected scope. Deselect stages you don't
 
 ### Output language
 
-The space's [output language](projects.md#agent) is snapshotted onto the draft and can be overridden here with another BCP 47 tag, or cleared for the default behaviour. The choice is collaborative like the scope, applies to agent prose only (artifacts, questions, summaries, review findings — code and commit messages stay in English), and locks when the intent starts. Changing the space setting later does not affect this intent.
+The space's [output language](projects.md#agent) is snapshotted onto the draft and can be overridden here: pick a language from the list, choose **Other** to enter any other BCP 47 tag, or pick **Default (not set)** for the default behaviour. The choice is collaborative like the scope, applies to agent prose only (artifacts, questions, summaries, review findings — code and commit messages stay in English), and locks when the intent starts. Changing the space setting later does not affect this intent.
 
 ### Start the intent
 
@@ -246,4 +246,4 @@ Running intents export their latest completed workflow checkpoint, so work from 
 
 The space page lists all intents with live status (Running, Waiting for input, Completed, Failed), created/updated timestamps, and sorting. The global dashboard surfaces each space's latest intent and floats spaces with active work to the top.
 
-Owners and admins can delete non-running intents from the list; deletion removes the intent's artifacts, process history, and discussions.
+Space Owners can delete non-running intents from the list; deletion removes the intent's artifacts, process history, and discussions.

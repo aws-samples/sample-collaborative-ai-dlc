@@ -34,6 +34,7 @@ import { ConfigStatusBadge } from '@/components/settings/ConfigStatusBadge';
 import { SaveStatusButton, type SaveResult } from '@/components/settings/SaveStatusButton';
 import { CustomMcpServersSection } from '@/components/settings/CustomMcpServersSection';
 import { CustomRulesSection } from '@/components/settings/CustomRulesSection';
+import { ConversationLanguageField } from '@/components/ConversationLanguageField';
 import { TierModelsSection, canonicalTierModels } from '@/components/settings/TierModelsSection';
 import { UnpricedModelNote } from '@/components/settings/UnpricedModelNote';
 import { CachedModelListNote } from '@/components/settings/CachedModelListNote';
@@ -97,18 +98,23 @@ export function AgentTab({ project, canEdit, onProjectUpdated }: Props) {
   const [modelsResult, setModelsResult] = useState<SaveResult>(null);
   const [modelsError, setModelsError] = useState<string | null>(null);
 
-  // Output language for agent prose (#784). Edited as a raw BCP 47 tag with a
-  // live display-name preview; the backend re-resolves and stores the names.
+  // Output language for agent prose (#784), chosen in the shared picker (a
+  // listed language or any other BCP 47 tag); the backend re-resolves and
+  // stores the names.
   const [editLanguageTag, setEditLanguageTag] = useState(project.conversationLanguage?.tag ?? '');
   const [savingLanguage, setSavingLanguage] = useState(false);
   const [languageResult, setLanguageResult] = useState<SaveResult>(null);
   const [languageError, setLanguageError] = useState<string | null>(null);
+  // The picker's Other field holds a tag that failed validation: saving now
+  // would store the previous tag instead.
+  const [languageInvalid, setLanguageInvalid] = useState(false);
   // Resync when the component survives a project switch — the only state here
   // snapshotted from the project prop rather than read in render.
   useEffect(() => {
     setEditLanguageTag(project.conversationLanguage?.tag ?? '');
     setLanguageResult(null);
     setLanguageError(null);
+    setLanguageInvalid(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project.id]);
 
@@ -275,6 +281,11 @@ export function AgentTab({ project, canEdit, onProjectUpdated }: Props) {
   };
 
   const saveLanguage = async () => {
+    if (languageInvalid) {
+      setLanguageError('Enter a valid language tag before saving');
+      setLanguageResult('error');
+      return;
+    }
     const resolved = resolveConversationLanguage(editLanguageTag);
     if ('error' in resolved) {
       setLanguageError(resolved.error);
@@ -577,26 +588,26 @@ export function AgentTab({ project, canEdit, onProjectUpdated }: Props) {
       <SettingsCard
         icon={<Languages />}
         title="Output Language"
-        description="The language agents use for artifacts, questions, summaries and review findings. Code, identifiers and commit messages stay in English. Leave empty for the default (English)."
+        description="The language agents use for artifacts, questions, summaries and review findings. Code, identifiers and commit messages stay in English. Default (not set) keeps the current behaviour."
       >
         {canEdit ? (
-          <div className="space-y-2">
-            <div className="flex items-end gap-3">
-              <div className="flex-1 space-y-1.5">
-                <Label htmlFor="conversation-language" className="text-xs">
-                  BCP 47 language tag
-                </Label>
-                <Input
-                  id="conversation-language"
-                  placeholder='e.g. "ko", "ja", "pt-BR" — empty for unset'
-                  value={editLanguageTag}
-                  onChange={(e) => {
-                    setEditLanguageTag(e.target.value);
-                    setLanguageResult(null);
-                    setLanguageError(null);
-                  }}
-                />
-              </div>
+          <div className="flex items-start gap-3">
+            <div className="flex-1">
+              <ConversationLanguageField
+                key={project.id}
+                id="conversation-language"
+                label="Language"
+                value={editLanguageTag || null}
+                note="Applies to intents created after saving."
+                onInvalidChange={setLanguageInvalid}
+                onChange={(tag) => {
+                  setEditLanguageTag(tag ?? '');
+                  setLanguageResult(null);
+                  setLanguageError(null);
+                }}
+              />
+            </div>
+            <div className="pt-6">
               <SaveStatusButton
                 onClick={saveLanguage}
                 saving={savingLanguage}
@@ -605,20 +616,6 @@ export function AgentTab({ project, canEdit, onProjectUpdated }: Props) {
                 errorMessage={languageError}
               />
             </div>
-            {(() => {
-              const resolved = resolveConversationLanguage(editLanguageTag);
-              if ('error' in resolved) {
-                return <p className="text-xs text-destructive">{resolved.error}</p>;
-              }
-              const label = conversationLanguageLabel(resolved.value);
-              return (
-                <p className="text-xs text-muted-foreground">
-                  {label
-                    ? `Agents will write prose in ${label}. Applies to intents created after saving.`
-                    : 'Not set — agents keep the current behaviour.'}
-                </p>
-              );
-            })()}
           </div>
         ) : (
           <p className="text-sm text-muted-foreground">

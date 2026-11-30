@@ -146,7 +146,7 @@ revision.
 | `PullRequest`       | Intent        | Final intent-level pull request.                                                                                              |
 | `UnitPullRequest`   | Intent/unit   | Pull request produced by an individual construction lane.                                                                     |
 | `TeamKnowledge`     | Project       | Reusable knowledge injected into relevant agent runs.                                                                         |
-| `LearningRule`      | Project       | Reusable team or project learning guardrail.                                                                                  |
+| `LearningRule`      | Project       | Reusable team or space learning guardrail.                                                                                    |
 
 A checkpoint gate (summary confirmation, plan approval) is a `Question` too:
 the gate is mirrored when it is raised, and Discuss rebuilds a missing vertex
