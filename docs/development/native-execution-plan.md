@@ -537,11 +537,11 @@ Acceptance criteria:
 - [x] The existing code sensors that use `bunx` still pass their tests. With Bun 1.4.5 on `PATH`, the 5 tests of `sensor-runner-script.test.js` pass, as they do with 1.4.0; without Bun they are skipped (T33). The three type-check tests need a working `bunx`. The two linter tests accept a missing ESLint, so they prove less. In the image, the type-check and linter fixtures, `bunx tsc`, `bunx --package typescript@6 tsc`, `bunx eslint@10` and `bunx --bun eslint@10` give the same output and exit codes on 1.4.0 and on 1.4.5.
 - [x] `terraform/tests/agentcore-image.tftest.hcl` passes.
 - [x] Dev check: after a deploy of this branch, a command in a session of the core runtime answers 1.4.5 to `bun --version`. Added by PR 5, and split from the next criterion on 2026-11-30. Done by the plan owner on 2026-11-30 with this branch deployed to dev: in a new session, `bun --version` printed `1.4.5` and ended with exit code 0 and status `COMPLETED`. The deploy gives the runtime a new image, for platform intents as well.
-- [ ] Dev check: in a session of the core runtime, `bunx --package typescript@6 tsc --version` and `bunx --bun eslint@10 --version` fetch and run their tools. Added by PR 5. Not run on 2026-11-30. They are the last two commands of step 4 below.
+- [x] Dev check: in a session of the core runtime, `bunx --package typescript@6 tsc --version` and `bunx --bun eslint@10 --version` fetch and run their tools. Added by PR 5. Done by the plan owner on 2026-11-30 with this branch deployed to dev, in one new session. Both commands resolved and downloaded their packages and ended with exit code 0 and status `COMPLETED`. The first printed `Version 6.0.3`, the second `v10.16.0`.
 
 Verify: build the image for both architectures. `npx vitest run --project=agentcore` with the image's Bun version on `PATH`; without Bun the suite named above is skipped. `terraform -chdir=terraform test -filter=tests/agentcore-image.tftest.hcl`. In dev, run the commands of the dev check with `InvokeAgentRuntimeCommand`, as the dev check of PR 3 did; the testing steps give them.
 
-Testing steps for the dev checks, which are the checks left to the plan owner (D73). Run them from the repository root, in a shell with AWS credentials for dev. The session that built PR 5 has no access to dev, so the plan owner runs them. `in_session` is the function the dev check of PR 3 ran on 2026-11-29, with a timeout of 300 seconds in place of 60. On 2026-11-30 the plan owner ran the call of step 2 in dev, which already had this branch deployed, and it answered 1.4.5. That ticks the first dev check. The `bunx` commands of step 4 have not run in dev.
+Testing steps for the dev checks, which are the checks left to the plan owner (D73). Run them from the repository root, in a shell with AWS credentials for dev. The session that built PR 5 has no access to dev, so the plan owner runs them. `in_session` is the function the dev check of PR 3 ran on 2026-11-29, with a timeout of 300 seconds in place of 60. On 2026-11-30 the plan owner ran them in dev, which already had this branch deployed: the call of step 2, which answered 1.4.5, and the two `bunx` commands of step 4. Both dev checks are ticked. The first command of step 4 and step 5 were not run. The steps stay here for a later deploy.
 
 1. **Plan.** Check out the branch and plan the deploy. `./scripts/deploy-frontend.sh dev` is not needed: PR 5 changes nothing in the frontend.
 
@@ -598,8 +598,8 @@ Testing steps for the dev checks, which are the checks left to the plan owner (D
    Every call ends with `"exitCode":0,"status":"COMPLETED"`. Expect, in this order:
    - `uid=1000(node)`, and one path each for `bun` and `bunx`.
    - `1.4.5`.
-   - `Version 6.` and the rest of the version. It was `Version 6.0.3` in the amd64 image on 2026-11-30. Before it, `bunx` may report that it resolved and downloaded the package.
-   - `v10.` and the rest of the version. It was `v10.16.0` in the amd64 image on 2026-11-30.
+   - `Version 6.` and the rest of the version. It was `Version 6.0.3` on 2026-11-30, in the amd64 image and in dev. Before it, `bunx` reports on `stderr` that it resolved and downloaded the package, when the package is not in its cache.
+   - `v10.` and the rest of the version. It was `v10.16.0` on 2026-11-30, in the amd64 image and in dev.
 
    What a failure means:
    - **`1.4.0`:** the session runs the old image. Look whether the apply finished, and take a new session id.
