@@ -29,10 +29,24 @@ describe('commonConversationLanguages', () => {
   });
 
   it('names each language in English and in itself', () => {
-    expect(commonConversationLanguages()).toContainEqual({
-      tag: 'pt-BR',
-      label: 'Brazilian Portuguese — português (Brasil)',
-    });
     expect(commonConversationLanguages()).toContainEqual({ tag: 'en', label: 'English' });
+    expect(commonConversationLanguages()).toContainEqual({ tag: 'ko', label: 'Korean — 한국어' });
+  });
+
+  it('keeps the variants of a language together, with the variant in the native name', () => {
+    const languages = commonConversationLanguages();
+    const labelOf = (tag: string) => languages.find((l) => l.tag === tag)?.label;
+    expect(labelOf('pt-BR')).toBe('Portuguese — português (Brasil)');
+    expect(labelOf('pt-PT')).toBe('Portuguese — português (Portugal)');
+    expect(labelOf('es')).toBe('Spanish — español');
+    expect(labelOf('es-419')).toMatch(/^Spanish — español \(/);
+    expect(labelOf('zh-Hans')).toMatch(/^Chinese — /);
+    expect(labelOf('zh-Hant')).toMatch(/^Chinese — /);
+    const labels = languages.map((l) => l.label);
+    const index = (tag: string) => labels.indexOf(labelOf(tag)!);
+    expect(Math.abs(index('pt-BR') - index('pt-PT'))).toBe(1);
+    expect(
+      labels.some((l) => /^(Brazilian|European|Latin American|Simplified|Traditional)/.test(l)),
+    ).toBe(false);
   });
 });
