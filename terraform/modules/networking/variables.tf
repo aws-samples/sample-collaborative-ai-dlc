@@ -23,7 +23,7 @@ variable "vpc_block_public_access_exclusion" {
 variable "enable_vpc_flow_logs" {
   description = "Publish flow logs for all VPC traffic to a CloudWatch Logs group"
   type        = bool
-  default     = true
+  default     = false
 }
 
 variable "iam_role_path" {

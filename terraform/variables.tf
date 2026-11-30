@@ -124,9 +124,9 @@ variable "vpc_block_public_access_exclusion" {
 }
 
 variable "enable_vpc_flow_logs" {
-  description = "Publish flow logs for all VPC traffic to a CloudWatch Logs group (7-day retention, 30 in prod). Disable when the account already collects flow logs centrally."
+  description = "Publish flow logs for all VPC traffic to a CloudWatch Logs group (7-day retention, 30 in prod). Off by default: log ingestion adds cost proportional to the traffic, and some accounts already collect flow logs centrally."
   type        = bool
-  default     = true
+  default     = false
 }
 
 variable "bedrock_model" {

@@ -132,6 +132,18 @@ Set `api_access_log_identity = true` to add two fields from the Cognito authoriz
 
 The default is `null`: enabled when `environment` is `prod`, disabled otherwise, so updating an existing `prod` deployment starts recording `sub`. Set it to `false` to keep the previous format. The flag never adds email addresses, usernames or tokens. The log group uses CloudWatch Logs default encryption, and any principal allowed to read CloudWatch Logs in the account can read it: restrict that access and apply your personal-data retention rules to it.
 
+### VPC flow logs
+
+VPC flow logs are optional and disabled by default. To publish flow logs for all VPC traffic (accepted and rejected) to the CloudWatch Logs group `/aws/vpc/<project_name>-flow-logs-<environment>`, set:
+
+```hcl
+enable_vpc_flow_logs = true
+```
+
+For a managed installation, add it to the environment `.tfvars` file and deploy it with `update --reapply`, as described above.
+
+The log group keeps records for 7 days (30 in `prod`). CloudWatch Logs bills the ingestion per GB and the stored records until they expire, and the volume grows with the number of flows: a lightly used test deployment produced about 0.08 GB per day, and busier deployments produce more. Review [CloudWatch pricing](https://aws.amazon.com/cloudwatch/pricing/) (vended logs) before enabling it. Leave it disabled when the account already collects flow logs centrally. Setting it back to `false` removes the flow log, its delivery role and its log group, including the records already delivered.
+
 ### Custom domain
 
 Entirely optional. Without it the application is served on the CloudFront-assigned `*.cloudfront.net` domain, which needs no certificate and no DNS.
