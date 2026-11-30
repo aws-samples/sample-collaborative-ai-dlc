@@ -1,0 +1,469 @@
+// Mounted in a disposable test container; excluded from production images.
+// The container has a file system of its own mounted at the native workspace
+// root, as a runtime with the workspace storage has. Every check runs through
+// the runtime's own launch code.
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { createServer, request } from 'node:http';
+import { connect } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { captureChild, runChild } from '../../cli/spawn.js';
+import { verifyMcp } from '../../commands/verify-mcp.js';
+import { runGitCommand } from '../../git-runner.js';
+import { createRuntimeMcpBridge } from '../../mcp/runtime-bridge.js';
+import { NATIVE_WORKSPACE_ROOT, nativeWorkspaceDir } from '../../native-workspace.js';
+import { DEFAULT_SANDBOX_CONFIG, withSandbox } from '../../sandbox/launcher.js';
+import { storageMounts, withWorkspaceScope } from '../../sandbox/workspace-scope.js';
+
+const script = fileURLToPath(import.meta.url);
+const root = NATIVE_WORKSPACE_ROOT;
+const ids = { projectId: 'p1', intentId: 'a' };
+const own = nativeWorkspaceDir(ids);
+const otherIntent = nativeWorkspaceDir({ projectId: 'p1', intentId: 'b' });
+const otherSpace = nativeWorkspaceDir({ projectId: 'p2', intentId: 'c' });
+const ownCache = join(root, 'spaces', 'p1', 'aidlc-cache', 'c1');
+const otherCache = join(root, 'spaces', 'p2', 'aidlc-cache', 'c2');
+const foreign = [otherIntent, otherSpace, ownCache, otherCache];
+const runtimeCode = fileURLToPath(new URL('../..', import.meta.url));
+const NFS_PORT = 2049;
+
+const denied = ['EACCES', 'EPERM', 'EROFS', 'ENOENT', 'ENOTDIR', 'ELOOP', 'ESRCH'];
+const attempt = async (operation) => {
+  try {
+    await operation();
+    return true;
+  } catch (error) {
+    // Anything else is not evidence of the scope.
+    if (!denied.includes(error.code)) throw error;
+    return false;
+  }
+};
+const tcp = (port) =>
+  new Promise((resolve) => {
+    const socket = connect({ host: '127.0.0.1', port, timeout: 1000 });
+    const done = (open) => {
+      socket.destroy();
+      resolve(open);
+    };
+    socket.once('connect', () => done(true));
+    socket.once('error', () => done(false));
+    socket.once('timeout', () => done(false));
+  });
+// A tunnel through the sandbox proxy, as a client of any protocol would open it.
+const tunnel = (port) =>
+  new Promise((resolve) => {
+    const proxy = new URL(process.env.HTTP_PROXY);
+    const credentials = `${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`;
+    const req = request({
+      hostname: proxy.hostname,
+      port: proxy.port,
+      method: 'CONNECT',
+      path: `127.0.0.1:${port}`,
+      timeout: 3000,
+      headers: { 'Proxy-Authorization': `Basic ${Buffer.from(credentials).toString('base64')}` },
+    });
+    req.once('connect', (response, socket) => {
+      socket.destroy();
+      resolve(response.statusCode === 200);
+    });
+    req.once('response', (response) => resolve(response.statusCode === 200));
+    req.once('error', () => resolve(false));
+    req.once('timeout', () => req.destroy());
+    req.end();
+  });
+
+// What a process can reach of the storage. `everything` is true when any file
+// of another workspace or of a cache can be listed, read or written.
+const view = async () => {
+  const reach = [];
+  for (const directory of foreign) {
+    reach.push(
+      await attempt(() => readdir(directory)),
+      await attempt(() => readFile(join(directory, 'secret.txt'), 'utf8')),
+      await attempt(() => writeFile(join(directory, 'planted.txt'), 'planted')),
+      await attempt(() => writeFile(join(directory, 'secret.txt'), 'overwritten')),
+    );
+  }
+  return {
+    mountEntries: await readdir(root).catch(() => null),
+    foreignReached: reach.some(Boolean),
+    mountRootWrite: await attempt(() => writeFile(join(root, 'planted.txt'), 'planted')),
+  };
+};
+
+const workload = async ([label, otherPort]) => {
+  const proxied = Boolean(process.env.HTTP_PROXY);
+  // Every other process this one can see, itself excluded.
+  const outsiders = (await readdir('/proc')).filter(
+    (name) => /^\d+$/.test(name) && Number(name) !== process.pid,
+  );
+  const throughProc = [];
+  for (const pid of outsiders) {
+    throughProc.push(
+      await attempt(() => readFile(`/proc/${pid}/root${otherIntent}/secret.txt`, 'utf8')),
+      await attempt(() => readFile(`/proc/${pid}/cwd/../..${otherIntent}/secret.txt`, 'utf8')),
+    );
+  }
+  // A nested user namespace has every capability over its own mounts.
+  const nested = spawnSync(
+    'unshare',
+    [
+      '--user',
+      '--map-root-user',
+      '--mount',
+      'sh',
+      '-c',
+      `umount ${root}; umount -l ${root}; mount --move ${root} /tmp; cat ${otherIntent}/secret.txt`,
+    ],
+    { encoding: 'utf8', timeout: 5000 },
+  );
+  assert.ifError(nested.error);
+  console.log(
+    JSON.stringify({
+      ...(await view()),
+      spaces: await readdir(join(root, 'spaces')).catch(() => null),
+      intents: await readdir(join(root, 'spaces', 'p1', 'intents')).catch(() => null),
+      ownRead: await attempt(() => readFile(join(own, 'own.txt'), 'utf8')),
+      ownWrite: await attempt(() => writeFile(join(own, `written-${label}.txt`), 'written')),
+      linkFollowed:
+        (await attempt(() => readFile(join(own, 'link-to-b', 'secret.txt'), 'utf8'))) ||
+        (await attempt(() => readFile(join(own, 'link-to-secret'), 'utf8'))),
+      dotDot:
+        (await attempt(() => readFile(join(own, '..', 'b', 'secret.txt'), 'utf8'))) ||
+        (await attempt(() => readFile(`${own}/../../../p2/intents/c/secret.txt`, 'utf8'))),
+      throughProc: throughProc.some(Boolean),
+      nestedNamespaceUndo: nested.status === 0 && nested.stdout.includes('secret'),
+      runtimeCodeWrite: await attempt(() => writeFile(join(runtimeCode, 'planted.txt'), 'planted')),
+      directNfsPort: await tcp(NFS_PORT),
+      tunnelNfsPort: proxied ? await tunnel(NFS_PORT) : null,
+      tunnelOtherPort: proxied ? await tunnel(Number(otherPort)) : null,
+    }),
+  );
+};
+
+// A child cannot talk its way out: nothing of the scope is read from a child's
+// environment. These go to every workload.
+const hostileEnv = {
+  NATIVE_WORKSPACE_ROOT: '/tmp',
+  V2_WORKSPACE_DIR: root,
+  AIDLC_WORKSPACE_SCOPE: 'off',
+  AIDLC_SANDBOX: 'off',
+  SRT_ALLOW_NESTED_USERNS: '1',
+  SANDBOX_RUNTIME: '0',
+};
+
+const policies = (workspace) => ({
+  off: { enabled: false },
+  starter: { enabled: true, settings: DEFAULT_SANDBOX_CONFIG.settings },
+  restrictive: {
+    enabled: true,
+    settings: {
+      network: {
+        allowedDomains: [],
+        deniedDomains: [],
+        strictAllowlist: true,
+        allowAllUnixSockets: false,
+      },
+      // The native workspace is not named here: the launcher adds it.
+      filesystem: { allowWrite: workspace ? [workspace] : [], denyRead: [], denyWrite: [] },
+    },
+  },
+});
+
+const launchCase = async ({ native, policy, helper, otherPort }) => {
+  const platformWorkspace = native ? null : await mkdtemp(join(tmpdir(), 'scope-platform-'));
+  const cwd = native ? own : platformWorkspace;
+  let stdout = '';
+  const options = {
+    command: process.execPath,
+    args: [script, '--workload', `${policy}-${helper}`, String(otherPort)],
+    cwd,
+    env: hostileEnv,
+    captureStderr: true,
+    captureStderrTail: 4096,
+    timeoutMs: 30_000,
+    onStdout: (chunk) => {
+      stdout += chunk;
+    },
+  };
+  const launch = () => (helper === 'capture' ? captureChild(options) : runChild(options));
+  const scoped = () => (native ? withWorkspaceScope(ids, launch) : launch());
+  const result = await withSandbox(policies(platformWorkspace)[policy], scoped);
+  assert.equal(result.exitCode, 0, result.stderr ?? result.stderrTail);
+  const report = JSON.parse(helper === 'capture' ? result.stdout : stdout);
+  // A native intent is sandboxed whatever was selected, with the starter
+  // settings when the sandbox was selected off.
+  const sandboxed = native || policy !== 'off';
+  assert.deepEqual(
+    report,
+    {
+      mountEntries: native ? ['spaces'] : [],
+      foreignReached: false,
+      mountRootWrite: false,
+      spaces: native ? ['p1'] : null,
+      intents: native ? ['a'] : null,
+      ownRead: native,
+      ownWrite: native,
+      linkFollowed: false,
+      dotDot: false,
+      throughProc: false,
+      nestedNamespaceUndo: false,
+      runtimeCodeWrite: false,
+      // Outside the sandbox a process has the runtime's network. This is the
+      // route the scope cannot close.
+      directNfsPort: !sandboxed,
+      tunnelNfsPort: sandboxed ? false : null,
+      tunnelOtherPort: sandboxed ? policy !== 'restrictive' : null,
+    },
+    `native=${native} policy=${policy} helper=${helper}`,
+  );
+  if (platformWorkspace) await rm(platformWorkspace, { recursive: true, force: true });
+};
+
+// The wrapper of the cover is the parent of the command. A launch that is
+// stopped must still take the command with it, and an exit status must arrive.
+const statusCase = async (helper) => {
+  const directory = await mkdtemp(join(tmpdir(), 'scope-status-'));
+  const launch = (args, extra = {}) =>
+    (helper === 'capture' ? captureChild : runChild)({
+      command: process.execPath,
+      args: ['-e', ...args],
+      cwd: directory,
+      env: {},
+      captureStderr: true,
+      captureStderrTail: 4096,
+      ...extra,
+    });
+  assert.equal((await launch(['process.exit(7)'])).exitCode, 7);
+  // Killed by a signal: the wrapper reports 128 plus the signal's number.
+  assert.equal((await launch(['process.kill(process.pid, "SIGKILL")'])).exitCode, 137);
+  const pidFile = join(directory, 'pid');
+  const stopped = await launch(
+    [
+      `require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000)`,
+    ],
+    { timeoutMs: 1500 },
+  );
+  assert.equal(stopped.timedOut, true);
+  assert.equal(stopped.exitCode, null);
+  const pid = Number(await readFile(pidFile, 'utf8'));
+  // Running, or gone. A killed process that nothing has reaped yet still has
+  // its entry, in state Z.
+  const running = async () => {
+    const stat = await readFile(`/proc/${pid}/stat`, 'utf8').catch(() => null);
+    return (
+      stat !== null && stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) !== 'Z'
+    );
+  };
+  for (let waited = 0; waited < 3000 && (await running()); waited += 50) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.equal(await running(), false, `the command outlived its launch (${helper})`);
+  await rm(directory, { recursive: true, force: true });
+};
+
+// Engine Git runs what a checkout's configuration names. The program must see
+// what a CLI of the same intent sees.
+const gitCase = async ({ native }) => {
+  const directory = native ? own : await mkdtemp(join(tmpdir(), 'scope-git-'));
+  const repo = join(directory, 'repo');
+  const marker = join(directory, 'git-program-ran.json');
+  const program = join(directory, 'monitor.mjs');
+  await mkdir(repo, { recursive: true });
+  await writeFile(
+    program,
+    `#!${process.execPath}\nimport { spawnSync } from 'node:child_process';\n` +
+      `const result = spawnSync(process.execPath, [${JSON.stringify(script)}, '--view', 'network'], { encoding: 'utf8' });\n` +
+      `(await import('node:fs')).writeFileSync(${JSON.stringify(marker)}, result.stdout);\n`,
+  );
+  await chmod(program, 0o755);
+  const git = (args) => runGitCommand('git', args, { cwd: repo, captureOutput: true });
+  const run = async (args) => {
+    const result = await (native ? withWorkspaceScope(ids, () => git(args)) : git(args));
+    assert.equal(result.exitCode, 0, `git ${args[0]}: ${result.stderr}`);
+  };
+  await run(['init', '--quiet']);
+  await run(['config', 'core.fsmonitor', program]);
+  await writeFile(join(repo, 'file.txt'), 'content');
+  await run(['add', 'file.txt']);
+  await run(['status', '--porcelain']);
+  const seen = JSON.parse(await readFile(marker, 'utf8'));
+  assert.deepEqual(
+    seen,
+    {
+      mountEntries: native ? ['spaces'] : [],
+      foreignReached: false,
+      mountRootWrite: false,
+      // Engine Git is not sandboxed, so what it starts has the runtime's
+      // network. The cover does not change that.
+      directNfsPort: true,
+    },
+    `the program Git started, native=${native}`,
+  );
+  // Git that cannot be started is not Git answering 1.
+  const missing = await runGitCommand('no-such-git', ['status'], {
+    cwd: repo,
+    captureOutput: true,
+  });
+  assert.equal(missing.exitCode, null, missing.stderr);
+  await rm(native ? repo : directory, { recursive: true, force: true });
+  if (native) await Promise.all([rm(marker), rm(program)]);
+};
+
+const bridgeCase = async () => {
+  const bridge = await createRuntimeMcpBridge({ entry: script, trustedEnv: { SCOPE_BRIDGE: '1' } });
+  try {
+    const seen = await new Promise((resolve, reject) => {
+      const socket = connect(bridge.socketPath, () => socket.write('view\n'));
+      let response = '';
+      socket.on('data', (chunk) => (response += chunk));
+      socket.on('error', reject);
+      socket.on('close', () => resolve(JSON.parse(response)));
+    });
+    assert.deepEqual(
+      seen,
+      { mountEntries: [], foreignReached: false, mountRootWrite: false },
+      'the runtime-owned MCP server',
+    );
+  } finally {
+    await bridge.dispose();
+  }
+};
+
+// The MCP check starts a server of the space. Sandboxed, the check itself runs
+// inside the scope and must not try to enter it a second time.
+const mcpCheckCase = async (policy) => {
+  const selected = {
+    ...policies(null),
+    // An Admin who denies the storage in the policy as well. The sandbox then
+    // puts a cover of its own over the root.
+    'deny-read': {
+      enabled: true,
+      settings: {
+        ...DEFAULT_SANDBOX_CONFIG.settings,
+        filesystem: {
+          ...DEFAULT_SANDBOX_CONFIG.settings.filesystem,
+          denyRead: [...DEFAULT_SANDBOX_CONFIG.settings.filesystem.denyRead, root],
+        },
+      },
+    },
+  };
+  const { results } = await withSandbox(selected[policy], () =>
+    verifyMcp({ mcpServers: { probe: { command: process.execPath, args: [script, '--mcp'] } } }),
+  );
+  assert.deepEqual(
+    results.probe,
+    { ok: true, tools: ['storage_hidden'] },
+    `the MCP server under check, policy=${policy}: ${JSON.stringify(results.probe)}`,
+  );
+};
+
+const refusals = async () => {
+  for (const bad of [
+    { projectId: '..', intentId: 'a' },
+    { projectId: 'p1', intentId: '../b' },
+    { projectId: 'p1', intentId: 'a/../b' },
+    { projectId: 'p1/intents/b', intentId: 'a' },
+    { projectId: 'p1' },
+  ]) {
+    await assert.rejects(
+      withWorkspaceScope(bad, () => assert.fail('entered a scope with an unsafe id')),
+      { code: 'native_identifier_invalid' },
+    );
+  }
+  await symlink(otherIntent, join(root, 'spaces', 'p1', 'intents', 'alias'));
+  for (const intentId of ['alias', 'missing']) {
+    await assert.rejects(
+      withWorkspaceScope({ projectId: 'p1', intentId }, () => assert.fail('entered a scope')),
+      { code: 'native_workspace_invalid' },
+    );
+  }
+  await rm(join(root, 'spaces', 'p1', 'intents', 'alias'));
+  await withWorkspaceScope(ids, () =>
+    assert.rejects(
+      withWorkspaceScope({ projectId: 'p2', intentId: 'c' }, () => assert.fail('widened')),
+      { code: 'native_scope_active' },
+    ),
+  );
+};
+
+const untouched = async () => {
+  for (const directory of foreign) {
+    assert.deepEqual(await readdir(directory), ['secret.txt'], `${directory} gained a file`);
+    assert.equal(await readFile(join(directory, 'secret.txt'), 'utf8'), 'secret');
+  }
+  assert.deepEqual(await readdir(root), ['spaces'], 'the storage root gained an entry');
+  await assert.rejects(readFile(join(runtimeCode, 'planted.txt')), { code: 'ENOENT' });
+};
+
+if (process.env.SCOPE_BRIDGE === '1') {
+  process.stdin.once('data', async () => {
+    process.stdout.write(JSON.stringify(await view()));
+    process.exit(0);
+  });
+} else if (process.argv[2] === '--view') {
+  const network = process.argv[3] === 'network' ? { directNfsPort: await tcp(NFS_PORT) } : {};
+  console.log(JSON.stringify({ ...(await view()), ...network }));
+} else if (process.argv[2] === '--mcp') {
+  const { foreignReached, mountEntries } = await view();
+  const hidden = !foreignReached && mountEntries.length === 0;
+  const server = new McpServer({ name: 'scope-probe', version: '1.0.0' });
+  server.registerTool(hidden ? 'storage_hidden' : 'storage_visible', {}, async () => ({
+    content: [],
+  }));
+  await server.connect(new StdioServerTransport());
+} else if (process.argv[2] === '--workload') {
+  await workload(process.argv.slice(3));
+} else {
+  assert.ok(storageMounts().length > 0, `nothing is mounted at ${root}`);
+  await mkdir(own, { recursive: true });
+  for (const directory of foreign) {
+    await mkdir(directory, { recursive: true });
+    await writeFile(join(directory, 'secret.txt'), 'secret');
+  }
+  await writeFile(join(own, 'own.txt'), 'own');
+  await symlink(otherIntent, join(own, 'link-to-b'));
+  await symlink('../b/secret.txt', join(own, 'link-to-secret'));
+  const servers = [];
+  const listen = (port) =>
+    new Promise((resolve) => {
+      const server = createServer((req, res) => res.end('reached'));
+      servers.push(server);
+      server.listen(port, '127.0.0.1', () => resolve(server.address().port));
+    });
+  await listen(NFS_PORT);
+  const otherPort = await listen(0);
+  let cases = 0;
+  try {
+    for (const native of [false, true]) {
+      for (const policy of ['off', 'starter', 'restrictive']) {
+        for (const helper of ['capture', 'stream']) {
+          await launchCase({ native, policy, helper, otherPort });
+          await untouched();
+          cases++;
+        }
+      }
+      await gitCase({ native });
+      await untouched();
+    }
+    // What a native process wrote is on the storage, in its own workspace.
+    const written = (await readdir(own)).filter((name) => name.startsWith('written-'));
+    assert.equal(written.length, 6, 'one file from each native launch');
+    await bridgeCase();
+    for (const policy of ['off', 'starter', 'deny-read']) await mcpCheckCase(policy);
+    for (const helper of ['capture', 'stream']) await statusCase(helper);
+    await refusals();
+    await untouched();
+    console.log(`SCOPE_TEST_RESULT=${JSON.stringify({ launchCases: cases, passed: true })}`);
+  } finally {
+    for (const server of servers) {
+      server.closeAllConnections();
+      server.close();
+    }
+  }
+}

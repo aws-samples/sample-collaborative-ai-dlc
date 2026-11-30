@@ -333,31 +333,62 @@ print_summary() {
 }
 
 run_sandbox_tests() {
-  local test_case enabled policy helper name rc
+  local test_case enabled policy helper name rc storage
   local fixture="/opt/agentcore/test/fixtures/sandbox-integration.mjs"
+  local scope_fixture="/opt/agentcore/test/fixtures/workspace-scope-integration.mjs"
+  # A file system of its own at /mnt/aidlc stands for the native workspace
+  # storage. Docker mounts a tmpfs noexec unless told otherwise.
+  local storage_mount="/mnt/aidlc:rw,exec,uid=1000,gid=1000,mode=0700"
+  local -a mount
   mkdir -p "$LOG_DIR"
-  for test_case in false:starter true:starter true:files-disabled true:restricted-unix true:restrictive; do
-    enabled="${test_case%%:*}"
-    policy="${test_case#*:}"
-    for helper in capture stream; do
-      name="aidlc-e2e-sandbox-${enabled}-${policy}-${helper}-${RUN_ID}"
-      log "Sandbox enabled=$enabled, $policy policy, $helper helper"
-      # These local Docker options allow SRT to create its Linux namespaces.
-      docker run --platform linux/arm64 --name "$name" --label "$LABEL" \
-        --security-opt seccomp=unconfined --security-opt systempaths=unconfined \
-        --volume "$ROOT/lambda/agentcore/test/fixtures/sandbox-integration.mjs:$fixture:ro" \
-        --entrypoint node "$IMAGE" "$fixture" "$enabled" "$helper" "$policy"
-      rc=$?
-      docker logs "$name" >"$LOG_DIR/sandbox-${enabled}-${policy}-${helper}.log" 2>&1 || true
-      if [ "$rc" -eq 0 ]; then
-        printf 'PASS: sandbox enabled=%s, %s policy, %s helper\n' "$enabled" "$policy" "$helper"
-        docker rm "$name" >/dev/null 2>&1 || true
-      else
-        printf 'FAIL: sandbox enabled=%s, %s policy, %s helper\n' "$enabled" "$policy" "$helper" >&2
-        OVERALL_FAIL=1
-      fi
+  # The same cases on a runtime without the storage and on one with it: apart
+  # from the storage being hidden, the sandbox behaves the same.
+  for storage in without with; do
+    mount=()
+    [ "$storage" = "with" ] && mount=(--tmpfs "$storage_mount")
+    for test_case in false:starter true:starter true:files-disabled true:restricted-unix true:restrictive; do
+      enabled="${test_case%%:*}"
+      policy="${test_case#*:}"
+      for helper in capture stream; do
+        name="aidlc-e2e-sandbox-${storage}-${enabled}-${policy}-${helper}-${RUN_ID}"
+        log "Sandbox enabled=$enabled, $policy policy, $helper helper, $storage workspace storage"
+        # These local Docker options allow SRT to create its Linux namespaces.
+        docker run --platform linux/arm64 --name "$name" --label "$LABEL" \
+          --security-opt seccomp=unconfined --security-opt systempaths=unconfined \
+          ${mount[@]+"${mount[@]}"} \
+          --volume "$ROOT/lambda/agentcore/test/fixtures/sandbox-integration.mjs:$fixture:ro" \
+          --entrypoint node "$IMAGE" "$fixture" "$enabled" "$helper" "$policy"
+        rc=$?
+        docker logs "$name" >"$LOG_DIR/sandbox-${storage}-storage-${enabled}-${policy}-${helper}.log" 2>&1 || true
+        if [ "$rc" -eq 0 ]; then
+          printf 'PASS: sandbox enabled=%s, %s policy, %s helper, %s workspace storage\n' \
+            "$enabled" "$policy" "$helper" "$storage"
+          docker rm "$name" >/dev/null 2>&1 || true
+        else
+          printf 'FAIL: sandbox enabled=%s, %s policy, %s helper, %s workspace storage\n' \
+            "$enabled" "$policy" "$helper" "$storage" >&2
+          OVERALL_FAIL=1
+        fi
+      done
     done
   done
+
+  name="aidlc-e2e-workspace-scope-${RUN_ID}"
+  log "Workspace scope on a runtime with the workspace storage"
+  docker run --platform linux/arm64 --name "$name" --label "$LABEL" \
+    --security-opt seccomp=unconfined --security-opt systempaths=unconfined \
+    --tmpfs "$storage_mount" \
+    --volume "$ROOT/lambda/agentcore/test/fixtures/workspace-scope-integration.mjs:$scope_fixture:ro" \
+    --entrypoint node "$IMAGE" "$scope_fixture"
+  rc=$?
+  docker logs "$name" >"$LOG_DIR/workspace-scope.log" 2>&1 || true
+  if [ "$rc" -eq 0 ]; then
+    printf 'PASS: workspace scope\n'
+    docker rm "$name" >/dev/null 2>&1 || true
+  else
+    printf 'FAIL: workspace scope\n' >&2
+    OVERALL_FAIL=1
+  fi
 }
 
 if [ "${1:-}" = "--sandbox" ]; then

@@ -469,6 +469,44 @@ to retain containers and logs on failure. The runner supplies
 Timeout and credential-cancellation cases also verify that SRT removes its
 temporary filesystem mount points before returning.
 
+The runner repeats every case in a container that has a file system of its own
+mounted at `/mnt/aidlc`, which stands for the workspace storage of native intents.
+The results must be the same. It then runs the workspace scope fixture in such a
+container. The fixture starts processes through the runtime's own launch code, as
+a platform intent and as a native intent, with sandboxing disabled, with the
+starter configuration and with restrictive settings:
+
+| Operation                                               | Platform intent                   | Native intent                      |
+| ------------------------------------------------------- | --------------------------------- | ---------------------------------- |
+| List the storage root                                   | Empty                             | Only the path to its own workspace |
+| Read and write its own workspace                        | Not applicable                    | Succeeds                           |
+| List, read or write another workspace or a cache        | Blocked                           | Blocked                            |
+| Follow a link into another workspace, or use `..`       | Blocked                           | Blocked                            |
+| Reach the storage through `/proc` of another process    | Blocked                           | Blocked                            |
+| Remove the cover from a nested user and mount namespace | Blocked                           | Blocked                            |
+| Write to the storage root                               | Blocked                           | Blocked                            |
+| Write to the runtime's own code                         | Blocked                           | Blocked                            |
+| Direct connection to port 2049 of the test server       | Succeeds with sandboxing disabled | Blocked                            |
+| Tunnel to port 2049 through the sandbox proxy           | Blocked when sandboxed            | Blocked                            |
+| Tunnel to another port through the sandbox proxy        | Follows the sandbox policy        | Follows the sandbox policy         |
+
+A native intent is sandboxed in all three runs: with sandboxing disabled it gets
+the starter configuration. The fixture also checks:
+
+- a program that engine Git starts from a checkout's configuration. It sees what a
+  process of the same intent sees. Engine Git is not sandboxed, so that program
+  still reaches port 2049 of the test server;
+- the runtime-owned MCP server, and an MCP server under a connection check, with
+  sandboxing disabled, with the starter configuration, and with a policy that
+  denies reading `/mnt/aidlc` itself;
+- exit codes and a timeout with sandboxing disabled: a command that is stopped does
+  not outlive its launch, and Git that cannot be started is not read as an answer
+  of Git;
+- that a scope is refused for an unsafe id and for a workspace path that is a link.
+
+Docker cannot provide an NFS mount, so the deny of the local port of an NFS mount
+is covered by unit tests only.
+
 These checks do not exercise live harness/model calls or full intent execution.
 See [Agent sandboxing](../using-the-platform/agent-sandboxing.md) for configuring
 policies in the application.
