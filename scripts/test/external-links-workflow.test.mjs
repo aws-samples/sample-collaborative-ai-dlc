@@ -17,11 +17,22 @@ test('external link check is scheduled or manual and never a pull request check'
 test('only the report job can write, and only to issues', () => {
   assert.deepEqual(workflow.permissions, { contents: 'read' });
   assert.equal(workflow.jobs.check.permissions, undefined);
-  assert.deepEqual(workflow.jobs.report.permissions, { issues: 'write' });
+  assert.deepEqual(workflow.jobs.report.permissions, { contents: 'read', issues: 'write' });
   assert.equal(workflow.jobs.report.needs, 'check');
-  for (const step of steps('report')) {
-    assert.doesNotMatch(step.uses ?? '', /^actions\/checkout@/);
-  }
+});
+
+test('the report job checks out only the issue script, apart from the artifact', () => {
+  const checkout = steps('report').find((s) => s.uses?.startsWith('actions/checkout@'));
+  assert.equal(checkout.with['persist-credentials'], false);
+  assert.equal(checkout.with.path, 'trusted');
+  assert.equal(checkout.with['sparse-checkout-cone-mode'], false);
+  assert.equal(checkout.with['sparse-checkout'].trim(), '/scripts/external-links-issue.mjs');
+  const download = steps('report').find((s) => s.uses?.startsWith('actions/download-artifact@'));
+  assert.equal(download.with.path, 'report');
+  const script = steps('report').find((s) => s.uses?.startsWith('actions/github-script@'));
+  assert.match(script.with.script, /\/trusted\/scripts\/external-links-issue\.mjs/);
+  assert.match(script.with.script, /\/report\/out\.md/);
+  assert.equal(script.env.EXIT_CODE, '${{ needs.check.outputs.exit_code }}');
 });
 
 test('actions are pinned by commit SHA and the checkout keeps no credentials', () => {
@@ -30,8 +41,10 @@ test('actions are pinned by commit SHA and the checkout keeps no credentials', (
       assert.match(step.uses, /@[0-9a-f]{40}$/, step.uses);
     }
   }
-  const checkout = steps('check').find((s) => s.uses?.startsWith('actions/checkout@'));
-  assert.equal(checkout.with['persist-credentials'], false);
+  for (const job of Object.keys(workflow.jobs)) {
+    const checkout = steps(job).find((s) => s.uses?.startsWith('actions/checkout@'));
+    assert.equal(checkout.with['persist-credentials'], false, job);
+  }
 });
 
 test('lychee reports through the exit code and reuses a cache', () => {
