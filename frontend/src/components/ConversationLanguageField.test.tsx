@@ -29,7 +29,7 @@ describe('ConversationLanguageField', () => {
   it('shows a listed language by name, with the preview', () => {
     render(<ConversationLanguageField value="ko" onChange={vi.fn()} />);
     expect(picker()).toHaveTextContent('Korean — 한국어');
-    expect(screen.getByText(/Korean \(한국어\)/)).toBeTruthy();
+    expect(screen.getByText(/in Korean — 한국어;/)).toBeTruthy();
     expect(screen.queryByLabelText('Output language tag')).toBeNull();
   });
 
@@ -40,11 +40,21 @@ describe('ConversationLanguageField', () => {
     expect(onChange).toHaveBeenCalledWith(null);
   });
 
+  it('words the help text with the same label as the list', () => {
+    render(<ConversationLanguageField value="pt-BR" onChange={vi.fn()} />);
+    expect(
+      screen.getByText(
+        'Agents write artifacts, questions and summaries in Portuguese — português (Brasil); code and commit messages stay in English.',
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Brazilian/)).toBeNull();
+  });
+
   it('opens Other with the tag of a language the list does not offer', () => {
     render(<ConversationLanguageField value="ca" onChange={vi.fn()} />);
     expect(picker()).toHaveTextContent('Other (BCP 47 tag)…');
     expect(tagInput().value).toBe('ca');
-    expect(screen.getByText(/Catalan \(català\)/)).toBeTruthy();
+    expect(screen.getByText(/Catalan — català/)).toBeTruthy();
   });
 
   it('commits a validated, canonicalized tag typed under Other', async () => {
