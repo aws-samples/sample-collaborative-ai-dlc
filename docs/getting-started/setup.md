@@ -75,17 +75,17 @@ The installer keeps `environment`, `aws_region` and the custom-domain values in 
 
 ### Test an unreleased branch
 
-Testers can explicitly track `aidlc-v2` before a release tag exists:
+Testers can explicitly track a branch, such as `main`, before a release tag exists. Replace `<branch>` in both places:
 
 ```bash
 curl -fsSLo /tmp/aidlc-install.sh \
-  https://raw.githubusercontent.com/aws-samples/sample-collaborative-ai-dlc/aidlc-v2/scripts/install.sh
+  https://raw.githubusercontent.com/aws-samples/sample-collaborative-ai-dlc/<branch>/scripts/install.sh
 
 bash /tmp/aidlc-install.sh install \
-  --ref aidlc-v2 \
+  --ref <branch> \
   --profile <aws-profile> \
   --region <aws-region> \
-  --environment v2-test \
+  --environment branch-test \
   --admin <administrator-email>
 ```
 
