@@ -22,7 +22,7 @@ describe('ConversationLanguageField', () => {
   it('commits the tag of a language picked by name', async () => {
     const onChange = vi.fn();
     render(<ConversationLanguageField value={null} onChange={onChange} />);
-    await choose(/^Brazilian Portuguese/);
+    await choose(/^Portuguese — português \(Brasil\)/);
     expect(onChange).toHaveBeenCalledWith('pt-BR');
   });
 

@@ -11,10 +11,16 @@ import type { ConversationLanguage } from '@/services/projects';
 const CANONICAL_TAG_PATTERN = /^[a-z]{2,3}(-[A-Z][a-z]{3})?(-(?:[A-Z]{2}|\d{3}))?$/;
 const MAX_TAG_LENGTH = 35;
 
-const displayName = (ofTag: string, inLocale: string): string | null => {
+const displayName = (
+  ofTag: string,
+  inLocale: string,
+  languageDisplay: 'dialect' | 'standard' = 'dialect',
+): string | null => {
   try {
     return (
-      new Intl.DisplayNames([inLocale], { type: 'language', fallback: 'none' }).of(ofTag) ?? null
+      new Intl.DisplayNames([inLocale], { type: 'language', fallback: 'none', languageDisplay }).of(
+        ofTag,
+      ) ?? null
     );
   } catch {
     return null;
@@ -101,14 +107,18 @@ export interface ConversationLanguageOption {
   label: string;
 }
 
-// The common languages as `English name — native name`, sorted by the English
-// name. A tag this runtime cannot name is left out rather than shown raw.
+// The common languages as `Language — native name`, sorted by label. The first
+// part names the language alone (`Portuguese`) and the native part carries the
+// variant (`português (Brasil)`, `português (Portugal)`), so the variants of a
+// language sit together instead of under `Brazilian` and `European`. A tag this
+// runtime cannot name is left out rather than shown raw.
 export const commonConversationLanguages = (): ConversationLanguageOption[] =>
   COMMON_LANGUAGE_TAGS.flatMap((raw) => {
     const resolved = resolveConversationLanguage(raw);
     if ('error' in resolved || !resolved.value) return [];
-    const { tag, englishName, nativeName } = resolved.value;
-    const label =
-      nativeName && nativeName !== englishName ? `${englishName} — ${nativeName}` : englishName;
+    const { tag, englishName } = resolved.value;
+    const language = displayName(tag.split('-')[0], 'en') ?? englishName;
+    const native = displayName(tag, tag, 'standard') ?? resolved.value.nativeName;
+    const label = native && native !== language ? `${language} — ${native}` : language;
     return [{ tag, label }];
   }).sort((a, b) => a.label.localeCompare(b.label, 'en'));
