@@ -252,7 +252,7 @@ git rebase --update-refs --onto origin/main <merged branch>
 
 `--update-refs` moves every branch of the stack in the same run.
 
-The call that adds to the stack is from the REST reference of `github/gh-stack`. It was not run from this checkout yet: PRs 1 to 4 were in the stack when it was written down. The call below it, which reads a pull request's place in the stack, was run.
+The call that adds to the stack is from the REST reference of `github/gh-stack`. Both calls were run for PR 5 on 2026-11-30: the first put pull request #953 at position 5 of the stack, and the second read that back.
 
 ## Working on a PR
 
@@ -520,7 +520,7 @@ PRs 5 to 9 are verified by tests. PRs 6 to 9 become reachable from the product i
 Acceptance criteria:
 
 - [x] The image builds for amd64 with checksum verification, and `bun --version` matches. Split from the next criterion by PR 5. Built on 2026-11-30 from the changed Dockerfile. In the image, `bun --version` and `bunx --version` answer 1.4.5 as the user `node`. A build with the checksum of another version stops at the checksum step.
-- [ ] The image builds for arm64 with checksum verification, and `bun --version` matches. The `scan (agentcore)` job of the Container Images workflow builds the image on an arm64 runner for the pull request.
+- [x] The image builds for arm64 with checksum verification, and `bun --version` matches. The `scan (agentcore)` job of the Container Images workflow built the image on an arm64 runner (`ubuntu-24.04-arm`) for pull request #953 on 2026-11-30. Its log shows the Bun step with the arm64 checksum, the passed checksum check, and the step finished; the step ends with the comparison of `bun --version`.
 - [x] The existing code sensors that use `bunx` still pass their tests. With Bun 1.4.5 on `PATH`, the 5 tests of `sensor-runner-script.test.js` pass, as they do with 1.4.0; without Bun they are skipped (T33). The three type-check tests need a working `bunx`. The two linter tests accept a missing ESLint, so they prove less. In the image, the type-check and linter fixtures, `bunx tsc`, `bunx --package typescript@6 tsc`, `bunx eslint@10` and `bunx --bun eslint@10` give the same output and exit codes on 1.4.0 and on 1.4.5.
 - [x] `terraform/tests/agentcore-image.tftest.hcl` passes.
 - [ ] Dev check: after a deploy of this branch, a command in a session of the core runtime answers 1.4.5 to `bun --version`, and `bunx --package typescript@6 tsc --version` and `bunx --bun eslint@10 --version` fetch and run their tools there. Added by PR 5. The deploy gives the runtime a new image, for platform intents as well.
