@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Block } from '@/services/blocks';
-import { stageLabel } from './phaseDisplay';
+import { displayPhasePathForPlacement, stageLabel } from './phaseDisplay';
 
 const block = (over: Partial<Block>): Block =>
   ({ id: 'x', blockId: 'x', name: 'x', ...over }) as unknown as Block;
@@ -61,5 +61,33 @@ describe('stageLabel', () => {
       name: '(Draft) Research',
       variant: null,
     });
+  });
+});
+
+describe('displayPhasePathForPlacement', () => {
+  const phase = (phaseId: string, path: string) => ({
+    phaseId,
+    name: phaseId,
+    kind: 'phase',
+    path,
+    parentPath: null,
+    order: Number(path),
+  });
+  const at = (phasePath: string | null) => ({
+    stageId: 's',
+    stageTenant: 'default',
+    pinnedVersion: null,
+    phasePath,
+    order: 0,
+    scopeMembership: {},
+  });
+
+  it('keeps a path a phase still holds', () => {
+    expect(displayPhasePathForPlacement(at('02'), [phase('ideation', '02')], {})).toBe('02');
+  });
+
+  it('treats a path no phase holds any more as Unphased', () => {
+    expect(displayPhasePathForPlacement(at('03'), [phase('ideation', '02')], {})).toBeNull();
+    expect(displayPhasePathForPlacement(at('03'), [], {})).toBeNull();
   });
 });

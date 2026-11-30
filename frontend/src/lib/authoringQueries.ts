@@ -6,7 +6,7 @@
 import { queryOptions, type QueryFunction, type QueryKey } from '@tanstack/react-query';
 import { qk } from '@/lib/queryKeys';
 import { queryClient } from '@/lib/queryClient';
-import { workflowsService } from '@/services/workflows';
+import { workflowsService, type CompiledWorkflow } from '@/services/workflows';
 import { blocksService, type BlockType } from '@/services/blocks';
 
 // Lists and records are kept 5 min once unused; block contents get the default.
@@ -29,6 +29,72 @@ export const workflowDetailQuery = (workflowId: string, version?: number | null)
     ({ signal }) => workflowsService.get(workflowId, version ?? undefined, { signal }),
     { gcTime: KEEP },
   );
+
+/**
+ * The live draft compiled over `libraryRelease` (the release new intents would
+ * run), or over the library alone when null. An implicit (stable) release that
+ * cannot be compiled falls back to the library, so the composer still gets a
+ * check; an explicitly selected version never does. The resolution mode is
+ * part of the key: an explicit reader never sees an implicit read's fallback.
+ * Every workflow write drops the entry (workflowsService).
+ */
+export function workflowCompiledQuery(
+  workflowId: string,
+  libraryRelease: string | null,
+  { explicit = false }: { explicit?: boolean } = {},
+) {
+  return read(
+    [...qk.compiled(workflowId, { libraryRelease }), libraryRelease ? explicit : null] as const,
+    ({ signal }): Promise<CompiledWorkflow> => {
+      const compile = (release: string | null) =>
+        workflowsService.compiled(workflowId, undefined, undefined, undefined, undefined, release, {
+          signal,
+        });
+      if (!libraryRelease) return compile(null);
+      const request = compile(libraryRelease);
+      if (explicit) return request;
+      // A cancelled read stays cancelled: the fallback would be a second
+      // request nobody waits for.
+      return request.catch((error: unknown) => {
+        if (signal.aborted) throw error;
+        return compile(null);
+      });
+    },
+    { staleTime: 60_000 },
+  );
+}
+
+/**
+ * The composer's plan check for one scope of the live draft (`draftVersion`),
+ * with the same release fallback rule as workflowCompiledQuery. Foreground
+ * only (never prefetched); workflow writes invalidate it with the workflow.
+ */
+export function workflowPreviewQuery(
+  workflowId: string,
+  scope: string,
+  draftVersion: number | null | undefined,
+  libraryRelease: string | null,
+  { explicit = false }: { explicit?: boolean } = {},
+) {
+  return read(
+    ['workflow', workflowId, 'preview', scope, draftVersion ?? null, libraryRelease, explicit],
+    () => {
+      const preview = (release: string | null) =>
+        workflowsService.executionPreview(
+          workflowId,
+          scope,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          release,
+        );
+      if (!libraryRelease || explicit) return preview(libraryRelease);
+      return preview(libraryRelease).catch(() => preview(null));
+    },
+  );
+}
 
 /** One block type's library list, stored as the array (the shape BlockLibrary keeps). */
 export const blocksQuery = (blockType: BlockType) =>

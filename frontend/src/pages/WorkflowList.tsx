@@ -83,7 +83,7 @@ const compareWorkflows = (a: WorkflowSummary, b: WorkflowSummary) =>
 
 export default function WorkflowList() {
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const selectedLibraryRelease = searchParams.get('libraryRelease') || null;
   const libraryReleaseQuery = selectedLibraryRelease
     ? `?libraryRelease=${encodeURIComponent(selectedLibraryRelease)}`
@@ -188,6 +188,21 @@ export default function WorkflowList() {
   const openCreate = (basedOn = '') => {
     if (releaseReady) setCreateFrom({ basedOn });
   };
+  // The composer's "Fork workflow" lands here with ?fork=<id>: the same dialog,
+  // the source preselected, once the list and the selected version are read.
+  const forkRequest = searchParams.get('fork');
+  useEffect(() => {
+    if (!forkRequest || !releaseReady || loading) return;
+    setCreateFrom({ basedOn: forkRequest });
+    setSearchParams(
+      (current) => {
+        const next = new URLSearchParams(current);
+        next.delete('fork');
+        return next;
+      },
+      { replace: true },
+    );
+  }, [forkRequest, releaseReady, loading, setSearchParams]);
 
   const handleDeleteConfirm = async () => {
     if (!confirmDelete) return;

@@ -16,7 +16,7 @@ import { intentGraphQuery } from '@/hooks/useIntentGraph';
 import { projectIntentsQuery, projectsQuery } from '@/hooks/useProjectsCache';
 import { personalCredentialsQuery } from '@/lib/settingsQueries';
 import { idleCandidates } from '@/lib/idleCandidates';
-import { workflowsListQuery } from '@/lib/authoringQueries';
+import { blocksQuery, workflowDetailQuery, workflowsListQuery } from '@/lib/authoringQueries';
 import type { WorkflowSummary } from '@/services/workflows';
 import type { IntentDetail } from '@/services/intents';
 import type { Project } from '@/services/projects';
@@ -142,6 +142,11 @@ export const APP_ROUTES: readonly RouteEntry[] = [
     path: '/workflows/:workflowId',
     page: pages.WorkflowComposer,
     requires: 'platformAdmin',
+    critical: (ctx) => [
+      workflowDetailQuery(param(ctx, 'workflowId')),
+      blocksQuery('stage'),
+      blocksQuery('scope'),
+    ],
   },
   {
     path: '/space/:projectId',
