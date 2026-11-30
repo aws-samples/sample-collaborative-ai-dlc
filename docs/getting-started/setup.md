@@ -120,7 +120,7 @@ For managed installations, set the deployment name, AWS Region, application doma
 | [`enable_engine_data`](#enable_engine_data)                                                   | Route runtime data and credential operations through verifying services.     |
 | [`enable_instances_compute`](#enable_instances_compute)                                       | Enable AgentCore Instances capacity for managed environments.                |
 | [`enable_mcp_gateway`](#enable_mcp_gateway)                                                   | Serve built-in MCP tools through a grant-verifying Gateway.                  |
-| [`enable_vpc_flow_logs`](#enable_vpc_flow_logs) | Publish VPC traffic flow logs to CloudWatch Logs. |
+| [`enable_vpc_flow_logs`](#enable_vpc_flow_logs)                                               | Publish VPC traffic flow logs to CloudWatch Logs.                            |
 | [`enable_waf`](#enable_waf)                                                                   | Enable WAF protections and the REST API origin-secret restriction.           |
 | [`enforce_runtime_grants`](#enforce_runtime_grants)                                           | Reject legacy runtime requests and retire direct data permissions.           |
 | [`environment`](#environment)                                                                 | Deployment name; only prod selects production behavior.                      |
@@ -133,13 +133,14 @@ For managed installations, set the deployment name, AWS Region, application doma
 | [`instances_workspace_gib`](#instances_workspace_gib)                                         | Persistent workspace size for new Instances capacity providers.              |
 | [`kms_key_arn`](#kms_key_arn)                                                                 | Existing customer-managed encryption key for supported resources.            |
 | [`lambda_vpc_scope`](#lambda_vpc_scope)                                                       | Choose which Lambda functions use the private VPC subnets.                   |
+| [`lane_sync_policy`](#lane_sync_policy)                                                       | Initial default for when unit lanes receive intent-branch changes.           |
 | [`mcp_gateway_custom_targets`](#mcp_gateway_custom_targets)                                   | Customer MCP endpoints, credentials, and space/stage/tool allow rules.       |
 | [`neptune_apply_immediately`](#neptune_apply_immediately)                                     | Apply a Neptune resize now or at the maintenance window.                     |
 | [`neptune_instance_class`](#neptune_instance_class)                                           | Capacity of the single Neptune database instance.                            |
 | [`notification_event_bus_name`](#notification_event_bus_name)                                 | Name of the notification event bus to create.                                |
 | [`notification_event_source`](#notification_event_source)                                     | Event source string that notification consumers match.                       |
 | [`notification_events_enabled`](#notification_events_enabled)                                 | Publish platform activity to a new EventBridge bus.                          |
-| [`os_packages_epoch`](#os_packages_epoch) | Refresh OS packages in locally built AgentCore and Yjs images. |
+| [`os_packages_epoch`](#os_packages_epoch)                                                     | Refresh OS packages in locally built AgentCore and Yjs images.               |
 | [`powertools_log_event`](#powertools_log_event)                                               | Enable sanitized incoming API-event logging.                                 |
 | [`powertools_log_level`](#powertools_log_level)                                               | Minimum severity for Powertools structured logs.                             |
 | [`pr_title_tracker_key`](#pr_title_tracker_key)                                               | Prefix intent PR titles with their source Jira issue key.                    |
@@ -968,7 +969,6 @@ For a managed installation, add it to the environment `.tfvars` file and deploy 
 
 The log group keeps records for 7 days (30 in `prod`). CloudWatch Logs bills the ingestion per GB and the stored records until they expire, and the volume grows with the number of flows: a lightly used test deployment produced about 0.08 GB per day, and busier deployments produce more. Review [CloudWatch pricing](https://aws.amazon.com/cloudwatch/pricing/) (vended logs) before enabling it. Leave it disabled when the account already collects flow logs centrally. Setting it back to `false` removes the flow log, its delivery role and its log group, including the records already delivered.
 
-
 #### `powertools_log_level`
 
 **Type:** string. **Default:** `"INFO"`.
@@ -1148,6 +1148,14 @@ gitlab_instance_secrets = {
 ```
 
 Register the OAuth app and provide network access as described in [self-managed GitLab setup](../using-the-platform/git-integration.md#register-a-self-managed-gitlab-instance). Disconnect users before removing an instance.
+
+#### `lane_sync_policy`
+
+**Type:** string. **Default:** `"none"`.
+
+`"none"` brings intent-branch changes into a unit lane only at merge-back or reconciliation. `"before-stage"` merges them before each fresh stage; a conflict leaves the lane unchanged.
+
+Example: `lane_sync_policy = "before-stage"` to start new installations with that default. Terraform sets this value only when the setting is first created. Afterwards, change it in [Admin → Source Control](../using-the-platform/platform-settings.md#source-control); spaces can inherit or override it, and each new intent captures the effective value.
 
 #### `pr_title_tracker_key`
 
