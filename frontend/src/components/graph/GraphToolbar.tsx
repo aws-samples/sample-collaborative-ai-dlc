@@ -1,6 +1,5 @@
 import { useId, useState, type ReactNode, type RefObject } from 'react';
 import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
@@ -27,26 +26,16 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { type LayoutMode } from './graphTypes';
-
-interface GraphViewToggle {
-  id: string;
-  label: string;
-  checked: boolean;
-  onCheckedChange: (checked: boolean) => void;
-  /** Keyboard shortcut shown in the menu (DropdownMenuShortcut). */
-  shortcut?: string;
-  /** Short explanation shown under the label in the mobile sheet. */
-  hint?: string;
-}
+import { useGraphPageChrome, type GraphViewToggle } from './GraphPageContext';
 
 export interface GraphToolbarProps {
   title: string | undefined;
   headerLeading: ReactNode;
+  showLocalSearch: boolean;
   layoutMode: LayoutMode;
   onLayoutModeChange: (mode: LayoutMode) => void;
   showFilters: boolean;
   onToggleFilters: () => void;
-  typeFilterCount: number;
   showClusters: boolean;
   onToggleClusters: () => void;
   showLegend: boolean;
@@ -63,8 +52,10 @@ export interface GraphToolbarProps {
 const DESKTOP_QUERY = '(min-width: 640px)';
 
 export function GraphToolbar(props: GraphToolbarProps) {
-  const { title, headerLeading, search, onSearchChange, searchRef } = props;
+  const { title, headerLeading, showLocalSearch, search, onSearchChange, searchRef } = props;
+  const chrome = useGraphPageChrome();
   const desktop = useMediaQuery(DESKTOP_QUERY);
+  const ownsLegend = chrome?.ownsLegend ?? false;
 
   const overlayToggles: GraphViewToggle[] = [
     {
@@ -89,13 +80,18 @@ export function GraphToolbar(props: GraphToolbarProps) {
       onCheckedChange: props.onToggleStats,
       shortcut: 'S',
     },
-    {
-      id: 'legend',
-      label: 'Legend',
-      checked: props.showLegend,
-      onCheckedChange: props.onToggleLegend,
-    },
+    ...(ownsLegend
+      ? []
+      : [
+          {
+            id: 'legend',
+            label: 'Legend',
+            checked: props.showLegend,
+            onCheckedChange: props.onToggleLegend,
+          },
+        ]),
   ];
+  const pageToggles = chrome?.viewToggles ?? [];
 
   return (
     <div className="shrink-0 border-b bg-background/95 z-10 min-w-0">
@@ -109,63 +105,69 @@ export function GraphToolbar(props: GraphToolbarProps) {
           </h2>
         </div>
 
-        <div className="relative min-w-24 flex-1 sm:ml-auto sm:max-w-48">
-          <Search className="absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            ref={searchRef}
-            value={search}
-            onChange={(e) => onSearchChange(e.target.value)}
-            placeholder="Find a node…"
-            aria-label="Search nodes"
-            className="h-8 w-full pl-7 pr-6 text-xs"
-          />
-          {search && (
-            <button
-              onClick={() => onSearchChange('')}
-              aria-label="Clear search"
-              className="absolute right-1 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center text-muted-foreground hover:text-foreground"
-            >
-              <X className="h-3 w-3" />
-            </button>
-          )}
-        </div>
+        {desktop && chrome?.viewControls}
+
+        {showLocalSearch && (
+          <div className="relative min-w-24 flex-1 sm:ml-auto sm:max-w-48">
+            <Search className="absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              ref={searchRef}
+              value={search}
+              onChange={(e) => onSearchChange(e.target.value)}
+              placeholder="Find a node…"
+              aria-label="Search nodes"
+              className="h-8 w-full pl-7 pr-6 text-xs"
+            />
+            {search && (
+              <button
+                onClick={() => onSearchChange('')}
+                aria-label="Clear search"
+                className="absolute right-1 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center text-muted-foreground hover:text-foreground"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
+          </div>
+        )}
 
         {headerLeading}
 
         <div className="ml-auto flex shrink-0 items-center gap-1.5">
-          <Button
-            variant={props.showFilters ? 'secondary' : 'ghost'}
-            size="sm"
-            className="gap-1 px-2 sm:px-3"
-            onClick={props.onToggleFilters}
-            aria-expanded={props.showFilters}
-            aria-label="Filter by type"
-          >
-            <Filter className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Filter by type</span>
-            {props.typeFilterCount > 0 && (
-              <Badge variant="default" size="sm" className="ml-0.5 h-4 min-w-4 justify-center px-1">
-                {props.typeFilterCount}
-              </Badge>
-            )}
-          </Button>
+          {!ownsLegend && (
+            <Button
+              variant={props.showFilters ? 'secondary' : 'ghost'}
+              size="sm"
+              className="gap-1 px-2 sm:px-3"
+              onClick={props.onToggleFilters}
+              aria-expanded={props.showFilters}
+              aria-label="Filter by type"
+            >
+              <Filter className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Filter by type</span>
+            </Button>
+          )}
 
           {desktop ? (
-            <ViewMenu {...props} overlayToggles={overlayToggles} />
+            <ViewMenu {...props} overlayToggles={overlayToggles} pageToggles={pageToggles} />
           ) : (
-            <ViewSheet {...props} overlayToggles={overlayToggles} />
+            <ViewSheet {...props} overlayToggles={overlayToggles} pageToggles={pageToggles} />
           )}
         </div>
       </div>
+      {!desktop && chrome?.viewControls && (
+        <div className="flex items-center gap-2 px-2 pb-2">{chrome.viewControls}</div>
+      )}
+      {chrome?.summaryBar}
     </div>
   );
 }
 
 interface ViewProps extends GraphToolbarProps {
   overlayToggles: GraphViewToggle[];
+  pageToggles: GraphViewToggle[];
 }
 
-function ViewMenu({ layoutMode, onLayoutModeChange, overlayToggles }: ViewProps) {
+function ViewMenu({ layoutMode, onLayoutModeChange, overlayToggles, pageToggles }: ViewProps) {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -189,6 +191,22 @@ function ViewMenu({ layoutMode, onLayoutModeChange, overlayToggles }: ViewProps)
             <DropdownMenuShortcut>2</DropdownMenuShortcut>
           </DropdownMenuRadioItem>
         </DropdownMenuRadioGroup>
+        {pageToggles.length > 0 && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuLabel>Show</DropdownMenuLabel>
+            {pageToggles.map((toggle) => (
+              <DropdownMenuCheckboxItem
+                key={toggle.id}
+                checked={toggle.checked}
+                onCheckedChange={toggle.onCheckedChange}
+              >
+                {toggle.label}
+                {toggle.shortcut && <DropdownMenuShortcut>{toggle.shortcut}</DropdownMenuShortcut>}
+              </DropdownMenuCheckboxItem>
+            ))}
+          </>
+        )}
         <DropdownMenuSeparator />
         <DropdownMenuLabel>Overlays</DropdownMenuLabel>
         {overlayToggles.map((toggle) => (
@@ -206,7 +224,7 @@ function ViewMenu({ layoutMode, onLayoutModeChange, overlayToggles }: ViewProps)
   );
 }
 
-function ViewSheet({ layoutMode, onLayoutModeChange, overlayToggles }: ViewProps) {
+function ViewSheet({ layoutMode, onLayoutModeChange, overlayToggles, pageToggles }: ViewProps) {
   const [open, setOpen] = useState(false);
   return (
     <Sheet open={open} onOpenChange={setOpen}>
@@ -241,6 +259,7 @@ function ViewSheet({ layoutMode, onLayoutModeChange, overlayToggles }: ViewProps
               </ToggleGroupItem>
             </ToggleGroup>
           </section>
+          {pageToggles.length > 0 && <SwitchList title="Show" toggles={pageToggles} />}
           <SwitchList title="Overlays" toggles={overlayToggles} />
         </div>
       </SheetContent>
