@@ -88,10 +88,27 @@ describe('Azure Repos space delegation', () => {
       capabilities: { repositoryWrite: true, issues: 'none' },
     });
     const credential = await resolveBindingCredential({
-      ...input,
-      binding: { ...binding, status: 'active', repo, provider },
+      ddb: input.ddb,
+      ssm: input.ssm,
+      secrets: input.secrets,
+      binding: {
+        status: 'active',
+        repo,
+        provider,
+        authType: binding.authType,
+        credentialRef: binding.credentialRef,
+        connectionUserId: binding.connectionUserId,
+        actorLogin: binding.actorLogin,
+        actorName: binding.actorName,
+        actorEmail: binding.actorEmail,
+      },
     });
-    expect(credential).toMatchObject({ token: 'test-access', username: 'x-access-token' });
+    expect(credential).toMatchObject({
+      token: 'test-access',
+      username: 'x-access-token',
+      actor: identity.login,
+      committer: { name: identity.authorName, email: identity.authorEmail },
+    });
     await credential.refresh();
     expect(ensureFreshGitToken).toHaveBeenLastCalledWith(
       expect.objectContaining({ staleToken: 'test-access', gitProvider: provider }),
