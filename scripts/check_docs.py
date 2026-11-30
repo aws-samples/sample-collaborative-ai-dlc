@@ -39,11 +39,9 @@ TERMS = [
 # A line that names the platform role is fine.
 TERMS_ALLOWED_LINE = re.compile(r"platform[ -]admin", re.IGNORECASE)
 # Pages exempt from the terms check, relative to the docs directory, with the
-# reason. The migration note describes the retired role on purpose; projects.md
-# is rewritten by its own change.
+# reason. The migration note describes the retired role on purpose.
 TERMS_ALLOWED_FILES = {
     "development/membership-migration.md": "documents the retired Admin role and its migration",
-    "using-the-platform/projects.md": "rewritten by its own change",
 }
 
 OUTSIDE_MENU_HINT = (
