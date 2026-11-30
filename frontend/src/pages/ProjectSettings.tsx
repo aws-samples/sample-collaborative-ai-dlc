@@ -109,9 +109,20 @@ export default function ProjectSettings() {
   }, [loadProject]);
 
   // Tabs mutate slices of the project (name, models, …) — merge them in
-  // without a full refetch.
+  // without a full refetch, and keep the cached copy in step so returning to
+  // settings starts from what was saved here.
   const applyProjectUpdates = (updates: Partial<Project>) =>
-    setProject((prev) => (prev ? { ...prev, ...updates } : prev));
+    setProject((prev) => {
+      if (!prev) return prev;
+      const next = { ...prev, ...updates };
+      // Keyed on the space itself, not the route, in case the route moved on
+      // while a save was in flight.
+      settingsCache.set(next.id, {
+        data: next,
+        fetchedAt: settingsCache.get(next.id)?.fetchedAt ?? Date.now(),
+      });
+      return next;
+    });
 
   const userRole = project?.userRole;
   const canEdit = canManage ?? userRole === 'owner';
