@@ -10,7 +10,7 @@ import { nodeTypeBadge, shortNodeType, humanEdgeLabel } from '@/components/graph
 import { focusWorkProduct } from '@/components/intent/workProductsFocus';
 
 // The v2 "graph context" popover — v1's ArtifactGraphPopover pattern
-// (Network icon + count badge → neighbors grouped by direction + edge label),
+// (Network icon → neighbors grouped by direction + edge label),
 // upgraded with in-page navigation: clicking a neighbor focuses its card/row
 // in the Work products panel (expand + scroll + flash). Navigation NEVER
 // leaves the workbench; the full graph page stays reachable from the pipeline
@@ -80,9 +80,6 @@ export function IntentGraphPopover({ neighbors, className }: IntentGraphPopoverP
               onClick={(e) => e.stopPropagation()}
             >
               <Network className="h-3 w-3" />
-              <span className="absolute -top-0.5 -right-0.5 h-3 w-3 rounded-full bg-primary text-[8px] text-primary-foreground flex items-center justify-center">
-                {neighbors.length}
-              </span>
             </Button>
           </PopoverTrigger>
         </TooltipTrigger>
@@ -109,7 +106,7 @@ export function IntentGraphPopover({ neighbors, className }: IntentGraphPopoverP
                   ) : (
                     <ArrowLeft className="h-2.5 w-2.5 text-muted-foreground/60" />
                   )}
-                  <span className="text-[10px] uppercase font-medium tracking-wider text-muted-foreground">
+                  <span className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
                     {humanEdgeLabel(edgeLabel)}
                   </span>
                 </div>
@@ -119,39 +116,33 @@ export function IntentGraphPopover({ neighbors, className }: IntentGraphPopoverP
                       <button
                         key={`${neighbor.id}:${neighbor.edgeLabel}:${neighbor.direction}`}
                         type="button"
-                        className="flex w-full items-center gap-1.5 rounded px-1 py-0.5 text-left hover:bg-muted/60 transition-colors"
+                        className="flex min-h-6 w-full items-center gap-1.5 rounded px-1 py-0.5 text-left transition-colors hover:bg-muted/60"
                         title={neighbor.label}
                         onClick={() => navigate(neighbor)}
                       >
                         <Badge
                           variant="outline"
-                          className={cn(
-                            'h-4 px-1 text-[8px] shrink-0',
-                            nodeTypeBadge(neighbor.type),
-                          )}
+                          size="sm"
+                          className={cn('shrink-0', nodeTypeBadge(neighbor.type))}
                         >
                           {shortNodeType(neighbor.type)}
                         </Badge>
-                        <span className="text-[11px] text-foreground truncate">
-                          {neighbor.label}
-                        </span>
+                        <span className="truncate text-xs text-foreground">{neighbor.label}</span>
                       </button>
                     ) : (
                       <div
                         key={`${neighbor.id}:${neighbor.edgeLabel}:${neighbor.direction}`}
-                        className="flex items-center gap-1.5 px-1 py-0.5"
+                        className="flex min-h-6 items-center gap-1.5 px-1 py-0.5"
                         title={neighbor.label}
                       >
                         <Badge
                           variant="outline"
-                          className={cn(
-                            'h-4 px-1 text-[8px] shrink-0',
-                            nodeTypeBadge(neighbor.type),
-                          )}
+                          size="sm"
+                          className={cn('shrink-0', nodeTypeBadge(neighbor.type))}
                         >
                           {shortNodeType(neighbor.type)}
                         </Badge>
-                        <span className="text-[11px] text-muted-foreground truncate">
+                        <span className="truncate text-xs text-muted-foreground">
                           {neighbor.label}
                         </span>
                       </div>

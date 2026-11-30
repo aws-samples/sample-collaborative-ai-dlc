@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen } from '@/test/query';
 import userEvent from '@testing-library/user-event';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { IntentGraphPopover } from './IntentGraphPopover';
@@ -57,7 +57,10 @@ describe('IntentGraphPopover', () => {
   it('opens a popover with neighbors grouped by direction + humanized edge label', async () => {
     const user = userEvent.setup();
     renderPopover(NEIGHBORS);
-    await user.click(screen.getByRole('button', { name: /3 connections/i }));
+    const trigger = screen.getByRole('button', { name: /3 connections/i });
+    // The count lives in the accessible name and the popover, not on the icon.
+    expect(trigger).toHaveTextContent(/^$/);
+    await user.click(trigger);
 
     expect(screen.getByText('3 connections')).toBeInTheDocument();
     // Humanized edge labels from the shared map.
