@@ -7,11 +7,28 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
-import { CheckCircle2, XCircle, Loader2, Users, ShieldCheck, Building2 } from 'lucide-react';
-import { adminUsersService, type AdminUser } from '@/services/adminUsers';
+import {
+  CheckCircle2,
+  XCircle,
+  Loader2,
+  Users,
+  ShieldCheck,
+  Building2,
+  Trash2,
+} from 'lucide-react';
+import { adminUsersService, type AdminUser, type AdminUserSpace } from '@/services/adminUsers';
 import { useAuth } from '@/contexts/AuthContext';
 import { ApiError } from '@/services/api';
 import { SettingsCard } from '@/components/settings/SettingsCard';
+import {
+  AlertDialog,
+  AlertDialogContent,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogCancel,
+} from '@/components/ui/alert-dialog';
 
 const initials = (u: AdminUser) => {
   const source = u.displayName || u.email || u.username;
@@ -22,6 +39,44 @@ const initials = (u: AdminUser) => {
   return ((parts[0]?.[0] ?? '?') + (parts[1]?.[0] ?? '')).toUpperCase();
 };
 
+function UserSpacesPreview({ user }: { user: AdminUser }) {
+  const [spaces, setSpaces] = useState<AdminUserSpace[] | null>(null);
+  useEffect(() => {
+    let ignore = false;
+    setSpaces(null);
+    adminUsersService.listSpaces(user.username, user.userId).then(
+      (result) => {
+        if (!ignore) setSpaces(result);
+      },
+      () => {
+        // The preview is optional; a failed read must not block deletion.
+      },
+    );
+    return () => {
+      ignore = true;
+    };
+  }, [user.username, user.userId]);
+
+  if (spaces === null) return null;
+  if (spaces.length === 0) {
+    return (
+      <p className="text-sm text-muted-foreground">This user does not belong to any spaces.</p>
+    );
+  }
+  return (
+    <div className="space-y-2 text-sm">
+      <p className="font-medium">Spaces ({spaces.length})</p>
+      <ul aria-label="User's spaces" className="max-h-40 overflow-y-auto list-disc pl-5">
+        {spaces.map((space) => (
+          <li key={space.id} className="break-words">
+            {space.name}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 export function UserManagementCard() {
   const { user: currentUser } = useAuth();
   const [users, setUsers] = useState<AdminUser[]>([]);
@@ -31,6 +86,29 @@ export function UserManagementCard() {
   // Username of the row whose role toggle is in flight (one at a time).
   const [togglingUsername, setTogglingUsername] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<AdminUser | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [blockingSpaces, setBlockingSpaces] = useState<Array<{ id: string; name: string }>>([]);
+
+  const deleteUser = async () => {
+    if (!deleteTarget || deleting) return;
+    setDeleting(true);
+    setDeleteError(null);
+    setBlockingSpaces([]);
+    try {
+      await adminUsersService.deleteUser(deleteTarget.username, deleteTarget.userId);
+      setUsers((previous) => previous.filter((u) => u.userId !== deleteTarget.userId));
+      setDeleteTarget(null);
+    } catch (error) {
+      setDeleteError(error instanceof Error ? error.message : 'Failed to delete user');
+      if (error instanceof ApiError && Array.isArray(error.body?.spaces)) {
+        setBlockingSpaces(error.body.spaces as Array<{ id: string; name: string }>);
+      }
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   const load = useCallback(async () => {
     setLoadError(null);
@@ -101,7 +179,7 @@ export function UserManagementCard() {
           </span>
         )
       }
-      description="Manage Cognito roles and review roles supplied by enterprise identity providers."
+      description="Manage user accounts, Cognito roles, and roles supplied by enterprise identity providers."
     >
       <div className="space-y-3">
         {loading ? (
@@ -171,7 +249,9 @@ export function UserManagementCard() {
                       </span>
                     )}
                     {u.roleManagedExternally ? (
-                      <span className="shrink-0 text-[11px] text-muted-foreground">Read only</span>
+                      <span className="shrink-0 text-[11px] text-muted-foreground">
+                        Role managed by SSO
+                      </span>
                     ) : (
                       <Button
                         size="sm"
@@ -195,6 +275,21 @@ export function UserManagementCard() {
                         {u.platformAdmin ? 'Revoke admin' : 'Make admin'}
                       </Button>
                     )}
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="h-7 w-7 shrink-0 text-muted-foreground hover:text-destructive"
+                      disabled={isSelf(u) || togglingUsername !== null || deleting}
+                      title={isSelf(u) ? 'You cannot delete your own account' : 'Delete user'}
+                      aria-label={`Delete ${u.displayName || u.email || u.username}`}
+                      onClick={() => {
+                        setDeleteError(null);
+                        setBlockingSpaces([]);
+                        setDeleteTarget(u);
+                      }}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
                   </div>
                 ))
               )}
@@ -202,6 +297,50 @@ export function UserManagementCard() {
           </>
         )}
       </div>
+      <AlertDialog
+        open={deleteTarget !== null}
+        onOpenChange={(open) => {
+          if (!open && !deleting) setDeleteTarget(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete user?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Delete {deleteTarget?.displayName || deleteTarget?.email || deleteTarget?.username}{' '}
+              from the platform and remove their access to every space. This cannot be undone.
+              {deleteTarget?.roleManagedExternally && (
+                <>
+                  {' '}
+                  Their enterprise identity is unchanged. If their identity provider still allows
+                  sign-in, they can return as a new account without any space memberships.
+                </>
+              )}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          {deleteTarget && !deleting && !deleteError && (
+            <UserSpacesPreview key={deleteTarget.userId} user={deleteTarget} />
+          )}
+          {deleteError && (
+            <p role="alert" className="text-sm text-destructive">
+              {deleteError}
+            </p>
+          )}
+          {blockingSpaces.length > 0 && (
+            <ul className="list-disc pl-5 text-sm">
+              {blockingSpaces.map((space) => (
+                <li key={space.id}>{space.name}</li>
+              ))}
+            </ul>
+          )}
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deleting}>Cancel</AlertDialogCancel>
+            <Button variant="destructive" disabled={deleting} onClick={deleteUser}>
+              {deleting ? 'Deleting…' : 'Delete user'}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </SettingsCard>
   );
 }
