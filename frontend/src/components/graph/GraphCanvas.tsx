@@ -1,20 +1,51 @@
-import { useState, useEffect, useRef, useCallback, useMemo, type ReactNode } from 'react';
+import {
+  useState,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useCallback,
+  useMemo,
+  type ReactNode,
+} from 'react';
 import { type GraphNode, type GraphEdge } from '@/services/sprintGraph';
 import { cn } from '@/lib/utils';
-import { Network, Loader2, Sparkles } from 'lucide-react';
+import { Network, Loader2, Sparkles, Brain, Minimize2 } from 'lucide-react';
+import { Button } from '@/components/ui/button';
 import {
   NODE_TYPES,
   NODE_W,
   NODE_H,
   NODE_RX,
   ICON_SIZE,
-  TYPE_HIERARCHY,
+  LABEL_FONT_PX,
+  MIN_READABLE_CARD_W,
+  HIERARCHY_COL_GAP,
   EDGE_LABELS,
+  DENSE_GRAPH_THRESHOLD,
+  TEAM_KNOWLEDGE_CLUSTER_ID,
+  NO_INSETS,
+  NARROW_CANVAS_PX,
   getNodeCfg,
   hullPath,
-  deriveNodeLabel,
-  splitLabelTwoLines,
+  formatNodeLabels,
+  clusterSharedKnowledge,
+  nodeMatchesType,
+  nodeMatchesSearch,
+  layoutHierarchy,
+  layoutColumns,
+  compactColumns,
+  resolveOverlaps,
+  repelNodesFromEdges,
+  clearEdgeCrossings,
+  insetsFromOverlays,
+  fitViewBox,
+  fitWidthViewBox,
+  focusedViewBoxWithin,
+  readableViewBox,
+  layoutDenseGraph,
+  type Insets,
   type LayoutNode,
+  type PhaseBand,
   type ViewBox,
   type LayoutMode,
 } from './graphTypes';
@@ -29,6 +60,58 @@ import { GraphKeyboardHelp } from './GraphKeyboardHelp';
 
 // Re-export for consumers that imported NODE_TYPES from GraphCanvas
 export { NODE_TYPES };
+
+// Pull toward the center: strong enough that a dozen cards fit a laptop canvas
+// at the readable scale, weak enough that springs still shape the map.
+const CENTER_GRAVITY = 0.004;
+const FORCE_ITERATIONS = 300;
+const EDGE_REPEL_ITERATIONS = 50;
+
+const EDITABLE_TARGET = 'input, textarea, select, [contenteditable]:not([contenteditable="false"])';
+
+// ---------------------------------------------------------------------------
+// Edge geometry
+// ---------------------------------------------------------------------------
+
+type Point = Pick<LayoutNode, 'x' | 'y'>;
+
+/** Segment between two card boundaries (edges meet the rectangle, even when nearly vertical). */
+function edgeEndpoints(s: Point, t: Point) {
+  const dx = t.x - s.x;
+  const dy = t.y - s.y;
+  const dist = Math.max(Math.sqrt(dx * dx + dy * dy), 1);
+  const pad = Math.min(
+    dist / 2,
+    Math.min(
+      ((NODE_W / 2) * dist) / Math.max(0.001, Math.abs(dx)),
+      ((NODE_H / 2) * dist) / Math.max(0.001, Math.abs(dy)),
+    ) + 3,
+  );
+  return {
+    sx: s.x + (dx / dist) * pad,
+    sy: s.y + (dy / dist) * pad,
+    tx: t.x - (dx / dist) * pad,
+    ty: t.y - (dy / dist) * pad,
+    dx,
+    dy,
+    dist,
+  };
+}
+
+const EDGE_LABEL_OFFSET = 12;
+
+/** Pill beside the visible midpoint, along the edge normal; none when the edge is too short. */
+function edgeLabelPlacement(s: Point, t: Point, text: string) {
+  const { sx, sy, tx, ty, dx, dy, dist } = edgeEndpoints(s, t);
+  const width = text.length * 6.2 + 14;
+  if (Math.hypot(tx - sx, ty - sy) < width + 24) return null;
+  return {
+    x: (sx + tx) / 2 + (-dy / dist) * EDGE_LABEL_OFFSET,
+    y: (sy + ty) / 2 + (dx / dist) * EDGE_LABEL_OFFSET,
+    width,
+    text,
+  };
+}
 
 // ---------------------------------------------------------------------------
 // Props
@@ -49,27 +132,46 @@ export interface GraphCanvasProps {
 // ---------------------------------------------------------------------------
 
 export function GraphCanvas({
-  nodes: rawNodes,
-  edges: rawEdges,
+  nodes: sourceNodes,
+  edges: sourceEdges,
   title,
   loading = false,
   error,
   emptyState,
   headerLeading,
 }: GraphCanvasProps) {
+  // Shared knowledge (team knowledge, learning rules) collapses into one card
+  // until the person opens it.
+  const [knowledgeExpanded, setKnowledgeExpanded] = useState(false);
+  const clustered = useMemo(
+    () => clusterSharedKnowledge(sourceNodes, sourceEdges, { expanded: knowledgeExpanded }),
+    [sourceNodes, sourceEdges, knowledgeExpanded],
+  );
+  const rawNodes = clustered.nodes;
+  const rawEdges = clustered.edges;
+  const knowledgeCluster = clustered.cluster;
+  const knowledgeIsExpanded = Boolean(knowledgeCluster) && knowledgeExpanded;
+
   // Internal layout state
   const [nodes, setNodes] = useState<LayoutNode[]>([]);
   const [edges, setEdges] = useState<GraphEdge[]>([]);
   const [settled, setSettled] = useState(false);
+  // The canvas stays mounted while a data change re-settles, so a focused card keeps focus.
+  const [painted, setPainted] = useState(false);
+  const [phaseBands, setPhaseBands] = useState<PhaseBand[]>([]);
 
   // Layout
   const [layoutMode, setLayoutMode] = useState<LayoutMode>('force');
+  const layoutModeRef = useRef<LayoutMode>(layoutMode);
   const [showClusters, setShowClusters] = useState(false);
-  const [showMinimap, setShowMinimap] = useState(true);
+  const [showMinimap, setShowMinimap] = useState(false);
+  const [showLegend, setShowLegend] = useState(false);
   const [showStats, setShowStats] = useState(false);
 
   // Interaction
   const [selectedNode, setSelectedNode] = useState<string | null>(null);
+  const [focusedNodeId, setFocusedNodeId] = useState<string | null>(null);
+  const [nodeWithDOMFocus, setNodeWithDOMFocus] = useState<string | null>(null);
   const [viewBox, setViewBox] = useState<ViewBox>({ x: -800, y: -450, width: 1600, height: 900 });
   const [isPanning, setIsPanning] = useState(false);
   const [panStart, setPanStart] = useState({ x: 0, y: 0, vbX: 0, vbY: 0 });
@@ -79,6 +181,16 @@ export function GraphCanvas({
   const [dragOriginY, setDragOriginY] = useState(0);
   const dragNeighborIds = useRef<Set<string>>(new Set());
   const dragAnimRef = useRef<number>(0);
+  const pointerGestureRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    startViewBox: ViewBox;
+    nodeId?: string;
+    moved: boolean;
+  } | null>(null);
+  const suppressClickRef = useRef(false);
+  const suppressClickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [hoveredNode, setHoveredNode] = useState<string | null>(null);
 
   // Filters
@@ -87,41 +199,86 @@ export function GraphCanvas({
   const [showFilters, setShowFilters] = useState(false);
   const [showKeyboardHelp, setShowKeyboardHelp] = useState(false);
 
-  // Animation
-  const [animationTime, setAnimationTime] = useState(0);
-
   const svgRef = useRef<SVGSVGElement>(null);
   const animRef = useRef<number>(0);
   const energyRef = useRef<number>(Infinity);
-  const particleAnimRef = useRef<number>(0);
   const containerRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  const nodeElements = useRef(new Map<string, SVGGElement>());
+  const nodePanelHeadingRef = useRef<HTMLHeadingElement>(null);
+  const previousSelectedNodeRef = useRef<string | null>(null);
+  const canvasSize = useCallback(() => {
+    const bounds = containerRef.current?.getBoundingClientRect();
+    return { width: bounds?.width || 800, height: bounds?.height || 600 };
+  }, []);
 
   // ---- Settle layout when raw data changes ----
+  const previousPositionsRef = useRef(new Map<string, { x: number; y: number }>());
   useEffect(() => {
     if (rawNodes.length === 0) {
       setNodes([]);
       setEdges([]);
       setSettled(false);
+      setPainted(false);
+      setSelectedNode(null);
       return;
     }
 
     setSettled(false);
+    setSelectedNode((current) =>
+      current && rawNodes.some((node) => node.id === current) ? current : null,
+    );
+    setHoveredNode((current) =>
+      current && rawNodes.some((node) => node.id === current) ? current : null,
+    );
 
-    const layoutNodes: LayoutNode[] = rawNodes.map((node, i) => ({
-      ...node,
-      label: deriveNodeLabel(node),
-      x: 400 * Math.cos((2 * Math.PI * i) / Math.max(rawNodes.length, 1)),
-      y: 400 * Math.sin((2 * Math.PI * i) / Math.max(rawNodes.length, 1)),
-      vx: 0,
-      vy: 0,
-    }));
+    const labels = formatNodeLabels(rawNodes);
+    if (rawNodes.length > DENSE_GRAPH_THRESHOLD) {
+      const laidOut = layoutDenseGraph(rawNodes, rawEdges).map((node) => ({
+        ...node,
+        label: labels.get(node.id) ?? node.label,
+      }));
+      setNodes(laidOut);
+      setEdges(rawEdges);
+      const frame = requestAnimationFrame(() => {
+        setSettled(true);
+        setPainted(true);
+      });
+      return () => cancelAnimationFrame(frame);
+    }
 
-    // Run force simulation synchronously to settle the layout before rendering
+    // Records that stay keep their place; newcomers start next to a known
+    // neighbor (or on the circle) so an expansion does not rearrange the map.
+    const previous = previousPositionsRef.current;
+    const neighborOf = new Map<string, string[]>();
+    for (const edge of rawEdges) {
+      neighborOf.set(edge.source, [...(neighborOf.get(edge.source) ?? []), edge.target]);
+      neighborOf.set(edge.target, [...(neighborOf.get(edge.target) ?? []), edge.source]);
+    }
+    const layoutNodes: LayoutNode[] = rawNodes.map((node, i) => {
+      const kept = previous.get(node.id);
+      const anchor = (neighborOf.get(node.id) ?? []).map((id) => previous.get(id)).find(Boolean);
+      const angle = (2 * Math.PI * i) / Math.max(rawNodes.length, 1);
+      return {
+        ...node,
+        label: labels.get(node.id) ?? node.label,
+        x: kept?.x ?? (anchor ? anchor.x + 60 * Math.cos(angle) : 400 * Math.cos(angle)),
+        y: kept?.y ?? (anchor ? anchor.y + 60 * Math.sin(angle) : 400 * Math.sin(angle)),
+        vx: 0,
+        vy: 0,
+      };
+    });
+
+    // Run force simulation synchronously to settle the layout before rendering.
+    // Skipped when nothing new arrived (a filtered subset keeps its places) and
+    // in Hierarchy mode, which replaces these positions once settled.
     const nodeMap = new Map<string, LayoutNode>();
     layoutNodes.forEach((nd) => nodeMap.set(nd.id, nd));
+    const hierarchy = layoutModeRef.current === 'hierarchical';
+    const iterations =
+      hierarchy || rawNodes.every((node) => previous.has(node.id)) ? 0 : FORCE_ITERATIONS;
 
-    for (let iter = 0; iter < 300; iter++) {
+    for (let iter = 0; iter < iterations; iter++) {
       // Repulsion
       for (let i = 0; i < layoutNodes.length; i++) {
         for (let j = i + 1; j < layoutNodes.length; j++) {
@@ -155,10 +312,14 @@ export function GraphCanvas({
         t.vx -= fx;
         t.vy -= fy;
       }
+      // O(edges × nodes): only once the springs have shaped the map.
+      if (iter >= FORCE_ITERATIONS - EDGE_REPEL_ITERATIONS) {
+        repelNodesFromEdges(layoutNodes, rawEdges);
+      }
       // Center gravity + damping
       for (const nd of layoutNodes) {
-        nd.vx += (0 - nd.x) * 0.001;
-        nd.vy += (0 - nd.y) * 0.001;
+        nd.vx += (0 - nd.x) * CENTER_GRAVITY;
+        nd.vy += (0 - nd.y) * CENTER_GRAVITY;
         nd.vx *= 0.87;
         nd.vy *= 0.87;
         nd.x += nd.vx;
@@ -166,36 +327,95 @@ export function GraphCanvas({
       }
     }
     // Zero out velocities so the graph is static on first paint
-    layoutNodes.forEach((nd) => {
-      nd.vx = 0;
-      nd.vy = 0;
-    });
+    const { width } = canvasSize();
+    const separated = hierarchy
+      ? layoutNodes
+      : width < NARROW_CANVAS_PX
+        ? layoutColumns(layoutNodes, compactColumns(width))
+        : clearEdgeCrossings(resolveOverlaps(layoutNodes), rawEdges).map((nd) => ({
+            ...nd,
+            vx: 0,
+            vy: 0,
+          }));
 
-    setNodes(layoutNodes);
+    setNodes(separated);
     setEdges(rawEdges);
-    requestAnimationFrame(() => setSettled(true));
-  }, [rawNodes, rawEdges]);
+    const frame = requestAnimationFrame(() => {
+      setSettled(true);
+      setPainted(true);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [rawNodes, rawEdges, canvasSize]);
 
   // ---- Initial viewBox from container ----
   useEffect(() => {
-    if (!containerRef.current) return;
-    const { width, height } = containerRef.current.getBoundingClientRect();
-    if (width > 0 && height > 0) {
-      setViewBox({ x: -width / 2, y: -height / 2, width, height });
-    }
-  }, [loading]);
+    previousPositionsRef.current = new Map(
+      nodes.map((node) => [node.id, { x: node.x, y: node.y }]),
+    );
+  }, [nodes]);
+
+  // ---- Camera: fit on data, scope, filter, layout and panel changes ----
+  const zoomControlsRef = useRef<HTMLDivElement>(null);
+  const [panelInsets, setPanelInsets] = useState<Insets>(NO_INSETS);
+  const overlayInsets = useCallback((): Insets => {
+    const container = containerRef.current?.getBoundingClientRect();
+    if (!container) return NO_INSETS;
+    const overlays = [zoomControlsRef.current?.getBoundingClientRect()].filter(
+      (rect): rect is DOMRect => Boolean(rect && rect.width && rect.height),
+    );
+    const measured = insetsFromOverlays(container, overlays);
+    return {
+      top: Math.max(measured.top, panelInsets.top),
+      right: Math.max(measured.right, panelInsets.right),
+      bottom: Math.max(measured.bottom, panelInsets.bottom),
+      left: Math.max(measured.left, panelInsets.left),
+    };
+  }, [panelInsets]);
+
+  // Columns per phase band that still fit the free canvas width at the readable scale.
+  const hierarchyColumns = useCallback(() => {
+    const { width } = canvasSize();
+    const insets = overlayInsets();
+    const freeWorld = ((width - insets.left - insets.right) * NODE_W) / MIN_READABLE_CARD_W;
+    return Math.max(3, Math.floor(freeWorld / HIERARCHY_COL_GAP));
+  }, [canvasSize, overlayInsets]);
+
+  const nodesRef = useRef<LayoutNode[]>([]);
+  nodesRef.current = nodes;
+  const filteredNodeIdsRef = useRef(new Set<string>());
+  const selectedNodeRef = useRef<string | null>(null);
+  const fitCamera = useCallback(
+    (visibleIds?: Set<string>, layout: LayoutNode[] = nodesRef.current) => {
+      const shown = visibleIds ? layout.filter((node) => visibleIds.has(node.id)) : layout;
+      if (shown.length === 0) return;
+      const { width, height } = canvasSize();
+      const insets = overlayInsets();
+      const preferred = selectedNodeRef.current
+        ? shown.find((node) => node.id === selectedNodeRef.current)
+        : undefined;
+      if (width < NARROW_CANVAS_PX && layoutModeRef.current !== 'hierarchical') {
+        const view = fitWidthViewBox(shown, width, height, insets);
+        const unit = view.width / Math.max(320, width);
+        const freeTop = view.y + insets.top * unit;
+        const freeBottom = view.y + view.height - insets.bottom * unit;
+        if (preferred && (preferred.y - NODE_H < freeTop || preferred.y + NODE_H > freeBottom)) {
+          view.y += preferred.y - (freeTop + freeBottom) / 2;
+        }
+        setViewBox(view);
+        return;
+      }
+      setViewBox(readableViewBox(shown, width, height, insets, preferred));
+    },
+    [canvasSize, overlayInsets],
+  );
+  const fitCameraRef = useRef(fitCamera);
+  fitCameraRef.current = fitCamera;
 
   // ---- Fit-to-content once settled ----
   useEffect(() => {
-    if (!settled || nodes.length === 0) return;
-    const pad = 120;
-    const xs = nodes.map((n) => n.x);
-    const ys = nodes.map((n) => n.y);
-    const minX = Math.min(...xs) - NODE_W / 2 - pad;
-    const maxX = Math.max(...xs) + NODE_W / 2 + pad;
-    const minY = Math.min(...ys) - NODE_H / 2 - pad;
-    const maxY = Math.max(...ys) + NODE_H / 2 + pad;
-    setViewBox({ x: minX, y: minY, width: maxX - minX, height: maxY - minY });
+    if (!settled || nodes.length === 0 || layoutModeRef.current === 'hierarchical') return;
+    fitCameraRef.current();
+    // Runs once per settled layout (data or scope change), not per force frame.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [settled]);
 
@@ -247,12 +467,13 @@ export function GraphCanvas({
           t.vy -= fy;
         }
       }
+      repelNodesFromEdges(next, edges);
 
       // Center gravity + damping
       for (const n of next) {
         if (n.pinned) continue;
-        n.vx += (0 - n.x) * 0.001;
-        n.vy += (0 - n.y) * 0.001;
+        n.vx += (0 - n.x) * CENTER_GRAVITY;
+        n.vy += (0 - n.y) * CENTER_GRAVITY;
         n.vx *= 0.87;
         n.vy *= 0.87;
         n.x += n.vx;
@@ -268,48 +489,40 @@ export function GraphCanvas({
     });
   }, [edges]);
 
-  // ---- Hierarchical layout ----
-  const applyHierarchicalLayout = useCallback(() => {
-    setNodes((prev) => {
-      const groups: Record<string, LayoutNode[]> = {};
-      prev.forEach((n) => {
-        if (!groups[n.type]) groups[n.type] = [];
-        groups[n.type].push(n);
-      });
-
-      const next = prev.map((n) => ({ ...n }));
-      const nodeMap = new Map(next.map((n) => [n.id, n]));
-
-      const typeOrder = TYPE_HIERARCHY.filter((t) => groups[t]);
-      const rowGap = 180;
-      const colGap = 200;
-
-      typeOrder.forEach((type, rowIndex) => {
-        const nodesOfType = next.filter((n) => n.type === type);
-        const totalWidth = (nodesOfType.length - 1) * colGap;
-        nodesOfType.forEach((n, colIndex) => {
-          const node = nodeMap.get(n.id);
-          if (!node) return;
-          node.x = -totalWidth / 2 + colIndex * colGap;
-          node.y = -((typeOrder.length - 1) * rowGap) / 2 + rowIndex * rowGap;
-          node.vx = 0;
-          node.vy = 0;
-        });
-      });
-
-      return next;
-    });
-  }, []);
-
+  // ---- Layout mode: phase hierarchy, or a brief force re-settle after leaving it ----
+  const previousLayoutModeRef = useRef<LayoutMode>(layoutMode);
   useEffect(() => {
     if (nodes.length === 0 || !settled) return;
+    const previousMode = previousLayoutModeRef.current;
+    previousLayoutModeRef.current = layoutMode;
+    layoutModeRef.current = layoutMode;
 
     if (layoutMode === 'hierarchical') {
-      applyHierarchicalLayout();
-      return;
+      const laid = layoutHierarchy(nodes, { maxColumns: hierarchyColumns() });
+      setNodes(laid.nodes);
+      setPhaseBands(laid.bands);
+      const frame = requestAnimationFrame(() =>
+        fitCameraRef.current(filteredNodeIdsRef.current, laid.nodes),
+      );
+      return () => cancelAnimationFrame(frame);
     }
 
-    // Force mode: only run a brief re-settle (e.g. after switching from hierarchical).
+    setPhaseBands([]);
+    if (previousMode === layoutMode) return;
+
+    if (nodes.length > DENSE_GRAPH_THRESHOLD) {
+      const labels = formatNodeLabels(rawNodes);
+      const laid = layoutDenseGraph(rawNodes, rawEdges).map((node) => ({
+        ...node,
+        label: labels.get(node.id) ?? node.label,
+      }));
+      setNodes(laid);
+      const frame = requestAnimationFrame(() =>
+        fitCameraRef.current(filteredNodeIdsRef.current, laid),
+      );
+      return () => cancelAnimationFrame(frame);
+    }
+
     // Early-exit when total kinetic energy drops below threshold — most graphs
     // converge well before the 120-frame cap, saving redundant force iterations.
     // WARMUP_FRAMES lets repulsion re-inject velocity first: a hierarchy switch
@@ -318,59 +531,41 @@ export function GraphCanvas({
     const ENERGY_THRESHOLD = 0.5;
     const WARMUP_FRAMES = 15;
     energyRef.current = Infinity;
+    const finish = () => {
+      const { width } = canvasSize();
+      const resolved =
+        width < NARROW_CANVAS_PX
+          ? layoutColumns(nodesRef.current, compactColumns(width))
+          : clearEdgeCrossings(resolveOverlaps(nodesRef.current), edges).map((n) => ({
+              ...n,
+              vx: 0,
+              vy: 0,
+            }));
+      setNodes(resolved);
+      animRef.current = requestAnimationFrame(() =>
+        fitCameraRef.current(filteredNodeIdsRef.current, resolved),
+      );
+    };
     const tick = () => {
-      if (frame < 120) {
-        simulate();
-        frame++;
-        if (frame > WARMUP_FRAMES && energyRef.current < ENERGY_THRESHOLD) return;
-        animRef.current = requestAnimationFrame(tick);
-      }
+      if (frame >= 120) return finish();
+      simulate();
+      frame++;
+      if (frame > WARMUP_FRAMES && energyRef.current < ENERGY_THRESHOLD) return finish();
+      animRef.current = requestAnimationFrame(tick);
     };
     animRef.current = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(animRef.current);
+    // Re-run on a settled layout or a mode switch only, never per force frame.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [settled, simulate, layoutMode, applyHierarchicalLayout]);
-
-  // ---- Particle animation loop ----
-  // Throttled to ~15fps (66ms frame budget) to avoid re-rendering the full SVG
-  // tree at 60fps. Paused entirely while the tab is hidden.
-  useEffect(() => {
-    if (nodes.length === 0 || !settled) return;
-    let time = 0;
-    let lastFrame = 0;
-    const FRAME_BUDGET_MS = 66; // ~15fps
-    const tick = (now: number) => {
-      if (now - lastFrame >= FRAME_BUDGET_MS) {
-        lastFrame = now;
-        time += 0.008;
-        setAnimationTime(time);
-      }
-      particleAnimRef.current = requestAnimationFrame(tick);
-    };
-    const start = () => {
-      cancelAnimationFrame(particleAnimRef.current);
-      lastFrame = performance.now();
-      particleAnimRef.current = requestAnimationFrame(tick);
-    };
-    const onVisibility = () => {
-      if (document.hidden) {
-        cancelAnimationFrame(particleAnimRef.current);
-      } else {
-        start();
-      }
-    };
-    if (!document.hidden) start();
-    document.addEventListener('visibilitychange', onVisibility);
-    return () => {
-      document.removeEventListener('visibilitychange', onVisibility);
-      cancelAnimationFrame(particleAnimRef.current);
-    };
-  }, [nodes.length, settled]);
+  }, [settled, layoutMode]);
 
   // ---- Keyboard shortcuts ----
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      // A menu or dialog already handled the key, a browser/OS shortcut is
+      // meant (Cmd+F), or the person is typing: leave it alone.
+      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.target instanceof Element && e.target.closest(EDITABLE_TARGET)) return;
 
       switch (e.key) {
         case 'f':
@@ -419,24 +614,107 @@ export function GraphCanvas({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Keep one graph node in the page tab order. Arrow keys move through the
+  // visible nodes, while the inspector provides direct navigation to neighbors.
+  useEffect(() => {
+    const previousSelectedNode = previousSelectedNodeRef.current;
+    if (selectedNode) {
+      nodePanelHeadingRef.current?.focus();
+    } else if (previousSelectedNode) {
+      nodeElements.current.get(previousSelectedNode)?.focus();
+    }
+    previousSelectedNodeRef.current = selectedNode;
+  }, [selectedNode]);
+
+  // The inspector docks over the canvas (right on desktop, bottom on phones).
+  // Measure what it covers, then refit the remaining area on open and close so
+  // no card hides under it; positions stay where they were.
+  const panelOpen = Boolean(selectedNode);
+  selectedNodeRef.current = selectedNode;
+  useLayoutEffect(() => {
+    const container = containerRef.current;
+    const heading = nodePanelHeadingRef.current;
+    const panel =
+      container && heading
+        ? [...container.children].find((child) => child.contains(heading))
+        : undefined;
+    const containerRect = container?.getBoundingClientRect();
+    const next =
+      panel && containerRect
+        ? insetsFromOverlays(containerRect, [panel.getBoundingClientRect()])
+        : NO_INSETS;
+    setPanelInsets((current) =>
+      current.top === next.top &&
+      current.right === next.right &&
+      current.bottom === next.bottom &&
+      current.left === next.left
+        ? current
+        : next,
+    );
+  }, [panelOpen]);
+
+  const previousPanelOpenRef = useRef(panelOpen);
+  const panelFitFrameRef = useRef(0);
+  useEffect(() => {
+    if (previousPanelOpenRef.current === panelOpen) return;
+    previousPanelOpenRef.current = panelOpen;
+    if (!settled) return;
+    cancelAnimationFrame(panelFitFrameRef.current);
+    panelFitFrameRef.current = requestAnimationFrame(() =>
+      fitCameraRef.current(filteredNodeIdsRef.current),
+    );
+    // Only the open/close transition refits, not every selection change. The
+    // frame is not cancelled when the measured insets arrive a commit later.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [panelInsets, panelOpen]);
+  useEffect(() => () => cancelAnimationFrame(panelFitFrameRef.current), []);
+
   // ---- Filtered data ----
   const filteredNodeIds = useMemo(() => {
     const ids = new Set<string>();
     nodes.forEach((n) => {
-      const matchesType = typeFilters.size === 0 || typeFilters.has(n.type);
-      const matchesSearch =
-        !search ||
-        n.label.toLowerCase().includes(search.toLowerCase()) ||
-        n.type.toLowerCase().includes(search.toLowerCase());
-      if (matchesType && matchesSearch) ids.add(n.id);
+      if (nodeMatchesType(n, typeFilters) && nodeMatchesSearch(n, search)) ids.add(n.id);
     });
     return ids;
   }, [nodes, typeFilters, search]);
+
+  // A filter or search narrows the map: refit so what remains fills the canvas.
+  const filterKey = `${[...typeFilters].toSorted().join(',')}|${search.trim().toLowerCase()}`;
+  const previousFilterKeyRef = useRef(filterKey);
+  useEffect(() => {
+    if (previousFilterKeyRef.current === filterKey) return;
+    previousFilterKeyRef.current = filterKey;
+    if (!settled) return;
+    const ids = new Set<string>();
+    nodesRef.current.forEach((n) => {
+      if (nodeMatchesType(n, typeFilters) && nodeMatchesSearch(n, search)) ids.add(n.id);
+    });
+    fitCameraRef.current(ids);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filterKey, settled]);
+
+  filteredNodeIdsRef.current = filteredNodeIds;
+
+  const visibleNodes = useMemo(
+    () => nodes.filter((node) => filteredNodeIds.has(node.id)),
+    [nodes, filteredNodeIds],
+  );
+  // Per-node drop shadows are the costliest part of a dense paint; keep them
+  // for maps people read card by card.
+  const paintShadows = visibleNodes.length <= 60;
+
+  const toggleKnowledgeCluster = useCallback(() => {
+    setKnowledgeExpanded((expanded) => !expanded);
+  }, []);
+  const rovingNodeId = visibleNodes.some((node) => node.id === focusedNodeId)
+    ? focusedNodeId
+    : visibleNodes[0]?.id;
 
   const filteredEdges = useMemo(
     () => edges.filter((e) => filteredNodeIds.has(e.source) && filteredNodeIds.has(e.target)),
     [edges, filteredNodeIds],
   );
+  const denseEdges = filteredEdges.length > 120;
 
   // ---- Adjacency index for drag grouping ----
   const adjacency = useMemo(() => {
@@ -522,7 +800,43 @@ export function GraphCanvas({
 
   // ---- Interaction handlers ----
 
-  const handleMouseDown = (e: React.MouseEvent, nodeId?: string) => {
+  const capturePointer = (pointerId: number) => {
+    try {
+      svgRef.current?.setPointerCapture(pointerId);
+    } catch {
+      // Pointer capture is unavailable in some embedded SVG test environments.
+    }
+  };
+
+  const releasePointer = (pointerId: number) => {
+    try {
+      if (svgRef.current?.hasPointerCapture(pointerId)) {
+        svgRef.current.releasePointerCapture(pointerId);
+      }
+    } catch {
+      // The browser may already have released capture after pointercancel.
+    }
+  };
+
+  const handlePointerDown = (e: React.PointerEvent, nodeId?: string) => {
+    if (e.button !== 0) return;
+    // Capturing on the svg retargets the click to the svg, so a mouse press on
+    // a card is captured only once it turns into a drag (see handlePointerMove).
+    if (!nodeId || e.pointerType !== 'mouse') capturePointer(e.pointerId);
+
+    if (e.pointerType === 'touch' || e.pointerType === 'pen') {
+      e.preventDefault();
+      pointerGestureRef.current = {
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        startViewBox: viewBox,
+        nodeId,
+        moved: false,
+      };
+      return;
+    }
+
     if (nodeId) {
       const node = nodes.find((n) => n.id === nodeId);
       if (!node) return;
@@ -603,11 +917,47 @@ export function GraphCanvas({
     }
   };
 
-  const handleMouseMove = (e: React.MouseEvent) => {
+  const handlePointerMove = (e: React.PointerEvent) => {
+    const gesture = pointerGestureRef.current;
+    if (gesture?.pointerId === e.pointerId) {
+      const dx = e.clientX - gesture.startX;
+      const dy = e.clientY - gesture.startY;
+      if (!gesture.moved && Math.hypot(dx, dy) < 6) return;
+      if (!gesture.moved) {
+        gesture.moved = true;
+        setIsPanning(true);
+        if (gesture.nodeId) {
+          suppressClickRef.current = true;
+          if (suppressClickTimerRef.current) clearTimeout(suppressClickTimerRef.current);
+          suppressClickTimerRef.current = setTimeout(() => {
+            suppressClickRef.current = false;
+            suppressClickTimerRef.current = null;
+          }, 700);
+        }
+      }
+      const width = svgRef.current?.clientWidth || 1;
+      const height = svgRef.current?.clientHeight || 1;
+      setViewBox({
+        ...gesture.startViewBox,
+        x: gesture.startViewBox.x - dx * (gesture.startViewBox.width / width),
+        y: gesture.startViewBox.y - dy * (gesture.startViewBox.height / height),
+      });
+      return;
+    }
+
     if (dragNode) {
       const world = svgToWorld(e.clientX, e.clientY);
       const dx = world.x - dragStart.x;
       const dy = world.y - dragStart.y;
+      if (Math.hypot(dx, dy) > 6) {
+        capturePointer(e.pointerId);
+        suppressClickRef.current = true;
+        if (suppressClickTimerRef.current) clearTimeout(suppressClickTimerRef.current);
+        suppressClickTimerRef.current = setTimeout(() => {
+          suppressClickRef.current = false;
+          suppressClickTimerRef.current = null;
+        }, 700);
+      }
       setNodes((prev) =>
         prev.map((n) =>
           n.id === dragNode ? { ...n, x: dragOriginX + dx, y: dragOriginY + dy, vx: 0, vy: 0 } : n,
@@ -620,7 +970,14 @@ export function GraphCanvas({
     }
   };
 
-  const handleMouseUp = () => {
+  const handlePointerUp = (e: React.PointerEvent) => {
+    const gesture = pointerGestureRef.current;
+    if (gesture?.pointerId === e.pointerId) {
+      pointerGestureRef.current = null;
+      releasePointer(e.pointerId);
+      setIsPanning(false);
+      return;
+    }
     if (dragNode) {
       cancelAnimationFrame(dragAnimRef.current);
       setNodes((prev) => prev.map((n) => (n.id === dragNode ? { ...n, pinned: false } : n)));
@@ -628,7 +985,19 @@ export function GraphCanvas({
       dragNeighborIds.current = new Set();
     }
     setIsPanning(false);
+    releasePointer(e.pointerId);
   };
+
+  useEffect(
+    () => () => {
+      const gesture = pointerGestureRef.current;
+      if (gesture) releasePointer(gesture.pointerId);
+      pointerGestureRef.current = null;
+      if (suppressClickTimerRef.current) clearTimeout(suppressClickTimerRef.current);
+      cancelAnimationFrame(dragAnimRef.current);
+    },
+    [],
+  );
 
   const zoomIn = () => {
     const f = 0.75;
@@ -652,15 +1021,33 @@ export function GraphCanvas({
 
   const fitToContent = useCallback(() => {
     if (nodes.length === 0) return;
-    const pad = 120;
-    const xs = nodes.map((n) => n.x);
-    const ys = nodes.map((n) => n.y);
-    const minX = Math.min(...xs) - NODE_W / 2 - pad;
-    const maxX = Math.max(...xs) + NODE_W / 2 + pad;
-    const minY = Math.min(...ys) - NODE_H / 2 - pad;
-    const maxY = Math.max(...ys) + NODE_H / 2 + pad;
-    setViewBox({ x: minX, y: minY, width: maxX - minX, height: maxY - minY });
-  }, [nodes]);
+    const { width, height } = canvasSize();
+    setViewBox(fitViewBox(nodes, width, height, 48, overlayInsets()));
+  }, [nodes, canvasSize, overlayInsets]);
+
+  const ensureNodeVisible = useCallback(
+    (node: LayoutNode) => {
+      const { width, height } = canvasSize();
+      const insets = overlayInsets();
+      const unit = viewBox.width / Math.max(1, width);
+      const bounds = {
+        left: viewBox.x + insets.left * unit,
+        right: viewBox.x + viewBox.width - insets.right * unit,
+        top: viewBox.y + insets.top * unit,
+        bottom: viewBox.y + viewBox.height - insets.bottom * unit,
+      };
+      if (
+        node.x - NODE_W / 2 >= bounds.left &&
+        node.x + NODE_W / 2 <= bounds.right &&
+        node.y - NODE_H / 2 >= bounds.top &&
+        node.y + NODE_H / 2 <= bounds.bottom
+      ) {
+        return;
+      }
+      setViewBox(focusedViewBoxWithin(node, width, height, insets));
+    },
+    [viewBox, canvasSize, overlayInsets],
+  );
 
   // Ref so the keyboard handler (registered once with []) always calls the latest fitToContent.
   const fitToContentRef = useRef(fitToContent);
@@ -680,11 +1067,11 @@ export function GraphCanvas({
   const selectedNodeData = selectedNode ? nodeMap.get(selectedNode) : null;
   const typeCounts = useMemo(() => {
     const counts: Record<string, number> = {};
-    nodes.forEach((n) => {
+    sourceNodes.forEach((n) => {
       counts[n.type] = (counts[n.type] || 0) + 1;
     });
     return counts;
-  }, [nodes]);
+  }, [sourceNodes]);
 
   const nodesByType = useMemo(() => {
     const map: Record<string, LayoutNode[]> = {};
@@ -698,14 +1085,6 @@ export function GraphCanvas({
   }, [nodes, filteredNodeIds]);
 
   const highlightNodeId = hoveredNode || selectedNode;
-  const connectedEdgeKeys = useMemo(() => {
-    if (!highlightNodeId) return new Set<number>();
-    const keys = new Set<number>();
-    edges.forEach((e, i) => {
-      if (e.source === highlightNodeId || e.target === highlightNodeId) keys.add(i);
-    });
-    return keys;
-  }, [edges, highlightNodeId]);
   const connectedNodeIds = useMemo(() => {
     if (!highlightNodeId) return new Set<string>();
     const ids = new Set<string>();
@@ -718,7 +1097,7 @@ export function GraphCanvas({
   }, [edges, highlightNodeId]);
 
   const graphStats: GraphStats | null = useMemo(() => {
-    if (nodes.length === 0) return null;
+    if (!showStats || nodes.length === 0) return null;
     const degreeMap: Record<string, number> = {};
     edges.forEach((e) => {
       degreeMap[e.source] = (degreeMap[e.source] || 0) + 1;
@@ -747,11 +1126,11 @@ export function GraphCanvas({
           ? ((2 * edges.length) / (nodes.length * (nodes.length - 1))).toFixed(3)
           : '0',
     };
-  }, [nodes, edges, typeCounts, nodeMap]);
+  }, [nodes, edges, typeCounts, nodeMap, showStats]);
 
   // ---- Minimap computation ----
   const minimapData = useMemo(() => {
-    if (nodes.length === 0) return null;
+    if (!showMinimap || nodes.length < 4) return null;
     const pad = 60;
     const xs = nodes.map((n) => n.x);
     const ys = nodes.map((n) => n.y);
@@ -762,14 +1141,42 @@ export function GraphCanvas({
     return {
       worldBox: { x: minX, y: minY, width: maxX - minX, height: maxY - minY },
     };
-  }, [nodes]);
+  }, [nodes, showMinimap]);
 
   // Collect all present types (registered + unregistered) for the filter/legend UI
   const presentTypes = useMemo(() => {
     const types = new Set<string>();
-    nodes.forEach((n) => types.add(n.type));
+    sourceNodes.forEach((n) => types.add(n.type));
     return types;
-  }, [nodes]);
+  }, [sourceNodes]);
+
+  const handleGraphNodeKeyDown = (
+    event: React.KeyboardEvent<SVGGElement>,
+    nodeId: string,
+    index: number,
+  ) => {
+    if (['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp'].includes(event.key)) {
+      event.preventDefault();
+      const direction = event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1 : -1;
+      const nextIndex = (index + direction + visibleNodes.length) % visibleNodes.length;
+      const nextNode = visibleNodes[nextIndex];
+      if (nextNode) {
+        setFocusedNodeId(nextNode.id);
+        ensureNodeVisible(nextNode);
+        nodeElements.current.get(nextNode.id)?.focus();
+      }
+      return;
+    }
+
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      if (nodeId === TEAM_KNOWLEDGE_CLUSTER_ID) {
+        toggleKnowledgeCluster();
+        return;
+      }
+      setSelectedNode((current) => (current === nodeId ? null : nodeId));
+    }
+  };
 
   // ---- Error state ----
   if (error) {
@@ -799,6 +1206,8 @@ export function GraphCanvas({
         typeFilterCount={typeFilters.size}
         showClusters={showClusters}
         onToggleClusters={() => setShowClusters(!showClusters)}
+        showLegend={showLegend}
+        onToggleLegend={() => setShowLegend((value) => !value)}
         showMinimap={showMinimap}
         onToggleMinimap={() => setShowMinimap(!showMinimap)}
         showStats={showStats}
@@ -821,7 +1230,7 @@ export function GraphCanvas({
 
       {/* ==================== MAIN GRAPH AREA ==================== */}
       <div className="flex-1 relative overflow-hidden" ref={containerRef}>
-        {(loading || !settled) && nodes.length !== 0 ? (
+        {(loading || !painted) && nodes.length !== 0 ? (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-4 z-30">
             <div className="relative">
               <div className="h-16 w-16 rounded-2xl bg-primary/10 flex items-center justify-center">
@@ -872,21 +1281,23 @@ export function GraphCanvas({
             </div>
           )
         ) : (
-          settled && (
+          painted && (
             <>
               {/* ===== SVG Canvas ===== */}
               <svg
                 ref={svgRef}
+                role="group"
+                aria-label={`Knowledge graph with ${visibleNodes.length} visible nodes`}
                 className={cn(
-                  'w-full h-full select-none transition-opacity duration-500',
+                  'w-full h-full select-none',
                   dragNode ? 'cursor-grabbing' : isPanning ? 'cursor-grabbing' : 'cursor-grab',
                 )}
-                style={{ opacity: settled ? 1 : 0 }}
+                style={{ touchAction: 'none' }}
                 viewBox={`${viewBox.x} ${viewBox.y} ${viewBox.width} ${viewBox.height}`}
-                onMouseDown={(e) => handleMouseDown(e)}
-                onMouseMove={handleMouseMove}
-                onMouseUp={handleMouseUp}
-                onMouseLeave={handleMouseUp}
+                onPointerDown={(e) => handlePointerDown(e)}
+                onPointerMove={handlePointerMove}
+                onPointerUp={handlePointerUp}
+                onPointerCancel={handlePointerUp}
               >
                 <defs>
                   {/* Gradient definitions for each present node type */}
@@ -968,6 +1379,35 @@ export function GraphCanvas({
                   fill="url(#grid-dots)"
                 />
 
+                {/* ===== Phase bands (hierarchy layout) ===== */}
+                {layoutMode === 'hierarchical' &&
+                  phaseBands.map((band) => (
+                    <g key={`band-${band.phase}`} aria-hidden="true">
+                      <rect
+                        x={band.x}
+                        y={band.y - 6}
+                        width={band.width}
+                        height={band.height + 12}
+                        rx={16}
+                        fill={band.token}
+                        fillOpacity={0.06}
+                        stroke={band.token}
+                        strokeOpacity={0.25}
+                        strokeWidth={1}
+                      />
+                      <circle cx={band.x + 20} cy={band.y + 6} r={4} fill={band.token} />
+                      <text
+                        x={band.x + 30}
+                        y={band.y + 10.5}
+                        className="select-none fill-muted-foreground font-semibold uppercase"
+                        fontSize={13}
+                        letterSpacing={0.6}
+                      >
+                        {band.label}
+                      </text>
+                    </g>
+                  ))}
+
                 {/* ===== Cluster hulls ===== */}
                 {showClusters &&
                   Object.entries(nodesByType).map(([type, typeNodes]) => {
@@ -995,23 +1435,10 @@ export function GraphCanvas({
                   const s = nodeMap.get(edge.source);
                   const t = nodeMap.get(edge.target);
                   if (!s || !t) return null;
-                  const dx = t.x - s.x;
-                  const dy = t.y - s.y;
-                  const dist = Math.max(Math.sqrt(dx * dx + dy * dy), 1);
-                  const pad = NODE_W / 2 + 10;
-                  const sx = s.x + (dx / dist) * pad;
-                  const sy = s.y + (dy / dist) * pad;
-                  const tx = t.x - (dx / dist) * pad;
-                  const ty = t.y - (dy / dist) * pad;
-                  const mx = (sx + tx) / 2;
-                  const my = (sy + ty) / 2;
-                  const isHighlighted = connectedEdgeKeys.has(edges.indexOf(edge));
+                  const { sx, sy, tx, ty } = edgeEndpoints(s, t);
+                  const isHighlighted =
+                    highlightNodeId === edge.source || highlightNodeId === edge.target;
                   const dimmed = highlightNodeId && !isHighlighted;
-
-                  const edgeDist = Math.sqrt((tx - sx) ** 2 + (ty - sy) ** 2);
-                  const particleProgress = ((animationTime * 80 + i * 37) % edgeDist) / edgeDist;
-                  const px = sx + (tx - sx) * particleProgress;
-                  const py = sy + (ty - sy) * particleProgress;
 
                   return (
                     <g
@@ -1025,212 +1452,297 @@ export function GraphCanvas({
                         x2={tx}
                         y2={ty}
                         className={cn(
-                          isHighlighted ? 'text-foreground/40' : 'text-muted-foreground/18',
+                          isHighlighted
+                            ? 'text-foreground/70'
+                            : denseEdges
+                              ? 'text-muted-foreground/20'
+                              : 'text-muted-foreground/50',
                         )}
                         stroke="currentColor"
                         strokeWidth={isHighlighted ? 2.5 : 1.5}
                         strokeLinecap="round"
                         markerEnd={isHighlighted ? 'url(#arrow-highlight)' : 'url(#arrow)'}
                       />
-
-                      {!dimmed && (
-                        <circle
-                          cx={px}
-                          cy={py}
-                          r={isHighlighted ? 3 : 2}
-                          className={
-                            isHighlighted ? 'fill-foreground/40' : 'fill-muted-foreground/25'
-                          }
-                        />
-                      )}
-
-                      <text
-                        x={mx}
-                        y={my - 8}
-                        textAnchor="middle"
-                        className={cn(
-                          'text-[8px] fill-current select-none',
-                          isHighlighted
-                            ? 'text-foreground/50 font-semibold'
-                            : 'text-muted-foreground/25',
-                        )}
-                      >
-                        {EDGE_LABELS[edge.label] || edge.label}
-                      </text>
                     </g>
                   );
                 })}
 
                 {/* ===== Nodes ===== */}
-                {nodes
-                  .filter((n) => filteredNodeIds.has(n.id))
-                  .map((node) => {
-                    const cfg = getNodeCfg(node.type);
-                    const isSelected = selectedNode === node.id;
-                    const isHovered = hoveredNode === node.id;
-                    const isConnected = connectedNodeIds.has(node.id);
-                    const dimmed = highlightNodeId && !isConnected;
-                    const IconComp = cfg.icon;
+                {visibleNodes.map((node, index) => {
+                  const cfg = getNodeCfg(node.type);
+                  const isCluster = Boolean(node.cluster);
+                  const isSelected = selectedNode === node.id;
+                  const isHovered = hoveredNode === node.id;
+                  const isConnected = connectedNodeIds.has(node.id);
+                  const dimmed = highlightNodeId && !isConnected;
+                  const IconComp = isCluster ? Brain : cfg.icon;
+                  const isFocused = nodeWithDOMFocus === node.id;
+                  const label = node.label || node.type;
+                  const accessibleName = isCluster
+                    ? `Team knowledge: ${node.cluster!.count} shared records. ${
+                        knowledgeIsExpanded ? 'Group them' : 'Show them'
+                      }`
+                    : `${cfg.label}: ${node.label}`;
 
-                    return (
-                      <g
-                        key={node.id}
-                        transform={`translate(${node.x}, ${node.y})`}
-                        onMouseDown={(e) => {
-                          e.stopPropagation();
-                          handleMouseDown(e, node.id);
-                        }}
-                        onMouseEnter={() => setHoveredNode(node.id)}
-                        onMouseLeave={() => setHoveredNode(null)}
-                        onClick={() =>
-                          setSelectedNode((prev) => (prev === node.id ? null : node.id))
-                        }
-                        className="cursor-pointer"
-                        opacity={dimmed ? 0.15 : 1}
-                        style={{ transition: 'opacity 300ms ease' }}
-                        filter={
-                          isSelected
-                            ? 'url(#node-selected)'
-                            : isHovered
-                              ? 'url(#node-glow)'
-                              : 'url(#node-shadow)'
-                        }
-                      >
-                        {isSelected && (
-                          <rect
-                            x={-NODE_W / 2 - 5}
-                            y={-NODE_H / 2 - 5}
-                            width={NODE_W + 10}
-                            height={NODE_H + 10}
-                            rx={NODE_RX + 3}
-                            fill="none"
-                            stroke={cfg.color}
-                            strokeWidth={2}
-                            strokeDasharray="5 4"
-                            opacity={0.7}
-                          >
-                            <animate
-                              attributeName="stroke-dashoffset"
-                              from="0"
-                              to="18"
-                              dur="1.5s"
-                              repeatCount="indefinite"
-                            />
-                          </rect>
-                        )}
-
-                        {isHovered && !isSelected && (
-                          <rect
-                            x={-NODE_W / 2 - 3}
-                            y={-NODE_H / 2 - 3}
-                            width={NODE_W + 6}
-                            height={NODE_H + 6}
-                            rx={NODE_RX + 2}
-                            fill="none"
-                            stroke={cfg.color}
-                            strokeWidth={1.5}
-                            opacity={0.4}
-                          />
-                        )}
-
-                        <rect
-                          x={-NODE_W / 2}
-                          y={-NODE_H / 2}
-                          width={NODE_W}
-                          height={NODE_H}
-                          rx={NODE_RX}
-                          fill={`url(#grad-${node.type})`}
-                        />
-
-                        <rect
-                          x={-NODE_W / 2 + 1}
-                          y={-NODE_H / 2 + 1}
-                          width={NODE_W - 2}
-                          height={NODE_H / 2 - 1}
-                          rx={NODE_RX - 1}
-                          fill="white"
-                          opacity={0.12}
-                        />
-
-                        <circle cx={-NODE_W / 2 + 20} cy={-6} r={13} fill="rgba(0,0,0,0.15)" />
-
-                        <foreignObject
-                          x={-NODE_W / 2 + 20 - ICON_SIZE / 2}
-                          y={-6 - ICON_SIZE / 2}
-                          width={ICON_SIZE}
-                          height={ICON_SIZE}
-                        >
-                          <IconComp className="h-full w-full text-white/90" />
-                        </foreignObject>
-
-                        <text
-                          x={-NODE_W / 2 + 20}
-                          y={13}
-                          textAnchor="middle"
-                          fill={cfg.textColor}
-                          fontSize={6.5}
-                          fontWeight={700}
-                          letterSpacing={0.6}
-                          opacity={0.75}
-                          style={{ textTransform: 'uppercase' }}
-                        >
-                          {cfg.shortLabel}
-                        </text>
-
-                        {(() => {
-                          const [l1, l2] = splitLabelTwoLines(node.label || '');
-                          if (l2 === null) {
-                            return (
-                              <text
-                                x={6}
-                                y={4}
-                                textAnchor="middle"
-                                fill={cfg.textColor}
-                                fontSize={10}
-                                fontWeight={500}
-                              >
-                                {l1}
-                              </text>
-                            );
+                  return (
+                    <g
+                      key={node.id}
+                      ref={(element) => {
+                        if (element) nodeElements.current.set(node.id, element);
+                        else nodeElements.current.delete(node.id);
+                      }}
+                      role="button"
+                      aria-label={accessibleName}
+                      aria-pressed={isCluster ? undefined : isSelected}
+                      aria-expanded={isCluster ? knowledgeIsExpanded : undefined}
+                      aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown Enter Space"
+                      tabIndex={node.id === rovingNodeId ? 0 : -1}
+                      transform={`translate(${node.x}, ${node.y})`}
+                      onFocus={() => {
+                        setFocusedNodeId(node.id);
+                        setNodeWithDOMFocus(node.id);
+                        ensureNodeVisible(node);
+                      }}
+                      onBlur={() =>
+                        setNodeWithDOMFocus((current) => (current === node.id ? null : current))
+                      }
+                      onKeyDown={(event) => handleGraphNodeKeyDown(event, node.id, index)}
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        handlePointerDown(e, node.id);
+                      }}
+                      onMouseEnter={() => setHoveredNode(node.id)}
+                      onMouseLeave={() => setHoveredNode(null)}
+                      onClick={(event) => {
+                        if (suppressClickRef.current) {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          suppressClickRef.current = false;
+                          if (suppressClickTimerRef.current) {
+                            clearTimeout(suppressClickTimerRef.current);
+                            suppressClickTimerRef.current = null;
                           }
-                          return (
-                            <>
-                              <text
-                                x={6}
-                                y={-3}
-                                textAnchor="middle"
-                                fill={cfg.textColor}
-                                fontSize={10}
-                                fontWeight={500}
-                              >
-                                {l1}
-                              </text>
-                              <text
-                                x={6}
-                                y={9}
-                                textAnchor="middle"
-                                fill={cfg.textColor}
-                                fontSize={10}
-                                fontWeight={500}
-                              >
-                                {l2}
-                              </text>
-                            </>
-                          );
-                        })()}
+                          return;
+                        }
+                        if (isCluster) {
+                          toggleKnowledgeCluster();
+                          return;
+                        }
+                        setSelectedNode((prev) => (prev === node.id ? null : node.id));
+                      }}
+                      className="cursor-pointer focus:outline-none"
+                      opacity={dimmed ? 0.15 : 1}
+                      style={{ transition: 'opacity 300ms ease' }}
+                      filter={
+                        isSelected
+                          ? 'url(#node-selected)'
+                          : isHovered
+                            ? 'url(#node-glow)'
+                            : paintShadows
+                              ? 'url(#node-shadow)'
+                              : undefined
+                      }
+                    >
+                      {isFocused && (
+                        <rect
+                          x={-NODE_W / 2 - 5}
+                          y={-NODE_H / 2 - 5}
+                          width={NODE_W + 10}
+                          height={NODE_H + 10}
+                          rx={NODE_RX + 3}
+                          fill="none"
+                          stroke="var(--ring)"
+                          strokeWidth={2.5}
+                        />
+                      )}
+                      {isSelected && (
+                        <rect
+                          x={-NODE_W / 2 - 5}
+                          y={-NODE_H / 2 - 5}
+                          width={NODE_W + 10}
+                          height={NODE_H + 10}
+                          rx={NODE_RX + 3}
+                          fill="none"
+                          stroke={cfg.color}
+                          strokeWidth={2}
+                          strokeDasharray="5 4"
+                          opacity={0.7}
+                        >
+                          <animate
+                            attributeName="stroke-dashoffset"
+                            from="0"
+                            to="18"
+                            dur="1.5s"
+                            repeatCount="indefinite"
+                          />
+                        </rect>
+                      )}
+
+                      {isHovered && !isSelected && !isFocused && (
+                        <rect
+                          x={-NODE_W / 2 - 3}
+                          y={-NODE_H / 2 - 3}
+                          width={NODE_W + 6}
+                          height={NODE_H + 6}
+                          rx={NODE_RX + 2}
+                          fill="none"
+                          stroke={cfg.color}
+                          strokeWidth={1.5}
+                          opacity={0.4}
+                        />
+                      )}
+
+                      {isCluster && (
+                        <>
+                          <rect
+                            x={-NODE_W / 2 + 12}
+                            y={-NODE_H / 2 - 10}
+                            width={NODE_W - 24}
+                            height={NODE_H}
+                            rx={NODE_RX}
+                            fill="var(--card)"
+                            stroke={cfg.color}
+                            strokeOpacity={0.35}
+                          />
+                          <rect
+                            x={-NODE_W / 2 + 6}
+                            y={-NODE_H / 2 - 5}
+                            width={NODE_W - 12}
+                            height={NODE_H}
+                            rx={NODE_RX}
+                            fill="var(--card)"
+                            stroke={cfg.color}
+                            strokeOpacity={0.5}
+                          />
+                        </>
+                      )}
+
+                      <rect
+                        x={-NODE_W / 2}
+                        y={-NODE_H / 2}
+                        width={NODE_W}
+                        height={NODE_H}
+                        rx={NODE_RX}
+                        fill="var(--card)"
+                        stroke={
+                          isSelected || isHovered || isCluster
+                            ? cfg.gradientFrom
+                            : 'var(--muted-foreground)'
+                        }
+                        strokeWidth={isCluster ? 1.5 : 1}
+                        strokeOpacity={isSelected || isHovered || isCluster ? 1 : 0.6}
+                      />
+                      <circle
+                        cx={-NODE_W / 2 + 18}
+                        cy={0}
+                        r={11}
+                        fill={`url(#grad-${node.type})`}
+                      />
+                      <foreignObject
+                        x={-NODE_W / 2 + 18 - ICON_SIZE / 2}
+                        y={-ICON_SIZE / 2}
+                        width={ICON_SIZE}
+                        height={ICON_SIZE}
+                      >
+                        <IconComp className="h-full w-full text-white" />
+                      </foreignObject>
+                      <foreignObject
+                        x={-NODE_W / 2 + 36}
+                        y={-NODE_H / 2}
+                        width={NODE_W - 44}
+                        height={NODE_H}
+                        pointerEvents="none"
+                        aria-hidden="true"
+                      >
+                        <div
+                          className="flex h-full flex-col justify-center text-left font-medium text-card-foreground"
+                          style={{ fontSize: LABEL_FONT_PX, lineHeight: '15px' }}
+                        >
+                          <span className="line-clamp-2 break-words">{label}</span>
+                          {isCluster && (
+                            <span className="mt-0.5 text-2xs font-normal text-muted-foreground">
+                              {knowledgeIsExpanded ? 'Click to group' : 'Click to show'}
+                            </span>
+                          )}
+                        </div>
+                      </foreignObject>
+                    </g>
+                  );
+                })}
+
+                {/* ===== Relation labels of the highlighted node, above the cards ===== */}
+                {highlightNodeId &&
+                  filteredEdges.map((edge, i) => {
+                    if (highlightNodeId !== edge.source && highlightNodeId !== edge.target) {
+                      return null;
+                    }
+                    const s = nodeMap.get(edge.source);
+                    const t = nodeMap.get(edge.target);
+                    if (!s || !t) return null;
+                    const placement = edgeLabelPlacement(
+                      s,
+                      t,
+                      EDGE_LABELS[edge.label] || edge.label,
+                    );
+                    if (!placement) return null;
+                    const { x, y, width, text } = placement;
+                    return (
+                      <g key={`el-${i}`} aria-hidden="true" className="select-none">
+                        <rect
+                          x={x - width / 2}
+                          y={y - 9}
+                          width={width}
+                          height={18}
+                          rx={9}
+                          fill="var(--background)"
+                          stroke="var(--border)"
+                          strokeWidth={1}
+                        />
+                        <text
+                          x={x}
+                          y={y + 3.5}
+                          textAnchor="middle"
+                          className="fill-muted-foreground text-2xs font-medium"
+                        >
+                          {text}
+                        </text>
                       </g>
                     );
                   })}
               </svg>
 
-              {/* ===== Canvas Zoom Widget ===== */}
-              <GraphZoomControls
-                viewBox={viewBox}
-                onViewBoxChange={setViewBox}
-                onZoomIn={zoomIn}
-                onZoomOut={zoomOut}
-                onFitToContent={fitToContent}
-              />
+              {/* ===== Canvas Zoom Widget (hidden while a bottom sheet leaves only a strip) ===== */}
+              {!panelInsets.bottom && (
+                <GraphZoomControls
+                  ref={zoomControlsRef}
+                  viewBox={viewBox}
+                  onViewBoxChange={setViewBox}
+                  onZoomIn={zoomIn}
+                  onZoomOut={zoomOut}
+                  onFitToContent={fitToContent}
+                  offset={{ right: panelInsets.right ? panelInsets.right : undefined }}
+                />
+              )}
+
+              {/* ===== Team knowledge regroup (shown while the cluster is open) ===== */}
+              {knowledgeCluster && knowledgeIsExpanded && (
+                <div
+                  className="absolute top-3 z-10"
+                  style={{ right: (panelInsets.right || 0) + 12 }}
+                >
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    className="bg-background/95 shadow-sm backdrop-blur-sm"
+                    onClick={toggleKnowledgeCluster}
+                    aria-expanded
+                  >
+                    <Minimize2 />
+                    Group team knowledge
+                  </Button>
+                </div>
+              )}
 
               {/* ===== Minimap ===== */}
               {showMinimap && minimapData && nodes.length > 3 && (
@@ -1246,7 +1758,7 @@ export function GraphCanvas({
               )}
 
               {/* ===== Legend (bottom-left) ===== */}
-              {!loading && nodes.length > 0 && (
+              {showLegend && !loading && nodes.length > 0 && (
                 <GraphLegend
                   presentTypes={presentTypes}
                   typeCounts={typeCounts}
@@ -1274,6 +1786,7 @@ export function GraphCanvas({
             nodeMap={nodeMap}
             selectedNode={selectedNode!}
             onSelectNode={setSelectedNode}
+            headingRef={nodePanelHeadingRef}
           />
         )}
       </div>
