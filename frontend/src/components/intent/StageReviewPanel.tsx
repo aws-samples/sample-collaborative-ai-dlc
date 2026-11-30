@@ -546,7 +546,7 @@ export function StageReviewPanel({
                 <div className="flex items-center gap-2">
                   <TriangleAlert className="h-4 w-4 text-agent-waiting" />
                   <span>Findings for other units</span>
-                  <Badge variant="outline" className="h-5 px-1.5 text-[10px]">
+                  <Badge variant="outline" className="h-5 px-1.5 text-[11px]">
                     Advisory
                   </Badge>
                 </div>
