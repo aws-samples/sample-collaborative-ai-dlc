@@ -256,6 +256,66 @@ class AppLinkTests(Project):
         self.assertIn("recognised 1 docs link(s)", error)
         self.assertIn("mentions the docs 2 time(s)", error)
 
+    def test_docs_url_calls_are_checked_like_links(self):
+        source = (
+            "const a = docsUrl('guide/page', 'domains');\n"
+            "const b = docsUrl(\n  'guide/page.md',\n  '#legacy',\n);\n"
+            'const c = docsUrl("guide/", undefined, version);\n'
+            "const d = docsUrl('index');\n"
+        )
+        self.assertEqual(self.links(source), [])
+
+    def test_docs_url_with_missing_anchor_or_page_fails(self):
+        source = (
+            "x\nconst a = docsUrl('guide/page', 'gone');\n"
+            "const b = docsUrl(\n  'guide/renamed',\n  'domains',\n);\n"
+        )
+        errors = self.links(source)
+        self.assertEqual(len(errors), 2, errors)
+        self.assertIn("Card.tsx:2:", errors[0])
+        self.assertIn("guide/page#gone", errors[0])
+        self.assertIn("Card.tsx:3:", errors[1])
+        self.assertIn("guide/renamed", errors[1])
+
+    def test_docs_url_with_a_non_literal_argument_fails(self):
+        source = (
+            "const PAGE = 'guide/page';\n"
+            "export function docsUrl(path: string) {}\n"
+            "const a = docsUrl('guide/page');\n"
+            "const b = docsUrl(PAGE);\n"
+            "const c = docsUrl(`guide/${slug}`);\n"
+        )
+        (error,) = self.links(source)
+        self.assertIn("recognised 1 docs link(s)", error)
+        self.assertIn("mentions the docs 3 time(s)", error)
+
+    def test_docs_url_with_a_non_literal_anchor_fails(self):
+        source = (
+            "const a = docsUrl('guide/page', ANCHOR);\n"
+            "const b = docsUrl('guide/page', `${anchor}`);\n"
+            "const c = docsUrl('guide/page', undefined, version);\n"
+            "const d = docsUrl('guide/page',\n);\n"
+        )
+        (error,) = self.links(source)
+        self.assertIn("recognised 2 docs link(s)", error)
+        self.assertIn("mentions the docs 4 time(s)", error)
+
+    def test_visible_docs_path_next_to_a_docs_url_link_is_unchecked(self):
+        source = "const a = <a href={docsUrl('guide/page')}>docs/guide/page.md</a>;\n"
+        (error,) = self.links(source)
+        self.assertIn("recognised 1 docs link(s)", error)
+        self.assertIn("mentions the docs 2 time(s)", error)
+        self.assertEqual(self.links("const a = <a href={docsUrl('guide/page')}>guide/page.md</a>;\n"), [])
+
+    def test_docs_url_with_the_parenthesis_on_the_next_line_is_counted(self):
+        source = (
+            "const a = docsUrl('guide/page');\n"
+            "const b = docsUrl\n  (PAGE);\n"
+        )
+        (error,) = self.links(source)
+        self.assertIn("recognised 1 docs link(s)", error)
+        self.assertIn("mentions the docs 2 time(s)", error)
+
     def test_missing_frontend_dir_fails(self):
         config, _, site = check_docs.load_config(self.root)
         (error,) = check_docs.check_app_links(config, self.root, site, self.root / "nowhere")
