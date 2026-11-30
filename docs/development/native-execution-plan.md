@@ -118,6 +118,7 @@ Settled when a PR started, on the date given. "Plan owner" means the plan owner 
 | D66 | 4   | A refused save is 400 `aidlc_source_setting_invalid`. It names the field of every issue, repeats no part of a refused value, and writes nothing, not even other fields of the request. The request log leaves the setting out. A stored value that no longer passes the rules is told apart from an unset one: the space detail shows the default and logs it, and prepare (PR 8) has to refuse it, not install upstream.                                                                                                                                                                                           | Proposed   |
 | D67 | 4   | A space names at most 20 plugins. They are kept in the order given, which is the order PR 8 composes them in. A plugin needs a repository, and the same reference is named once in the list. Two spellings of one repository are not recognised, for example its URL with and without `.git`, or its id at a provider beside its URL. An empty `ref` means the same as for the source.                                                                                                                                                                                                                              | Proposed   |
 | D68 | 4   | The card offers three sources: upstream, a repository of a connected provider, and a public HTTPS URL. The connected providers are those of the space's repositories. The picker is the searchable list of `GitRepoSelect`. It shows what the editing member can see (T30) and stays open after a pick. An edit belongs to the setting it started from: if that setting changes underneath, the edit is dropped, not saved over it.                                                                                                                                                                                 | Proposed   |
+| D69 | 4   | From PR 5 on, a pull request is opened as a draft and is added to the GitHub stack #922 when it is opened. It stays a draft until the plan owner has tested it and says it is ready for review. PRs 1 to 4 were opened ready for review; the plan owner has tested each, and all four are in the stack. Decided on 2026-11-30, after PR 4 was handed over. This adds to D19.                                                                                                                                                                                                                                        | Plan owner |
 | D99 | 1   | `compose` on a native intent is refused in PR 1 and does not wait for PR 14. A direct API call otherwise spends model calls on a proposal that the draft cannot take (D25). Proposed with it: the answer is 409 `not_supported_for_native`, the code that PR 14 uses for every action a native intent does not support; the check comes before the mode is read, so it holds for every mode and does not read the flag; Start keeps `native_start_unavailable`, because PR 11 removes that refusal again; `compose-report-upload` is left to PR 14 (T12). Taken on 2026-12-02, after a review of PR 1 suggested it. | Plan owner |
 
 ## Methodology adapter
@@ -215,6 +216,8 @@ The PRs are stacked in the order of the sequence table.
 
 - **One branch per PR.** A branch is named `feat/native-<description>`. The first starts from `main`. Each later one starts from the branch of the PR before it.
 - **Pull request base.** A pull request targets the branch below it, so it shows only its own change. The first targets `main`.
+- **Draft first.** A pull request is opened as a draft. It stays a draft until the plan owner has tested it and says it is ready for review (D69).
+- **Stack on GitHub.** The pull requests form one stack on GitHub, number 922. A new pull request is added to the top of it when it is opened (D69).
 - **Rebase before working.** Work on a branch starts with a rebase of the stack onto the current `main`. `main` is never merged into a branch.
 - **Merge order.** PRs merge into `main` bottom first. The next branch is then rebased onto `main`, and its pull request targets `main`.
 - **Pushed branches.** A rebase rewrites a branch that was already pushed. Its next push is `git push --force-with-lease`.
@@ -229,6 +232,12 @@ git rebase --update-refs origin/main
 # Start the next PR on top of the stack.
 git switch -c feat/native-<description>
 
+# After opening the pull request: add it to the top of the stack on GitHub.
+# Its base has to be the branch of the pull request that is the top so far.
+echo '{"pull_requests": [<number>]}' |
+  gh api --method POST repos/aws-samples/sample-collaborative-ai-dlc/stacks/922/add --input -
+gh api repos/aws-samples/sample-collaborative-ai-dlc/pulls/<number> --jq .stack
+
 # After the bottom PR is merged: take its commits out of the stack.
 git fetch origin
 git switch <top branch of the stack>
@@ -236,6 +245,8 @@ git rebase --update-refs --onto origin/main <merged branch>
 ```
 
 `--update-refs` moves every branch of the stack in the same run.
+
+The call that adds to the stack is from the REST reference of `github/gh-stack`. It was not run from this checkout yet: PRs 1 to 4 were in the stack when it was written down. The call below it, which reads a pull request's place in the stack, was run.
 
 ## Working on a PR
 
@@ -248,7 +259,7 @@ One PR is worked on at a time, in the order of the sequence table. The checkout 
 5. **Build** the PR's scope and nothing else.
 6. **Validate** as `AGENTS.md` and the PR's "Verify" line say.
 7. **Update this document.** Tick the criteria that are met, record what changed, and add every open topic that came up.
-8. **Hand over** to the plan owner: what ran, what passed, what is left. Commit, push and the pull request happen when the plan owner says so.
+8. **Hand over** to the plan owner: what ran, what passed, what is left. Commit, push and the pull request happen when the plan owner says so. The pull request is opened as a draft and added to the stack on GitHub, as "Branches" says.
 
 ## Sequence
 
