@@ -6,7 +6,9 @@ name: External Links
 # are reported in one tracking issue that is created, updated in place while
 # links stay broken, and closed when a run finds none. Internal links, anchors
 # and navigation are checked by the documentation build, not here.
-# Hosts and status codes to skip or accept live in lychee.toml.
+# Hosts and status codes to skip or accept live in lychee.toml. The jobs run
+# only in the upstream repository, so a fork with Actions enabled does not
+# open a tracking issue of its own.
 
 on:
   schedule:
@@ -22,6 +24,7 @@ concurrency:
 
 jobs:
   check:
+    if: github.repository == 'aws-samples/sample-collaborative-ai-dlc'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
@@ -75,6 +78,7 @@ jobs:
 
   report:
     needs: check
+    if: github.repository == 'aws-samples/sample-collaborative-ai-dlc'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

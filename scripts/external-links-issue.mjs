@@ -38,11 +38,13 @@ async function findTracking(github, repo) {
 
 // The issue type is optional: a repository without the Task type, or a token
 // that cannot set types, gets a 422 naming the type field. The issue is then
-// created without it. A 422 about any other field is not retried.
+// created without it. A 422 that lists other fields is not retried, even if
+// its message contains the word "type"; the message is read only when the
+// response has no field list.
 export function rejectsIssueType(error) {
   if (error?.status !== 422) return false;
   const errors = error.response?.data?.errors;
-  if (Array.isArray(errors) && errors.some((e) => e?.field === 'type')) return true;
+  if (Array.isArray(errors) && errors.length > 0) return errors.some((e) => e?.field === 'type');
   return /\btype\b/i.test(String(error.message ?? ''));
 }
 

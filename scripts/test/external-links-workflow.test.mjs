@@ -14,6 +14,12 @@ test('external link check is scheduled or manual and never a pull request check'
   assert.doesNotMatch(read('.github/workflows/external-links.yml'), /pull_request_target/);
 });
 
+test('the jobs run only in the upstream repository, not in forks', () => {
+  const guard = "github.repository == 'aws-samples/sample-collaborative-ai-dlc'";
+  assert.equal(workflow.jobs.check.if, guard);
+  assert.equal(workflow.jobs.report.if, guard);
+});
+
 test('only the report job can write, and only to issues', () => {
   assert.deepEqual(workflow.permissions, { contents: 'read' });
   assert.equal(workflow.jobs.check.permissions, undefined);

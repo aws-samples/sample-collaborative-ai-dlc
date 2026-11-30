@@ -122,6 +122,22 @@ test('a 422 that names the type only in the message is retried without the type'
   assert.equal(calls.create.length, 2);
 });
 
+test('a 422 listing another field is not retried even if the message says type', async () => {
+  const { github, calls } = fakeGithub();
+  github.rest.issues.create = async (params) => {
+    calls.create.push(params);
+    throw Object.assign(new Error('Validation Failed: label type is invalid'), {
+      status: 422,
+      response: { data: { errors: [{ resource: 'Label', field: 'name', code: 'invalid' }] } },
+    });
+  };
+  await assert.rejects(
+    reportExternalLinks({ github, context, exitCode: '2', reportPath }),
+    /Validation Failed/,
+  );
+  assert.equal(calls.create.length, 1);
+});
+
 test('a 422 about another field is not retried', async () => {
   const { github, calls } = fakeGithub();
   github.rest.issues.create = async (params) => {
