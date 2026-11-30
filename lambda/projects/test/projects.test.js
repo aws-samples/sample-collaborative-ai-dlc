@@ -296,6 +296,7 @@ describe('POST /projects', () => {
     expect(created).toEqual({
       id: expect.stringMatching(UUID_RE),
       name: 'Bare',
+      description: '',
       gitRepo: '',
       gitProvider: 'github',
       agentCli: 'kiro',
@@ -332,6 +333,7 @@ describe('POST /projects', () => {
     expect(created).toEqual({
       id: expect.stringMatching(UUID_RE),
       name: 'New',
+      description: '',
       gitRepo: 'git@x:y.git',
       gitProvider: 'github',
       agentCli: 'kiro',
@@ -3985,6 +3987,38 @@ describe('space directory', () => {
     const { id } = await createProject(owner, { name: 'Private' });
     expect(await getOne(owner, id)).toMatchObject({ discoverable: false, description: '' });
     expect((await directory(`u-${randomUUID()}`)).some((s) => s.id === id)).toBe(false);
+  });
+
+  it('takes a description at creation, keeps the space private, and lists it once published', async () => {
+    const owner = `u-${randomUUID()}`;
+    const created = await createProject(owner, {
+      name: 'Described',
+      gitRepo: 'r',
+      description: '  Card payments team  ',
+      discoverable: true,
+    });
+    expect(created.description).toBe('Card payments team');
+    expect(await getOne(owner, created.id)).toMatchObject({
+      discoverable: false,
+      description: 'Card payments team',
+    });
+    expect((await directory(`u-${randomUUID()}`)).some((s) => s.id === created.id)).toBe(false);
+
+    await put(owner, created.id, { discoverable: true });
+    const listed = (await directory(`u-${randomUUID()}`)).find((s) => s.id === created.id);
+    expect(listed.description).toBe('Card payments team');
+  });
+
+  it('rejects an invalid description at creation', async () => {
+    const owner = `u-${randomUUID()}`;
+    for (const description of [7, 'x'.repeat(501)]) {
+      const res = await handler({
+        httpMethod: 'POST',
+        body: JSON.stringify({ name: 'Bad', gitRepo: 'r', description }),
+        ...claims(owner),
+      });
+      expect(res.statusCode).toBe(400);
+    }
   });
 
   it('lets an Owner publish a space, and lists only its name, description and Owners', async () => {

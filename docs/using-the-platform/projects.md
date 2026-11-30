@@ -27,7 +27,7 @@ On narrow screens the drawer offers **My work**, **Spaces**, and the intents tha
 
 ## Creating a space
 
-Choose **New space** on the Spaces dashboard or at the end of the sidebar's **Spaces** row. Enter a name, pick the code host (**GitHub**, **GitLab**, **Bitbucket**, **Azure Repos** or **AWS CodeCommit**), connect your account if prompted, and select the repository. CodeCommit needs no connection step: once a platform admin has set the CodeCommit connection, you pick repositories from the usual list; if it is not configured yet, you can still select it, but a note asks you to contact a platform admin and **Next** stays disabled. You can optionally enable the provider's issue tracker in the same step. See [Git and Tracker Integration](git-integration.md) for details on connections and auth modes.
+Choose **New space** on the Spaces dashboard or at the end of the sidebar's **Spaces** row. Enter a name and, optionally, a description of what the space is for (up to 500 characters), pick the code host (**GitHub**, **GitLab**, **Bitbucket**, **Azure Repos** or **AWS CodeCommit**), connect your account if prompted, and select the repository. CodeCommit needs no connection step: once a platform admin has set the CodeCommit connection, you pick repositories from the usual list; if it is not configured yet, you can still select it, but a note asks you to contact a platform admin and **Next** stays disabled. You can optionally enable the provider's issue tracker in the same step. See [Git and Tracker Integration](git-integration.md) for details on connections and auth modes.
 
 ## Roles and permissions
 
@@ -69,8 +69,8 @@ The first platform admin is bootstrapped via the CLI during [setup](../getting-s
 
 ### General
 
-- **Space Name** — rename the space.
-- **Discovery** — **Discoverable** lists the space in [Browse spaces](#browse-spaces-and-access-requests), and **Description** (up to 500 characters) says what it is for. Off by default. Turning it off cancels any pending access requests.
+- **Space Name** and **Description** — rename the space and say what it is for (up to 500 characters). Spaces created before descriptions existed start with none.
+- **Discovery** — **Discoverable** lists the space, with its description, in [Browse spaces](#browse-spaces-and-access-requests). Off by default. Turning it off cancels any pending access requests.
 - **Runtime** — the space's execution profile. A badge shows the pinned workflow (default `aidlc-v2`). Settings:
   - **Park release (seconds)** — how long an agent session stays warm after parking on a human question before it is stopped (0–900, default 300). Lower values save compute; higher values make near-instant answers resume faster.
   - **Max parallel units** — concurrency cap for parallel construction lanes (0 = unbounded, limited only by the unit dependency graph).

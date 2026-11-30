@@ -18,51 +18,45 @@ beforeEach(() => {
 });
 
 describe('SpaceDiscoveryCard', () => {
-  it('starts private and saves the switch and description together', async () => {
+  it('starts private and saves only the switch', async () => {
     render(<SpaceDiscoveryCard project={project} canEdit onProjectUpdated={onProjectUpdated} />);
     const toggle = screen.getByRole('switch', { name: 'Discoverable' });
     expect(toggle).not.toBeChecked();
+    expect(screen.queryByLabelText('Description')).not.toBeInTheDocument();
     const save = screen.getByRole('button', { name: 'Save Discovery' });
     expect(save).toBeDisabled();
     await userEvent.click(toggle);
-    await userEvent.type(screen.getByLabelText('Description'), 'Card payments team');
     await userEvent.click(save);
-    expect(update).toHaveBeenCalledWith('p1', {
-      discoverable: true,
-      description: 'Card payments team',
-    });
-    expect(onProjectUpdated).toHaveBeenCalledWith({
-      discoverable: true,
-      description: 'Card payments team',
-    });
+    expect(update).toHaveBeenCalledWith('p1', { discoverable: true });
+    expect(onProjectUpdated).toHaveBeenCalledWith({ discoverable: true });
   });
 
   it('is read-only for Members', () => {
     render(
       <SpaceDiscoveryCard
-        project={{ ...project, discoverable: true, description: 'Hello' }}
+        project={{ ...project, discoverable: true }}
         canEdit={false}
         onProjectUpdated={onProjectUpdated}
       />,
     );
     expect(screen.getByRole('switch', { name: 'Discoverable' })).toBeDisabled();
     expect(screen.getByRole('switch', { name: 'Discoverable' })).toBeChecked();
-    expect(screen.getByLabelText('Description')).toHaveValue('Hello');
     expect(screen.queryByRole('button', { name: 'Save Discovery' })).not.toBeInTheDocument();
   });
 
-  it('sends only the field that changed', async () => {
-    render(
+  it('follows a fresher copy of the space until the Owner flips the switch', () => {
+    const { rerender } = render(
+      <SpaceDiscoveryCard project={project} canEdit onProjectUpdated={onProjectUpdated} />,
+    );
+    expect(screen.getByRole('switch', { name: 'Discoverable' })).not.toBeChecked();
+    rerender(
       <SpaceDiscoveryCard
-        project={{ ...project, discoverable: true, description: 'Old' }}
+        project={{ ...project, discoverable: true }}
         canEdit
         onProjectUpdated={onProjectUpdated}
       />,
     );
-    await userEvent.clear(screen.getByLabelText('Description'));
-    await userEvent.type(screen.getByLabelText('Description'), 'New');
-    await userEvent.click(screen.getByRole('button', { name: 'Save Discovery' }));
-    expect(update).toHaveBeenCalledWith('p1', { description: 'New' });
-    expect(onProjectUpdated).toHaveBeenCalledWith({ discoverable: true, description: 'New' });
+    expect(screen.getByRole('switch', { name: 'Discoverable' })).toBeChecked();
+    expect(screen.getByRole('button', { name: 'Save Discovery' })).toBeDisabled();
   });
 });

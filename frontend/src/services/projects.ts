@@ -187,6 +187,8 @@ export type TrackerMigrationStatus = TrackerMigrationResult;
 
 export interface CreateProjectInput {
   name: string;
+  // Optional; what the space is for, also shown in Browse spaces.
+  description?: string;
   gitProvider: GitProvider;
   gitRepo: string;
   agentCli?: AgentCli;

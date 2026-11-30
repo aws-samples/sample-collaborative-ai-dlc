@@ -1725,6 +1725,10 @@ export const handler = async (event, context) => {
 
         const primaryUrl = derivePrimaryRepo(inputRepos, '');
 
+        // Only the description is accepted at creation; spaces start private.
+        const createDirectory = normalizeDirectoryInput({ description: data.description });
+        if (!createDirectory.valid) return response(400, { error: createDirectory.error });
+        const description = createDirectory.value.description ?? '';
         const issueIntegrationEnabled = data.issueIntegrationEnabled === true;
         const cliModelsValidation = normalizeCliModels(data.cliModels);
         if (!cliModelsValidation.valid) {
@@ -1817,6 +1821,7 @@ export const handler = async (event, context) => {
           .property('tier_models', JSON.stringify(tierModels))
           .property('issue_integration_enabled', issueIntegrationEnabled ? 'true' : 'false')
           .property('kind', kind)
+          .property('description', description)
           .property('created_by', userId)
           .property('created_at', createdAt)
           .property('updated_at', createdAt)
@@ -1900,6 +1905,7 @@ export const handler = async (event, context) => {
         return response(201, {
           id,
           name: data.name,
+          description,
           gitProvider: data.gitProvider || 'github',
           gitRepo: primaryUrl,
           agentCli,

@@ -1,17 +1,15 @@
 // Project Settings → General → Discovery: whether people who are not members
-// can find this space in Browse spaces, and the description they see there.
+// can find this space in Browse spaces. The description they see there is the
+// space's own description, edited in the General card.
 
 import { useState } from 'react';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
-import { Textarea } from '@/components/ui/textarea';
 import { Compass } from 'lucide-react';
 import { projectsService, type Project } from '@/services/projects';
 import { invalidateProjects } from '@/hooks/useProjectsCache';
 import { SettingsCard } from '@/components/settings/SettingsCard';
 import { SaveStatusButton, type SaveResult } from '@/components/settings/SaveStatusButton';
-
-export const MAX_DESCRIPTION_LENGTH = 500;
 
 interface Props {
   project: Project;
@@ -20,33 +18,25 @@ interface Props {
 }
 
 export function SpaceDiscoveryCard({ project, canEdit, onProjectUpdated }: Props) {
-  const [discoverable, setDiscoverable] = useState(project.discoverable ?? false);
-  const [description, setDescription] = useState(project.description ?? '');
+  // null until the Owner flips the switch, so it always shows the space's
+  // current setting, including a fresher copy that arrives after the page opened.
+  const [draft, setDraft] = useState<boolean | null>(null);
   const [saving, setSaving] = useState(false);
   const [result, setResult] = useState<SaveResult>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const discoverableChanged = discoverable !== (project.discoverable ?? false);
-  const descriptionChanged = description.trim() !== (project.description ?? '');
-  const changed = discoverableChanged || descriptionChanged;
+  const current = project.discoverable ?? false;
+  const discoverable = draft ?? current;
+  const changed = draft !== null && draft !== current;
 
   const save = async () => {
+    if (!changed) return;
     setSaving(true);
     setResult(null);
     try {
-      // Send only what changed, so a description edit in a stale tab never
-      // hides a space another Owner has just made discoverable.
-      const saved = await projectsService.update(project.id, {
-        ...(discoverableChanged ? { discoverable } : {}),
-        ...(descriptionChanged ? { description } : {}),
-      });
-      const next = {
-        discoverable: saved.discoverable ?? project.discoverable ?? false,
-        description: saved.description ?? project.description ?? '',
-      };
-      setDiscoverable(next.discoverable);
-      setDescription(next.description);
-      onProjectUpdated(next);
+      const saved = await projectsService.update(project.id, { discoverable });
+      onProjectUpdated({ discoverable: saved.discoverable ?? discoverable });
+      setDraft(null);
       invalidateProjects();
       setResult('saved');
     } catch (err) {
@@ -79,27 +69,9 @@ export function SpaceDiscoveryCard({ project, canEdit, onProjectUpdated }: Props
           <Switch
             id="space-discoverable"
             checked={discoverable}
-            onCheckedChange={setDiscoverable}
+            onCheckedChange={setDraft}
             disabled={!canEdit || saving}
           />
-        </div>
-        <div className="space-y-1.5">
-          <Label htmlFor="space-description" className="text-xs">
-            Description
-          </Label>
-          <Textarea
-            id="space-description"
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            maxLength={MAX_DESCRIPTION_LENGTH}
-            rows={3}
-            placeholder="What this space is for, so people know whether to ask to join."
-            disabled={!canEdit || saving}
-            className="text-sm disabled:cursor-default"
-          />
-          <p className="text-[11px] text-muted-foreground">
-            {description.length}/{MAX_DESCRIPTION_LENGTH}
-          </p>
         </div>
         {canEdit && (
           <SaveStatusButton

@@ -1,7 +1,8 @@
 // The space directory: an Owner can make a space discoverable, so signed-in
 // people who are not members can find it, see who owns it, and ask to join
 // (lambda/users/access-requests.js). Discovery shows only a space's name,
-// description and Owners; everything else stays members-only.
+// description (set at creation or in General settings) and Owners; everything
+// else stays members-only.
 
 import gremlin from 'gremlin';
 import { getVal } from '../shared/trackers.js';
