@@ -9,6 +9,11 @@ import { removeSpaceMember } from './remove-space-member.js';
 export const CLEANUP_ACTOR = 'system:user-access-cleanup';
 const subjectOf = (user) =>
   (user.UserAttributes || user.Attributes || []).find(({ Name }) => Name === 'sub')?.Value;
+// A pending access request: SPACE#<id> / REQUEST#<sub>, naming its subject
+// requesterId rather than userId.
+const isAccessRequest = (item) => item.pk.startsWith('SPACE#') && item.sk.startsWith('REQUEST#');
+const subjectOfAccess = (item) =>
+  item.pk.startsWith('SPACE#') ? item.userId || item.requesterId : item.pk.slice('USER#'.length);
 const fail = (message, statusCode, code, details = {}) =>
   Object.assign(new Error(message), { statusCode, code, ...details });
 
@@ -54,6 +59,15 @@ export const createUserDeletionService = ({
 }) => {
   const membershipsFor = async (userId) =>
     (await store.scanUserAccess(userId)).filter((item) => item.pk.startsWith('SPACE#'));
+  // One scan for both: memberships to remove, and pending access requests,
+  // which hold the requester's email and message.
+  const accessFor = async (userId) => {
+    const items = await store.scanUserAccess(userId, { includeRequests: true });
+    return {
+      memberships: items.filter((item) => item.pk.startsWith('SPACE#') && !isAccessRequest(item)),
+      requests: items.filter(isAccessRequest),
+    };
+  };
 
   const getTarget = async (username, userId) => {
     let target;
@@ -115,11 +129,13 @@ export const createUserDeletionService = ({
   const removeAccess = async ({ userId, actorId, cleanup = false }) => {
     const marker = await store.beginUserDeletion({ userId, actorId });
     let memberships;
+    let requests;
     let owners;
     try {
-      // Fence additions before scanning so every committed membership is included.
+      // Fence additions before scanning so every committed membership and
+      // access request is included.
       // An interrupted checking marker follows the same cancellation path on retry.
-      memberships = await membershipsFor(userId);
+      ({ memberships, requests } = await accessFor(userId));
       owners = cleanup ? new Map() : await checkOwners(memberships, userId);
     } catch (error) {
       await store.cancelUserDeletion(marker);
@@ -161,6 +177,12 @@ export const createUserDeletionService = ({
         });
       }
     }
+    // Already gone on a retry, or withdrawn meanwhile: nothing to do.
+    let requestsRemoved = 0;
+    for (const request of requests) {
+      if (await store.withdrawRequest(request.pk.slice('SPACE#'.length), userId)) requestsRemoved++;
+    }
+    if (requests.length) logger.info('User access requests removed', { userId, requestsRemoved });
     await store.recordUserDeletion({
       userId,
       actorId,
@@ -230,25 +252,20 @@ export const createUserDeletionService = ({
     if (!Number.isFinite(scheduledAt)) throw new Error('A valid scheduledTime is required');
     // Snapshot access first, then finish the directory read. A user created
     // during the directory listing is not accidentally added as a candidate.
-    const access = await store.scanUserAccess(undefined, { includeCleanupChecks: true });
+    const access = await store.scanUserAccess(undefined, {
+      includeCleanupChecks: true,
+      includeRequests: true,
+    });
     const directory = await readUserDirectory(cognito, userPoolId);
     const accessUsers = new Set(
-      access
-        .filter((item) => item.sk !== 'CLEANUP_CHECK')
-        .map((item) =>
-          item.pk.startsWith('SPACE#') ? item.userId : item.pk.slice('USER#'.length),
-        ),
+      access.filter((item) => item.sk !== 'CLEANUP_CHECK').map(subjectOfAccess),
     );
     const previousChecks = new Set(
       access
         .filter((item) => item.sk === 'CLEANUP_CHECK')
         .map((item) => item.pk.slice('USER#'.length)),
     );
-    const candidates = new Set(
-      access.map((item) =>
-        item.pk.startsWith('SPACE#') ? item.userId : item.pk.slice('USER#'.length),
-      ),
-    );
+    const candidates = new Set(access.map(subjectOfAccess));
     const result = {
       usersRemoved: 0,
       usersDeferred: 0,

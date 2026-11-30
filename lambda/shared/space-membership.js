@@ -354,25 +354,37 @@ export const createMembershipStore = ({
   };
   // Use the base table: the eventually consistent by-user index can omit a
   // newly added membership. Finish every page before any deletion begins.
-  const scanUserAccess = async (userId, { includeCleanupChecks = false } = {}) => {
+  // With includeRequests, pending access requests (REQUEST#, keyed by
+  // requesterId rather than userId) are returned too, so deletion and cleanup
+  // can remove them.
+  const scanUserAccess = async (
+    userId,
+    { includeCleanupChecks = false, includeRequests = false } = {},
+  ) => {
     const items = [];
     let ExclusiveStartKey;
     const seen = new Set();
     const userRows = includeCleanupChecks ? 'sk IN (:sso, :cleanup)' : 'sk = :sso';
+    const spaceRows = userId
+      ? includeRequests
+        ? '(userId = :userId OR (begins_with(sk, :request) AND requesterId = :userId))'
+        : 'userId = :userId'
+      : includeRequests
+        ? '(begins_with(sk, :member) OR begins_with(sk, :request))'
+        : 'begins_with(sk, :member)';
     do {
       const page = await ddb.send(
         new ScanCommand({
           TableName: accessTable,
           ConsistentRead: true,
-          ProjectionExpression: 'pk, sk, userId, membershipRole',
-          FilterExpression: userId
-            ? `(begins_with(pk, :space) AND userId = :userId) OR (pk = :user AND ${userRows})`
-            : `(begins_with(pk, :space) AND begins_with(sk, :member)) OR (begins_with(pk, :user) AND ${userRows})`,
+          ProjectionExpression: `pk, sk, userId, membershipRole${includeRequests ? ', requesterId' : ''}`,
+          FilterExpression: `(begins_with(pk, :space) AND ${spaceRows}) OR (${userId ? 'pk = :user' : 'begins_with(pk, :user)'} AND ${userRows})`,
           ExpressionAttributeValues: {
             ':space': 'SPACE#',
             ':user': userId ? `USER#${userId}` : 'USER#',
             ':sso': 'SSO',
             ...(includeCleanupChecks ? { ':cleanup': 'CLEANUP_CHECK' } : {}),
+            ...(includeRequests ? { ':request': 'REQUEST#' } : {}),
             ...(userId ? { ':userId': userId } : { ':member': 'MEMBER#' }),
           },
           ExclusiveStartKey,
@@ -743,7 +755,9 @@ export const createMembershipStore = ({
       { pk: `SPACE#${spaceId}` },
       token,
     );
-  // One open request per person per space: a second one is a 409.
+  // One open request per person per space: a second one is a 409. Fenced on
+  // the requester's account not being deleted, so deletion's scan, which
+  // starts after its marker is written, sees every request it must remove.
   const createRequest = async ({ spaceId, requesterId, email = '', message = '' }) => {
     const item = {
       ...accessRequestKey(spaceId, requesterId),
@@ -755,14 +769,30 @@ export const createMembershipStore = ({
     };
     try {
       await ddb.send(
-        new PutCommand({
-          TableName: accessTable,
-          Item: item,
-          ConditionExpression: 'attribute_not_exists(pk)',
+        new TransactWriteCommand({
+          TransactItems: [
+            {
+              Put: {
+                TableName: accessTable,
+                Item: item,
+                ConditionExpression: 'attribute_not_exists(pk)',
+              },
+            },
+            userNotDeleting(requesterId),
+          ],
         }),
       );
     } catch (error) {
-      if (error.name === 'ConditionalCheckFailedException')
+      const [request, account] = error.CancellationReasons || [];
+      if (
+        error.name === 'TransactionCanceledException' &&
+        account?.Code === 'ConditionalCheckFailed'
+      )
+        throw Object.assign(new Error('This account is being deleted'), { statusCode: 409 });
+      if (
+        error.name === 'TransactionCanceledException' &&
+        request?.Code === 'ConditionalCheckFailed'
+      )
         throw Object.assign(new Error('You already have a pending request for this space'), {
           statusCode: 409,
         });

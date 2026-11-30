@@ -62,7 +62,7 @@ Someone who is not a member asked to join a [discoverable space](projects.md#bro
 
 ### `space.access.decided`
 
-An Owner approved or declined an access request. `eventId` is `decision:<projectId>:<requesterId>:<requestedAt>`, using the request's own time, so each request has one decision. A request that is withdrawn, settled by adding the person directly, or cancelled because the space stopped being discoverable or was deleted, publishes no event.
+An Owner approved or declined an access request. `eventId` is `decision:<projectId>:<requesterId>:<requestedAt>`, using the request's own time, so each request has one decision. A request that is withdrawn, settled by adding the person directly, cancelled because the space stopped being discoverable or was deleted, or removed because the requester's account was deleted, publishes no event.
 
 | Field                           | Description                                               |
 | ------------------------------- | --------------------------------------------------------- |

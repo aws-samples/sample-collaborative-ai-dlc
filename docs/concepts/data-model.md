@@ -506,7 +506,10 @@ Approving one adds the membership and removes the request in one transaction;
 declining one removes it. Both decisions are written to the audit table
 (`access-request-approved`, `access-request-declined`). Requests are removed
 when the requester is added directly, when the space stops being discoverable,
-and when it is deleted.
+when it is deleted, and when the requester's account is deleted or cleaned up.
+Creating a request is fenced on the `USER#<sub>` / `DELETION` marker, so
+deletion's scan, which starts after the marker is written, sees every request
+it must remove.
 
 A separate audit table stores append-only permission changes under the same space
 partition, keyed by `AUDIT#<ISO-time>#<changeId>`. It records actor, action,
@@ -517,7 +520,7 @@ removes access records while retaining audit history.
 Business-role and SSO-mapping changes also use revision-checked transactions with
 audit entries; platform changes use the `PLATFORM` partition.
 
-`USER#<sub>` / `DELETION` blocks membership and SSO-claim writes during account
+`USER#<sub>` / `DELETION` blocks membership, access-request and SSO-claim writes during account
 deletion. Its `checking` state can be cancelled before removal; `removing` persists
 across retries and after deletion to prevent old requests from restoring access.
 Deletion uses a consistent base-table scan and removes access before Cognito,

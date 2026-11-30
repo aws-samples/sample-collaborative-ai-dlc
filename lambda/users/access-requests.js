@@ -30,6 +30,18 @@ const parseBody = (body) => {
   }
 };
 
+// An account being deleted can't be approved. Returns the answer to give, or
+// null when no deletion is under way. A deletion still being checked may yet be
+// cancelled, so its request is kept; one that is removing access settles it.
+const deletionAnswer = async (projectId, userId, response) => {
+  const deletion = await membershipStore.getUserDeletion(userId);
+  if (!deletion) return null;
+  if (deletion.state !== 'removing')
+    return response(409, { error: 'This account is being changed. Try again shortly.' });
+  await membershipStore.withdrawRequest(projectId, userId);
+  return response(409, { error: 'This account has been deleted' });
+};
+
 const publicRequest = (request) => ({
   userId: request.requesterId,
   email: request.email || '',
@@ -162,20 +174,31 @@ export const handleAccessRequests = async ({
       await membershipStore.withdrawRequest(projectId, targetUserId);
       return response(409, { error: 'User is already a member of this space' });
     }
+    const deleting = await deletionAnswer(projectId, targetUserId, response);
+    if (deleting) return deleting;
     if (!(await g.V().has('User', 'id', targetUserId).hasNext()))
       await g
         .addV('User')
         .property('id', targetUserId)
         .property('email', request.email || '')
         .next();
-    await membershipStore.change({
-      spaceId: projectId,
-      userId: targetUserId,
-      actorId,
-      role,
-      action: 'access-request-approved',
-      accessRequest: 'approve',
-    });
+    try {
+      await membershipStore.change({
+        spaceId: projectId,
+        userId: targetUserId,
+        actorId,
+        role,
+        action: 'access-request-approved',
+        accessRequest: 'approve',
+      });
+    } catch (error) {
+      // Deletion may have started since the check above; the transaction's
+      // deletion fence then fails it, so say why rather than "changed".
+      const late =
+        error.statusCode === 409 && (await deletionAnswer(projectId, targetUserId, response));
+      if (late) return late;
+      throw error;
+    }
   }
   const decidedAt = new Date().toISOString();
   const decision = data.decision === 'approve' ? 'approved' : 'declined';

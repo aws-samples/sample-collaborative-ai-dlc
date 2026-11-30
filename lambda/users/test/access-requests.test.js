@@ -239,6 +239,66 @@ describe('space access requests', () => {
     expect(await membershipStore.get(projectId, 'asker')).toBeNull();
   });
 
+  it('refuses a request from an account being deleted', async () => {
+    const actor = `deleting-${randomUUID()}`;
+    await membershipStore.beginUserDeletion({ userId: actor, actorId: 'admin' });
+    const res = await request('POST', { actor });
+    expect(res.statusCode).toBe(409);
+    expect(body(res).error).toBe('This account is being deleted');
+    expect(await membershipStore.getRequest(projectId, actor)).toBeNull();
+    expect(events.publish).not.toHaveBeenCalled();
+  });
+
+  it('settles a request from a deleted account instead of approving it', async () => {
+    const actor = `deleted-${randomUUID()}`;
+    await request('POST', { actor });
+    const marker = await membershipStore.beginUserDeletion({ userId: actor, actorId: 'admin' });
+    // Still being checked: the deletion may be cancelled, so the request stays.
+    const checking = await request('PUT', {
+      actor: 'owner',
+      userId: actor,
+      data: { decision: 'approve' },
+    });
+    expect(checking.statusCode).toBe(409);
+    expect(await membershipStore.getRequest(projectId, actor)).not.toBeNull();
+
+    await membershipStore.activateUserDeletion(marker);
+    const removing = await request('PUT', {
+      actor: 'owner',
+      userId: actor,
+      data: { decision: 'approve' },
+    });
+    expect(removing.statusCode).toBe(409);
+    expect(body(removing).error).toBe('This account has been deleted');
+    expect(await membershipStore.getRequest(projectId, actor)).toBeNull();
+    expect(await membershipStore.get(projectId, actor)).toBeNull();
+    expect(await g.V().has('User', 'id', actor).hasNext()).toBe(false);
+    expect(events.publish).toHaveBeenCalledTimes(1); // only the request itself
+  });
+
+  it('says the account was deleted when deletion starts during an approval', async () => {
+    const actor = `racing-${randomUUID()}`;
+    await request('POST', { actor });
+    const getUserDeletion = membershipStore.getUserDeletion.bind(membershipStore);
+    vi.spyOn(membershipStore, 'getUserDeletion')
+      .mockImplementationOnce(async (userId) => {
+        // Deletion starts after the check, before the approval's transaction.
+        const marker = await membershipStore.beginUserDeletion({ userId, actorId: 'admin' });
+        await membershipStore.activateUserDeletion(marker);
+        return null;
+      })
+      .mockImplementation(getUserDeletion);
+    const res = await request('PUT', {
+      actor: 'owner',
+      userId: actor,
+      data: { decision: 'approve' },
+    });
+    expect(res.statusCode).toBe(409);
+    expect(body(res).error).toBe('This account has been deleted');
+    expect(await membershipStore.get(projectId, actor)).toBeNull();
+    expect(await membershipStore.getRequest(projectId, actor)).toBeNull();
+  });
+
   it('keeps requests out of the member list and private details out of history', async () => {
     await request('POST', { data: { message: 'private note' } });
     await seedMembership(projectId, 'member', 'member');
