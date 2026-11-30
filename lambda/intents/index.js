@@ -7204,6 +7204,10 @@ const handleCreateNativeIntent = async ({ data, projectId, sub, g, response }) =
     parkReleaseSeconds: cfg.parkReleaseSeconds,
     maxParallelUnits: cfg.maxParallelUnits,
     prStrategy: resolvedPrStrategy.prStrategy,
+    laneSyncPolicy: effectiveLaneSyncPolicy(
+      await fetchPlatformLaneSyncPolicy(),
+      cfg.laneSyncPolicy,
+    ),
     source,
   });
   return response(201, mapIntent(meta));

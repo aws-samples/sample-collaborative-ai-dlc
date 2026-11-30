@@ -15943,6 +15943,29 @@ describe('native engine', () => {
       expect(metaOf(intent.id).prStrategy).toBe('pr-per-unit');
     });
 
+    it('snapshots the lane sync policy the space resolves', async () => {
+      ssmMock
+        .on(GetParameterCommand, { Name: '/collab/dev/lane-sync-policy' })
+        .resolves({ Parameter: { Value: 'before-stage' } });
+      const sub = `u-${randomUUID()}`;
+      // A space without the property inherits the platform value.
+      const inheriting = await seedV2Project(sub);
+      // A space with a value of its own keeps it.
+      const explicit = await seedV2Project(sub);
+      await g
+        .V()
+        .has('Project', 'id', explicit)
+        .property(gremlin.process.cardinality.single, 'lane_sync_policy', 'none')
+        .next();
+
+      const inherited = JSON.parse((await createNative(sub, inheriting)).body);
+      const own = JSON.parse((await createNative(sub, explicit)).body);
+
+      expect(inherited).toMatchObject({ engine: 'native', laneSyncPolicy: 'before-stage' });
+      expect(metaOf(inherited.id).laneSyncPolicy).toBe('before-stage');
+      expect(metaOf(own.id).laneSyncPolicy).toBe('none');
+    });
+
     it('refuses a PR strategy the space cannot honour, as a platform create does', async () => {
       ssmMock
         .on(GetParameterCommand, { Name: '/collab/dev/pr-strategy' })
