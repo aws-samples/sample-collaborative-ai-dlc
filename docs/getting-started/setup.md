@@ -113,6 +113,18 @@ Building-block bodies are methodology markdown and sensor scripts. They legitima
 
 The two rules still block in every other request body, and the other body rules (`GenericRFI_BODY`, `EC2MetaDataSSRF_BODY`) block everywhere. A block write still goes through every other managed rule, and needs the `platform-admin` group. The two rules add to the ACLs' monthly rule charge.
 
+### VPC flow logs
+
+VPC flow logs are optional and disabled by default. To publish flow logs for all VPC traffic (accepted and rejected) to the CloudWatch Logs group `/aws/vpc/<project_name>-flow-logs-<environment>`, set:
+
+```hcl
+enable_vpc_flow_logs = true
+```
+
+For a managed installation, add it to the environment `.tfvars` file and deploy it with `update --reapply`, as described above.
+
+The log group keeps records for 7 days (30 in `prod`). CloudWatch Logs bills the ingestion per GB and the stored records until they expire, and the volume grows with the number of flows: a lightly used test deployment produced about 0.08 GB per day, and busier deployments produce more. Review [CloudWatch pricing](https://aws.amazon.com/cloudwatch/pricing/) (vended logs) before enabling it. Leave it disabled when the account already collects flow logs centrally. Setting it back to `false` removes the flow log, its delivery role and its log group, including the records already delivered.
+
 ### Custom domain
 
 Entirely optional. Without it the application is served on the CloudFront-assigned `*.cloudfront.net` domain, which needs no certificate and no DNS.

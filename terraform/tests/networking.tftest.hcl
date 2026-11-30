@@ -24,15 +24,18 @@ variables {
   environment  = "test"
 }
 
-run "flow_logs_on_by_default" {
+run "flow_logs_cover_all_traffic_when_enabled" {
   command = apply
   module {
     source = "./modules/networking"
   }
+  variables {
+    enable_vpc_flow_logs = true
+  }
 
   assert {
     condition     = length(aws_flow_log.vpc) == 1 && aws_flow_log.vpc[0].traffic_type == "ALL"
-    error_message = "The VPC must publish flow logs for all traffic by default."
+    error_message = "An enabled flow log must cover all VPC traffic."
   }
   assert {
     condition = (
@@ -77,7 +80,8 @@ run "flow_logs_production_retention" {
     source = "./modules/networking"
   }
   variables {
-    environment = "prod"
+    enable_vpc_flow_logs = true
+    environment          = "prod"
   }
 
   assert {
@@ -86,13 +90,10 @@ run "flow_logs_production_retention" {
   }
 }
 
-run "flow_logs_can_be_disabled" {
+run "flow_logs_off_by_default" {
   command = plan
   module {
     source = "./modules/networking"
-  }
-  variables {
-    enable_vpc_flow_logs = false
   }
 
   assert {
@@ -102,7 +103,7 @@ run "flow_logs_can_be_disabled" {
       length(aws_iam_role.vpc_flow_logs) == 0 &&
       length(aws_iam_role_policy.vpc_flow_logs) == 0
     )
-    error_message = "Disabling flow logs must create none of their resources."
+    error_message = "Without the opt-in, no flow log resources may be created."
   }
 }
 
@@ -112,6 +113,7 @@ run "flow_logs_role_follows_account_iam_requirements" {
     source = "./modules/networking"
   }
   variables {
+    enable_vpc_flow_logs         = true
     iam_role_path                = "/org/product/"
     iam_permissions_boundary_arn = "arn:aws:iam::123456789012:policy/boundary"
   }
