@@ -7,8 +7,32 @@
 
 import { constants } from 'node:fs';
 import { access, statfs } from 'node:fs/promises';
+import { join } from 'node:path';
 
 export const NATIVE_WORKSPACE_ROOT = '/mnt/aidlc';
+
+// A project or intent id becomes one directory name on the storage. Letters,
+// digits, `_` and `-` only, starting with a letter or digit: no separator, no
+// `.` or `..`, nothing a shell or a mount table would read differently. The ids
+// the platform creates are UUIDs.
+const SAFE_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+
+// The directory of one native intent: <root>/spaces/<projectId>/intents/<intentId>.
+// Both ids are checked before any path is built, so a caller cannot name a
+// directory outside the intent's own.
+export const nativeWorkspaceDir = ({ projectId, intentId, root = NATIVE_WORKSPACE_ROOT }) => {
+  for (const [name, value] of [
+    ['projectId', projectId],
+    ['intentId', intentId],
+  ]) {
+    if (typeof value !== 'string' || !SAFE_SEGMENT.test(value)) {
+      throw Object.assign(new Error(`${name} is not a valid workspace path segment`), {
+        code: 'native_identifier_invalid',
+      });
+    }
+  }
+  return join(root, 'spaces', projectId, 'intents', intentId);
+};
 
 // statfs f_type of an NFS mount (NFS_SUPER_MAGIC). EFS is mounted over NFS.
 const NFS_SUPER_MAGIC = 0x6969;

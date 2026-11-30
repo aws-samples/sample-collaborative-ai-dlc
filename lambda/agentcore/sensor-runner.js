@@ -25,6 +25,7 @@
 import { spawn } from 'node:child_process';
 import { captureChild } from './cli/spawn.js';
 import { currentSandbox } from './sandbox/launcher.js';
+import { launchFailed, scopedCommand } from './sandbox/workspace-scope.js';
 import {
   sensitiveEnvironmentValues,
   redactCredentialText,
@@ -361,7 +362,8 @@ const runChild = ({ file, args, timeoutMs, cwd, env, spawnFn = spawn }) => {
     let stderr = '';
     let timedOut = false;
     let settled = false;
-    const child = spawnFn(file, args, { cwd, env: sensorChildEnv(env), shell: false });
+    const [launched, launchedArgs] = scopedCommand(file, args);
+    const child = spawnFn(launched, launchedArgs, { cwd, env: sensorChildEnv(env), shell: false });
 
     const finish = (exitCode) => {
       if (settled) return;
@@ -389,7 +391,9 @@ const runChild = ({ file, args, timeoutMs, cwd, env, spawnFn = spawn }) => {
       stderr += `\n[spawn error] ${err.message}`;
       finish(null);
     });
-    child.on('close', (code) => finish(code));
+    // A sensor that was not started is blocked, not failed: the wrapper of the
+    // workspace scope reports that as an exit code of its own.
+    child.on('close', (code) => finish(launchFailed(launched, code, stderr) ? null : code));
   });
 };
 
