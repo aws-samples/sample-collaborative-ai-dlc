@@ -438,8 +438,11 @@ uv run zensical serve
 To build:
 
 ```bash
-uv run zensical build
+uv run zensical build --strict
+uv run python scripts/check_docs.py   # nav, orphan pages, retired terms, links from the app
 ```
+
+Pull requests run the same strict build and checks. See [AGENTS.md](AGENTS.md) for the new-page and version-bump rules.
 
 ## Testing and code quality
 
