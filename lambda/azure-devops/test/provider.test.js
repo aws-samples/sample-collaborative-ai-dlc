@@ -130,6 +130,117 @@ describe('Azure Repos', () => {
       new URL(ctx.fetchImpl.mock.calls[3][0]).searchParams.get('versionDescriptor.version'),
     ).toBe('feature/x');
   });
+  describe('createPullRequest', () => {
+    const options = {
+      branch: 'build',
+      baseBranch: 'main',
+      title: 'Deliver build',
+    };
+    const list = (...value) => response({ value });
+    const head = { name: 'refs/heads/build', objectId: 'head-sha' };
+    const base = { name: 'refs/heads/main', objectId: 'base-sha' };
+    const writes = (ctx) => ctx.fetchImpl.mock.calls.filter(([, opts]) => opts.method !== 'GET');
+    const createRequest = [
+      expect.stringMatching(/\/pullrequests\?/),
+      expect.objectContaining({ method: 'POST' }),
+    ];
+    const lookups = (ctx) =>
+      ctx.fetchImpl.mock.calls
+        .filter(
+          ([url, opts]) => opts.method === 'GET' && new URL(url).pathname.endsWith('/pullrequests'),
+        )
+        .map(([url]) => url);
+
+    function rejectedCreate(status, ...followUp) {
+      return sequence(
+        list(), // No task branches.
+        list(), // No open PR at the first lookup.
+        list(head),
+        list(base),
+        response({ aheadCount: 1 }),
+        response({}, status),
+        ...followUp,
+      );
+    }
+
+    it('reuses the open PR for the repository default branch on retry', async () => {
+      const ctx = sequence(
+        list(),
+        response({ defaultBranch: 'refs/heads/trunk' }),
+        list({ ...pr, targetRefName: 'refs/heads/trunk' }),
+        list(),
+      );
+      const result = await provider.createPullRequest(ctx, repo, {
+        branch: 'build',
+        title: options.title,
+      });
+      expect(result).toMatchObject({
+        existing: true,
+        prNumber: pr.pullRequestId,
+        draft: true,
+      });
+      const [lookup] = lookups(ctx);
+      expect(Object.fromEntries(new URL(lookup).searchParams)).toMatchObject({
+        'searchCriteria.sourceRefName': 'refs/heads/build',
+        'searchCriteria.targetRefName': 'refs/heads/trunk',
+        'searchCriteria.status': 'active',
+      });
+      expect(writes(ctx)).toEqual([]);
+    });
+
+    it('recovers the matching PR when another caller creates it first', async () => {
+      const ctx = rejectedCreate(409, list(pr), list());
+      await expect(provider.createPullRequest(ctx, repo, options)).resolves.toMatchObject({
+        existing: true,
+        prNumber: pr.pullRequestId,
+        prUrl: 'https://dev.azure.com/example/Test%20Project/_git/App%20%26%20Tools/pullrequest/7',
+      });
+      const [original] = lookups(ctx);
+      expect(lookups(ctx)).toEqual([original, original]);
+      expect(writes(ctx)).toEqual([createRequest]);
+    });
+
+    it.each([
+      [409, 'the conflict has no matching open PR', 2],
+      [503, 'Azure is unavailable', 1],
+    ])(
+      'propagates HTTP %i without repeating the create when %s',
+      async (status, _, expectedLookups) => {
+        const ctx = rejectedCreate(status, list());
+        await expect(provider.createPullRequest(ctx, repo, options)).rejects.toMatchObject({
+          status,
+        });
+        expect(lookups(ctx)).toHaveLength(expectedLookups);
+        expect(writes(ctx)).toEqual([createRequest]);
+      },
+    );
+
+    it.each([
+      ['missing source', () => [list()], { failed: true, reason: 'head_missing' }],
+      ['missing target', () => [list(head), list()], { failed: true, reason: 'missing_base' }],
+      [
+        'no changes',
+        () => [list(head), list(base), response({ aheadCount: 0 })],
+        { skipped: true, reason: 'no_changes' },
+      ],
+    ])('returns the delivery outcome for %s without writing', async (_, comparison, expected) => {
+      const ctx = sequence(list(), list(), ...comparison());
+      await expect(provider.createPullRequest(ctx, repo, options)).resolves.toEqual(expected);
+      expect(writes(ctx)).toEqual([]);
+    });
+
+    it('reports the unmerged task branch before opening a PR or deleting any refs', async () => {
+      const ctx = sequence(
+        list({ name: 'refs/heads/build--task-a', objectId: 'task-sha' }),
+        response({ commonCommit: 'older-sha' }),
+      );
+      await expect(provider.createPullRequest(ctx, repo, options)).resolves.toMatchObject({
+        conflict: true,
+        unmergedBranches: ['build--task-a'],
+      });
+      expect(writes(ctx)).toEqual([]);
+    });
+  });
   it('preserves the ownership marker when creating a long draft and retrieves it beyond the list preview', async () => {
     let description;
     const ctx = {
