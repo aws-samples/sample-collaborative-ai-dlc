@@ -29,6 +29,8 @@ nano ~/.config/collaborative-ai-dlc/terraform/environments/dev.tfvars
 
 Available settings are listed in the [configuration reference](#configuration-reference). If you changed the default configuration location, use the path described in [Installer files](#installer-files).
 
+Use [installer options](#installer-managed-settings) for the deployment name, AWS Region, application domain, and enterprise SSO. The installer overrides those values in this file.
+
 **Start the installation**
 
 Replace the three placeholders below:
@@ -82,6 +84,8 @@ You can now [add users](#users-and-access) and [connect your Git and issue-track
 ## Configuration reference
 
 All deployment inputs are listed below. Configure them in `~/.config/collaborative-ai-dlc/terraform/environments/<environment>.tfvars` for a [managed installation](#managed-installation), or `terraform/environments/<environment>.tfvars` in your repository checkout for a [manual installation](#advanced-manual-installation). Replace `<environment>` with your deployment name, such as `dev`. The managed path is the default; see [Installer files](#installer-files) if you changed it.
+
+For managed installations, set the deployment name, AWS Region, application domain, and enterprise SSO through [installer options](#installer-managed-settings); the installer overrides those values in the file.
 
 | Variable                                                                                      | Description                                                                  |
 | --------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
@@ -172,7 +176,7 @@ Bootstrap creates `terraform/environments/dev.s3.tfbackend` for the `dev` deploy
 cp terraform/environments/dev.tfvars.example terraform/environments/dev.tfvars
 ```
 
-Edit `terraform/environments/dev.tfvars` using the [configuration reference](#configuration-reference).
+Edit `terraform/environments/dev.tfvars`: set `aws_region` to the same Region you exported as `AWS_REGION` above, and keep `environment = "dev"` to match the bootstrap command. Use the [configuration reference](#configuration-reference) for the other settings.
 
 ### 3. Deploy the application
 
@@ -713,20 +717,7 @@ The command still checks for the newest release. To change settings while keepin
 bash /tmp/aidlc-install.sh update --version <installed-version> --reapply
 ```
 
-Some settings must be changed through installer options because the installer writes them into the Terraform configuration on every deployment. Editing only their Terraform values will not work:
-
-| Setting                                                 | Installer option                            |
-| ------------------------------------------------------- | ------------------------------------------- |
-| Environment name (`environment`)                        | `--environment`                             |
-| AWS Region (`aws_region`)                               | `--region`                                  |
-| Application domain (`app_domain`)                       | `--domain`                                  |
-| Additional application hostnames (`app_domain_aliases`) | `--domain-alias` (repeat for each hostname) |
-| Application certificate (`acm_certificate_arn`)         | `--certificate-arn`                         |
-| Application DNS zone (`route53_zone_id`)                | `--hosted-zone-id`                          |
-| Login method (`auth_mode`)                              | `--auth-mode`                               |
-| Enterprise identity providers (`sso_providers`)         | `--sso-config`                              |
-
-Add the relevant options to the `update --reapply` command. See [custom domains](#custom-domain) and [enterprise SSO](#enterprise-sso) for complete examples. Changing an existing environment name or Region can replace AWS resources; choose those during initial setup whenever possible.
+For the deployment name, AWS Region, application domain, or enterprise SSO, add the relevant [installer options](#installer-managed-settings) to `update --reapply`. Editing only their Terraform values will not work.
 
 ### Installer files
 
@@ -893,6 +884,23 @@ These are all inputs declared in the deployment's root `terraform/*.tf` files, i
 For a managed installation, follow [Change settings on a managed installation](#change-settings-on-a-managed-installation). Your settings file is normally `~/.config/collaborative-ai-dlc/terraform/environments/<environment>.tfvars`; see [Installer files](#installer-files) if you use a custom location. For a manual installation, edit `terraform/environments/<environment>.tfvars` and run `./scripts/deploy-terraform.sh <environment>`. Changes to frontend URLs or authentication also require `./scripts/deploy-frontend.sh <environment>`; the managed installer performs both steps.
 
 Examples below are HCL assignments for that file. Replace example hostnames, resource IDs, and ARNs with your own. Omit a setting to use its declared default; `""`, `[]`, `{}`, and `null` have the specific meanings described below. A value in a `.tfvars` file takes precedence over `TF_VAR_*`; see [command-line overrides](#command-line-overrides) for `--var`. Defaults here come from the source declarations, so an existing environment file or an administrator's saved setting can differ.
+
+### Installer-managed settings
+
+For managed installations, pass these settings as options to `install` or `update --reapply`. The installer writes or overrides their Terraform values on every deployment, so editing only the `.tfvars` file will not apply them.
+
+| Setting                                                 | Installer option                            |
+| ------------------------------------------------------- | ------------------------------------------- |
+| Environment name (`environment`)                        | `--environment`                             |
+| AWS Region (`aws_region`)                               | `--region`                                  |
+| Application domain (`app_domain`)                       | `--domain`                                  |
+| Additional application hostnames (`app_domain_aliases`) | `--domain-alias` (repeat for each hostname) |
+| Application certificate (`acm_certificate_arn`)         | `--certificate-arn`                         |
+| Application DNS zone (`route53_zone_id`)                | `--hosted-zone-id`                          |
+| Login method (`auth_mode`)                              | `--auth-mode`                               |
+| Enterprise identity providers (`sso_providers`)         | `--sso-config`                              |
+
+See [custom domains](#custom-domain) and [enterprise SSO](#enterprise-sso) for complete examples. Changing an existing environment name or Region can replace AWS resources; choose those during initial setup whenever possible.
 
 ### Deployment identity and networking
 
