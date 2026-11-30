@@ -110,19 +110,21 @@ export default function ProjectSettings() {
 
   // Tabs mutate slices of the project (name, models, …) — merge them in
   // without a full refetch, and keep the cached copy in step so returning to
-  // settings starts from what was saved here.
-  const applyProjectUpdates = (updates: Partial<Project>) =>
-    setProject((prev) => {
-      if (!prev) return prev;
-      const next = { ...prev, ...updates };
-      // Keyed on the space itself, not the route, in case the route moved on
-      // while a save was in flight.
-      settingsCache.set(next.id, {
-        data: next,
-        fetchedAt: settingsCache.get(next.id)?.fetchedAt ?? Date.now(),
-      });
-      return next;
+  // settings starts from what was saved here. The cache is written here, not
+  // in the state updater: React may run an updater late or not at all (a save
+  // that finishes after the page has unmounted), and each save is merged onto
+  // the cached copy so saves that finish close together all keep their fields.
+  const applyProjectUpdates = (updates: Partial<Project>) => {
+    const id = project?.id;
+    if (!id) return;
+    const base = settingsCache.get(id)?.data ?? project;
+    settingsCache.set(id, {
+      data: { ...base, ...updates },
+      fetchedAt: settingsCache.get(id)?.fetchedAt ?? Date.now(),
     });
+    // The route may have moved to another space while the save was in flight.
+    setProject((prev) => (prev && prev.id === id ? { ...prev, ...updates } : prev));
+  };
 
   const userRole = project?.userRole;
   const canEdit = canManage ?? userRole === 'owner';

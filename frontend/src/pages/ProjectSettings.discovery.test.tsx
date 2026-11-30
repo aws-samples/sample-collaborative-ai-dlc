@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router';
 
@@ -97,5 +97,30 @@ describe('Space Settings → General: description and discovery', () => {
     await user.click(screen.getByRole('button', { name: 'Save Changes' }));
     expect(service.update).toHaveBeenCalledTimes(1);
     expect(service.update).toHaveBeenLastCalledWith('p1', { name: 'Payments platform' });
+  });
+
+  it('keeps saves that finish after leaving settings', async () => {
+    const user = userEvent.setup();
+    const discoverySaved = deferred<object>();
+    const nameSaved = deferred<object>();
+    service.update
+      .mockReturnValueOnce(discoverySaved.promise)
+      .mockReturnValueOnce(nameSaved.promise);
+    const first = renderSettings();
+    await user.click(await screen.findByRole('switch', { name: 'Discoverable' }));
+    await user.click(screen.getByRole('button', { name: 'Save Discovery' }));
+    await user.type(screen.getByLabelText('Space Name'), ' platform');
+    await user.click(screen.getByRole('button', { name: 'Save Changes' }));
+    first.unmount(); // left before either save came back
+    await act(async () => {
+      discoverySaved.resolve({ id: 'p1', discoverable: true });
+      nameSaved.resolve({ id: 'p1', name: 'Payments platform' });
+    });
+
+    const fresh = deferred<typeof SPACE>();
+    service.get.mockReturnValueOnce(fresh.promise);
+    renderSettings();
+    expect(await screen.findByRole('switch', { name: 'Discoverable' })).toBeChecked();
+    expect(screen.getByLabelText('Space Name')).toHaveValue('Payments platform');
   });
 });
