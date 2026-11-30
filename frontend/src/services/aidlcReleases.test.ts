@@ -23,6 +23,8 @@ import {
   type AidlcRelease,
 } from './aidlcReleases';
 import { resetSessionExpiry } from './sessionExpiry';
+import { queryClient } from '../lib/queryClient';
+import { bindUserCache, endUserCache } from '../lib/persistentCache';
 
 const release = (over: Partial<AidlcRelease> = {}): AidlcRelease => ({
   releaseId: 'aidlc:abc1234def',
@@ -52,6 +54,7 @@ const release = (over: Partial<AidlcRelease> = {}): AidlcRelease => ({
 
 describe('aidlcReleasesService request paths', () => {
   beforeEach(() => {
+    queryClient.clear();
     get.mockReset().mockResolvedValue({});
     post.mockReset().mockResolvedValue({});
     put.mockReset().mockResolvedValue({});
@@ -61,11 +64,11 @@ describe('aidlcReleasesService request paths', () => {
 
   it('lists releases, channels and profiles', async () => {
     await aidlcReleasesService.list();
-    expect(get).toHaveBeenCalledWith('/aidlc-releases');
+    expect(get).toHaveBeenCalledWith('/aidlc-releases', expect.anything());
     await aidlcReleasesService.channels();
-    expect(get).toHaveBeenCalledWith('/aidlc-release-channels');
+    expect(get).toHaveBeenCalledWith('/aidlc-release-channels', expect.anything());
     await aidlcReleasesService.profiles();
-    expect(get).toHaveBeenCalledWith('/aidlc-release-profiles');
+    expect(get).toHaveBeenCalledWith('/aidlc-release-profiles', expect.anything());
   });
 
   it('registers a profile', async () => {
@@ -109,7 +112,7 @@ describe('aidlcReleasesService.sharedChannels', () => {
 
   beforeEach(() => {
     vi.useRealTimers();
-    aidlcReleasesService.invalidateSharedChannels();
+    queryClient.clear();
     get.mockReset().mockResolvedValue(channels);
     put.mockReset().mockResolvedValue({});
     del.mockReset().mockResolvedValue(undefined);
@@ -123,7 +126,7 @@ describe('aidlcReleasesService.sharedChannels', () => {
     const third = await aidlcReleasesService.sharedChannels();
 
     expect(get).toHaveBeenCalledTimes(1);
-    expect(get).toHaveBeenCalledWith('/aidlc-release-channels');
+    expect(get).toHaveBeenCalledWith('/aidlc-release-channels', expect.anything());
     expect(first).toBe(channels);
     expect(second).toBe(channels);
     expect(third).toBe(channels);
@@ -159,7 +162,8 @@ describe('aidlcReleasesService.sharedChannels', () => {
 
   it('refetches channels after signing in to a new session', async () => {
     await aidlcReleasesService.sharedChannels();
-    resetSessionExpiry();
+    endUserCache('logout');
+    bindUserCache('release-test');
     await aidlcReleasesService.sharedChannels();
     expect(get).toHaveBeenCalledTimes(2);
   });
