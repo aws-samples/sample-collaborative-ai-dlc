@@ -536,11 +536,12 @@ Acceptance criteria:
 - [x] The image builds for arm64 with checksum verification, and `bun --version` matches. The `scan (agentcore)` job of the Container Images workflow built the image on an arm64 runner (`ubuntu-24.04-arm`) for pull request #953 on 2026-11-30. Its log shows the Bun step with the arm64 checksum, the passed checksum check, and the step finished; the step ends with the comparison of `bun --version`.
 - [x] The existing code sensors that use `bunx` still pass their tests. With Bun 1.4.5 on `PATH`, the 5 tests of `sensor-runner-script.test.js` pass, as they do with 1.4.0; without Bun they are skipped (T33). The three type-check tests need a working `bunx`. The two linter tests accept a missing ESLint, so they prove less. In the image, the type-check and linter fixtures, `bunx tsc`, `bunx --package typescript@6 tsc`, `bunx eslint@10` and `bunx --bun eslint@10` give the same output and exit codes on 1.4.0 and on 1.4.5.
 - [x] `terraform/tests/agentcore-image.tftest.hcl` passes.
-- [ ] Dev check: after a deploy of this branch, a command in a session of the core runtime answers 1.4.5 to `bun --version`, and `bunx --package typescript@6 tsc --version` and `bunx --bun eslint@10 --version` fetch and run their tools there. Added by PR 5. The deploy gives the runtime a new image, for platform intents as well.
+- [x] Dev check: after a deploy of this branch, a command in a session of the core runtime answers 1.4.5 to `bun --version`. Added by PR 5, and split from the next criterion on 2026-11-30. Done by the plan owner on 2026-11-30 with this branch deployed to dev: in a new session, `bun --version` printed `1.4.5` and ended with exit code 0 and status `COMPLETED`. The deploy gives the runtime a new image, for platform intents as well.
+- [ ] Dev check: in a session of the core runtime, `bunx --package typescript@6 tsc --version` and `bunx --bun eslint@10 --version` fetch and run their tools. Added by PR 5. Not run on 2026-11-30. They are the last two commands of step 4 below.
 
 Verify: build the image for both architectures. `npx vitest run --project=agentcore` with the image's Bun version on `PATH`; without Bun the suite named above is skipped. `terraform -chdir=terraform test -filter=tests/agentcore-image.tftest.hcl`. In dev, run the commands of the dev check with `InvokeAgentRuntimeCommand`, as the dev check of PR 3 did; the testing steps give them.
 
-Testing steps for the dev check, the one check left to the plan owner (D73). Run them from the repository root, in a shell with AWS credentials for dev. None of them has run against AWS, because the session that built PR 5 has no access to dev. `in_session` is the function the dev check of PR 3 ran on 2026-11-29, with a timeout of 300 seconds in place of 60. On 2026-11-30 it was run against a local stand-in for the service, which showed the request it sends.
+Testing steps for the dev checks, which are the checks left to the plan owner (D73). Run them from the repository root, in a shell with AWS credentials for dev. The session that built PR 5 has no access to dev, so the plan owner runs them. `in_session` is the function the dev check of PR 3 ran on 2026-11-29, with a timeout of 300 seconds in place of 60. On 2026-11-30 the plan owner ran the call of step 2 in dev, which already had this branch deployed, and it answered 1.4.5. That ticks the first dev check. The `bunx` commands of step 4 have not run in dev.
 
 1. **Plan.** Check out the branch and plan the deploy. `./scripts/deploy-frontend.sh dev` is not needed: PR 5 changes nothing in the frontend.
 
@@ -576,7 +577,7 @@ Testing steps for the dev check, the one check left to the plan owner (D73). Run
    in_session "bun-check-$(uuidgen)" '/bin/sh -c "bun --version"'
    ```
 
-   The first argument of `in_session` is a session id and the second a command. A call prints one line per event. Expect `{"chunk":{"contentDelta":{"stdout":"1.4.0\n"}}}` and then `{"chunk":{"contentStop":{"exitCode":0,"status":"COMPLETED"}}}`. The answer is 1.4.5 if dev already runs this branch. The first call of a new session took about 10 seconds on 2026-11-29.
+   The first argument of `in_session` is a session id and the second a command. A call prints one line per event. Expect `{"chunk":{"contentStart":{}}}`, `{"chunk":{"contentDelta":{"stdout":"1.4.0\n"}}}` and then `{"chunk":{"contentStop":{"exitCode":0,"status":"COMPLETED"}}}`. The answer is 1.4.5 if dev already runs this branch, as it did on 2026-11-30. The first call of a new session took about 10 seconds on 2026-11-29.
 
 3. **Apply,** after the review of the plan. The apply builds the image and pushes it.
 
@@ -608,7 +609,7 @@ Testing steps for the dev check, the one check left to the plan owner (D73). Run
 
 5. **A platform intent, if wanted.** It is not a criterion of PR 5. The new image runs platform intents as well. Where the workflow of an intent has the code sensors `linter` and `type-check`, a run in the UI shows them on the new Bun. Run to its end, the intent also answers the open criterion of PR 3, "A platform intent still runs end to end in dev after the apply".
 
-6. **Afterwards.** Nothing is put back. The sessions end on their own, and dev keeps the image of this branch until the next deploy. Send back the lines that steps 2 and 4 printed. Those of a passing run hold no secret and no account id; an error from AWS can name the runtime's ARN. The dev check is then ticked here and in pull request #953, and the pull request can leave draft (D69).
+6. **Afterwards.** Nothing is put back. The sessions end on their own, and dev keeps the image of this branch until the next deploy. Send back the lines that the calls printed. Those of a passing run hold no secret and no account id; an error from AWS can name the runtime's ARN. The dev checks are then ticked here and in pull request #953, and the pull request can leave draft (D69).
 
 ### PR 6: Sandbox scope for a workspace
 
