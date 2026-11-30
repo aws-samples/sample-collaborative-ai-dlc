@@ -168,7 +168,7 @@ describe('AgentTab output language (#784)', () => {
 
     await userEvent.click(await screen.findByRole('combobox', { name: 'Language' }));
     await userEvent.click(await screen.findByRole('option', { name: 'Korean — 한국어' }));
-    expect(screen.getByText(/Korean \(한국어\)/)).toBeInTheDocument();
+    expect(screen.getByText(/in Korean — 한국어;/)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /Save Language/ }));
     await waitFor(() => {
@@ -251,7 +251,7 @@ describe('AgentTab output language (#784)', () => {
         onProjectUpdated={vi.fn()}
       />,
     );
-    expect(await screen.findByText('Korean (한국어)')).toBeInTheDocument();
+    expect(await screen.findByText('Korean — 한국어')).toBeInTheDocument();
     expect(screen.queryByRole('combobox', { name: 'Language' })).toBeNull();
   });
 });
