@@ -131,14 +131,15 @@ The **Tools** workspace shows a visual path for every selected version:
 
 The active step includes a waiting indicator while CodeBuild or ECR is still
 working. **CodeBuild logs** are available as soon as the build supplies a log
-URL, and **Open ECR** is available after the image exists.
+URL, and **Open image in AWS** (the image in ECR) is available after the image
+exists.
 
 | Status            | Meaning                                                                                      | Available action                                   |
 | ----------------- | -------------------------------------------------------------------------------------------- | -------------------------------------------------- |
 | `DRAFT`           | Definition is editable and no build is active.                                               | Edit or start the build                            |
 | `QUEUED`          | CodeBuild has been requested.                                                                | Wait or open **CodeBuild logs**                    |
 | `BUILDING`        | Source import, installation, normalization, and functional checks are running.               | Open **CodeBuild logs**                            |
-| `SCANNING`        | The immutable OCI artifact exists and ECR scan results are being evaluated.                  | Wait or open **ECR**                               |
+| `SCANNING`        | The immutable OCI artifact exists and ECR scan results are being evaluated.                  | Wait or **Open image in AWS**                      |
 | `SECURITY_REVIEW` | Critical or High findings, or a scan limitation, require an explicit administrator decision. | Review the findings or the scan limitation         |
 | `READY`           | Source, artifact, scan decision, and verification evidence are complete.                     | **Publish**                                        |
 | `PUBLISHED`       | The immutable version can be selected by environments.                                       | **Make recommended** when it should be the default |
@@ -851,7 +852,7 @@ the image has been created.
 | `DRAFT`           | Editable recipe snapshot, not yet built.                         | **Build**                                       |
 | `QUEUED`          | CodeBuild has been requested.                                    | Wait or refresh                                 |
 | `BUILDING`        | The composed image and local checks are running.                 | Open **CodeBuild logs**                         |
-| `SCANNING`        | ECR scan results are being evaluated.                            | Wait or open **ECR**                            |
+| `SCANNING`        | ECR scan results are being evaluated.                            | Wait or **Open image in AWS**                   |
 | `SECURITY_REVIEW` | Critical or High findings require a recorded decision.           | **Review findings**                             |
 | `VERIFYING`       | AgentCore runtime and endpoint validation are running.           | Wait or refresh                                 |
 | `READY`           | All required checks passed or findings were explicitly accepted. | **Publish**                                     |

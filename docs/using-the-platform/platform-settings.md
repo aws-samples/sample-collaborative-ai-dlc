@@ -79,6 +79,8 @@ updates, space assignment, and intent pinning.
 
 ## Source Control
 
+Configured providers appear first. Within GitHub, the configured method opens automatically; if both OAuth and the GitHub App are configured, both open. Select any other method to see its status, complete setup, or change it. The status here describes the platform credentials; each space still chooses and verifies its repository binding.
+
 Platform-wide code-host configuration:
 
 - **GitHub** — GitHub OAuth app status and GitHub App identity/private-key configuration are shown simultaneously. Spaces choose OAuth or App independently; there is no global mode or installation ID. See [Git integration → Space-bound authentication](git-integration.md#space-bound-authentication).

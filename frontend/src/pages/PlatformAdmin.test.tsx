@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen } from '@/test/query';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Routes, Route } from 'react-router';
 
@@ -26,9 +26,31 @@ vi.mock('@/components/admin/tabs/EnvironmentsTab', () => ({
   EnvironmentsTab: () => <div data-testid="environments-tab" />,
 }));
 vi.mock('@/components/admin/GitHubSourceControlCard', () => ({
-  GitHubSourceControlCard: ({ oauthConfigured }: { oauthConfigured: boolean }) => (
-    <div data-testid="github-card" data-oauth-configured={String(oauthConfigured)} />
-  ),
+  GitHubSourceControlCard: () => <div data-testid="github-app-method" />,
+}));
+vi.mock('@/services/gitProvider', () => ({
+  githubAdminService: {
+    getConfig: vi.fn().mockResolvedValue({
+      oauthConfigured: true,
+      appId: null,
+      privateKeySet: false,
+      appConfigured: false,
+      appIdentity: null,
+    }),
+  },
+}));
+vi.mock('@/services/codecommit', () => ({
+  codecommitAdminService: {
+    getConfig: vi.fn().mockResolvedValue({
+      principals: [],
+      externalId: 'aidlc:test',
+      trustPolicy: {},
+      permissionsPolicy: {},
+      regions: ['eu-west-1'],
+      roleArn: null,
+      region: null,
+    }),
+  },
 }));
 vi.mock('@/components/admin/TrackerMigrationCard', () => ({
   TrackerMigrationCard: () => <div data-testid="tracker-migration-card" />,
@@ -41,6 +63,27 @@ vi.mock('@/services/trackers', () => ({
     setOAuthConfig: vi.fn(),
   },
 }));
+
+vi.mock('@/lib/settingsQueries', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/settingsQueries')>();
+  const { githubAdminService } = await import('@/services/gitProvider');
+  const { codecommitAdminService } = await import('@/services/codecommit');
+  return {
+    ...actual,
+    trackerProvidersQuery: () => ({
+      ...actual.trackerProvidersQuery(),
+      queryFn: () => listProviders(),
+    }),
+    githubAdminConfigQuery: () => ({
+      ...actual.githubAdminConfigQuery(),
+      queryFn: () => githubAdminService.getConfig(),
+    }),
+    codecommitAdminConfigQuery: () => ({
+      ...actual.codecommitAdminConfigQuery(),
+      queryFn: () => codecommitAdminService.getConfig(),
+    }),
+  };
+});
 
 import PlatformAdmin from './PlatformAdmin';
 
@@ -114,28 +157,39 @@ describe('PlatformAdmin', () => {
     const user = userEvent.setup();
     renderAt();
     await user.click(screen.getByRole('tab', { name: 'Source Control' }));
-    const githubCard = await screen.findByTestId('github-card');
-    // github-issues is configured in the mocked provider list.
-    expect(githubCard).toHaveAttribute('data-oauth-configured', 'true');
-    // GitLab and Bitbucket cards each render with their not-configured badge
-    // (neither gitlab-issues nor bitbucket-issues is configured in the mock);
-    // the CodeCommit card reads /codecommit/status, unmocked here, so it also
-    // shows not-configured.
-    expect(screen.getByText('GitLab')).toBeInTheDocument();
-    expect(screen.getByText('Bitbucket')).toBeInTheDocument();
-    expect(screen.getByText('AWS CodeCommit')).toBeInTheDocument();
-    expect(screen.getAllByText('Not configured')).toHaveLength(3);
+    // github-issues is configured in the mocked provider list: open first.
+    expect(await screen.findByRole('button', { name: 'GitHub OAuth app' })).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    );
+    // Bitbucket returned no status: collapsed, honest, never "not configured".
+    expect(
+      screen
+        .getByRole('button', { name: 'Bitbucket OAuth app' })
+        .closest('[data-slot="disclosure-header"]'),
+    ).toHaveTextContent('Status unavailable');
+    // GitLab reported no stored configuration; GitHub App and CodeCommit are
+    // unused too: grouped under one collapsed disclosure.
+    expect(screen.getByRole('button', { name: 'Other code hosts and methods' })).toHaveAttribute(
+      'aria-expanded',
+      'false',
+    );
+    expect(screen.queryByText('Not configured')).not.toBeInTheDocument();
   });
 
   it('renders Jira and git-backed tracker rows on the Trackers tab', async () => {
     const user = userEvent.setup();
     renderAt();
     await user.click(screen.getByRole('tab', { name: 'Trackers' }));
-    expect(await screen.findByText('Jira Cloud')).toBeInTheDocument();
     // Git-backed trackers appear as status rows pointing at Source Control.
-    expect(screen.getByText('GitHub Issues')).toBeInTheDocument();
+    expect(await screen.findByText('GitHub Issues')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Manage in Source Control' })).toHaveAttribute(
+      'href',
+      '/admin?tab=source-control',
+    );
+    await user.click(screen.getByRole('button', { name: 'Other trackers' }));
+    expect(screen.getByText('Jira Cloud')).toBeInTheDocument();
     expect(screen.getByText('GitLab Issues')).toBeInTheDocument();
-    expect(screen.getAllByRole('link', { name: /Configure in Source Control/ })).toHaveLength(2);
     expect(screen.getByTestId('tracker-migration-card')).toBeInTheDocument();
   });
 });

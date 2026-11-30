@@ -5,6 +5,10 @@
 // Both endpoints are platform-admin gated on the backend.
 
 import { api } from './api';
+import { queryClient, type FetchMode } from '../lib/queryClient';
+import { afterWrite } from '../lib/afterWrite';
+import { qk } from '../lib/queryKeys';
+import { adminUsersQuery } from '../lib/settingsQueries';
 import type { UserPoolIdentity } from './projects';
 
 export interface AdminUser extends UserPoolIdentity {
@@ -17,10 +21,13 @@ export interface AdminUser extends UserPoolIdentity {
 }
 
 export const adminUsersService = {
-  list: () => api.get<AdminUser[]>('/admin/users'),
+  list: (mode?: FetchMode) => queryClient.fetchQuery({ ...adminUsersQuery(), ...mode }),
   setPlatformAdmin: (username: string, isAdmin: boolean) =>
-    api.put<{ username: string; platformAdmin: boolean }>(
-      `/admin/users/${encodeURIComponent(username)}/platform-admin`,
-      { isAdmin },
+    afterWrite(
+      api.put<{ username: string; platformAdmin: boolean }>(
+        `/admin/users/${encodeURIComponent(username)}/platform-admin`,
+        { isAdmin },
+      ),
+      qk.adminUsers(),
     ),
 };

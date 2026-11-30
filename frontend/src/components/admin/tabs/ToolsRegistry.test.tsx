@@ -1,5 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { act, render, screen, within } from '@/test/query';
 import userEvent from '@testing-library/user-event';
 
 const list = vi.fn();
@@ -29,6 +29,17 @@ vi.mock('@/services/environments', () => ({
     recommend: (...args: unknown[]) => recommend(...args),
   },
 }));
+
+vi.mock('@/lib/settingsQueries', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/settingsQueries')>();
+  return {
+    ...actual,
+    toolsQuery: (publishedOnly = false) => ({
+      ...actual.toolsQuery(publishedOnly),
+      queryFn: () => list(publishedOnly),
+    }),
+  };
+});
 
 import { ToolsRegistry } from './ToolsRegistry';
 import { rustInstallerScript } from './tool-presets';
@@ -393,6 +404,17 @@ describe('ToolsRegistry', () => {
     expect(createVersion).not.toHaveBeenCalled();
   });
 
+  it('hides search and filter while the catalog is short enough to scan', async () => {
+    list.mockResolvedValue([goTool, { ...goTool, toolId: 'rust', name: 'Rust Toolchain' }]);
+
+    render(<ToolsRegistry />);
+
+    expect(await screen.findByRole('button', { name: /Rust Toolchain/ })).toBeInTheDocument();
+    expect(screen.getByRole('complementary', { name: 'Tools' })).toBeInTheDocument();
+    expect(screen.queryByLabelText('Search tools')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Filter tools')).not.toBeInTheDocument();
+  });
+
   it('searches and filters tool families by their current lifecycle status', async () => {
     const user = userEvent.setup();
     const failedTool = {
@@ -402,7 +424,12 @@ describe('ToolsRegistry', () => {
       description: 'Rust compiler and package manager',
       versions: [{ ...publishedVersion, toolId: 'rust', status: 'FAILED' as const }],
     };
-    list.mockResolvedValue([goTool, failedTool]);
+    const fillersToReachSearchThreshold = ['java', 'maven', 'gradle', 'dotnet'].map((toolId) => ({
+      ...goTool,
+      toolId,
+      name: `${toolId} family`,
+    }));
+    list.mockResolvedValue([goTool, failedTool, ...fillersToReachSearchThreshold]);
 
     render(<ToolsRegistry />);
 
@@ -495,6 +522,31 @@ describe('ToolsRegistry', () => {
     );
     expect(screen.getByText('Check')).toBeInTheDocument();
     expect(screen.getByText('Recommend')).toBeInTheDocument();
+  });
+
+  it('polls a building version through a refresh of the cached list while visible', async () => {
+    const buildingVersion = {
+      ...publishedVersion,
+      status: 'BUILDING' as const,
+      verification: null,
+    };
+    list.mockResolvedValue([{ ...goTool, versions: [buildingVersion] }]);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      render(<ToolsRegistry />);
+      expect(await screen.findByText(/CodeBuild is downloading the source/)).toBeInTheDocument();
+      expect(list).toHaveBeenCalledTimes(1);
+      expect(list).toHaveBeenLastCalledWith(false);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(8000);
+      });
+      expect(list).toHaveBeenCalledTimes(2);
+      // The list is cached for 30 s; the poll must not be served from it.
+      expect(list).toHaveBeenLastCalledWith(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('uses the sandboxed vendor installer and native compiler prerequisite for Rust', async () => {
@@ -807,7 +859,12 @@ describe('ToolsRegistry', () => {
     list.mockResolvedValue([{ ...goTool, versions: [unsupportedVersion] }]);
     render(<ToolsRegistry />);
 
-    expect(await screen.findAllByText('Scan unavailable')).toHaveLength(3);
+    // Once in the tool list, once in the version select — not a third time beside it.
+    expect(await screen.findAllByText('Scan unavailable')).toHaveLength(2);
+    expect(screen.getByRole('combobox', { name: 'Tool version' })).toHaveTextContent(
+      'Scan unavailable',
+    );
+    expect(screen.getByRole('combobox', { name: 'Tool version' })).not.toHaveClass('font-mono');
     expect(
       screen.getByText(
         'ECR could not scan this image: the operating system and/or package manager are not supported. This is a scan limitation, not a detected vulnerability. The platform checks the scan again periodically, for example after enhanced scanning is turned on in the ECR registry settings. You can also rebuild the version or continue without a scan.',
@@ -816,7 +873,7 @@ describe('ToolsRegistry', () => {
     expect(screen.queryByText(/image format/)).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Rebuild' }));
     expect(retry).toHaveBeenCalledWith('go', 'tv-go-1');
-    expect(screen.getByRole('link', { name: /Open ECR/ })).toHaveAttribute(
+    expect(screen.getByRole('link', { name: /Open image in AWS/ })).toHaveAttribute(
       'href',
       'https://eu-west-1.console.aws.amazon.com/ecr/repositories/private/123456789012/managed-tools?region=eu-west-1',
     );
@@ -979,6 +1036,41 @@ describe('ToolsRegistry', () => {
     });
   });
 
+  it('lists the findings in Details and evidence in the order of the accept preview', async () => {
+    const user = userEvent.setup();
+    const finding = (id: string, severity: string) => ({
+      id,
+      severity,
+      packageName: 'stdlib',
+      packageVersion: 'go1.27.4',
+      uri: null,
+    });
+    const reviewVersion = {
+      ...publishedVersion,
+      status: 'SECURITY_REVIEW' as const,
+      scanFindings: {
+        status: 'ACTIVE',
+        severityCounts: { HIGH: 1, MEDIUM: 2 },
+        findings: [
+          finding('CVE-2026-30', 'MEDIUM'),
+          finding('CVE-2026-10', 'HIGH'),
+          finding('CVE-2026-20', 'MEDIUM'),
+        ],
+      },
+    };
+    list.mockResolvedValue([{ ...goTool, versions: [reviewVersion] }]);
+    render(<ToolsRegistry />);
+
+    const ids = () => screen.getAllByText(/^CVE-2026-\d+$/).map((node) => node.textContent);
+    expect(await screen.findByText('CVE-2026-10')).toBeInTheDocument();
+    expect(ids()).toEqual(['CVE-2026-10', 'CVE-2026-20', 'CVE-2026-30']);
+    await user.click(screen.getByRole('button', { name: 'Review package findings' }));
+    const preview = within(screen.getByRole('alertdialog'))
+      .getAllByText(/^CVE-2026-\d+$/)
+      .map((node) => node.textContent);
+    expect(preview).toEqual(['CVE-2026-10', 'CVE-2026-20', 'CVE-2026-30']);
+  });
+
   it('shows an accepted ECR scan limitation as resolved evidence', async () => {
     const acceptedVersion = {
       ...publishedVersion,
@@ -1020,6 +1112,7 @@ describe('ToolsRegistry', () => {
   });
 
   it('shows dependent drafts as pending until the dependency is recommended', async () => {
+    const user = userEvent.setup();
     const mavenVersion = {
       ...publishedVersion,
       toolId: 'maven',
@@ -1057,10 +1150,131 @@ describe('ToolsRegistry', () => {
 
     render(<ToolsRegistry />);
 
-    expect(
-      await screen.findByText('Publish and recommend Java JDK before building this version.'),
-    ).toBeInTheDocument();
+    const prerequisite = await screen.findByText(
+      'Publish and recommend Java JDK before building this version.',
+    );
+    expect(prerequisite.closest('[data-tone]')).toHaveAttribute('data-tone', 'warning');
     expect(screen.getByRole('button', { name: 'Build' })).toBeDisabled();
+
+    await user.click(screen.getByRole('button', { name: 'Open Java JDK' }));
+    expect(screen.getByRole('heading', { name: 'Java JDK' })).toBeInTheDocument();
+  });
+
+  it('uses examples that match the tool type when adding a distribution', async () => {
+    const user = userEvent.setup();
+    const mavenVersion = {
+      ...publishedVersion,
+      toolId: 'maven',
+      versionId: 'tv-maven-3',
+      definition: {
+        ...publishedVersion.definition,
+        version: '3.9.11',
+        distribution: 'Apache Maven',
+        publisher: 'The Apache Software Foundation',
+        verification: {
+          preset: 'maven' as const,
+          versionCommand: { argv: ['mvn', '--version'], expected: '3.9.11' },
+          script: '',
+          files: [],
+        },
+      },
+    };
+    list.mockResolvedValue([
+      {
+        ...goTool,
+        toolId: 'maven',
+        name: 'Apache Maven',
+        publisher: 'The Apache Software Foundation',
+        recommendedVersionId: mavenVersion.versionId,
+        versions: [mavenVersion],
+      },
+    ]);
+
+    render(<ToolsRegistry />);
+    await user.click(await screen.findByRole('button', { name: 'Add distribution or version' }));
+
+    expect(
+      screen.getByRole('heading', { name: 'Add an Apache Maven distribution or version' }),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText('Exact version')).toHaveAttribute('placeholder', '3.9.11');
+    expect(screen.getByLabelText('Linux ARM64 download URL')).toHaveAttribute(
+      'placeholder',
+      expect.stringContaining('apache-maven-3.9.11'),
+    );
+    expect(screen.queryByText(/21\.0\.8\.9\.1/)).not.toBeInTheDocument();
+    expect(screen.getByText(/Apache Maven settings are applied automatically/)).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText('Exact version'), 'latest');
+    expect(
+      screen.getByText('The version must start with a number, for example 3.9.11.'),
+    ).toBeInTheDocument();
+  });
+
+  it('lists the package findings before an administrator accepts them', async () => {
+    const user = userEvent.setup();
+    const reviewVersion = {
+      ...publishedVersion,
+      status: 'SECURITY_REVIEW' as const,
+      scanFindings: {
+        status: 'COMPLETE',
+        severityCounts: { CRITICAL: 1, HIGH: 1 },
+        findings: [
+          {
+            id: 'CVE-2026-0001',
+            severity: 'CRITICAL',
+            packageName: 'libexample',
+            packageVersion: '1.2.3',
+          },
+          {
+            id: 'CVE-2026-0002',
+            severity: 'HIGH',
+            packageName: 'libother',
+            packageVersion: '4.5.6',
+          },
+        ],
+      },
+    };
+    list.mockResolvedValue([{ ...goTool, versions: [reviewVersion] }]);
+
+    render(<ToolsRegistry />);
+    await user.click(await screen.findByRole('button', { name: 'Review package findings' }));
+
+    const dialog = screen.getByRole('alertdialog');
+    const findings = within(dialog).getByRole('list', { name: 'Package findings' });
+    expect(within(findings).getAllByRole('listitem')).toHaveLength(2);
+    expect(within(findings).getByText('libexample 1.2.3')).toBeInTheDocument();
+    expect(within(findings).getByText('Critical')).toBeInTheDocument();
+    expect(within(findings).getByText('libother 4.5.6')).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'Accept findings' }));
+    expect(acceptFindings).toHaveBeenCalledWith('go', 'tv-go-1', expect.any(Object));
+  });
+
+  it('presents a scan limitation as advisory rather than as a failure', async () => {
+    const unsupportedVersion = {
+      ...publishedVersion,
+      status: 'SECURITY_REVIEW' as const,
+      scanFindings: { status: 'UNSUPPORTED', severityCounts: {}, findings: [] },
+    };
+    const failedTool = {
+      ...goTool,
+      toolId: 'rust',
+      name: 'Rust Toolchain',
+      versions: [{ ...publishedVersion, toolId: 'rust', status: 'FAILED' as const }],
+    };
+    list.mockResolvedValue([{ ...goTool, versions: [unsupportedVersion] }, failedTool]);
+
+    render(<ToolsRegistry />);
+
+    const goItem = await screen.findByRole('button', { name: /Go SDK/ });
+    expect(within(goItem).getByText('Scan unavailable').closest('[data-tone]')).toHaveAttribute(
+      'data-tone',
+      'neutral',
+    );
+    const rustItem = screen.getByRole('button', { name: /Rust Toolchain/ });
+    expect(within(rustItem).getByText('Needs attention').closest('[data-tone]')).toHaveAttribute(
+      'data-tone',
+      'danger',
+    );
   });
 
   describe('x86_64 builds', () => {

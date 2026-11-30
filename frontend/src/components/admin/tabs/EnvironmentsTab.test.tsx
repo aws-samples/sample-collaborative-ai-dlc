@@ -1,5 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@/test/query';
 import userEvent from '@testing-library/user-event';
 
 const list = vi.fn();
@@ -36,6 +36,21 @@ vi.mock('@/services/environments', () => ({
     list: (...args: unknown[]) => listTools(...args),
   },
 }));
+
+vi.mock('@/lib/settingsQueries', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/settingsQueries')>();
+  return {
+    ...actual,
+    environmentListQuery: (publishedOnly = false) => ({
+      ...actual.environmentListQuery(publishedOnly),
+      queryFn: () => list(publishedOnly),
+    }),
+    environmentDetailQuery: (id: string) => ({
+      ...actual.environmentDetailQuery(id),
+      queryFn: () => get(id),
+    }),
+  };
+});
 
 import { EnvironmentsTab } from './EnvironmentsTab';
 
@@ -288,8 +303,88 @@ describe('EnvironmentsTab', () => {
     render(<EnvironmentsTab />);
 
     expect(await screen.findByText('Build the first revision')).toBeInTheDocument();
+    expect(screen.getByRole('complementary', { name: 'Environments' })).toBeInTheDocument();
     expect(screen.getAllByText('Ready to build').length).toBeGreaterThan(0);
-    expect(screen.getByText('Available to projects')).toBeInTheDocument();
+    expect(screen.getByText('Available to spaces')).toBeInTheDocument();
+    expect(screen.queryByText(/projects/)).toBeNull();
+    expect(screen.queryByLabelText('Search environments')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Filter environments')).not.toBeInTheDocument();
+  });
+
+  it('polls a building revision with a refresh of the cached list while visible', async () => {
+    const building = { ...custom, status: 'BUILDING' };
+    list.mockResolvedValue([building, standard]);
+    get.mockImplementation(async (environmentId: string) =>
+      environmentId === 'standard'
+        ? standardDetail
+        : {
+            environment: building,
+            revisions: [{ ...revision, status: 'BUILDING' }],
+            publishedRevision: null,
+          },
+    );
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      render(<EnvironmentsTab />);
+      await screen.findByRole('complementary', { name: 'Environments' });
+      await waitFor(() => expect(get).toHaveBeenCalledWith('custom'));
+      expect(list).toHaveBeenCalledTimes(1);
+      expect(list).toHaveBeenLastCalledWith(false);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(8000);
+      });
+      expect(list).toHaveBeenCalledTimes(2);
+      // The list is cached for 30 s; the poll must not be served from it.
+      expect(list).toHaveBeenLastCalledWith(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('offers search and filter once the list has six environments', async () => {
+    list.mockResolvedValue([
+      custom,
+      standard,
+      ...['a', 'b', 'c', 'd'].map((suffix) => ({
+        ...custom,
+        environmentId: `env-${suffix}`,
+        name: `Environment ${suffix}`,
+      })),
+    ]);
+
+    render(<EnvironmentsTab />);
+
+    expect(await screen.findByLabelText('Search environments')).toBeInTheDocument();
+    expect(screen.getByLabelText('Filter environments')).toBeInTheDocument();
+  });
+
+  it('says that an update is available once and offers the rebuild as the next action', async () => {
+    const outdated = { ...custom, status: 'UPDATE_AVAILABLE', updateAvailable: true };
+    list.mockResolvedValue([outdated, standard]);
+    get.mockImplementation(async (environmentId: string) =>
+      environmentId === 'standard'
+        ? standardDetail
+        : {
+            environment: outdated,
+            revisions: [{ ...revision, status: 'PUBLISHED' }],
+            publishedRevision: { ...revision, status: 'PUBLISHED' },
+          },
+    );
+
+    render(<EnvironmentsTab />);
+
+    const notice = (await screen.findByText('A newer base image is available')).closest(
+      '[data-tone]',
+    ) as HTMLElement;
+    expect(notice).toHaveAttribute('data-tone', 'warning');
+    expect(
+      within(notice).getByRole('button', { name: 'Rebuild on latest base' }),
+    ).toBeInTheDocument();
+    expect(screen.getAllByText('Update available')).toHaveLength(1);
+    expect(screen.queryByText(/1 update/)).not.toBeInTheDocument();
+    // The list card badge and the callout already say it; no third mention.
+    expect(screen.queryByText('Rebuild on latest base', { selector: 'span' })).toBeNull();
   });
 
   it('keeps every unfinished environment visible in the in-progress filter', async () => {
@@ -443,7 +538,14 @@ describe('EnvironmentsTab', () => {
         baseEnvironmentId: 'standard',
       }),
     );
-    await waitFor(() => expect(screen.getAllByText('generated-name')).toHaveLength(2));
+    await waitFor(() =>
+      expect(screen.getByRole('heading', { name: 'Generated Name' })).toBeInTheDocument(),
+    );
+    // The id is not a label: it lives under Details and evidence → Technical details.
+    expect(screen.queryByText('generated-name')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Details and evidence' }));
+    await user.click(screen.getByRole('button', { name: 'Technical details' }));
+    expect(screen.getAllByText('generated-name')).toHaveLength(1);
     expect(get).toHaveBeenCalledWith('generated-name');
   });
 
@@ -468,6 +570,57 @@ describe('EnvironmentsTab', () => {
       ),
     ).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Create draft' })).toBeEnabled();
+  });
+
+  it('does not overwrite a new environment draft with a late selected-detail refresh', async () => {
+    const user = userEvent.setup();
+    render(<EnvironmentsTab />);
+    await screen.findByText('Environment details');
+    let finish!: (value: unknown) => void;
+    get.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const { queryClient } = await import('@/lib/queryClient');
+    const { environmentDetailQuery } = await import('@/lib/settingsQueries');
+    const poll = queryClient.fetchQuery({ ...environmentDetailQuery('custom'), staleTime: 0 });
+    await user.click(screen.getByRole('button', { name: 'New environment' }));
+    await user.type(screen.getByLabelText('Name'), 'My new environment');
+    await act(async () => {
+      finish({
+        environment: { ...custom, name: 'Old environment refreshed' },
+        revisions: [{ ...revision, status: 'SUCCEEDED' }],
+        publishedRevision: null,
+      });
+      await poll;
+    });
+    expect(screen.getByLabelText('Name')).toHaveValue('My new environment');
+    expect(screen.getByRole('button', { name: 'Create draft' })).toBeInTheDocument();
+  });
+
+  it('does not overwrite a new environment draft with the late first read of the selection', async () => {
+    const user = userEvent.setup();
+    const { queryClient } = await import('@/lib/queryClient');
+    queryClient.clear();
+    let finish!: (value: unknown) => void;
+    const answer = get.getMockImplementation()!;
+    get.mockImplementation((environmentId: string) =>
+      environmentId === 'custom'
+        ? new Promise((resolve) => {
+            finish = resolve;
+          })
+        : answer(environmentId),
+    );
+    render(<EnvironmentsTab />);
+    await user.click(await screen.findByRole('button', { name: 'New environment' }));
+    await user.type(screen.getByLabelText('Name'), 'My new environment');
+    await act(async () => {
+      finish({ environment: custom, revisions: [revision], publishedRevision: null });
+    });
+    expect(screen.getByLabelText('Name')).toHaveValue('My new environment');
+    expect(screen.getByRole('button', { name: 'Create draft' })).toBeInTheDocument();
   });
 
   it('shows inherited and platform versions without archive configuration inputs', async () => {
@@ -687,9 +840,11 @@ describe('EnvironmentsTab', () => {
     );
     expect(screen.getByText('gnutls28 3.7.9-2+deb12u6')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Review findings' }));
-    expect(screen.getByRole('alertdialog')).toHaveTextContent(
-      'Accept 1 Critical and 2 High security findings',
-    );
+    const dialog = screen.getByRole('alertdialog');
+    expect(dialog).toHaveTextContent('Accept 1 Critical and 2 High security findings');
+    const findings = within(dialog).getByRole('list', { name: 'Package findings' });
+    expect(within(findings).getByText('gnutls28 3.7.9-2+deb12u6')).toBeInTheDocument();
+    expect(within(findings).getByText('Critical')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Accept and continue' }));
     expect(acceptFindings).toHaveBeenCalledWith('custom', 'r-1');
   });
@@ -778,14 +933,16 @@ describe('EnvironmentsTab', () => {
 
     render(<EnvironmentsTab />);
 
-    expect(await screen.findByRole('status')).toHaveTextContent(
-      'ECR is inspecting its operating-system packages',
+    await waitFor(() =>
+      expect(screen.getByRole('status')).toHaveTextContent(
+        'ECR is inspecting its operating-system packages',
+      ),
     );
     expect(screen.getByRole('link', { name: /CodeBuild logs/ })).toHaveAttribute(
       'href',
       scanningRevision.buildLogUrl,
     );
-    expect(screen.getByRole('link', { name: /Open ECR/ })).toHaveAttribute(
+    expect(screen.getByRole('link', { name: /Open image in AWS/ })).toHaveAttribute(
       'href',
       'https://eu-west-1.console.aws.amazon.com/ecr/repositories/private/123456789012/managed-environments?region=eu-west-1',
     );
@@ -819,12 +976,25 @@ describe('EnvironmentsTab', () => {
 
     render(<EnvironmentsTab />);
 
-    expect(await screen.findByRole('combobox', { name: 'Revision' })).toBeInTheDocument();
+    const revisionSelect = await screen.findByRole('combobox', { name: 'Revision' });
+    expect(revisionSelect).toHaveTextContent('Revision 96');
+    expect(revisionSelect).toHaveTextContent('Latest');
+    expect(revisionSelect).toHaveTextContent('Ready to publish');
+    expect(revisionSelect).not.toHaveTextContent('Current');
+    expect(revisionSelect).not.toHaveTextContent('core-96-cde6f3fd0e12');
+    // The status appears once: inside the select, not as a second badge beside it.
+    const selectRow = revisionSelect.parentElement as HTMLElement;
+    expect(
+      within(selectRow)
+        .getAllByText('Ready to publish')
+        .filter((node) => !revisionSelect.contains(node)),
+    ).toHaveLength(0);
+    expect(screen.queryByText('standard', { selector: 'span' })).toBeNull();
     expect(screen.queryByText('Revision history')).not.toBeInTheDocument();
     expect(screen.queryByRole('tab', { name: /Definition/ })).not.toBeInTheDocument();
-    expect(screen.getByLabelText('Check: complete')).toBeInTheDocument();
-    expect(screen.getByLabelText('Verify: complete')).toBeInTheDocument();
-    expect(screen.getByLabelText('Publish: current')).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'Check: complete' })).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'Verify: complete' })).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'Publish: current' })).toBeInTheDocument();
   });
 
   it('offers acceptance for a prior security-only failure', async () => {
@@ -982,6 +1152,8 @@ describe('EnvironmentsTab', () => {
     await renderFindings(findingsRevision({ severityCounts: {} }));
     expect(screen.getByRole('heading', { name: 'Security findings (4)' })).toBeInTheDocument();
     cleanup();
+    // The detail is cached across renders; the second scan is a new read.
+    (await import('@/lib/queryClient')).queryClient.clear();
 
     await renderFindings(findingsRevision({ severityCounts: { HIGH: 3, NEGLIGIBLE: 1 } }));
     const header = screen.getByRole('heading', { name: 'Security findings (4)' }).parentElement!;
@@ -1184,6 +1356,7 @@ describe('EnvironmentsTab', () => {
     render(<EnvironmentsTab />);
     await screen.findByText('Environment details');
     await user.click(screen.getByRole('button', { name: 'New environment' }));
+    expect(screen.getByRole('complementary', { name: 'Composition summary' })).toBeInTheDocument();
     await user.type(screen.getByLabelText('Name'), 'Native Build');
     await user.click(screen.getByRole('button', { name: /Advanced settings/ }));
     await user.click(screen.getByRole('button', { name: 'Add package' }));
@@ -1226,6 +1399,80 @@ describe('EnvironmentsTab', () => {
     expect(await screen.findByText(/This fixed-tool environment is read-only/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Retire' })).toBeInTheDocument();
     expect(screen.queryByText(/Reset/)).not.toBeInTheDocument();
+  });
+
+  it('leaves the definition clean after Save as new revision', async () => {
+    const user = userEvent.setup();
+    const renamedRevision = { ...revision, revisionId: 'r-2' };
+    update.mockImplementation(async () => {
+      get.mockImplementation(async (environmentId: string) =>
+        environmentId === 'standard'
+          ? standardDetail
+          : {
+              environment: { ...custom, name: 'Renamed', currentRevisionId: 'r-2' },
+              revisions: [renamedRevision, revision],
+              publishedRevision: null,
+            },
+      );
+      return { environment: { ...custom, name: 'Renamed' }, revision: renamedRevision };
+    });
+    render(<EnvironmentsTab />);
+    const name = await screen.findByLabelText('Name');
+    await user.clear(name);
+    await user.type(name, 'Renamed');
+    expect(screen.getByText('Unsaved changes')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Save as new revision' }));
+    await waitFor(() => expect(update).toHaveBeenCalled());
+    await waitFor(
+      () => {
+        expect(screen.queryByText('Unsaved changes')).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Save as new revision' })).toBeDisabled();
+      },
+      { timeout: 1500 },
+    );
+  });
+
+  it('discards typed edits when Discard changes confirms a rebuild on the latest base', async () => {
+    const user = userEvent.setup();
+    const outdated = { ...custom, status: 'UPDATE_AVAILABLE', updateAvailable: true };
+    list.mockResolvedValue([outdated, standard]);
+    const published = { ...revision, status: 'PUBLISHED' };
+    get.mockImplementation(async (environmentId: string) =>
+      environmentId === 'standard'
+        ? standardDetail
+        : { environment: outdated, revisions: [published], publishedRevision: published },
+    );
+    rebuild.mockImplementation(async () => {
+      const building = { ...revision, revisionId: 'r-new', status: 'BUILDING' };
+      get.mockImplementation(async (environmentId: string) =>
+        environmentId === 'standard'
+          ? standardDetail
+          : {
+              environment: {
+                ...outdated,
+                status: 'BUILDING',
+                updateAvailable: false,
+                currentRevisionId: 'r-new',
+              },
+              revisions: [building, published],
+              publishedRevision: published,
+            },
+      );
+      return { environment: outdated, revision: building };
+    });
+    render(<EnvironmentsTab />);
+    await screen.findByRole('button', { name: 'Rebuild on latest base' });
+    await user.click(screen.getByRole('tab', { name: /Definition/ }));
+    const name = await screen.findByLabelText('Name');
+    await user.clear(name);
+    await user.type(name, 'Typed then discarded');
+    await user.click(screen.getByRole('button', { name: 'Rebuild on latest base' }));
+    await user.click(await screen.findByRole('button', { name: 'Discard changes' }));
+    await waitFor(() => expect(rebuild).toHaveBeenCalledWith('custom'));
+    await user.click(screen.getByRole('tab', { name: /Definition/ }));
+    await waitFor(() => expect(screen.getByLabelText('Name')).toHaveValue('Custom'), {
+      timeout: 1500,
+    });
   });
 
   describe('default environment for new spaces', () => {

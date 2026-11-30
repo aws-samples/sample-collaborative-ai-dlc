@@ -1,5 +1,14 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import { Archive, Boxes, Plus, RotateCw, Search, Star, TriangleAlert } from 'lucide-react';
+import { Alert, AlertDescription } from '@/components/ui/alert';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -23,15 +32,22 @@ import {
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { SettingsCard } from '@/components/settings/SettingsCard';
+import { useQuery } from '@tanstack/react-query';
+import { environmentDetailQuery, environmentListQuery } from '@/lib/settingsQueries';
+import { queryClient, type FetchMode, type QueryKey } from '@/lib/queryClient';
+import { qk } from '@/lib/queryKeys';
 import {
   environmentsService,
   toolsService,
+  type DefaultEnvironment,
   type EnvironmentCapabilities,
   type EnvironmentDetail,
   type EnvironmentRevision,
   type ManagedEnvironment,
   type ManagedTool,
 } from '@/services/environments';
+import { TONE_CLASSES, getStatus } from '@/lib/statusModel';
+import { StatusPill } from '@/components/ui/status-pill';
 import { cn } from '@/lib/utils';
 import { EnvironmentBuilder } from './environment-builder/EnvironmentBuilder';
 import { ComputeBadge } from './environment-builder/ComputeSelector';
@@ -49,14 +65,21 @@ import {
   recipeFromForm,
   type EnvironmentForm,
 } from './environment-builder/model';
-import { ACTIVE_REVISION_STATUSES, StatusBadge, statusClass } from './environment-builder/ui';
+import {
+  ACTIVE_REVISION_STATUSES,
+  FindingsPreview,
+  LIST_CONTROLS_MIN_ITEMS,
+} from './environment-builder/ui';
 
 type Workspace = 'definition' | 'revisions';
+
+const BUILD_POLL_MS = 8000;
 type EnvironmentFilter = 'all' | 'attention' | 'drafts' | 'published' | 'retired';
 
 interface Confirmation {
   title: string;
   description: string;
+  details?: ReactNode;
   actionLabel: string;
   destructive?: boolean;
   onConfirm: () => void;
@@ -86,8 +109,10 @@ const environmentTask = (environment: ManagedEnvironment) => {
   if (toolUpdates > 0) {
     return `${toolUpdates} recommended tool update${toolUpdates === 1 ? '' : 's'}`;
   }
-  if (environment.updateAvailable) return 'Rebuild on the latest base';
+  // An available update is already the card's status badge and the detail
+  // callout; the task line keeps describing the published state.
   const tasks: Record<string, string> = {
+    UPDATE_AVAILABLE: 'Available to spaces',
     DRAFT: 'Build the first revision',
     QUEUED: 'Waiting for the image build',
     BUILDING: 'Building the environment image',
@@ -95,17 +120,38 @@ const environmentTask = (environment: ManagedEnvironment) => {
     SECURITY_REVIEW: 'Review security findings',
     VERIFYING: 'Validating runtime behavior',
     READY: 'Publish this revision',
-    PUBLISHED: 'Available to projects',
+    PUBLISHED: 'Available to spaces',
     FAILED: 'Correct or retry the failed build',
     RETIRED: 'Read-only environment',
   };
   return tasks[environment.status] ?? 'Review environment status';
 };
 
+const needsAttention = (environment: ManagedEnvironment) =>
+  environment.status === 'SECURITY_REVIEW' || environment.status === 'FAILED';
+
+const listStatusKey = (environment: ManagedEnvironment) =>
+  environment.updateAvailable ? 'UPDATE_AVAILABLE' : environment.status;
+
+// Values another visit already read; they render in the first frame and the
+// mount reads revalidate them (no request while fresh).
+const cached = <T,>(key: QueryKey): T | undefined => {
+  const snapshot = queryClient.getQueryState<T>(key);
+  return snapshot?.data;
+};
+const cachedDetail = (environmentId: string) =>
+  cached<EnvironmentDetail>(qk.environmentDetail(environmentId));
+
 export function EnvironmentRegistry() {
-  const [environments, setEnvironments] = useState<ManagedEnvironment[]>([]);
-  const [tools, setTools] = useState<ManagedTool[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [environments, setEnvironments] = useState<ManagedEnvironment[]>(
+    () => cached<ManagedEnvironment[]>(qk.environmentList(false)) ?? [],
+  );
+  const [tools, setTools] = useState<ManagedTool[]>(
+    () => cached<ManagedTool[]>(qk.tools(true)) ?? [],
+  );
+  const [selectedId, setSelectedId] = useState<string | null>(
+    () => cached<ManagedEnvironment[]>(qk.environmentList(false))?.[0]?.environmentId ?? null,
+  );
   const [detail, setDetail] = useState<EnvironmentDetail | null>(null);
   const [baseDetail, setBaseDetail] = useState<EnvironmentDetail | null>(null);
   const [selectedRevisionId, setSelectedRevisionId] = useState<string | null>(null);
@@ -115,7 +161,9 @@ export function EnvironmentRegistry() {
   );
   const [creating, setCreating] = useState(false);
   const [workspace, setWorkspace] = useState<Workspace>('definition');
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(
+    () => cached<ManagedEnvironment[]>(qk.environmentList(false)) === undefined,
+  );
   const [detailLoading, setDetailLoading] = useState(false);
   const [baseLoading, setBaseLoading] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
@@ -123,10 +171,18 @@ export function EnvironmentRegistry() {
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<EnvironmentFilter>('all');
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
-  const [capabilities, setCapabilities] = useState<EnvironmentCapabilities | null>(null);
+  const [capabilities, setCapabilities] = useState<EnvironmentCapabilities | null>(
+    () => cached<EnvironmentCapabilities>(qk.environmentCapabilities()) ?? null,
+  );
   // Default environment for new spaces; null until loaded (or if unavailable).
-  const [defaultEnvironmentId, setDefaultEnvironmentId] = useState<string | null>(null);
+  const [defaultEnvironmentId, setDefaultEnvironmentId] = useState<string | null>(
+    () => cached<DefaultEnvironment>(qk.environmentDefault())?.environmentId ?? null,
+  );
   const loadedEnvironmentId = useRef<string | null>(null);
+  const formDirty = useRef(false);
+  // Bumped by each detail read and by leaving the environment shown, so a
+  // response that lands after the user moved on is dropped.
+  const detailRequest = useRef(0);
 
   const setFormAndBaseline = useCallback((next: EnvironmentForm) => {
     setForm(next);
@@ -142,8 +198,7 @@ export function EnvironmentRegistry() {
     [],
   );
 
-  const loadList = useCallback(async (preferredId?: string) => {
-    const values = await environmentsService.list();
+  const applyList = useCallback((values: ManagedEnvironment[], preferredId?: string) => {
     setEnvironments(values);
     setSelectedId((current) => {
       const candidate = preferredId ?? current;
@@ -153,6 +208,43 @@ export function EnvironmentRegistry() {
     });
     return values;
   }, []);
+  const loadList = useCallback(
+    async (preferredId?: string, mode: FetchMode = { staleTime: 0 }) =>
+      applyList(await queryClient.fetchQuery({ ...environmentListQuery(), ...mode }), preferredId),
+    [applyList],
+  );
+
+  const applyDetail = useCallback(
+    (value: EnvironmentDetail, { preferCurrent = false, preserveForm = false } = {}) => {
+      const current =
+        value.revisions.find(
+          (revision) => revision.revisionId === value.environment.currentRevisionId,
+        ) ??
+        value.publishedRevision ??
+        value.revisions[0] ??
+        null;
+      if (loadedEnvironmentId.current !== value.environment.environmentId) {
+        const definitionAvailable =
+          value.environment.environmentId !== 'standard' &&
+          Boolean(current) &&
+          isCatalogRecipe(current?.recipe);
+        setWorkspace(
+          definitionAvailable && current?.status === 'DRAFT' ? 'definition' : 'revisions',
+        );
+        loadedEnvironmentId.current = value.environment.environmentId;
+      }
+      setDetail(value);
+      setSelectedRevisionId((selected) =>
+        preferCurrent
+          ? (current?.revisionId ?? null)
+          : selected && value.revisions.some((revision) => revision.revisionId === selected)
+            ? selected
+            : (current?.revisionId ?? null),
+      );
+      if (!preserveForm) setFormAndBaseline(formFromRevision(value.environment, current));
+    },
+    [setFormAndBaseline],
+  );
 
   const loadDetail = useCallback(
     async (
@@ -163,54 +255,56 @@ export function EnvironmentRegistry() {
         // A function is asked when the response arrives, so edits made while
         // the request was pending are kept.
         preserveForm?: boolean | (() => boolean);
+        // A refresh or a reload after an action reads the backend, not the cache.
+        fresh?: boolean;
       } = {},
     ) => {
-      const { showLoading = true, preferCurrent = false, preserveForm = false } = options;
+      const { preferCurrent = false, preserveForm = false } = options;
+      const keepForm = () => (typeof preserveForm === 'function' ? preserveForm() : preserveForm);
+      // A detail read on an earlier visit shows at once; the read below (a
+      // backend read once it is 30 s old) replaces it, keeping any edit made
+      // in between. Only that case keeps edits: a reload of the environment
+      // already shown follows `preserveForm`, so a save or a confirmed
+      // discard resets the form.
+      const known = cachedDetail(environmentId);
+      const showedCached = Boolean(known) && loadedEnvironmentId.current !== environmentId;
+      if (known && showedCached) {
+        applyDetail(known, { preferCurrent, preserveForm: keepForm() });
+      }
+      const showLoading = (options.showLoading ?? true) && !known;
       if (showLoading) setDetailLoading(true);
+      const request = ++detailRequest.current;
       try {
-        const value = await environmentsService.get(environmentId);
-        const current =
-          value.revisions.find(
-            (revision) => revision.revisionId === value.environment.currentRevisionId,
-          ) ??
-          value.publishedRevision ??
-          value.revisions[0] ??
-          null;
-        if (loadedEnvironmentId.current !== value.environment.environmentId) {
-          const definitionAvailable =
-            value.environment.environmentId !== 'standard' &&
-            Boolean(current) &&
-            isCatalogRecipe(current?.recipe);
-          setWorkspace(
-            definitionAvailable && current?.status === 'DRAFT' ? 'definition' : 'revisions',
-          );
-          loadedEnvironmentId.current = value.environment.environmentId;
-        }
-        setDetail(value);
-        setSelectedRevisionId((selected) =>
-          preferCurrent
-            ? (current?.revisionId ?? null)
-            : selected && value.revisions.some((revision) => revision.revisionId === selected)
-              ? selected
-              : (current?.revisionId ?? null),
+        const query = environmentDetailQuery(environmentId);
+        const value = await queryClient.fetchQuery(
+          options.fresh ? { ...query, staleTime: 0 } : query,
         );
-        const keepForm = typeof preserveForm === 'function' ? preserveForm() : preserveForm;
-        if (!keepForm) setFormAndBaseline(formFromRevision(value.environment, current));
+        if (request !== detailRequest.current) return value;
+        applyDetail(value, {
+          preferCurrent,
+          preserveForm: keepForm() || (showedCached && formDirty.current),
+        });
         return value;
       } finally {
         if (showLoading) setDetailLoading(false);
       }
     },
-    [setFormAndBaseline],
+    [applyDetail],
   );
 
   useEffect(() => {
-    Promise.all([loadList(), toolsService.list(true)])
-      .then(([, values]) => setTools(values))
+    // The list gates the registry; tools only feed the builder and fill in.
+    loadList(undefined, {})
       .catch((reason) =>
         setError(reason instanceof Error ? reason.message : 'Failed to load environments'),
       )
       .finally(() => setLoading(false));
+    toolsService
+      .list(true)
+      .then(setTools)
+      .catch((reason) =>
+        setError(reason instanceof Error ? reason.message : 'Failed to load environments'),
+      );
     // Capability probe is best-effort: on failure the EC2 option simply stays
     // hidden, which is the safe default.
     environmentsService
@@ -234,7 +328,9 @@ export function EnvironmentRegistry() {
       return;
     }
     let active = true;
-    setBaseLoading(true);
+    const known = cachedDetail(form.baseEnvironmentId);
+    if (known) setBaseDetail(known);
+    setBaseLoading(!known);
     void environmentsService
       .get(form.baseEnvironmentId)
       .then((value) => {
@@ -259,25 +355,37 @@ export function EnvironmentRegistry() {
     [detail, selectedRevisionId],
   );
   const isDirty = formFingerprint(form) !== savedFormFingerprint;
-  // Read by a refresh or poll when its response arrives, not when it starts.
-  const isDirtyRef = useRef(isDirty);
   useLayoutEffect(() => {
-    isDirtyRef.current = isDirty;
-  }, [isDirty]);
+    formDirty.current = isDirty;
+  });
 
+  // While the selected revision builds: visible tabs only, never overlapping.
+  const building = Boolean(
+    !creating && selectedId && selectedRevision && isActiveRevision(selectedRevision),
+  );
+  const polledList = useQuery({
+    ...environmentListQuery(),
+    enabled: building,
+    staleTime: BUILD_POLL_MS,
+    refetchInterval: building ? BUILD_POLL_MS : false,
+    refetchOnWindowFocus: true,
+  });
+  const polledDetail = useQuery({
+    ...environmentDetailQuery(selectedId ?? ''),
+    enabled: building,
+    staleTime: BUILD_POLL_MS,
+    refetchInterval: building ? BUILD_POLL_MS : false,
+    refetchOnWindowFocus: true,
+  });
   useEffect(() => {
-    if (!selectedId || !selectedRevision || !isActiveRevision(selectedRevision)) return;
-    const timer = window.setInterval(() => {
-      void Promise.all([
-        loadDetail(selectedId, {
-          showLoading: false,
-          preserveForm: () => isDirtyRef.current,
-        }),
-        loadList(selectedId),
-      ]).catch(() => undefined);
-    }, 8000);
-    return () => window.clearInterval(timer);
-  }, [loadDetail, loadList, selectedId, selectedRevision]);
+    if (polledList.data) applyList(polledList.data);
+  }, [polledList.data, applyList]);
+  useEffect(() => {
+    if (!creating && polledDetail.data?.environment.environmentId === selectedId)
+      applyDetail(polledDetail.data, {
+        preserveForm: loadedEnvironmentId.current === selectedId && formDirty.current,
+      });
+  }, [polledDetail.data, selectedId, creating, applyDetail]);
 
   const currentRevision =
     detail?.revisions.find(
@@ -301,7 +409,7 @@ export function EnvironmentRegistry() {
       (environment.environmentId === 'standard' ||
         computeOf(environment).architecture === form.compute.architecture),
   );
-  const updates = environments.filter((environment) => environment.updateAvailable);
+  const showListControls = environments.length >= LIST_CONTROLS_MIN_ITEMS;
   const activeBaseDetail =
     baseDetail?.environment.environmentId === form.baseEnvironmentId ? baseDetail : null;
   const baseEnvironment =
@@ -311,6 +419,7 @@ export function EnvironmentRegistry() {
   const baseRevision = activeBaseDetail?.publishedRevision ?? null;
 
   const filteredEnvironments = environments.filter((environment) => {
+    if (!showListControls) return true;
     const query = search.trim().toLowerCase();
     return (
       filterEnvironment(environment, filter) &&
@@ -333,7 +442,7 @@ export function EnvironmentRegistry() {
     try {
       await action();
       await Promise.all([loadList(preferredId ?? undefined), loadDefault()]);
-      if (preferredId) await loadDetail(preferredId, { preferCurrent, preserveForm });
+      if (preferredId) await loadDetail(preferredId, { preferCurrent, preserveForm, fresh: true });
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Environment action failed');
     } finally {
@@ -382,6 +491,7 @@ export function EnvironmentRegistry() {
 
   const startCreating = () => {
     const next = emptyEnvironmentForm();
+    detailRequest.current += 1;
     setCreating(true);
     setDetail(null);
     loadedEnvironmentId.current = null;
@@ -393,6 +503,7 @@ export function EnvironmentRegistry() {
   const selectEnvironment = (environmentId: string) => {
     if (!creating && selectedId === environmentId) return;
     requestDiscard(() => {
+      detailRequest.current += 1;
       setCreating(false);
       setDetail(null);
       setSelectedId(environmentId);
@@ -436,6 +547,7 @@ export function EnvironmentRegistry() {
       description: revision.scanFindings?.incomplete
         ? `The scan has more findings than the platform reads. The part it read holds ${critical} Critical and ${high} High findings, and the unread findings may include more. Accept the findings without a complete count and continue to runtime validation? Review the complete findings in ECR first. The findings remain visible after publication.`
         : `Accept ${critical} Critical and ${high} High security findings and continue to runtime validation? The findings remain visible after publication.`,
+      details: <FindingsPreview findings={revision.scanFindings?.findings ?? []} />,
       actionLabel: 'Accept and continue',
       onConfirm: () =>
         void run(
@@ -466,7 +578,8 @@ export function EnvironmentRegistry() {
         onRefresh={() => {
           setError(null);
           return loadDetail(environment.environmentId, {
-            preserveForm: () => isDirtyRef.current,
+            fresh: true,
+            preserveForm: () => formDirty.current,
           }).catch((reason) =>
             setError(reason instanceof Error ? reason.message : 'Failed to load environment'),
           );
@@ -478,18 +591,23 @@ export function EnvironmentRegistry() {
       />
     ) : null;
 
+  const rebuildOnLatestBase = () =>
+    requestDiscard(
+      () =>
+        environment &&
+        void run(
+          'rebuild',
+          () => environmentsService.rebuild(environment.environmentId),
+          environment.environmentId,
+          true,
+        ),
+    );
+
   return (
     <>
       <SettingsCard
         icon={<Boxes />}
         title="Managed Environments"
-        badge={
-          updates.length ? (
-            <Badge variant="outline" className={statusClass('UPDATE_AVAILABLE')}>
-              {updates.length} update{updates.length === 1 ? '' : 's'}
-            </Badge>
-          ) : null
-        }
         description="Define reusable toolchains, then build and publish immutable runtime revisions."
         headerAction={
           <Button
@@ -504,10 +622,9 @@ export function EnvironmentRegistry() {
         }
       >
         {error && (
-          <div className="mb-4 flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-xs text-destructive">
-            <TriangleAlert className="mt-px h-3.5 w-3.5 shrink-0" />
-            <span>{error}</span>
-          </div>
+          <Alert tone="danger" live className="mb-4">
+            <AlertDescription>{error}</AlertDescription>
+          </Alert>
         )}
 
         {loading ? (
@@ -517,37 +634,42 @@ export function EnvironmentRegistry() {
           </div>
         ) : (
           <div className="grid min-w-0 gap-5 lg:grid-cols-[250px_minmax(0,1fr)]">
-            <aside className="self-start rounded-xl border bg-muted/10 p-2 lg:sticky lg:top-0">
-              <div className="space-y-2 p-1">
-                <div className="relative">
-                  <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
-                  <Input
-                    aria-label="Search environments"
-                    value={search}
-                    onChange={(event) => setSearch(event.target.value)}
-                    placeholder="Search environments"
-                    className="h-9 bg-background pl-8 text-xs"
-                  />
-                </div>
-                <Select
-                  value={filter}
-                  onValueChange={(value) => setFilter(value as EnvironmentFilter)}
-                >
-                  <SelectTrigger
-                    aria-label="Filter environments"
-                    className="h-8 bg-background text-xs"
+            <aside
+              aria-label="Environments"
+              className="self-start rounded-xl border bg-muted/10 p-2 lg:sticky lg:top-0"
+            >
+              {showListControls && (
+                <div className="space-y-2 p-1">
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
+                    <Input
+                      aria-label="Search environments"
+                      value={search}
+                      onChange={(event) => setSearch(event.target.value)}
+                      placeholder="Search environments"
+                      className="h-9 bg-background pl-8 text-xs"
+                    />
+                  </div>
+                  <Select
+                    value={filter}
+                    onValueChange={(value) => setFilter(value as EnvironmentFilter)}
                   >
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="all">All environments</SelectItem>
-                    <SelectItem value="attention">Needs attention</SelectItem>
-                    <SelectItem value="drafts">In progress</SelectItem>
-                    <SelectItem value="published">Published</SelectItem>
-                    <SelectItem value="retired">Retired</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
+                    <SelectTrigger
+                      aria-label="Filter environments"
+                      className="h-8 bg-background text-xs"
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">All environments</SelectItem>
+                      <SelectItem value="attention">Needs attention</SelectItem>
+                      <SelectItem value="drafts">In progress</SelectItem>
+                      <SelectItem value="published">Published</SelectItem>
+                      <SelectItem value="retired">Retired</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
 
               <div className="mt-1 max-h-[680px] space-y-1 overflow-y-auto">
                 {creating && (
@@ -556,7 +678,7 @@ export function EnvironmentRegistry() {
                       <Plus className="h-3.5 w-3.5 text-primary" />
                       <span className="text-xs font-semibold">New environment</span>
                     </div>
-                    <p className="mt-1 text-[10px] text-muted-foreground">Unsaved definition</p>
+                    <p className="mt-1 text-2xs text-muted-foreground">Unsaved definition</p>
                   </div>
                 )}
                 {filteredEnvironments.map((item) => (
@@ -574,37 +696,30 @@ export function EnvironmentRegistry() {
                   >
                     <div className="flex items-start justify-between gap-2">
                       <span className="min-w-0">
-                        <span className="flex items-center gap-1 truncate text-xs font-semibold">
-                          {item.name}
+                        <span className="flex items-start gap-1 text-xs font-semibold">
+                          <span className="line-clamp-2 break-words">{item.name}</span>
                           {item.environmentId === defaultEnvironmentId && (
                             <Star
-                              className="h-3 w-3 shrink-0 fill-amber-400 text-amber-500"
+                              className="mt-0.5 h-3 w-3 shrink-0 fill-warning text-warning"
                               aria-label="Default for new spaces"
                             />
                           )}
                         </span>
-                        <span className="mt-0.5 block truncate font-mono text-[10px] text-muted-foreground">
-                          {item.environmentId}
-                        </span>
-                        <ComputeBadge compute={item.compute} className="mt-1" />
                       </span>
-                      <StatusBadge
-                        status={item.updateAvailable ? 'UPDATE_AVAILABLE' : item.status}
-                        className="shrink-0 px-1.5 py-0"
+                      <StatusPill
+                        kind="revision"
+                        status={listStatusKey(item)}
+                        className="shrink-0"
                       />
                     </div>
                     <span
                       className={cn(
-                        'mt-1.5 flex items-center gap-1 text-[10px] font-medium text-muted-foreground',
-                        (item.updateAvailable ||
-                          item.status === 'SECURITY_REVIEW' ||
-                          item.status === 'FAILED') &&
-                          'text-amber-700 dark:text-amber-300',
+                        'mt-1.5 flex items-center gap-1 text-2xs font-medium text-muted-foreground',
+                        needsAttention(item) &&
+                          TONE_CLASSES[getStatus('revision', listStatusKey(item)).tone].text,
                       )}
                     >
-                      {(item.updateAvailable ||
-                        item.status === 'SECURITY_REVIEW' ||
-                        item.status === 'FAILED') && <TriangleAlert className="h-3 w-3 shrink-0" />}
+                      {needsAttention(item) && <TriangleAlert className="h-3 w-3 shrink-0" />}
                       {environmentTask(item)}
                     </span>
                   </button>
@@ -672,50 +787,30 @@ export function EnvironmentRegistry() {
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
                           <h3 className="text-base font-semibold">{environment.name}</h3>
-                          <StatusBadge status={environment.status} />
+                          <StatusPill
+                            kind="revision"
+                            hint
+                            status={
+                              environment.status === 'UPDATE_AVAILABLE'
+                                ? 'PUBLISHED'
+                                : environment.status
+                            }
+                          />
                           <ComputeBadge compute={environment.compute} />
                           {isDefault && (
-                            <Badge variant="outline" className="gap-1 text-[10px]">
-                              <Star className="h-3 w-3 fill-amber-400 text-amber-500" />
+                            <Badge variant="outline" size="sm" className="gap-1">
+                              <Star className="h-3 w-3 fill-warning text-warning" />
                               Default for new spaces
                             </Badge>
                           )}
                         </div>
-                        <p className="mt-1 flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
-                          <span className="font-mono text-[10px]">{environment.environmentId}</span>
-                          {environment.description && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span>{environment.description}</span>
-                            </>
-                          )}
-                        </p>
+                        {environment.description && (
+                          <p className="mt-1 text-xs text-muted-foreground">
+                            {environment.description}
+                          </p>
+                        )}
                       </div>
                       <div className="flex flex-wrap gap-2">
-                        {environment.updateAvailable &&
-                          environment.baseEnvironmentId &&
-                          !(environment.toolUpdates?.length ?? 0) && (
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              className="gap-1.5"
-                              disabled={Boolean(busy)}
-                              onClick={() =>
-                                requestDiscard(
-                                  () =>
-                                    void run(
-                                      'rebuild',
-                                      () => environmentsService.rebuild(environment.environmentId),
-                                      environment.environmentId,
-                                      true,
-                                    ),
-                                )
-                              }
-                            >
-                              <RotateCw className="h-3.5 w-3.5" />
-                              Rebuild on latest base
-                            </Button>
-                          )}
                         {canBeDefault && (
                           <Button
                             size="sm"
@@ -748,23 +843,78 @@ export function EnvironmentRegistry() {
                       </div>
                     </div>
 
+                    {environment.updateAvailable &&
+                      !environment.baseEnvironmentId &&
+                      !(environment.toolUpdates?.length ?? 0) && (
+                        <Alert
+                          tone="warning"
+                          title="A newer platform base revision is ready to review"
+                          className="mt-3"
+                        >
+                          <AlertDescription>
+                            The deployment registered a newer core image. Publish it once its checks
+                            are complete; spaces keep the published revision until then.
+                          </AlertDescription>
+                        </Alert>
+                      )}
+                    {environment.updateAvailable &&
+                      environment.baseEnvironmentId &&
+                      !(environment.toolUpdates?.length ?? 0) && (
+                        <Alert
+                          tone="warning"
+                          title="A newer base image is available"
+                          className="mt-3"
+                          action={
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="gap-1.5"
+                              disabled={Boolean(busy)}
+                              onClick={rebuildOnLatestBase}
+                            >
+                              <RotateCw className="h-3.5 w-3.5" />
+                              Rebuild on latest base
+                            </Button>
+                          }
+                        >
+                          <AlertDescription>
+                            Rebuilding creates a new revision on the current base. Spaces keep the
+                            published revision until the new one is published.
+                          </AlertDescription>
+                        </Alert>
+                      )}
                     {(environment.toolUpdates?.length ?? 0) > 0 && (
-                      <div className="mt-3 flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/5 p-2.5 text-xs text-amber-800 dark:text-amber-200">
-                        <TriangleAlert className="mt-px h-3.5 w-3.5 shrink-0" />
-                        <span>
-                          Recommended tool updates are available. Review the definition and save a
-                          new revision to select them.
-                        </span>
-                      </div>
+                      <Alert
+                        tone="warning"
+                        title="Recommended tool updates are available"
+                        className="mt-3"
+                        action={
+                          definitionAvailable && workspace !== 'definition' ? (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => setWorkspace('definition')}
+                            >
+                              Open definition
+                            </Button>
+                          ) : undefined
+                        }
+                      >
+                        <AlertDescription>
+                          Review the definition and save a new revision to select them.
+                        </AlertDescription>
+                      </Alert>
                     )}
                     {fixedToolEnvironment && (
-                      <div className="mt-3 flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/5 p-2.5 text-xs text-amber-800 dark:text-amber-200">
-                        <TriangleAlert className="mt-px h-3.5 w-3.5 shrink-0" />
-                        <span>
-                          This fixed-tool environment is read-only. Retire it, then create a new
-                          environment from published catalog tools.
-                        </span>
-                      </div>
+                      <Alert
+                        tone="neutral"
+                        title="This fixed-tool environment is read-only"
+                        className="mt-3"
+                      >
+                        <AlertDescription>
+                          Retire it, then create a new environment from published catalog tools.
+                        </AlertDescription>
+                      </Alert>
                     )}
                   </div>
 
@@ -778,17 +928,12 @@ export function EnvironmentRegistry() {
                           Definition
                           {isDirty && (
                             <>
-                              <span className="ml-1 h-1.5 w-1.5 rounded-full bg-amber-500" />
+                              <span className="ml-1 h-1.5 w-1.5 rounded-full bg-warning" />
                               <span className="sr-only">Unsaved changes</span>
                             </>
                           )}
                         </TabsTrigger>
-                        <TabsTrigger value="revisions">
-                          Revisions
-                          <Badge variant="secondary" className="ml-1.5 px-1.5 py-0 text-[9px]">
-                            {detail.revisions.length}
-                          </Badge>
-                        </TabsTrigger>
+                        <TabsTrigger value="revisions">Revisions</TabsTrigger>
                       </TabsList>
 
                       <TabsContent value="definition" className="mt-4">
@@ -849,14 +994,11 @@ export function EnvironmentRegistry() {
             <AlertDialogTitle>{confirmation?.title}</AlertDialogTitle>
             <AlertDialogDescription>{confirmation?.description}</AlertDialogDescription>
           </AlertDialogHeader>
+          {confirmation?.details}
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction
-              className={
-                confirmation?.destructive
-                  ? 'bg-destructive text-destructive-foreground hover:bg-destructive/90'
-                  : undefined
-              }
+              variant={confirmation?.destructive ? 'destructive' : 'default'}
               onClick={() => {
                 const action = confirmation?.onConfirm;
                 setConfirmation(null);
