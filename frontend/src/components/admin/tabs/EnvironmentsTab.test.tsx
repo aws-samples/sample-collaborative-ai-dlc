@@ -1403,6 +1403,25 @@ describe('EnvironmentsTab', () => {
       await expectSavedRevision(user);
     });
 
+    it('ignores Refresh while the save follow-up read is pending', async () => {
+      const user = userEvent.setup();
+      await capturePoll(Promise.resolve(customDetail('Custom', 'BUILDING')));
+      update.mockResolvedValue({});
+      const saveRefresh = deferred<typeof savedDetail>();
+      readCustomAs(saveRefresh.promise as Read);
+
+      await saveRename(user);
+      await waitFor(() => expect(customReads().length).toBeGreaterThan(1));
+      const readsBeforeRefresh = customReads().length;
+      await user.click(screen.getByRole('tab', { name: /Revisions/ }));
+      await user.click(screen.getByRole('button', { name: 'Refresh revisions' }));
+      expect(customReads()).toHaveLength(readsBeforeRefresh);
+      await act(async () => saveRefresh.resolve(savedDetail));
+      await user.click(screen.getByRole('tab', { name: /Definition/ }));
+
+      await expectSavedRevision(user);
+    });
+
     it('does not start a poll while the save itself is in flight', async () => {
       const user = userEvent.setup();
       const poll = await capturePoll(Promise.resolve(customDetail('Custom', 'BUILDING')));
