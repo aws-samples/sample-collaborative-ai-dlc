@@ -124,6 +124,22 @@ export const unwrapGatewayResult = (result) => {
   return result;
 };
 
+// A customer Lambda returns a complete MCP tool result, which may carry
+// structuredContent (required when the tool declares an outputSchema) and
+// _meta. Unlike the built-in envelope, it is restored whole.
+export const unwrapLambdaTargetResult = (result) => {
+  const text = result?.content?.length === 1 ? result.content[0]?.text : null;
+  if (typeof text !== 'string') return result;
+  let inner;
+  try {
+    inner = JSON.parse(text);
+  } catch {
+    return result;
+  }
+  const parsed = CallToolResultSchema.safeParse(inner);
+  return parsed.success && Array.isArray(inner.content) ? parsed.data : result;
+};
+
 // The Gateway interceptor denies with a JSON-RPC error whose message is the
 // reason code; the SDK client raises it as `MCP error <code>: <message>`. Give
 // the agent the same tool-error text the local server would.
@@ -221,7 +237,7 @@ export const createGatewayPassthroughServer = ({ client, lambdaTargets = new Set
         { timeout: TOOL_CALL_TIMEOUT_MS, resetTimeoutOnProgress: true },
       );
       return lambdaTargets.has(splitQualifiedToolName(name).target)
-        ? unwrapGatewayResult(result)
+        ? unwrapLambdaTargetResult(result)
         : result;
     } catch (error) {
       const denial = gatewayDenial(error);

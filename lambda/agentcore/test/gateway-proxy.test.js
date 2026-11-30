@@ -197,7 +197,21 @@ describe('gateway MCP proxy — customer tool passthrough', () => {
       ],
       nextCursor: 'c-2',
     },
-    'c-2': { tools: [{ name: 'jira___get_issue', inputSchema: { type: 'object' } }] },
+    'c-2': {
+      tools: [
+        { name: 'jira___get_issue', inputSchema: { type: 'object' } },
+        {
+          name: 'codekb___find_component',
+          description: 'Find a component',
+          inputSchema: { type: 'object' },
+          outputSchema: {
+            type: 'object',
+            properties: { components: { type: 'array', items: { type: 'string' } } },
+            required: ['components'],
+          },
+        },
+      ],
+    },
   };
 
   // A real MCP server standing in for the Gateway, so the passthrough speaks
@@ -237,7 +251,10 @@ describe('gateway MCP proxy — customer tool passthrough', () => {
     expect(first.tools[0]).toMatchObject({ description: 'Search pages' });
     expect(first.nextCursor).toBe('c-2');
     const second = await cli.listTools({ cursor: 'c-2' });
-    expect(second.tools.map((t) => t.name)).toEqual(['jira___get_issue']);
+    expect(second.tools.map((t) => t.name)).toEqual([
+      'jira___get_issue',
+      'codekb___find_component',
+    ]);
     expect(second.nextCursor).toBeUndefined();
     expect(listed).toEqual([null, 'c-2']);
   });
@@ -291,6 +308,35 @@ describe('gateway MCP proxy — customer tool passthrough', () => {
     const got = await cli.callTool({ name: 'codekb___find_component', arguments: {} });
     expect(got.content).toEqual(lambdaResult.content);
     expect(got.isError).toBeUndefined();
+  });
+
+  it("keeps a Lambda target's structured content and metadata for a tool with an output schema", async () => {
+    const lambdaResult = {
+      content: [{ type: 'text', text: 'Found one component' }],
+      structuredContent: { components: ['space::stage-runner'] },
+      _meta: { source: 'codekb' },
+    };
+    const { cli } = await connectThroughGateway({
+      lambdaTargets: new Set(['codekb']),
+      onCall: async () => gatewayWrapped(lambdaResult),
+    });
+    await cli.listTools();
+    await cli.listTools({ cursor: 'c-2' });
+    const got = await cli.callTool({ name: 'codekb___find_component', arguments: {} });
+    expect(got.content).toEqual(lambdaResult.content);
+    expect(got.structuredContent).toEqual(lambdaResult.structuredContent);
+    expect(got['_meta']).toEqual(lambdaResult['_meta']);
+  });
+
+  it('passes a Lambda target result through when its text is not an MCP result', async () => {
+    const plain = { content: [{ type: 'text', text: '{"answer":42}' }] };
+    const { cli } = await connectThroughGateway({
+      lambdaTargets: new Set(['codekb']),
+      onCall: async () => plain,
+    });
+    expect(
+      (await cli.callTool({ name: 'codekb___find_component', arguments: {} })).content,
+    ).toEqual(plain.content);
   });
 
   it('refuses built-in and unqualified tools without calling the Gateway', async () => {

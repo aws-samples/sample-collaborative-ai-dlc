@@ -339,11 +339,12 @@ variable "mcp_gateway_custom_targets" {
         try(tool.name == tostring(tool.name), false) &&
         can(regex("^[A-Za-z0-9_-]{1,64}$", tool.name)) && !strcontains(tool.name, "___") &&
         try(tool.description == tostring(tool.description) && trimspace(tool.description) != "", false) &&
-        try(contains(["array", "boolean", "integer", "number", "object", "string"], tool.inputSchema.type), false)
+        try(tool.inputSchema.type == "object", false) &&
+        (!can(tool.outputSchema) || try(tool.outputSchema.type == "object", false))
       ]), false)
       if t.lambda != null
     ])
-    error_message = "mcp_gateway_custom_targets lambda.function_arn must be a Lambda function ARN (optionally qualified), and lambda.tool_schema a non-empty JSON array of tools, each with a name (letters, digits, _ and -, no ___), a description and an inputSchema whose type is array, boolean, integer, number, object or string."
+    error_message = "mcp_gateway_custom_targets lambda.function_arn must be a Lambda function ARN (optionally qualified), and lambda.tool_schema a non-empty JSON array of tools, each with a name (letters, digits, _ and -, no ___), a description, and an inputSchema (and optional outputSchema) of type object."
   }
   validation {
     # The ARN as returned by Create*CredentialProvider (`bedrock-agentcore`). It
