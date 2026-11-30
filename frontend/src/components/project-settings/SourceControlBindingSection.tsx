@@ -162,7 +162,7 @@ export function SourceControlBindingSection({ project, canEdit, onStatusChange }
   );
   const repositoryKey = (project.repos ?? [])
     .map((repo) => `${repo.provider}:${repo.url}`)
-    .sort()
+    .toSorted()
     .join('|');
 
   const load = async () => {
