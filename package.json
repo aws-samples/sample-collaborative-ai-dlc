@@ -39,6 +39,7 @@
     "lambda/timeline-events",
     "lambda/trackers",
     "lambda/user-stories",
+    "lambda/user-access-cleanup",
     "lambda/users",
     "lambda/workflows",
     "lambda/ws-authorizer",

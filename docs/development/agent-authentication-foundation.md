@@ -94,7 +94,7 @@ destination identity. An inherited token or personal key cannot be silently used
 with a different gateway or IdP configuration. Arbitrary configuration fields and
 secret fields in public configuration are rejected.
 
-Platform and space administrators may manage space keys. Public settings expose
+Platform administrators and Space Owners may manage space keys. Public settings expose
 the platform mode, inheritance, readiness and effective connection information.
 Intent configuration displays the pinned connection and explains that it can
 differ from defaults used for new work.
@@ -195,8 +195,8 @@ IAM-style authorization ceiling.
 
 `agent-oauth-contract.js` validates separate machine (`client_credentials`) and
 user-sign-in (`authorization_code`) results, their issuer/audience/client, expiry
-and subject identity. User sign-in requires an authorized space/platform
-administrator and explicit consent that the space's runs share the connection.
+and subject identity. User sign-in requires a Space Owner of that space or a platform
+administrator, and explicit consent that the space's runs share the connection.
 A token-shaped value does not select an OAuth flow.
 
 The coordinator uses a durable DynamoDB lease through
@@ -478,5 +478,5 @@ provider has needed yet:
 - reviewed creation of secret-bearing connections and their state lifecycle
   (actions, activation, repository storage, `credentialChangeAffects` and
   invocation accounting);
-- space-administrator authorization for provider actions and changes, which are
+- Space Owner authorization for provider actions and changes, which are
   platform-administrator-only today.

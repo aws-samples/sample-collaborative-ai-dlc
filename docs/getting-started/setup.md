@@ -67,17 +67,17 @@ The installer keeps `environment`, `aws_region` and the custom-domain values in 
 
 ### Test an unreleased branch
 
-Testers can explicitly track `aidlc-v2` before a release tag exists:
+Testers can explicitly track a branch, such as `main`, before a release tag exists. Replace `<branch>` in both places:
 
 ```bash
 curl -fsSLo /tmp/aidlc-install.sh \
-  https://raw.githubusercontent.com/aws-samples/sample-collaborative-ai-dlc/aidlc-v2/scripts/install.sh
+  https://raw.githubusercontent.com/aws-samples/sample-collaborative-ai-dlc/<branch>/scripts/install.sh
 
 bash /tmp/aidlc-install.sh install \
-  --ref aidlc-v2 \
+  --ref <branch> \
   --profile <aws-profile> \
   --region <aws-region> \
-  --environment v2-test \
+  --environment branch-test \
   --admin <administrator-email>
 ```
 
@@ -112,6 +112,18 @@ Building-block bodies are methodology markdown and sensor scripts. They legitima
 - `BlockBodyContentOutsideBlockWrites` blocks any request that matched one of the two rules and isn't labelled.
 
 The two rules still block in every other request body, and the other body rules (`GenericRFI_BODY`, `EC2MetaDataSSRF_BODY`) block everywhere. A block write still goes through every other managed rule, and needs the `platform-admin` group. The two rules add to the ACLs' monthly rule charge.
+
+### VPC flow logs
+
+VPC flow logs are optional and disabled by default. To publish flow logs for all VPC traffic (accepted and rejected) to the CloudWatch Logs group `/aws/vpc/<project_name>-flow-logs-<environment>`, set:
+
+```hcl
+enable_vpc_flow_logs = true
+```
+
+For a managed installation, add it to the environment `.tfvars` file and deploy it with `update --reapply`, as described above.
+
+The log group keeps records for 7 days (30 in `prod`). CloudWatch Logs bills the ingestion per GB and the stored records until they expire, and the volume grows with the number of flows: a lightly used test deployment produced about 0.08 GB per day, and busier deployments produce more. Review [CloudWatch pricing](https://aws.amazon.com/cloudwatch/pricing/) (vended logs) before enabling it. Leave it disabled when the account already collects flow logs centrally. Setting it back to `false` removes the flow log, its delivery role and its log group, including the records already delivered.
 
 ### Custom domain
 
@@ -733,7 +745,7 @@ Available Cognito groups:
 | `member`            | Regular platform user                                                                                                                         |
 | `approver`, `owner` | Legacy v1 groups, kept for existing installs; no longer checked by the v2 authorization model                                                 |
 
-Day-to-day access to a space's intents, discussions, and settings is governed by **space membership** (owner / admin / member roles managed per space in **Space Settings → Members**), not by Cognito groups — see [Spaces and settings](../using-the-platform/projects.md).
+Day-to-day access to a space's intents, discussions, and settings is governed by **space membership** (Owner, Member, and Viewer roles managed per space in **Space Settings → Members**), not by Cognito groups — see [Spaces and settings](../using-the-platform/projects.md).
 
 ## Set up the frontend
 
@@ -1002,6 +1014,12 @@ Make sure the bootstrap script completed successfully and that `terraform/enviro
 **Yjs (ECS) tasks fail to start**
 
 Check CloudWatch Logs for the Yjs collaboration server's ECS service. Common issues: missing IAM permissions, ECR image not found, resource limits exceeded.
+
+**AgentCore amd64 image build fails on an arm64 host (`claude --version` aborts)**
+
+With `enable_instances_compute = true`, Terraform also builds the AgentCore image for `linux/amd64`. On an arm64 host such as a Mac with Apple silicon, that build can run under emulation, and `apply` can stop at the `claude --version` step of `lambda/agentcore/Dockerfile` (reported in issue #932 with Podman; the Claude Code binary aborts with `ASSERTION FAILED: MemoryExhaustion` under QEMU). With Podman, the provider's default buildx builder falls back to the `docker-container` driver, whose BuildKit runs amd64 steps with its built-in QEMU, so enabling Rosetta in the Podman machine does not help. Runtimes whose engine serves BuildKit directly (such as Docker Desktop) use the `docker` driver and were not tested.
+
+Build the amd64 image on an amd64 host or in CI and use [pre-built container images](#pre-built-container-images), or leave `enable_instances_compute` off if you only need microVM environments. When `apply` stops at this step, the Lambda updates in the same apply have already been applied and the frontend deploy has not run yet.
 
 **CloudFront VPC Origin fails with `Block Public Access enabled`**
 

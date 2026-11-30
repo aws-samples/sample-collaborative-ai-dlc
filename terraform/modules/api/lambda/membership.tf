@@ -144,7 +144,7 @@ resource "aws_iam_role_policy" "membership_migration" {
       local.neptune_statement,
       {
         Effect   = "Allow"
-        Action   = ["dynamodb:GetItem", "dynamodb:Query", "dynamodb:PutItem"]
+        Action   = ["dynamodb:GetItem", "dynamodb:Query", "dynamodb:PutItem", "dynamodb:ConditionCheckItem"]
         Resource = [var.access_table_arn, "${var.access_table_arn}/index/by-user", var.audit_table_arn]
       },
       {
