@@ -3,11 +3,11 @@
 AIDLC Collaborative integrates with external systems on two independent axes:
 
 - **Code host** — GitHub, GitLab, Bitbucket, Azure Repos or AWS CodeCommit. The repository is cloned into the agent workspace and all code changes flow back as a pull request (GitHub / Bitbucket / Azure Repos / CodeCommit) or merge request (GitLab).
-- **Issue trackers** — GitHub Issues, GitLab Issues, and Jira Cloud. An intent can be started from any tracker issue; the issue's title, body, and comments become the intent's brief for the agent.
+- **Issue trackers** — GitHub Issues, GitLab Issues, Azure Boards, and Jira Cloud. The title, body, and comments of an imported issue or work item become the intent's brief for the agent.
 
 A space can attach one or more repositories and zero or more trackers. Repository authorization is configured explicitly per space in **Space Settings**.
 
-GitHub and GitLab each span both axes: a single connection serves as the code host **and** backs that provider's issue tracker (GitHub Issues / GitLab Issues), so you authenticate once per provider instance. Bitbucket, Azure Repos and CodeCommit are code hosts only. Jira Cloud is a tracker only.
+GitHub and GitLab each use one connection for code hosting and issue tracking. Azure Boards uses the delegated Azure Repos connection from a repository attached to the space. Bitbucket and AWS CodeCommit provide repository hosting. Jira Cloud provides issue tracking.
 
 ## Operator setup (one time per deployment)
 
@@ -111,6 +111,7 @@ In **Space Settings → Trackers**:
 
 - **GitHub Issues**: click **Add GitHub Issues for `<owner>/<repo>`**. The repository name comes from the space's code-host setting. Shown for GitHub-backed spaces.
 - **GitLab Issues**: click **Add GitLab Issues for `<group>/<project>`**. The project path comes from the space's code-host setting. Shown for GitLab-backed spaces.
+- **Azure Boards** — click **Add Azure Boards** next to the Azure DevOps project you want to connect. The option appears once per project with Boards enabled and an attached Azure Repos repository with an active source-control connection. The binding uses that connection and follows the Azure project GUID across renames. If a rename requires updating a space's repository reference, update it in **Space Settings → Repositories**.
 - **Jira Cloud**: click **Add Jira project**, pick the Jira project, and confirm that the space may use your Jira account. All space members then use that binding to read issues and post comments, without connecting their own accounts. Automated delivery uses the same account. You can bind multiple Jira projects to the same space.
 
 Jira bindings belong to the space. A Space Owner delegates an account to each bound Jira project; ordinary members never need a personal Jira connection. Reads and comments are limited to that project and, for Product Discovery, its directly linked issues. Comments appear in Jira under the delegating account.
@@ -126,15 +127,17 @@ Cancelling Atlassian site selection returns you to the originating space and cle
 When using **Add Jira project**, connections created before the platform recorded their OAuth client ID require this authorization once per user, even if their access token has not expired. Bindings that already have explicit delegation continue using and refreshing these older connections without requiring the OAuth-client migration. The new authorization records the issuing client ID for future reuse. Rotating only the client secret keeps the existing connection and uses the new secret on the next token refresh. Existing project bindings are preserved. An authorization already in progress when the app credentials change may need to be started again.
 
 You can also enable the matching git-issues tracker in one step at space creation by checking **Enable GitHub/GitLab issue integration**.
+For Azure Repos, choose **Enable Azure Boards issues** to add a tracker for each eligible project among the selected repositories.
 
 When a space has more than one tracker bound, the space page renders a tab strip above the issue list — one tab per binding, labeled with the provider and external project key.
 
 ## Starting an intent from an issue
 
-On the **New Intent** page, use the **Import from tracker** panel to browse open issues from the bound tracker(s). Selecting an issue seeds the intent:
+On the **New Intent** page, use the **Import from tracker** panel to browse open issues and import one into your intent. Selecting an issue clears the prompt and shows a spinner next to **Prompt** until the import finishes. You can then edit the imported text and continue to compose.
 
 - The issue title becomes the intent title
 - The issue body and any comments are imported into the intent prompt (Jira's ADF body is converted to Markdown server-side; comments are appended in chronological order)
+- Azure Boards imports the work item description, acceptance criteria, reproduction steps, and comments as Markdown. **All types** includes the project's available Epic, Feature, Story (including User Story), Product Backlog Item, Requirement, Task, Issue, and Bug work items. Filter by type and state, search by title or ID, and use **Children** to browse the hierarchy. **Open** includes every state outside the Completed and Removed categories.
 - A polymorphic link back to the originating tracker resource is stored so the intent can reference it
 - Supported issue attachments are imported when the draft opens, with a result
   for each file and a retry control. See [tracker attachment support and
@@ -145,6 +148,8 @@ Issues that were already linked to a read-only v1 sprint keep their **Open sprin
 ### Delivery updates
 
 When an intent imported from a tracker completes and opens final delivery pull/merge requests, the platform comments on the originating GitHub issue, GitLab issue, or Jira task with links to the intent, branches, and delivery requests. After every final delivery request has merged, it adds a merge confirmation and closes GitHub or GitLab issues. Jira receives the comments without changing the task's status.
+
+Azure Boards receives the delivery links and merge confirmation on the originating work item. Its state stays the same. The delegated Azure Repos identity needs permission to read work items and add comments in the Azure project.
 
 Synchronization waits until all delivery requests have merged. Closing a delivery request without merging blocks synchronization; authorization failures and exhausted write retries are recorded in the intent's activity. Tracker write failures do not change a successfully completed intent to failed.
 

@@ -6,6 +6,7 @@ import { buildIntentUrl } from '../shared/intent-url.js';
 
 const CREATED_PHRASE = 'AI-DLC completed the workflow for this issue.';
 const CREATED_TASK_PHRASE = 'AI-DLC completed the workflow for this task.';
+const CREATED_WORK_ITEM_PHRASE = 'AI-DLC completed the workflow for this work item.';
 const MERGED_PHRASE = 'AI-DLC merged all delivery pull requests';
 const MERGED_MR_PHRASE = 'AI-DLC merged all delivery merge requests';
 const MAX_TRACKER_WRITE_ATTEMPTS = 10;
@@ -21,13 +22,19 @@ const intentUrlFor = (applicationUrl, sync) =>
 
 const intentLabel = (sync) => sync.intentTitle || sync.intentId;
 
-const createdPhraseFor = (sync) =>
-  sync.source?.provider === 'jira-cloud' ? CREATED_TASK_PHRASE : CREATED_PHRASE;
+const createdPhraseFor = (sync) => {
+  if (sync.source?.provider === 'azure-boards') return CREATED_WORK_ITEM_PHRASE;
+  return sync.source?.provider === 'jira-cloud' ? CREATED_TASK_PHRASE : CREATED_PHRASE;
+};
 
 const trackerIssueLabel = (sync) => {
   const resourceId = String(sync.source?.resourceId || '').replace(/^#/, '');
-  return resourceId ? `Issue #${resourceId}` : 'Issue';
+  const label = sync.source?.provider === 'azure-boards' ? 'Work item' : 'Issue';
+  return resourceId ? `${label} #${resourceId}` : label;
 };
+
+const commentSummary = (sync, summary) =>
+  sync.source?.provider === 'azure-boards' ? `${summary} for ${trackerIssueLabel(sync)}` : summary;
 
 const branchUrlFor = (pr, fallbackBranch) => {
   const branch = pr.branch || fallbackBranch;
@@ -254,7 +261,11 @@ const createDeliverySynchronizer = ({
         lastError: null,
         createdCommentedAt: clock().toISOString(),
       });
-      await emit(sync, 'v2.tracker.commented', 'Added tracker delivery comment');
+      await emit(
+        sync,
+        'v2.tracker.commented',
+        commentSummary(sync, 'Added tracker delivery comment'),
+      );
       return { state: 'WAITING_FOR_MERGE' };
     }
 
@@ -355,7 +366,11 @@ const createDeliverySynchronizer = ({
         mergedCommentedAt: clock().toISOString(),
         closedAt: typeof provider.closeIssue === 'function' ? clock().toISOString() : null,
       });
-      await emit(sync, 'v2.tracker.merged_commented', 'Added merged delivery comment');
+      await emit(
+        sync,
+        'v2.tracker.merged_commented',
+        commentSummary(sync, 'Added merged delivery comment'),
+      );
       if (typeof provider.closeIssue === 'function') {
         await emit(sync, 'v2.tracker.closed', `Closed ${trackerIssueLabel(sync)}`);
       }
