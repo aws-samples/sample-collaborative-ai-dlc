@@ -538,7 +538,8 @@ describe('IntentComposePage', () => {
 
     expect(await screen.findByLabelText('Title')).toBeDisabled();
     expect(screen.getByLabelText('Prompt')).toBeDisabled();
-    expect(screen.getByRole('combobox')).toBeDisabled();
+    expect(document.getElementById('draft-scope')).toBeDisabled();
+    expect(screen.getByRole('combobox', { name: 'Output language' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Attach files' })).toBeDisabled();
     expect(screen.getByTestId('compose-instructions')).toBeDisabled();
     expect(screen.getByTestId('compose-start')).toBeDisabled();

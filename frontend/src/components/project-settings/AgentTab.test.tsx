@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import type { Project } from '@/services/projects';
 import { UNPRICED_MODEL_NOTE } from '@/components/settings/UnpricedModelNote';
 
@@ -149,7 +150,14 @@ describe('AgentTab model overrides', () => {
 });
 
 describe('AgentTab output language (#784)', () => {
-  it('previews a valid tag and saves it through the project update', async () => {
+  beforeEach(() => {
+    window.HTMLElement.prototype.hasPointerCapture = vi.fn().mockReturnValue(false);
+    window.HTMLElement.prototype.setPointerCapture = vi.fn();
+    window.HTMLElement.prototype.releasePointerCapture = vi.fn();
+    window.HTMLElement.prototype.scrollIntoView = vi.fn();
+  });
+
+  it('saves a language picked by name through the project update', async () => {
     const { projectsService } = await import('@/services/projects');
     const update = vi.fn().mockResolvedValue({
       conversationLanguage: { tag: 'ko', englishName: 'Korean', nativeName: '한국어' },
@@ -158,8 +166,8 @@ describe('AgentTab output language (#784)', () => {
     const onProjectUpdated = vi.fn();
     render(<AgentTab project={project({})} canEdit onProjectUpdated={onProjectUpdated} />);
 
-    const input = (await screen.findByLabelText('BCP 47 language tag')) as HTMLInputElement;
-    fireEvent.change(input, { target: { value: 'ko' } });
+    await userEvent.click(await screen.findByRole('combobox', { name: 'Language' }));
+    await userEvent.click(await screen.findByRole('option', { name: 'Korean — 한국어' }));
     expect(screen.getByText(/Korean \(한국어\)/)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /Save Language/ }));
@@ -169,6 +177,65 @@ describe('AgentTab output language (#784)', () => {
     expect(onProjectUpdated).toHaveBeenCalledWith({
       conversationLanguage: { tag: 'ko', englishName: 'Korean', nativeName: '한국어' },
     });
+  });
+
+  it('saves a tag typed under Other, and clears with Default', async () => {
+    const { projectsService } = await import('@/services/projects');
+    const update = vi.fn().mockResolvedValue({ conversationLanguage: null });
+    (projectsService as unknown as Record<string, unknown>).update = update;
+    render(
+      <AgentTab
+        project={
+          {
+            ...project({}),
+            conversationLanguage: { tag: 'ca', englishName: 'Catalan', nativeName: 'català' },
+          } as Project
+        }
+        canEdit
+        onProjectUpdated={vi.fn()}
+      />,
+    );
+
+    const tag = (await screen.findByLabelText('Language tag')) as HTMLInputElement;
+    expect(tag.value).toBe('ca');
+    await userEvent.clear(tag);
+    await userEvent.type(tag, 'eu');
+    await userEvent.click(screen.getByRole('button', { name: /Save Language/ }));
+    await waitFor(() => {
+      expect(update).toHaveBeenCalledWith('p-1', { conversationLanguage: 'eu' });
+    });
+
+    await userEvent.click(screen.getByRole('combobox', { name: 'Language' }));
+    await userEvent.click(await screen.findByRole('option', { name: 'Default (not set)' }));
+    fireEvent.click(screen.getByRole('button', { name: /Save Language/ }));
+    await waitFor(() => {
+      expect(update).toHaveBeenLastCalledWith('p-1', { conversationLanguage: null });
+    });
+  });
+
+  it('does not save the previous tag while the typed one is invalid', async () => {
+    const { projectsService } = await import('@/services/projects');
+    const update = vi.fn();
+    (projectsService as unknown as Record<string, unknown>).update = update;
+    render(
+      <AgentTab
+        project={
+          {
+            ...project({}),
+            conversationLanguage: { tag: 'ca', englishName: 'Catalan', nativeName: 'català' },
+          } as Project
+        }
+        canEdit
+        onProjectUpdated={vi.fn()}
+      />,
+    );
+
+    const tag = (await screen.findByLabelText('Language tag')) as HTMLInputElement;
+    await userEvent.clear(tag);
+    await userEvent.type(tag, 'portuguese');
+    await userEvent.click(screen.getByRole('button', { name: /Save Language/ }));
+    expect(screen.getByText(/is not a well-formed BCP 47 language tag/)).toBeInTheDocument();
+    expect(update).not.toHaveBeenCalled();
   });
 
   it('shows members the read-only value, or Not set', async () => {
@@ -185,6 +252,6 @@ describe('AgentTab output language (#784)', () => {
       />,
     );
     expect(await screen.findByText('Korean (한국어)')).toBeInTheDocument();
-    expect(screen.queryByLabelText('BCP 47 language tag')).toBeNull();
+    expect(screen.queryByRole('combobox', { name: 'Language' })).toBeNull();
   });
 });
