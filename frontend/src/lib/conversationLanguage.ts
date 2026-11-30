@@ -55,15 +55,26 @@ export const resolveConversationLanguage = (
   return { value: { tag, englishName, nativeName } };
 };
 
-// `Korean (한국어)`, collapsing to `English` when both names agree.
+// `Language — native name`, the label the picker offers and the text shown for
+// a saved value, so one language reads the same everywhere. The first part
+// names the language alone (`Portuguese`) and the native part carries the
+// variant (`português (Brasil)`), which keeps the variants of a language
+// together when sorted. A runtime without `languageDisplay` support (older
+// browsers) still groups under the language but names the variant by its
+// dialect (`português europeu`). Collapses to `English` when both names agree.
+// `names` fills in whichever part this runtime cannot name.
+export const languageLabel = (
+  tag: string,
+  names?: { englishName?: string; nativeName?: string },
+): string => {
+  const language = displayName(tag.split('-')[0], 'en') ?? names?.englishName ?? tag;
+  const native = displayName(tag, tag, 'standard') ?? names?.nativeName;
+  return native && native !== language ? `${language} — ${native}` : language;
+};
+
 export const conversationLanguageLabel = (
   language: ConversationLanguage | null | undefined,
-): string | null => {
-  if (!language?.englishName) return null;
-  return language.nativeName && language.nativeName !== language.englishName
-    ? `${language.englishName} (${language.nativeName})`
-    : language.englishName;
-};
+): string | null => (language?.englishName ? languageLabel(language.tag, language) : null);
 
 // Languages offered in the output-language picker, so a member chooses a name
 // instead of typing a BCP 47 tag. Any other tag the backend accepts stays
@@ -107,18 +118,11 @@ export interface ConversationLanguageOption {
   label: string;
 }
 
-// The common languages as `Language — native name`, sorted by label. The first
-// part names the language alone (`Portuguese`) and the native part carries the
-// variant (`português (Brasil)`, `português (Portugal)`), so the variants of a
-// language sit together instead of under `Brazilian` and `European`. A tag this
-// runtime cannot name is left out rather than shown raw.
+// The common languages, labelled by `languageLabel` and sorted by label. A tag
+// this runtime cannot name is left out rather than shown raw.
 export const commonConversationLanguages = (): ConversationLanguageOption[] =>
   COMMON_LANGUAGE_TAGS.flatMap((raw) => {
     const resolved = resolveConversationLanguage(raw);
     if ('error' in resolved || !resolved.value) return [];
-    const { tag, englishName } = resolved.value;
-    const language = displayName(tag.split('-')[0], 'en') ?? englishName;
-    const native = displayName(tag, tag, 'standard') ?? resolved.value.nativeName;
-    const label = native && native !== language ? `${language} — ${native}` : language;
-    return [{ tag, label }];
+    return [{ tag: resolved.value.tag, label: languageLabel(resolved.value.tag, resolved.value) }];
   }).sort((a, b) => a.label.localeCompare(b.label, 'en'));

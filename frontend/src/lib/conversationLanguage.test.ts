@@ -1,5 +1,9 @@
-import { describe, expect, it } from 'vitest';
-import { commonConversationLanguages, resolveConversationLanguage } from './conversationLanguage';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  commonConversationLanguages,
+  conversationLanguageLabel,
+  resolveConversationLanguage,
+} from './conversationLanguage';
 
 describe('resolveConversationLanguage', () => {
   it('resolves a language the backend accepts', () => {
@@ -48,5 +52,48 @@ describe('commonConversationLanguages', () => {
     expect(
       labels.some((l) => /^(Brazilian|European|Latin American|Simplified|Traditional)/.test(l)),
     ).toBe(false);
+  });
+});
+
+describe('conversationLanguageLabel', () => {
+  it('reads a saved value the same way the picker names it', () => {
+    expect(
+      conversationLanguageLabel({
+        tag: 'pt-BR',
+        englishName: 'Brazilian Portuguese',
+        nativeName: 'português (Brasil)',
+      }),
+    ).toBe('Portuguese — português (Brasil)');
+    expect(
+      conversationLanguageLabel({ tag: 'ca', englishName: 'Catalan', nativeName: 'català' }),
+    ).toBe('Catalan — català');
+    expect(
+      conversationLanguageLabel({ tag: 'en', englishName: 'English', nativeName: 'English' }),
+    ).toBe('English');
+  });
+
+  it('is null for no value', () => {
+    expect(conversationLanguageLabel(null)).toBeNull();
+    expect(conversationLanguageLabel(undefined)).toBeNull();
+  });
+});
+
+describe('without Intl.DisplayNames languageDisplay support', () => {
+  const Real = Intl.DisplayNames;
+  afterEach(() => vi.restoreAllMocks());
+
+  it('still groups the variants under the language and never throws', () => {
+    // An older runtime ignores the option and names variants by dialect.
+    vi.spyOn(Intl, 'DisplayNames').mockImplementation(function (
+      locales?: string | string[],
+      options?: Intl.DisplayNamesOptions,
+    ) {
+      const { languageDisplay: _ignored, ...rest } = options ?? ({} as Intl.DisplayNamesOptions);
+      return new Real(locales, rest as Intl.DisplayNamesOptions);
+    } as unknown as typeof Intl.DisplayNames);
+    const labels = commonConversationLanguages().map((l) => l.label);
+    expect(labels.filter((l) => l.startsWith('Portuguese — '))).toHaveLength(2);
+    expect(labels.filter((l) => l.startsWith('Spanish'))).toHaveLength(2);
+    expect(labels.filter((l) => l.startsWith('Chinese — '))).toHaveLength(2);
   });
 });
