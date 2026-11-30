@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor } from '@/test/query';
 import userEvent from '@testing-library/user-event';
 
 const compose = vi.fn();
@@ -14,16 +14,26 @@ vi.mock('@/services/intents', () => ({
 }));
 
 const compiled = vi.fn();
-const getWorkflow = vi.fn();
 vi.mock('@/services/workflows', () => ({
   workflowsService: {
     compiled: (...a: unknown[]) => compiled(...a),
-    get: (...a: unknown[]) => getWorkflow(...a),
   },
+}));
+
+// The dialog lives under the intent page's IntentProvider: it reads the
+// provider's detail and phase tree.
+const ctx: { detail: { intent: Intent } | null; workflowPhases: unknown[] | null } = {
+  detail: null,
+  workflowPhases: null,
+};
+vi.mock('@/contexts/IntentContext', () => ({
+  useIntent: () => ctx,
 }));
 
 import { RecomposePanel } from './RecomposePanel';
 import type { Intent, IntentStage } from '@/services/intents';
+import { intentCompiledQuery } from '@/lib/intentEntry';
+import { queryClient } from '@/lib/queryClient';
 
 const intent = (over: Partial<Intent> = {}): Intent =>
   ({
@@ -43,8 +53,9 @@ const intent = (over: Partial<Intent> = {}): Intent =>
 const stageRow = (stageId: string, state: string): IntentStage =>
   ({ stageInstanceId: `si-${stageId}`, stageId, state, attempt: 0 }) as IntentStage;
 
-const renderPanel = (over: Partial<Parameters<typeof RecomposePanel>[0]> = {}) =>
-  render(
+const renderPanel = (over: Partial<Parameters<typeof RecomposePanel>[0]> = {}) => {
+  ctx.detail = { intent: over.intent ?? intent() };
+  return render(
     <RecomposePanel
       mayControlStage={() => true}
       open
@@ -53,14 +64,15 @@ const renderPanel = (over: Partial<Parameters<typeof RecomposePanel>[0]> = {}) =
       intentId="i1"
       intent={intent()}
       stageRows={[stageRow('analyze', 'SUCCEEDED'), stageRow('optional', 'WAITING_FOR_HUMAN')]}
-      workflowVersion={4}
       onRelaunched={vi.fn()}
       {...over}
     />,
   );
+};
 
 describe('RecomposePanel', () => {
   beforeEach(() => {
+    queryClient.clear();
     compose.mockReset().mockResolvedValue({ composeId: 'c1', mode: 'inflight', state: 'PENDING' });
     listComposes.mockReset().mockResolvedValue({ composes: [] });
     recompose.mockReset().mockResolvedValue({});
@@ -92,42 +104,40 @@ describe('RecomposePanel', () => {
       },
       rules: { universal: [], phaseRules: {}, pairings: [], perStage: {}, unresolved: [] },
     });
-    getWorkflow.mockReset().mockResolvedValue({
-      phases: [
-        {
-          phaseId: 'initialization',
-          name: 'Init',
-          kind: 'phase',
-          path: '01',
-          parentPath: null,
-          order: 0,
-        },
-        {
-          phaseId: 'ideation',
-          name: 'Ideation',
-          kind: 'phase',
-          path: '02',
-          parentPath: null,
-          order: 1,
-        },
-        {
-          phaseId: 'inception',
-          name: 'Inception',
-          kind: 'phase',
-          path: '03',
-          parentPath: null,
-          order: 2,
-        },
-        {
-          phaseId: 'construction',
-          name: 'Construction',
-          kind: 'phase',
-          path: '04',
-          parentPath: null,
-          order: 3,
-        },
-      ],
-    });
+    ctx.workflowPhases = [
+      {
+        phaseId: 'initialization',
+        name: 'Init',
+        kind: 'phase',
+        path: '01',
+        parentPath: null,
+        order: 0,
+      },
+      {
+        phaseId: 'ideation',
+        name: 'Ideation',
+        kind: 'phase',
+        path: '02',
+        parentPath: null,
+        order: 1,
+      },
+      {
+        phaseId: 'inception',
+        name: 'Inception',
+        kind: 'phase',
+        path: '03',
+        parentPath: null,
+        order: 2,
+      },
+      {
+        phaseId: 'construction',
+        name: 'Construction',
+        kind: 'phase',
+        path: '04',
+        parentPath: null,
+        order: 3,
+      },
+    ];
   });
 
   it('fetches the workflow only when the dialog opens', async () => {
@@ -143,7 +153,6 @@ describe('RecomposePanel', () => {
         intentId="i1"
         intent={intent()}
         stageRows={[stageRow('analyze', 'SUCCEEDED'), stageRow('optional', 'WAITING_FOR_HUMAN')]}
-        workflowVersion={4}
         onRelaunched={vi.fn()}
       />,
     );
@@ -166,51 +175,28 @@ describe('RecomposePanel', () => {
 
     // Previous assertion: expect(compiled).toHaveBeenCalledWith('aidlc-v2', 4, 'aidlc:release-a', 3)
     await waitFor(() =>
-      expect(compiled).toHaveBeenCalledWith('aidlc-v2', 4, 'aidlc:release-a', 3, {
-        projectId: 'p1',
-        intentId: 'i1',
-      }),
+      expect(compiled).toHaveBeenCalledWith(
+        'aidlc-v2',
+        4,
+        'aidlc:release-a',
+        3,
+        { projectId: 'p1', intentId: 'i1' },
+        null,
+        expect.anything(),
+      ),
     );
   });
 
-  it('uses compiled release phases without fetching the mutable workflow', async () => {
-    compiled.mockResolvedValue({
-      phases: [
-        {
-          phaseId: 'inception',
-          name: 'Pinned Inception',
-          kind: 'phase',
-          path: '03',
-          parentPath: null,
-          order: 2,
-        },
-      ],
-      scopeGrid: { feature: { analyze: 'EXECUTE' } },
-      autonomy: { perStage: {}, rollup: { selfHalting: 0, mixed: 0, humanGated: 0, total: 0 } },
-      graph: {
-        nodes: [{ stageId: 'analyze', phasePath: '03', order: 0 }],
-        edges: [],
-        cycles: [],
-        danglingConsumes: [],
-        orphanProduces: [],
-        unknownArtifacts: [],
-        acyclic: true,
-      },
-      rules: { universal: [], phaseRules: {}, pairings: [], perStage: {}, unresolved: [] },
-    });
-    renderPanel({
-      intent: intent({
-        methodologyRelease: {
-          releaseId: 'aidlc:release-a',
-          sourceSha: 'a'.repeat(40),
-          closureDigest: 'd'.repeat(64),
-          importerRevision: 3,
-        },
-      }),
-    });
+  it('opens on the compile the intent page already loaded', async () => {
+    queryClient.setQueryData(
+      intentCompiledQuery({ intent: intent() } as never).queryKey,
+      await compiled(),
+    );
+    compiled.mockClear();
+    renderPanel();
 
-    expect(await screen.findByText('Pinned Inception')).toBeInTheDocument();
-    expect(getWorkflow).not.toHaveBeenCalled();
+    expect(await screen.findByTestId('stage-grid-editor')).toBeInTheDocument();
+    expect(compiled).not.toHaveBeenCalled();
   });
 
   it('locks frozen (ran) stages and initialization; a manual flip applies via /recompose', async () => {
@@ -238,6 +224,46 @@ describe('RecomposePanel', () => {
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 
+  it('shows human stage and phase names with a legend, never raw slugs', async () => {
+    compiled.mockResolvedValue({
+      scopeGrid: { feature: { 'reverse-engineering': 'EXECUTE', 'nfr-design': 'SKIP' } },
+      autonomy: { perStage: {}, rollup: { selfHalting: 0, mixed: 0, humanGated: 0, total: 0 } },
+      graph: {
+        nodes: [
+          { stageId: 'reverse-engineering', phasePath: '03', order: 0 },
+          { stageId: 'nfr-design', phasePath: '04', order: 1 },
+        ],
+        edges: [],
+        cycles: [],
+        danglingConsumes: [],
+        orphanProduces: [],
+        unknownArtifacts: [],
+        acyclic: true,
+      },
+      rules: { universal: [], phaseRules: {}, pairings: [], perStage: {}, unresolved: [] },
+    });
+    ctx.workflowPhases = [
+      { phaseId: 'inception', name: '', kind: 'phase', path: '03', parentPath: null, order: 2 },
+      {
+        phaseId: 'construction',
+        name: 'Construction',
+        kind: 'phase',
+        path: '04',
+        parentPath: null,
+        order: 3,
+      },
+    ];
+    renderPanel({ stageRows: [stageRow('reverse-engineering', 'SUCCEEDED')] });
+    await screen.findByTestId('stage-grid-editor');
+
+    expect(screen.getByRole('checkbox', { name: /Reverse Engineering/ })).toBeDisabled();
+    expect(screen.getByRole('checkbox', { name: /NFR Design/ })).not.toBeChecked();
+    expect(screen.queryByText('reverse-engineering')).not.toBeInTheDocument();
+    expect(screen.queryByText('nfr-design')).not.toBeInTheDocument();
+    expect(screen.getByText('Inception')).toBeInTheDocument();
+    expect(screen.getByText('Construction')).toBeInTheDocument();
+  });
+
   it('locks earlier phases while preserving their skipped values', async () => {
     renderPanel({
       intent: intent({ currentPhase: 'inception', currentStage: null }),
@@ -253,10 +279,70 @@ describe('RecomposePanel', () => {
     expect(currentStage.disabled).toBe(false);
   });
 
+  // A 22 s compile used to show "Loading the workflow grid…" with a live
+  // "Ask composer" button; now a per-phase skeleton sets the expectation and
+  // the composer waits for the grid.
+  it('shows a per-phase skeleton with an expectation while the workflow compiles', async () => {
+    const fixture = await compiled();
+    let resolveCompiled: (value: unknown) => void = () => {};
+    compiled.mockReturnValue(
+      new Promise((resolve) => {
+        resolveCompiled = resolve;
+      }),
+    );
+    renderPanel();
+
+    const loading = screen.getByRole('status', { name: 'Compiling the workflow' });
+    expect(loading).toHaveTextContent('Compiling the workflow — usually under 30 s');
+    expect(screen.queryByText('Loading the workflow grid…')).not.toBeInTheDocument();
+    // One block per phase once the phase tree is known.
+    await screen.findByText('Inception');
+    expect(screen.getByText('Construction')).toBeInTheDocument();
+    expect(loading.querySelectorAll('.animate-pulse').length).toBeGreaterThanOrEqual(8);
+
+    const ask = screen.getByTestId('recompose-ask-composer');
+    expect(ask).toBeDisabled();
+    expect(screen.getByTestId('recompose-instructions')).toBeDisabled();
+    expect(screen.getByText('Available once the workflow grid has loaded')).toHaveAttribute(
+      'id',
+      ask.getAttribute('aria-describedby')!,
+    );
+
+    resolveCompiled(fixture);
+    expect(await screen.findByTestId('stage-grid-editor')).toBeInTheDocument();
+    expect(screen.queryByTestId('recompose-grid-loading')).not.toBeInTheDocument();
+    expect(screen.getByTestId('recompose-ask-composer')).toBeEnabled();
+    expect(
+      screen.queryByText('Available once the workflow grid has loaded'),
+    ).not.toBeInTheDocument();
+  });
+
+  it('shows the compile failure with a Retry that compiles again', async () => {
+    const user = userEvent.setup();
+    const fixture = await compiled();
+    compiled.mockReset().mockRejectedValueOnce(new Error('release not found'));
+    renderPanel();
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('The workflow could not be loaded');
+    expect(alert).toHaveTextContent('release not found');
+    expect(screen.getByTestId('recompose-ask-composer')).toBeDisabled();
+    expect(compiled).toHaveBeenCalledTimes(1);
+
+    compiled.mockResolvedValue(fixture);
+    await user.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByTestId('stage-grid-editor')).toBeInTheDocument();
+    expect(compiled).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByTestId('recompose-ask-composer')).toBeEnabled();
+  });
+
   it('asks the composer in inflight mode and applies its proposal', async () => {
     const user = userEvent.setup();
     listComposes.mockResolvedValue({ composes: [] });
     renderPanel();
+    // The composer waits for the grid.
+    await screen.findByTestId('stage-grid-editor');
     await user.type(screen.getByTestId('recompose-instructions'), 'trim it');
     await user.click(screen.getByTestId('recompose-ask-composer'));
     await waitFor(() =>

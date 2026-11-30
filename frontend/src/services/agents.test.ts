@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const get = vi.fn();
 const post = vi.fn();
 const put = vi.fn();
+const get = vi.fn();
 vi.mock('./api', () => ({
   api: {
     get: (...a: unknown[]) => get(...a),
@@ -12,8 +12,15 @@ vi.mock('./api', () => ({
 }));
 
 import { agentsService } from './agents';
-import { queryClient } from '@/lib/queryClient';
-import { qk } from '@/lib/queryKeys';
+import { projectsService } from './projects';
+import { queryClient } from '../lib/queryClient';
+import { qk } from '../lib/queryKeys';
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => (resolve = r));
+  return { promise, resolve };
+}
 
 describe('agentsService authentication wire', () => {
   beforeEach(() => {
@@ -52,6 +59,170 @@ describe('agentsService authentication wire', () => {
       mode: 'test-connection',
       action: 'defaults',
     });
+  });
+});
+
+describe('agentsService settings cache', () => {
+  beforeEach(() => {
+    queryClient.clear();
+    get.mockReset();
+    put.mockReset().mockResolvedValue({ saved: true });
+  });
+
+  it('serves eight concurrent cards with one GET /agents/settings', async () => {
+    const response = deferred<unknown>();
+    get.mockReturnValue(response.promise);
+    const reads = Array.from({ length: 8 }, () => agentsService.getSettings());
+    response.resolve({ stageSkipping: 'enabled' });
+    const results = await Promise.all(reads);
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(get.mock.calls[0][0]).toBe('/agents/settings');
+    expect(get.mock.calls[0][1].signal).toBeInstanceOf(AbortSignal);
+    expect(results.every((r) => r === results[0])).toBe(true);
+    // Fresh for 30 s: a card mounting later reuses the value.
+    await agentsService.getSettings();
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+
+  it('rereads the saved value after updateSettings', async () => {
+    get.mockResolvedValueOnce({ stageSkipping: 'enabled' });
+    await agentsService.getSettings();
+    get.mockResolvedValueOnce({ stageSkipping: 'disabled' });
+    await agentsService.updateSettings({ stageSkipping: 'disabled' });
+    expect(put).toHaveBeenCalledWith('/agents/settings', { stageSkipping: 'disabled' });
+    expect(await agentsService.getSettings()).toEqual({ stageSkipping: 'disabled' });
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not let a read started before the save win', async () => {
+    const stale = deferred<unknown>();
+    get.mockReturnValueOnce(stale.promise).mockResolvedValueOnce({ prStrategy: 'pr-per-unit' });
+    const before = agentsService.getSettings();
+    await agentsService.updateSettings({ prStrategy: 'pr-per-unit' });
+    stale.resolve({ prStrategy: 'intent-pr' });
+    expect(await before).toEqual({ prStrategy: 'pr-per-unit' });
+    expect(await agentsService.getSettings()).toEqual({ prStrategy: 'pr-per-unit' });
+  });
+
+  it('invalidates even when the save fails', async () => {
+    get.mockResolvedValueOnce({ composeLlmBypass: 'disabled' });
+    await agentsService.getSettings();
+    put.mockRejectedValueOnce(new Error('conflict'));
+    await expect(agentsService.updateSettings({ composeLlmBypass: 'enabled' })).rejects.toThrow(
+      'conflict',
+    );
+    get.mockResolvedValueOnce({ composeLlmBypass: 'enabled' });
+    expect(await agentsService.getSettings()).toEqual({ composeLlmBypass: 'enabled' });
+  });
+
+  it('rereads settings after updateSandbox instead of patching the cached record', async () => {
+    get.mockResolvedValueOnce({ stageSkipping: 'enabled', sandbox: { revision: 1 } });
+    await agentsService.getSettings();
+    put.mockResolvedValueOnce({ sandbox: { revision: 2 } });
+    expect(await agentsService.updateSandbox({ draft: {} } as never)).toEqual({ revision: 2 });
+    get.mockResolvedValueOnce({ stageSkipping: 'enabled', sandbox: { revision: 2 } });
+    expect(await agentsService.getSettings()).toEqual({
+      stageSkipping: 'enabled',
+      sandbox: { revision: 2 },
+    });
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not resurrect fields saved before a sandbox write', async () => {
+    get.mockResolvedValueOnce({ stageSkipping: 'enabled', sandbox: { revision: 1 } });
+    await agentsService.getSettings();
+    await agentsService.updateSettings({ stageSkipping: 'disabled' });
+    put.mockResolvedValueOnce({ sandbox: { revision: 2 } });
+    await agentsService.updateSandbox({ draft: {} } as never);
+    get.mockResolvedValueOnce({ stageSkipping: 'disabled', sandbox: { revision: 2 } });
+    expect(await agentsService.getSettings()).toEqual({
+      stageSkipping: 'disabled',
+      sandbox: { revision: 2 },
+    });
+  });
+
+  it('rereads settings when a sandbox write fails', async () => {
+    get.mockResolvedValueOnce({ sandbox: { revision: 1 } });
+    await agentsService.getSettings();
+    put.mockRejectedValueOnce(new Error('conflict'));
+    await expect(agentsService.updateSandbox({ draft: {} } as never)).rejects.toThrow('conflict');
+    get.mockResolvedValueOnce({ sandbox: { revision: 3 } });
+    expect(await agentsService.getSettings()).toEqual({ sandbox: { revision: 3 } });
+  });
+
+  it('rereads after an applied authentication change', async () => {
+    get.mockResolvedValue({});
+    await agentsService.getSettings();
+    await agentsService.applyAuthenticationChange('r1');
+    await agentsService.getSettings();
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('agentsService project capabilities cache', () => {
+  beforeEach(() => {
+    queryClient.clear();
+    get.mockReset().mockResolvedValue({ available: ['codex'] });
+    put.mockReset().mockResolvedValue({ saved: true });
+  });
+
+  it('runs one probe for concurrent and repeated reads', async () => {
+    const response = deferred<unknown>();
+    get.mockReturnValueOnce(response.promise);
+    const first = agentsService.getProjectCapabilities('p1', true);
+    const second = agentsService.getProjectCapabilities('p1', true);
+    response.resolve({ available: ['codex'] });
+    await Promise.all([first, second]);
+    await agentsService.getProjectCapabilities('p1', true);
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(get.mock.calls[0][0]).toBe('/projects/p1/agent-capabilities?models=1');
+  });
+
+  it('keys the cache by space and models', async () => {
+    await agentsService.getProjectCapabilities('p1', true);
+    await agentsService.getProjectCapabilities('p1', false);
+    await agentsService.getProjectCapabilities('p2', true);
+    await agentsService.getProjectCapabilities('p1', true);
+    expect(get).toHaveBeenCalledTimes(3);
+    expect(get.mock.calls[1][0]).toBe('/projects/p1/agent-capabilities');
+  });
+
+  it('force always probes again', async () => {
+    await agentsService.getProjectCapabilities('p1', true);
+    await agentsService.getProjectCapabilities('p1', true, { force: true });
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it('reprobes after credential or platform settings changes', async () => {
+    await agentsService.getProjectCapabilities('p1', true);
+    await agentsService.updateProjectCredentials('p1', {} as never);
+    await agentsService.getProjectCapabilities('p1', true);
+    await agentsService.updatePersonalCredentials({} as never);
+    await agentsService.getProjectCapabilities('p1', true);
+    await agentsService.updateSettings({ disabledClis: ['kiro'] });
+    await agentsService.getProjectCapabilities('p1', true);
+    expect(get).toHaveBeenCalledTimes(4);
+  });
+
+  it('reprobes after the space is assigned another environment', async () => {
+    await agentsService.getProjectCapabilities('p1', true);
+    await projectsService.assignEnvironment('p1', 'env-2');
+    await agentsService.getProjectCapabilities('p1', true);
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it('a probe in flight during a credential save is not cached as fresh', async () => {
+    const stale = deferred<unknown>();
+    get.mockReturnValueOnce(stale.promise).mockResolvedValue({ available: ['kiro'] });
+    const early = agentsService.getProjectCapabilities('p1', true);
+    await agentsService.updatePersonalCredentials({} as never);
+    stale.resolve({ available: [] });
+
+    await expect(early).resolves.toEqual({ available: ['kiro'] });
+    await expect(agentsService.getProjectCapabilities('p1', true)).resolves.toEqual({
+      available: ['kiro'],
+    });
+    expect(get).toHaveBeenCalledTimes(2);
   });
 });
 

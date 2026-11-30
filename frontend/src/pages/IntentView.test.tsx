@@ -641,12 +641,10 @@ describe('IntentView', () => {
     ).not.toBe(0);
     expect(screen.getByText('r-7')).toBeInTheDocument();
     expect(screen.getByText('revision_r_7')).toBeInTheDocument();
-    expect(screen.getAllByText('PASSED')).toHaveLength(1);
-    const passedBadge = screen
-      .getAllByText('PASSED')
-      .find((element) => element.classList.contains('text-agent-success'));
-    expect(passedBadge).toBeDefined();
-    expect(passedBadge?.querySelector('svg')).toBeInTheDocument();
+    expect(screen.queryByText('PASSED')).not.toBeInTheDocument();
+    const passedPill = screen.getByText('Passed').closest('[data-tone]');
+    expect(passedPill).toHaveAttribute('data-tone', 'success');
+    expect(passedPill?.querySelector('svg')).toBeInTheDocument();
   });
 
   it('preserves Jira source keys in the intent configuration dialog', async () => {
@@ -742,10 +740,12 @@ describe('IntentView', () => {
     expect(
       await screen.findByRole('heading', { name: 'Intent configuration' }),
     ).toBeInTheDocument();
-    const waitingBadge = screen.getByText('WAITING');
-    expect(waitingBadge).toHaveClass('text-agent-waiting');
-    expect(waitingBadge.querySelector('svg')).not.toBeNull();
-    expect(waitingBadge.querySelector('.animate-spin')).toBeNull();
+    const dialog = screen.getByRole('dialog', { name: 'Intent configuration' });
+    expect(within(dialog).queryByText('WAITING')).not.toBeInTheDocument();
+    const waitingPill = within(dialog).getByText('Waiting for input').closest('[data-tone]');
+    expect(waitingPill).toHaveAttribute('data-tone', 'waiting');
+    expect(waitingPill?.querySelector('svg')).not.toBeNull();
+    expect(waitingPill?.querySelector('[data-pulse]')).toBeNull();
 
     await user.click(screen.getByRole('button', { name: 'Reshape' }));
 

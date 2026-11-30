@@ -339,7 +339,7 @@ export function IntentSourcePicker({ project, selected, onSelect }: Props) {
       {isJira && (
         <div className="flex items-center gap-2 flex-wrap">
           {showTypeFilter && (
-            <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+            <label className="flex items-center gap-1.5 text-2xs text-muted-foreground">
               Type
               <select
                 value={jiraType}
@@ -364,7 +364,7 @@ export function IntentSourcePicker({ project, selected, onSelect }: Props) {
             </label>
           )}
           {trail.length > 0 && (
-            <nav aria-label="Hierarchy" className="flex items-center gap-1 text-[11px] flex-wrap">
+            <nav aria-label="Hierarchy" className="flex items-center gap-1 text-2xs flex-wrap">
               <button
                 type="button"
                 className="text-primary hover:underline"
@@ -399,7 +399,7 @@ export function IntentSourcePicker({ project, selected, onSelect }: Props) {
         </div>
       )}
 
-      <div className="max-h-64 min-h-0 flex-1 space-y-1.5 overflow-y-auto pr-0.5 lg:max-h-none lg:basis-0">
+      <div className="min-h-0 flex-auto space-y-1.5 overflow-y-auto pr-0.5">
         {error ? (
           <div className="flex items-start gap-2 text-xs text-destructive bg-destructive/5 border border-destructive/20 rounded-md p-2.5">
             <AlertCircle className="h-3.5 w-3.5 mt-0.5 shrink-0" />
@@ -447,7 +447,7 @@ export function IntentSourcePicker({ project, selected, onSelect }: Props) {
                         <img src={issue.entityIconUrl} alt="" className="h-3.5 w-3.5 shrink-0" />
                       )}
                       {issue.entityType && (
-                        <Badge variant="secondary" className="text-[9px] h-4 px-1.5">
+                        <Badge variant="secondary" size="sm">
                           {issue.entityType}
                         </Badge>
                       )}
@@ -458,7 +458,7 @@ export function IntentSourcePicker({ project, selected, onSelect }: Props) {
                       {isSelected && <CheckCircle2 className="h-3.5 w-3.5 text-primary shrink-0" />}
                     </div>
                     {issue.parent && !parentKey && (
-                      <p className="text-[11px] text-muted-foreground mt-0.5 flex items-center gap-1 min-w-0">
+                      <p className="text-2xs text-muted-foreground mt-0.5 flex items-center gap-1 min-w-0">
                         <CornerDownRight className="h-3 w-3 shrink-0" aria-hidden />
                         <span className="truncate">
                           {issue.parent.entityType ? `${issue.parent.entityType} ` : ''}
@@ -466,7 +466,7 @@ export function IntentSourcePicker({ project, selected, onSelect }: Props) {
                         </span>
                       </p>
                     )}
-                    <p className="text-[11px] text-muted-foreground mt-0.5">
+                    <p className="text-2xs text-muted-foreground mt-0.5">
                       Opened by {issue.author.handle} ·{' '}
                       {new Date(issue.createdAt).toLocaleDateString()}
                     </p>
@@ -475,7 +475,7 @@ export function IntentSourcePicker({ project, selected, onSelect }: Props) {
                     <button
                       type="button"
                       onClick={() => drillInto(issue)}
-                      className="shrink-0 px-2.5 border-l text-[11px] text-muted-foreground hover:text-foreground hover:bg-accent/40 rounded-r-md flex flex-col items-center justify-center gap-0.5"
+                      className="shrink-0 px-2.5 border-l text-2xs text-muted-foreground hover:text-foreground hover:bg-accent/40 rounded-r-md flex flex-col items-center justify-center gap-0.5"
                       aria-label={`${drillLabel} of ${issue.resourceId}`}
                       title={`${drillLabel} of ${issue.resourceId}`}
                     >

@@ -4,13 +4,15 @@
 // draft selection (scope / composed grid), never directly into the intent —
 // the draft auto-save + Start re-validate everything server-side.
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { composeSessionsQuery } from '@/lib/intentEntry';
+import { queryClient } from '@/lib/queryClient';
 import { intentsService, type ComposeSession } from '@/services/intents';
 import { CHOOSABLE_SCOPE_SETTINGS, type AidlcSettingValue } from '@/lib/aidlcSettings';
 import { Button } from '@/components/ui/button';
-import { Label } from '@/components/ui/label';
 import { Input } from '@/components/ui/input';
-import { AlertCircle, Check, FileUp, Info, Loader2, Sparkles } from 'lucide-react';
+import { AlertCircle, Check, FileUp, Info, Loader2 } from 'lucide-react';
 import type { AgentCli } from '@/services/projects';
 
 interface Props {
@@ -63,7 +65,14 @@ const summaryLine = (s: NonNullable<ComposeSession['validation']>['summary']) =>
 };
 
 export function ComposePanel({ projectId, intentId, agentCli, disabled, onApply }: Props) {
-  const [sessions, setSessions] = useState<ComposeSession[]>([]);
+  const options = composeSessionsQuery(projectId, intentId);
+  const sessionRead = useQuery({
+    ...options,
+    refetchOnMount: 'always',
+    refetchInterval: ({ state }) => (state.data?.at(-1)?.state === 'PENDING' ? POLL_MS : false),
+    refetchOnWindowFocus: ({ state }) => state.data?.at(-1)?.state === 'PENDING',
+  });
+  const sessions = sessionRead.data ?? [];
   const [instructions, setInstructions] = useState('');
   const [busy, setBusy] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -74,28 +83,6 @@ export function ComposePanel({ projectId, intentId, agentCli, disabled, onApply 
   const latest = sessions.length ? sessions[sessions.length - 1] : null;
   const pending = latest?.state === 'PENDING';
 
-  // Seed from the store, then poll while a session is pending (compose runs
-  // in the background container; polling keeps this panel dependency-free of
-  // the intent WS provider).
-  const reload = useCallback(async () => {
-    try {
-      const { composes } = await intentsService.listComposes(projectId, intentId);
-      setSessions(composes);
-    } catch {
-      /* seed/poll is best-effort — the next action surfaces real errors */
-    }
-  }, [projectId, intentId]);
-
-  useEffect(() => {
-    reload();
-  }, [reload]);
-
-  useEffect(() => {
-    if (!pending) return;
-    const timer = window.setInterval(reload, POLL_MS);
-    return () => window.clearInterval(timer);
-  }, [pending, reload]);
-
   const startCompose = async (input: { reportKey?: string } = {}) => {
     setBusy(true);
     setError(null);
@@ -105,7 +92,8 @@ export function ComposePanel({ projectId, intentId, agentCli, disabled, onApply 
         ...(instructions.trim() ? { instructions: instructions.trim() } : {}),
         ...input,
       });
-      setSessions((prev) => [...prev, session]);
+      void queryClient.cancelQueries({ queryKey: options.queryKey, exact: true });
+      queryClient.setQueryData(options.queryKey, (previous) => [...(previous ?? []), session]);
       setAppliedId(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Compose failed');
@@ -135,17 +123,7 @@ export function ComposePanel({ projectId, intentId, agentCli, disabled, onApply 
   };
 
   return (
-    <div className="border rounded-md p-3 space-y-3" data-testid="compose-panel">
-      <div className="space-y-1">
-        <div className="flex items-center gap-2">
-          <Sparkles className="h-4 w-4 text-muted-foreground" />
-          <Label className="text-sm font-medium">Compose with AI</Label>
-        </div>
-        <p className="text-xs text-muted-foreground">
-          Agent will evaluate and propose most appropriate stages for this intent
-        </p>
-      </div>
-
+    <div className="space-y-3" data-testid="compose-panel">
       <div className="flex gap-2">
         <Input
           value={instructions}
@@ -172,6 +150,7 @@ export function ComposePanel({ projectId, intentId, agentCli, disabled, onApply 
           onClick={() => fileRef.current?.click()}
           disabled={disabled || !agentCli || busy || pending || uploading}
           title="Compose from an analysis report (JSON, e.g. a scanner export)"
+          aria-label="Compose from an analysis report"
           data-testid="compose-report"
         >
           {uploading ? (
@@ -221,7 +200,7 @@ export function ComposePanel({ projectId, intentId, agentCli, disabled, onApply 
                 : `Proposed custom grid: ${latest.proposal.scope}`}
             </span>
             {latest.source === 'match' && (
-              <span className="text-[10px] uppercase tracking-wide rounded bg-muted px-1.5 py-0.5 text-muted-foreground">
+              <span className="text-2xs uppercase tracking-wide rounded bg-muted px-1.5 py-0.5 text-muted-foreground">
                 keyword match
               </span>
             )}

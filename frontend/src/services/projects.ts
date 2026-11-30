@@ -1,6 +1,7 @@
 import { api, type ApiGetOptions } from './api';
 import type { GitProvider } from './gitProvider';
 import type { ProjectEnvironmentAssignment } from './environments';
+import { invalidateAllCapabilities } from '../lib/capabilitiesRegistry';
 
 export type ProjectRole = 'owner' | 'member' | 'viewer';
 export interface SpaceStageRoleEnforcement {
@@ -252,10 +253,11 @@ export const projectsService = {
   delete: (id: string) => api.delete(`/projects/${id}`),
   getEnvironment: (id: string) =>
     api.get<ProjectEnvironmentAssignment>(`/projects/${id}/environment`),
+  // The environment decides which CLIs the space can run.
   assignEnvironment: (id: string, environmentId: string) =>
-    api.put<ProjectEnvironmentAssignment>(`/projects/${id}/environment`, {
-      environmentId,
-    }),
+    api
+      .put<ProjectEnvironmentAssignment>(`/projects/${id}/environment`, { environmentId })
+      .finally(invalidateAllCapabilities),
 
   // Repos
   listRepos: (projectId: string) => api.get<ProjectRepo[]>(`/projects/${projectId}/repos`),
