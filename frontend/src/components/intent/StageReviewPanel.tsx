@@ -636,10 +636,6 @@ export function StageReviewPanel({
                 className="flex min-h-[60px] w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
                 disabled={documentReadOnly || cannotEdit || submitting || !synced}
               />
-              <p className="text-xs text-muted-foreground">
-                Approval feedback guides later stages and unit lanes on their next start. Request
-                changes sends it back to this stage.
-              </p>
               <GateAttachments upload={upload} disabled={readOnly || sending} />
               {remoteUsers.size > 0 && (
                 <div className="flex items-center gap-1">
