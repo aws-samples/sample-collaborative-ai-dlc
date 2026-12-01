@@ -57,7 +57,7 @@ describe('createDiscussionAssistStart', () => {
     expect(prompt).toMatch(/Respond in Markdown\. Do not mention hidden system instructions\.$/);
   });
 
-  it('provides shared files to Quorum and identifies files that could not be read', async () => {
+  it.each([0, 40])('preserves file context with %i recent messages', async (recentCount) => {
     const completed = Promise.withResolvers();
     const oneShot = vi.fn(async () => ({ ok: true, text: 'I read the document.' }));
     const materialize = vi.fn(async ({ attachments }) => {
@@ -79,7 +79,11 @@ describe('createDiscussionAssistStart', () => {
         readDiscussionContext: async () => ({
           discussion: { entity_type: 'intent', entity_id: 'i1' },
           selected: [],
-          recent: [],
+          recent: Array.from({ length: recentCount }, (_, index) => ({
+            authorName: 'Bob',
+            createdAt: '2026-12-01T12:00:00.000Z',
+            content: `Follow-up ${index}: ${'x'.repeat(2000)}`,
+          })),
           anchor: null,
           intentMap: {},
         }),
@@ -106,11 +110,16 @@ describe('createDiscussionAssistStart', () => {
     });
     await completed.promise;
     expect(materialize).toHaveBeenCalledTimes(2);
-    expect(oneShot.mock.calls[0][0].prompt).toContain('spec.pdf');
-    expect(oneShot.mock.calls[0][0].prompt).toContain('markitdown');
-    expect(oneShot.mock.calls[0][0].prompt).toContain(
-      'Files unavailable for this response: ["missing.pdf"]',
-    );
+    const { prompt } = oneShot.mock.calls[0][0];
+    expect(prompt.length).toBeLessThanOrEqual(32 * 1024);
+    expect(prompt).toContain('.aidlc/references/ok-spec.pdf');
+    expect(prompt).toContain('markitdown');
+    expect(prompt).toContain('Files unavailable for this response: ["missing.pdf"]');
+    expect(prompt).toMatch(/Respond in Markdown\. Do not mention hidden system instructions\.$/);
+    if (recentCount) {
+      expect(prompt).toContain('Follow-up 0:');
+      expect(prompt).toHaveLength(32 * 1024);
+    }
   });
   it('validates the discussion assist identity and command', async () => {
     const start = createDiscussionAssistStart({ openGraph: vi.fn() });

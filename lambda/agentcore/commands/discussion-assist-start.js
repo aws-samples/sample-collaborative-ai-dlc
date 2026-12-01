@@ -185,6 +185,8 @@ const buildPrompt = async ({
       `Discussion status: ${discussion.status || 'open'}`,
     ].join('\n'),
   );
+  // Keep file paths and unreadable-file notices even when the thread fills the budget.
+  appendBounded(parts, fileManifest);
   appendBounded(parts, formatMessages({ selected, recent }));
   if (anchor) {
     const anchorForPrompt = { ...anchor };
@@ -196,7 +198,6 @@ const buildPrompt = async ({
   appendBounded(parts, `Compact intent map:\n${JSON.stringify(intentMap, null, 2)}`);
   if (recentEvents.length)
     appendBounded(parts, `Recent process events:\n${recentEvents.join('\n')}`);
-  appendBounded(parts, fileManifest);
   if (sharedArtifacts.length) {
     appendBounded(
       parts,
