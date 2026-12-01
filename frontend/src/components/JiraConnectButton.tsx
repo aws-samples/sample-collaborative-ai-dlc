@@ -1,4 +1,5 @@
 import { Button } from '@/components/ui/button';
+import { Plus } from 'lucide-react';
 
 interface Props {
   // Whether the user has an active Jira connection across all of their projects.
@@ -30,6 +31,7 @@ export function JiraConnectButton({
     return (
       <div className="flex justify-end pt-2">
         <Button size="sm" variant="outline" onClick={onPickProject} disabled={togglingTracker}>
+          <Plus aria-hidden="true" className="h-3 w-3" />
           Add Jira project
         </Button>
       </div>

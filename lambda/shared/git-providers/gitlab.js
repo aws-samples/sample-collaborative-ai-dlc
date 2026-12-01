@@ -186,7 +186,7 @@ const oauth = {
         errorDescription: data.error_description,
         hasRedirectUri: Boolean(redirectUri),
       });
-      throw new ProviderError(400, data.error_description || data.error);
+      throw new ProviderError(400, data.error_description || data.error, { scope: 'credential' });
     }
     logger.info('refresh ok', { expiresIn: data.expires_in });
     if (!data.access_token)

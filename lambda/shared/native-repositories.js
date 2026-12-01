@@ -1,3 +1,4 @@
+import { azureRepoUrl } from './git-providers/azure-devops-repo.js';
 import { parseGitlabRepo } from './gitlab-instance.js';
 import { createHash } from 'node:crypto';
 import {
@@ -98,6 +99,7 @@ const repositoryCloneUrl = (repository, provider) => {
     const { instance, path } = parseGitlabRepo(value);
     return instance ? `https://${instance}/${path}.git` : `git@gitlab.com:${value}.git`;
   }
+  if (provider === 'azure-devops') return azureRepoUrl(value);
   if (provider === 'bitbucket') return `git@bitbucket.org:${value}.git`;
   if (provider === 'codecommit') {
     // The regional HTTPS endpoint, the form every CodeCommit credential works

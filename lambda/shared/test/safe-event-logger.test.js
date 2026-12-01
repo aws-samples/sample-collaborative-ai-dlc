@@ -124,6 +124,16 @@ const sensitiveRouteEvents = [
 ];
 
 describe('redactEventForLogging', () => {
+  it.each([
+    'code=example-code&state=example-state',
+    JSON.stringify({ code: 'example-code', state: 'example-state' }),
+  ])('redacts the authorization code and signed state in a callback body', (body) => {
+    const event = { httpMethod: 'POST', resource: '/api/azure-devops/callback', body };
+    const logged = redactEventForLogging(event).body;
+    expect(logged).not.toContain('example-code');
+    expect(logged).not.toContain('example-state');
+  });
+
   it('does not log sandbox editor content, including rejected credentials', () => {
     const proxy = new URL('https://proxy.example.com');
     proxy.username = 'user';

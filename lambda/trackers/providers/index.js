@@ -2,6 +2,7 @@ import { gitlabInstanceSecrets } from '../../shared/git-providers/gitlab-instanc
 import { provider as githubIssuesProvider } from './github-issues.js';
 import { provider as gitlabIssuesProvider } from './gitlab-issues.js';
 import { provider as jiraCloudProvider } from './jira-cloud.js';
+import { provider as azureBoardsProvider } from './azure-boards.js';
 import { ProviderError } from './errors.js';
 
 const REGISTRY = {
@@ -16,6 +17,10 @@ const REGISTRY = {
   'jira-cloud': {
     instances: ['cloud'],
     provider: jiraCloudProvider,
+  },
+  'azure-boards': {
+    instances: ['public'],
+    provider: azureBoardsProvider,
   },
 };
 
