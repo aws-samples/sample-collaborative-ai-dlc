@@ -63,6 +63,11 @@ export function CreateProjectModal({
     initialProvider === 'gitlab' ? initialInstance : undefined,
   );
   const [selectedRepos, setSelectedRepos] = useState<string[]>([]);
+  const [boardsAvailability, setBoardsAvailability] = useState<{
+    repos: string[];
+    projectKeys: string[];
+  } | null>(null);
+  const [enableAzureBoards, setEnableAzureBoards] = useState(false);
   const [primaryRepo, setPrimaryRepo] = useState<string>('');
   const [formData, setFormData] = useState<ProjectForm>({
     name: '',
@@ -91,6 +96,33 @@ export function CreateProjectModal({
   const [delegationConfirmed, setDelegationConfirmed] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (step !== 3 || formData.gitProvider !== 'azure-devops') return;
+    const byProject = new Map(
+      selectedRepos.map((repo) => [repo.slice(0, repo.lastIndexOf('/')).toLowerCase(), repo]),
+    );
+    let cancelled = false;
+    Promise.allSettled(
+      [...byProject.values()].map((repo) => trackersService.getAzureBoardsProjectForRepo(repo)),
+    ).then((results) => {
+      if (cancelled) return;
+      const projectKeys = new Set(
+        results.flatMap((result) =>
+          result.status === 'fulfilled' && result.value.boards ? [result.value.boards.key] : [],
+        ),
+      );
+      setBoardsAvailability({ repos: selectedRepos, projectKeys: [...projectKeys] });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [formData.gitProvider, selectedRepos, step]);
+  const boardsProjectKeys =
+    formData.gitProvider === 'azure-devops' && boardsAvailability?.repos === selectedRepos
+      ? boardsAvailability.projectKeys
+      : [];
+  const canEnableBoards = boardsProjectKeys.length > 0;
 
   useEffect(() => {
     if (formData.gitProvider !== 'github') return;
@@ -240,6 +272,7 @@ export function CreateProjectModal({
         repos,
         kind: 'v2',
         workflowId,
+        ...(gitProvider === 'azure-devops' && { issueIntegrationEnabled: false }),
       };
       const project = await projectsService.create(input);
       // A failed bind leaves the project unbound rather than deleting it — the
@@ -258,10 +291,27 @@ export function CreateProjectModal({
         onClose();
         return;
       }
-      // GitHub and GitLab issues both reuse the project's git connection; code-
-      // host-only providers (Bitbucket, CodeCommit) have no tracker to add.
+      // Source-control trackers use the space's newly delegated connection.
       const trackerProvider = trackerIdForGitProvider(gitProvider);
-      if (formData.issueIntegrationEnabled && formData.gitRepo && trackerProvider) {
+      if (enableAzureBoards && canEnableBoards) {
+        const results = await Promise.allSettled(
+          boardsProjectKeys.map((key) =>
+            trackersService.addToProject(project.id, {
+              provider: 'azure-boards',
+              instance: 'public',
+              externalProjectKey: key,
+            }),
+          ),
+        );
+        for (const result of results) {
+          if (result.status === 'rejected')
+            console.error('Failed to add Azure Boards tracker:', result.reason);
+        }
+      } else if (
+        formData.issueIntegrationEnabled &&
+        formData.gitRepo &&
+        (trackerProvider === 'github-issues' || trackerProvider === 'gitlab-issues')
+      ) {
         try {
           await trackersService.addToProject(project.id, {
             provider: trackerProvider,
@@ -663,26 +713,38 @@ export function CreateProjectModal({
                 Every repository is verified before the space is available.
               </p>
             </div>
-            {(formData.gitProvider === 'github' || formData.gitProvider === 'gitlab') && (
+            {(formData.gitProvider === 'github' ||
+              formData.gitProvider === 'gitlab' ||
+              canEnableBoards) && (
               <div className="mb-4">
                 <label className="flex items-start gap-2 cursor-pointer">
                   <input
                     type="checkbox"
-                    checked={formData.issueIntegrationEnabled ?? false}
-                    onChange={(e) =>
-                      setFormData({ ...formData, issueIntegrationEnabled: e.target.checked })
+                    checked={
+                      canEnableBoards
+                        ? enableAzureBoards
+                        : (formData.issueIntegrationEnabled ?? false)
                     }
+                    onChange={(e) => {
+                      if (canEnableBoards) setEnableAzureBoards(e.target.checked);
+                      else setFormData({ ...formData, issueIntegrationEnabled: e.target.checked });
+                    }}
                     className="mt-0.5"
                     disabled={submitting}
                   />
                   <span className="text-sm text-gray-700 dark:text-gray-300">
                     <span className="font-medium">
-                      Enable {formData.gitProvider === 'gitlab' ? 'GitLab' : 'GitHub'} issue
-                      integration
+                      {canEnableBoards
+                        ? 'Enable Azure Boards issues'
+                        : `Enable ${formData.gitProvider === 'gitlab' ? 'GitLab' : 'GitHub'} issue integration`}
                     </span>
                     <span className="block text-xs text-gray-500 dark:text-gray-400">
-                      Browse issues on the space page and start intents from them.
-                      {repoCount > 1 ? ' Applies to the primary repository only.' : ''}
+                      {canEnableBoards
+                        ? 'Start intents from work items in the selected repositories’ Azure Boards projects.'
+                        : 'Browse issues on the space page and start intents from them.'}
+                      {!canEnableBoards && repoCount > 1
+                        ? ' Applies to the primary repository only.'
+                        : ''}
                     </span>
                   </span>
                 </label>

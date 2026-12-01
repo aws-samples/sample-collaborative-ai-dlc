@@ -4,7 +4,7 @@ A space is the workspace where intents run. It represents a product, service, or
 
 - One or more **git repositories** (the code host backing the agents' workspace)
 - **Members** with space-level roles
-- **Tracker bindings** (GitHub Issues, GitLab Issues, Jira Cloud)
+- **Tracker bindings** (GitHub Issues, GitLab Issues, Azure Boards, Jira Cloud)
 - A published **managed environment** for new intents
 - **Runtime settings** — which agent CLI runs, which models, how parallel construction behaves
 - The space's **intents** and their history
@@ -156,7 +156,7 @@ for publication, selection, and snapshot behavior.
 
 ### Trackers
 
-- **Tracker bindings** — bind GitHub Issues, GitLab Issues, or one or more Jira Cloud projects so intents can be started from issues. See [Binding a tracker to a space](git-integration.md#binding-a-tracker-to-a-space).
+- **Tracker bindings** — connect GitHub Issues, GitLab Issues, Azure Boards, or Jira Cloud to start intents from issues and work items. Azure Boards uses the delegated connection of a repository attached to the space. See [Binding a tracker to a space](git-integration.md#binding-a-tracker-to-a-space).
 
 ## Settings snapshots
 

@@ -32,7 +32,7 @@ export interface TrackerIssue {
   parent?: { resourceId: string; title: string; entityType: string | null } | null;
 }
 
-// A Jira project's issue type, as listed for the picker's type filter.
+// An issue type listed for the picker's type filter.
 export interface TrackerIssueType {
   name: string;
   iconUrl: string | null;
@@ -41,7 +41,7 @@ export interface TrackerIssueType {
   subtask: boolean;
 }
 
-// Jira-only list filters.
+// Filters for trackers with hierarchy.
 export interface IssueFilters {
   // Comma-separated issue type names, e.g. "Epic,Story".
   type?: string;
@@ -131,7 +131,6 @@ export interface JiraCallbackResult {
 
 const CACHE_TTL_MS = 60_000;
 
-// 'all' and the issue-type filter are honoured by Jira Cloud only.
 export type IssueStateFilter = 'open' | 'closed' | 'all';
 
 interface CacheEntry {
@@ -200,6 +199,12 @@ export const trackersService = {
   // Project-binding lifecycle
   listForProject: (projectId: string) =>
     api.get<TrackerBinding[]>(`/projects/${projectId}/trackers`),
+  listAvailableAzureBoardsProjects: (projectId: string) =>
+    api.get<ExternalProject[]>(`/projects/${projectId}/trackers?available=azure-boards`),
+  getAzureBoardsProjectForRepo: (repo: string) =>
+    api.get<{ boards: ExternalProject | null }>(
+      `/azure-devops/repos?${new URLSearchParams({ metadataFor: repo })}`,
+    ),
   addToProject: (projectId: string, input: AddTrackerInput) =>
     api.post<TrackerBinding>(`/projects/${projectId}/trackers`, input),
   removeFromProject: (projectId: string, bindingId: string) =>
@@ -289,18 +294,20 @@ export const trackersService = {
   // One request per page of the discussion, so a long or slow one does not
   // wait behind the API Gateway timeout; a page after the first that fails
   // keeps the comments already read.
-  listComments: async (projectId: string, bindingId: string, resourceId: string) =>
-    (
-      await collectListPages(async (page) => {
-        const result = await api.get<
-          { comments: TrackerComment[]; nextPage: number | null } | TrackerComment[]
-        >(
-          `/projects/${projectId}/trackers/${bindingId}/issues/${resourceId}/comments?page=${page}`,
-        );
-        // A server that predates paging answers with the bare first page.
-        return Array.isArray(result)
-          ? { rows: result }
-          : { rows: result.comments, nextPage: result.nextPage };
-      })
-    ).rows,
+  async listComments(projectId: string, bindingId: string, resourceId: string) {
+    let nextPageToken: string | null = null;
+    const { rows } = await collectListPages(async (page) => {
+      const query = new URLSearchParams({ page: String(page) });
+      if (nextPageToken) query.set('pageToken', nextPageToken);
+      const result = await api.get<
+        | { comments: TrackerComment[]; nextPage: number | null; nextPageToken?: string }
+        | TrackerComment[]
+      >(`/projects/${projectId}/trackers/${bindingId}/issues/${resourceId}/comments?${query}`);
+      // A server that predates paging answers with the bare first page.
+      if (Array.isArray(result)) return { rows: result };
+      nextPageToken = result.nextPageToken ?? null;
+      return { rows: result.comments, nextPage: result.nextPage };
+    });
+    return rows;
+  },
 };
