@@ -121,6 +121,12 @@ to retry, skip, or stop the section, an Owner or someone who can decide for
 all affected stages can answer. A question from a single stage uses that
 stage’s own responsibilities.
 
+Owners and Members can also recover failed work without a business role:
+**Resume run** for an answer that was saved, **Retry** or **Restart workflow**
+on a failed run, **Retry** when Collab asks about failed units, **Repair
+execution**, and retrying or checking pull requests. Retrying with guidance,
+Skip, Abort, approvals and other decisions keep their stage permissions.
+
 ### Agent
 
 - **Space Agent Credentials** — optional shared Bedrock and Kiro credentials for members without personal credentials. Personal credentials take precedence; platform credentials remain the fallback.

@@ -7732,6 +7732,87 @@ describe('POST /rewind', () => {
     expect(orchestratorInvokes()).toHaveLength(0);
   });
 
+  it('lets a member retry a FAILED run but keeps guidance a stage decision', async () => {
+    const owner = randomUUID();
+    const projectId = await seedV2Project(owner);
+    seedPlan();
+    const { id } = JSON.parse((await createIntent(owner, projectId)).body);
+    const contributor = await seedStageContributor(projectId, owner, 'implement');
+    setStatus(id, { status: 'FAILED' });
+    seedStageRow(id, 'design');
+    seedStageRow(id, 'implement', 'FAILED');
+    expectStageDenied(
+      await rewind(contributor, projectId, id, { fromStageId: 'implement', guidance: 'Use X' }),
+    );
+    expect(orchestratorInvokes()).toHaveLength(0);
+    expect(
+      (await rewind(contributor, projectId, id, { fromStageId: 'implement' })).statusCode,
+    ).toBe(202);
+    expect(orchestratorInvokes()).toHaveLength(1);
+  });
+
+  it.each([
+    ['eg-halt-s1-r0-run-1', ['retry', 'skip', 'abort']],
+    ['eg-lane-retry-s1-api-build-run-1', ['retry', 'request-changes', 'leave-failed']],
+  ])(
+    'lets a member choose only Retry on engine failure question %s',
+    async (humanTaskId, options) => {
+      const owner = randomUUID();
+      const projectId = await seedV2Project(owner);
+      seedPlan();
+      const { id } = JSON.parse((await createIntent(owner, projectId)).body);
+      const contributor = await seedStageContributor(projectId, owner, 'design');
+      setStatus(id, { status: 'WAITING', pendingHumanTaskId: humanTaskId });
+      seedGate(id, humanTaskId, { callbackId: 'cb-engine', stageInstanceId: null });
+      Object.assign(procStore.get(keyOf(`EXEC#${id}`, `HUMAN#${humanTaskId}`)), {
+        kind: 'approval',
+        options,
+        sectionIndex: 1,
+      });
+      expectStageDenied(
+        await answerGate(contributor, projectId, id, humanTaskId, { answer: options[1] }),
+      );
+      expectStageDenied(
+        await answerGate(contributor, projectId, id, humanTaskId, {
+          answer: 'retry',
+          steering: 'change scope',
+        }),
+      );
+      const result = await answerGate(contributor, projectId, id, humanTaskId, { answer: 'retry' });
+      expect(result.statusCode).toBe(200);
+      expect(procStore.get(keyOf(`EXEC#${id}`, `HUMAN#${humanTaskId}`)).status).toBe('answered');
+    },
+  );
+
+  it('keeps an earlier stage and an aborted run a stage decision for members', async () => {
+    const owner = randomUUID();
+    const projectId = await seedV2Project(owner);
+    seedPlan();
+    const { id } = JSON.parse((await createIntent(owner, projectId)).body);
+    const contributor = await seedStageContributor(projectId, owner, 'implement');
+    const decidedByProductOwner = {
+      decisionMakerRoles: ['product-owner'],
+      contributorRoles: ['business-analyst'],
+    };
+    seedStagePolicies([
+      { stageId: 'design', permissions: decidedByProductOwner },
+      { stageId: 'implement', permissions: decidedByProductOwner },
+    ]);
+    setStatus(id, { status: 'FAILED' });
+    seedStageRow(id, 'design', 'SUCCEEDED');
+    seedStageRow(id, 'implement', 'FAILED');
+    expectStageDenied(await rewind(contributor, projectId, id, { fromStageId: 'design' }));
+    expect(procStore.get(keyOf(`EXEC#${id}`, `STAGE#${siOf('design')}`)).state).toBe('SUCCEEDED');
+    setStatus(id, {
+      status: 'FAILED',
+      failure: { code: 'section_aborted', message: 'human aborted' },
+    });
+    expectStageDenied(await rewind(contributor, projectId, id, { fromStageId: 'implement' }));
+    expect(archiveArtifactsSpy).not.toHaveBeenCalled();
+    expect(orchestratorInvokes()).toHaveLength(0);
+    expect((await rewind(owner, projectId, id, { fromStageId: 'implement' })).statusCode).toBe(202);
+  });
+
   it('rejects HTTP before stopping a parked runtime or resetting work, then accepts corrected settings', async () => {
     const sub = `u-${randomUUID()}`;
     const projectId = await seedV2Project(sub);
@@ -9772,6 +9853,11 @@ describe('WP4 — rewind expands per-unit stage instances', () => {
             targetSha: 'intent-after-comparison',
           };
     };
+    // A healthy PR review is not a failure: Members cannot repair it.
+    const member = `u-${randomUUID()}`;
+    await addProjectMember(projectId, member, 'member');
+    expect((await repair(member, projectId, intent.id)).statusCode).toBe(403);
+    expect(orchestratorInvokes()).toHaveLength(0);
     vi.stubEnv('V2_ORCHESTRATOR_FUNCTION', 'orchestrator-test:live');
     try {
       const res = await repair(sub, projectId, intent.id);
@@ -9860,21 +9946,21 @@ describe('WP4 — rewind expands per-unit stage instances', () => {
     });
   });
 
-  it('restricts lane repair to owners/admins and refuses healthy runs', async () => {
+  it('lets members repair, denies viewers, and still refuses healthy runs', async () => {
     const owner = `u-${randomUUID()}`;
     const projectId = await seedV2Project(owner);
     seedSectionPlan();
     const intent = JSON.parse((await createIntent(owner, projectId)).body);
     setStatus(intent.id, { status: 'RUNNING' });
     const member = `u-${randomUUID()}`;
-    const admin = `u-${randomUUID()}`;
+    const viewer = `u-${randomUUID()}`;
     await addProjectMember(projectId, member, 'member');
-    await addProjectMember(projectId, admin, 'admin');
+    await addProjectMember(projectId, viewer, 'viewer');
 
-    expect((await repair(member, projectId, intent.id)).statusCode).toBe(403);
-    const adminResult = await repair(admin, projectId, intent.id);
-    expect(adminResult.statusCode).toBe(409);
-    expect(JSON.parse(adminResult.body)).toMatchObject({ code: 'repair_not_needed' });
+    expect((await repair(viewer, projectId, intent.id)).statusCode).toBe(403);
+    const memberResult = await repair(member, projectId, intent.id);
+    expect(memberResult.statusCode).toBe(409);
+    expect(JSON.parse(memberResult.body)).toMatchObject({ code: 'repair_not_needed' });
   });
 
   const seedResumingLane = (intentId, callbackConsumedAt) => {
@@ -11410,16 +11496,31 @@ describe('stage skipping — start-time override (DRAFT screen)', () => {
     expect(orchestratorInvokes()).toHaveLength(1);
   });
 
-  it('requires decision rights to restart a run that failed on a stage', async () => {
+  it('lets a member without decision rights restart a run that failed on a stage', async () => {
     const owner = randomUUID();
     const projectId = await seedV2Project(owner);
     seedSkippablePlan();
     const { id } = JSON.parse((await createIntent(owner, projectId)).body);
     const contributor = await seedStageContributor(projectId, owner, 'main');
     setStatus(id, { status: 'FAILED', currentStage: 'main' });
+    expect((await startIntent(contributor, projectId, id, {})).statusCode).toBe(202);
+    expect(orchestratorInvokes()).toHaveLength(1);
+  });
+
+  it('keeps restarting an aborted run a stage decision for members', async () => {
+    const owner = randomUUID();
+    const projectId = await seedV2Project(owner);
+    seedSkippablePlan();
+    const { id } = JSON.parse((await createIntent(owner, projectId)).body);
+    const contributor = await seedStageContributor(projectId, owner, 'main');
+    setStatus(id, {
+      status: 'FAILED',
+      currentStage: 'main',
+      failure: { code: 'section_aborted', message: 'human aborted' },
+    });
     expectStageDenied(await startIntent(contributor, projectId, id, {}));
-    expect(procStore.get(keyOf(`EXEC#${id}`, 'META')).status).toBe('FAILED');
     expect(orchestratorInvokes()).toHaveLength(0);
+    expect((await startIntent(owner, projectId, id, {})).statusCode).toBe(202);
   });
 
   it('a DRAFT start may replace the skip overlay (validated + persisted on META)', async () => {
@@ -13421,7 +13522,7 @@ describe('gate resume recovery — POST /projects/{p}/intents/{i}/resume', () =>
     return { intent, metaKey };
   };
 
-  it('denies resume with no decision rights and retries only the authorized stage after a role grant', async () => {
+  it('resends every saved answer for a member without decision rights', async () => {
     const owner = randomUUID();
     const member = randomUUID();
     const projectId = await seedV2Project(owner);
@@ -13450,22 +13551,14 @@ describe('gate resume recovery — POST /projects/{p}/intents/{i}/resume', () =>
         pendingHumanTaskId: stageId,
       });
     }
-    expectStageDenied(await resume(member, projectId, id));
-    expect(lambdaMock.commandCalls(SendDurableExecutionCallbackSuccessCommand)).toHaveLength(0);
-    await membershipStore.changeLocalRoles({
-      spaceId: projectId,
-      userId: member,
-      actorId: owner,
-      localRoles: ['developer'],
-    });
     const result = await resume(member, projectId, id);
     expect(result.statusCode).toBe(200);
     expect(JSON.parse(result.body).resumed).toBe(true);
     const sent = lambdaMock.commandCalls(SendDurableExecutionCallbackSuccessCommand);
-    expect(sent.map((call) => call.args[0].input.CallbackId)).toEqual(['cb-code']);
-    expect(procStore.get(keyOf(pk, 'HUMAN#code')).callbackConsumedAt).toBeTruthy();
-    expect(procStore.get(keyOf(pk, 'HUMAN#design')).callbackConsumedAt).toBeUndefined();
-    expect(procStore.get(keyOf(pk, 'META')).resumeRequired).toEqual(marker);
+    expect(sent.map((call) => call.args[0].input.CallbackId).toSorted()).toEqual([
+      'cb-code',
+      'cb-design',
+    ]);
   });
 
   it('records resumeRequired on a non-timeout resume failure and recovers on resume', async () => {
