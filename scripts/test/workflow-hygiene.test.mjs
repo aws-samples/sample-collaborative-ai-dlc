@@ -46,3 +46,16 @@ test('runs on pushes and schedules are never cancelled by a later run', () => {
     'quick merges to main would leave earlier commits with cancelled checks',
   );
 });
+
+// A step with its own wait (actions/deploy-pages `timeout`, in milliseconds)
+// must finish inside the job: a job timeout cancels the step mid-flight.
+test('job timeouts leave room for the waits their steps configure', () => {
+  const cut = workflows.flatMap(({ name, doc }) =>
+    Object.entries(doc.jobs).flatMap(([id, job]) =>
+      (job.steps ?? [])
+        .filter((step) => Number(step.with?.timeout) >= job['timeout-minutes'] * 60_000)
+        .map((step) => `${name}:${id}:${step.id ?? step.uses}`),
+    ),
+  );
+  assert.deepEqual(cut, [], 'the job timeout would cancel the step before its own wait ends');
+});
