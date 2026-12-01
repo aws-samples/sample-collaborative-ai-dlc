@@ -1043,6 +1043,8 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
         status: 'RUNNING',
         fromStatus: 'CREATED',
         startedAt: meta.startedAt,
+        ifOrchestratorRunId: runId,
+        gateAttachmentsRunId: initResult?.gateAttachments === true ? runId : null,
       }),
     );
     // Flip the live status badge to RUNNING (the stage-level broadcasts come from

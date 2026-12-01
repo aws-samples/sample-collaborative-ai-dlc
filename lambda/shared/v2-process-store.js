@@ -751,6 +751,7 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     ownership = null,
     additionalWrites = [],
     orchestratorRunId,
+    gateAttachmentsRunId,
     durableExecutionName,
     durableExecutionArn,
     orchestratorStartedAt,
@@ -968,6 +969,10 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     if (orchestratorRunId !== undefined) {
       sets.push('orchestratorRunId = :orid');
       values[':orid'] = orchestratorRunId;
+    }
+    if (gateAttachmentsRunId !== undefined) {
+      sets.push('gateAttachmentsRunId = :garid');
+      values[':garid'] = gateAttachmentsRunId;
     }
     if (durableExecutionName !== undefined) {
       sets.push('durableExecutionName = :den');

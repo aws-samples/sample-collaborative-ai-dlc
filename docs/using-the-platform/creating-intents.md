@@ -189,6 +189,11 @@ section to supply a specification, screenshot, or other reference with your
 answer. The same formats, **5 MB per file**, **50 files**, and **25 MB combined**
 limits apply across the intent's original inputs and later answers.
 
+The attachment picker appears only when the current execution has confirmed
+support for gate files. Executions started with older orchestrator or runtime
+versions may need to be restarted on the current version first. Text answers
+and downloads of previously accepted files remain available.
+
 Wait for processing to finish before submitting. Everyone who can view the gate
 sees its files and who uploaded them. Anyone allowed to decide on the gate can
 remove an unsent file, including another person's upload. Submitting sends all
@@ -198,8 +203,9 @@ to appear in the list if it should accompany the answer. Unsubmitted files
 expire after 24 hours; cleanup runs when attachments are next accessed. Uploading
 alone does not give a file to the agent. The accepted answer adds the selected
 immutable file versions to the intent's inputs, together with its history entry.
-The resumed stage and subsequent stage invocations can read them. A stage already
-running in another parallel lane receives them on its next start or resume.
+The resumed stage and subsequent stage invocations can read them, including
+collaborators and reviewers working on those stages. A stage already running in
+another parallel lane receives them on its next start or resume.
 
 Original creation inputs remain pinned. Files supplied in accepted answers remain
 available after a rewind. Question history and completed review panels offer

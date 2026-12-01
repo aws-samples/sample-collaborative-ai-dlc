@@ -16,6 +16,11 @@ export const MAX_ATTACHMENTS = 50;
 export const MAX_ATTACHMENT_TOTAL_BYTES = 25 * 1024 * 1024; // 25MB across all files
 export const ATTACHMENT_UPLOAD_TTL_SECONDS = 300;
 export const GATE_ATTACHMENT_TTL_MS = 24 * 60 * 60 * 1000;
+export const GATE_ATTACHMENTS_UNSUPPORTED = Object.freeze({
+  error:
+    'This execution has not confirmed support for gate attachments. Answer with text, or restart the execution on the current version to attach files.',
+  code: 'gate_attachments_unsupported',
+});
 
 // Builds the short-lived upload object's intent-scoped staging key.
 export const attachmentStagingKey = (intentId, attachmentId, extension) =>

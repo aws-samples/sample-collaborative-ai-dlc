@@ -817,6 +817,8 @@ engine-data reads, and resumed agent context. For a deployed-stack check:
    in question history and that the resumed agent can read both files.
 2. At a stage review, attach a file and request changes. Repeat with **Approve**
    and feedback at a later review; verify the next invocation can read the file.
+   Use a stage with collaborators and a reviewer, and verify their fresh sessions
+   receive the file paths and can read the references as well as the lead.
 3. Upload and remove a file without answering. Verify it never becomes an input.
    Switch between parallel questions and verify files stay with their question.
 4. Try an unsupported format, an empty file, and a file larger than 5 MB.
@@ -831,6 +833,11 @@ engine-data reads, and resumed agent context. For a deployed-stack check:
 7. Rewind past that approval. Verify its guidance is absent until the stage
    runs and is reviewed again. Approve the new review without feedback and
    verify the old text does not return.
+8. Open an execution started before gate-file support was confirmed. Its
+   question and review attachment pickers must be hidden, while text answers
+   and existing file downloads still work. Direct upload reservations and
+   file-bearing answers must return `gate_attachments_unsupported`. Restart
+   onto an updated orchestrator and runtime and verify the pickers appear.
 
 Deploy the intents, orchestrator, and MCP tools Lambdas, AgentCore image,
 engine-data Lambda (when enabled), and frontend together for this feature.

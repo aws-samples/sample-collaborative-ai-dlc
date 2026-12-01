@@ -1,4 +1,4 @@
-import { executionAttachments } from '../shared/intent-attachment-keys.js';
+import { executionAttachments, supportsGateAttachments } from '../shared/intent-attachment-keys.js';
 import { readSpaceStageRoleEnforcement } from '../shared/stage-role-enforcement.js';
 import { spacePermissions, VIEWER_DENIED } from '../shared/space-permissions.js';
 import { reconcileYjsDeletion } from '../shared/yjs-revocation.js';
@@ -227,6 +227,7 @@ import {
   createAttachmentCleanupService,
   pendingAttachmentDeletions,
   resolveGateAttachments,
+  GATE_ATTACHMENTS_UNSUPPORTED,
   validateAttachmentDescriptor,
 } from './attachments.js';
 import {
@@ -1625,6 +1626,7 @@ const mapIntent = (meta) => ({
   planWarnings: meta.planWarnings ?? null,
   attachments: executionAttachments(meta),
   attachmentRevision: Number(meta.attachmentRevision ?? 0),
+  gateAttachmentsSupported: supportsGateAttachments(meta),
   createdAt: meta.startedAt ?? null,
   updatedAt: meta.updatedAt ?? null,
   completedAt: meta.completedAt ?? null,
@@ -3363,6 +3365,9 @@ const handleGateAnswer = async ({
   } catch (error) {
     return response(error.statusCode, { error: error.message });
   }
+  if (files.length && !supportsGateAttachments(meta)) {
+    return response(409, GATE_ATTACHMENTS_UNSUPPORTED);
+  }
   const gateFiles = (meta.pendingGateAttachments ?? []).filter(
     (file) => file.humanTaskId === humanTaskId,
   );
@@ -4202,6 +4207,7 @@ const handleAttachmentUpload = async ({
     if (gate?.status !== 'pending') return response(409, { error: 'Gate is no longer pending' });
     if (!(await mayActOnGate({ meta, intentId, gate, userId: sub, role, action: 'decide' })))
       throw stageForbidden();
+    if (!supportsGateAttachments(meta)) return response(409, GATE_ATTACHMENTS_UNSUPPORTED);
   } else if (meta.status !== 'DRAFT') {
     return response(409, { error: 'Attachments can only be changed while DRAFT' });
   }

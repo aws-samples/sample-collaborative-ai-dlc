@@ -183,6 +183,7 @@ export interface Intent {
   planWarnings?: PlanWarning[] | null;
   attachments?: IntentAttachment[];
   attachmentRevision?: number;
+  gateAttachmentsSupported?: boolean;
   createdAt: string | null;
   updatedAt: string | null;
   completedAt: string | null;

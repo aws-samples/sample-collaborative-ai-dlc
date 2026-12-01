@@ -212,6 +212,37 @@ beforeEach(() => {
 const stageStarts = () => invokes.filter((p) => p.command === 'run-stage-start');
 
 describe('orchestrator durable handler', () => {
+  it.each([true, false, undefined])(
+    'records gate attachment support from the initialized runtime (%s)',
+    async (gateAttachments) => {
+      deps.invokeRuntime = makeRuntime(ctx, (payload) =>
+        payload.command === 'init-ws-start'
+          ? { ok: true, ...(gateAttachments !== undefined ? { gateAttachments } : {}) }
+          : { ok: true, state: 'SUCCEEDED' },
+      );
+      const steps = [];
+      const step = ctx.step;
+      ctx.step = async (name, fn, options) => {
+        steps.push(name);
+        return step(name, fn, options);
+      };
+      expect(
+        (await __durableHandler({ action: 'start', intentId: 'i1', executionId: 'i1' }, ctx, deps))
+          .ok,
+      ).toBe(true);
+      const claim = deps.store.updateExecution.mock.calls.find(
+        ([value]) => value.orchestratorRunId,
+      )[0];
+      const running = deps.store.updateExecution.mock.calls.find(
+        ([value]) => value.status === 'RUNNING',
+      )[0];
+      expect(running).toMatchObject({
+        ifOrchestratorRunId: claim.orchestratorRunId,
+        gateAttachmentsRunId: gateAttachments === true ? claim.orchestratorRunId : null,
+      });
+      expect(steps.filter((name) => name.includes('attachment'))).toEqual([]);
+    },
+  );
   it('dispatches approval guidance inside the existing run steps', async () => {
     deps.store.getApprovalGuidanceRecords = vi.fn(async () => ({
       stages: [{ stageInstanceId: 'prior', stageId: 'design', startedAt: '2026-12-01T10:00:00Z' }],
@@ -705,6 +736,13 @@ describe('orchestrator durable handler', () => {
   it('request-changes validation feedback re-runs the stage through resumeFrom', async () => {
     const step = vi.fn(async (_name, fn) => fn());
     ctx.step = step;
+    const attachment = {
+      attachmentId: 'review-file',
+      filename: 'round_number_paper.pdf',
+      s3VersionId: 'v1',
+    };
+    const meta = { ...META, attachments: [] };
+    deps.store.getExecution.mockImplementation(async () => ({ ...meta }));
     deps.loadPlan.mockResolvedValue({
       valid: true,
       plan: {
@@ -721,10 +759,14 @@ describe('orchestrator durable handler', () => {
     deps.store.getHumanTask = vi
       .fn()
       .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce({
-        humanTaskId: 'eg-validation-si-a-0',
-        status: 'rejected',
-        answer: { decision: 'request-changes', feedback: 'tighten scope' },
+      .mockImplementationOnce(async () => {
+        meta.answerAttachments = [attachment];
+        return {
+          humanTaskId: 'eg-validation-si-a-0',
+          status: 'rejected',
+          answer: { decision: 'request-changes', feedback: 'tighten scope' },
+          attachments: [attachment],
+        };
       })
       .mockResolvedValueOnce({
         humanTaskId: 'eg-validation-si-a-0',
@@ -748,7 +790,9 @@ describe('orchestrator durable handler', () => {
     const starts = stageStarts();
     expect(starts).toHaveLength(2);
     expect(starts[0].resumeFrom).toBeNull();
+    expect(starts[0].attachments).toEqual([]);
     expect(starts[1].resumeFrom).toBe('eg-validation-si-a-0');
+    expect(starts[1].attachments).toEqual([attachment]);
     expect(step).toHaveBeenCalledWith('stage-validation-revision-a-1', expect.any(Function));
   });
 

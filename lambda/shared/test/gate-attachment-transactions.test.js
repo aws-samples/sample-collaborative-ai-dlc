@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { DeleteCommand, PutCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { createProcessStore } from '../v2-process-store.js';
+import { supportsGateAttachments } from '../intent-attachment-keys.js';
 import { createAuthTable, cleanup, ddb, requireDynamoDbLocal } from './helpers/auth-table.js';
 
 beforeAll(requireDynamoDbLocal);
@@ -51,6 +52,25 @@ const input = () => ({
 });
 
 describe('gate attachment acceptance', () => {
+  it('enables confirmed support only for the current run and fences stale confirmations', async () => {
+    expect(supportsGateAttachments(await store.getExecution('i1'))).toBe(false);
+    await store.updateExecution({
+      executionId: 'i1',
+      ifOrchestratorRunId: 'run1',
+      gateAttachmentsRunId: 'run1',
+    });
+    expect(supportsGateAttachments(await store.getExecution('i1'))).toBe(true);
+    await store.updateExecution({ executionId: 'i1', orchestratorRunId: 'run2' });
+    expect(supportsGateAttachments(await store.getExecution('i1'))).toBe(false);
+    await expect(
+      store.updateExecution({
+        executionId: 'i1',
+        ifOrchestratorRunId: 'run1',
+        gateAttachmentsRunId: 'run1',
+      }),
+    ).rejects.toMatchObject({ name: 'ConditionalCheckFailedException' });
+    expect(supportsGateAttachments(await store.getExecution('i1'))).toBe(false);
+  });
   it('stamps a fresh startedAt when a reset stage is run again', async () => {
     const before = createProcessStore({ ddb, tableName, clock: () => '2026-12-01T10:00:00Z' });
     await before.putStage({

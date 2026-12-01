@@ -8,6 +8,11 @@ export const executionAttachments = (meta) => [
   ...(Array.isArray(meta?.answerAttachments) ? meta.answerAttachments : []),
 ];
 
+// Only a current orchestrator that confirmed runtime support can enable gate files.
+// A relaunch changes the owner, invalidating the previous run's confirmation.
+export const supportsGateAttachments = (meta) =>
+  Boolean(meta?.orchestratorRunId) && meta.gateAttachmentsRunId === meta.orchestratorRunId;
+
 // Builds the immutable committed object's intent-scoped key.
 export const attachmentCommittedKey = (intentId, attachmentId, extension) =>
   `intent-attachments/committed/${intentId}/${attachmentId}${extension}`;

@@ -186,14 +186,16 @@ export function StageReviewPanel({
   const { readOnly: spaceReadOnly, role } = useSpacePermissions();
   const { stageNameOf, openItemPreview, reload, gateAccess, attachmentVersion } = useIntent();
   const [sending, setSubmitting] = useState(false);
+  const supportsAttachments = detail.intent?.gateAttachmentsSupported === true;
   const upload = useGateAttachments(
     projectId,
     intentId,
     gate.humanTaskId,
-    gate.status === 'pending',
+    supportsAttachments && gate.status === 'pending',
     attachmentVersion,
   );
-  const submitting = sending || upload.busy;
+  const submitting = sending || (supportsAttachments && upload.busy);
+  const hasAttachments = supportsAttachments && upload.files.length > 0;
   const permission = gateAccess(gate);
   const readOnly = spaceReadOnly || !permission.access?.decide;
   const cannotEdit = spaceReadOnly || !permission.access?.edit;
@@ -315,7 +317,9 @@ export function StageReviewPanel({
       const currentFeedback = getFeedback();
       await onAnswer(gate, {
         status: sendsBack ? 'rejected' : 'approved',
-        ...(upload.attachmentIds.length ? { attachmentIds: upload.attachmentIds } : {}),
+        ...(supportsAttachments && upload.attachmentIds.length
+          ? { attachmentIds: upload.attachmentIds }
+          : {}),
         answer: sendsBack
           ? { decision, feedback: currentFeedback }
           : {
@@ -636,7 +640,9 @@ export function StageReviewPanel({
                 className="flex min-h-[60px] w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
                 disabled={documentReadOnly || cannotEdit || submitting || !synced}
               />
-              <GateAttachments upload={upload} disabled={readOnly || sending} />
+              {supportsAttachments && (
+                <GateAttachments upload={upload} disabled={readOnly || sending} />
+              )}
               {remoteUsers.size > 0 && (
                 <div className="flex items-center gap-1">
                   {Array.from(remoteUsers.values()).map((u, i) => (
@@ -779,7 +785,7 @@ export function StageReviewPanel({
                 <Button
                   variant="outline"
                   disabled={
-                    readOnly || submitting || !synced || (!feedback.trim() && !upload.files.length)
+                    readOnly || submitting || !synced || (!feedback.trim() && !hasAttachments)
                   }
                   onClick={() => submit('request-changes')}
                 >
