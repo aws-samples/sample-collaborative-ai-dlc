@@ -28,7 +28,10 @@ resource "aws_s3_bucket_public_access_block" "artifacts" {
 }
 
 resource "aws_s3_bucket_logging" "artifacts" {
-  bucket        = aws_s3_bucket.artifacts.id
+  bucket = aws_s3_bucket.artifacts.id
+  # PutBucketLogging checks that the target bucket accepts log delivery.
+  depends_on = [aws_s3_bucket_policy.access_logs, aws_s3_bucket_acl.access_logs]
+
   target_bucket = aws_s3_bucket.access_logs.id
   target_prefix = "s3/artifacts/"
 }
@@ -115,7 +118,10 @@ resource "aws_s3_bucket_public_access_block" "code_snapshots" {
 }
 
 resource "aws_s3_bucket_logging" "code_snapshots" {
-  bucket        = aws_s3_bucket.code_snapshots.id
+  bucket = aws_s3_bucket.code_snapshots.id
+  # PutBucketLogging checks that the target bucket accepts log delivery.
+  depends_on = [aws_s3_bucket_policy.access_logs, aws_s3_bucket_acl.access_logs]
+
   target_bucket = aws_s3_bucket.access_logs.id
   target_prefix = "s3/code-snapshots/"
 }
@@ -259,8 +265,10 @@ data "aws_iam_policy_document" "access_logs" {
     }
   }
 
-  # S3 server access logs: the logging service may write only under s3/, and
-  # only for source buckets of this project in this account.
+  # S3 server access logs: the logging service may write under s3/ for the
+  # four source buckets of this installation (the frontend and build-context
+  # buckets live in other modules, so they are matched by their name pattern).
+  # The existing log-delivery-write ACL, used by CloudFront, is unchanged.
   statement {
     sid       = "AllowS3ServerAccessLogs"
     effect    = "Allow"
@@ -278,7 +286,12 @@ data "aws_iam_policy_document" "access_logs" {
     condition {
       test     = "ArnLike"
       variable = "aws:SourceArn"
-      values   = ["arn:${data.aws_partition.current.partition}:s3:::${var.project_name}-*"]
+      values = [
+        aws_s3_bucket.artifacts.arn,
+        aws_s3_bucket.code_snapshots.arn,
+        "arn:${data.aws_partition.current.partition}:s3:::${var.project_name}-${var.environment}-frontend-*",
+        "arn:${data.aws_partition.current.partition}:s3:::${var.project_name}-environment-builds-${var.environment}-*",
+      ]
     }
   }
 }
