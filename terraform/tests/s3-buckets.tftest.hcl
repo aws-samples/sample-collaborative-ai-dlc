@@ -73,7 +73,7 @@ run "data_buckets_log_to_the_access_logs_bucket" {
   }
 }
 
-run "frontend_bucket_logs_to_the_access_logs_bucket" {
+run "frontend_bucket_logs_and_expires_old_versions" {
   command = apply
   module {
     source = "./modules/frontend"
@@ -90,5 +90,67 @@ run "frontend_bucket_logs_to_the_access_logs_bucket" {
       aws_s3_bucket_logging.frontend.target_prefix == "s3/frontend/"
     )
     error_message = "The frontend bucket must write server access logs under s3/frontend/ in the access logs bucket."
+  }
+
+  assert {
+    condition = (
+      aws_s3_bucket_lifecycle_configuration.frontend.bucket == aws_s3_bucket.frontend.id &&
+      length(aws_s3_bucket_lifecycle_configuration.frontend.rule) == 1 &&
+      aws_s3_bucket_lifecycle_configuration.frontend.rule[0].status == "Enabled" &&
+      aws_s3_bucket_lifecycle_configuration.frontend.rule[0].noncurrent_version_expiration[0].noncurrent_days == 30 &&
+      aws_s3_bucket_lifecycle_configuration.frontend.rule[0].expiration[0].expired_object_delete_marker == true &&
+      aws_s3_bucket_lifecycle_configuration.frontend.rule[0].abort_incomplete_multipart_upload[0].days_after_initiation == 7
+    )
+    error_message = "By default the frontend bucket must expire noncurrent versions after 30 days, delete markers left without versions, and incomplete multipart uploads after 7 days."
+  }
+}
+
+run "frontend_lifecycle_days_are_configurable" {
+  command = plan
+  module {
+    source = "./modules/frontend"
+  }
+  variables {
+    access_logs_bucket_domain_name         = "test-access-logs-test-0000.s3.amazonaws.com"
+    access_logs_bucket_name                = "test-access-logs-test-0000"
+    noncurrent_version_expiration_days     = 90
+    abort_incomplete_multipart_upload_days = 2
+  }
+
+  assert {
+    condition = (
+      aws_s3_bucket_lifecycle_configuration.frontend.rule[0].noncurrent_version_expiration[0].noncurrent_days == 90 &&
+      aws_s3_bucket_lifecycle_configuration.frontend.rule[0].abort_incomplete_multipart_upload[0].days_after_initiation == 2
+    )
+    error_message = "The frontend lifecycle must use the configured retention days."
+  }
+}
+
+run "frontend_lifecycle_rejects_zero_days" {
+  command = plan
+  module {
+    source = "./modules/frontend"
+  }
+  variables {
+    access_logs_bucket_domain_name     = "test-access-logs-test-0000.s3.amazonaws.com"
+    access_logs_bucket_name            = "test-access-logs-test-0000"
+    noncurrent_version_expiration_days = 0
+  }
+
+  expect_failures = [var.noncurrent_version_expiration_days]
+}
+
+run "data_bucket_lifecycles_are_unchanged" {
+  command = plan
+  module {
+    source = "./modules/data/s3"
+  }
+
+  assert {
+    condition = (
+      [for r in aws_s3_bucket_lifecycle_configuration.artifacts.rule : r.id] == ["glacier_transition", "expire_attachment_staging", "expire_workflow_exports"] &&
+      [for r in aws_s3_bucket_lifecycle_configuration.code_snapshots.rule : r.id] == ["glacier_transition"]
+    )
+    error_message = "The artifacts and code snapshots lifecycle rules are out of scope and must stay as they are."
   }
 }

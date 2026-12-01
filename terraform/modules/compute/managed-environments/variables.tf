@@ -162,6 +162,28 @@ variable "access_logs_bucket_name" {
   type        = string
 }
 
+variable "noncurrent_version_expiration_days" {
+  description = "Days after an object version becomes noncurrent before the build context bucket deletes it"
+  type        = number
+  default     = 30
+
+  validation {
+    condition     = var.noncurrent_version_expiration_days >= 1 && floor(var.noncurrent_version_expiration_days) == var.noncurrent_version_expiration_days
+    error_message = "noncurrent_version_expiration_days must be a whole number of at least 1."
+  }
+}
+
+variable "abort_incomplete_multipart_upload_days" {
+  description = "Days after a multipart upload starts before the build context bucket aborts it if it is still incomplete"
+  type        = number
+  default     = 7
+
+  validation {
+    condition     = var.abort_incomplete_multipart_upload_days >= 1 && floor(var.abort_incomplete_multipart_upload_days) == var.abort_incomplete_multipart_upload_days
+    error_message = "abort_incomplete_multipart_upload_days must be a whole number of at least 1."
+  }
+}
+
 variable "tags" {
   description = "Tags applied to resources"
   type        = map(string)
