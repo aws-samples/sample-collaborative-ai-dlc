@@ -46,7 +46,9 @@ jobs:
 
   deploy:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # Above the 30-minute wait of deploy-pages below (#385): a job timeout
+    # cancels the deployment mid-flight and can leave the Pages queue stuck.
+    timeout-minutes: 35
     needs: build
     environment:
       name: github-pages
