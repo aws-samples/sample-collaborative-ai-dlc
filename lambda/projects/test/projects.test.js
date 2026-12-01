@@ -208,6 +208,9 @@ const adminClaims = (sub, email = `${sub}@x`) => ({
   },
 });
 
+// Documented repository limit of one space (MAX_PROJECT_REPOS).
+const REPO_LIMIT = 50;
+
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 const createProject = async (sub, body = { name: 'P', gitRepo: 'r' }) => {
@@ -2279,6 +2282,47 @@ describe('POST /projects/:id/repos', () => {
     expect(res.statusCode).toBe(409);
     expect(JSON.parse(res.body)).toEqual({ error: 'Repository already added to this project' });
   });
+
+  it('adds repositories up to the space limit and rejects the next one', async () => {
+    const sub = `u-${randomUUID()}`;
+    const { id } = await createProject(sub, {
+      name: 'FillRepos',
+      repos: Array.from({ length: REPO_LIMIT - 1 }, (_, i) => ({ url: `fill-org/repo-${i}` })),
+    });
+    const last = await handler({
+      ...reposEvent('POST', id, { body: JSON.stringify({ url: 'fill-org/last' }) }),
+      ...claims(sub),
+    });
+    expect(last.statusCode).toBe(201);
+
+    const res = await handler({
+      ...reposEvent('POST', id, { body: JSON.stringify({ url: 'fill-org/one-too-many' }) }),
+      ...claims(sub),
+    });
+    expect(res.statusCode).toBe(400);
+    expect(JSON.parse(res.body)).toEqual({
+      error: `A space can have at most ${REPO_LIMIT} repositories`,
+      code: 'REPOSITORY_LIMIT_EXCEEDED',
+    });
+    const listRes = await handler({ ...reposEvent('GET', id), ...claims(sub) });
+    const urls = JSON.parse(listRes.body).map((repo) => repo.url);
+    expect(urls).toHaveLength(REPO_LIMIT);
+    expect(urls).not.toContain('fill-org/one-too-many');
+  });
+
+  it('returns 409 when the new repository would share a checkout directory', async () => {
+    const sub = `u-${randomUUID()}`;
+    const { id } = await createProject(sub, { name: 'NestRepo', repos: [{ url: 'nest/app' }] });
+    const res = await handler({
+      ...reposEvent('POST', id, { body: JSON.stringify({ url: 'nest/app/sub' }) }),
+      ...claims(sub),
+    });
+    expect(res.statusCode).toBe(409);
+    expect(JSON.parse(res.body)).toEqual({
+      error: 'Repository nest/app/sub would share a checkout directory with nest/app',
+      code: 'REPOSITORY_PATH_COLLISION',
+    });
+  });
 });
 
 describe('DELETE /projects/:id/repos', () => {
@@ -2672,6 +2716,63 @@ describe('POST /projects with repos[] array', () => {
     });
     expect(res.statusCode).toBe(400);
     expect(JSON.parse(res.body).error).toMatch(/Invalid repository url/);
+  });
+
+  it(`accepts a space with ${REPO_LIMIT} repositories`, async () => {
+    const sub = `u-${randomUUID()}`;
+    const urls = Array.from({ length: REPO_LIMIT }, (_, i) => `limit-org/repo-${i}`);
+    const created = await createProject(sub, {
+      name: 'AtRepoLimit',
+      repos: urls.map((url) => ({ url })),
+    });
+    expect(created.repos).toHaveLength(REPO_LIMIT);
+    expect(created.gitRepo).toBe(urls[0]);
+  });
+
+  it('rejects more repositories than a space can hold without writing anything', async () => {
+    const sub = `u-${randomUUID()}`;
+    const name = `OverRepoLimit-${randomUUID()}`;
+    const urls = Array.from({ length: REPO_LIMIT + 1 }, (_, i) => `over-limit-org/repo-${i}`);
+    const res = await handler({
+      httpMethod: 'POST',
+      body: JSON.stringify({ name, repos: urls.map((url) => ({ url })) }),
+      ...claims(sub),
+    });
+    expect(res.statusCode).toBe(400);
+    expect(JSON.parse(res.body)).toEqual({
+      error: `A space can have at most ${REPO_LIMIT} repositories`,
+      code: 'REPOSITORY_LIMIT_EXCEEDED',
+    });
+    expect(await g.V().has('Project', 'name', name).hasNext()).toBe(false);
+    expect(await g.V().has('Repository', 'url', urls[0]).hasNext()).toBe(false);
+  });
+
+  it('rejects repositories that would share a checkout directory without writing anything', async () => {
+    const sub = `u-${randomUUID()}`;
+    const name = `RepoCollision-${randomUUID()}`;
+    const res = await handler({
+      httpMethod: 'POST',
+      body: JSON.stringify({
+        name,
+        repos: [{ url: 'nest-org/app/sub' }, { url: 'nest-org/other' }, { url: 'nest-org/app' }],
+      }),
+      ...claims(sub),
+    });
+    expect(res.statusCode).toBe(400);
+    expect(JSON.parse(res.body)).toEqual({
+      error: 'Repositories nest-org/app/sub and nest-org/app would share a checkout directory',
+      code: 'REPOSITORY_PATH_COLLISION',
+    });
+    expect(await g.V().has('Project', 'name', name).hasNext()).toBe(false);
+  });
+
+  it('keeps creating a space from an empty repos[] list or the legacy gitRepo', async () => {
+    const sub = `u-${randomUUID()}`;
+    const empty = await createProject(sub, { name: 'NoRepos', repos: [] });
+    expect(empty.repos).toEqual([]);
+    const legacy = await createProject(sub, { name: 'Legacy', repos: [], gitRepo: 'org/legacy' });
+    expect(legacy.repos.map((repo) => repo.url)).toEqual(['org/legacy']);
+    expect(legacy.gitRepo).toBe('org/legacy');
   });
 
   it('rejects a non-array repos payload with 400', async () => {
