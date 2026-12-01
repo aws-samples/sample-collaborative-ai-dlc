@@ -60,6 +60,13 @@ arrow in the thread header returns to the thread list.
   or push delivery yet.
 - Messages are persisted first, then delivered: even if your tab crashes right
   after sending, the message reaches everyone.
+- Quorum gives the conversation, its anchor, and the intent overview priority
+  within its bounded context. It includes up to 20 shared artifact versions from
+  selected messages first, then recent messages, using the remaining space for
+  their contents. Older shares can be brought back into context by selecting
+  their messages.
+- Artifact cards check version status when they appear and when you open the
+  shared version.
 - Unread badges only clear when you have actually **seen** the newest message
   (the thread is scrolled to the bottom in a visible tab) — merely opening the
   thread does not mark anything read. The thread opens at a "New" divider

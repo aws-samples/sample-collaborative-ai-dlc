@@ -392,10 +392,19 @@ export const snapshotCurrentArtifactHeads = async ({
   artifactIds = null,
   clock = () => new Date().toISOString(),
 }) => {
-  const heads = selectCurrentArtifactHeads(
-    await readIntentArtifactEntries(g, intentId),
+  let heads = selectCurrentArtifactHeads(
+    await readIntentArtifactEntries(g, intentId, { withContent: !artifactIds }),
     intentId,
   ).filter((head) => !artifactIds || artifactIds.includes(head.id));
+  if (artifactIds) {
+    const hydrated = [];
+    for (const head of heads) {
+      const row = await g.V(head.vertexId).valueMap(true).next();
+      if (!row.done) hydrated.push(flattenVertexMap(row.value));
+    }
+    // A rewind may have superseded a head since metadata selection.
+    heads = hydrated.filter((head) => !head.superseded_at);
+  }
   const checkpointedAt = clock();
   const refs = [];
   for (const canonical of heads.toSorted((a, b) =>

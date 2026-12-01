@@ -204,15 +204,18 @@ const fetchThreadMessages = async (g, intentId, discussionId) => {
 };
 
 const fetchArtifactAnchor = async (g, intentId, artifactId) => {
-  const rows = await readIntentArtifactEntries(g, intentId);
+  const rows = await readIntentArtifactEntries(g, intentId, { withContent: false });
   const logicalKeys = new Set(
     rows
       .filter((row) => row.id === artifactId || artifactAliases(row).includes(artifactId))
       .map((row) => artifactLogicalKeyFromRow(row, intentId)),
   );
-  return selectCanonicalArtifact(
+  const head = selectCanonicalArtifact(
     rows.filter((row) => logicalKeys.has(artifactLogicalKeyFromRow(row, intentId))),
   );
+  if (!head) return null;
+  const row = await g.V(head.vertexId).valueMap(true).next();
+  return row.done ? null : flattenVertexMap(row.value);
 };
 
 const fetchQuestionAnchor = async (g, intentId, questionId, questionIndex) => {
@@ -244,7 +247,7 @@ const fetchQuestionAnchor = async (g, intentId, questionId, questionIndex) => {
 
 const fetchIntentMap = async (g, intentId) => {
   const artifacts = selectCurrentArtifactHeads(
-    await readIntentArtifactEntries(g, intentId),
+    await readIntentArtifactEntries(g, intentId, { withContent: false }),
     intentId,
   ).toSorted((a, b) =>
     String(a.updated_at ?? a.created_at ?? '').localeCompare(
@@ -448,15 +451,19 @@ export const createEngineGraphOps = ({
         .filter((m) => !selectedSet.has(m.id))
         .slice(-DISCUSSION_MAX_RECENT_MESSAGES);
       const artifactReferences = new Map();
-      for (const message of messages.filter((entry) => !entry.redacted)) {
+      // Explicit selections take precedence, then the newest visible messages.
+      for (const message of [...selected, ...recent.toReversed()].filter(
+        (entry) => !entry.redacted,
+      )) {
         for (const reference of message.attachments) {
           if (reference.kind === 'artifact') {
-            artifactReferences.set(`${reference.artifactId}:${reference.versionId}`, reference);
+            const key = `${reference.artifactId}:${reference.versionId}`;
+            if (!artifactReferences.has(key)) artifactReferences.set(key, reference);
           }
         }
       }
       const sharedArtifacts = [];
-      for (const reference of [...artifactReferences.values()].slice(-20)) {
+      for (const reference of [...artifactReferences.values()].slice(0, 20)) {
         const artifact = await readDiscussionArtifact(g, intentId, reference);
         sharedArtifacts.push({
           ...reference,

@@ -84,10 +84,8 @@ function AttachmentCard({
         });
     };
     refresh();
-    window.addEventListener('focus', refresh);
     return () => {
       cancelled = true;
-      window.removeEventListener('focus', refresh);
     };
   }, [artifactId, versionId, scope, discussionId]);
   const run = async (action: 'preview' | 'download') => {

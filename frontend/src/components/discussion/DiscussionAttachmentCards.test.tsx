@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { DiscussionAttachmentCards } from './DiscussionAttachmentCards';
 import { discussionsService, type DiscussionFile } from '@/services/discussions';
@@ -93,6 +93,8 @@ describe('discussion attachment cards', () => {
       { artifactId: 'a1', versionId: 'a1:v1' },
       { includeContent: false },
     );
+    fireEvent.focus(window);
+    expect(discussionsService.readArtifact).toHaveBeenCalledTimes(1);
     await userEvent.click(screen.getByRole('button', { name: 'View shared version' }));
     expect(await screen.findByText('Shared version content')).toBeInTheDocument();
     expect(screen.queryByRole('img')).not.toBeInTheDocument();

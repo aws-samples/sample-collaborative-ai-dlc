@@ -45,7 +45,9 @@ export const listDiscussionArtifacts = async (g, intentId, artifactId) => {
 };
 
 export const readDiscussionArtifact = async (g, intentId, reference) => {
-  const history = await fetchArtifactHistory(g, intentId, reference.artifactId);
+  const history = await fetchArtifactHistory(g, intentId, reference.artifactId, {
+    versionId: reference.versionId,
+  });
   if (!history) return { available: false, hasNewerVersion: false };
   const checkpoint = await g
     .V()
