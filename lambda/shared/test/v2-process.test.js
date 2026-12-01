@@ -3235,3 +3235,96 @@ describe('createProcessStore — clearing the resume marker of one gate', () => 
     expect(input.ExpressionAttributeValues[':ifRrh']).toBe('h1');
   });
 });
+
+describe('createProcessStore — missing execution id', () => {
+  const ddb = mockClient(DynamoDBDocumentClient);
+  let store;
+  const writes = () =>
+    [PutCommand, UpdateCommand, TransactWriteCommand, BatchWriteCommand].flatMap((command) =>
+      ddb.commandCalls(command),
+    );
+  beforeEach(() => {
+    ddb.reset();
+    ddb.on(TransactWriteCommand).resolves({});
+    ddb.on(UpdateCommand).resolves({ Attributes: {} });
+    ddb.on(PutCommand).resolves({});
+    ddb.on(GetCommand).resolves({});
+    ddb.on(QueryCommand).resolves({ Items: [] });
+    ddb.on(BatchWriteCommand).resolves({});
+    store = createProcessStore({ ddb, tableName: 'v2-proc', clock: () => 'T' });
+  });
+
+  const meta = (executionId) => ({
+    executionId,
+    projectId: 'p1',
+    intentId: 'i1',
+    status: 'CREATED',
+    workflowId: 'w',
+    workflowVersion: 1,
+  });
+  const missing = [undefined, null, '', ' ', 'undefined', 'null'];
+
+  it.each(missing)('createExecution refuses the id %j and writes nothing', async (executionId) => {
+    await expect(store.createExecution(meta(executionId))).rejects.toMatchObject({
+      name: 'InvalidExecutionIdError',
+      statusCode: 400,
+    });
+    expect(writes()).toHaveLength(0);
+  });
+
+  it.each(missing)('updateExecution refuses the id %j and writes nothing', async (executionId) => {
+    await expect(store.updateExecution({ executionId, status: 'RUNNING' })).rejects.toMatchObject({
+      name: 'InvalidExecutionIdError',
+    });
+    expect(writes()).toHaveLength(0);
+  });
+
+  it.each(missing)('appendEvent refuses the id %j and writes nothing', async (executionId) => {
+    await expect(
+      store.appendEvent({ executionId, type: 'STAGE_STARTED', actor: 'system', summary: 's' }),
+    ).rejects.toMatchObject({ name: 'InvalidExecutionIdError' });
+    expect(writes()).toHaveLength(0);
+  });
+
+  it.each(missing)(
+    'updateStageState refuses the id %j in its transaction and writes nothing',
+    async (executionId) => {
+      ddb.on(GetCommand).resolves({ Item: { projectId: 'p1', startedAt: 'T' } });
+      await expect(
+        store.updateStageState({
+          executionId,
+          stageInstanceId: 's1',
+          state: 'FAILED',
+          ownership: { orchestratorRunId: 'run1', stageCallbackId: 'cb1', stageInstanceId: 's1' },
+        }),
+      ).rejects.toMatchObject({ name: 'InvalidExecutionIdError' });
+      expect(writes()).toHaveLength(0);
+    },
+  );
+
+  it('still writes a real execution id', async () => {
+    await store.createExecution(meta('e1'));
+    expect(ddb.commandCalls(TransactWriteCommand)).toHaveLength(1);
+  });
+
+  it('does not block reads for an unknown id', async () => {
+    await expect(store.getExecution(undefined)).resolves.toBeNull();
+    expect(ddb.commandCalls(GetCommand)).toHaveLength(1);
+  });
+
+  it('lets deleteExecution clean up an orphan partition', async () => {
+    ddb.on(QueryCommand).resolves({
+      Items: [
+        { pk: 'EXEC#undefined', sk: 'META' },
+        { pk: 'EXEC#undefined', sk: 'EVENT#T#e1' },
+      ],
+    });
+    await store.deleteExecution('undefined');
+    const deleted = ddb
+      .commandCalls(BatchWriteCommand)
+      .flatMap((call) => Object.values(call.args[0].input.RequestItems).flat());
+    expect(deleted).toEqual([
+      { DeleteRequest: { Key: { pk: 'EXEC#undefined', sk: 'EVENT#T#e1' } } },
+    ]);
+  });
+});
