@@ -25,6 +25,8 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           fetch-depth: 0
+          # Only the push step below gets the write token.
+          persist-credentials: false
 
       - name: Validate the new release line
         env:
@@ -71,5 +73,13 @@ jobs:
 
       - name: Create the release branch
         env:
+          GITHUB_TOKEN: ${{ github.token }}
           LINE: ${{ inputs.line }}
-        run: git push origin "$GITHUB_SHA:refs/heads/release/$LINE.x"
+        run: |
+          # The checkout keeps no credentials; pass the token to this push only.
+          basic="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n')"
+          echo "::add-mask::$basic"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $basic"
+          git push origin "$GITHUB_SHA:refs/heads/release/$LINE.x"
