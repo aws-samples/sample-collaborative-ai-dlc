@@ -528,6 +528,29 @@ become the default. Both distributions remain selectable.
 To correct an unpublished version, use **Edit** while its status is `DRAFT` or
 `FAILED`. Published versions cannot be edited; create another version instead.
 
+### Clone a version as a new tool family
+
+A family has one recommended version per architecture, and recommending a
+version flags every environment using the family to move to it. To keep two
+major lines up to date side by side, for example the current and previous Java
+major, give each line its own family.
+
+1. Select a version in the tool family to copy.
+2. Choose **Clone as new tool**. The **New tool family** form opens with the
+   version's family details, download URL, installer, executables,
+   dependencies, apt packages, environment variables, and verification. The
+   name is set to `<name> copy`, and the family ID, exact version, expected
+   version output, and publisher checksum and evidence URL are cleared.
+3. Enter the new name, ID (optional), exact version, and download URL, and
+   review the copied definition.
+4. Choose **Create and start build**, then review, publish, and recommend the
+   version as usual.
+
+The original family is unchanged. A cloned family has its own tool ID, so it
+does not satisfy another tool's dependency on the original family, such as
+Maven's on Java, and one environment cannot select two families that provide
+the same executable.
+
 ### x86_64 tool versions
 
 x86_64 tool versions exist only on deployments that publish the x86_64 core

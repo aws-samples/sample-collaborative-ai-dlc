@@ -62,6 +62,8 @@ jobs:
       security-events: write
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
 
       - name: Build image
         run: docker build --file "${{ matrix.dockerfile }}" --tag "scan/${{ matrix.image }}:${{ github.sha }}" "${{ matrix.context }}"
@@ -97,3 +99,43 @@ jobs:
         with:
           sarif_file: trivy-${{ matrix.image }}.sarif
           category: container-${{ matrix.image }}
+
+  # The weekly run has no author watching it: open, update or close one
+  # tracking issue with its result. A manual run reports too, so a run
+  # after a fix closes the issue. Pull requests and pushes report on their
+  # own checks; a cancelled run reports nothing.
+  report:
+    needs: scan
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.repository == 'aws-samples/sample-collaborative-ai-dlc' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      # Only the issue scripts are checked out.
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          path: trusted
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/container-scan-issue.mjs
+            /scripts/tracking-issue.mjs
+
+      - uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        env:
+          RESULT: ${{ needs.scan.result }}
+        with:
+          script: |
+            const { reportContainerScan } = await import(
+              `${process.env.GITHUB_WORKSPACE}/trusted/scripts/container-scan-issue.mjs`
+            );
+            await reportContainerScan({
+              github,
+              context,
+              result: process.env.RESULT,
+              info: core.info,
+              warn: core.warning,
+            });

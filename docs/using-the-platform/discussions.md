@@ -25,6 +25,20 @@ Look for the speech-bubble icon:
 Threads are created lazily — one thread per entity. The first person to open
 the discussion creates it; everyone after that joins the same thread.
 
+When an agent asks several questions together, use the bubble beside the
+question you want to discuss. Each question has its own messages, unread
+count, and resolution. Submit the answers together as usual. To reopen a
+thread after answering, expand the set in **Past questions & corrections**.
+
+If a gate asked just one question, its bubble reopens the earlier conversation
+with its unread count. If someone already started a separate thread on that
+question, the bubble opens that thread and both histories are available in **Discuss**.
+
+Earlier discussions that covered a whole set appear in **Discuss** under the
+stage that asked the questions, for example **Requirement's questions**. If
+the stage is unavailable, the title is **Stage questions**. You can continue
+those conversations there or open them from their existing links.
+
 Threads open **non-modally** in the activity panel's Discuss tab on the right,
 so the rest of the app stays fully usable while a discussion is open. The back
 arrow in the thread header returns to the thread list.

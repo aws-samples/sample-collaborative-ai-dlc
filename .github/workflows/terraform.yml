@@ -6,10 +6,16 @@ on:
       - main
     paths:
       - 'terraform/**'
+      # Catalogs that Terraform reads with file() (see workflow-paths.test.mjs).
+      - 'config/platform-roles.json'
+      - 'lambda/shared/business-role-catalog.json'
       - '.github/workflows/terraform.yml'
   pull_request:
     paths:
       - 'terraform/**'
+      # Catalogs that Terraform reads with file() (see workflow-paths.test.mjs).
+      - 'config/platform-roles.json'
+      - 'lambda/shared/business-role-catalog.json'
       - '.github/workflows/terraform.yml'
   workflow_dispatch:
 
@@ -32,6 +38,8 @@ jobs:
         working-directory: terraform
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
 
       - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
         with:
@@ -115,6 +123,9 @@ jobs:
 
       - name: Managed environments IAM and configuration tests (mock providers)
         run: terraform test -filter=tests/managed-environments.tftest.hcl
+
+      - name: S3 bucket access logging and lifecycle tests (mock providers)
+        run: terraform test -filter=tests/s3-buckets.tftest.hcl
 
       - name: Networking flow logs tests (mock providers)
         run: terraform test -filter=tests/networking.tftest.hcl

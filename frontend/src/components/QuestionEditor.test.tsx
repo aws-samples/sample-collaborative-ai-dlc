@@ -1,8 +1,14 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
 import QuestionEditor, { type QuestionReferences } from '@/components/QuestionEditor';
 import type { Question } from '@/services/questions';
+import { MemoryRouter, Route, Routes } from 'react-router';
+import { DiscussionProvider, useDiscussions } from '@/components/discussion/DiscussionProvider';
+import { DiscussionsTab } from '@/components/discussion/DiscussionsTab';
+import { TooltipProvider } from '@/components/ui/tooltip';
+import { discussionsService, type Discussion } from '@/services/discussions';
+import { projectsService } from '@/services/projects';
 
 const setSelection = vi.fn();
 const initFromDraft = vi.fn();
@@ -28,7 +34,7 @@ vi.mock('@/hooks/useCollaborativeStructuredAnswer', () => ({
     toStructuredAnswer: () => ({ answers: [] }),
   }),
 }));
-vi.mock('@/components/discussion', () => ({ DiscussButton: () => null }));
+vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: null }) }));
 vi.mock('@/components/CollaborativeTextarea', () => ({ CollaborativeTextarea: () => null }));
 
 const question: Question = {
@@ -56,6 +62,10 @@ const items = [
   { id: 'dec-node', slug: 'dec-session-tokens', label: 'Use short-lived session tokens' },
 ];
 
+function ActiveDiscussion() {
+  return <output>{useDiscussions()?.activeDiscussion?.id}</output>;
+}
+
 describe('QuestionEditor', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -63,6 +73,105 @@ describe('QuestionEditor', () => {
     collaboration.documentReadOnly = false;
     collaboration.synced = true;
     answer.selections.clear();
+  });
+
+  it('opens and reopens each question with its own title and unread badge even when the first open finishes last', async () => {
+    const base = {
+      entityType: 'question',
+      entityId: question.id,
+      status: 'open',
+      sprintId: 'i',
+      createdAt: '',
+      createdBy: '',
+      createdByName: '',
+      lastMessageAt: '2026-01-01T00:00:00Z',
+      title: null,
+    } as const;
+    const first: Discussion = {
+      ...base,
+      id: 'thread-one',
+      questionIndex: 0,
+      entityTitle: question.questions[0].text,
+    };
+    const second: Discussion = {
+      ...base,
+      id: 'thread-two',
+      questionIndex: 1,
+      entityTitle: 'Which region?',
+      unreadCount: 3,
+    };
+    const legacy: Discussion = {
+      ...base,
+      id: 'thread-set',
+      entityTitle: 'Question set',
+      unreadCount: 7,
+    };
+    const threads = [legacy, second];
+    vi.spyOn(projectsService, 'listMembers').mockResolvedValue([]);
+    vi.spyOn(discussionsService, 'list').mockImplementation(async () => [...threads]);
+    let finishOpen!: (thread: Discussion) => void;
+    const create = vi.spyOn(discussionsService, 'getOrCreate').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finishOpen = resolve;
+        }),
+    );
+    const scope = { kind: 'intent', id: 'i', projectId: 'p' } as const;
+    const onAnswer = vi.fn();
+    render(
+      <MemoryRouter initialEntries={['/space/p/intent/i']}>
+        <Routes>
+          <Route
+            path="/space/:projectId/intent/:intentId"
+            element={
+              <DiscussionProvider>
+                <TooltipProvider>
+                  <QuestionEditor
+                    question={{
+                      ...question,
+                      questions: [
+                        ...question.questions,
+                        { ...question.questions[0], text: second.entityTitle },
+                      ],
+                    }}
+                    scope={scope}
+                    userName="u"
+                    onAnswer={onAnswer}
+                  />
+                  <ActiveDiscussion />
+                  <DiscussionsTab />
+                </TooltipProvider>
+              </DiscussionProvider>
+            }
+          />
+        </Routes>
+      </MemoryRouter>,
+    );
+    const q2 = await screen.findByRole('button', { name: 'Discuss (3 unread) — question 2' });
+    const q1 = screen.getByRole('button', { name: 'Discuss — question 1' });
+    fireEvent.click(q1);
+    expect(create).toHaveBeenCalledWith(
+      { kind: 'intent', projectId: 'p', intentId: 'i' },
+      {
+        entityType: 'question',
+        entityId: question.id,
+        entityTitle: first.entityTitle,
+        questionIndex: 0,
+      },
+    );
+    fireEvent.click(q2);
+    expect(await screen.findByText(second.id)).toBeVisible();
+    await act(async () => {
+      threads.push(first);
+      finishOpen(first);
+    });
+    expect(screen.getByText(second.id)).toBeVisible();
+    fireEvent.click(q1);
+    expect(await screen.findByText(first.id)).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: /Question set/ }));
+    expect(await screen.findByText(legacy.id)).toBeVisible();
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(onAnswer).not.toHaveBeenCalled();
   });
 
   it.each(['stage', 'document', 'space'] as const)(

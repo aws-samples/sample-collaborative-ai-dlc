@@ -253,3 +253,10 @@ resource "aws_dynamodb_table" "tracker_connections" {
 
   tags = var.tags
 }
+
+resource "aws_secretsmanager_secret" "azure_devops_oauth" {
+  name_prefix = "${var.project_name}-${var.environment}-azure-devops-oauth-"
+  description = "Microsoft Entra app credentials for Azure Repos (tenant, client_id, client_secret)"
+
+  tags = var.tags
+}

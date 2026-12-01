@@ -30,6 +30,7 @@ import {
 } from '../shared/graph-rows.js';
 import { selectCurrentArtifactHeads } from '../shared/artifact-versioning.js';
 import { REGISTRY } from '../shared/artifact-extractors.js';
+import { legacyQuestionAnchors } from '../shared/question-discussion.js';
 
 const __ = gremlin.process.statics;
 const { t: T } = gremlin.process;
@@ -128,7 +129,7 @@ const mapEdgeRows = (rows, nodeIds) =>
     .map((r) => ({ source: r.get('source'), target: r.get('target'), label: r.get('label') }))
     .filter((e) => nodeIds.has(e.source) && nodeIds.has(e.target));
 
-export const fetchKnowledgeGraph = async (g, { projectId, intentId }) => {
+export const fetchKnowledgeGraph = async (g, { projectId, intentId, store }) => {
   // Traversal builders (a gremlin traversal is single-use, so these construct
   // a fresh one per call): `anchored` starts at this intent's scope edge;
   // `flatRows`/`edgeRows` finish a traversal as flattened vertex rows or as
@@ -160,6 +161,14 @@ export const fetchKnowledgeGraph = async (g, { projectId, intentId }) => {
   // WHY behind a direction change, with REVISES/INFLUENCES provenance edges.
   const steering = await flatRows(anchored('Steering'));
   const discussions = await flatRows(anchored('Discussion', 'HAS_DISCUSSION'));
+  const legacyAnchors = await legacyQuestionAnchors(
+    g,
+    store,
+    intentId,
+    discussions
+      .filter((d) => d.entity_type === 'question' && d.question_index == null)
+      .map((d) => ({ id: d.id, entityId: d.entity_id, entityTitle: d.entity_title })),
+  );
 
   // Project knowledge corpus — injected into every stage of this run.
   let knowledge = [];
@@ -229,14 +238,19 @@ export const fetchKnowledgeGraph = async (g, { projectId, intentId }) => {
       createdByName: s.created_by_name || null,
       createdAt: s.created_at ?? null,
     })),
-    ...discussions.map((d) => ({
-      id: d.id,
-      type: 'Discussion',
-      label: d.entity_title || 'Discussion',
-      entityType: d.entity_type ?? null,
-      status: d.status ?? null,
-      createdAt: d.created_at ?? null,
-    })),
+    ...discussions.map((d) => {
+      const anchor = legacyAnchors.get(d.id);
+      const questionIndex = anchor?.questionIndex ?? d.question_index;
+      return {
+        id: d.id,
+        type: 'Discussion',
+        label: anchor?.entityTitle || d.entity_title || 'Discussion',
+        ...(questionIndex != null ? { questionIndex } : {}),
+        entityType: d.entity_type ?? null,
+        status: d.status ?? null,
+        createdAt: d.created_at ?? null,
+      };
+    }),
     ...knowledge.map((k) => ({
       id: k.id,
       type: 'TeamKnowledge',

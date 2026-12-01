@@ -571,6 +571,35 @@ test('release check accepts prerelease metadata but final mode requires a date',
   assert.match(final.stderr, /still has a TBD date/);
 });
 
+test('release check reports a missing changelog heading with the other errors', () => {
+  const fixture = mkdtempSync(join(tmpdir(), 'aidlc-release-check-heading-'));
+  try {
+    const version = '2.0.0';
+    mkdirSync(join(fixture, 'scripts'));
+    cpSync(join(root, 'scripts/release.mjs'), join(fixture, 'scripts/release.mjs'));
+    writeJson(join(fixture, 'package.json'), { name: 'aidlc', version, private: true });
+    writeJson(join(fixture, 'package-lock.json'), {
+      name: 'aidlc',
+      version: '1.9.0',
+      lockfileVersion: 3,
+      packages: { '': { name: 'aidlc', version: '1.9.0' } },
+    });
+    writeFileSync(join(fixture, 'CHANGELOG.md'), '# Changelog\n\n## [Unreleased]\n');
+
+    for (const flags of [[], ['--final']]) {
+      const checked = run('node', ['scripts/release.mjs', 'check', version, ...flags], {
+        cwd: fixture,
+      });
+      assert.equal(checked.status, 1, checked.stderr);
+      assert.match(checked.stderr, /ERROR: package-lock\.json root versions do not match/);
+      assert.match(checked.stderr, /ERROR: CHANGELOG\.md needs "## \[2\.0\.0\] - TBD"/);
+      assert.doesNotMatch(checked.stderr, /TypeError|invalid date|still has a TBD date/);
+    }
+  } finally {
+    rmSync(fixture, { recursive: true, force: true });
+  }
+});
+
 test('release preparation promotes preview metadata without losing changelog notes', () => {
   const fixture = mkdtempSync(join(tmpdir(), 'aidlc-release-'));
   mkdirSync(join(fixture, 'scripts'));
@@ -2146,7 +2175,8 @@ test('installer tracks an explicitly selected branch by immutable commit', () =>
 test('installer keeps Terraform providers in a plugin cache shared by its checkouts', () => {
   const repository = createReleaseRepository();
   const dir = mkdtempSync(join(tmpdir(), 'aidlc-plugin-cache-'));
-  const env = managedEnv(dir, repository);
+  // An empty value is unset for the installer, so an exported cache is ignored.
+  const env = { ...managedEnv(dir, repository), TF_PLUGIN_CACHE_DIR: '' };
   const installed = run('bash', [installer, 'install', '--ref', 'aidlc-v2'], { env });
   assert.equal(installed.status, 0, installed.stderr);
   assert.ok(
@@ -2165,7 +2195,7 @@ test('installer keeps Terraform providers in a plugin cache shared by its checko
       'bash',
       ['-c', `${helper}\nuse_terraform_plugin_cache\nprintf '%s' "$TF_PLUGIN_CACHE_DIR"`],
       {
-        env: { DATA_ROOT: join(dir, 'root'), ...extra },
+        env: { DATA_ROOT: join(dir, 'root'), TF_PLUGIN_CACHE_DIR: '', ...extra },
       },
     );
   assert.equal(exported({}).stdout, join(dir, 'root/terraform-plugin-cache'));

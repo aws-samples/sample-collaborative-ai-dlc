@@ -65,7 +65,7 @@ const getOAuthCredentials = async (secretsClient, secretName, providerLabel) => 
   ) {
     throw new OAuthNotConfiguredError();
   }
-  return { client_id, client_secret };
+  return { client_id, client_secret, ...(parsed.tenant && { tenant: parsed.tenant }) };
 };
 
 /**

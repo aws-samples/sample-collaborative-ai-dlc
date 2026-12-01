@@ -21,7 +21,9 @@
     "@aws-sdk/credential-providers": "^3.1133.0",
     "@aws-sdk/lib-dynamodb": "^3.1133.0",
     "@cedar-policy/cedar-wasm": "4.14.0",
+    "@mixmark-io/domino": "2.2.0",
     "gremlin": "^3.8.1",
-    "gremlin-aws-sigv4": "^3.6.1"
+    "gremlin-aws-sigv4": "^3.6.1",
+    "turndown": "7.2.5"
   }
 }

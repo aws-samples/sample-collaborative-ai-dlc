@@ -8,8 +8,15 @@ import { PutCommand, UpdateCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
 import { Logger } from '@aws-lambda-powertools/logger';
 import { ddb, cardinality, order, __, P, locksTable, readStateTable } from './clients.js';
 import { isHumanTaskAnswerStatus } from '../shared/v2-process-keys.js';
+import { legacySingleQuestionThreads } from '../shared/question-discussion.js';
 import { MESSAGE_GUARD_COMPLETE_SECONDS } from './constants.js';
-import { getVal, mapDiscussion, nowSeconds, isConditionalCheckFailed } from './mappers.js';
+import {
+  getVal,
+  mapDiscussion,
+  nowSeconds,
+  isConditionalCheckFailed,
+  parseJsonArray,
+} from './mappers.js';
 
 const logger = new Logger({ persistentKeys: { component: 'discussions' } });
 
@@ -121,20 +128,11 @@ const anchorSteps = (t, scope, entityType, entityId) => {
 const anchorTraversal = (g, scope, entityType, entityId) =>
   anchorSteps(g.V(), scope, entityType, entityId);
 
-export const findDiscussionByAnchor = async (
-  g,
-  anchorLabel,
-  entityId,
-  entityType,
-  scope = null,
-) => {
-  const r = await anchorTraversal(g, scope, entityType, entityId)
-    .in_('DISCUSSES')
-    .hasLabel('Discussion')
-    .has('entity_type', entityType)
-    .has('entity_id', entityId)
+const firstDiscussion = async (threads) => {
+  const r = await threads
     .order()
     .by('created_at', order.asc)
+    .by('id', order.asc)
     .limit(1)
     .project('props', 'messageCount')
     .by(__.valueMap())
@@ -142,6 +140,23 @@ export const findDiscussionByAnchor = async (
     .next();
   if (r.done || !r.value) return null;
   return mapDiscussion(r.value.get('props'), r.value.get('messageCount'));
+};
+
+export const findDiscussionByAnchor = async (g, scope, entityType, entityId, questionIndex) => {
+  const threads = () =>
+    anchorTraversal(g, scope, entityType, entityId)
+      .in_('DISCUSSES')
+      .has('Discussion', 'entity_type', entityType)
+      .has('entity_id', entityId);
+  if (scope.kind !== 'intent' || entityType !== 'question') return firstDiscussion(threads());
+  if (questionIndex === undefined) return firstDiscussion(threads().hasNot('question_index'));
+  const indexed = await firstDiscussion(threads().has('question_index', questionIndex));
+  if (indexed || questionIndex !== 0) return indexed;
+  const singles = await legacySingleQuestionThreads(g, scope.rootId, [entityId]);
+  const single = singles.get(entityId);
+  if (!single) return null;
+  const thread = await firstDiscussion(threads().has('id', single.id));
+  return thread && { ...thread, questionIndex: 0, entityTitle: thread.entityTitle || single.title };
 };
 
 // Does the anchor (entityType, entityId) exist under this scope's root vertex?
@@ -158,14 +173,14 @@ export const anchorExistsInScope = async (g, scope, entityType, entityId) => {
   return anchorTraversal(g, scope, entityType, entityId).hasNext();
 };
 
-export const fetchAnchorTitle = async (
-  g,
-  anchorLabel,
-  entityId,
-  scope = null,
-  entityType = null,
-) => {
-  const r = await anchorTraversal(g, scope, entityType, entityId).valueMap('title', 'name').next();
+export const fetchAnchorTitle = async (g, scope, entityType, entityId, questionIndex) => {
+  const anchor = anchorTraversal(g, scope, entityType, entityId);
+  if (questionIndex !== undefined) {
+    const { value } = await anchor.values('questions').next();
+    const text = parseJsonArray(value)[questionIndex]?.text;
+    return typeof text === 'string' && text.trim() ? text : null;
+  }
+  const r = await anchor.valueMap('title', 'name').next();
   if (r.done || !r.value) return '';
   return getVal(r.value, 'title') || getVal(r.value, 'name') || '';
 };
@@ -213,14 +228,14 @@ export const ensureQuestionFromGate = async (g, intentId, gate) => {
 
 export const createDiscussionVertex = async (
   g,
-  { id, scope, entityType, entityId, entityTitle, createdAt, sub, displayName },
+  { id, scope, entityType, entityId, entityTitle, questionIndex, createdAt, sub, displayName },
 ) => {
   // The Discussion vertex carries the scope-root id under its scope-specific
   // property (sprint_id | intent_id) AND hangs off the root via HAS_DISCUSSION,
   // plus a DISCUSSES edge to the concrete anchor. Bind the root as 's', then
   // re-enter via anchorSteps to position on the anchor as 'a' — the SAME scoped
   // bind the reads use, so the DISCUSSES edge can never target the wrong vertex.
-  await anchorSteps(
+  const discussion = anchorSteps(
     g.V().has(scope.rootLabel, 'id', scope.rootId).as('s').V(),
     scope,
     entityType,
@@ -237,7 +252,9 @@ export const createDiscussionVertex = async (
     .property('created_at', createdAt)
     .property('created_by', sub)
     .property('created_by_name', displayName)
-    .property('last_message_at', createdAt)
+    .property('last_message_at', createdAt);
+  if (questionIndex !== undefined) discussion.property('question_index', questionIndex);
+  await discussion
     .as('d')
     .addE('HAS_DISCUSSION')
     .from_('s')

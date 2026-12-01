@@ -293,7 +293,7 @@ describe('strict delivery provider reads', () => {
       mock.restore();
     }
   });
-  it.each(['github', 'gitlab', 'bitbucket'])(
+  it.each(['github', 'gitlab', 'bitbucket', 'azure-devops'])(
     '%s lists only PRs whose source is this repository, not a same-named fork branch',
     async (name) => {
       const row = (number, own) =>
@@ -324,12 +324,25 @@ describe('strict delivery provider reads', () => {
             },
             destination: { branch: { name: 'develop' }, repository: { full_name: 'org/repo' } },
           },
+          'azure-devops': {
+            pullRequestId: number,
+            status: 'active',
+            sourceRefName: 'refs/heads/intent',
+            targetRefName: 'refs/heads/develop',
+            ...(own ? { description: 'Delivery' } : { forkSource: { repository: { id: 'fork' } } }),
+          },
         })[name];
       const rows = [row(1, false), row(2, true)];
-      const fetchImpl = async () => fetchResponse(name === 'bitbucket' ? { values: rows } : rows);
+      const fetchImpl = async (url) => {
+        if (name === 'azure-devops') {
+          const skip = Number(new URL(url).searchParams.get('$skip'));
+          return fetchResponse({ value: rows.slice(skip) });
+        }
+        return fetchResponse(name === 'bitbucket' ? { values: rows } : rows);
+      };
       const listed = await getProvider(name).listPullRequests(
         { token: 'test', fetchImpl },
-        'org/repo',
+        name === 'azure-devops' ? 'azure-devops:org/project/repo' : 'org/repo',
         { sourceBranch: 'intent' },
       );
       expect(listed.map((pr) => pr.number)).toEqual([2]);
