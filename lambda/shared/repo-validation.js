@@ -58,18 +58,46 @@ const repoCheckoutPath = (value) => {
 // or nested (one inside the other), or null. Distinct ids that cannot share a
 // directory on their own can still collide across providers (a GitLab group
 // named "codecommit"), so the whole batch is compared, not just CodeCommit.
+//
+// Each path is compared through maps keyed by its own directory and by every
+// parent directory, so the cost grows with the number of path segments rather
+// than with the square of the batch size. When several earlier repositories
+// collide with one url, the earliest is reported, as a pairwise scan would.
+const parentDirs = (rel) => {
+  const parents = [];
+  for (let i = rel.indexOf('/'); i !== -1; i = rel.indexOf('/', i + 1)) {
+    parents.push(rel.slice(0, i));
+  }
+  return parents;
+};
+
 const findCheckoutPathCollision = (urls = []) => {
-  const seen = [];
+  // Directory -> earliest repository checked out exactly there.
+  const byDir = new Map();
+  // Directory -> earliest repository checked out somewhere below it.
+  const byParentDir = new Map();
+  let index = 0;
   for (const url of urls) {
     const rel = repoCheckoutPath(url);
     if (typeof rel !== 'string') continue;
-    for (const prior of seen) {
-      if (prior.url === url) continue;
-      if (prior.rel === rel || rel.startsWith(`${prior.rel}/`) || prior.rel.startsWith(`${rel}/`)) {
-        return { first: prior.url, second: url };
+    const parents = parentDirs(rel);
+    let earliest = null;
+    const consider = (prior) => {
+      if (prior && prior.url !== url && (!earliest || prior.index < earliest.index)) {
+        earliest = prior;
       }
+    };
+    consider(byDir.get(rel));
+    consider(byParentDir.get(rel));
+    for (const parent of parents) consider(byDir.get(parent));
+    if (earliest) return { first: earliest.url, second: url };
+
+    const entry = { url, index };
+    index += 1;
+    if (!byDir.has(rel)) byDir.set(rel, entry);
+    for (const parent of parents) {
+      if (!byParentDir.has(parent)) byParentDir.set(parent, entry);
     }
-    seen.push({ url, rel });
   }
   return null;
 };
