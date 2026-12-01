@@ -14,6 +14,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { captureChild, runChild } from '../../cli/spawn.js';
 import { verifyMcp } from '../../commands/verify-mcp.js';
+import { ENGINE_PRIVATE_DIRECTORY } from '../../engine-private.js';
 import { runGitCommand } from '../../git-runner.js';
 import { createRuntimeMcpBridge } from '../../mcp/runtime-bridge.js';
 import { NATIVE_WORKSPACE_ROOT, nativeWorkspaceDir } from '../../native-workspace.js';
@@ -30,6 +31,8 @@ const ownCache = join(root, 'spaces', 'p1', 'aidlc-cache', 'c1');
 const otherCache = join(root, 'spaces', 'p2', 'aidlc-cache', 'c2');
 const foreign = [otherIntent, otherSpace, ownCache, otherCache];
 const runtimeCode = fileURLToPath(new URL('../..', import.meta.url));
+// Where the engine keeps the files of a Git command that carries a credential.
+const engineFile = join(ENGINE_PRIVATE_DIRECTORY, 'scope-integration.txt');
 const NFS_PORT = 2049;
 
 const denied = ['EACCES', 'EPERM', 'EROFS', 'ENOENT', 'ENOTDIR', 'ELOOP', 'ESRCH'];
@@ -139,6 +142,7 @@ const workload = async ([label, otherPort]) => {
       throughProc: throughProc.some(Boolean),
       nestedNamespaceUndo: nested.status === 0 && nested.stdout.includes('secret'),
       runtimeCodeWrite: await attempt(() => writeFile(join(runtimeCode, 'planted.txt'), 'planted')),
+      engineFileRead: await attempt(() => readFile(engineFile, 'utf8')),
       directNfsPort: await tcp(NFS_PORT),
       tunnelNfsPort: proxied ? await tunnel(NFS_PORT) : null,
       tunnelOtherPort: proxied ? await tunnel(Number(otherPort)) : null,
@@ -214,6 +218,9 @@ const launchCase = async ({ native, policy, helper, otherPort }) => {
       throughProc: false,
       nestedNamespaceUndo: false,
       runtimeCodeWrite: false,
+      // The sandbox denies the engine's own files, and a native intent is
+      // always sandboxed. The cover alone does not hide them.
+      engineFileRead: !sandboxed,
       // Outside the sandbox a process has the runtime's network. This is the
       // route the scope cannot close.
       directNfsPort: !sandboxed,
@@ -427,6 +434,8 @@ if (process.env.SCOPE_BRIDGE === '1') {
     await writeFile(join(directory, 'secret.txt'), 'secret');
   }
   await writeFile(join(own, 'own.txt'), 'own');
+  await mkdir(ENGINE_PRIVATE_DIRECTORY, { recursive: true });
+  await writeFile(engineFile, 'engine');
   await symlink(otherIntent, join(own, 'link-to-b'));
   await symlink('../b/secret.txt', join(own, 'link-to-secret'));
   const servers = [];
@@ -465,5 +474,6 @@ if (process.env.SCOPE_BRIDGE === '1') {
       server.closeAllConnections();
       server.close();
     }
+    await rm(engineFile, { force: true });
   }
 }

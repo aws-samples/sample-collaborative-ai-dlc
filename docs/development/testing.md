@@ -486,6 +486,7 @@ starter configuration and with restrictive settings:
 | Remove the cover from a nested user and mount namespace | Blocked                           | Blocked                            |
 | Write to the storage root                               | Blocked                           | Blocked                            |
 | Write to the runtime's own code                         | Blocked                           | Blocked                            |
+| Read the engine credential directory                    | Succeeds with sandboxing disabled | Blocked                            |
 | Direct connection to port 2049 of the test server       | Succeeds with sandboxing disabled | Blocked                            |
 | Tunnel to port 2049 through the sandbox proxy           | Blocked when sandboxed            | Blocked                            |
 | Tunnel to another port through the sandbox proxy        | Follows the sandbox policy        | Follows the sandbox policy         |
