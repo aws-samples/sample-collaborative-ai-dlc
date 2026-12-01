@@ -700,6 +700,31 @@ Changing an allowlist or `instances_workspace_gib`
 produces a new capacity provider on the next runtime creation; runtimes
 created earlier keep the provider they were built with.
 
+**Accounts with restrictive IAM or EBS key policies.** By default the
+capacity providers launch instances with AgentCore's default instance role
+(`AmazonBedrockAgentCoreCapacityProviderDefaultInstanceRole`) and create the
+workspace volumes under the account's EBS encryption default. Two optional
+settings cover accounts where either doesn't work:
+
+```hcl
+# Create the instance role and profile under iam_role_path, with
+# iam_permissions_boundary_arn, and launch with them. For accounts whose
+# policies deny creating roles outside a set path.
+instances_managed_instance_profile = true
+
+# Encrypt workspace volumes with this key and let the capacity provider
+# operator role use it. Needed when the account's default EBS key is customer
+# managed, because the operator role creates the volumes.
+instances_volume_kms_key_arn = "arn:aws:kms:<region>:<account-id>:key/<key-id>"
+```
+
+The instance role gets the AWS managed
+`BedrockAgentCoreRuntimeInstancesInstanceRolePolicy`, as the default role
+does. The key's policy must let IAM policies in the account grant its use (the
+default key policy does). Like any other change to the capacity provider
+configuration, setting either produces new capacity providers on the next
+runtime creation.
+
 **Build admission.** Every new image build of an existing environment —
 **Build**, **Retry**, **Rebuild** and the bulk rebuild — is checked against
 the same capability matrix before anything is created: if the environment's

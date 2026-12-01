@@ -192,3 +192,84 @@ run "control_reads_only_the_core_image_scan" {
     error_message = "The control lambda may read scan findings only from the core image repository."
   }
 }
+
+run "instances_defaults_use_the_account_defaults" {
+  command = plan
+
+  module {
+    source = "./modules/compute/managed-environments"
+  }
+
+  variables {
+    instances_compute_enabled = true
+  }
+
+  assert {
+    condition = alltrue([
+      length(aws_iam_role.instances_instance) == 0,
+      length(aws_iam_instance_profile.instances) == 0,
+      length(aws_iam_role_policy.instances_operator) == 0,
+    ])
+    error_message = "Without the options, Instances keeps AgentCore's default instance role and the account's EBS default."
+  }
+}
+
+run "instances_managed_instance_profile_and_volume_key" {
+  command = plan
+
+  module {
+    source = "./modules/compute/managed-environments"
+  }
+
+  variables {
+    instances_compute_enabled          = true
+    instances_managed_instance_profile = true
+    instances_volume_kms_key_arn       = "arn:aws:kms:us-east-1:123456789012:key/11111111-2222-3333-4444-555555555555"
+    iam_role_path                      = "/product/"
+  }
+
+  override_resource {
+    target          = aws_iam_instance_profile.instances[0]
+    override_during = plan
+    values          = { arn = "arn:aws:iam::123456789012:instance-profile/product/test-instances-instance-test" }
+  }
+
+  assert {
+    condition     = aws_iam_role.instances_instance[0].path == "/product/" && aws_iam_instance_profile.instances[0].path == "/product/"
+    error_message = "The instance role and profile must use iam_role_path."
+  }
+
+  assert {
+    condition     = jsondecode(aws_iam_role.instances_instance[0].assume_role_policy).Statement[0].Principal.Service == "ec2.amazonaws.com"
+    error_message = "The instance role must be assumable by EC2."
+  }
+
+  assert {
+    condition     = aws_iam_role_policy_attachment.instances_instance[0].policy_arn == "arn:aws:iam::aws:policy/BedrockAgentCoreRuntimeInstancesInstanceRolePolicy"
+    error_message = "The instance role carries AgentCore's instance role policy."
+  }
+
+  assert {
+    condition = anytrue([
+      for s in jsondecode(aws_iam_role_policy.instances_operator[0].policy).Statement :
+      contains(s.Action, "kms:CreateGrant") && s.Resource == var.instances_volume_kms_key_arn && s.Condition.Bool["kms:GrantIsForAWSResource"] == "true"
+    ])
+    error_message = "The operator role may create grants on the volume key for AWS resources only."
+  }
+
+  assert {
+    condition = anytrue([
+      for s in jsondecode(aws_iam_role_policy.instances_operator[0].policy).Statement :
+      contains(s.Action, "kms:GenerateDataKeyWithoutPlaintext") && s.Resource == var.instances_volume_kms_key_arn
+    ])
+    error_message = "The operator role may use the volume key to create encrypted volumes."
+  }
+
+  assert {
+    condition = anytrue([
+      for s in jsondecode(aws_iam_role_policy.status_instances[0].policy).Statement :
+      contains(s.Action, "kms:DescribeKey") && s.Resource == var.instances_volume_kms_key_arn
+    ])
+    error_message = "CreateCapacityProvider's caller must be able to describe the volume key."
+  }
+}

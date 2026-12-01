@@ -942,6 +942,8 @@ module "managed_environments" {
   instances_allowed_instance_types       = var.instances_allowed_instance_types
   instances_allowed_instance_types_arm64 = var.instances_allowed_instance_types_arm64
   instances_workspace_gib                = var.instances_workspace_gib
+  instances_managed_instance_profile     = var.instances_managed_instance_profile
+  instances_volume_kms_key_arn           = var.instances_volume_kms_key_arn
 
   tags = {
     Environment = var.environment

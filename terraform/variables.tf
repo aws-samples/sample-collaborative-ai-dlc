@@ -498,6 +498,23 @@ variable "instances_workspace_gib" {
   }
 }
 
+variable "instances_managed_instance_profile" {
+  description = "Create the AgentCore Instances instance role and profile under iam_role_path (with iam_permissions_boundary_arn) and launch with them, instead of AgentCore's default AmazonBedrockAgentCoreCapacityProviderDefaultInstanceRole. For accounts whose policies deny creating roles outside a set path. Changing it produces new capacity providers; existing runtimes keep theirs."
+  type        = bool
+  default     = false
+}
+
+variable "instances_volume_kms_key_arn" {
+  description = "KMS key ARN to encrypt AgentCore Instances workspace volumes with. The capacity provider operator role is granted use of it, which EBS needs when the account's default EBS key is customer managed. Empty uses the account's EBS encryption default. Changing it produces new capacity providers; existing runtimes keep theirs."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.instances_volume_kms_key_arn == "" || can(regex("^arn:aws[a-zA-Z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/[A-Za-z0-9-]+$", var.instances_volume_kms_key_arn))
+    error_message = "instances_volume_kms_key_arn must be empty or a KMS key ARN (not an alias)."
+  }
+}
+
 variable "extra_tags" {
   description = "Additional tags applied to every resource through the providers' default_tags (e.g. organisation-mandated cost allocation, backup or compliance tags). Environment and Project always win."
   type        = map(string)

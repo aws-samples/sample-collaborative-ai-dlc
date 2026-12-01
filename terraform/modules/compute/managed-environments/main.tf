@@ -37,13 +37,15 @@ locals {
   # feature is enabled (empty = not configured); the allowlists always pass
   # through as configured (an empty list disables that architecture).
   instances_compute_environment = {
-    MANAGED_INSTANCES_OPERATOR_ROLE_ARN   = var.instances_compute_enabled ? aws_iam_role.instances_operator.arn : ""
-    MANAGED_INSTANCES_SUBNETS             = jsonencode(var.instances_compute_enabled ? var.runtime_subnet_ids : [])
-    MANAGED_INSTANCES_SECURITY_GROUPS     = jsonencode(var.instances_compute_enabled ? var.runtime_security_group_ids : [])
-    MANAGED_INSTANCES_ALLOWED_TYPES       = jsonencode(var.instances_allowed_instance_types)
-    MANAGED_INSTANCES_ALLOWED_TYPES_ARM64 = jsonencode(var.instances_allowed_instance_types_arm64)
-    MANAGED_INSTANCES_WORKSPACE_GIB       = tostring(var.instances_workspace_gib)
-    MANAGED_INSTANCES_CP_NAME_PREFIX      = replace("${var.project_name}_${var.environment}", "-", "_")
+    MANAGED_INSTANCES_OPERATOR_ROLE_ARN    = var.instances_compute_enabled ? aws_iam_role.instances_operator.arn : ""
+    MANAGED_INSTANCES_SUBNETS              = jsonencode(var.instances_compute_enabled ? var.runtime_subnet_ids : [])
+    MANAGED_INSTANCES_SECURITY_GROUPS      = jsonencode(var.instances_compute_enabled ? var.runtime_security_group_ids : [])
+    MANAGED_INSTANCES_ALLOWED_TYPES        = jsonencode(var.instances_allowed_instance_types)
+    MANAGED_INSTANCES_ALLOWED_TYPES_ARM64  = jsonencode(var.instances_allowed_instance_types_arm64)
+    MANAGED_INSTANCES_WORKSPACE_GIB        = tostring(var.instances_workspace_gib)
+    MANAGED_INSTANCES_CP_NAME_PREFIX       = replace("${var.project_name}_${var.environment}", "-", "_")
+    MANAGED_INSTANCES_INSTANCE_PROFILE_ARN = local.instances_instance_profile ? aws_iam_instance_profile.instances[0].arn : ""
+    MANAGED_INSTANCES_VOLUME_KMS_KEY_ARN   = local.instances_volume_kms ? var.instances_volume_kms_key_arn : ""
   }
 }
 
@@ -490,6 +492,95 @@ resource "aws_iam_role_policy_attachment" "instances_operator" {
   policy_arn = "arn:${local.partition}:iam::aws:policy/BedrockAgentCoreRuntimeInstancesOperatorRolePolicy"
 }
 
+# Optional, for accounts where the default instance role can't be created or
+# the account's EBS key needs explicit grants (both off by default):
+#   - instances_managed_instance_profile: the platform creates the instance
+#     role and profile, under iam_role_path and with the boundary, instead of
+#     AgentCore's default AmazonBedrockAgentCoreCapacityProviderDefaultInstanceRole.
+#   - instances_volume_kms_key_arn: workspace volumes are encrypted with this
+#     key, and the operator role, which creates them, may use it.
+locals {
+  instances_instance_profile = var.instances_compute_enabled && var.instances_managed_instance_profile
+  instances_volume_kms       = var.instances_compute_enabled && var.instances_volume_kms_key_arn != ""
+}
+
+resource "aws_iam_role" "instances_instance" {
+  count = local.instances_instance_profile ? 1 : 0
+
+  path                 = var.iam_role_path
+  permissions_boundary = var.iam_permissions_boundary_arn == "" ? null : var.iam_permissions_boundary_arn
+  name                 = "${var.project_name}-instances-instance-${var.environment}"
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Action    = "sts:AssumeRole"
+      Principal = { Service = "ec2.${local.dns_suffix}" }
+    }]
+  })
+  tags = var.tags
+}
+
+resource "aws_iam_role_policy_attachment" "instances_instance" {
+  count = local.instances_instance_profile ? 1 : 0
+
+  role       = aws_iam_role.instances_instance[0].name
+  policy_arn = "arn:${local.partition}:iam::aws:policy/BedrockAgentCoreRuntimeInstancesInstanceRolePolicy"
+}
+
+resource "aws_iam_instance_profile" "instances" {
+  count = local.instances_instance_profile ? 1 : 0
+
+  name = "${var.project_name}-instances-instance-${var.environment}"
+  path = var.iam_role_path
+  role = aws_iam_role.instances_instance[0].name
+  tags = var.tags
+}
+
+# The managed operator policy only passes AgentCore's default instance role and
+# has no KMS permissions.
+resource "aws_iam_role_policy" "instances_operator" {
+  count = local.instances_instance_profile || local.instances_volume_kms ? 1 : 0
+
+  name = "managed-environment-instances-operator"
+  role = aws_iam_role.instances_operator.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = concat(
+      [for s in [{
+        Effect   = "Allow"
+        Action   = ["iam:PassRole"]
+        Resource = one(aws_iam_role.instances_instance[*].arn)
+        Condition = {
+          StringLike = { "iam:PassedToService" = "ec2.*" }
+        }
+      }] : s if local.instances_instance_profile],
+      [for s in [
+        {
+          # What EBS needs to create and attach volumes encrypted with the key.
+          Effect = "Allow"
+          Action = [
+            "kms:Decrypt",
+            "kms:DescribeKey",
+            "kms:GenerateDataKeyWithoutPlaintext",
+            "kms:ReEncrypt*",
+          ]
+          Resource = var.instances_volume_kms_key_arn
+        },
+        {
+          Effect   = "Allow"
+          Action   = ["kms:CreateGrant"]
+          Resource = var.instances_volume_kms_key_arn
+          Condition = {
+            Bool = { "kms:GrantIsForAWSResource" = "true" }
+          }
+        },
+      ] : s if local.instances_volume_kms],
+    )
+  })
+}
+
 resource "aws_iam_role_policy" "status_instances" {
   count = var.instances_compute_enabled ? 1 : 0
 
@@ -498,7 +589,7 @@ resource "aws_iam_role_policy" "status_instances" {
 
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
+    Statement = concat([
       {
         Effect = "Allow"
         Action = [
@@ -537,7 +628,21 @@ resource "aws_iam_role_policy" "status_instances" {
           }
         }
       },
-    ]
+      ],
+      # CreateCapacityProvider validates the volume key with kms:DescribeKey,
+      # as the caller.
+      [for s in [{
+        Effect   = "Allow"
+        Action   = ["kms:DescribeKey"]
+        Resource = var.instances_volume_kms_key_arn
+      }] : s if local.instances_volume_kms],
+      # Naming an instance profile on the provider passes its role.
+      [for s in [{
+        Effect   = "Allow"
+        Action   = ["iam:GetInstanceProfile", "iam:PassRole"]
+        Resource = concat(aws_iam_instance_profile.instances[*].arn, aws_iam_role.instances_instance[*].arn)
+      }] : s if local.instances_instance_profile],
+    )
   })
 }
 
