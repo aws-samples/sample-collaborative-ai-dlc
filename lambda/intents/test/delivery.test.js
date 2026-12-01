@@ -197,9 +197,9 @@ it('enforces authentication, membership, project scope, and recovery roles', asy
       )
     ).statusCode,
   ).toBe(403);
-  await seedMembership(projectId, userId, 'member');
+  await seedMembership(projectId, userId, 'viewer');
   expect((await request({ preview: true })).statusCode).toBe(403);
-  await seedMembership(projectId, userId, 'admin');
+  await seedMembership(projectId, userId, 'member');
   expect((await request({ preview: true })).statusCode).toBe(200);
   expect(
     (await request({ preview: true }, { pathParameters: { projectId, intentId: 'foreign' } }))

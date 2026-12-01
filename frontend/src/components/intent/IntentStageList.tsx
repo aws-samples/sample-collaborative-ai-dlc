@@ -1,3 +1,4 @@
+import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
 import { useEffect, useMemo, useState } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
@@ -238,12 +239,15 @@ function StageRow({
   hideUnitBadge?: boolean;
 }) {
   const { detail, rewindIntent, mayControlStage } = useIntent();
+  const { readOnly } = useSpacePermissions();
   useTick(row.state === 'RUNNING');
   const duration = formatDuration(row.startedAt, row.state === 'RUNNING' ? null : row.completedAt);
   // One-click retry on a failed stage, right in the list: same reset+relaunch
   // as a guidance-less rewind (this stage and everything after re-run).
+  // Any writer may retry a FAILED run (recovery); otherwise retry is a
+  // stage decision.
   const canRetry =
-    mayControlStage(row.stageId) &&
+    (mayControlStage(row.stageId) || (!readOnly && detail?.intent.status === 'FAILED')) &&
     row.planned &&
     row.state === 'FAILED' &&
     RETRYABLE_STATUSES.has(detail?.intent.status ?? '');

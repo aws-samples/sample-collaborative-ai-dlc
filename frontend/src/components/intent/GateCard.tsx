@@ -57,10 +57,14 @@ export function GateCard({ gate, projectId, intentId, userName, onAnswer }: Gate
   const permission = gateAccess(gate);
   const readOnly = spaceReadOnly || !permission.access?.decide;
   const cannotEdit = spaceReadOnly || !permission.access?.edit;
+  // Recovery: any writer may choose Retry on the engine's failed-unit
+  // questions; every other option keeps its decision permission.
+  const recoveryRetry = (option: string) =>
+    option === 'retry' && gate.humanTaskId.startsWith('eg-') && !spaceReadOnly;
   const optionDisabled = (option: string) =>
     ['override-and-approve', 'grant-autonomy', 'autonomous'].includes(option)
       ? role !== 'owner'
-      : readOnly;
+      : readOnly && !recoveryRetry(option);
   const notice = <StagePermissionNotice {...permission} />;
   // Shared graph cache: lets references such as FR2.4 or dec-session-tokens in a question
   // link to the matching artifact or derived-item preview.

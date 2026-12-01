@@ -364,6 +364,42 @@ describe('IntentView', () => {
     expect(rewind).not.toHaveBeenCalled();
   });
 
+  it('lets a member without decision rights retry a failed stage', async () => {
+    projectCacheMock.role = 'member';
+    getResponsibilities.mockResolvedValue({
+      stages: [
+        {
+          stageId: 'units-generation',
+          stageInstanceId: 'si-units',
+          access: { decide: false, edit: false },
+        },
+      ],
+      unattributedAccess: { decide: false, edit: false },
+    });
+    compiled.mockResolvedValue({
+      graph: { nodes: [{ stageId: 'units-generation', phasePath: '01', order: 0 }], edges: [] },
+    });
+    get.mockResolvedValue({
+      ...baseDetail({ status: 'FAILED', currentStage: 'units-generation' }),
+      stages: [
+        {
+          stageInstanceId: 'si-units',
+          stageId: 'units-generation',
+          state: 'FAILED',
+          phase: 'inception',
+        },
+      ],
+    });
+    rewind.mockResolvedValue({});
+
+    renderAt();
+
+    const retry = await screen.findByRole('button', { name: 'Retry Units Generation' });
+    expect(retry).toBeEnabled();
+    await userEvent.click(retry);
+    expect(rewind).toHaveBeenCalled();
+  });
+
   it('restarts the workflow when a failed run has no failed stage row', async () => {
     get.mockResolvedValue(
       baseDetail({
@@ -2555,6 +2591,17 @@ describe('IntentView — resume after a failed gate callback', () => {
     expect(
       await screen.findByText('Your answer was saved but the run did not continue'),
     ).toBeInTheDocument();
+  });
+
+  it('lets a member without decision rights resume a saved answer', async () => {
+    projectCacheMock.role = 'member';
+    get.mockResolvedValue({
+      ...baseDetail({ status: 'WAITING', pendingHumanTaskId: 'h1', resumeRequired: marker }),
+      gates: [answered()],
+    });
+    renderAt();
+
+    expect(await screen.findByRole('button', { name: 'Resume run' })).toBeEnabled();
   });
 
   it('does not offer it once the intent is no longer waiting', async () => {

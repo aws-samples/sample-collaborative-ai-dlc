@@ -3285,7 +3285,16 @@ const handleGateAnswer = async ({
   )
     return response(400, { error: 'This gate did not offer that option' });
   if (ownerDecision && role !== 'owner') throw stageForbidden();
-  if (!ownerDecision || steeringMessage) {
+  // Recovery: any writer may choose plain Retry on the engine's failed-unit
+  // questions (section halt, unit lane retry). Every other choice keeps its
+  // decision permission.
+  const recoveryRetry =
+    !steeringMessage &&
+    gate.humanTaskId?.startsWith('eg-') &&
+    Array.isArray(gate.options) &&
+    gate.options.includes('retry') &&
+    parseChoice(data.answer, gate.options) === 'retry';
+  if ((!ownerDecision || steeringMessage) && !recoveryRetry) {
     if (
       !(await mayActOnGate({
         meta,
@@ -3462,7 +3471,7 @@ const handleGateAnswer = async ({
 // a retried request is harmless. An expired callback runs the same repair the
 // answer path runs, which lands the intent in FAILED — recoverable by the
 // existing rewind API — instead of leaving it parked forever.
-const handleResumeIntent = async ({ event, projectId, intentId, response, role }) => {
+const handleResumeIntent = async ({ event, projectId, intentId, response }) => {
   const meta = await store.getExecution(intentId);
   if (!meta || meta.projectId !== projectId) {
     return response(404, { error: 'Intent not found' });
@@ -3494,18 +3503,10 @@ const handleResumeIntent = async ({ event, projectId, intentId, response, role }
         callbackId: gate.callbackId,
       }) ?? Promise.resolve()
     ).catch((markErr) => logger.error('Gate callback consumption marker write failed', markErr));
-  const allowed = [];
-  for (const gate of owed) {
-    if (
-      role === 'owner' ||
-      (await mayActOnGate({ meta, intentId, gate, userId: responder.sub, role, action: 'decide' }))
-    )
-      allowed.push(gate);
-  }
-  if (owed.length && !allowed.length) throw stageForbidden();
+  // Recovery: re-sending an already saved answer needs no decision permission.
   let resumed = 0;
   let retryable = null;
-  for (const gate of allowed) {
+  for (const gate of owed) {
     try {
       await resumeDurableCallback(gate.callbackId, gate.answer ?? null);
     } catch (err) {
@@ -3556,9 +3557,7 @@ const handleResumeIntent = async ({ event, projectId, intentId, response, role }
   // The marker is cleared once nothing it could stand for is still owed;
   // the conditional write keeps a marker a concurrent answer just set.
   const current =
-    marker &&
-    !retryable &&
-    !owed.some((gate) => gate.humanTaskId === marker.humanTaskId && !allowed.includes(gate))
+    marker && !retryable
       ? await store
           .updateExecution({
             executionId: intentId,
@@ -3668,7 +3667,7 @@ const validationIntentDenied = (event, meta, response) => {
   return denied ? response(denied.statusCode, { error: denied.error, code: denied.code }) : null;
 };
 
-const handleStartIntent = async ({ event, body, projectId, intentId, sub, g, response, role }) => {
+const handleStartIntent = async ({ event, body, projectId, intentId, sub, g, response }) => {
   const meta = await store.getExecution(intentId, { consistentRead: true });
   if (!meta || meta.projectId !== projectId) {
     return response(404, { error: 'Intent not found' });
@@ -3762,14 +3761,6 @@ const handleStartIntent = async ({ event, body, projectId, intentId, sub, g, res
       });
     }
     skipOverride = normalized; // null clears, array replaces
-  }
-  if (
-    meta.status === 'FAILED' &&
-    meta.currentStage &&
-    role !== 'owner' &&
-    (await enforceStageRoles(projectId))
-  ) {
-    await requireStageIds(event, meta, [meta.currentStage]);
   }
   if (skipOverride !== undefined || gridOverride !== undefined) {
     const effectiveGrid = gridOverride !== undefined ? gridOverride : meta.composedGrid;
@@ -5119,9 +5110,7 @@ const handleDeriveIntent = async ({ event, projectId, intentId, response }) => {
 // POST /projects/{projectId}/intents/{intentId}/delivery
 // Publication recovery is independent of stage recovery and always scoped
 // to the current run. Preview performs reads only, including old executions.
-const handleRetryDelivery = async ({ g, body, projectId, intentId, sub, auth, response }) => {
-  if (auth.role !== 'owner')
-    return response(403, { error: 'Only project owners can retry opening pull requests' });
+const handleRetryDelivery = async ({ g, body, projectId, intentId, sub, response }) => {
   const records = await store.getExecutionRecords(intentId, {
     includeOutputs: false,
     consistentRead: true,
@@ -5202,10 +5191,7 @@ const handleRetryDelivery = async ({ g, body, projectId, intentId, sub, auth, re
 // dependents remain pending, and every active lane in the affected section
 // is replayed from the section start so a sibling that consumed the wrong
 // gate answer cannot be integrated.
-const handleRepairIntent = async ({ event, projectId, intentId, auth, g, response }) => {
-  if (auth.role !== 'owner') {
-    return response(403, { error: 'Only project owners can repair intents' });
-  }
+const handleRepairIntent = async ({ event, projectId, intentId, g, response }) => {
   const meta = await store.getExecution(intentId, { consistentRead: true });
   if (!meta || meta.projectId !== projectId) {
     return response(404, { error: 'Intent not found' });
@@ -5892,7 +5878,10 @@ const handleRewindIntent = async ({ event, body, projectId, intentId, g, respons
       }
     }
   }
-  if (role !== 'owner' && (await enforceStageRoles(projectId)))
+  // Recovery: any writer may retry a FAILED run without guidance. Guidance,
+  // un-skipping a stage and rewinding healthy work keep decision permission.
+  const recoveryRetry = meta.status === 'FAILED' && !guidance && !unskipping;
+  if (!recoveryRetry && role !== 'owner' && (await enforceStageRoles(projectId)))
     await requireStageIds(event, meta, [fromStageId]);
   const resetStages = stages.slice(idx);
   // Per-unit instance expansion (docs/v2-parallel.md WP4): a `forEach:
@@ -7914,7 +7903,7 @@ export const handler = async (event, context) => {
     }
 
     if (intentId && !humanTaskId && httpMethod === 'POST' && path?.endsWith('/resume')) {
-      return await handleResumeIntent({ event, projectId, intentId, response, role: auth.role });
+      return await handleResumeIntent({ event, projectId, intentId, response });
     }
 
     if (intentId && humanTaskId && httpMethod === 'POST' && path?.endsWith('/revise')) {
@@ -7939,7 +7928,6 @@ export const handler = async (event, context) => {
         sub,
         g,
         response,
-        role: auth.role,
       });
     }
 
@@ -8003,11 +7991,11 @@ export const handler = async (event, context) => {
     }
 
     if (intentId && httpMethod === 'POST' && path?.endsWith('/delivery')) {
-      return await handleRetryDelivery({ g, body, projectId, intentId, sub, auth, response });
+      return await handleRetryDelivery({ g, body, projectId, intentId, sub, response });
     }
 
     if (intentId && httpMethod === 'POST' && path?.endsWith('/repair')) {
-      return await handleRepairIntent({ event, projectId, intentId, auth, g, response });
+      return await handleRepairIntent({ event, projectId, intentId, g, response });
     }
 
     if (intentId && httpMethod === 'POST' && path?.endsWith('/rewind')) {

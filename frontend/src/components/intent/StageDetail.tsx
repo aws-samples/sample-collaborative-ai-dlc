@@ -1,3 +1,4 @@
+import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
 import { useMemo, useState } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -48,6 +49,7 @@ export function StageDetail({ row }: { row: IntentStageRow }) {
     rewindIntent,
     mayControlStage,
   } = useIntent();
+  const { readOnly } = useSpacePermissions();
   useTick(row.state === 'RUNNING' || row.state === 'WAITING_FOR_HUMAN');
 
   // Rewind form state: guidance is OPTIONAL — with it this is a corrective
@@ -65,7 +67,15 @@ export function StageDetail({ row }: { row: IntentStageRow }) {
     row.state !== 'SKIPPED';
   // One-click retry for a FAILED stage: same reset + relaunch as a rewind,
   // no guidance — the fastest path out of a transient failure.
-  const canRetry = canRewind && row.state === 'FAILED';
+  // Any writer may retry a FAILED run (recovery); otherwise retry is a
+  // stage decision.
+  const canRetry =
+    row.state === 'FAILED' &&
+    (canRewind ||
+      (!readOnly &&
+        row.planned &&
+        detail?.intent.status === 'FAILED' &&
+        REWINDABLE_STATUSES.has(detail.intent.status)));
   const [retrying, setRetrying] = useState(false);
 
   const handleRewind = async () => {
