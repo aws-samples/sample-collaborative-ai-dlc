@@ -7,12 +7,16 @@ on:
       - aidlc-v2
     paths:
       - 'frontend/**'
+      # Loaded by a frontend registry parity test.
+      - 'lambda/shared/metric-classification.js'
       - 'package.json'
       - 'package-lock.json'
       - '.github/workflows/frontend.yml'
   pull_request:
     paths:
       - 'frontend/**'
+      # Loaded by a frontend registry parity test.
+      - 'lambda/shared/metric-classification.js'
       - 'package.json'
       - 'package-lock.json'
       - '.github/workflows/frontend.yml'
