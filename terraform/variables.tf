@@ -403,6 +403,12 @@ variable "app_domain_aliases" {
   }
 }
 
+variable "cors_allow_localhost" {
+  description = "Include http://localhost:5173 in the CORS allowlist of the API and the artifacts bucket so the frontend dev server (npm run dev) can call a deployed stack. Defaults to true to keep existing deployments unchanged; false is recommended in production, where nothing needs local frontend development."
+  type        = bool
+  default     = true
+}
+
 variable "acm_certificate_arn" {
   description = "ARN of an existing ACM certificate in us-east-1 covering app_domain and app_domain_aliases. Use this when certificates are managed centrally, imported, or issued from a private CA. Leave empty to have Terraform request and DNS-validate one, which requires route53_zone_id."
   type        = string
