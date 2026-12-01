@@ -57,10 +57,14 @@ export function GateCard({ gate, projectId, intentId, userName, onAnswer }: Gate
   const permission = gateAccess(gate);
   const readOnly = spaceReadOnly || !permission.access?.decide;
   const cannotEdit = spaceReadOnly || !permission.access?.edit;
+  // Recovery: any writer may choose Retry on the engine's failed-unit
+  // questions; every other option keeps its decision permission.
+  const recoveryRetry = (option: string) =>
+    option === 'retry' && gate.humanTaskId.startsWith('eg-') && !spaceReadOnly;
   const optionDisabled = (option: string) =>
     ['override-and-approve', 'grant-autonomy', 'autonomous'].includes(option)
       ? role !== 'owner'
-      : readOnly;
+      : readOnly && !recoveryRetry(option);
   const notice = <StagePermissionNotice {...permission} />;
   // Shared graph cache: lets references such as FR2.4 or dec-session-tokens in a question
   // link to the matching artifact or derived-item preview.
@@ -273,7 +277,7 @@ export function GateCard({ gate, projectId, intentId, userName, onAnswer }: Gate
                 id={`gate-feedback-${gate.humanTaskId}`}
                 value={feedback}
                 onChange={setFeedback}
-                placeholder="What should change before you can approve? Sent with 'request-changes' — the engine revises the increment with this feedback and asks again."
+                placeholder="What should change? Sent with 'request-changes' — the engine runs the work again with this feedback."
                 rows={2}
                 className="text-xs"
               />

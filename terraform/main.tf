@@ -641,7 +641,9 @@ module "lambda" {
   gitlab_oauth_secret_name                 = module.git.gitlab_oauth_secret_name
   gitlab_oauth_secret_arn                  = module.git.gitlab_oauth_secret_arn
   bitbucket_oauth_secret_name              = module.git.bitbucket_oauth_secret_name
+  azure_devops_oauth_secret_name           = module.git.azure_devops_oauth_secret_name
   bitbucket_oauth_secret_arn               = module.git.bitbucket_oauth_secret_arn
+  azure_devops_oauth_secret_arn            = module.git.azure_devops_oauth_secret_arn
   git_connections_table_name               = module.git.git_connections_table_name
   git_connections_table_arn                = module.git.git_connections_table_arn
   git_provider_connections_table_name      = module.git.git_provider_connections_table_name
@@ -653,6 +655,7 @@ module "lambda" {
   github_redirect_uri                      = "${local.app_url}/github/callback"
   gitlab_redirect_uri                      = "${local.app_url}/gitlab/callback"
   bitbucket_redirect_uri                   = "${local.app_url}/bitbucket/callback"
+  azure_devops_redirect_uri                = "${local.app_url}/azure-devops/callback"
   jira_oauth_secret_name                   = module.git.jira_oauth_secret_name
   jira_oauth_secret_arn                    = module.git.jira_oauth_secret_arn
   jira_redirect_uri                        = "${local.app_url}/trackers/callback/jira-cloud"
@@ -734,7 +737,9 @@ module "api" {
   gitlab_lambda_invoke_arn                 = module.lambda.gitlab_lambda_invoke_arn
   gitlab_lambda_name                       = module.lambda.gitlab_lambda_name
   bitbucket_lambda_invoke_arn              = module.lambda.bitbucket_lambda_invoke_arn
+  azure_devops_lambda_invoke_arn           = module.lambda.azure_devops_lambda_invoke_arn
   bitbucket_lambda_name                    = module.lambda.bitbucket_lambda_name
+  azure_devops_lambda_name                 = module.lambda.azure_devops_lambda_name
   codecommit_lambda_invoke_arn             = module.lambda.codecommit_lambda_invoke_arn
   codecommit_lambda_name                   = module.lambda.codecommit_lambda_name
   source_control_lambda_invoke_arn         = module.lambda.source_control_lambda_invoke_arn

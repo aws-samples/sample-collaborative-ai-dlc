@@ -448,3 +448,8 @@ output "notification_event_bus_arn" {
   description = "Notification event bus ARN, or empty when notification_events_enabled is false"
   value       = module.lambda.notification_event_bus_arn
 }
+
+output "azure_devops_oauth_secret_name" {
+  description = "Name of the Secrets Manager secret holding the Azure Repos OAuth client_id/client_secret"
+  value       = module.git.azure_devops_oauth_secret_name
+}

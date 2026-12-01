@@ -24,16 +24,19 @@ vi.mock('@/components/discussion/DiscussButton', () => ({
     entityType,
     entityId,
     entityTitle,
+    questionIndex,
   }: {
     entityType: string;
     entityId?: string;
     entityTitle?: string;
+    questionIndex?: number;
   }) => (
     <button
       data-testid="discuss"
       data-entity={entityType}
       data-entity-id={entityId}
       data-entity-title={entityTitle}
+      data-question-index={questionIndex}
     />
   ),
 }));
@@ -359,6 +362,79 @@ describe('IntentView', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Restart workflow' }));
     expect(start).toHaveBeenCalledWith('p1', 'i1');
     expect(rewind).not.toHaveBeenCalled();
+  });
+
+  it('lets a member without decision rights retry a failed stage', async () => {
+    projectCacheMock.role = 'member';
+    getResponsibilities.mockResolvedValue({
+      stages: [
+        {
+          stageId: 'units-generation',
+          stageInstanceId: 'si-units',
+          access: { decide: false, edit: false },
+        },
+      ],
+      unattributedAccess: { decide: false, edit: false },
+    });
+    compiled.mockResolvedValue({
+      graph: { nodes: [{ stageId: 'units-generation', phasePath: '01', order: 0 }], edges: [] },
+    });
+    get.mockResolvedValue({
+      ...baseDetail({ status: 'FAILED', currentStage: 'units-generation' }),
+      stages: [
+        {
+          stageInstanceId: 'si-units',
+          stageId: 'units-generation',
+          state: 'FAILED',
+          phase: 'inception',
+        },
+      ],
+    });
+    rewind.mockResolvedValue({});
+
+    renderAt();
+
+    const retry = await screen.findByRole('button', { name: 'Retry Units Generation' });
+    expect(retry).toBeEnabled();
+    await userEvent.click(retry);
+    expect(rewind).toHaveBeenCalled();
+  });
+
+  it('keeps retrying an aborted run a stage decision for members', async () => {
+    projectCacheMock.role = 'member';
+    getResponsibilities.mockResolvedValue({
+      stages: [
+        {
+          stageId: 'units-generation',
+          stageInstanceId: 'si-units',
+          access: { decide: false, edit: false },
+        },
+      ],
+      unattributedAccess: { decide: false, edit: false },
+    });
+    compiled.mockResolvedValue({
+      graph: { nodes: [{ stageId: 'units-generation', phasePath: '01', order: 0 }], edges: [] },
+    });
+    get.mockResolvedValue({
+      ...baseDetail({
+        status: 'FAILED',
+        currentStage: 'units-generation',
+        failure: { code: 'section_aborted', message: 'human aborted' },
+      }),
+      stages: [
+        {
+          stageInstanceId: 'si-units',
+          stageId: 'units-generation',
+          state: 'FAILED',
+          phase: 'inception',
+        },
+      ],
+    });
+    rewind.mockResolvedValue({});
+
+    renderAt();
+
+    expect(await screen.findByRole('button', { name: 'Retry Units Generation' })).toBeDisabled();
   });
 
   it('restarts the workflow when a failed run has no failed stage row', async () => {
@@ -2459,6 +2535,31 @@ describe('IntentView — provenance tree structure', () => {
     const discussButton = row.querySelector('[data-testid="discuss"]');
     expect(discussButton).toBeInTheDocument();
     expect(toggleButton?.contains(discussButton!)).toBe(false);
+    expect(discussButton).toHaveAttribute('data-question-index', '0');
+  });
+
+  it('opens individual discussions from the original positions in an answered set', async () => {
+    get.mockResolvedValue({
+      ...baseDetail({ status: 'SUCCEEDED' }),
+      gates: [
+        {
+          humanTaskId: 'h1',
+          stageInstanceId: 'si-a',
+          status: 'answered',
+          kind: 'question',
+          questions: '[{"text":"Scope?"},{"text":"Audience?"}]',
+          answer: { answers: [{ freeText: 'MVP' }, { freeText: 'Admins' }] },
+        },
+      ],
+    });
+    renderAt();
+    await userEvent.click(await screen.findByText('Past questions & corrections'));
+    await userEvent.click(await screen.findByRole('button', { name: /Scope\?/ }));
+    const buttons = screen.getAllByTestId('discuss').filter((b) => b.dataset.entityId === 'h1');
+    expect(buttons.map((b) => [b.dataset.questionIndex, b.dataset.entityTitle])).toEqual([
+      ['0', 'Scope?'],
+      ['1', 'Audience?'],
+    ]);
   });
 
   it('does not render search input, Active hero, flat queue, filter chips, or category accordion', async () => {
@@ -2527,6 +2628,17 @@ describe('IntentView — resume after a failed gate callback', () => {
     expect(
       await screen.findByText('Your answer was saved but the run did not continue'),
     ).toBeInTheDocument();
+  });
+
+  it('lets a member without decision rights resume a saved answer', async () => {
+    projectCacheMock.role = 'member';
+    get.mockResolvedValue({
+      ...baseDetail({ status: 'WAITING', pendingHumanTaskId: 'h1', resumeRequired: marker }),
+      gates: [answered()],
+    });
+    renderAt();
+
+    expect(await screen.findByRole('button', { name: 'Resume run' })).toBeEnabled();
   });
 
   it('does not offer it once the intent is no longer waiting', async () => {

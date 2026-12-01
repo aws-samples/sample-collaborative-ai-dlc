@@ -1833,4 +1833,20 @@ describe('OAuth metadata', () => {
     });
     expect(refreshed.scope).toBe('account email repository pullrequest');
   });
+
+  it.each([
+    ['a rejected refresh grant', { error: 'invalid_grant' }, 400, { scope: 'credential' }],
+    ['a response missing the token', {}, 502, {}],
+  ])('bitbucket classifies %s during refresh', async (_case, body, status, extra) => {
+    const refreshed = getProvider('bitbucket').oauth.refreshAccessToken({
+      clientId: 'cid',
+      clientSecret: 'sec',
+      refreshToken: 'r1',
+      fetchImpl: async () => Response.json(body, { status: body.error ? 400 : 200 }),
+    });
+    const error = await refreshed.catch((err) => err);
+    expect(error).toBeInstanceOf(ProviderError);
+    expect(error.status).toBe(status);
+    expect(error.extra).toEqual(extra);
+  });
 });

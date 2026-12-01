@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { provider as azureBoards } from '../providers/azure-boards.js';
 import {
   CREATED_PHRASE,
   CREATED_TASK_PHRASE,
@@ -172,6 +173,67 @@ describe('tracker delivery synchronizer', () => {
     const body = provider.addIssueComment.mock.calls[0][3];
     expect(body).toContain(CREATED_TASK_PHRASE);
     expect(body).not.toContain(CREATED_PHRASE);
+  });
+
+  it('posts Azure delivery and merge links without closing the work item', async () => {
+    const projectKey = 'acme/3995b4a0-f3f1-44fb-ae30-8eea17888710';
+    const sourceControl = vi.fn(async () => []);
+    resolveBinding.mockResolvedValue({ provider: 'azure-boards', externalProjectKey: projectKey });
+    synchronizer = createDeliverySynchronizer({
+      store,
+      resolveBinding,
+      getTrackerProvider: () => azureBoards,
+      trackerContext: () => ({ sourceControl }),
+      applicationUrl: 'https://aidlc.example',
+      broadcast,
+    });
+    candidate = syncRow({
+      source: { provider: 'azure-boards', bindingId: 'azure', resourceId: '42' },
+      pullRequests: [
+        {
+          provider: 'azure-devops',
+          repoId: 'azure-devops:acme/Project/app',
+          prNumber: 7,
+          prUrl: 'https://dev.azure.com/acme/Project/_git/app/pullrequest/7',
+          branch: 'feat/login',
+        },
+      ],
+    });
+    await synchronizer.process(candidate);
+    const created = sourceControl.mock.calls[1][0];
+    expect(created).toMatchObject({
+      operation: 'add-issue-comment',
+      args: { projectKey, number: '42' },
+    });
+    expect(created.args.body).toContain('this work item');
+    expect(created.args.body).toContain('https://aidlc.example/space/p1/intent/i1');
+    expect(created.args.body).toContain(
+      'https://dev.azure.com/acme/Project/_git/app?version=GBfeat%2Flogin',
+    );
+    expect(created.args.body).toContain(candidate.pullRequests[0].prUrl);
+    expect(broadcast).toHaveBeenCalledWith(
+      'i1',
+      expect.objectContaining({
+        summary: 'Added tracker delivery comment for Work item #42',
+      }),
+    );
+
+    candidate = { ...candidate, state: 'PR_MERGED' };
+    await synchronizer.process(candidate);
+    const writes = sourceControl.mock.calls.map(([request]) => request);
+    expect(writes.map(({ operation }) => operation)).toEqual([
+      'list-issue-comments',
+      'add-issue-comment',
+      'list-issue-comments',
+      'add-issue-comment',
+    ]);
+    expect(writes[3].args.body).toContain(MERGED_PHRASE);
+    expect(store.updateTrackerSync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        state: 'COMPLETED',
+        fields: expect.objectContaining({ closedAt: null }),
+      }),
+    );
   });
 
   it('requires every mixed-provider final PR to be merged', async () => {

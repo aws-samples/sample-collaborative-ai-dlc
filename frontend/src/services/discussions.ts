@@ -47,11 +47,20 @@ export const discussionBasePath = (scope: DiscussionScope): string =>
 export const discussionScopeId = (scope: DiscussionScope): string =>
   scope.kind === 'intent' ? scope.intentId : scope.sprintId;
 
+export interface OpenDiscussionArgs {
+  entityType: DiscussionEntityType;
+  entityId?: string;
+  entityTitle?: string;
+  /** Position in the gate's original question array, starting at zero. */
+  questionIndex?: number;
+}
+
 export interface Discussion {
   id: string;
   title: string | null;
   entityType: DiscussionEntityType;
   entityId: string;
+  questionIndex?: number;
   entityTitle: string;
   sprintId: string;
   status: 'open' | 'resolved';
@@ -135,10 +144,7 @@ export const discussionsService = {
   list: (scope: DiscussionScope) =>
     api.get<Discussion[]>(`${discussionBasePath(scope)}/discussions`),
 
-  getOrCreate: (
-    scope: DiscussionScope,
-    input: { entityType: DiscussionEntityType; entityId?: string; entityTitle?: string },
-  ) =>
+  getOrCreate: (scope: DiscussionScope, input: OpenDiscussionArgs) =>
     withTransparentRetry(() =>
       api.post<Discussion>(`${discussionBasePath(scope)}/discussions`, input),
     ),

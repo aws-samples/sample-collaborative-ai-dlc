@@ -3,8 +3,9 @@
 // so this checkout survives across stage invocations).
 //
 // Safety: argv-based spawn (shell:false). Credentials are supplied through a
-// temporary GIT_ASKPASS environment, never argv or the remote URL. Multi-repo lays out under
-// <workspaceDir>/<owner>/<repo>; single-repo clones into <workspaceDir> directly.
+// temporary credential-helper environment, never argv or the remote URL.
+// Multi-repo lays out under <workspaceDir>/<owner>/<repo>; single-repo clones
+// into <workspaceDir> directly.
 
 import { Logger } from '@aws-lambda-powertools/logger';
 import { mkdir, stat, readdir, rm, symlink, lstat, readFile, readlink } from 'node:fs/promises';
@@ -287,7 +288,7 @@ export const checkoutRepo = async ({
       provider: gitProvider,
       reason: clone.error || 'clone_failed',
       // The full clone's stderr is captured rather than streamed; keep its
-      // last line (the remote URL is credential-free; askpass supplies the secret).
+      // last line (the remote URL is credential-free; a helper supplies the secret).
       detail: clone.stderr?.trim().split('\n').at(-1),
     });
     // Empty remote repositories clone successfully. Any clone failure is a

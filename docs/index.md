@@ -32,7 +32,7 @@ The workflow itself is data, not code: it is composed from a library of **buildi
 
 ## How it works
 
-1. **Create an intent.** Write a prompt, or import a tracker issue (GitHub Issues, GitLab Issues, Jira Cloud). Pick a scope — feature, bugfix, greenfield — and optionally a base branch per repository.
+1. **Create an intent.** Write a prompt, or import a tracker issue or work item (GitHub Issues, GitLab Issues, Azure Boards, Jira Cloud). Pick a scope — feature, bugfix, greenfield — and optionally a base branch per repository.
 2. **Start it.** A durable orchestrator compiles the pinned workflow into an execution plan and walks its stages. Agents write typed artifacts into the graph through MCP tools; the engine owns all git operations.
 3. **Collaborate.** Answer the agents' clarifying questions, approve gates, discuss artifacts in threads, and steer the run with course corrections — all in real time.
 4. **Observe.** Watch live progress on the intent workbench, drill into per-stage sensors, durations, token usage and cost on the observability page, and explore the traceability graph.
@@ -47,7 +47,7 @@ The workflow itself is data, not code: it is composed from a library of **buildi
 - **Serverless agent runtime** — isolated Bedrock AgentCore sessions per intent, durable orchestration, park/resume at zero compute
 - **Deep observability** — live stage pipeline, sensors, durations, token usage and cost per stage, intent, and space
 - **Graph-based traceability** — requirements, stories, components, decisions, and units of work as typed, linked items
-- **Git and tracker integration** — GitHub and GitLab code hosts; GitHub Issues, GitLab Issues, and Jira Cloud trackers
+- **Git and tracker integration** — GitHub, GitLab, Bitbucket, Azure Repos, and AWS CodeCommit for code hosting. GitHub Issues, GitLab Issues, Azure Boards, and Jira Cloud for tracking.
 - **Real-time collaboration** with presence, discussions, and live agent output
 
 ## Next steps
