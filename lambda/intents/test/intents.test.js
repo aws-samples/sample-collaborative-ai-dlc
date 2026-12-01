@@ -16970,12 +16970,13 @@ describe('files supplied with a human answer', () => {
     ).rejects.toThrow('Maximum 50 attachments per intent');
     expect(s3Mock.commandCalls(CopyObjectCommand)).toHaveLength(0);
   });
-  const reserve = (sub, projectId, intentId, humanTaskId) =>
+  const reserve = (sub, projectId, intentId, humanTaskId, name = sub) =>
     handler({
       httpMethod: 'POST',
       path: `/projects/${projectId}/intents/${intentId}/attachments/upload`,
       pathParameters: { projectId, intentId },
       ...claims(sub),
+      requestContext: { authorizer: { claims: { sub, name } } },
       body: JSON.stringify({
         humanTaskId,
         attachments: [{ filename: 'design.pdf', mimeType: 'application/pdf', size: 42 }],
@@ -16989,6 +16990,93 @@ describe('files supplied with a human answer', () => {
       queryStringParameters,
       ...claims(sub),
     });
+  it('shares uploads from two collaborators, accepts them from a third, and tombstones late files', async () => {
+    const a = `a-${randomUUID()}`,
+      b = `b-${randomUUID()}`,
+      c = `c-${randomUUID()}`;
+    const projectId = await seedV2Project(a);
+    await seedMembership(projectId, b, 'owner');
+    await seedMembership(projectId, c, 'owner');
+    const { id } = JSON.parse((await createIntent(a, projectId)).body);
+    seedGate(id, 'h1');
+    const metaKey = keyOf(`EXEC#${id}`, 'META');
+    procStore.get(metaKey).status = 'WAITING';
+    s3Mock
+      .on(HeadObjectCommand)
+      .resolves({ ContentType: 'application/pdf', ContentLength: 42, VersionId: 'staged' });
+    s3Mock.on(CopyObjectCommand).resolves({ VersionId: 'committed' });
+    s3Mock.on(DeleteObjectCommand).resolves({});
+    for (const [user, name] of [
+      [a, 'Ada'],
+      [b, 'Ben'],
+    ]) {
+      const reserved = await reserve(user, projectId, id, 'h1', name);
+      expect(reserved.statusCode).toBe(200);
+      const upload = JSON.parse(reserved.body).uploads[0];
+      await handler({
+        source: 'aws.s3',
+        detail: {
+          bucket: { name: 'artifacts-test' },
+          object: { key: upload.s3Key, 'version-id': 'staged' },
+        },
+      });
+    }
+    const files = JSON.parse(
+      (await list(c, projectId, id, { humanTaskId: 'h1' })).body,
+    ).attachments;
+    expect(files.map((file) => file.uploadedByName)).toEqual(['Ada', 'Ben']);
+    const late = { ...files[0], attachmentId: 'late', s3Key: 'late' };
+    procStore.get(metaKey).pendingGateAttachments.push(late);
+    expect(
+      (
+        await answerGate(c, projectId, id, 'h1', {
+          answer: 'Thanks',
+          attachmentIds: files.map((file) => file.attachmentId),
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect(procStore.get(metaKey).answerAttachments).toEqual(files);
+    expect(procStore.get(metaKey).pendingGateAttachments).toEqual([]);
+    expect(procStore.get(metaKey).pendingAttachmentDeletions).toContainEqual(late);
+    expect(
+      procStore.get(keyOf(`EXEC#${id}`, 'HUMAN#h1')).attachments.map((file) => file.uploadedByName),
+    ).toEqual(['Ada', 'Ben']);
+  });
+  it('lets another decision maker remove a gate file but refuses readers, other projects and closed gates', async () => {
+    const a = `a-${randomUUID()}`,
+      b = `b-${randomUUID()}`,
+      reader = `r-${randomUUID()}`;
+    const projectId = await seedV2Project(a);
+    await seedMembership(projectId, b, 'owner');
+    await seedMembership(projectId, reader, 'viewer');
+    const { id } = JSON.parse((await createIntent(a, projectId)).body);
+    seedGate(id, 'h1');
+    const meta = procStore.get(keyOf(`EXEC#${id}`, 'META'));
+    meta.pendingGateAttachments = [
+      {
+        attachmentId: 'a1',
+        humanTaskId: 'h1',
+        uploadedBy: a,
+        s3Key: 'ready',
+        uploadedAt: new Date().toISOString(),
+      },
+    ];
+    const remove = (user, project = projectId) =>
+      handler({
+        httpMethod: 'DELETE',
+        path: `/projects/${project}/intents/${id}/attachments/a1`,
+        pathParameters: { projectId: project, intentId: id },
+        queryStringParameters: { humanTaskId: 'h1', attachmentRevision: '0' },
+        ...claims(user),
+      });
+    expect((await remove(reader)).statusCode).toBe(403);
+    const other = await seedV2Project(b);
+    expect([403, 404]).toContain((await remove(b, other)).statusCode);
+    expect((await remove(b)).statusCode).toBe(200);
+    expect(procStore.get(keyOf(`EXEC#${id}`, 'META')).pendingGateAttachments).toEqual([]);
+    procStore.get(keyOf(`EXEC#${id}`, 'HUMAN#h1')).status = 'answered';
+    expect((await remove(b)).statusCode).toBe(409);
+  });
   it('keeps the attachment list available when expiry cleanup loses a revision race', async () => {
     const sub = `u-${randomUUID()}`;
     const projectId = await seedV2Project(sub);

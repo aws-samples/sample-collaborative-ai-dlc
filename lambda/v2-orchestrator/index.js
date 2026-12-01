@@ -22,6 +22,7 @@
 // and all store writes) MUST be inside ctx.step(...) or it re-executes on replay.
 
 import { executionAttachments } from '../shared/intent-attachment-keys.js';
+import { buildApprovalGuidance } from '../shared/approval-guidance.js';
 import { randomUUID } from 'node:crypto';
 import { withDurableExecution } from '@aws/durable-execution-sdk-js';
 import { Logger } from '@aws-lambda-powertools/logger';
@@ -3534,6 +3535,15 @@ const runStage = async (
       const currentAttachments = attachmentMeta
         ? executionAttachments(attachmentMeta)
         : attachments;
+      // The approval may have just committed; an eventually consistent read
+      // could omit its guidance from this durably captured invocation.
+      const approvalGuidance = buildApprovalGuidance(
+        await store.getExecutionRecords(ids.executionId, {
+          includeOutputs: false,
+          consistentRead: true,
+        }),
+        { stageInstanceId, unitSlug },
+      );
       return invokeRuntime(
         {
           command: 'run-stage-start',
@@ -3566,6 +3576,7 @@ const runStage = async (
           ...(customRules ? { customRules } : {}),
           ...(laneSyncPolicy && laneSyncPolicy !== 'none' ? { laneSyncPolicy } : {}),
           ...(currentAttachments ? { attachments: currentAttachments } : {}),
+          ...(approvalGuidance.length ? { approvalGuidance } : {}),
           // Repository and branch references for source self-heal. AgentCore
           // resolves a short-lived credential directly from the broker.
           ...cloneInputs,

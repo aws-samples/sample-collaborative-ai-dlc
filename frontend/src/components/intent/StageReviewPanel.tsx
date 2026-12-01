@@ -184,15 +184,16 @@ export function StageReviewPanel({
   onBack,
 }: StageReviewPanelProps) {
   const { readOnly: spaceReadOnly, role } = useSpacePermissions();
+  const { stageNameOf, openItemPreview, reload, gateAccess, attachmentVersion } = useIntent();
   const [sending, setSubmitting] = useState(false);
   const upload = useGateAttachments(
     projectId,
     intentId,
     gate.humanTaskId,
     gate.status === 'pending',
+    attachmentVersion,
   );
   const submitting = sending || upload.busy;
-  const { stageNameOf, openItemPreview, reload, gateAccess } = useIntent();
   const permission = gateAccess(gate);
   const readOnly = spaceReadOnly || !permission.access?.decide;
   const cannotEdit = spaceReadOnly || !permission.access?.edit;
@@ -623,7 +624,7 @@ export function StageReviewPanel({
           </div>
           {pending ? (
             <div className="space-y-3">
-              <Label htmlFor="review-feedback">Feedback for the agent</Label>
+              <Label htmlFor="review-feedback">Feedback for approval or changes</Label>
               <CollaborativeTextarea
                 id="review-feedback"
                 yText={feedbackText}
@@ -631,10 +632,14 @@ export function StageReviewPanel({
                 value={feedback}
                 onChange={setFeedback}
                 rows={4}
-                placeholder="What should the agent change before this stage can continue?"
+                placeholder="Guidance for the next stages, or changes needed before approval"
                 className="flex min-h-[60px] w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
                 disabled={documentReadOnly || cannotEdit || submitting || !synced}
               />
+              <p className="text-xs text-muted-foreground">
+                Approval feedback guides later stages and unit lanes on their next start. Request
+                changes sends it back to this stage.
+              </p>
               <GateAttachments upload={upload} disabled={readOnly || sending} />
               {remoteUsers.size > 0 && (
                 <div className="flex items-center gap-1">

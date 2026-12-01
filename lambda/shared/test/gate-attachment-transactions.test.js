@@ -51,6 +51,25 @@ const input = () => ({
 });
 
 describe('gate attachment acceptance', () => {
+  it('stamps a fresh startedAt when a reset stage is run again', async () => {
+    const before = createProcessStore({ ddb, tableName, clock: () => '2026-12-01T10:00:00Z' });
+    await before.putStage({
+      executionId: 'i1',
+      stageInstanceId: 's1',
+      stageId: 'design',
+      state: 'RUNNING',
+    });
+    await before.resetStageRow({ executionId: 'i1', stageInstanceId: 's1' });
+    expect((await before.getStage('i1', 's1')).startedAt).toBeNull();
+    const after = createProcessStore({ ddb, tableName, clock: () => '2026-12-01T13:00:00Z' });
+    await after.putStage({
+      executionId: 'i1',
+      stageInstanceId: 's1',
+      stageId: 'design',
+      state: 'RUNNING',
+    });
+    expect((await after.getStage('i1', 's1')).startedAt).toBe('2026-12-01T13:00:00Z');
+  });
   it('cannot recreate a deleted intent while accepting an answer', async () => {
     await ddb.send(new DeleteCommand({ TableName: tableName, Key: { pk: 'EXEC#i1', sk: 'META' } }));
     expect(await store.answerHumanTask(input())).toBeNull();

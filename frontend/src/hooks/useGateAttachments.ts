@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { attachmentType, validateAttachmentFile } from '@/lib/attachment-policy';
 import { intentsService, type IntentAttachment } from '@/services/intents';
 import { uploadAttachment } from '@/services/attachment-upload';
@@ -8,6 +8,7 @@ export function useGateAttachments(
   intentId: string,
   humanTaskId: string,
   enabled = true,
+  attachmentVersion = 0,
 ) {
   const [files, setFiles] = useState<IntentAttachment[]>([]);
   const [loadedScope, setLoadedScope] = useState<string | null>(null);
@@ -16,10 +17,24 @@ export function useGateAttachments(
   const [error, setError] = useState<string | null>(null);
   const controller = useRef<AbortController | null>(null);
   const scope = `${projectId}/${intentId}/${humanTaskId}`;
+  const revision = useRef(-1);
+  const applyFiles = useCallback(
+    (
+      result: { attachments: IntentAttachment[]; attachmentRevision: number },
+      signal: AbortSignal,
+    ) => {
+      if (!signal.aborted && result.attachmentRevision >= revision.current) {
+        revision.current = result.attachmentRevision;
+        setFiles(result.attachments);
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
     const abort = new AbortController();
     controller.current = abort;
+    revision.current = -1;
     setFiles([]);
     setBusy(false);
     setProgress(null);
@@ -31,7 +46,7 @@ export function useGateAttachments(
     intentsService.gateAttachments(projectId, intentId, humanTaskId).then(
       (result) => {
         if (!abort.signal.aborted) {
-          setFiles(result.attachments);
+          applyFiles(result, abort.signal);
           setLoadedScope(scope);
         }
       },
@@ -43,7 +58,18 @@ export function useGateAttachments(
       },
     );
     return () => abort.abort();
-  }, [projectId, intentId, humanTaskId, enabled, scope]);
+  }, [projectId, intentId, humanTaskId, enabled, scope, applyFiles]);
+
+  useEffect(() => {
+    if (!enabled || !attachmentVersion) return;
+    const signal = controller.current!.signal;
+    intentsService.gateAttachments(projectId, intentId, humanTaskId).then(
+      (result) => applyFiles(result, signal),
+      (reason) => {
+        if (!signal.aborted) setError(String(reason));
+      },
+    );
+  }, [attachmentVersion, projectId, intentId, humanTaskId, enabled, applyFiles]);
 
   const upload = async (selected: File[]) => {
     if (busy || !selected.length) return;
@@ -82,7 +108,7 @@ export function useGateAttachments(
         signal.throwIfAborted();
         const result = await intentsService.gateAttachments(projectId, intentId, humanTaskId);
         signal.throwIfAborted();
-        setFiles(result.attachments);
+        applyFiles(result, signal);
         if (
           [...expected].every((id) => result.attachments.some((file) => file.attachmentId === id))
         ) {
@@ -119,8 +145,10 @@ export function useGateAttachments(
         current.attachmentRevision,
         humanTaskId,
       );
-      if (!signal.aborted)
+      if (!signal.aborted) {
+        revision.current = Math.max(revision.current, current.attachmentRevision + 1);
         setFiles((existing) => existing.filter((file) => file.attachmentId !== attachmentId));
+      }
     } catch (reason) {
       if (!signal.aborted) setError(reason instanceof Error ? reason.message : String(reason));
     } finally {

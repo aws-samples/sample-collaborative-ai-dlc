@@ -38,8 +38,8 @@ export function GateAttachments({
         <Paperclip className="mr-1 h-3.5 w-3.5" /> Attach files
       </Button>
       <p className="text-xs text-muted-foreground">
-        Same formats and limits as intent inputs: 5 MB per file, 50 files and 25 MB per intent.
-        Files become agent inputs when you submit this answer.
+        Same formats and limits as intent inputs: 5 MB per file, 50 files and 25 MB per intent. All
+        files listed here are sent with the answer, whoever uploaded them.
       </p>
       {upload.busy && (
         <p role="status" className="text-xs">
@@ -57,6 +57,9 @@ export function GateAttachments({
             <li key={file.attachmentId} className="flex items-center gap-2 text-xs">
               <span className="min-w-0 flex-1 truncate">
                 {file.filename} ({formatAttachmentBytes(file.size)})
+                <span className="block text-muted-foreground">
+                  Uploaded by {file.uploadedByName || file.uploadedBy || 'Unknown user'}
+                </span>
               </span>
               <Button
                 type="button"
@@ -114,7 +117,11 @@ export function GateAttachmentHistory({
           onClick={() => void download(file)}
         >
           <Download className="mr-1 h-3.5 w-3.5" />
-          <span className="truncate">{file.filename}</span>
+          <span className="truncate">
+            {file.filename}
+            {(file.uploadedByName || file.uploadedBy) &&
+              ` — ${file.uploadedByName || file.uploadedBy}`}
+          </span>
         </Button>
       ))}
       {error && (

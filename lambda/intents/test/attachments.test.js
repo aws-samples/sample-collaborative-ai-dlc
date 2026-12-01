@@ -10,7 +10,7 @@ import {
 } from '../attachments.js';
 
 describe('intent attachments', () => {
-  it('accepts only the answering user’s committed files for the addressed gate', () => {
+  it('accepts committed files from any uploader for the addressed gate', () => {
     const file = {
       attachmentId: 'a1',
       humanTaskId: 'h1',
@@ -19,22 +19,20 @@ describe('intent attachments', () => {
       s3VersionId: 'v1',
     };
     const meta = { pendingGateAttachments: [file] };
-    expect(resolveGateAttachments(meta, 'h1', 'u1', ['a1'])).toEqual([file]);
-    for (const [gate, user, ids] of [
-      ['h2', 'u1', ['a1']],
-      ['h1', 'u2', ['a1']],
-      ['h1', 'u1', ['missing']],
-      ['h1', 'u1', ['a1', 'a1']],
-      ['h1', 'u1', [{ s3Key: 'forged' }]],
+    expect(resolveGateAttachments(meta, 'h1', ['a1'])).toEqual([file]);
+    for (const [gate, ids] of [
+      ['h2', ['a1']],
+      ['h1', ['missing']],
+      ['h1', ['a1', 'a1']],
+      ['h1', [{ s3Key: 'forged' }]],
     ])
-      expect(() => resolveGateAttachments(meta, gate, user, ids)).toThrow();
+      expect(() => resolveGateAttachments(meta, gate, ids)).toThrow();
     expect(() =>
       resolveGateAttachments(
         {
           pendingGateAttachments: [{ ...file, uploadedAt: '2000-01-01T00:00:00Z' }],
         },
         'h1',
-        'u1',
         ['a1'],
       ),
     ).toThrow();

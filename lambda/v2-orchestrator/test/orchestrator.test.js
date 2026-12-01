@@ -212,6 +212,44 @@ beforeEach(() => {
 const stageStarts = () => invokes.filter((p) => p.command === 'run-stage-start');
 
 describe('orchestrator durable handler', () => {
+  it('dispatches approval guidance inside the existing run steps', async () => {
+    deps.store.getExecutionRecords = vi.fn(async () => ({
+      stages: [{ stageInstanceId: 'prior', stageId: 'design', startedAt: '2026-12-01T10:00:00Z' }],
+      humanTasks: [
+        {
+          humanTaskId: 'review',
+          stageInstanceId: 'prior',
+          kind: 'validation',
+          status: 'approved',
+          createdAt: '2026-12-01T11:00:00Z',
+          answeredAt: '2026-12-01T12:00:00Z',
+          answeredByName: 'Ada',
+          answer: { feedback: 'Use the approved API' },
+        },
+      ],
+    }));
+    const steps = [];
+    const runStep = ctx.step;
+    ctx.step = async (name, fn, options) => {
+      steps.push(name);
+      return runStep(name, fn, options);
+    };
+    expect(
+      (await __durableHandler({ action: 'start', intentId: 'i1', executionId: 'i1' }, ctx, deps))
+        .ok,
+    ).toBe(true);
+    expect(stageStarts()).toHaveLength(2);
+    for (const start of stageStarts())
+      expect(start.approvalGuidance).toEqual([
+        expect.objectContaining({ feedback: 'Use the approved API', approvedBy: 'Ada' }),
+      ]);
+    expect(steps.filter((name) => name.startsWith('run-'))).toEqual(['run-a', 'run-b']);
+    expect(steps.some((name) => name.includes('guidance'))).toBe(false);
+    expect(deps.store.getExecutionRecords).toHaveBeenCalledWith('i1', {
+      includeOutputs: false,
+      consistentRead: true,
+    });
+  });
   it('adds answer inputs to the resumed and subsequent stage dispatches without changing creation inputs', async () => {
     const original = { attachmentId: 'original', s3VersionId: 'v0' };
     const added = { attachmentId: 'answer', s3VersionId: 'v1' };

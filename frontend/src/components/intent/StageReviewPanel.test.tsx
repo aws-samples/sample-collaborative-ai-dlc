@@ -138,7 +138,10 @@ it.each(['approve', 'request-changes'])(
     uploads.files = [{ attachmentId: 'a1', filename: 'design.pdf', size: 42 }];
     uploads.attachmentIds = ['a1'];
     renderPanel(gate());
-    await userEvent.type(screen.getByLabelText('Feedback for the agent'), 'See this design');
+    await userEvent.type(
+      screen.getByLabelText('Feedback for approval or changes'),
+      'See this design',
+    );
     await userEvent.click(
       screen.getByRole('button', {
         name: decision === 'approve' ? /^Approve/ : /Request changes/i,
@@ -162,7 +165,7 @@ it('blocks decisions until file processing finishes', () => {
 it('lets a Contributor write shared feedback while reserving submission for a Decision Maker', async () => {
   access.decide = false;
   renderPanel(gate());
-  const feedback = screen.getByLabelText('Feedback for the agent');
+  const feedback = screen.getByLabelText('Feedback for approval or changes');
   await userEvent.type(feedback, 'Please review this risk');
   expect(feedback).toHaveValue('Please review this risk');
   expect(screen.getByRole('button', { name: /^Approve/ })).toBeDisabled();
@@ -212,7 +215,10 @@ describe('StageReviewPanel — learnings ritual', () => {
   it('never attaches learnings to a request-changes answer', async () => {
     renderPanel(gate({ learningsRitual: true }));
     await userEvent.type(screen.getByLabelText(/Anything to add for next time/i), 'later');
-    await userEvent.type(screen.getByLabelText(/Feedback for the agent/i), 'fix the headings');
+    await userEvent.type(
+      screen.getByLabelText(/Feedback for approval or changes/i),
+      'fix the headings',
+    );
     await userEvent.click(screen.getByRole('button', { name: /Request changes/i }));
     expect(onAnswer).toHaveBeenCalledWith(expect.anything(), {
       status: 'rejected',
@@ -269,7 +275,10 @@ describe('StageReviewPanel — learnings ritual', () => {
         loopBackTarget: 'code-generation',
       }),
     );
-    await userEvent.type(screen.getByLabelText(/Feedback for the agent/i), 'check the refund path');
+    await userEvent.type(
+      screen.getByLabelText(/Feedback for approval or changes/i),
+      'check the refund path',
+    );
     await userEvent.click(screen.getByRole('button', { name: 'Send back to code-generation' }));
     expect(confirm.mock.calls[0][0]).toContain('code-generation and this stage re-run');
     expect(onAnswer).toHaveBeenCalledWith(expect.anything(), {

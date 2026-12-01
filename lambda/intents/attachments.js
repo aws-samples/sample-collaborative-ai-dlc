@@ -45,9 +45,9 @@ export const attachmentCapacityError = (meta, incoming) => {
   return null;
 };
 
-// Only committed files reserved for this gate by the answering user may become
+// Only committed files reserved for this gate may become
 // inputs. Browser-supplied filenames, object keys and versions are never trusted.
-export const resolveGateAttachments = (meta, humanTaskId, userId, ids) => {
+export const resolveGateAttachments = (meta, humanTaskId, ids) => {
   if (ids === undefined) return [];
   if (
     !Array.isArray(ids) ||
@@ -62,7 +62,6 @@ export const resolveGateAttachments = (meta, humanTaskId, userId, ids) => {
       (entry) =>
         entry.attachmentId === id &&
         entry.humanTaskId === humanTaskId &&
-        entry.uploadedBy === userId &&
         Date.parse(entry.uploadedAt) + GATE_ATTACHMENT_TTL_MS > Date.now() &&
         entry.s3VersionId,
     );

@@ -2027,6 +2027,7 @@ const runStageAttempt = async (
     // META and forwarded by the orchestrator. Absent = none.
     laneSyncPolicy = null,
     attachments = [],
+    approvalGuidance = [],
     workspaceDir,
     // Clone inputs, forwarded by the orchestrator so a stage can self-heal a wiped
     // source checkout (see ensureWorkspaceSource). Same values init-ws used; empty
@@ -3833,11 +3834,30 @@ const runStageAttempt = async (
     const mcpKwargs = await materializeCliMcp();
     // The resume message = the human's answer, plus any pending steering (a
     // course correction riding the answer, or revisions queued while parked).
+    const answerFileIds = new Set((resumeGate?.attachments ?? []).map((file) => file.attachmentId));
+    const answerFiles = answerFileIds.size
+      ? [
+          attachmentPromptManifest(
+            attachmentRefs.filter((file) => answerFileIds.has(file.id)),
+            {
+              heading: 'Files supplied with this answer',
+              description: 'The following files accompanied this answer.',
+            },
+          ),
+          attachmentPromptManifest(
+            attachmentRefs.filter((file) => !answerFileIds.has(file.id)),
+            {
+              heading: 'Other available files',
+              description: 'These additional files are available for reference.',
+            },
+          ),
+        ]
+          .filter(Boolean)
+          .join('\n\n')
+      : '';
     invocation = driver.buildResumeInvocation({
       sessionId: cliSessionId,
-      answerMessage: [resumeAnswer, attachmentPromptManifest(attachmentRefs), steeringMessage]
-        .filter(Boolean)
-        .join('\n\n'),
+      answerMessage: [resumeAnswer, answerFiles, steeringMessage].filter(Boolean).join('\n\n'),
       model,
       ...mcpKwargs,
     });
@@ -3997,6 +4017,22 @@ const runStageAttempt = async (
       maxTurns: methodologyRelease ? (agentBlock?.maxTurns ?? null) : null,
     });
     prompt = materialized.prompt;
+    if (approvalGuidance.length) {
+      const entries = approvalGuidance.map((entry) =>
+        [
+          `### Approved stage: ${neutralizeTokens(entry.stageId)}`,
+          `Approved by ${neutralizeTokens(entry.approvedBy)} at ${neutralizeTokens(entry.answeredAt)}`,
+          entry.feedback ? `Feedback:\n${neutralizeTokens(entry.feedback)}` : '',
+          entry.filenames?.length
+            ? `Files supplied with this approval: ${neutralizeTokens(entry.filenames.join(', '))}`
+            : '',
+          entry.truncated ? '[Approval guidance truncated]' : '',
+        ]
+          .filter(Boolean)
+          .join('\n\n'),
+      );
+      prompt += `\n\n## Reviewer guidance from approvals\n\n${entries.join('\n\n')}`;
+    }
     // Native ensemble sessions: the lead's own role in the topology, appended so
     // a stage without one keeps its prompt untouched.
     if (ensemble) {

@@ -58,6 +58,7 @@ const makeCtx = () => {
 const depsFor = (ctx, meta, invokes) => ({
   store: {
     getExecution: vi.fn(async () => meta),
+    getExecutionRecords: vi.fn(async () => ({ stages: [], humanTasks: [] })),
     updateExecution: vi.fn(async () => ({})),
     createHumanTask: vi.fn(async (task) => ({ ...task, status: 'pending' })),
     setGateCallbackId: vi.fn(async () => ({})),

@@ -199,6 +199,7 @@ export interface IntentAttachment {
   s3Key: string;
   s3VersionId: string;
   uploadedBy: string;
+  uploadedByName?: string | null;
   uploadedAt: string;
   source?: IntentSource & {
     attachmentId: string;

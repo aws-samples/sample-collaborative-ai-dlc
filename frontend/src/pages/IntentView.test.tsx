@@ -1713,7 +1713,7 @@ describe('IntentView', () => {
     answerGate.mockResolvedValue({});
     renderAt('/space/p1/intent/i1/review/eg-validation-si-a-0-run1');
 
-    const feedback = await screen.findByLabelText('Feedback for the agent');
+    const feedback = await screen.findByLabelText('Feedback for approval or changes');
     await userEvent.type(feedback, 'Please tighten the acceptance criteria');
     await userEvent.click(screen.getByRole('button', { name: 'Request changes' }));
 

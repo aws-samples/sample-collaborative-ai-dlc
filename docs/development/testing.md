@@ -821,6 +821,16 @@ engine-data reads, and resumed agent context. For a deployed-stack check:
    Switch between parallel questions and verify files stay with their question.
 4. Try an unsupported format, an empty file, and a file larger than 5 MB.
    Verify an unauthorized user cannot upload or download the files.
+5. Have two users attach files to the same question. Verify both see the full
+   list and uploader names, and a third decision maker can submit both files.
+   Remove another person's file as a decision maker; verify a reader cannot.
+6. Approve a stage review with feedback and files. Verify the next stage and
+   each unit lane receive the approval guidance on their next start. Repeat
+   with override-and-approve and grant-autonomy. Verify request-changes and
+   loop-back still return feedback to the stage being revised.
+7. Rewind past that approval. Verify its guidance is absent until the stage
+   runs and is reviewed again. Approve the new review without feedback and
+   verify the old text does not return.
 
 Deploy the intents, orchestrator, and MCP tools Lambdas, AgentCore image,
 engine-data Lambda (when enabled), and frontend together for this feature.
@@ -828,6 +838,9 @@ It adds optional persisted fields and
 uses existing attachment routes, bucket prefixes, and permissions; no migration
 or orchestrator replay-step changes are needed. No credentialed E2E is required
 for the deterministic checks above.
+Approval guidance is derived from existing HUMAN and STAGE rows. Executions
+already in progress whose old UI did not send approval feedback need no data
+migration. Construction engine approval feedback is outside this change.
 
 ## Frontend design-system guards
 

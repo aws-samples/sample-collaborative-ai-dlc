@@ -47,11 +47,13 @@ export interface GateCardProps {
 }
 
 export function GateCard({ gate, projectId, intentId, userName, onAnswer: answer }: GateCardProps) {
+  const intentContext = useIntent();
   const upload = useGateAttachments(
     projectId,
     intentId,
     gate.humanTaskId,
     gate.kind !== 'validation',
+    intentContext.attachmentVersion,
   );
   const onAnswer = (target: IntentGate, input: GateAnswer) => {
     if (upload.busy) return Promise.resolve();
@@ -68,7 +70,7 @@ export function GateCard({ gate, projectId, intentId, userName, onAnswer: answer
     detail,
     openArtifactPreview,
     openItemPreview,
-  } = useIntent();
+  } = intentContext;
   const permission = gateAccess(gate);
   const readOnly = spaceReadOnly || !permission.access?.decide || upload.busy;
   const cannotEdit = spaceReadOnly || !permission.access?.edit;

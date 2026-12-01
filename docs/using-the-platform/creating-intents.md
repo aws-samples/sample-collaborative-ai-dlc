@@ -189,8 +189,10 @@ section to supply a specification, screenshot, or other reference with your
 answer. The same formats, **5 MB per file**, **50 files**, and **25 MB combined**
 limits apply across the intent's original inputs and later answers.
 
-Wait for processing to finish before submitting. You can remove an unsent file
-or return to the same question to recover your uploaded files. Unsubmitted files
+Wait for processing to finish before submitting. Everyone who can view the gate
+sees its files and who uploaded them. Anyone allowed to decide on the gate can
+remove an unsent file, including another person's upload. Submitting sends all
+files currently listed with the answer. Unsubmitted files
 expire after 24 hours; cleanup runs when attachments are next accessed. Uploading
 alone does not give a file to the agent. The accepted answer adds the selected
 immutable file versions to the intent's inputs, together with its history entry.
@@ -202,6 +204,15 @@ available after a rewind. Question history and completed review panels offer
 downloads; access requires current space membership and download links expire
 after five minutes. HTML and SVG files download as files rather than rendering
 inside the application.
+
+For stage reviews, feedback accompanies **Approve**, **Override and approve**,
+and **Grant autonomy**, as well as **Request changes**. Approval feedback guides
+later stages, including every unit lane for an approval outside a lane; feedback
+from a lane applies to that lane. A stage already running receives it on its next
+start. Rewinding past the reviewed stage removes that guidance until a new
+approval is recorded; a newer review replaces the earlier feedback, even when
+left blank. Very long guidance is truncated with a notice.
+Construction engine gates continue to accept feedback only with request changes.
 
 ### Agent CLI
 

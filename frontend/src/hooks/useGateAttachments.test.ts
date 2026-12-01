@@ -133,8 +133,9 @@ it('aborts old uploads and never carries files into another parallel question', 
 });
 
 it('removes a file with the latest attachment revision and its owning gate', async () => {
+  const sharedFile = { ...file, uploadedBy: 'someone-else', uploadedByName: 'Ada' };
   vi.mocked(intentsService.gateAttachments).mockResolvedValue({
-    attachments: [file],
+    attachments: [sharedFile],
     attachmentRevision: 7,
   });
   const { result } = renderHook(() => useGateAttachments('p1', 'i1', 'h1'));
@@ -142,4 +143,24 @@ it('removes a file with the latest attachment revision and its owning gate', asy
   await act(() => result.current.remove('a1'));
   expect(intentsService.deleteAttachment).toHaveBeenCalledWith('p1', 'i1', 'a1', 7, 'h1');
   expect(result.current.files).toEqual([]);
+});
+
+it('refreshes the shared list when the existing intent subscription version changes', async () => {
+  const { result, rerender } = renderHook(
+    ({ version }) => useGateAttachments('p1', 'i1', 'h1', true, version),
+    { initialProps: { version: 0 } },
+  );
+  await waitFor(() => expect(result.current.busy).toBe(false));
+  vi.mocked(intentsService.gateAttachments).mockResolvedValue({
+    attachments: [{ ...file, uploadedBy: 'other' }],
+    attachmentRevision: 1,
+  });
+  rerender({ version: 1 });
+  await waitFor(() => expect(result.current.attachmentIds).toEqual(['a1']));
+  vi.mocked(intentsService.gateAttachments).mockResolvedValue({
+    attachments: [],
+    attachmentRevision: 2,
+  });
+  rerender({ version: 2 });
+  await waitFor(() => expect(result.current.files).toEqual([]));
 });
