@@ -858,7 +858,7 @@ npm --prefix frontend run dev
 
 This starts the Vite development server on `http://localhost:5173`, calling the deployed API, WebSocket and Yjs endpoints. `http://localhost:5173` is already in the CORS allowlist, alongside the deployment's own hostnames.
 
-`http://localhost:5173` is in the allowlist because `cors_allow_localhost` defaults to `true`. The allowlist covers the API and the artifacts bucket. On a deployment that does not need local frontend development, which is the recommended setting in production, set `cors_allow_localhost = false` in your `.tfvars` file and apply. Only `http://localhost:5173` is removed from the allowlist.
+`http://localhost:5173` is in the allowlist because `cors_allow_localhost` defaults to `true`. The allowlist covers the responses of the API functions and the artifacts bucket; the API Gateway preflight (`OPTIONS`) responses are not affected by it. On a deployment that does not need local frontend development, which is the recommended setting in production, set `cors_allow_localhost = false` in your `.tfvars` file and apply. Only `http://localhost:5173` is removed from the allowlist.
 
 Two things to expect on a deployment with a custom domain:
 
