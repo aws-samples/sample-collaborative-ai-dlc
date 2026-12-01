@@ -6490,7 +6490,7 @@ const handleIntentGraph = async ({ projectId, intentId, g, response }) => {
   if (!meta || meta.projectId !== projectId) {
     return response(404, { error: 'Intent not found' });
   }
-  return response(200, await fetchKnowledgeGraph(g, { projectId, intentId }));
+  return response(200, await fetchKnowledgeGraph(g, { projectId, intentId, store }));
 };
 
 // GET /projects/{projectId}/intents/{intentId}/audit — aggregated process

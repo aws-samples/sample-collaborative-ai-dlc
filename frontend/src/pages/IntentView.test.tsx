@@ -24,16 +24,19 @@ vi.mock('@/components/discussion/DiscussButton', () => ({
     entityType,
     entityId,
     entityTitle,
+    questionIndex,
   }: {
     entityType: string;
     entityId?: string;
     entityTitle?: string;
+    questionIndex?: number;
   }) => (
     <button
       data-testid="discuss"
       data-entity={entityType}
       data-entity-id={entityId}
       data-entity-title={entityTitle}
+      data-question-index={questionIndex}
     />
   ),
 }));
@@ -2459,6 +2462,31 @@ describe('IntentView — provenance tree structure', () => {
     const discussButton = row.querySelector('[data-testid="discuss"]');
     expect(discussButton).toBeInTheDocument();
     expect(toggleButton?.contains(discussButton!)).toBe(false);
+    expect(discussButton).toHaveAttribute('data-question-index', '0');
+  });
+
+  it('opens individual discussions from the original positions in an answered set', async () => {
+    get.mockResolvedValue({
+      ...baseDetail({ status: 'SUCCEEDED' }),
+      gates: [
+        {
+          humanTaskId: 'h1',
+          stageInstanceId: 'si-a',
+          status: 'answered',
+          kind: 'question',
+          questions: '[{"text":"Scope?"},{"text":"Audience?"}]',
+          answer: { answers: [{ freeText: 'MVP' }, { freeText: 'Admins' }] },
+        },
+      ],
+    });
+    renderAt();
+    await userEvent.click(await screen.findByText('Past questions & corrections'));
+    await userEvent.click(await screen.findByRole('button', { name: /Scope\?/ }));
+    const buttons = screen.getAllByTestId('discuss').filter((b) => b.dataset.entityId === 'h1');
+    expect(buttons.map((b) => [b.dataset.questionIndex, b.dataset.entityTitle])).toEqual([
+      ['0', 'Scope?'],
+      ['1', 'Audience?'],
+    ]);
   });
 
   it('does not render search input, Active hero, flat queue, filter chips, or category accordion', async () => {

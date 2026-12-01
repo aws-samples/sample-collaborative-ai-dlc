@@ -18,11 +18,17 @@ interface Props extends OpenDiscussionArgs {
   className?: string;
 }
 
-export function DiscussButton({ entityType, entityId, entityTitle, className }: Props) {
+export function DiscussButton({
+  entityType,
+  entityId,
+  entityTitle,
+  questionIndex,
+  className,
+}: Props) {
   const discussions = useDiscussions();
   if (!discussions) return null;
 
-  const thread = discussions.discussionFor(entityType, entityId);
+  const thread = discussions.discussionFor(entityType, entityId, questionIndex);
   const unread = thread?.unreadCount ?? 0;
   const ongoing = (thread?.messageCount ?? 0) > 0;
 
@@ -45,10 +51,12 @@ export function DiscussButton({ entityType, entityId, entityTitle, className }: 
             if (thread) {
               discussions.openDiscussionById(thread.id);
             } else {
-              discussions.openDiscussion({ entityType, entityId, entityTitle });
+              discussions.openDiscussion({ entityType, entityId, entityTitle, questionIndex });
             }
           }}
-          aria-label={label}
+          aria-label={
+            questionIndex === undefined ? label : `${label} — question ${questionIndex + 1}`
+          }
         >
           <MessageSquare className={cn('h-3 w-3', (unread > 0 || ongoing) && 'text-primary')} />
           {unread > 0 ? (
