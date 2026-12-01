@@ -782,6 +782,54 @@ describe('PUT /projects/:id', () => {
     expect((await put('sometimes')).statusCode).toBe(400);
   });
 
+  it('rejects a new gitRepo once the space is at the repository limit, before any write', async () => {
+    const sub = `u-${randomUUID()}`;
+    const repos = Array.from({ length: REPO_LIMIT }, (_, i) => ({ url: `full-org/repo-${i}` }));
+    const { id } = await createProject(sub, { name: 'Full', repos });
+    const get = () =>
+      handler({ httpMethod: 'GET', pathParameters: { projectId: id }, ...claims(sub) });
+    const before = JSON.parse((await get()).body).gitRepo;
+    const res = await handler({
+      httpMethod: 'PUT',
+      pathParameters: { projectId: id },
+      body: JSON.stringify({ name: 'Renamed', gitRepo: 'full-org/one-too-many' }),
+      ...claims(sub),
+    });
+    expect(res.statusCode).toBe(400);
+    expect(JSON.parse(res.body)).toEqual({
+      error: `A space can have at most ${REPO_LIMIT} repositories`,
+      code: 'REPOSITORY_LIMIT_EXCEEDED',
+    });
+    // The read paths migrate a git_repo that is not attached yet, so read the
+    // project first and then the repositories.
+    expect(JSON.parse((await get()).body)).toMatchObject({ name: 'Full', gitRepo: before });
+    const listed = await handler({ ...reposEvent('GET', id), ...claims(sub) });
+    const urls = JSON.parse(listed.body).map((repo) => repo.url);
+    expect(urls).toHaveLength(REPO_LIMIT);
+    expect(urls).not.toContain('full-org/one-too-many');
+  });
+
+  it('still sets an attached repository as primary at the repository limit', async () => {
+    const sub = `u-${randomUUID()}`;
+    const repos = Array.from({ length: REPO_LIMIT }, (_, i) => ({ url: `prim-org/repo-${i}` }));
+    const { id } = await createProject(sub, { name: 'FullPrimary', repos });
+    const res = await handler({
+      httpMethod: 'PUT',
+      pathParameters: { projectId: id },
+      body: JSON.stringify({ gitRepo: 'prim-org/repo-7' }),
+      ...claims(sub),
+    });
+    expect(res.statusCode).toBe(200);
+    const fetched = await handler({
+      httpMethod: 'GET',
+      pathParameters: { projectId: id },
+      ...claims(sub),
+    });
+    expect(JSON.parse(fetched.body).gitRepo).toBe('prim-org/repo-7');
+    const listed = await handler({ ...reposEvent('GET', id), ...claims(sub) });
+    expect(JSON.parse(listed.body)).toHaveLength(REPO_LIMIT);
+  });
+
   it('returns 400 when gitRepo is not a safe repository path', async () => {
     const sub = `u-${randomUUID()}`;
     const { id } = await createProject(sub, { name: 'Old' });
