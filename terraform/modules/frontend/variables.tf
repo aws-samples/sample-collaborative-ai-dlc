@@ -18,6 +18,11 @@ variable "access_logs_bucket_domain_name" {
   description = "Domain name of the shared access logging S3 bucket"
   type        = string
 }
+
+variable "access_logs_bucket_name" {
+  description = "Name of the shared access logging S3 bucket that receives the frontend bucket's S3 server access logs"
+  type        = string
+}
 variable "yjs_alb_arn" {
   description = "ARN of the Yjs ALB (used for VPC Origin)"
   type        = string

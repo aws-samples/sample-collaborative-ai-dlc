@@ -430,6 +430,7 @@ module "frontend" {
   yjs_alb_dns_name               = module.yjs_server.alb_dns_name
   yjs_alb_arn                    = module.yjs_server.alb_arn
   access_logs_bucket_domain_name = module.s3.access_logs_bucket_domain_name
+  access_logs_bucket_name        = module.s3.access_logs_bucket_name
   api_gateway_domain_name        = module.api.api_gateway_domain_name
   api_gateway_stage_path         = "/${var.environment}"
   websocket_domain_name          = regex("wss://([^/]+)", module.realtime.websocket_api_endpoint)[0]
@@ -938,6 +939,7 @@ module "managed_environments" {
   instances_allowed_instance_types       = var.instances_allowed_instance_types
   instances_allowed_instance_types_arm64 = var.instances_allowed_instance_types_arm64
   instances_workspace_gib                = var.instances_workspace_gib
+  access_logs_bucket_name                = module.s3.access_logs_bucket_name
 
   tags = {
     Environment = var.environment

@@ -157,6 +157,11 @@ variable "cors_allowed_origins" {
   type        = string
 }
 
+variable "access_logs_bucket_name" {
+  description = "Name of the shared access logging S3 bucket that receives the build context bucket's S3 server access logs"
+  type        = string
+}
+
 variable "tags" {
   description = "Tags applied to resources"
   type        = map(string)

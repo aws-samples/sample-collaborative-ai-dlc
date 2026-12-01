@@ -79,6 +79,12 @@ resource "aws_s3_bucket_versioning" "build_context" {
   }
 }
 
+resource "aws_s3_bucket_logging" "build_context" {
+  bucket        = aws_s3_bucket.build_context.id
+  target_bucket = var.access_logs_bucket_name
+  target_prefix = "s3/environment-builds/"
+}
+
 resource "aws_s3_bucket_public_access_block" "build_context" {
   bucket = aws_s3_bucket.build_context.id
 
