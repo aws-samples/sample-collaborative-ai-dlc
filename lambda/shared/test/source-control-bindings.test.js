@@ -23,6 +23,7 @@ import {
   sanitizeBinding,
 } from '../source-control-bindings.js';
 import { ProviderError } from '../git-providers/errors.js';
+import { oauth as azureOAuth } from '../git-providers/azure-devops-oauth.js';
 
 describe('typed provider error codes', () => {
   // A provider error's code must survive the source-control boundary, which
@@ -142,6 +143,47 @@ describe('source-control bindings', () => {
       'credentialRef',
     );
   });
+
+  it.each([
+    ['invalid_grant', 400, 2],
+    ['interaction_required', 400, 2],
+    ['consent_required', 400, 2],
+    ['invalid_client', 401, 0],
+    ['temporarily_unavailable', 503, 0],
+  ])(
+    'handles Entra refresh error %s (HTTP %i) across dependent spaces',
+    async (error, status, expectedCount) => {
+      const credentialRef = oauthCredentialRef('azure-devops', 'owner');
+      const bindings = ['space-a', 'space-b'].map((projectId) => ({
+        projectId,
+        bindingKey: 'azure-devops#repo',
+        credentialRef,
+      }));
+      ddbMock
+        .on(QueryCommand, {
+          ExpressionAttributeValues: { ':credentialRef': credentialRef },
+        })
+        .resolves({ Items: bindings });
+      ddbMock.on(UpdateCommand).resolves({});
+
+      const refresh = azureOAuth.refreshAccessToken({
+        tenant: '00000000-0000-0000-0000-000000000001',
+        clientId: 'test-app',
+        clientSecret: 'test-key',
+        refreshToken: 'test-refresh',
+        fetchImpl: async () => Response.json({ error }, { status }),
+      });
+      await expect(refresh).rejects.toBeInstanceOf(ProviderError);
+      const count = await refresh.catch((err) => invalidateBindingsForError(ddb, bindings[0], err));
+      expect(count).toBe(expectedCount);
+      const updates = ddbMock.commandCalls(UpdateCommand).map((call) => call.args[0].input);
+      expect(updates.map((update) => update.Key.projectId)).toEqual(
+        expectedCount ? ['space-a', 'space-b'] : [],
+      );
+      for (const update of updates)
+        expect(update.ExpressionAttributeValues[':reason']).toBe('oauth_refresh_failed');
+    },
+  );
 
   it('never exposes credential references or user ids in member views', () => {
     const binding = {

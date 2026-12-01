@@ -11,7 +11,12 @@ import {
 import type { ReactNode } from 'react';
 import { useParams } from 'react-router';
 import { discussionsService } from '@/services/discussions';
-import type { Discussion, DiscussionEntityType, DiscussionScope } from '@/services/discussions';
+import type {
+  Discussion,
+  DiscussionEntityType,
+  DiscussionScope,
+  OpenDiscussionArgs,
+} from '@/services/discussions';
 import { projectsService } from '@/services/projects';
 import type { AgentCli, Member } from '@/services/projects';
 import { realtimeService } from '@/services/realtime';
@@ -29,13 +34,15 @@ import type { MentionToast } from './MentionToasts';
 //   - project members (mention combobox + the caller's role for redaction)
 //   - mention toasts (online users, in-app only) with jump-to-thread
 
-export interface OpenDiscussionArgs {
-  entityType: DiscussionEntityType;
-  /** Omitted for sprint/inception threads — the sprint is the anchor. */
-  entityId?: string;
-  /** Display fallback while the thread loads. */
-  entityTitle?: string;
-}
+export type { OpenDiscussionArgs } from '@/services/discussions';
+
+const matchesAnchor = (
+  thread: Discussion,
+  { entityType, entityId, questionIndex }: OpenDiscussionArgs,
+) =>
+  thread.entityType === entityType &&
+  (entityId === undefined || thread.entityId === entityId) &&
+  thread.questionIndex === questionIndex;
 
 interface DiscussionContextValue {
   /** The active discussion scope (sprint or intent), or null off a scoped route. */
@@ -55,9 +62,17 @@ interface DiscussionContextValue {
   discussions: Discussion[];
   reloadDiscussions: () => Promise<void>;
   /** Per-entity unread lookup for badges. */
-  unreadFor: (entityType: DiscussionEntityType, entityId?: string) => number;
+  unreadFor: (
+    entityType: DiscussionEntityType,
+    entityId?: string,
+    questionIndex?: number,
+  ) => number;
   /** Per-entity thread lookup (ongoing-discussion indicator). */
-  discussionFor: (entityType: DiscussionEntityType, entityId?: string) => Discussion | null;
+  discussionFor: (
+    entityType: DiscussionEntityType,
+    entityId?: string,
+    questionIndex?: number,
+  ) => Discussion | null;
   members: Member[];
   /** The caller's project role (redact is owner only). */
   role: Member['role'] | null;
@@ -115,25 +130,42 @@ export function DiscussionProvider({
   const [members, setMembers] = useState<Member[]>([]);
   const [toasts, setToasts] = useState<MentionToast[]>([]);
   const [assistAgentCli, setAssistAgentCli] = useState<AgentCli | null>(null);
+  const activeScope = useRef(scope);
+  const latestOpen = useRef(0);
+  const latestList = useRef(0);
 
   useEffect(() => {
     setAssistAgentCli(null);
   }, [projectId, intentId]);
 
   // ── Discussions list (badges + ActivityPanel tab) ──
+  const loadList = useCallback(async () => {
+    if (!scope || activeScope.current !== scope) return [];
+    const request = ++latestList.current;
+    const rows = await discussionsService.list(scope);
+    if (activeScope.current === scope && request === latestList.current) setDiscussions(rows);
+    return rows;
+  }, [scope]);
+
   const reloadDiscussions = useCallback(async () => {
-    if (!scope) return;
     try {
-      setDiscussions(await discussionsService.list(scope));
+      await loadList();
     } catch {
       /* non-member or transient — badges just stay empty */
     }
-  }, [scope]);
+  }, [loadList]);
 
   useEffect(() => {
+    activeScope.current = scope;
+    setOpen(false);
+    setDiscussion(null);
     setDiscussions([]);
     reloadDiscussions();
-  }, [reloadDiscussions]);
+    return () => {
+      activeScope.current = null;
+      latestOpen.current++;
+    };
+  }, [scope, reloadDiscussions]);
 
   // Coalesce bursts of fan-out events into a single list query. A sprint-wide
   // message broadcasts to every connected member, and each would otherwise
@@ -206,82 +238,64 @@ export function DiscussionProvider({
   );
 
   // ── Thread open/close ──
-  const openDiscussion = useCallback(
-    (args: OpenDiscussionArgs) => {
-      if (!scope) return;
+  const showThread = useCallback(
+    async (title: string, load: () => Promise<Discussion>) => {
+      const request = ++latestOpen.current;
       setOpen(true);
       setLoading(true);
       setError(null);
       setDiscussion(null);
-      setPendingTitle(args.entityTitle || '');
+      setPendingTitle(title);
       onDiscussionOpen?.();
-      if (readOnly || scope.kind === 'sprint') {
-        // v1 sprint discussions are read-only — thread creation is gone from
-        // the backend, so only an EXISTING thread can be opened for viewing.
-        discussionsService
-          .list(scope)
-          .then((all) => {
-            const existing = all.find(
-              (d) =>
-                d.entityType === args.entityType &&
-                (args.entityId === undefined || d.entityId === args.entityId),
-            );
-            if (!existing)
-              throw new Error('No discussion yet. You have view-only access to this space.');
-            setDiscussion(existing);
-            setDiscussions(all);
-          })
-          .catch((err) => {
-            console.error('Failed to open discussion:', err);
-            setError(err instanceof Error ? err.message : 'Failed to open discussion');
-          })
-          .finally(() => setLoading(false));
-        return;
-      }
-      discussionsService
-        .getOrCreate(scope, {
-          entityType: args.entityType,
-          entityId: args.entityId,
-          entityTitle: args.entityTitle,
-        })
-        .then((d) => {
-          setDiscussion(d);
-          reloadDiscussions();
-        })
-        .catch((err) => {
-          console.error('Failed to open discussion:', err);
+      try {
+        const thread = await load();
+        if (request === latestOpen.current) setDiscussion(thread);
+      } catch (err) {
+        if (request === latestOpen.current) {
           setError(err instanceof Error ? err.message : 'Failed to open discussion');
-        })
-        .finally(() => setLoading(false));
+        }
+      } finally {
+        if (request === latestOpen.current) setLoading(false);
+      }
     },
-    [scope, reloadDiscussions, onDiscussionOpen, readOnly],
+    [onDiscussionOpen],
+  );
+
+  const openDiscussion = useCallback(
+    (args: OpenDiscussionArgs) => {
+      if (!scope) return;
+      return showThread(args.entityTitle || '', async () => {
+        if (readOnly || scope.kind === 'sprint') {
+          const all = await loadList();
+          const existing = all.find((d) => matchesAnchor(d, args));
+          if (!existing)
+            throw new Error('No discussion yet. You have view-only access to this space.');
+          return existing;
+        }
+        const created = await discussionsService.getOrCreate(scope, args);
+        void reloadDiscussions();
+        return created;
+      });
+    },
+    [scope, showThread, loadList, reloadDiscussions, readOnly],
   );
 
   const openDiscussionById = useCallback(
-    async (discussionId: string) => {
+    (discussionId: string) => {
       if (!scope) return;
-      setOpen(true);
-      setLoading(true);
-      setError(null);
-      setPendingTitle('');
-      onDiscussionOpen?.();
-      try {
+      return showThread('', async () => {
         const known =
           discussions.find((d) => d.id === discussionId) ||
-          (await discussionsService.list(scope)).find((d) => d.id === discussionId);
+          (await loadList()).find((d) => d.id === discussionId);
         if (!known) throw new Error('Discussion not found');
-        setDiscussion(known);
-      } catch (err) {
-        console.error('Failed to open discussion:', err);
-        setError(err instanceof Error ? err.message : 'Failed to open discussion');
-      } finally {
-        setLoading(false);
-      }
+        return known;
+      });
     },
-    [scope, discussions, onDiscussionOpen],
+    [scope, discussions, showThread, loadList],
   );
 
   const close = useCallback(() => {
+    latestOpen.current++;
     setOpen(false);
     setDiscussion(null);
     setError(null);
@@ -291,30 +305,23 @@ export function DiscussionProvider({
 
   const setActiveDiscussion = useCallback(
     (d: Discussion) => {
-      setDiscussion(d);
+      setDiscussion((current) => (current?.id === d.id ? d : current));
       reloadDiscussions();
     },
     [reloadDiscussions],
   );
 
   const discussionFor = useCallback(
-    (entityType: DiscussionEntityType, entityId?: string) =>
-      discussions.find(
-        (d) => d.entityType === entityType && (entityId === undefined || d.entityId === entityId),
-      ) ?? null,
+    (entityType: DiscussionEntityType, entityId?: string, questionIndex?: number) =>
+      discussions.find((d) => matchesAnchor(d, { entityType, entityId, questionIndex })) ?? null,
     [discussions],
   );
 
   const unreadFor = useCallback(
-    (entityType: DiscussionEntityType, entityId?: string) =>
-      discussionFor(entityType, entityId)?.unreadCount ?? 0,
+    (entityType: DiscussionEntityType, entityId?: string, questionIndex?: number) =>
+      discussionFor(entityType, entityId, questionIndex)?.unreadCount ?? 0,
     [discussionFor],
   );
-
-  // Leaving the scoped route closes the thread.
-  useEffect(() => {
-    if (!scope) close();
-  }, [scope, close]);
 
   const value = useMemo(
     () => ({
