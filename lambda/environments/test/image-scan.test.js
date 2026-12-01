@@ -40,6 +40,7 @@ describe('readImageScanFindings', () => {
     });
 
     expect(ecrClient.send.mock.calls[0][0].input).toEqual({
+      registryId: '111111111111',
       repositoryName: 'team/core',
       imageId: { imageDigest: digest },
     });
@@ -53,6 +54,33 @@ describe('readImageScanFindings', () => {
       evaluatedAt: '2026-11-20T00:00:00.000Z',
       imageDigest: digest,
     });
+  });
+
+  it("reads the scan from the registry the image URI names, such as another account's", async () => {
+    const ecrClient = client({ imageScanStatus: { status: 'COMPLETE' }, imageScanFindings: {} });
+
+    await readImageScanFindings({
+      ecrClient,
+      imageUri: '210987654321.dkr.ecr.us-east-1.amazonaws.com/shared/agentcore',
+      imageDigest: digest,
+    });
+
+    expect(ecrClient.send.mock.calls[0][0].input).toMatchObject({
+      registryId: '210987654321',
+      repositoryName: 'shared/agentcore',
+    });
+  });
+
+  it('leaves the registry to the default when the image URI does not name an ECR registry', async () => {
+    const ecrClient = client({ imageScanStatus: { status: 'COMPLETE' }, imageScanFindings: {} });
+
+    await readImageScanFindings({
+      ecrClient,
+      imageUri: 'example.test/core:1',
+      imageDigest: digest,
+    });
+
+    expect(ecrClient.send.mock.calls[0][0].input).not.toHaveProperty('registryId');
   });
 
   it('orders a vulnerability found in several packages the same way on every read', async () => {
@@ -245,6 +273,7 @@ describe('readImageScanFindings', () => {
         'CVE-1',
       ]);
       expect(send.mock.calls[1][0].input).toEqual({
+        registryId: '111111111111',
         repositoryName: 'core',
         imageId: { imageDigest: digest },
         nextToken: 'p2',
