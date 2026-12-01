@@ -58,11 +58,17 @@ run "data_buckets_log_to_the_access_logs_bucket" {
         resources  = ["arn:aws:s3:::test-access-logs-test-0000/s3/*"]
         principals = [{ type = "Service", identifiers = ["logging.s3.amazonaws.com"] }]
         conditions = {
-          "ArnLike aws:SourceArn"          = ["arn:aws:s3:::test-*"]
+          "ArnLike aws:SourceArn" = sort([
+            # The mock gives every bucket the same ARN.
+            "arn:aws:s3:::test-access-logs-test-0000",
+            "arn:aws:s3:::test-access-logs-test-0000",
+            "arn:aws:s3:::test-test-frontend-*",
+            "arn:aws:s3:::test-environment-builds-test-*",
+          ])
           "StringEquals aws:SourceAccount" = ["123456789012"]
         }
     }])
-    error_message = "Only the S3 logging service, for this project's buckets in this account, may write under s3/ in the access logs bucket."
+    error_message = "Only the S3 logging service, for the four source buckets of this installation in this account, may write under s3/ in the access logs bucket."
   }
   assert {
     condition = (

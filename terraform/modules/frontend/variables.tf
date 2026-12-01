@@ -23,6 +23,7 @@ variable "access_logs_bucket_name" {
   description = "Name of the shared access logging S3 bucket that receives the frontend bucket's S3 server access logs"
   type        = string
 }
+
 variable "noncurrent_version_expiration_days" {
   description = "Days after an object version becomes noncurrent before the frontend bucket deletes it"
   type        = number
