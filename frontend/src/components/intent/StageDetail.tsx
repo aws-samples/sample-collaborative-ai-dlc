@@ -75,6 +75,7 @@ export function StageDetail({ row }: { row: IntentStageRow }) {
       (!readOnly &&
         row.planned &&
         detail?.intent.status === 'FAILED' &&
+        detail.intent.failure?.code !== 'section_aborted' &&
         REWINDABLE_STATUSES.has(detail.intent.status)));
   const [retrying, setRetrying] = useState(false);
 

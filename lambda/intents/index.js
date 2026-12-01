@@ -3667,7 +3667,10 @@ const validationIntentDenied = (event, meta, response) => {
   return denied ? response(denied.statusCode, { error: denied.error, code: denied.code }) : null;
 };
 
-const handleStartIntent = async ({ event, body, projectId, intentId, sub, g, response }) => {
+// A human Abort fails the run on purpose; undoing it is a decision, not recovery.
+const explicitlyAborted = (meta) => meta?.failure?.code === 'section_aborted';
+
+const handleStartIntent = async ({ event, body, projectId, intentId, sub, g, response, role }) => {
   const meta = await store.getExecution(intentId, { consistentRead: true });
   if (!meta || meta.projectId !== projectId) {
     return response(404, { error: 'Intent not found' });
@@ -3761,6 +3764,15 @@ const handleStartIntent = async ({ event, body, projectId, intentId, sub, g, res
       });
     }
     skipOverride = normalized; // null clears, array replaces
+  }
+  // Recovery: any writer may restart a FAILED run, except one a human aborted.
+  if (
+    explicitlyAborted(meta) &&
+    meta.currentStage &&
+    role !== 'owner' &&
+    (await enforceStageRoles(projectId))
+  ) {
+    await requireStageIds(event, meta, [meta.currentStage]);
   }
   if (skipOverride !== undefined || gridOverride !== undefined) {
     const effectiveGrid = gridOverride !== undefined ? gridOverride : meta.composedGrid;
@@ -5191,7 +5203,7 @@ const handleRetryDelivery = async ({ g, body, projectId, intentId, sub, response
 // dependents remain pending, and every active lane in the affected section
 // is replayed from the section start so a sibling that consumed the wrong
 // gate answer cannot be integrated.
-const handleRepairIntent = async ({ event, projectId, intentId, g, response }) => {
+const handleRepairIntent = async ({ event, projectId, intentId, g, response, role }) => {
   const meta = await store.getExecution(intentId, { consistentRead: true });
   if (!meta || meta.projectId !== projectId) {
     return response(404, { error: 'Intent not found' });
@@ -5382,6 +5394,15 @@ const handleRepairIntent = async ({ event, projectId, intentId, g, response }) =
       code: 'repair_not_needed',
     });
   }
+  // Recovery: Members repair a failed run or an orphaned wait. Repairing a
+  // healthy PR review, or a run a human aborted, stays an Owner decision.
+  if (
+    role !== 'owner' &&
+    (explicitlyAborted(meta) || (!recorded && orphaned.length === 0 && meta.status !== 'FAILED'))
+  )
+    return response(403, {
+      error: 'Only project owners can repair a healthy or aborted run',
+    });
   const sectionIndexes = [
     ...new Set(
       [
@@ -5878,9 +5899,17 @@ const handleRewindIntent = async ({ event, body, projectId, intentId, g, respons
       }
     }
   }
-  // Recovery: any writer may retry a FAILED run without guidance. Guidance,
-  // un-skipping a stage and rewinding healthy work keep decision permission.
-  const recoveryRetry = meta.status === 'FAILED' && !guidance && !unskipping;
+  // Recovery: any writer may retry the failed stage of a FAILED run without
+  // guidance. An Abort, guidance, un-skipping, or rewinding an earlier (or any
+  // non-failed) stage keeps decision permission.
+  const recoveryRetry =
+    meta.status === 'FAILED' &&
+    !explicitlyAborted(meta) &&
+    !guidance &&
+    !unskipping &&
+    (
+      await store.getExecutionRecords(intentId, { includeOutputs: false, consistentRead: true })
+    ).stages.some((stage) => stage.stageId === requestedFromStageId && stage.state === 'FAILED');
   if (!recoveryRetry && role !== 'owner' && (await enforceStageRoles(projectId)))
     await requireStageIds(event, meta, [fromStageId]);
   const resetStages = stages.slice(idx);
@@ -7928,6 +7957,7 @@ export const handler = async (event, context) => {
         sub,
         g,
         response,
+        role: auth.role,
       });
     }
 
@@ -7995,7 +8025,7 @@ export const handler = async (event, context) => {
     }
 
     if (intentId && httpMethod === 'POST' && path?.endsWith('/repair')) {
-      return await handleRepairIntent({ event, projectId, intentId, g, response });
+      return await handleRepairIntent({ event, projectId, intentId, g, response, role: auth.role });
     }
 
     if (intentId && httpMethod === 'POST' && path?.endsWith('/rewind')) {

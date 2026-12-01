@@ -247,7 +247,10 @@ function StageRow({
   // Any writer may retry a FAILED run (recovery); otherwise retry is a
   // stage decision.
   const canRetry =
-    (mayControlStage(row.stageId) || (!readOnly && detail?.intent.status === 'FAILED')) &&
+    (mayControlStage(row.stageId) ||
+      (!readOnly &&
+        detail?.intent.status === 'FAILED' &&
+        detail.intent.failure?.code !== 'section_aborted')) &&
     row.planned &&
     row.state === 'FAILED' &&
     RETRYABLE_STATUSES.has(detail?.intent.status ?? '');

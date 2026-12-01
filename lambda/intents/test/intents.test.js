@@ -7784,6 +7784,35 @@ describe('POST /rewind', () => {
     },
   );
 
+  it('keeps an earlier stage and an aborted run a stage decision for members', async () => {
+    const owner = randomUUID();
+    const projectId = await seedV2Project(owner);
+    seedPlan();
+    const { id } = JSON.parse((await createIntent(owner, projectId)).body);
+    const contributor = await seedStageContributor(projectId, owner, 'implement');
+    const decidedByProductOwner = {
+      decisionMakerRoles: ['product-owner'],
+      contributorRoles: ['business-analyst'],
+    };
+    seedStagePolicies([
+      { stageId: 'design', permissions: decidedByProductOwner },
+      { stageId: 'implement', permissions: decidedByProductOwner },
+    ]);
+    setStatus(id, { status: 'FAILED' });
+    seedStageRow(id, 'design', 'SUCCEEDED');
+    seedStageRow(id, 'implement', 'FAILED');
+    expectStageDenied(await rewind(contributor, projectId, id, { fromStageId: 'design' }));
+    expect(procStore.get(keyOf(`EXEC#${id}`, `STAGE#${siOf('design')}`)).state).toBe('SUCCEEDED');
+    setStatus(id, {
+      status: 'FAILED',
+      failure: { code: 'section_aborted', message: 'human aborted' },
+    });
+    expectStageDenied(await rewind(contributor, projectId, id, { fromStageId: 'implement' }));
+    expect(archiveArtifactsSpy).not.toHaveBeenCalled();
+    expect(orchestratorInvokes()).toHaveLength(0);
+    expect((await rewind(owner, projectId, id, { fromStageId: 'implement' })).statusCode).toBe(202);
+  });
+
   it('rejects HTTP before stopping a parked runtime or resetting work, then accepts corrected settings', async () => {
     const sub = `u-${randomUUID()}`;
     const projectId = await seedV2Project(sub);
@@ -9824,6 +9853,11 @@ describe('WP4 — rewind expands per-unit stage instances', () => {
             targetSha: 'intent-after-comparison',
           };
     };
+    // A healthy PR review is not a failure: Members cannot repair it.
+    const member = `u-${randomUUID()}`;
+    await addProjectMember(projectId, member, 'member');
+    expect((await repair(member, projectId, intent.id)).statusCode).toBe(403);
+    expect(orchestratorInvokes()).toHaveLength(0);
     vi.stubEnv('V2_ORCHESTRATOR_FUNCTION', 'orchestrator-test:live');
     try {
       const res = await repair(sub, projectId, intent.id);
@@ -11471,6 +11505,22 @@ describe('stage skipping — start-time override (DRAFT screen)', () => {
     setStatus(id, { status: 'FAILED', currentStage: 'main' });
     expect((await startIntent(contributor, projectId, id, {})).statusCode).toBe(202);
     expect(orchestratorInvokes()).toHaveLength(1);
+  });
+
+  it('keeps restarting an aborted run a stage decision for members', async () => {
+    const owner = randomUUID();
+    const projectId = await seedV2Project(owner);
+    seedSkippablePlan();
+    const { id } = JSON.parse((await createIntent(owner, projectId)).body);
+    const contributor = await seedStageContributor(projectId, owner, 'main');
+    setStatus(id, {
+      status: 'FAILED',
+      currentStage: 'main',
+      failure: { code: 'section_aborted', message: 'human aborted' },
+    });
+    expectStageDenied(await startIntent(contributor, projectId, id, {}));
+    expect(orchestratorInvokes()).toHaveLength(0);
+    expect((await startIntent(owner, projectId, id, {})).statusCode).toBe(202);
   });
 
   it('a DRAFT start may replace the skip overlay (validated + persisted on META)', async () => {

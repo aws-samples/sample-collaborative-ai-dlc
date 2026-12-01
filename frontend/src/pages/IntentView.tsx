@@ -798,7 +798,14 @@ export default function IntentView() {
               )}
               <Button
                 onClick={handleRecovery}
-                disabled={readOnly || starting}
+                disabled={
+                  readOnly ||
+                  starting ||
+                  // Undoing a human Abort is a decision, not recovery.
+                  (intent.failure?.code === 'section_aborted' &&
+                    !!(failedStage?.stageId ?? intent.currentStage) &&
+                    !mayControlStage(failedStage?.stageId ?? intent.currentStage))
+                }
                 size="sm"
                 variant="outline"
                 className="shrink-0 gap-1.5"

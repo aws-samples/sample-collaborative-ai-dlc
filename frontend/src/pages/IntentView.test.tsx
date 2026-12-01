@@ -400,6 +400,43 @@ describe('IntentView', () => {
     expect(rewind).toHaveBeenCalled();
   });
 
+  it('keeps retrying an aborted run a stage decision for members', async () => {
+    projectCacheMock.role = 'member';
+    getResponsibilities.mockResolvedValue({
+      stages: [
+        {
+          stageId: 'units-generation',
+          stageInstanceId: 'si-units',
+          access: { decide: false, edit: false },
+        },
+      ],
+      unattributedAccess: { decide: false, edit: false },
+    });
+    compiled.mockResolvedValue({
+      graph: { nodes: [{ stageId: 'units-generation', phasePath: '01', order: 0 }], edges: [] },
+    });
+    get.mockResolvedValue({
+      ...baseDetail({
+        status: 'FAILED',
+        currentStage: 'units-generation',
+        failure: { code: 'section_aborted', message: 'human aborted' },
+      }),
+      stages: [
+        {
+          stageInstanceId: 'si-units',
+          stageId: 'units-generation',
+          state: 'FAILED',
+          phase: 'inception',
+        },
+      ],
+    });
+    rewind.mockResolvedValue({});
+
+    renderAt();
+
+    expect(await screen.findByRole('button', { name: 'Retry Units Generation' })).toBeDisabled();
+  });
+
   it('restarts the workflow when a failed run has no failed stage row', async () => {
     get.mockResolvedValue(
       baseDetail({
