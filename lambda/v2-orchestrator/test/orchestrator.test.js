@@ -213,7 +213,7 @@ const stageStarts = () => invokes.filter((p) => p.command === 'run-stage-start')
 
 describe('orchestrator durable handler', () => {
   it('dispatches approval guidance inside the existing run steps', async () => {
-    deps.store.getExecutionRecords = vi.fn(async () => ({
+    deps.store.getApprovalGuidanceRecords = vi.fn(async () => ({
       stages: [{ stageInstanceId: 'prior', stageId: 'design', startedAt: '2026-12-01T10:00:00Z' }],
       humanTasks: [
         {
@@ -245,10 +245,7 @@ describe('orchestrator durable handler', () => {
       ]);
     expect(steps.filter((name) => name.startsWith('run-'))).toEqual(['run-a', 'run-b']);
     expect(steps.some((name) => name.includes('guidance'))).toBe(false);
-    expect(deps.store.getExecutionRecords).toHaveBeenCalledWith('i1', {
-      includeOutputs: false,
-      consistentRead: true,
-    });
+    expect(deps.store.getApprovalGuidanceRecords).toHaveBeenCalledWith('i1');
   });
   it('adds answer inputs to the resumed and subsequent stage dispatches without changing creation inputs', async () => {
     const original = { attachmentId: 'original', s3VersionId: 'v0' };

@@ -192,7 +192,9 @@ limits apply across the intent's original inputs and later answers.
 Wait for processing to finish before submitting. Everyone who can view the gate
 sees its files and who uploaded them. Anyone allowed to decide on the gate can
 remove an unsent file, including another person's upload. Submitting sends all
-files currently listed with the answer. Unsubmitted files
+files currently listed with the answer. A co-editor's upload that is still
+processing when you submit is dropped because the gate has closed; wait for it
+to appear in the list if it should accompany the answer. Unsubmitted files
 expire after 24 hours; cleanup runs when attachments are next accessed. Uploading
 alone does not give a file to the agent. The accepted answer adds the selected
 immutable file versions to the intent's inputs, together with its history entry.

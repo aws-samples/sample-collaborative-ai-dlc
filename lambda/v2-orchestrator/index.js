@@ -3538,10 +3538,7 @@ const runStage = async (
       // The approval may have just committed; an eventually consistent read
       // could omit its guidance from this durably captured invocation.
       const approvalGuidance = buildApprovalGuidance(
-        await store.getExecutionRecords(ids.executionId, {
-          includeOutputs: false,
-          consistentRead: true,
-        }),
+        await store.getApprovalGuidanceRecords(ids.executionId),
         { stageInstanceId, unitSlug },
       );
       return invokeRuntime(

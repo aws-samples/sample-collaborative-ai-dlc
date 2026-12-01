@@ -4,7 +4,7 @@
 import { vi } from 'vitest';
 
 export const withCompletionReads = (store) => {
-  store.getExecutionRecords ??= async () => ({ stages: [], humanTasks: [] });
+  store.getApprovalGuidanceRecords ??= async () => ({ stages: [], humanTasks: [] });
   const calls = {};
   for (const name of ['updateExecution', 'updateUnitState', 'createUnitPr', 'updateUnitPr']) {
     if (!store[name]) continue;

@@ -4393,6 +4393,20 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     return Attributes ?? null;
   };
 
+  // Approval guidance needs only stage lifetimes and gate decisions. Bound the
+  // reads by key so dispatch cost does not grow with tool reads or event history.
+  const getApprovalGuidanceRecords = async (executionId) => {
+    const read = (prefix) =>
+      queryAll(ddb, {
+        TableName: table(),
+        KeyConditionExpression: 'pk = :pk AND begins_with(sk, :p)',
+        ExpressionAttributeValues: { ':pk': executionPk(executionId), ':p': prefix },
+        ConsistentRead: true,
+      });
+    const [stages, humanTasks] = await Promise.all([read('STAGE#'), read('HUMAN#')]);
+    return { stages, humanTasks };
+  };
+
   // Read every record for an execution, grouped by type (for the resume lambda /
   // admin / restore-on-reload). Fully paginated — see queryAll.
   //
@@ -4607,6 +4621,7 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     claimTrackerSync,
     updateTrackerSync,
     getExecutionRecords,
+    getApprovalGuidanceRecords,
   };
 };
 

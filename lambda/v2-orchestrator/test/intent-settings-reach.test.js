@@ -67,7 +67,7 @@ const makeCtx = () => {
 const depsFor = (ctx, meta, invokes) => ({
   store: {
     getExecution: vi.fn(async () => meta),
-    getExecutionRecords: vi.fn(async () => ({ stages: [], humanTasks: [] })),
+    getApprovalGuidanceRecords: vi.fn(async () => ({ stages: [], humanTasks: [] })),
     updateExecution: vi.fn(async () => ({})),
     createHumanTask: vi.fn(async (task) => ({ ...task, status: 'pending' })),
     setGateCallbackId: vi.fn(async () => ({})),
@@ -201,7 +201,7 @@ describe('the recorded AI-DLC settings reach the running plan', () => {
       getHumanTask: async () => null,
       getStage: async () => null,
       getExecution: async () => META,
-      getExecutionRecords: async () => ({ stages: [], humanTasks: [] }),
+      getApprovalGuidanceRecords: async () => ({ stages: [], humanTasks: [] }),
       getUnitPlan: async () => null,
     };
     const deps = {
@@ -347,7 +347,7 @@ describe('the composed policy scope reaches the running plan', () => {
         getHumanTask: async () => null,
         getStage: async () => null,
         getExecution: async () => CUSTOM_META,
-        getExecutionRecords: async () => ({ stages: [], humanTasks: [] }),
+        getApprovalGuidanceRecords: async () => ({ stages: [], humanTasks: [] }),
         getUnitPlan: async () => null,
       },
       loadLibrary: async () => ({ workflow, library }),

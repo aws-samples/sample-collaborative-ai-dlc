@@ -77,7 +77,7 @@ beforeEach(() => {
   deps = {
     store: {
       getExecution: vi.fn(async () => META),
-      getExecutionRecords: vi.fn(async () => ({ stages: [], humanTasks: [] })),
+      getApprovalGuidanceRecords: vi.fn(async () => ({ stages: [], humanTasks: [] })),
       getQuorumEdit: vi.fn(async () => EDIT),
       updateQuorumEdit: vi.fn(async (args) => ({ ...EDIT, ...args.fields, state: args.state })),
       appendEvent: vi.fn(async () => ({})),
