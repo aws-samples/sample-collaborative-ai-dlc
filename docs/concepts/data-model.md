@@ -330,26 +330,36 @@ graph LR
 
 ### Record types
 
-| Sort-key pattern                     | Record            | Purpose                                                                                          |
-| ------------------------------------ | ----------------- | ------------------------------------------------------------------------------------------------ |
-| `META`                               | Execution         | Captured intent and workflow configuration, overall status, timestamps, and repository context.  |
-| `STAGE#<stageInstanceId>`            | Stage             | State and attempts for one concrete stage invocation, including a unit-specific stage.           |
-| `EVENT#<timestamp>#<eventId>`        | Event             | Ordered execution timeline and audit event.                                                      |
-| `HUMAN#<humanTaskId>`                | Human task        | A suspended human gate, its callback, answer, and resolution state.                              |
-| `OUTPUT#<sequence>`                  | Output            | Ordered agent-output chunk; the zero-padded sequence preserves emission order.                   |
-| `METRIC#<timestamp>#<metricId>`      | Metric            | Token, cost, duration, or other collected execution metric; `measured` and `incomplete` say how. |
-| `SENSOR#<timestamp>#<sensorRunId>`   | Sensor run        | Deterministic post-stage validation result.                                                      |
-| `READ#<timestamp>#<readId>`          | Graph read        | Audit record of context read from the knowledge graph.                                           |
-| `STEER#<timestamp>#<steerId>`        | Steering          | Pending or consumed human course correction, ordered by creation time.                           |
-| `UNITPLAN`                           | Unit plan         | Current scheduling snapshot for the construction unit DAG.                                       |
-| `UNIT#<laneId>`                      | Unit              | Scheduling state for one construction lane, including dependencies, branch, and session.         |
-| `UNITPR#<laneId>#<repository>`       | Unit pull request | Pull-request lifecycle for one unit and repository.                                              |
-| `FEEDBACK#<laneId>#<batchId>`        | Feedback batch    | A queued or completed batch of review feedback for a unit.                                       |
-| `FEEDBACKCOMMENT#<laneId>#<comment>` | Feedback comment  | Stable per-comment state within unit feedback processing.                                        |
-| `QEDIT#<editId>`                     | Quorum edit       | Post-hoc artifact edit plan, approval callback, and apply outcome.                               |
-| `COMPOSE#<composeId>`                | Compose request   | Adaptive-workflow proposal and its validation result.                                            |
-| `DELIVERY#<runId>`                   | Final delivery    | Per-repository publication results, captured branch identity, and fenced retry attempt metadata. |
-| `TRACKERSYNC`                        | Tracker sync      | Current external-tracker synchronization state and next check.                                   |
+| Sort-key pattern                              | Record             | Purpose                                                                                          |
+| --------------------------------------------- | ------------------ | ------------------------------------------------------------------------------------------------ |
+| `META`                                        | Execution          | Captured intent and workflow configuration, overall status, timestamps, and repository context.  |
+| `STAGE#<stageInstanceId>`                     | Stage              | State and attempts for one concrete stage invocation, including a unit-specific stage.           |
+| `EVENT#<timestamp>#<eventId>`                 | Event              | Ordered execution timeline and audit event.                                                      |
+| `HUMAN#<humanTaskId>`                         | Human task         | A suspended human gate, its callback, answer, and resolution state.                              |
+| `OUTPUT#<sequence>`                           | Output             | Ordered agent-output chunk; the zero-padded sequence preserves emission order.                   |
+| `METRIC#<timestamp>#<metricId>`               | Metric             | Token, cost, duration, or other collected execution metric; `measured` and `incomplete` say how. |
+| `SENSOR#<timestamp>#<sensorRunId>`            | Sensor run         | Deterministic post-stage validation result.                                                      |
+| `READ#<timestamp>#<readId>`                   | Graph read         | Audit record of context read from the knowledge graph.                                           |
+| `STEER#<timestamp>#<steerId>`                 | Steering           | Pending or consumed human course correction, ordered by creation time.                           |
+| `UNITPLAN`                                    | Unit plan          | Current scheduling snapshot for the construction unit DAG.                                       |
+| `UNIT#<laneId>`                               | Unit               | Scheduling state for one construction lane, including dependencies, branch, and session.         |
+| `UNITPR#<laneId>#<repository>`                | Unit pull request  | Pull-request lifecycle for one unit and repository.                                              |
+| `FEEDBACK#<laneId>#<batchId>`                 | Feedback batch     | A queued or completed batch of review feedback for a unit.                                       |
+| `FEEDBACKCOMMENT#<laneId>#<comment>`          | Feedback comment   | Stable per-comment state within unit feedback processing.                                        |
+| `QEDIT#<editId>`                              | Quorum edit        | Post-hoc artifact edit plan, approval callback, and apply outcome.                               |
+| `COMPOSE#<composeId>`                         | Compose request    | Adaptive-workflow proposal and its validation result.                                            |
+| `DELIVERY#<runId>`                            | Final delivery     | Per-repository publication results, captured branch identity, and fenced retry attempt metadata. |
+| `TRACKERSYNC`                                 | Tracker sync       | Current external-tracker synchronization state and next check.                                   |
+| `DISCUSSION_ATTACHMENTS#<discussionId>`       | Discussion files   | Upload reservations, committed object versions, quota usage and reference counts for a thread.   |
+| `DISCUSSION_FILES#<discussionId>#<messageId>` | Message file claim | Atomic file-reference ownership and recovery of an interrupted message append.                   |
+
+Discussion file records are independent of `META.attachments`, which holds the
+intent's execution inputs. A file claim and its reference-count changes are
+written together, conditional on the intent still accepting discussion uploads.
+Message text and immutable attachment references persist in Neptune.
+Messages exceeding the 32-KiB WebSocket frame limit emit a refresh event with
+their message identity. The client fetches that exact message through the
+authorized discussion API, independently of its pagination cursor.
 
 A Claude stage's `STAGE#` row also keeps its session's usage totals so far
 (`cliUsageTotals`), written in the same transaction as the stage's usage
@@ -369,13 +379,14 @@ The table has three global secondary indexes:
 | `GSI2` | `EXEC#<executionId>` / `TYPE#<type>#STATE#<state>#<id>`                          | Find records of one type and state within an execution, such as pending human gates or ready units. |
 | `GSI3` | Sparse operational keys                                                          | Find cross-execution maintenance work without scanning the table.                                   |
 
-`GSI3` currently groups three kinds of live work:
+Sparse `GSI3` partitions cover the following maintenance work.
 
-| Partition value     | Purpose                                                            |
-| ------------------- | ------------------------------------------------------------------ |
-| `ACTIVE_EXECUTIONS` | Executions that may require recovery or continuation.              |
-| `PR_WAITS`          | Unit pull requests parked while waiting for an external condition. |
-| `TRACKER_SYNCS`     | Tracker synchronizations ordered by their next scheduled check.    |
+| Partition value          | Purpose                                                                                  |
+| ------------------------ | ---------------------------------------------------------------------------------------- |
+| `ACTIVE_EXECUTIONS`      | Executions that may require recovery or continuation.                                    |
+| `PR_WAITS`               | Unit pull requests parked while waiting for an external condition.                       |
+| `TRACKER_SYNCS`          | Tracker synchronizations ordered by their next scheduled check.                          |
+| `DISCUSSION_ATTACHMENTS` | Abandoned uploads, interrupted message claims and object purges ordered by cleanup time. |
 
 The scheduled sweeps over `ACTIVE_EXECUTIONS` and `PR_WAITS` keep their position in one unindexed item each (`MAINTENANCE#<sweep>` / `CURSOR`); see [Scheduled maintenance sweeps](../development/recovery-ownership.md#scheduled-maintenance-sweeps).
 

@@ -75,6 +75,14 @@ import {
 import { resolveScope } from './scope.js';
 import { gatewayGrantIssuerFromEnv } from '../shared/gateway-grant-issuer.js';
 import { DISCUSSION_GRANT_TTL_SECONDS } from '../shared/gateway-grant.js';
+import {
+  attachmentScopeFor,
+  attachmentStore,
+  cleanupDiscussionAttachments,
+  filesForDiscussionAssist,
+  resolveMessageAttachments,
+  retainMessageFiles,
+} from './attachments.js';
 
 let issueGatewayGrant = gatewayGrantIssuerFromEnv();
 export const __setGatewayGrantIssuer = (issuer) => {
@@ -381,6 +389,14 @@ export const listMessages = async (event, res) => {
   if (!discussion) return res(404, { error: 'Discussion not found' });
 
   const params = event.queryStringParameters || {};
+  if (params.messageId) {
+    if (!MESSAGE_ID_RE.test(params.messageId) || params.before || params.after) {
+      return res(400, { error: 'Provide a valid messageId without pagination cursors' });
+    }
+    const vertex = await query((g) => fetchMessageInDiscussion(g, discussionId, params.messageId));
+    if (!vertex) return res(404, { error: 'Message not found' });
+    return res(200, { messages: [mapMessage(vertex)], hasMore: false });
+  }
   let limit = Number(params.limit ?? DEFAULT_PAGE_SIZE);
   if (!Number.isFinite(limit) || limit < 1) limit = DEFAULT_PAGE_SIZE;
   limit = Math.min(limit, MAX_PAGE_SIZE);
@@ -457,7 +473,10 @@ export const postMessage = async (event, res) => {
     return res(400, { error: 'Invalid message id — expected dm-{ts}-{rand}' });
   }
   const content = typeof body.content === 'string' ? body.content : '';
-  if (!content.trim()) return res(400, { error: 'Message content is required' });
+  const attachments = await resolveMessageAttachments(scope, discussionId, body.attachments);
+  if (!content.trim() && !attachments.length) {
+    return res(400, { error: 'Message content or attachments are required' });
+  }
   if (content.length > MAX_CONTENT_LENGTH) {
     return res(400, { error: `Message content exceeds ${MAX_CONTENT_LENGTH} characters` });
   }
@@ -474,7 +493,8 @@ export const postMessage = async (event, res) => {
   }
   mentions = canonicalMentions(mentions);
 
-  const payloadHash = payloadHashOf(content, mentions);
+  const payloadHash = payloadHashOf(content, mentions, attachments);
+  const storageScope = attachmentScopeFor(scope, discussionId);
   const guardKey = `msg:${discussionId}:${messageId}`;
   const ownerToken = randomUUID();
 
@@ -523,7 +543,11 @@ export const postMessage = async (event, res) => {
       );
       if (existingVertex) {
         const existing = mapMessage(existingVertex);
-        const existingHash = payloadHashOf(existing.content, existing.mentions);
+        const existingHash = payloadHashOf(
+          existing.content,
+          existing.mentions,
+          existing.attachments,
+        );
         if (existing.authorId !== caller.sub || existingHash !== payloadHash) {
           // Different message reusing the id — restore prior guard state
           // (delete ours) and conflict.
@@ -534,6 +558,9 @@ export const postMessage = async (event, res) => {
         }
         // Idempotent echo: skip the write, mark complete.
         await completeGuard(guardKey, ownerToken);
+        if (attachments.some((attachment) => attachment.kind === 'file')) {
+          await attachmentStore.complete(storageScope, messageId);
+        }
         return res(200, existing);
       }
 
@@ -545,6 +572,7 @@ export const postMessage = async (event, res) => {
         authorName: caller.displayName,
         authorType: 'user',
         mentions,
+        attachments,
         redacted: false,
         createdAt,
         updatedAt: createdAt, // = created_at on create; bumped on redact
@@ -554,7 +582,11 @@ export const postMessage = async (event, res) => {
         sprintId: scope.rootId,
       };
 
+      await retainMessageFiles(storageScope, messageId, caller.sub, payloadHash, attachments);
       await query((g) => createMessageVertex(g, { discussionId, scope, message }));
+      if (attachments.some((attachment) => attachment.kind === 'file')) {
+        await attachmentStore.complete(storageScope, messageId);
+      }
       await completeGuard(guardKey, ownerToken);
 
       // Server-driven fanout with the FULL persisted message — sender
@@ -568,10 +600,12 @@ export const postMessage = async (event, res) => {
 
       // Per-user mention notifications (online, in-app only; self-mention
       // makes no sense to notify).
+      const previewContent =
+        content || attachments.map((attachment) => attachment.filename).join(', ');
       const excerpt =
-        content.length > MENTION_EXCERPT_LENGTH
-          ? `${content.slice(0, MENTION_EXCERPT_LENGTH)}…`
-          : content;
+        previewContent.length > MENTION_EXCERPT_LENGTH
+          ? `${previewContent.slice(0, MENTION_EXCERPT_LENGTH)}…`
+          : previewContent;
       await Promise.all(
         mentions
           .filter((userId) => userId !== caller.sub)
@@ -601,7 +635,7 @@ export const postMessage = async (event, res) => {
           messageId,
           authorId: caller.sub,
           authorName: caller.displayName,
-          excerpt: content.slice(0, 1000),
+          excerpt: previewContent.slice(0, 1000),
           mentions,
           createdAt,
         });
@@ -791,6 +825,9 @@ export const assistDiscussion = async (event, res) => {
   };
 
   const invokeAssist = async () => {
+    let requiresFileSupport = false;
+    const unsupportedFilesMessage =
+      'The selected runtime cannot read discussion attachments. Use an updated runtime environment that supports discussion files.';
     try {
       const {
         requestedCli: effectiveRequestedCli,
@@ -818,10 +855,23 @@ export const assistDiscussion = async (event, res) => {
             { ttlSeconds: DISCUSSION_GRANT_TTL_SECONDS },
           )
         : null;
+      const discussionFileContext = await filesForDiscussionAssist(scope, discussionId);
+      requiresFileSupport = Boolean(
+        discussionFileContext.files.length ||
+        discussionFileContext.omitted.length ||
+        discussionFileContext.hasArtifactReferences,
+      );
+      if (requiresFileSupport && (await loadExecution())?.discussionAttachmentsClosed) {
+        return await failMessage(
+          'Discussion files are unavailable because this intent is being deleted.',
+        );
+      }
       const out = await invokeDiscussionAssist({
         intentId: scope.rootId,
         payload: {
-          command: 'discussion-assist-start',
+          command: requiresFileSupport
+            ? 'discussion-assist-files-start'
+            : 'discussion-assist-start',
           projectId: auth.projectId,
           intentId: scope.rootId,
           discussionId,
@@ -830,6 +880,7 @@ export const assistDiscussion = async (event, res) => {
           assistCommand: command,
           instructions,
           selectedMessageIds,
+          discussionFileContext,
           requestedBy: caller.sub,
           requestedByName: caller.displayName,
           dispatchedAt: new Date().toISOString(),
@@ -841,15 +892,20 @@ export const assistDiscussion = async (event, res) => {
           ...(gatewayGrant ? { gatewayGrant } : {}),
         },
       });
-      if (out?.ok === false) {
+      if (requiresFileSupport && /unknown command/i.test(String(out?.error ?? ''))) {
+        return await failMessage(unsupportedFilesMessage);
+      }
+      if (out?.ok === false || out?.error) {
         return await failMessage(out.reason ? `Reason: ${out.reason}` : '');
       }
     } catch (err) {
       logger.error('discussion assist invoke failed', err);
       return await failMessage(
-        err?.code === 'agent_credential_required' || err?.code === 'agent_cli_disabled'
-          ? `Reason: ${err.message}`
-          : '',
+        requiresFileSupport && /unknown command/i.test(String(err?.message ?? ''))
+          ? unsupportedFilesMessage
+          : err?.code === 'agent_credential_required' || err?.code === 'agent_cli_disabled'
+            ? `Reason: ${err.message}`
+            : '',
       );
     }
     return null;
@@ -1083,6 +1139,10 @@ export const redactMessage = async (event, res) => {
 
   const now = new Date().toISOString();
   const replacement = REDACTION_PLACEHOLDER(caller.displayName);
+  const original = mapMessage(vertex);
+  if (original.attachments.some((attachment) => attachment.kind === 'file')) {
+    await attachmentStore.release(attachmentScopeFor(scope, discussionId), messageId);
+  }
 
   // The original content is REPLACED (purged from Neptune); the audit trail
   // is preserved. `updated_at` is bumped so the redaction propagates through
@@ -1094,6 +1154,7 @@ export const redactMessage = async (event, res) => {
       .out('HAS_MESSAGE')
       .has('DiscussionMessage', 'id', messageId)
       .property(cardinality.single, 'content', replacement)
+      .property(cardinality.single, 'attachments', '[]')
       .property(cardinality.single, 'redacted', 'true')
       .property(cardinality.single, 'redacted_by', caller.sub)
       .property(cardinality.single, 'redacted_by_name', caller.displayName)
@@ -1136,6 +1197,11 @@ export const redactMessage = async (event, res) => {
     updatedAt: now,
   });
 
+  if (original.attachments.some((attachment) => attachment.kind === 'file')) {
+    await cleanupDiscussionAttachments(attachmentScopeFor(scope, discussionId)).catch((error) =>
+      logger.error('Redacted discussion files await cleanup retry', error, { discussionId }),
+    );
+  }
   const updated = await query((g) => fetchMessageInDiscussion(g, discussionId, messageId));
   return res(200, mapMessage(updated));
 };

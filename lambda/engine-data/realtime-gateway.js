@@ -31,6 +31,7 @@ import {
 import { discussionMessageInIntent, readIntentAnchor } from '../shared/engine-graph-ops.js';
 import { executionPk } from '../shared/v2-process-keys.js';
 import { MAX_EVENT_BYTES, REALTIME_OPS } from './realtime-schemas.js';
+import { serializeRealtimePayload } from '../shared/realtime-payload.js';
 import {
   ENGINE_GRANT_MODES,
   EngineDataAccessDenied,
@@ -250,7 +251,7 @@ export const createRealtimeGateway = ({
     let authorized;
     try {
       authorized = await authorize(event, record);
-      const data = JSON.stringify(authorized.payload);
+      const data = serializeRealtimePayload(authorized.payload);
       const bytes = Buffer.byteLength(data, 'utf8');
       if (bytes > maxEventBytes) {
         finish({ decision: 'error', outcome: 'event_too_large', bytes });

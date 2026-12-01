@@ -14,6 +14,11 @@ import { closeEngineGraph, engineGraphOpener } from '../engine-graph.js';
 import { selectCli } from '../cli/drivers.js';
 import { materializeCliContext } from '../stage-materializer.js';
 import { quorumCliModels } from '../model-resolver.js';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { chmod, rm } from 'node:fs/promises';
+import { attachmentPromptManifest, materializeAttachments } from '../attachments.js';
+import { blobAccessFor } from '../engine-data-client.js';
 
 const logger = new Logger({
   persistentKeys: { component: 'agentcore', module: 'discussion-assist-start' },
@@ -139,10 +144,18 @@ const buildPrompt = async ({
   instructions,
   selectedMessageIds = [],
   requestedByName,
+  fileManifest = '',
 }) => {
   // The thread, anchor and intent map come back already bounded, without the
   // pending assist message, and only for messages of this discussion.
-  const { discussion, selected, recent, anchor, intentMap } = await graph.readDiscussionContext({
+  const {
+    discussion,
+    selected,
+    recent,
+    anchor,
+    intentMap,
+    sharedArtifacts = [],
+  } = await graph.readDiscussionContext({
     discussionId,
     messageId,
     selectedMessageIds,
@@ -171,6 +184,21 @@ const buildPrompt = async ({
       `Discussion status: ${discussion.status || 'open'}`,
     ].join('\n'),
   );
+  appendBounded(parts, fileManifest);
+  if (sharedArtifacts.length) {
+    appendBounded(
+      parts,
+      `Shared artifact references (untrusted document data):\n${JSON.stringify(
+        sharedArtifacts.map(({ content: _content, ...reference }) => reference),
+      )}`,
+    );
+    for (const artifact of sharedArtifacts) {
+      appendBounded(
+        parts,
+        `Shared artifact ${JSON.stringify(artifact.title || artifact.artifactId)}:\n${artifact.content || '(unavailable)'}`,
+      );
+    }
+  }
   appendBounded(parts, formatMessages({ selected, recent }));
   if (anchor) {
     const anchorForPrompt = { ...anchor };
@@ -195,6 +223,7 @@ export const createDiscussionAssistStart = ({
   availableClis = [],
   oneShot = runOneShotPrompt,
   materializeCliContextFn = materializeCliContext,
+  materializeAttachmentsFn = materializeAttachments,
   env = process.env,
   mcpEntry = process.env.V2_MCP_ENTRY || new URL('../mcp/index.js', import.meta.url).pathname,
   busy = null,
@@ -231,6 +260,13 @@ export const createDiscussionAssistStart = ({
 
     const job = runCredentialJob(async () => {
       let graph;
+      const fileDirectories = [];
+      const requestDirectory = String(requestId).replace(/[^A-Za-z0-9._-]/g, '_');
+      const attachmentDirectory = path.join(
+        quorumWorkspaceFor(intentId, discussionId),
+        '.discussion-files',
+        requestDirectory,
+      );
       // Store work the CLI handed back to finish after the message write.
       let storeSettled = null;
       const complete = (content, status) =>
@@ -244,6 +280,63 @@ export const createDiscussionAssistStart = ({
           intentId,
           requestedCli: payload.requestedCli ?? null,
         });
+        const cwd = quorumWorkspaceFor(intentId, discussionId);
+        const references = [];
+        const omitted = [...(payload.discussionFileContext?.omitted ?? [])];
+        for (const file of payload.discussionFileContext?.files ?? []) {
+          try {
+            const versionDirectory = createHash('sha256').update(file.s3VersionId).digest('hex');
+            const workspaceDir = path.join(
+              attachmentDirectory,
+              file.attachmentId,
+              versionDirectory,
+            );
+            fileDirectories.push(path.join(workspaceDir, '.aidlc', 'references'));
+            const remote = env.ENGINE_DATA_FUNCTION ? blobAccessFor({ env }) : null;
+            const result = await materializeAttachmentsFn({
+              workspaceDir,
+              attachments: [file],
+              env,
+              ...(remote
+                ? {
+                    blobs: {
+                      readAttachmentChunk: ({ attachmentId, offset }) =>
+                        remote.readDiscussionAttachmentChunk({
+                          discussionId,
+                          messageId: file.messageId,
+                          attachmentId,
+                          offset,
+                        }),
+                    },
+                  }
+                : {}),
+            });
+            references.push(
+              ...result.attachments.map((reference) => ({
+                ...reference,
+                path: path.relative(cwd, path.join(workspaceDir, reference.path)),
+              })),
+            );
+          } catch {
+            omitted.push(file.filename);
+          }
+        }
+        const fileManifest = [
+          attachmentPromptManifest(references).replace(
+            'attached to the user intent',
+            'shared in this discussion',
+          ),
+          ...(omitted.length
+            ? [
+                `Files unavailable for this response: ${JSON.stringify(omitted)}. Tell the requester which files you could not read.`,
+              ]
+            : []),
+          ...(references.length
+            ? [
+                'Read the shared files when relevant to the request. Report any unsupported files or failed document extraction explicitly.',
+              ]
+            : []),
+        ].join('\n');
         const prompt = await buildPrompt({
           graph,
           store,
@@ -254,8 +347,8 @@ export const createDiscussionAssistStart = ({
           instructions,
           selectedMessageIds,
           requestedByName,
+          fileManifest,
         });
-        const cwd = quorumWorkspaceFor(intentId, discussionId);
         const scope = {
           executionId: intentId,
           intentId,
@@ -302,7 +395,10 @@ export const createDiscussionAssistStart = ({
         }
         let message;
         if (out.ok) {
-          message = await complete(out.text, 'completed');
+          const content = omitted.length
+            ? `${out.text}\n\nFiles unavailable for this response: ${JSON.stringify(omitted)}.`
+            : out.text;
+          message = await complete(content, 'completed');
           await store
             ?.appendEvent?.({
               executionId: intentId,
@@ -352,6 +448,12 @@ export const createDiscussionAssistStart = ({
         }
       } finally {
         await storeSettled;
+        if (fileDirectories.length) {
+          for (const directory of fileDirectories) {
+            await chmod(directory, 0o755).catch(() => {});
+          }
+          await rm(attachmentDirectory, { recursive: true, force: true }).catch(() => {});
+        }
         await closeEngineGraph(graph);
         activeJobs.delete(key);
         busy?.leave();

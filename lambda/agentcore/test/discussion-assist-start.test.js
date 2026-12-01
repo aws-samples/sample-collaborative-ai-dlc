@@ -15,6 +15,61 @@ const basePayload = {
 };
 
 describe('createDiscussionAssistStart', () => {
+  it('provides shared files to Quorum and identifies files that could not be read', async () => {
+    const completed = Promise.withResolvers();
+    const oneShot = vi.fn(async () => ({ ok: true, text: 'I read the document.' }));
+    const materialize = vi.fn(async ({ attachments }) => {
+      if (attachments[0].attachmentId === 'failed') throw new Error('missing file');
+      return {
+        attachments: [
+          {
+            id: 'ok',
+            filename: 'spec.pdf',
+            mimeType: 'application/pdf',
+            path: '.aidlc/references/ok-spec.pdf',
+          },
+        ],
+      };
+    });
+    const start = createDiscussionAssistStart({
+      openEngineGraph: async () => ({
+        readProjectCliConfig: async () => ({ agentCli: 'claude' }),
+        readDiscussionContext: async () => ({
+          discussion: { entity_type: 'intent', entity_id: 'i1' },
+          selected: [],
+          recent: [],
+          anchor: null,
+          intentMap: {},
+        }),
+        completeDiscussionAssist: async (message) => {
+          completed.resolve();
+          return message;
+        },
+        close: async () => {},
+      }),
+      availableClis: ['claude'],
+      materializeCliContextFn: async () => ({}),
+      materializeAttachmentsFn: materialize,
+      oneShot,
+      env: {},
+    });
+    await start({
+      ...basePayload,
+      discussionFileContext: {
+        files: [
+          { attachmentId: 'ok', filename: 'spec.pdf', s3VersionId: 'v1' },
+          { attachmentId: 'failed', filename: 'missing.pdf', s3VersionId: 'v2' },
+        ],
+      },
+    });
+    await completed.promise;
+    expect(materialize).toHaveBeenCalledTimes(2);
+    expect(oneShot.mock.calls[0][0].prompt).toContain('spec.pdf');
+    expect(oneShot.mock.calls[0][0].prompt).toContain('markitdown');
+    expect(oneShot.mock.calls[0][0].prompt).toContain(
+      'Files unavailable for this response: ["missing.pdf"]',
+    );
+  });
   it('validates the discussion assist identity and command', async () => {
     const start = createDiscussionAssistStart({ openGraph: vi.fn() });
     expect(await start({ ...basePayload, messageId: '' })).toMatchObject({

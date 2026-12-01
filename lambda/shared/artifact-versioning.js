@@ -389,9 +389,13 @@ const ensureCheckpointVersion = async ({ g, intentId, canonical, logicalKey, che
 export const snapshotCurrentArtifactHeads = async ({
   g,
   intentId,
+  artifactIds = null,
   clock = () => new Date().toISOString(),
 }) => {
-  const heads = selectCurrentArtifactHeads(await readIntentArtifactEntries(g, intentId), intentId);
+  const heads = selectCurrentArtifactHeads(
+    await readIntentArtifactEntries(g, intentId),
+    intentId,
+  ).filter((head) => !artifactIds || artifactIds.includes(head.id));
   const checkpointedAt = clock();
   const refs = [];
   for (const canonical of heads.toSorted((a, b) =>

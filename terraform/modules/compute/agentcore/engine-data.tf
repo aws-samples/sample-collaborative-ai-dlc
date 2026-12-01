@@ -137,10 +137,13 @@ resource "aws_iam_role_policy" "engine_data" {
         Resource = local.engine_data_catalog_objects
       },
       {
-        Sid      = "IntentAttachments"
-        Effect   = "Allow"
-        Action   = ["s3:GetObject", "s3:GetObjectVersion"]
-        Resource = "${local.artifacts_objects}intent-attachments/committed/*"
+        Sid    = "IntentAttachments"
+        Effect = "Allow"
+        Action = ["s3:GetObject", "s3:GetObjectVersion"]
+        Resource = [
+          "${local.artifacts_objects}intent-attachments/committed/*",
+          "${local.artifacts_objects}discussion-attachments/committed/*",
+        ]
       },
     ], local.engine_data_optional_statements)
   })

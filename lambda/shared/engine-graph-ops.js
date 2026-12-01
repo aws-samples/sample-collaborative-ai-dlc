@@ -20,6 +20,7 @@ import { flattenVertexMap } from './graph-rows.js';
 import { parseCliModels } from './cli-models.js';
 import { parseTierModels } from './tier-models.js';
 import { questionAnswerAt } from './question-discussion.js';
+import { readDiscussionArtifact } from './discussion-artifacts.js';
 import {
   applyArtifactEdit,
   fetchDownstreamClosure,
@@ -114,6 +115,7 @@ export const discussionMessageDto = (v) => ({
   requestedByName: firstValue(v, 'requested_by_name') || undefined,
   assistStatus: firstValue(v, 'assist_status') || undefined,
   mentions: parseJsonArray(firstValue(v, 'mentions')),
+  attachments: parseJsonArray(firstValue(v, 'attachments')),
   redacted: firstValue(v, 'redacted') === 'true' || firstValue(v, 'redacted') === true,
   createdAt: firstValue(v, 'created_at'),
   updatedAt: firstValue(v, 'updated_at'),
@@ -445,6 +447,24 @@ export const createEngineGraphOps = ({
       const recent = messages
         .filter((m) => !selectedSet.has(m.id))
         .slice(-DISCUSSION_MAX_RECENT_MESSAGES);
+      const artifactReferences = new Map();
+      for (const message of messages.filter((entry) => !entry.redacted)) {
+        for (const reference of message.attachments) {
+          if (reference.kind === 'artifact') {
+            artifactReferences.set(`${reference.artifactId}:${reference.versionId}`, reference);
+          }
+        }
+      }
+      const sharedArtifacts = [];
+      for (const reference of [...artifactReferences.values()].slice(-20)) {
+        const artifact = await readDiscussionArtifact(g, intentId, reference);
+        sharedArtifacts.push({
+          ...reference,
+          ...artifact,
+          content: artifact.content?.slice(0, DISCUSSION_MAX_ANCHOR_CONTENT),
+          truncated: (artifact.content?.length ?? 0) > DISCUSSION_MAX_ANCHOR_CONTENT,
+        });
+      }
       let anchor;
       if (discussion.entity_type === 'artifact') {
         anchor = withoutVertexId(await fetchArtifactAnchor(g, intentId, discussion.entity_id));
@@ -470,6 +490,7 @@ export const createEngineGraphOps = ({
         recent: recent.map(boundedMessage),
         anchor: anchor ?? null,
         intentMap: await fetchIntentMap(g, intentId),
+        sharedArtifacts,
       };
     },
     // Writes only the assist's own result onto the pending agent message the

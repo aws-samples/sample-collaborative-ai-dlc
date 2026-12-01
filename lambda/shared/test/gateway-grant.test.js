@@ -383,6 +383,7 @@ describe('gateway grant', () => {
       'verify-mcp',
       'verify-connection',
       'discussion-assist-start',
+      'discussion-assist-files-start',
       'nope',
       'toString',
     ]) {

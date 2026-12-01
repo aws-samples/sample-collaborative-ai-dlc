@@ -9,17 +9,19 @@ import { resolveScope } from './scope.js';
 // path SUFFIX, so it is scope-agnostic. The discussion REST API:
 //   GET  …/discussions                          list + messageCount + unreadCount
 //   POST …/discussions                          atomic get-or-create (creation guard)
-//   GET  …/discussions/{discussionId}/messages  keyset pagination + change delta
+//   GET  …/discussions/{discussionId}/messages  pagination, change delta or messageId
 //   POST …/discussions/{discussionId}/messages  append via stateful message guard
 //   PUT  …/discussions/{discussionId}           resolve / reopen + summary + outcome
 //   POST …/messages/{messageId}/redact          admin/owner moderation
 //   PUT  …/discussions/{discussionId}/read      composite read cursor
 //   GET  …/discussions/search                   bounded scope search
+//   …/discussions/{discussionId}/attachments   reserve, commit, cancel and read files
+//   …/discussions/{discussionId}/artifact-references  pin and read artifact versions
 //   + per-user mention notifications and author read-cursor auto-advance on append
 //
 // Durability model (server-first): REST persists to Neptune (source of truth),
-// then THIS lambda fans out the full payload over the app WebSocket. Yjs is a
-// live-sync optimization handled entirely client-side.
+// then THIS lambda fans out the payload over the app WebSocket. Messages above
+// the frame limit carry a scoped REST refresh hint. Yjs is a live-sync optimization.
 //
 // Concurrency model: Neptune does not unique-constrain the `id` property,
 // so thread creation and message append are serialized through DynamoDB
@@ -38,6 +40,11 @@ import { resolveScope } from './scope.js';
 
 import { Logger } from '@aws-lambda-powertools/logger';
 import { buildResponse } from '../shared/response.js';
+import { DiscussionAttachmentError } from '../shared/discussion-attachments.js';
+import {
+  handleDiscussionAttachments,
+  cleanupAbandonedDiscussionAttachments,
+} from './attachments.js';
 // Importing clients.js constructs the shared Neptune connection; importing
 // constants.js asserts the takeover-safety invariant at module load.
 import './constants.js';
@@ -66,6 +73,10 @@ export const handler = async (event, context) => {
   if (event.httpMethod === 'OPTIONS') return res(200, {});
 
   try {
+    if (event.source === 'discussion-attachment-cleanup') {
+      await cleanupAbandonedDiscussionAttachments();
+      return { ok: true };
+    }
     const path = event.resource || event.path || '';
     const method = event.httpMethod;
     // Read cursors are personal state; opening a Viewer session must not create
@@ -78,6 +89,9 @@ export const handler = async (event, context) => {
       );
       if (auth.res) return auth.res;
       if (!spacePermissions(auth.role).write) return res(403, VIEWER_DENIED);
+    }
+    if (/\/(attachments|artifact-references)(\/|$)/.test(path)) {
+      return await handleDiscussionAttachments(event, res);
     }
 
     if (method === 'POST' && path.endsWith('/realtime-token')) {
@@ -109,6 +123,7 @@ export const handler = async (event, context) => {
 
     return res(404, { error: 'Not found' });
   } catch (err) {
+    if (err instanceof DiscussionAttachmentError) return res(err.status, { error: err.message });
     logger.error('discussions handler error', err);
     return res(500, { error: 'Internal server error' });
   }

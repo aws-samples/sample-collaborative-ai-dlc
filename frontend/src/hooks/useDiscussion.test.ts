@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
 import * as Y from 'yjs';
 import { discussionsService } from '../services/discussions';
+import { realtimeService } from '../services/realtime';
 import type { DiscussionMessage, DiscussionScope } from '../services/discussions';
 import { useDiscussion } from './useDiscussion';
 
@@ -21,7 +22,7 @@ vi.mock('../services/realtime', () => ({
 }));
 
 vi.mock('../services/discussions', () => ({
-  discussionsService: { postMessage: vi.fn(), assist: vi.fn() },
+  discussionsService: { postMessage: vi.fn(), assist: vi.fn(), listMessages: vi.fn() },
 }));
 
 const scope: DiscussionScope = { kind: 'intent', projectId: 'p1', intentId: 'i1' };
@@ -73,6 +74,24 @@ afterEach(() => {
 });
 
 describe('useDiscussion Quorum questions', () => {
+  it('hydrates an oversized realtime message by identity, independently of the current cursor', async () => {
+    const message = { ...persisted, content: 'Files shared', id: 'dm-large-message' };
+    vi.mocked(discussionsService.listMessages).mockResolvedValue({
+      messages: [message],
+      hasMore: false,
+    });
+    const { result } = renderDiscussion();
+    const callback = vi
+      .mocked(realtimeService.on)
+      .mock.calls.find(([type]) => type === 'discussion.message')![1];
+    await act(async () => {
+      callback({ discussionId: 'd1', messageId: message.id, refresh: true });
+    });
+    expect(discussionsService.listMessages).toHaveBeenCalledWith(scope, 'd1', {
+      messageId: message.id,
+    });
+    expect(result.current.messages).toContainEqual(message);
+  });
   it('isolates recovered asks when switching directly between open discussions', async () => {
     const firstDoc = collaboration.doc!;
     firstDoc.getMap<DiscussionMessage>('messages').set(persisted.id, persisted);

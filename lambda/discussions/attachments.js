@@ -1,0 +1,422 @@
+import {
+  CopyObjectCommand,
+  DeleteObjectCommand,
+  GetObjectCommand,
+  HeadObjectCommand,
+  PutObjectTaggingCommand,
+} from '@aws-sdk/client-s3';
+import { createPresignedPost } from '@aws-sdk/s3-presigned-post';
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import {
+  createDiscussionAttachmentStore,
+  discussionAttachmentKey,
+  DiscussionAttachmentError,
+  DISCUSSION_ABANDONED_MS,
+  DISCUSSION_UPLOAD_SECONDS,
+  fileReference,
+} from '../shared/discussion-attachments.js';
+import { validateAttachmentDescriptor } from '../shared/attachment-validation.js';
+import { purgeAttachmentObjects } from '../shared/attachment-storage.js';
+import {
+  listDiscussionArtifacts,
+  pinDiscussionArtifact,
+  readDiscussionArtifact,
+} from '../shared/discussion-artifacts.js';
+import { executionMetaKey } from '../shared/v2-process-keys.js';
+import { GetCommand } from '@aws-sdk/lib-dynamodb';
+import { ddb, s3, query } from './clients.js';
+import { fetchDiscussionInScope, fetchMessageInDiscussion } from './data-access.js';
+import { getCaller, mapMessage } from './mappers.js';
+import { authorizeScope } from './services.js';
+import { resolveScope } from './scope.js';
+import { Logger } from '@aws-lambda-powertools/logger';
+import { authorizedDiscussionFile } from '../shared/discussion-attachment-access.js';
+
+export const attachmentStore = createDiscussionAttachmentStore({ ddb });
+const logger = new Logger({ persistentKeys: { component: 'discussion-attachments' } });
+const bucket = () => process.env.ARTIFACTS_BUCKET;
+const fail = (status, message) => {
+  throw new DiscussionAttachmentError(status, message);
+};
+const jsonBody = (event) => {
+  try {
+    return JSON.parse(event.body || '{}');
+  } catch {
+    return fail(400, 'Invalid JSON body');
+  }
+};
+export const attachmentScopeFor = (scope, discussionId) => ({
+  projectId: scope.projectId,
+  intentId: scope.rootId,
+  discussionId,
+});
+const readFile = async (scope, attachmentId) =>
+  (await attachmentStore.read(scope.intentId, scope.discussionId))?.files.find(
+    (file) => file.attachmentId === attachmentId,
+  );
+
+export const cleanupDiscussionAttachments = async (scope) => {
+  const record = await attachmentStore.read(scope.intentId, scope.discussionId);
+  for (const file of record?.files ?? []) {
+    if (!file.references && file.abandonedAt <= Date.now()) {
+      await attachmentStore.expire(scope, file.attachmentId);
+    }
+    const current = await readFile(scope, file.attachmentId);
+    if (current?.status !== 'removed') continue;
+    for (const area of ['staging', 'committed']) {
+      await purgeAttachmentObjects({
+        s3,
+        bucket: bucket(),
+        prefix: discussionAttachmentKey(
+          area,
+          scope.intentId,
+          scope.discussionId,
+          file.attachmentId,
+          file.extension,
+        ),
+        exactKey: true,
+      });
+    }
+    await attachmentStore.forget(scope, file.attachmentId);
+  }
+};
+
+export const cleanupAbandonedDiscussionAttachments = async () => {
+  for (const record of await attachmentStore.due()) {
+    const scope = {
+      intentId: record.intentId,
+      projectId: record.projectId,
+      discussionId: record.discussionId,
+    };
+    const messageId = record.sk.startsWith('DISCUSSION_FILES#')
+      ? record.sk.slice(`DISCUSSION_FILES#${record.discussionId}#`.length)
+      : undefined;
+    try {
+      if (messageId) {
+        const vertex = await query((g) =>
+          fetchMessageInDiscussion(g, record.discussionId, messageId),
+        );
+        if (vertex && !mapMessage(vertex).redacted) {
+          await attachmentStore.complete(scope, messageId);
+        } else {
+          await attachmentStore.release(scope, messageId);
+        }
+      }
+      await cleanupDiscussionAttachments(scope);
+    } catch (error) {
+      logger.error('Discussion attachment cleanup failed', error, scope);
+      await attachmentStore
+        .retryCleanupLater(scope, messageId)
+        .catch((retryError) =>
+          logger.error(
+            'Discussion attachment cleanup retry could not be scheduled',
+            retryError,
+            scope,
+          ),
+        );
+    }
+  }
+};
+
+export const resolveMessageAttachments = async (scope, discussionId, raw) => {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw) || raw.length > 20) fail(400, 'Provide at most 20 attachment references');
+  if (!raw.length) return [];
+  const state = raw.some((reference) => reference?.kind === 'file')
+    ? await attachmentStore.read(scope.rootId, discussionId)
+    : null;
+  const seen = new Set();
+  const result = [];
+  for (const reference of raw) {
+    if (
+      !reference ||
+      !['file', 'artifact'].includes(reference.kind) ||
+      typeof reference.versionId !== 'string' ||
+      !reference.versionId ||
+      reference.versionId.length > 1024 ||
+      reference.versionId === 'current'
+    ) {
+      fail(400, 'Attachment references must identify a committed version');
+    }
+    const id = reference.kind === 'file' ? reference.attachmentId : reference.artifactId;
+    if (typeof id !== 'string' || !id || id.length > 512) fail(400, 'Invalid attachment identity');
+    const identity = `${reference.kind}:${id}:${reference.versionId}`;
+    if (seen.has(identity)) fail(400, 'Duplicate attachment reference');
+    seen.add(identity);
+    if (reference.kind === 'file') {
+      const file = state?.files.find((entry) => entry.attachmentId === id);
+      if (file?.status !== 'ready' || file.s3VersionId !== reference.versionId) {
+        fail(409, 'Attachment is unavailable or has not finished uploading');
+      }
+      result.push(fileReference(file));
+    } else {
+      result.push(await query((g) => pinDiscussionArtifact(g, scope.rootId, reference)));
+    }
+  }
+  return result;
+};
+
+export const retainMessageFiles = async (scope, messageId, authorId, payloadHash, attachments) => {
+  const files = attachments.filter((attachment) => attachment.kind === 'file');
+  if (!files.length) return;
+  await attachmentStore.claim(scope, { messageId, authorId, payloadHash, attachments: files });
+  const state = await attachmentStore.read(scope.intentId, scope.discussionId);
+  for (const reference of files) {
+    const file = state.files.find((entry) => entry.attachmentId === reference.attachmentId);
+    await s3.send(
+      new PutObjectTaggingCommand({
+        Bucket: bucket(),
+        Key: file.s3Key,
+        VersionId: file.s3VersionId,
+        Tagging: { TagSet: [{ Key: 'retention', Value: 'retained' }] },
+      }),
+    );
+  }
+};
+
+// This is also used by assist dispatch. Only persisted, unredacted messages
+// confer read access; browser metadata and storage keys never confer it.
+export const filesForDiscussionAssist = async (scope, discussionId) => {
+  const messages = await query(async (g) =>
+    (
+      await g
+        .V()
+        .has('Discussion', 'id', discussionId)
+        .has('intent_id', scope.rootId)
+        .out('HAS_MESSAGE')
+        .valueMap()
+        .toList()
+    ).map(mapMessage),
+  );
+  const hasArtifactReferences = messages.some(
+    (message) =>
+      !message.redacted && message.attachments.some((reference) => reference?.kind === 'artifact'),
+  );
+  if (
+    !messages.some(
+      (message) =>
+        !message.redacted && message.attachments.some((reference) => reference?.kind === 'file'),
+    )
+  ) {
+    return { files: [], omitted: [], hasArtifactReferences };
+  }
+  const state = await attachmentStore.read(scope.rootId, discussionId);
+  const files = new Map();
+  const omitted = new Set();
+  for (const message of messages.filter((entry) => !entry.redacted)) {
+    for (const reference of message.attachments ?? []) {
+      if (reference.kind === 'file') {
+        const file = state?.files.find(
+          (entry) =>
+            entry.attachmentId === reference.attachmentId &&
+            entry.s3VersionId === reference.versionId &&
+            entry.status === 'ready' &&
+            entry.references > 0,
+        );
+        if (file) files.set(file.attachmentId, { ...file, messageId: message.id });
+        else omitted.add(reference.filename || reference.attachmentId);
+      }
+    }
+  }
+  return { files: [...files.values()], omitted: [...omitted], hasArtifactReferences };
+};
+
+export const handleDiscussionAttachments = async (event, res) => {
+  const scope = resolveScope(event.pathParameters);
+  if (scope?.kind !== 'intent') fail(404, 'Not found');
+  const caller = getCaller(event);
+  const auth = await authorizeScope(scope, caller.sub, res);
+  if (auth.res) return auth.res;
+  if (auth.projectId !== scope.projectId) fail(404, 'Intent not found');
+  const { discussionId, attachmentId } = event.pathParameters;
+  const meta = (
+    await ddb.send(
+      new GetCommand({
+        TableName: process.env.V2_PROCESS_TABLE,
+        Key: executionMetaKey(scope.rootId),
+        ConsistentRead: true,
+      }),
+    )
+  ).Item;
+  if (!meta || meta.projectId !== scope.projectId || meta.discussionAttachmentsClosed) {
+    fail(404, 'Intent not found');
+  }
+  if (!(await query((g) => fetchDiscussionInScope(g, scope, discussionId)))) {
+    fail(404, 'Discussion not found');
+  }
+  const storageScope = attachmentScopeFor(scope, discussionId);
+  const path = event.resource || event.path || '';
+  const params = event.queryStringParameters ?? {};
+  if (path.endsWith('/artifact-references')) {
+    if (event.httpMethod === 'POST') {
+      const input = jsonBody(event);
+      if (typeof input.artifactId !== 'string' || typeof input.versionId !== 'string') {
+        fail(400, 'An artifact and version are required');
+      }
+      return res(200, await query((g) => pinDiscussionArtifact(g, scope.rootId, input)));
+    }
+    const result = await query((g) =>
+      params.versionId
+        ? readDiscussionArtifact(g, scope.rootId, params)
+        : listDiscussionArtifacts(g, scope.rootId, params.artifactId),
+    );
+    return res(
+      200,
+      params.versionId && params.metadataOnly === 'true'
+        ? { ...result, content: undefined }
+        : result,
+    );
+  }
+  if (!bucket()) fail(503, 'Discussion attachment storage is not configured');
+  if (event.httpMethod === 'GET' && !attachmentId) {
+    const state = await attachmentStore.read(scope.rootId, discussionId);
+    return res(
+      200,
+      (state?.files ?? [])
+        .filter(
+          (file) =>
+            file.uploadedBy === caller.sub &&
+            !file.references &&
+            file.status !== 'removed' &&
+            file.abandonedAt > Date.now(),
+        )
+        .map((file) => ({ ...fileReference(file), status: file.status })),
+    );
+  }
+  if (event.httpMethod === 'POST' && !attachmentId) {
+    const input = jsonBody(event);
+    if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(input.attachmentId ?? '')) {
+      fail(400, 'Invalid attachment id');
+    }
+    const descriptor = validateAttachmentDescriptor(input);
+    if (descriptor.error) fail(400, descriptor.error);
+    const file = await attachmentStore.reserve(storageScope, {
+      ...descriptor.value,
+      attachmentId: input.attachmentId,
+      uploadedBy: caller.sub,
+      uploadedAt: new Date().toISOString(),
+      abandonedAt: Date.now() + DISCUSSION_ABANDONED_MS,
+      references: 0,
+      status: 'uploading',
+    });
+    if (file.status === 'ready') return res(200, { attachment: fileReference(file) });
+    const post = await createPresignedPost(s3, {
+      Bucket: bucket(),
+      Key: discussionAttachmentKey(
+        'staging',
+        scope.rootId,
+        discussionId,
+        file.attachmentId,
+        file.extension,
+      ),
+      Expires: DISCUSSION_UPLOAD_SECONDS,
+      Fields: { 'Content-Type': file.mimeType },
+      Conditions: [
+        ['eq', '$Content-Type', file.mimeType],
+        ['content-length-range', file.size, file.size],
+      ],
+    });
+    return res(200, { ...post, expiresIn: DISCUSSION_UPLOAD_SECONDS });
+  }
+  if (event.httpMethod === 'DELETE') {
+    await attachmentStore.remove(storageScope, attachmentId, caller.sub);
+    await cleanupDiscussionAttachments(storageScope).catch((error) =>
+      logger.error('Removed discussion file awaits cleanup retry', error, storageScope),
+    );
+    return res(200, {});
+  }
+  const file = await readFile(storageScope, attachmentId);
+  if (!file || file.status === 'removed') fail(404, 'Attachment not found');
+  if (path.endsWith('/commit') && event.httpMethod === 'POST') {
+    if (file.uploadedBy !== caller.sub) fail(403, 'Only the uploader can commit a file');
+    if (!file.references && file.abandonedAt <= Date.now()) fail(410, 'Upload reservation expired');
+    if (file.status === 'ready') return res(200, fileReference(file));
+    const stagingKey = discussionAttachmentKey(
+      'staging',
+      scope.rootId,
+      discussionId,
+      attachmentId,
+      file.extension,
+    );
+    const source = await s3.send(new HeadObjectCommand({ Bucket: bucket(), Key: stagingKey }));
+    if (
+      source.ContentLength !== file.size ||
+      source.ContentType?.toLowerCase().split(';')[0] !== file.mimeType ||
+      !source.VersionId
+    ) {
+      fail(400, 'Uploaded file does not match its reserved size and type');
+    }
+    const s3Key = discussionAttachmentKey(
+      'committed',
+      scope.rootId,
+      discussionId,
+      attachmentId,
+      file.extension,
+    );
+    const copy = await s3.send(
+      new CopyObjectCommand({
+        Bucket: bucket(),
+        Key: s3Key,
+        CopySource: `${bucket()}/${stagingKey}?versionId=${encodeURIComponent(source.VersionId)}`,
+        TaggingDirective: 'REPLACE',
+        Tagging: 'retention=temporary',
+      }),
+    );
+    if (!copy.VersionId) fail(500, 'Committed file has no immutable object version');
+    let committed;
+    try {
+      committed = await attachmentStore.commit(storageScope, attachmentId, {
+        s3Key,
+        s3VersionId: copy.VersionId,
+        uploadedAt: new Date().toISOString(),
+      });
+    } catch (error) {
+      // An ambiguous transaction failure may already have committed this copy.
+      committed = await readFile(storageScope, attachmentId);
+      if (committed?.s3VersionId !== copy.VersionId) throw error;
+    }
+    if (committed.s3VersionId !== copy.VersionId) {
+      await s3.send(
+        new DeleteObjectCommand({ Bucket: bucket(), Key: s3Key, VersionId: copy.VersionId }),
+      );
+    }
+    return res(200, fileReference(committed));
+  }
+  if (path.endsWith('/download') && event.httpMethod === 'GET') {
+    if (typeof params.messageId !== 'string' || !params.messageId) {
+      fail(400, 'A message id is required');
+    }
+    const readable = await query((g) =>
+      authorizedDiscussionFile({
+        g,
+        store: attachmentStore,
+        intentId: scope.rootId,
+        discussionId,
+        messageId: params.messageId,
+        attachmentId,
+      }),
+    );
+    if (!readable) fail(404, 'Message attachment not found');
+    const preview =
+      params.preview === 'true' &&
+      ['image/png', 'image/jpeg', 'image/webp'].includes(readable.mimeType);
+    const filename = encodeURIComponent(readable.filename).replace(
+      /['()*]/g,
+      (character) => `%${character.charCodeAt(0).toString(16)}`,
+    );
+    const url = await getSignedUrl(
+      s3,
+      new GetObjectCommand({
+        Bucket: bucket(),
+        Key: readable.s3Key,
+        VersionId: readable.s3VersionId,
+        ResponseContentType: preview ? readable.mimeType : 'application/octet-stream',
+        ResponseContentDisposition: `${preview ? 'inline' : 'attachment'}; filename*=UTF-8''${filename}`,
+        ResponseCacheControl: 'private, no-store',
+      }),
+      { expiresIn: DISCUSSION_UPLOAD_SECONDS },
+    );
+    return res(200, { url, expiresIn: DISCUSSION_UPLOAD_SECONDS });
+  }
+  return res(404, { error: 'Not found' });
+};

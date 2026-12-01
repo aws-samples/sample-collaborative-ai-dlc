@@ -89,6 +89,9 @@ jobs:
       - name: User access cleanup schedule, permissions and alarms (mock providers)
         run: terraform test -filter=tests/user-access-cleanup.tftest.hcl
 
+      - name: Discussion attachment permissions and cleanup (mock providers)
+        run: terraform test -filter=tests/discussion-attachments.tftest.hcl
+
       - name: Test Cognito domain provisioning and cutover
         run: terraform test -filter=tests/auth-domain.tftest.hcl
       - name: Test Cognito token lifetimes

@@ -13,6 +13,54 @@ Two real-time fabrics work together:
 
 Collaborative surfaces show who else is currently viewing or editing. Each user has a colored cursor and a name label.
 
+## Files and artifact references in discussions
+
+In an intent discussion, choose **Attach files**, drop files into the composer,
+or paste a clipboard image. Each file shows its upload progress and any error.
+You can cancel or retry an upload. Send becomes available when every selected
+file is ready, and a message can contain files without accompanying text.
+Each message can include up to twenty file and artifact references.
+Finalized unsent uploads are recovered when you reopen the thread.
+
+Discussions support the same file formats as intent attachments,
+including PDF, DOCX, XLSX, text, HTML, SVG and raster images. Each file can be
+up to **5 MiB**. Each discussion has its own allowance of **20 uploaded files**
+and **10 MiB combined**, including outstanding upload reservations. Intent input
+attachments have their existing separate allowance. [See intent attachment formats](creating-intents.md#attachments).
+
+Sent files appear in message history. PNG, JPEG and WebP offer image previews.
+Other formats, including HTML and SVG, are served as downloads. Access is checked
+when you request a preview or download. Download links expire after five minutes.
+Revoked membership prevents new links from being issued. An existing link may
+remain usable until it expires.
+
+Choose **Share existing artifact** to select an artifact and its current or
+archived version. The message pins that version and identifies newer or
+unavailable versions when its card is opened or refreshed. Sharing preserves the
+source artifact and its version history.
+
+When you invoke Quorum, it receives the files and shared artifact versions from
+unredacted messages in that discussion. Quorum can read the files and use the
+runtime's document extraction tools. Its response reports files it could not
+access or read. Discussion files remain separate from the intent's original
+execution inputs.
+
+Upload links last five minutes. Abandoned uploads become eligible for cleanup
+after one day. Sent files remain available for the intent's lifetime. Redacting
+a message revokes access through that message and deletes its uploaded files
+when their final message reference is removed. Shared source artifacts are
+preserved. Deleting an intent purges its discussion files and stored versions.
+Cleanup failures retain durable records for retry, and a scheduled sweep runs
+every fifteen minutes. S3 lifecycle expiry also removes abandoned staging objects
+and unreferenced committed copies.
+
+Discussion file sharing requires the updated API routes, discussion Lambda,
+storage policies and runtime image. Deploy engine-data with the runtime when
+that transport is enabled. Quorum requests containing files use a dedicated
+runtime command so an older image cannot silently ignore the files. Existing
+intents retain their pinned runtime environment. Using file context with Quorum
+requires an environment revision containing this command.
+
 ## Access levels
 
 Realtime access is **membership-scoped**: every WebSocket connection (both the

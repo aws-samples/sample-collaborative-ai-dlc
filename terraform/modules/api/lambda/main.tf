@@ -838,10 +838,11 @@ resource "aws_iam_role_policy" "projects_intent_cascade" {
       },
       {
         # v2 process table: enumerate a project's executions (GSI1) then drain
-        # each EXEC#<id> partition (Query + BatchWrite delete).
+        # each EXEC#<id> partition. Fence new discussion files before purging.
         Effect = "Allow"
         Action = [
           "dynamodb:GetItem",
+          "dynamodb:UpdateItem",
           "dynamodb:Query",
           "dynamodb:DeleteItem",
           "dynamodb:BatchWriteItem",
@@ -2968,6 +2969,7 @@ module "discussions_lambda" {
     REALTIME_SECRET_PARAM               = var.realtime_doc_secret_param_name
     LOCKS_TABLE                         = var.discussion_locks_table_name
     READ_STATE_TABLE                    = var.discussion_read_state_table_name
+    ARTIFACTS_BUCKET                    = var.artifacts_bucket_name
     V2_PROCESS_TABLE                    = var.v2_executions_table_name
     CONNECTIONS_TABLE                   = var.connections_table_name
     WEBSOCKET_ENDPOINT                  = var.websocket_api_endpoint_https

@@ -89,6 +89,7 @@ export interface DiscussionMessage {
   requestedByName?: string;
   assistStatus?: 'running' | 'completed' | 'failed';
   mentions: string[];
+  attachments?: DiscussionAttachment[];
   redacted?: boolean;
   redactedBy?: string;
   redactedByName?: string;
@@ -98,6 +99,39 @@ export interface DiscussionMessage {
   discussionId: string;
   sprintId: string;
 }
+
+export interface DiscussionFile {
+  kind: 'file';
+  attachmentId: string;
+  versionId: string;
+  filename: string;
+  mimeType: string;
+  size: number;
+  uploadedAt?: string;
+  uploadedBy?: string;
+}
+
+export interface DiscussionArtifact {
+  kind: 'artifact';
+  artifactId: string;
+  versionId: string;
+  title: string;
+  filename: string;
+  mimeType: string;
+  size: number;
+  generation: number;
+  contentHash: string;
+}
+
+export type DiscussionAttachment = DiscussionFile | DiscussionArtifact;
+export type DiscussionArtifactRead = Partial<DiscussionArtifact> & {
+  available: boolean;
+  hasNewerVersion: boolean;
+  sourceAvailable?: boolean;
+  content?: string;
+};
+const attachmentBasePath = (scope: DiscussionScope, discussionId: string) =>
+  `${discussionBasePath(scope)}/discussions/${encodeURIComponent(discussionId)}`;
 
 export interface MessagePage {
   messages: DiscussionMessage[];
@@ -152,12 +186,13 @@ export const discussionsService = {
   listMessages: (
     scope: DiscussionScope,
     discussionId: string,
-    opts: { before?: string; after?: string; limit?: number } = {},
+    opts: { before?: string; after?: string; limit?: number; messageId?: string } = {},
   ) => {
     const params = new URLSearchParams();
     if (opts.before) params.set('before', opts.before);
     if (opts.after) params.set('after', opts.after);
     if (opts.limit) params.set('limit', String(opts.limit));
+    if (opts.messageId) params.set('messageId', opts.messageId);
     const qs = params.toString();
     return api.get<MessagePage>(
       `${discussionBasePath(scope)}/discussions/${discussionId}/messages${qs ? `?${qs}` : ''}`,
@@ -167,7 +202,12 @@ export const discussionsService = {
   postMessage: (
     scope: DiscussionScope,
     discussionId: string,
-    input: { id: string; content: string; mentions?: string[] },
+    input: {
+      id: string;
+      content: string;
+      mentions?: string[];
+      attachments?: DiscussionAttachment[];
+    },
   ) =>
     withTransparentRetry(() =>
       api.post<DiscussionMessage>(
@@ -176,6 +216,69 @@ export const discussionsService = {
       ),
     ),
 
+  reserveAttachment: (
+    scope: DiscussionScope,
+    discussionId: string,
+    input: { attachmentId: string; filename: string; mimeType: string; size: number },
+  ) =>
+    api.post<{ url: string; fields: Record<string, string>; attachment?: DiscussionFile }>(
+      `${attachmentBasePath(scope, discussionId)}/attachments`,
+      input,
+    ),
+  commitAttachment: (scope: DiscussionScope, discussionId: string, attachmentId: string) =>
+    api.post<DiscussionFile>(
+      `${attachmentBasePath(scope, discussionId)}/attachments/${encodeURIComponent(attachmentId)}/commit`,
+      {},
+    ),
+  removeAttachment: (scope: DiscussionScope, discussionId: string, attachmentId: string) =>
+    api.delete(
+      `${attachmentBasePath(scope, discussionId)}/attachments/${encodeURIComponent(attachmentId)}`,
+    ),
+  draftAttachments: (scope: DiscussionScope, discussionId: string) =>
+    api.get<Array<DiscussionFile & { status: 'uploading' | 'ready' }>>(
+      `${attachmentBasePath(scope, discussionId)}/attachments`,
+    ),
+  downloadAttachment: (
+    scope: DiscussionScope,
+    discussionId: string,
+    messageId: string,
+    attachmentId: string,
+    preview = false,
+  ) =>
+    api.get<{ url: string; expiresIn: number }>(
+      `${attachmentBasePath(scope, discussionId)}/attachments/${encodeURIComponent(attachmentId)}/download?${new URLSearchParams({ messageId, preview: String(preview) })}`,
+    ),
+  listArtifacts: (scope: DiscussionScope, discussionId: string) =>
+    api.get<Array<{ artifactId: string; title: string }>>(
+      `${attachmentBasePath(scope, discussionId)}/artifact-references`,
+    ),
+  artifactVersions: (scope: DiscussionScope, discussionId: string, artifactId: string) =>
+    api.get<DiscussionArtifact[]>(
+      `${attachmentBasePath(scope, discussionId)}/artifact-references?${new URLSearchParams({ artifactId })}`,
+    ),
+  pinArtifact: (
+    scope: DiscussionScope,
+    discussionId: string,
+    artifactId: string,
+    versionId: string,
+  ) =>
+    api.post<DiscussionArtifact>(`${attachmentBasePath(scope, discussionId)}/artifact-references`, {
+      artifactId,
+      versionId,
+    }),
+  readArtifact: (
+    scope: DiscussionScope,
+    discussionId: string,
+    reference: Pick<DiscussionArtifact, 'artifactId' | 'versionId'>,
+    { includeContent = true }: { includeContent?: boolean } = {},
+  ) =>
+    api.get<DiscussionArtifactRead>(
+      `${attachmentBasePath(scope, discussionId)}/artifact-references?${new URLSearchParams({
+        artifactId: reference.artifactId,
+        versionId: reference.versionId,
+        ...(!includeContent ? { metadataOnly: 'true' } : {}),
+      })}`,
+    ),
   update: (
     scope: DiscussionScope,
     discussionId: string,
