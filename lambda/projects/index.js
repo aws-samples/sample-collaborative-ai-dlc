@@ -400,7 +400,7 @@ const ALLOWED_REPO_ROLES = new Set([
   'docs',
   'unknown',
 ]);
-const ALLOWED_PROVIDERS = new Set(['github', 'gitlab', 'bitbucket', 'codecommit']);
+const ALLOWED_PROVIDERS = new Set(['github', 'gitlab', 'bitbucket', 'azure-devops', 'codecommit']);
 
 // Validate a single repo input's role/provider against the canonical
 // vocabularies. Returns an error string when invalid, or null when valid.
@@ -1185,7 +1185,7 @@ const handleReposRoute = async (g, response, event, projectId, userId) => {
 
     const repoUrl = event.queryStringParameters?.url;
     if (!repoUrl) return response(400, { error: 'url query parameter is required' });
-    const decoded = decodeURIComponent(repoUrl);
+    const decoded = repoUrl.startsWith('azure-devops:') ? repoUrl : decodeURIComponent(repoUrl);
 
     const existingRepos = await fetchRepos(g, projectId);
     const targetRepo = existingRepos.find((repo) => repo.url === decoded);

@@ -140,7 +140,7 @@ export function IntentActivityPanel({ onClose }: { onClose: () => void }) {
           thread; the Agent tab manages its own scrolling (stick-to-bottom), so
           both render outside the shared ScrollArea. */}
       {activeTab === 'discussions' && discussionsCtx?.isOpen ? (
-        <DiscussionPanel />
+        <DiscussionPanel key={discussionsCtx?.activeDiscussion?.id} />
       ) : activeTab === 'agent' ? (
         <AgentTab selectedKey={selectedKey} onSelectKey={setSelectedKey} />
       ) : activeTab === 'preview' ? (
