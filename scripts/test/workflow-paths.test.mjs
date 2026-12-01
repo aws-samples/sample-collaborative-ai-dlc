@@ -61,6 +61,29 @@ test('Terraform reads catalog and config files the workflow filters do not miss'
   );
 });
 
+test('every Terraform test file has a step in the Terraform workflow', () => {
+  const run = workflow('terraform.yml')
+    .jobs.validate.steps.map((step) => step.run ?? '')
+    .join('\n');
+  const listed = new Set(
+    [...run.matchAll(/terraform test -filter=(tests\/[\w.-]+\.tftest\.hcl)/g)].map((m) => m[1]),
+  );
+  const tests = filesUnder('terraform/tests', /\.tftest\.hcl$/).map((path) =>
+    path.replace(/^terraform\//, ''),
+  );
+  assert.ok(tests.length > 0);
+  assert.deepEqual(
+    tests.filter((path) => !listed.has(path)),
+    [],
+    'a test without a step never runs in CI',
+  );
+  assert.deepEqual(
+    [...listed].filter((path) => !tests.includes(path)),
+    [],
+    'a step points to a missing test file',
+  );
+});
+
 // Frontend tests that load backend modules (registry parity checks) run only
 // when the Frontend Build workflow does. Relative imports and require() calls
 // are listed; files read with readFileSync are not.
