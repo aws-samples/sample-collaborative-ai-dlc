@@ -112,7 +112,7 @@ jobs:
       - name: Managed environments IAM and configuration tests (mock providers)
         run: terraform test -filter=tests/managed-environments.tftest.hcl
 
-      - name: S3 bucket access logging tests (mock providers)
+      - name: S3 bucket access logging and lifecycle tests (mock providers)
         run: terraform test -filter=tests/s3-buckets.tftest.hcl
 
       - name: Networking flow logs tests (mock providers)

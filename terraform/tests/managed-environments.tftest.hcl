@@ -194,7 +194,7 @@ run "control_reads_only_the_core_image_scan" {
   }
 }
 
-run "build_context_logs_to_the_access_logs_bucket" {
+run "build_context_logs_and_expires_old_versions" {
   command = plan
   module {
     source = "./modules/compute/managed-environments"
@@ -206,5 +206,14 @@ run "build_context_logs_to_the_access_logs_bucket" {
       aws_s3_bucket_logging.build_context.target_prefix == "s3/environment-builds/"
     )
     error_message = "The build context bucket must write server access logs under s3/environment-builds/ in the access logs bucket."
+  }
+  assert {
+    condition = (
+      length(aws_s3_bucket_lifecycle_configuration.build_context.rule) == 1 &&
+      aws_s3_bucket_lifecycle_configuration.build_context.rule[0].noncurrent_version_expiration[0].noncurrent_days == 30 &&
+      aws_s3_bucket_lifecycle_configuration.build_context.rule[0].expiration[0].expired_object_delete_marker == true &&
+      aws_s3_bucket_lifecycle_configuration.build_context.rule[0].abort_incomplete_multipart_upload[0].days_after_initiation == 7
+    )
+    error_message = "By default the build context bucket must expire noncurrent versions after 30 days, delete markers left without versions, and incomplete multipart uploads after 7 days."
   }
 }
