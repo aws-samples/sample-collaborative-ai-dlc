@@ -3,9 +3,13 @@
 // design is in docs/development/native-execution-plan.md (D4 to D7, D58 to
 // D68).
 //
-// This module describes and validates the setting, and nothing else. It never
-// contacts a repository: resolving a ref to a commit, cloning and packaging
-// belong to the prepare step of a native intent.
+// These are the settings of the AI-DLC methodology. A space keeps them inside
+// its methodology setting (shared/native-methodology.js, D84), which reads
+// and writes the stored property; nothing else calls this module for a space.
+//
+// This module describes and validates the settings, and nothing else. It
+// never contacts a repository: resolving a ref to a commit, cloning and
+// packaging belong to the prepare step of a native intent.
 //
 // A repository reference is `{ provider?, repository, ref }`:
 //   - with `provider`, `repository` is a repository id in the form a space
@@ -217,23 +221,6 @@ export const normalizeAidlcSource = (raw) => {
   if (issues.length > 0) return { valid: false, issues, value: null };
   const unset = !source.repository && !source.ref && plugins.length === 0;
   return { valid: true, issues, value: unset ? null : { ...source, plugins } };
-};
-
-// The stored property back as `{ value, invalid }`. `value` is the normalized
-// setting, or `null` when the space set nothing. The property is only written
-// through normalizeAidlcSource, but a value that reaches `git clone` is never
-// taken on trust: it is checked again here. One that no longer passes the
-// rules, for example after they were tightened, comes back as `invalid` with
-// no value. A reader that acts on the setting must refuse an invalid one
-// rather than fall back to the default: the space asked for something else.
-export const parseStoredAidlcSource = (stored) => {
-  if (!stored) return { value: null, invalid: false };
-  try {
-    const { valid, value } = normalizeAidlcSource(JSON.parse(stored));
-    return { value, invalid: !valid };
-  } catch {
-    return { value: null, invalid: true };
-  }
 };
 
 // The setting as the API reports it. The default is filled in, so a reader

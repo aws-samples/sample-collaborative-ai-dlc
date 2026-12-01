@@ -4,7 +4,6 @@ import {
   MAX_AIDLC_PLUGINS,
   describeAidlcSource,
   normalizeAidlcSource,
-  parseStoredAidlcSource,
 } from '../aidlc-source.js';
 
 // Built into the URLs below, so no credential-shaped literal is in this file.
@@ -377,61 +376,5 @@ describe('describeAidlcSource', () => {
       isDefault: true,
       plugins: [{ provider: 'github', repository: 'acme/p', ref: '' }],
     });
-  });
-});
-
-describe('parseStoredAidlcSource', () => {
-  it('returns what normalizeAidlcSource stored', () => {
-    const value = valueOf({
-      provider: 'gitlab',
-      repository: 'gitlab:git.example.com/acme/fork',
-      ref: 'main',
-      plugins: [{ provider: 'github', repository: 'acme/plugin', ref: 'v1' }],
-    });
-    expect(parseStoredAidlcSource(JSON.stringify(value))).toEqual({ value, invalid: false });
-  });
-
-  it.each([
-    ['nothing', undefined],
-    ['an empty string', ''],
-  ])('reads %s as unset', (_name, stored) => {
-    expect(parseStoredAidlcSource(stored)).toEqual({ value: null, invalid: false });
-  });
-
-  // A reader that acts on the setting can tell "the space set nothing" from
-  // "the space set something the rules no longer take", and refuse the second.
-  it.each([
-    ['text that is not JSON', '{not json'],
-    ['a value that does not pass validation', JSON.stringify({ repository: 'file:///etc' })],
-    [
-      'a stored URL with a credential',
-      JSON.stringify({ repository: `https://someone:${SECRET}@github.com/acme/fork` }),
-    ],
-    [
-      'a valid source with one plugin that does not pass',
-      JSON.stringify({
-        provider: 'github',
-        repository: 'acme/fork',
-        ref: 'v1',
-        plugins: [{ repository: 'http://github.com/acme/plugin' }],
-      }),
-    ],
-  ])('reports %s as invalid, without a value', (_name, stored) => {
-    expect(parseStoredAidlcSource(stored)).toEqual({ value: null, invalid: true });
-  });
-
-  // What a save answers with is what the next read reports: a value that
-  // passes is stored in a form that passes again, unchanged.
-  it.each([
-    [{ repository: 'https://GitHub.com/acme/aidlc-fork/', ref: ' v2.11.5 ' }],
-    [{ repository: 'https:github.com/acme/fork' }],
-    [{ repository: 'https://bücher.example/acme/fork' }],
-    [{ repository: `https://${'ü.'.repeat(40)}example/acme/fork` }],
-    [{ repository: `https://github.com/acme/${'a'.repeat(470)}` }],
-    [{ provider: 'gitlab', repository: ' gitlab:git.example.com/acme/fork ', ref: 'main' }],
-    [{ ref: 'v2.11.3', plugins: [{ repository: 'https://example.com:8443/scm/~team/p.git/' }] }],
-  ])('reads back every value it accepts, unchanged: %j', (raw) => {
-    const value = valueOf(raw);
-    expect(parseStoredAidlcSource(JSON.stringify(value))).toEqual({ value, invalid: false });
   });
 });

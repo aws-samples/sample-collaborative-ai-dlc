@@ -30,8 +30,9 @@ const SENSITIVE_VALUE_KEYS = new Set([
   'secret',
   // The JSON editor can receive pasted credentials even when validation rejects them.
   'sandbox',
-  // So can a repository URL of a space's AI-DLC source or of one of its plugins.
-  'aidlcsource',
+  // So can a repository URL in a space's methodology setting: the AI-DLC
+  // source or one of its plugins.
+  'nativemethodology',
   'token',
   'webhooksecret',
 ]);

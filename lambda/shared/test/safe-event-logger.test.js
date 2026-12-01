@@ -151,7 +151,7 @@ describe('redactEventForLogging', () => {
     expect(JSON.parse(redacted.body)).toEqual({ sandbox: '[REDACTED]' });
     expect(event.body).toContain('private');
   });
-  it('does not log the AI-DLC source of a space, including a refused URL with a credential', () => {
+  it('does not log the methodology setting of a space, including a refused URL with a credential', () => {
     const repository = new URL('https://github.com/acme/aidlc-fork');
     repository.username = 'x-access-token';
     repository.password = 'private';
@@ -162,15 +162,21 @@ describe('redactEventForLogging', () => {
       path: '/projects/p1',
       body: JSON.stringify({
         name: 'Space',
-        aidlcSource: {
-          repository: repository.toString(),
-          ref: 'v2.11.5',
-          plugins: [{ repository: plugin.toString() }],
+        nativeMethodology: {
+          id: 'aidlc',
+          settings: {
+            repository: repository.toString(),
+            ref: 'v2.11.5',
+            plugins: [{ repository: plugin.toString() }],
+          },
         },
       }),
     };
     const redacted = redactEventForLogging(event);
-    expect(JSON.parse(redacted.body)).toEqual({ name: 'Space', aidlcSource: '[REDACTED]' });
+    expect(JSON.parse(redacted.body)).toEqual({
+      name: 'Space',
+      nativeMethodology: '[REDACTED]',
+    });
     expect(JSON.stringify(redacted)).not.toContain('private');
     expect(event.body).toContain('private');
   });

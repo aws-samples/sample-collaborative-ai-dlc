@@ -1,6 +1,9 @@
 // Project Settings → General tab: the AI-DLC source of the space, which is the
 // repository and ref its native intents take AI-DLC from, and the AI-DLC
-// plugins composed over it. Rendered only while the platform offers native
+// plugins composed over it. These are the settings of the AI-DLC methodology:
+// a save sends them inside the space's methodology setting
+// (`nativeMethodology`), and the General tab renders this card for a space
+// whose methodology is AI-DLC. Rendered only while the platform offers native
 // execution. Self-contained: owns its form state and saves; the page provides
 // the project and a callback to sync the saved setting upward.
 
@@ -109,12 +112,13 @@ const connectionLabel = ({ provider, instance }: SourceControlConnection) => {
   return instance ? `${label} (${instance})` : label;
 };
 
-// The server names a refused field by its path, counting plugins from 0
-// ("plugins[1].repository"). The form counts from 1, so the path is put in the
-// form's words ("Plugin 2 repository").
+// The server names a refused field by its path in the methodology setting,
+// counting plugins from 0 ("settings.plugins[1].repository"). The card edits
+// the settings, and the form counts from 1, so the path is put in the form's
+// words ("Plugin 2 repository").
 const issueText = (issue: unknown) => {
   const { path, message } = (issue ?? {}) as { path?: unknown; message?: unknown };
-  const at = typeof path === 'string' ? path : '';
+  const at = typeof path === 'string' ? path.replace(/^settings\.?/, '') : '';
   const plugin = /^plugins\[(\d+)\]\.?(.*)$/.exec(at);
   const label = plugin
     ? `Plugin ${Number(plugin[1]) + 1} ${plugin[2]}`.trim()
@@ -410,8 +414,10 @@ export function AidlcSourceCard({ project, source: saved, canEdit, onProjectUpda
     setSaving(true);
     setResult(null);
     try {
-      const { aidlcSource } = await projectsService.update(project.id, { aidlcSource: input });
-      onProjectUpdated({ aidlcSource });
+      const { nativeMethodology } = await projectsService.update(project.id, {
+        nativeMethodology: { id: 'aidlc', settings: input },
+      });
+      onProjectUpdated({ nativeMethodology });
       setEdited(null);
       setResult('saved');
     } catch (err) {

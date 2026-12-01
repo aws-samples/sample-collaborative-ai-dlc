@@ -108,10 +108,24 @@ export interface Project {
   // omits it. It tells the browser what to offer; the backend checks the flag
   // itself when a native intent is created.
   nativeExecution?: 'enabled' | 'disabled';
-  // Where the space's native intents take AI-DLC from, and the plugins composed
-  // over it. Like `nativeExecution`, only the single-space response of a v2
-  // space reports it. The default is filled in when the space set nothing.
-  aidlcSource?: AidlcSource;
+  // The methodology of the space's native intents, with its settings. Like
+  // `nativeExecution`, only the single-space response of a v2 space reports
+  // it. The default is filled in when the space set nothing.
+  nativeMethodology?: NativeMethodology;
+}
+
+// A methodology and its settings. `settings` belongs to the methodology that
+// `id` names. AI-DLC is the only one; its settings are the AI-DLC source.
+export interface NativeMethodology {
+  id: 'aidlc';
+  settings: AidlcSource;
+}
+
+// What a save sends. It replaces the whole setting. `id` left out means
+// AI-DLC; `null` for the setting, or for its settings, is back to the default.
+export interface NativeMethodologyInput {
+  id?: 'aidlc';
+  settings?: AidlcSourceInput | null;
 }
 
 // One Git repository and ref. With `provider`, `repository` is a repository id
@@ -125,6 +139,8 @@ export interface AidlcSourceReference {
   ref: string;
 }
 
+// The settings of the AI-DLC methodology: where the space's native intents
+// take AI-DLC from, and the plugins composed over it.
 export interface AidlcSource extends AidlcSourceReference {
   // Neither a repository nor a ref is set: upstream AI-DLC at its newest stable
   // release tag. The plugins do not count.
@@ -133,8 +149,8 @@ export interface AidlcSource extends AidlcSourceReference {
   plugins: AidlcSourceReference[];
 }
 
-// What a save sends. It replaces the whole setting. `repository` left out means
-// upstream AI-DLC; `null` for the setting clears source and plugins.
+// The AI-DLC source as a save sends it, inside `NativeMethodologyInput`.
+// `repository` left out means upstream AI-DLC.
 export interface AidlcSourceInput {
   provider?: GitProvider;
   repository?: string;
@@ -204,7 +220,7 @@ export interface UpdateProjectInput {
   // names. null clears the setting.
   conversationLanguage?: string | null;
   laneSyncPolicy?: LaneSyncPolicyOverride;
-  aidlcSource?: AidlcSourceInput | null;
+  nativeMethodology?: NativeMethodologyInput | null;
 }
 
 export interface AddRepoInput {

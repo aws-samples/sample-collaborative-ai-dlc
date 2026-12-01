@@ -22,10 +22,10 @@ import {
 } from '../shared/agent-cli-availability.js';
 import { readNativeExecution } from '../shared/native-execution.js';
 import {
-  describeAidlcSource,
-  normalizeAidlcSource,
-  parseStoredAidlcSource,
-} from '../shared/aidlc-source.js';
+  describeNativeMethodology,
+  normalizeNativeMethodology,
+  parseStoredNativeMethodology,
+} from '../shared/native-methodology.js';
 import { SecretsManagerClient } from '@aws-sdk/client-secrets-manager';
 import { LambdaClient } from '@aws-sdk/client-lambda';
 import { BedrockAgentCoreClient } from '@aws-sdk/client-bedrock-agentcore';
@@ -841,15 +841,15 @@ const handleProjectCustomMcpServers = async (
 // project mcp-secrets bag is derived. Empty string when unconfigured.
 const mcpSecretsPrefix = () => process.env.MCP_SECRETS_SSM_PREFIX || '';
 
-// The AI-DLC source a space stored (shared/aidlc-source.js), or null when it
-// set nothing. A stored value that no longer passes the rules is shown as the
-// default and logged; what is logged is the fact, never the value.
-const storedAidlcSource = (v, projectId) => {
-  const { value, invalid } = parseStoredAidlcSource(getVal(v, 'aidlc_source'));
+// The methodology setting a space stored (shared/native-methodology.js), or
+// null when it set nothing. A stored value that no longer passes the rules is
+// shown as the default and logged; what is logged is the fact, never the value.
+const storedNativeMethodology = (v, projectId) => {
+  const { value, invalid } = parseStoredNativeMethodology(getVal(v, 'native_methodology'));
   if (invalid) {
-    logger.warn('stored AI-DLC source does not pass the rules; reporting the default', {
+    logger.warn('stored native methodology does not pass the rules; reporting the default', {
       projectId,
-      code: 'aidlc_source_setting_invalid',
+      code: 'native_methodology_setting_invalid',
     });
   }
   return value;
@@ -1560,13 +1560,16 @@ export const handler = async (event, context) => {
             // the browser can offer the native engine. A platform setting, not
             // a space setting: reported on this single-space response only, and
             // only for a v2 space, the kind that holds intents.
-            // `aidlcSource` is the space setting native intents take AI-DLC
-            // from (shared/aidlc-source.js). It is reported whatever the flag
+            // `nativeMethodology` is the space setting that names the
+            // methodology of the space's native intents and holds its settings
+            // (shared/native-methodology.js). It is reported whatever the flag
             // says, with the default filled in when the space set nothing.
             ...(v2Settings.kind === 'v2'
               ? {
                   nativeExecution: await fetchNativeExecution(),
-                  aidlcSource: describeAidlcSource(storedAidlcSource(v, projectId)),
+                  nativeMethodology: describeNativeMethodology(
+                    storedNativeMethodology(v, projectId),
+                  ),
                 }
               : {}),
           };
@@ -1911,21 +1914,22 @@ export const handler = async (event, context) => {
         }
 
         const data = JSON.parse(body);
-        // The AI-DLC source of the space's native intents
-        // (shared/aidlc-source.js). Checked before the first write below, so a
-        // refused source changes nothing. Saving contacts no repository.
-        let normalizedAidlcSource;
-        const aidlcSourceSet = data.aidlcSource !== undefined;
-        if (aidlcSourceSet) {
-          const validation = normalizeAidlcSource(data.aidlcSource);
+        // The methodology of the space's native intents and its settings
+        // (shared/native-methodology.js). Checked before the first write
+        // below, so a refused setting changes nothing. Saving contacts no
+        // repository.
+        let normalizedNativeMethodology;
+        const nativeMethodologySet = data.nativeMethodology !== undefined;
+        if (nativeMethodologySet) {
+          const validation = normalizeNativeMethodology(data.nativeMethodology);
           if (!validation.valid) {
             return response(400, {
-              error: 'Invalid aidlcSource configuration',
-              code: 'aidlc_source_setting_invalid',
+              error: 'Invalid nativeMethodology configuration',
+              code: 'native_methodology_setting_invalid',
               issues: validation.issues,
             });
           }
-          normalizedAidlcSource = validation.value;
+          normalizedNativeMethodology = validation.value;
         }
         if (data.name) {
           await g
@@ -2137,14 +2141,14 @@ export const handler = async (event, context) => {
             .next();
         }
         // Stored as JSON; '' when the space is back on the default.
-        if (aidlcSourceSet) {
+        if (nativeMethodologySet) {
           await g
             .V()
             .has('Project', 'id', projectId)
             .property(
               cardinality.single,
-              'aidlc_source',
-              normalizedAidlcSource ? JSON.stringify(normalizedAidlcSource) : '',
+              'native_methodology',
+              normalizedNativeMethodology ? JSON.stringify(normalizedNativeMethodology) : '',
             )
             .next();
         }
@@ -2178,7 +2182,9 @@ export const handler = async (event, context) => {
           ...(normalizedLaneSyncPolicy !== undefined
             ? { laneSyncPolicy: normalizedLaneSyncPolicy }
             : {}),
-          ...(aidlcSourceSet ? { aidlcSource: describeAidlcSource(normalizedAidlcSource) } : {}),
+          ...(nativeMethodologySet
+            ? { nativeMethodology: describeNativeMethodology(normalizedNativeMethodology) }
+            : {}),
         });
       }
 

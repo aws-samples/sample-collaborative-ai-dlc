@@ -57,16 +57,18 @@ const DEFAULT_SOURCE: AidlcSource = {
   plugins: [],
 };
 
-const space = (aidlcSource?: Partial<AidlcSource>, over: Partial<Project> = {}) =>
+// A space whose methodology is AI-DLC, with this AI-DLC source as its settings.
+const space = (source?: Partial<AidlcSource>, over: Partial<Project> = {}) =>
   ({
     id: 'p1',
     name: 'Space',
     gitProvider: 'github',
     gitRepo: 'acme/api',
     repos: [{ url: 'acme/api', provider: 'github', role: 'primary' }],
-    aidlcSource: aidlcSource
-      ? { ...DEFAULT_SOURCE, isDefault: false, ...aidlcSource }
-      : DEFAULT_SOURCE,
+    nativeMethodology: {
+      id: 'aidlc',
+      settings: source ? { ...DEFAULT_SOURCE, isDefault: false, ...source } : DEFAULT_SOURCE,
+    },
     ...over,
   }) as Project;
 
@@ -99,7 +101,11 @@ const card = (
   project: Project,
   props: { canEdit: boolean; onProjectUpdated: (updates: Partial<Project>) => void },
 ) => (
-  <AidlcSourceCard project={project} source={project.aidlcSource ?? DEFAULT_SOURCE} {...props} />
+  <AidlcSourceCard
+    project={project}
+    source={project.nativeMethodology?.settings ?? DEFAULT_SOURCE}
+    {...props}
+  />
 );
 
 // Applies a saved setting to the space, as the settings page does.
@@ -166,11 +172,14 @@ describe('AidlcSourceCard', () => {
     const user = userEvent.setup();
     // The server answers with the URL in its canonical form.
     update.mockResolvedValue({
-      aidlcSource: {
-        repository: 'https://github.com/acme/aidlc',
-        ref: 'v1.2.0',
-        isDefault: false,
-        plugins: [],
+      nativeMethodology: {
+        id: 'aidlc',
+        settings: {
+          repository: 'https://github.com/acme/aidlc',
+          ref: 'v1.2.0',
+          isDefault: false,
+          plugins: [],
+        },
       },
     });
     render(<Harness initial={space()} />);
@@ -185,7 +194,10 @@ describe('AidlcSourceCard', () => {
 
     expect(await screen.findByText('Saved')).toBeInTheDocument();
     expect(savedPayload()).toStrictEqual({
-      aidlcSource: { repository: 'https://GitHub.com/acme/aidlc/', ref: 'v1.2.0', plugins: [] },
+      nativeMethodology: {
+        id: 'aidlc',
+        settings: { repository: 'https://GitHub.com/acme/aidlc/', ref: 'v1.2.0', plugins: [] },
+      },
     });
     expect(screen.getByRole('textbox', { name: 'Source repository URL' })).toHaveValue(
       'https://github.com/acme/aidlc',
@@ -209,12 +221,15 @@ describe('AidlcSourceCard', () => {
     const user = userEvent.setup();
     providerListRepos.mockResolvedValue([repo('acme/aidlc-fork')]);
     update.mockResolvedValue({
-      aidlcSource: {
-        provider: 'github',
-        repository: 'acme/aidlc-fork',
-        ref: 'main',
-        isDefault: false,
-        plugins: [],
+      nativeMethodology: {
+        id: 'aidlc',
+        settings: {
+          provider: 'github',
+          repository: 'acme/aidlc-fork',
+          ref: 'main',
+          isDefault: false,
+          plugins: [],
+        },
       },
     });
     render(<Harness initial={space()} />);
@@ -247,7 +262,10 @@ describe('AidlcSourceCard', () => {
 
     expect(await screen.findByText('Saved')).toBeInTheDocument();
     expect(savedPayload()).toStrictEqual({
-      aidlcSource: { provider: 'github', repository: 'acme/aidlc-fork', ref: 'main', plugins: [] },
+      nativeMethodology: {
+        id: 'aidlc',
+        settings: { provider: 'github', repository: 'acme/aidlc-fork', ref: 'main', plugins: [] },
+      },
     });
     expect(screen.getByText('acme/aidlc-fork')).toBeInTheDocument();
     expect(saveButton()).toBeDisabled();
@@ -391,11 +409,14 @@ describe('AidlcSourceCard', () => {
     expect(providerListRepos).toHaveBeenCalledWith('gitlab', 'git.example.com');
     expect(getStatus).not.toHaveBeenCalled();
     expect(savedPayload()).toStrictEqual({
-      aidlcSource: {
-        provider: 'gitlab',
-        repository: 'gitlab:git.example.com/group/aidlc',
-        ref: '',
-        plugins: [],
+      nativeMethodology: {
+        id: 'aidlc',
+        settings: {
+          provider: 'gitlab',
+          repository: 'gitlab:git.example.com/group/aidlc',
+          ref: '',
+          plugins: [],
+        },
       },
     });
   });
@@ -403,12 +424,15 @@ describe('AidlcSourceCard', () => {
   it('adds and removes plugins and saves the remaining ones in order', async () => {
     const user = userEvent.setup();
     update.mockResolvedValue({
-      aidlcSource: {
-        ...DEFAULT_SOURCE,
-        plugins: [
-          { repository: 'https://github.com/acme/plugin-b', ref: 'v3' },
-          { repository: 'https://github.com/acme/plugin-c', ref: '' },
-        ],
+      nativeMethodology: {
+        id: 'aidlc',
+        settings: {
+          ...DEFAULT_SOURCE,
+          plugins: [
+            { repository: 'https://github.com/acme/plugin-b', ref: 'v3' },
+            { repository: 'https://github.com/acme/plugin-c', ref: '' },
+          ],
+        },
       },
     });
     render(<Harness initial={space()} />);
@@ -448,11 +472,14 @@ describe('AidlcSourceCard', () => {
     expect(await screen.findByText('Saved')).toBeInTheDocument();
     // Upstream AI-DLC: no repository, no provider and no ref are sent.
     expect(savedPayload()).toStrictEqual({
-      aidlcSource: {
-        plugins: [
-          { repository: 'https://github.com/acme/plugin-b', ref: 'v3' },
-          { repository: 'https://github.com/acme/plugin-c', ref: '' },
-        ],
+      nativeMethodology: {
+        id: 'aidlc',
+        settings: {
+          plugins: [
+            { repository: 'https://github.com/acme/plugin-b', ref: 'v3' },
+            { repository: 'https://github.com/acme/plugin-c', ref: '' },
+          ],
+        },
       },
     });
     // Plugins do not make the source less of a default.
@@ -466,7 +493,7 @@ describe('AidlcSourceCard', () => {
   it('takes a plugin from a connected provider', async () => {
     const user = userEvent.setup();
     providerListRepos.mockResolvedValue([repo('acme/plugin-private')]);
-    update.mockResolvedValue({ aidlcSource: DEFAULT_SOURCE });
+    update.mockResolvedValue({ nativeMethodology: { id: 'aidlc', settings: DEFAULT_SOURCE } });
     render(<Harness initial={space()} />);
 
     await user.click(screen.getByRole('button', { name: 'Add plugin' }));
@@ -477,8 +504,11 @@ describe('AidlcSourceCard', () => {
 
     await waitFor(() => expect(update).toHaveBeenCalled());
     expect(savedPayload()).toStrictEqual({
-      aidlcSource: {
-        plugins: [{ provider: 'github', repository: 'acme/plugin-private', ref: '' }],
+      nativeMethodology: {
+        id: 'aidlc',
+        settings: {
+          plugins: [{ provider: 'github', repository: 'acme/plugin-private', ref: '' }],
+        },
       },
     });
   });
@@ -497,7 +527,9 @@ describe('AidlcSourceCard', () => {
   it('goes back to upstream without a repository, a provider or a ref, and keeps the plugins', async () => {
     const user = userEvent.setup();
     const plugin = { repository: 'https://github.com/acme/plugin-a', ref: 'v1' };
-    update.mockResolvedValue({ aidlcSource: { ...DEFAULT_SOURCE, plugins: [plugin] } });
+    update.mockResolvedValue({
+      nativeMethodology: { id: 'aidlc', settings: { ...DEFAULT_SOURCE, plugins: [plugin] } },
+    });
     render(
       <Harness
         initial={space({
@@ -513,7 +545,9 @@ describe('AidlcSourceCard', () => {
     await user.click(saveButton());
 
     expect(await screen.findByText('Default')).toBeInTheDocument();
-    expect(savedPayload()).toStrictEqual({ aidlcSource: { plugins: [plugin] } });
+    expect(savedPayload()).toStrictEqual({
+      nativeMethodology: { id: 'aidlc', settings: { plugins: [plugin] } },
+    });
     expect(screen.getByRole('textbox', { name: 'Plugin 1 repository URL' })).toHaveValue(
       plugin.repository,
     );
@@ -555,12 +589,15 @@ describe('AidlcSourceCard', () => {
   it('shows the issues of a refused save in the words of the form', async () => {
     const user = userEvent.setup();
     update.mockRejectedValue(
-      new ApiError(400, 'Invalid aidlcSource configuration', {
-        error: 'Invalid aidlcSource configuration',
-        code: 'aidlc_source_setting_invalid',
+      new ApiError(400, 'Invalid nativeMethodology configuration', {
+        error: 'Invalid nativeMethodology configuration',
+        code: 'native_methodology_setting_invalid',
         issues: [
-          { path: 'repository', message: 'Must be an https:// URL.' },
-          { path: 'plugins[1].repository', message: 'This repository is already in the list.' },
+          { path: 'settings.repository', message: 'Must be an https:// URL.' },
+          {
+            path: 'settings.plugins[1].repository',
+            message: 'This repository is already in the list.',
+          },
         ],
       }),
     );
@@ -571,7 +608,8 @@ describe('AidlcSourceCard', () => {
     await user.type(url, 'http://example.com/aidlc');
     await user.click(saveButton());
 
-    // The server counts plugins from 0, the form from 1.
+    // The server names a field below `settings` and counts plugins from 0; the
+    // form shows the settings and counts from 1.
     expect(
       await screen.findByText(
         'Source repository: Must be an https:// URL. Plugin 2 repository: This repository is already in the list.',

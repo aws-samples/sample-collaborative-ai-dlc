@@ -33,9 +33,11 @@ interface Props {
 }
 
 export function GeneralTab({ project, canEdit, onProjectUpdated }: Props) {
-  // The AI-DLC source belongs to native execution: without the platform's flag
-  // its card is not rendered. Nor is it for a backend that predates the
-  // setting and reports none.
+  // The methodology setting belongs to native execution: without the
+  // platform's flag its card is not rendered. Nor is it for a backend that
+  // predates the setting and reports none. The card is the one of the space's
+  // methodology; AI-DLC is the only methodology, and its settings are the
+  // AI-DLC source.
   const { nativeExecution } = useSpacePermissions();
 
   // --- Name -----------------------------------------------------------------
@@ -281,10 +283,10 @@ export function GeneralTab({ project, canEdit, onProjectUpdated }: Props) {
         </div>
       </SettingsCard>
 
-      {nativeExecution && project.aidlcSource && (
+      {nativeExecution && project.nativeMethodology?.id === 'aidlc' && (
         <AidlcSourceCard
           project={project}
-          source={project.aidlcSource}
+          source={project.nativeMethodology.settings}
           canEdit={canEdit}
           onProjectUpdated={onProjectUpdated}
         />

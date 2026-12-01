@@ -1,6 +1,7 @@
-// The AI-DLC source card on the General tab. It belongs to native execution,
-// whose flag reaches the tab through the space response SpacePermissionsProvider
-// reads, so these tests render the real provider over a mocked space response.
+// The AI-DLC source card on the General tab: the settings card of a space whose
+// methodology is AI-DLC. It belongs to native execution, whose flag reaches the
+// tab through the space response SpacePermissionsProvider reads, so these tests
+// render the real provider over a mocked space response.
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
@@ -25,11 +26,14 @@ const project = {
   trackers: [],
   repos: [{ url: 'acme/api', provider: 'github', role: 'primary' }],
   kind: 'v2',
-  aidlcSource: {
-    repository: 'https://github.com/awslabs/aidlc-workflows',
-    ref: '',
-    isDefault: true,
-    plugins: [],
+  nativeMethodology: {
+    id: 'aidlc',
+    settings: {
+      repository: 'https://github.com/awslabs/aidlc-workflows',
+      ref: '',
+      isDefault: true,
+      plugins: [],
+    },
   },
 } as unknown as Project;
 
@@ -87,7 +91,21 @@ describe('GeneralTab AI-DLC source', () => {
 
   it('renders nothing of the AI-DLC source for a backend that does not report the setting', async () => {
     getSpace.mockResolvedValue(space('enabled'));
-    renderTab({ ...project, aidlcSource: undefined });
+    renderTab({ ...project, nativeMethodology: undefined });
+
+    await screen.findByText('Space loaded');
+
+    expect(screen.queryByText(/AI-DLC source/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save Runtime' })).toBeInTheDocument();
+  });
+
+  it('renders nothing of the AI-DLC source for a space whose methodology is not AI-DLC', async () => {
+    getSpace.mockResolvedValue(space('enabled'));
+    // No such methodology exists; the tab has a card for AI-DLC only.
+    renderTab({
+      ...project,
+      nativeMethodology: { id: 'other', settings: {} },
+    } as unknown as Project);
 
     await screen.findByText('Space loaded');
 
