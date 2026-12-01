@@ -1864,6 +1864,21 @@ export const handler = async (event, context) => {
         }
 
         const data = JSON.parse(body);
+        // A gitRepo that is not yet attached becomes a new Repository vertex
+        // (ensureLegacyRepoMigrated, here and on the next read), so it counts
+        // against the space limit. Check before any write; setting an attached
+        // repository as primary is always allowed.
+        if (data.gitRepo && isValidRepoPath(data.gitRepo)) {
+          const attachedUrls = await g
+            .V()
+            .has('Project', 'id', projectId)
+            .out('HAS_REPO')
+            .values('url')
+            .toList();
+          if (!attachedUrls.includes(data.gitRepo) && attachedUrls.length >= MAX_PROJECT_REPOS) {
+            return response(400, TOO_MANY_REPOS_ERROR);
+          }
+        }
         if (data.name) {
           await g
             .V()
