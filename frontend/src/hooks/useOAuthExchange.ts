@@ -11,22 +11,34 @@ type Result = {
 };
 
 /** Authorization codes are single use, including when React replays an effect. */
-export function useOAuthExchange(callbackPath: string, provider: string): Result | null {
+export function useOAuthExchange(
+  callbackPath: string,
+  provider: string,
+  method: 'GET' | 'POST' = 'GET',
+): Result | null {
   const [params] = useSearchParams();
   const code = params.get('code');
   const state = params.get('state') ?? '';
-  const denied = params.get('error') === 'access_denied';
+  const providerError = params.get('error');
   const [settled, setSettled] = useState<{ url: string; result: Result } | null>(null);
   const request = useRef<{ url: string; promise: Promise<Result> } | null>(null);
-  const url =
-    code && !denied
-      ? `${import.meta.env.VITE_API_BASE_URL}${callbackPath}?${new URLSearchParams({ code, state })}`
-      : null;
+  const endpoint = `${import.meta.env.VITE_API_BASE_URL}${callbackPath}`;
+  const query = code && !providerError ? new URLSearchParams({ code, state }).toString() : null;
+  const url = query ? `${endpoint}?${query}` : null;
   useEffect(() => {
-    if (!url) return;
+    if (!url || !query) return;
     let active = true;
     if (request.current?.url !== url) {
-      request.current = { url, promise: fetch(url).then((response) => response.json()) };
+      // Long Entra codes exceed the API's query-string limit.
+      const response =
+        method === 'POST'
+          ? fetch(endpoint, {
+              method: 'POST',
+              body: new URLSearchParams(query),
+              referrerPolicy: 'no-referrer',
+            })
+          : fetch(url);
+      request.current = { url, promise: response.then((res) => res.json()) };
     }
     request.current.promise.then(
       (result) => {
@@ -43,12 +55,16 @@ export function useOAuthExchange(callbackPath: string, provider: string): Result
     return () => {
       active = false;
     };
-  }, [url, provider]);
+  }, [url, query, endpoint, method, provider]);
+  if (providerError)
+    return {
+      error:
+        params.get('error_description') ||
+        (providerError === 'access_denied' ? 'Authorization was not granted.' : providerError),
+    };
   if (!url)
     return {
-      error: denied
-        ? 'Authorization was not granted.'
-        : 'The authorization link is incomplete. Start the connection again.',
+      error: 'The authorization link is incomplete. Start the connection again.',
     };
   return settled?.url === url ? settled.result : null;
 }

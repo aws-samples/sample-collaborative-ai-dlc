@@ -8,13 +8,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
-- The Standard environment's **Image check** no longer says "Not scanned yet" forever. Standard reuses the core AgentCore image instead of building one, so the scan that custom revisions get never ran for it; the environments service now reads the core image's ECR scan when it starts and stores it on the Standard revision (and on a core update waiting to be published), updating it after enhanced-scanning rescans. The control Lambda can read scan findings from the core image repository (and, with ECR enhanced scanning, from Amazon Inspector).
-
 - The durable watchdog and the unit PR-wait reconciler no longer stop at the first 100 rows of their index. With more than 100 active intents or parked unit PR waits, the rest were never checked: an intent whose durable run had ended stayed RUNNING or WAITING with its grants live, and a merged or closed unit PR never woke its lane. Each scheduled tick now checks the next page from a durable cursor, claims it before touching any row so overlapping ticks never take the same page, and stays inside the one-minute schedule interval, even when a durable status lookup or a PR status call hangs. The watchdog runs first, and a failure in one sweep no longer stops the other. See [Scheduled maintenance sweeps](docs/development/recovery-ownership.md#scheduled-maintenance-sweeps).
 
 ### Security
 
 - The managed tool catalog offers Go 1.27.4 instead of Go 1.24.6, which is no longer supported upstream and whose toolchain (`stdlib`, `golang.org/x/crypto`, `golang.org/x/mod`) has Critical and High vulnerabilities fixed in later releases. Existing deployments get the new version created and built by the next catalog bootstrap. Publishing and recommending it stay manual, and the 1.24.6 version is left as it is: an installation that recommends 1.24.6 keeps doing so until an admin recommends 1.27.4.
+
+## [2.4.2] - 2026-12-01
+
+Security fix for the Git credential of the agent runtime ([#969](https://github.com/aws-samples/sample-collaborative-ai-dlc/pull/969)).
+
+### Security
+
+- Git configuration that a process of the intent writes can no longer redirect or expose the engine's Git credential. The engine runs Git in the checkout, and an agent's commands can write Git configuration there and in the home directory. Such configuration could send an engine push, fetch or `ls-remote`, and with it the engine's credential, to another host or through a proxy, or start a program next to the credential. A push, a fetch or a query of the remote now runs in a Git directory the engine makes for that command, with a configuration the engine wrote and the checkout's objects and refs, and the credential is answered only for the host of the repository's URL. These commands and the first clone ignore the user-level configuration and start no program that configuration names. With agent sandboxing enabled, agent commands can neither read nor write the directory that holds the engine's files for these commands, whatever the policy says. See [Engine-owned git](docs/concepts/execution.md#engine-owned-git) ([#969](https://github.com/aws-samples/sample-collaborative-ai-dlc/pull/969)).
+
+### Notes
+
+- **Upgrade from v2.4.1.** The fix is in the agent runtime, and no setting changes. A warm runtime session keeps the previous runtime version for up to 8 h: stop the remaining intent runtime sessions, or wait for them to end. A managed environment has the fix once Standard's revision from this release is published and the environment has a revision built on it; intents in a managed environment keep their earlier revision.
+- **Git settings for the engine.** A proxy, a certificate bundle or another setting in the user-level Git configuration (`~/.gitconfig`) or in a checkout's `.git/config` no longer applies to the engine's clone, push and fetch. Such a setting belongs in environment variables or in the system configuration (`/etc/gitconfig`).
+- **Sandbox policies with `filesystem.disabled: true`.** SRT applies no file rule to such a policy, also not the one that protects the engine's files. The runtime now starts the commands of such a policy with file rules switched on. Every path stays readable and writable except the runtime's own, and SRT's built-in write protections apply as they do with the starter configuration, for example for `.git/config` and `.mcp.json` in the working directory. This also holds for a running intent that captured such a policy.
+- **Read exceptions in a sandbox policy.** The runtime starts no command whose policy has a read exception (`allowRead`) for the engine's directory (`aidlc-engine` in the runtime's temporary directory), for a path in it, or for a pattern that can match there. See [Agent sandboxing](docs/using-the-platform/agent-sandboxing.md#adding-restrictions).
+- **Agent sandboxing** stays off by default. This release covers Git configuration that agent commands write. Separating a running agent command from the engine process, which runs as the same operating-system user, is what [agent sandboxing](docs/using-the-platform/agent-sandboxing.md) is for.
 
 ## [2.4.1] - 2026-11-24
 

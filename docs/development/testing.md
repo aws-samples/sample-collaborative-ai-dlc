@@ -449,6 +449,7 @@ The test fixture is mounted only for testing and is excluded from the production
 | Original credential-file modification     | Succeeds | Blocked  | Blocked                                         |
 | Protected test-file read/write            | Succeeds | Succeeds | Blocked; original file remains unchanged        |
 | Write allowed beneath a denied directory  | Succeeds | Succeeds | Blocked; parent deny takes precedence           |
+| Engine credential directory read/write    | Succeeds | Blocked  | Blocked                                         |
 | Create nested user/mount namespaces       | Succeeds | Blocked  | Blocked                                         |
 | Direct connection to the test server      | Succeeds | Blocked  | Blocked                                         |
 | HTTP request to the test server           | Succeeds | Succeeds | Proxy returns 403; destination receives nothing |
@@ -458,6 +459,8 @@ The test fixture is mounted only for testing and is excluded from the production
 The restrictive policy also runs with Unix sockets disabled, verifying that the
 MCP bridge is then blocked. Credential checks use dummy files at the four paths
 listed in the starter. The restrictive test policy denies reads elsewhere.
+The starter also runs with `filesystem.disabled: true`: the other file operations
+of the table succeed, and the engine credential directory stays blocked.
 
 The tests also check stdin delivery, exit status, temporary-file cleanup and the
 installed SRT version. Set `AGENTCORE_IMAGE` to reuse a local image or `KEEP_E2E=1`

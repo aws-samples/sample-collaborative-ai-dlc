@@ -167,6 +167,44 @@ describe('ensureFreshGitToken', () => {
     ).rejects.toThrow(/refresh token revoked/);
   });
 
+  it('rotates an Entra token in the existing per-user SSM slot and retains the refresh grant', async () => {
+    const tenant = '11111111-2222-3333-4444-555555555555';
+    vi.stubEnv('AZURE_DEVOPS_OAUTH_SECRET_NAME', 'test/azure-oauth');
+    storeToken({ accessToken: 'old', refreshToken: 'refresh-test' });
+    secretsMock.on(GetSecretValueCommand).resolves({
+      SecretString: JSON.stringify({
+        client_id: 'test-client',
+        client_secret: 'test-value',
+        tenant,
+      }),
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ access_token: 'new', expires_in: 3600 }),
+      }),
+    );
+    await expect(
+      ensureFreshGitToken({
+        ssm,
+        secrets,
+        ddb,
+        item: { ...ITEM, provider: 'azure-devops' },
+        gitProvider: 'azure-devops',
+      }),
+    ).resolves.toBe('new');
+    expect(fetch.mock.calls[0][0]).toBe(
+      `https://login.microsoftonline.com/${tenant}/oauth2/v2.0/token`,
+    );
+    expect(fetch.mock.calls[0][1].body.get('refresh_token')).toBe('refresh-test');
+    const stored = ssmMock.commandCalls(PutParameterCommand)[0].args[0].input;
+    expect(JSON.parse(stored.Value)).toMatchObject({
+      accessToken: 'new',
+      refreshToken: 'refresh-test',
+    });
+  });
+
   it('refreshes a near-expiry Bitbucket token (form-encoded, no redirect_uri) and persists it', async () => {
     vi.stubEnv('BITBUCKET_OAUTH_SECRET_NAME', 'test/bitbucket-oauth');
     const bbItem = { userId: 'user-1', provider: 'bitbucket', parameterName: PARAM };

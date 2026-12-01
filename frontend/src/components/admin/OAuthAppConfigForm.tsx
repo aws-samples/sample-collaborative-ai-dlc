@@ -32,6 +32,8 @@ export function OAuthAppConfigForm({ providerId, configured, onSaved }: Props) {
   const [editing, setEditing] = useState(!configured);
   const [justRotated, setJustRotated] = useState(false);
 
+  const [tenant, setTenant] = useState('');
+  const needsTenant = providerId === 'azure-devops';
   const [clientId, setClientId] = useState('');
   const [clientSecret, setClientSecret] = useState('');
   const [saving, setSaving] = useState(false);
@@ -45,16 +47,26 @@ export function OAuthAppConfigForm({ providerId, configured, onSaved }: Props) {
   // lib/appOrigin. This value has to match the redirect URI the backend sends.
   const callbackUrl = meta.callbackPath ? `${appOrigin()}${meta.callbackPath}` : null;
 
-  const canSave = clientId.trim() !== '' && clientSecret.trim() !== '' && !saving;
+  const canSave =
+    clientId.trim() !== '' &&
+    clientSecret.trim() !== '' &&
+    (!needsTenant || !!tenant.trim()) &&
+    !saving;
 
   const handleSave = async () => {
     setSaving(true);
     setSaveResult(null);
     setErrorMessage(null);
     try {
-      await trackersService.setOAuthConfig(providerId, clientId.trim(), clientSecret.trim());
+      await trackersService.setOAuthConfig(
+        providerId,
+        clientId.trim(),
+        clientSecret.trim(),
+        ...(needsTenant ? [tenant.trim()] : []),
+      );
       setClientId('');
       setClientSecret('');
+      setTenant('');
       onSaved();
       if (configured) {
         // Rotation flow: collapse back and flash confirmation on the summary.
@@ -103,6 +115,20 @@ export function OAuthAppConfigForm({ providerId, configured, onSaved }: Props) {
 
   return (
     <div className="space-y-4">
+      {needsTenant && (
+        <div className="space-y-1.5">
+          <Label htmlFor={`${providerId}-tenant`} className="text-xs">
+            Directory (tenant) ID
+          </Label>
+          <Input
+            id={`${providerId}-tenant`}
+            value={tenant}
+            onChange={(e) => setTenant(e.target.value)}
+            autoComplete="off"
+            className="font-mono text-sm h-9"
+          />
+        </div>
+      )}
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="space-y-1.5">
           <Label htmlFor={`${providerId}-client-id`} className="text-xs">
@@ -150,6 +176,7 @@ export function OAuthAppConfigForm({ providerId, configured, onSaved }: Props) {
               setEditing(false);
               setClientId('');
               setClientSecret('');
+              setTenant('');
               setSaveResult(null);
             }}
           >
