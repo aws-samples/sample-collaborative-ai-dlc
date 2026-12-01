@@ -947,6 +947,55 @@ Latest Base** instead.
 A failed attempt never replaces the currently published revision and never
 changes space assignments.
 
+### Scheduled refresh
+
+Environment images only change when they are rebuilt, so the Debian packages
+in them age between deployments. A scheduled refresh rebuilds them on a
+schedule set in the UI, without a deployment or a new core image.
+
+Turn it on for the deployment once:
+
+```hcl
+enable_managed_environment_refresh = true
+```
+
+This adds a **Scheduled Refresh** card under **Admin -> Environments** and a
+five-minute check that starts a run when one is due. Everything else is set in
+the UI and takes effect without a deployment:
+
+| Setting                   | Effect                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Schedule**              | Off, daily, or weekly on a day, at a time in an IANA time zone. Runs start within five minutes of the time.                                                                                                                                                                                                                                                                                                                                                              |
+| **Patch Standard**        | Each run builds a Standard revision that applies the OS updates to the deployed core image.                                                                                                                                                                                                                                                                                                                                                                              |
+| **Rebuild dependents**    | Environments with **Auto rebuild** on are rebuilt on the latest base when their base publishes a new revision.                                                                                                                                                                                                                                                                                                                                                           |
+| **Publish automatically** | **Never** (default), **When clean** (no Critical or High findings to review), or **When no new findings**: also accept and publish a refresh revision whose Critical and High findings are all in the environment's published revision, matched by CVE and package. Any new finding, including one fixed earlier that comes back, waits for review, as does a scan that is incomplete. The acceptance is recorded as `platform`, with the revision it was compared with. |
+
+**Run now** asks for a run with the saved settings. The next five-minute check
+starts it, so the request returns at once however many environments it rebuilds.
+
+Each environment has two settings of its own:
+
+- **Apply OS updates**, in its definition. Builds of the environment install
+  the Debian updates released since its base image, before its own packages.
+  New environments have it on. A scheduled run rebuilds every environment with
+  it on, unless its base is being rebuilt in the same run; that environment
+  follows when its base publishes.
+- **Auto rebuild**, next to its name. On by default. Turn it off to leave the
+  environment out of scheduled runs and automatic base-update rebuilds; it then
+  behaves as without a refresh.
+
+A refresh only rebuilds an environment whose current revision is its published
+one, or a failed revision the refresh created. A draft or a revision in review
+is left alone. A failed refresh build is not retried until the next run or base
+update, and the published revision stays in use.
+
+A patched Standard revision is built, scanned and verified like any other
+environment revision, with its own runtime. Existing intents stay on the
+revision they started with. Node.js comes from the base image rather than
+Debian, so Node.js updates still arrive with a new core image. x86_64
+environments based on Standard build from the core's x86_64 image; turn on
+**Apply OS updates** for them to patch it.
+
 ### Select an environment for a space
 
 1. Open the space.

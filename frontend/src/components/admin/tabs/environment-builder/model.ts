@@ -125,6 +125,7 @@ export interface EnvironmentForm {
   aptPackages: KeyValueEntry[];
   environmentVariables: KeyValueEntry[];
   buildCommands: string[];
+  osUpdates: boolean;
 }
 
 export const formArchitecture = (form: Pick<EnvironmentForm, 'compute'>): ToolArchitecture =>
@@ -165,6 +166,8 @@ export const emptyEnvironmentForm = (): EnvironmentForm => ({
   aptPackages: [],
   environmentVariables: [],
   buildCommands: [],
+  // New environments take OS updates; existing ones keep what their recipe says.
+  osUpdates: true,
 });
 
 export const isCatalogRecipe = (
@@ -212,6 +215,7 @@ export const formFromRevision = (
       ([name, value]) => ({ name, value }),
     ),
     buildCommands: [...(recipe?.buildCommands ?? [])],
+    osUpdates: recipe?.osUpdates === true,
   };
 };
 
@@ -227,6 +231,7 @@ export const recipeFromForm = (form: EnvironmentForm): EnvironmentRecipeInput =>
       .map((entry) => [entry.name.trim(), entry.value]),
   ),
   buildCommands: form.buildCommands.map((command) => command.trim()).filter(Boolean),
+  ...(form.osUpdates ? { osUpdates: true } : {}),
 });
 
 const PACKAGE_PATTERN = /^[a-z0-9][a-z0-9+.-]*$/;

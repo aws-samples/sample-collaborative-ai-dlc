@@ -30,6 +30,13 @@ const revisionKey = (environmentId, revisionId) => ({
   sk: `REV#${revisionId}`,
 });
 const lookupKey = (kind, id) => ({ pk: `${kind}#${id}`, sk: 'LOOKUP' });
+// Refresh settings (refresh.js): beside the default-environment setting, outside
+// the ENV# key space and without GSI attributes.
+const REFRESH_SETTINGS_KEY = Object.freeze({ pk: 'SETTINGS#ENVIRONMENTS', sk: 'REFRESH' });
+// Attributes a caller may set on a new revision besides its recipe: the core
+// image a patched Standard revision is built on, and that core's x86_64
+// variant, which x86_64 environments based on Standard build from.
+const REVISION_ATTRIBUTES = new Set(['coreImageDigest', 'amd64Image']);
 const revisionStatusIndex = (status, updatedAt, environmentId, revisionId) => ({
   GSI1PK: `REVISION_STATUS#${status}`,
   GSI1SK: `${updatedAt}#${environmentId}#${revisionId}`,
@@ -124,6 +131,7 @@ export const createEnvironmentStore = ({ ddb, tableName, clock, ids } = {}) => {
     createdBy,
     system = false,
     compute = null,
+    autoRebuild = true,
   }) => {
     const createdAt = now();
     const revisionId = `r-${nextId()}`;
@@ -143,6 +151,7 @@ export const createEnvironmentStore = ({ ddb, tableName, clock, ids } = {}) => {
       publishedRevisionId: null,
       updateAvailable: false,
       toolUpdates: [],
+      autoRebuild,
       createdAt,
       createdBy,
       updatedAt: createdAt,
@@ -202,10 +211,14 @@ export const createEnvironmentStore = ({ ddb, tableName, clock, ids } = {}) => {
     createdBy,
     reason = 'edited',
     clearUpdateAvailable = false,
+    attributes = {},
   }) => {
     const createdAt = now();
     const revisionId = `r-${nextId()}`;
     const revision = {
+      ...Object.fromEntries(
+        Object.entries(attributes).filter(([key]) => REVISION_ATTRIBUTES.has(key)),
+      ),
       ...revisionKey(environment.environmentId, revisionId),
       ...revisionStatusIndex('DRAFT', createdAt, environment.environmentId, revisionId),
       type: 'EnvironmentRevision',
@@ -281,6 +294,7 @@ export const createEnvironmentStore = ({ ddb, tableName, clock, ids } = {}) => {
       publishedRevisionId: 'publishedRevisionId',
       updateAvailable: 'updateAvailable',
       toolUpdates: 'toolUpdates',
+      autoRebuild: 'autoRebuild',
       retiredAt: 'retiredAt',
       retiredBy: 'retiredBy',
     };
@@ -366,6 +380,7 @@ export const createEnvironmentStore = ({ ddb, tableName, clock, ids } = {}) => {
       'highFindingsAcknowledgedBy',
       'securityFindingsAcceptedAt',
       'securityFindingsAcceptedBy',
+      'securityFindingsAcceptance',
       'runtimeArn',
       'runtimeId',
       'runtimeVersion',
@@ -733,6 +748,9 @@ export const createEnvironmentStore = ({ ddb, tableName, clock, ids } = {}) => {
     const environment = await getEnvironment('standard');
     if (!environment?.publishedRevisionId) return null;
     const published = await getRevision('standard', environment.publishedRevisionId);
+    // A patched Standard revision (refresh.js) is its own image built on this
+    // core, with its own scan: nothing to stage or backfill.
+    if (published?.coreImageDigest === coreImageDigest) return null;
     if (published?.imageDigest === coreImageDigest) {
       // Same core as this deployment — backfill fields that predate them being
       // stored with the revision. The amd64 variant belongs to THIS digest, so
@@ -776,6 +794,9 @@ export const createEnvironmentStore = ({ ddb, tableName, clock, ids } = {}) => {
         imageDigest: coreImageDigest,
       },
     };
+    // The staged revision is the core image as built; OS updates belong to the
+    // patched revisions the refresh builds from it.
+    delete recipe.osUpdates;
     const flattenedRecipe = flattenRecipe(recipe);
     const revision = {
       ...revisionKey('standard', revisionId),
@@ -893,6 +914,86 @@ export const createEnvironmentStore = ({ ddb, tableName, clock, ids } = {}) => {
     }
   };
 
+  const getRefreshSettings = async () => {
+    const { Item } = await ddb.send(
+      new GetCommand({ TableName: table(), Key: REFRESH_SETTINGS_KEY, ConsistentRead: true }),
+    );
+    return Item ?? null;
+  };
+
+  // Saves the administrator's settings and the next run they schedule, keeping
+  // the last run's record.
+  const saveRefreshSettings = async ({ settings, nextRunAt, actor }) => {
+    const { Attributes } = await ddb.send(
+      new UpdateCommand({
+        TableName: table(),
+        Key: REFRESH_SETTINGS_KEY,
+        UpdateExpression:
+          'SET schedule = :schedule, patchStandard = :patchStandard, rebuildDependents = :rebuildDependents, publishMode = :publishMode, nextRunAt = :nextRunAt, updatedAt = :updated, updatedBy = :actor REMOVE publishWhenClean',
+        ExpressionAttributeValues: {
+          ':schedule': settings.schedule,
+          ':patchStandard': settings.patchStandard,
+          ':rebuildDependents': settings.rebuildDependents,
+          ':publishMode': settings.publishMode,
+          ':nextRunAt': nextRunAt,
+          ':updated': now(),
+          ':actor': actor ?? null,
+        },
+        ReturnValues: 'ALL_NEW',
+      }),
+    );
+    return Attributes;
+  };
+
+  // Moves a due run's nextRunAt on. Only the tick that moves it starts the run,
+  // so overlapping ticks start it once. Null when another tick, or a settings
+  // change, moved it first.
+  const claimRefreshRun = async ({ expectedNextRunAt, nextRunAt }) => {
+    try {
+      const { Attributes } = await ddb.send(
+        new UpdateCommand({
+          TableName: table(),
+          Key: REFRESH_SETTINGS_KEY,
+          ConditionExpression: 'nextRunAt = :expected',
+          UpdateExpression: 'SET nextRunAt = :next REMOVE pendingRun',
+          ExpressionAttributeValues: { ':expected': expectedNextRunAt, ':next': nextRunAt },
+          ReturnValues: 'ALL_OLD',
+        }),
+      );
+      // The claimed item as it was: pendingRun says an administrator asked.
+      return { pendingRun: Attributes?.pendingRun ?? null };
+    } catch (error) {
+      if (error?.name === 'ConditionalCheckFailedException') return null;
+      throw error;
+    }
+  };
+
+  // Run now: makes a run due straight away for the next tick to claim, so the
+  // request returns before any build starts.
+  const requestRefreshRun = async ({ actor }) => {
+    const requestedAt = now();
+    const pendingRun = { requestedBy: actor ?? null, requestedAt };
+    await ddb.send(
+      new UpdateCommand({
+        TableName: table(),
+        Key: REFRESH_SETTINGS_KEY,
+        UpdateExpression: 'SET nextRunAt = :at, pendingRun = :pending',
+        ExpressionAttributeValues: { ':at': requestedAt, ':pending': pendingRun },
+      }),
+    );
+    return pendingRun;
+  };
+
+  const recordRefreshRun = (run) =>
+    ddb.send(
+      new UpdateCommand({
+        TableName: table(),
+        Key: REFRESH_SETTINGS_KEY,
+        UpdateExpression: 'SET lastRun = :run',
+        ExpressionAttributeValues: { ':run': run },
+      }),
+    );
+
   // Default environment for new spaces (shared/environment-default.js).
   const getDefaultEnvironment = () => readDefaultEnvironment({ ddb, tableName: table() });
   const setDefaultEnvironment = ({ environmentId, actor }) =>
@@ -931,6 +1032,11 @@ export const createEnvironmentStore = ({ ddb, tableName, clock, ids } = {}) => {
     scanRegistry,
     seedSystemEnvironments,
     stageCoreRevision,
+    getRefreshSettings,
+    saveRefreshSettings,
+    claimRefreshRun,
+    requestRefreshRun,
+    recordRefreshRun,
   };
 };
 

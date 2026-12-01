@@ -487,6 +487,12 @@ variable "enable_instances_compute" {
   default     = false
 }
 
+variable "enable_managed_environment_refresh" {
+  description = "Let platform administrators schedule managed environment refreshes from Admin -> Environments: OS updates for Standard and environments that opt in, and rebuilds when a base environment is updated"
+  type        = bool
+  default     = false
+}
+
 variable "instances_allowed_instance_types" {
   description = "x86_64 EC2 instance types allowed on the platform-managed capacity providers (burstable t-family is not supported)"
   type        = list(string)

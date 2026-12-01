@@ -21,6 +21,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
+import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { SettingsCard } from '@/components/settings/SettingsCard';
 import {
@@ -720,6 +721,34 @@ export function EnvironmentRegistry() {
                             </>
                           )}
                         </p>
+                        {capabilities?.refresh && environment.environmentId !== 'standard' && (
+                          <div className="mt-2 flex items-center gap-2">
+                            <Switch
+                              id="environment-auto-rebuild"
+                              checked={environment.autoRebuild !== false}
+                              disabled={Boolean(busy) || environment.status === 'RETIRED'}
+                              onCheckedChange={(enabled) =>
+                                void run(
+                                  'auto-rebuild',
+                                  () =>
+                                    environmentsService.setAutoRebuild(
+                                      environment.environmentId,
+                                      enabled,
+                                    ),
+                                  environment.environmentId,
+                                  false,
+                                  true,
+                                )
+                              }
+                            />
+                            <label
+                              htmlFor="environment-auto-rebuild"
+                              className="text-[11px] text-muted-foreground"
+                            >
+                              Auto rebuild when its base is updated or a refresh runs
+                            </label>
+                          </div>
+                        )}
                       </div>
                       <div className="flex flex-wrap gap-2">
                         {environment.updateAvailable &&

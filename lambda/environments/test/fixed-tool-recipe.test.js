@@ -13,6 +13,7 @@ import {
   orderRebuilds,
   validateRecipe,
 } from '../fixed-tool-recipe.js';
+import { OS_UPDATE_LINE } from '../build-guardrails.js';
 
 const BASE = {
   environmentId: 'standard',
@@ -163,6 +164,20 @@ describe('fixed-tool environment recipes', () => {
         { environmentId: 'b', baseEnvironmentId: 'a' },
       ]),
     ).toThrow('Environment dependency cycle detected');
+  });
+
+  it('applies OS updates first when the recipe asks for them, and only then', () => {
+    const withUpdates = generateDockerfile(
+      recipe({ aptPackages: [{ name: 'jq', version: '1.7.1-6' }], osUpdates: true }),
+    ).split('\n');
+    const update = withUpdates.indexOf(OS_UPDATE_LINE);
+    expect(update).toBeGreaterThan(withUpdates.indexOf('USER root'));
+    expect(update).toBeLessThan(withUpdates.findIndex((line) => line.includes('jq=1.7.1-6')));
+    expect(generateDockerfile(recipe())).not.toContain('apt-get upgrade');
+    expect(flattenRecipe(recipe({ osUpdates: true })).osUpdates).toBe(true);
+    expect(validateRecipe(recipe({ osUpdates: 'yes' })).issues).toContainEqual(
+      expect.objectContaining({ path: 'osUpdates' }),
+    );
   });
 
   it('generates a digest-pinned Dockerfile with protected runtime settings', () => {

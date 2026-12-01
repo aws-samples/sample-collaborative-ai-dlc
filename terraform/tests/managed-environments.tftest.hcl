@@ -192,3 +192,40 @@ run "control_reads_only_the_core_image_scan" {
     error_message = "The control lambda may read scan findings only from the core image repository."
   }
 }
+
+# The scheduled refresh tick exists only when the deployment enables it, and
+# invokes the control lambda, which already holds the build permissions.
+run "refresh_tick_is_off_by_default" {
+  command = plan
+  module {
+    source = "./modules/compute/managed-environments"
+  }
+
+  assert {
+    condition     = length(aws_cloudwatch_event_rule.refresh) == 0 && length(aws_lambda_permission.refresh) == 0
+    error_message = "No refresh tick unless refresh_enabled is set."
+  }
+}
+
+run "refresh_tick_invokes_the_control_lambda" {
+  command = plan
+  module {
+    source = "./modules/compute/managed-environments"
+  }
+  variables {
+    refresh_enabled = true
+  }
+
+  assert {
+    condition     = aws_cloudwatch_event_target.refresh[0].arn == "arn:aws:lambda:us-east-1:123456789012:function:control"
+    error_message = "The tick must invoke the control lambda."
+  }
+  assert {
+    condition     = jsondecode(aws_cloudwatch_event_target.refresh[0].input).action == "refresh"
+    error_message = "The tick must send the refresh action."
+  }
+  assert {
+    condition     = aws_lambda_permission.refresh[0].function_name == "control"
+    error_message = "EventBridge must be allowed to invoke the control lambda."
+  }
+}

@@ -430,6 +430,9 @@ module "control_lambda" {
     RUNTIME_COMPATIBILITY_VERSION   = var.runtime_compatibility_version
     MAX_ENVIRONMENT_IMAGE_MB        = "2048"
     CORS_ALLOWED_ORIGINS            = var.cors_allowed_origins
+    # Scheduled refresh (refresh.js): the API answers 404 and the tick does
+    # nothing unless this is "true".
+    MANAGED_ENVIRONMENT_REFRESH_ENABLED = tostring(var.refresh_enabled)
 
     # amd64 core image for x86_64 environments (empty when not built)
     CORE_IMAGE_URI_AMD64    = var.core_image_uri_amd64
@@ -788,6 +791,35 @@ resource "aws_lambda_permission" "runtime_validation" {
   function_name = module.status_lambda.lambda_function_name
   principal     = "events.${local.dns_suffix}"
   source_arn    = aws_cloudwatch_event_rule.runtime_validation.arn
+}
+
+# Scheduled refresh tick. The schedule itself is platform data set in the UI;
+# this fixed rate is only how often the control lambda checks whether a run is
+# due, so it is also the schedule's precision.
+resource "aws_cloudwatch_event_rule" "refresh" {
+  count = var.refresh_enabled ? 1 : 0
+
+  name                = "${var.project_name}-environment-refresh-${var.environment}"
+  schedule_expression = "rate(5 minutes)"
+}
+
+resource "aws_cloudwatch_event_target" "refresh" {
+  count = var.refresh_enabled ? 1 : 0
+
+  rule      = aws_cloudwatch_event_rule.refresh[0].name
+  target_id = "managed-environment-refresh"
+  arn       = module.control_lambda.lambda_function_arn
+  input     = jsonencode({ action = "refresh" })
+}
+
+resource "aws_lambda_permission" "refresh" {
+  count = var.refresh_enabled ? 1 : 0
+
+  statement_id  = "AllowManagedEnvironmentRefresh"
+  action        = "lambda:InvokeFunction"
+  function_name = module.control_lambda.lambda_function_name
+  principal     = "events.${local.dns_suffix}"
+  source_arn    = aws_cloudwatch_event_rule.refresh[0].arn
 }
 
 resource "aws_cloudwatch_log_group" "tool_codebuild" {

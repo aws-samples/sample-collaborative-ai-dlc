@@ -1,6 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import type { ManagedTool, ManagedToolVersion } from '@/services/environments';
-import { formArchitecture, toolsForArchitecture } from './model';
+import type {
+  EnvironmentRevision,
+  ManagedEnvironment,
+  ManagedTool,
+  ManagedToolVersion,
+} from '@/services/environments';
+import {
+  emptyEnvironmentForm,
+  formArchitecture,
+  formFromRevision,
+  recipeFromForm,
+  toolsForArchitecture,
+} from './model';
 
 const version = (versionId: string, architecture?: 'x86_64') =>
   ({
@@ -48,6 +59,39 @@ describe('toolsForArchitecture', () => {
     );
     expect(formArchitecture({ compute: { type: 'instances', architecture: 'arm64' } })).toBe(
       'arm64',
+    );
+  });
+});
+
+describe('OS updates in the environment form', () => {
+  const environment = {
+    environmentId: 'custom',
+    name: 'Custom',
+    description: '',
+    baseEnvironmentId: 'standard',
+  } as ManagedEnvironment;
+  const revision = (osUpdates?: boolean) =>
+    ({
+      recipe: {
+        schemaVersion: 2,
+        toolVersionIds: [],
+        tools: [],
+        aptPackages: [],
+        environmentVariables: {},
+        buildCommands: [],
+        ...(osUpdates === undefined ? {} : { osUpdates }),
+      },
+    }) as unknown as EnvironmentRevision;
+
+  it('starts new environments with OS updates on', () => {
+    expect(recipeFromForm(emptyEnvironmentForm()).osUpdates).toBe(true);
+  });
+
+  it('keeps an existing recipe as it is', () => {
+    expect(formFromRevision(environment, revision()).osUpdates).toBe(false);
+    expect(formFromRevision(environment, revision(true)).osUpdates).toBe(true);
+    expect(recipeFromForm(formFromRevision(environment, revision()))).not.toHaveProperty(
+      'osUpdates',
     );
   });
 });

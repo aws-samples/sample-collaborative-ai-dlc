@@ -7,7 +7,9 @@ import { buildResponse } from '../shared/response.js';
 import { logSafeEventIfEnabled } from '../shared/safe-event-logger.js';
 import { isPlatformAdmin, requirePlatformAdmin } from '../shared/authz.js';
 import {
+  SYSTEM_ENVIRONMENT_TEMPLATES,
   applyToolPrerequisites,
+  flattenRecipe,
   generateBuildContext,
   normalizeEnvironmentId,
   orderRebuilds,
@@ -41,6 +43,12 @@ import {
   assertBuildAdmissible,
 } from './compute-model.js';
 import { runtimeBackendFor } from './runtime-backends/index.js';
+import {
+  createRefresher,
+  nextScheduledRun,
+  normalizeRefreshSettings,
+  refreshSettingsView,
+} from './refresh.js';
 import { STANDARD_ENVIRONMENT_ID } from '../shared/environment-default.js';
 import { isEnvironmentResolutionError } from '../shared/environment-snapshot.js';
 
@@ -68,6 +76,9 @@ const configuredCore = () => ({
         }
       : null,
 });
+
+// Scheduled refresh (refresh.js), switched on per deployment.
+const refreshEnabled = () => process.env.MANAGED_ENVIRONMENT_REFRESH_ENABLED === 'true';
 
 // The Standard revision reuses the core image, so its image check is that
 // image's ECR scan. A missing or pending scan must not block the API.
@@ -340,7 +351,7 @@ const startBuild = async ({ store, environment, revision, actor, deps }) => {
   };
 };
 
-const cloneOnLatestBase = async ({ store, environment, actor }) => {
+const cloneOnLatestBase = async ({ store, environment, actor, reason = 'latest-base' }) => {
   if (environment.status === 'RETIRED') {
     throw Object.assign(new Error('Retired environments cannot be rebuilt'), {
       statusCode: 409,
@@ -387,8 +398,60 @@ const cloneOnLatestBase = async ({ store, environment, actor }) => {
     recipe,
     flattenedRecipe,
     createdBy: actor,
-    reason: 'latest-base',
+    reason,
     clearUpdateAvailable: true,
+  });
+};
+
+// A Standard revision that applies OS updates to the deployed core image. It is
+// built, scanned and verified like any environment revision, with its own
+// runtime, so it changes Standard without a deployment. Standard's own
+// revisions stay the core image as built (stageCoreRevision).
+const createStandardPatchRevision = async ({ store, actor }) => {
+  const core = configuredCore();
+  const environment = await store.getEnvironment(STANDARD_ENVIRONMENT_ID);
+  if (!environment?.publishedRevisionId) {
+    throw Object.assign(new Error('Standard has no published revision to patch'), {
+      statusCode: 409,
+    });
+  }
+  const published = await store.getRevision(
+    STANDARD_ENVIRONMENT_ID,
+    environment.publishedRevisionId,
+  );
+  if (!published) {
+    throw Object.assign(new Error('Standard has no published revision to patch'), {
+      statusCode: 409,
+    });
+  }
+  // The template, not the published recipe: a recipe stored by an earlier
+  // deployment names the base tools of the core it was created for (an older
+  // Node.js, say), and the build verifies the patched image against them.
+  const template = SYSTEM_ENVIRONMENT_TEMPLATES.find(
+    (candidate) => candidate.id === STANDARD_ENVIRONMENT_ID,
+  );
+  const recipe = {
+    ...template.recipe,
+    base: {
+      environmentId: 'core',
+      revisionId: `core-${core.coreRuntimeVersion}-${String(core.coreImageDigest)
+        .replace(/^sha256:/, '')
+        .slice(0, 12)}`,
+      imageUri: core.coreImageUri,
+      imageDigest: core.coreImageDigest,
+    },
+    osUpdates: true,
+  };
+  return store.createRevision({
+    environment,
+    recipe,
+    flattenedRecipe: flattenRecipe(recipe),
+    createdBy: actor,
+    reason: 'os-patch',
+    attributes: {
+      coreImageDigest: core.coreImageDigest,
+      ...(core.coreAmd64Image ? { amd64Image: core.coreAmd64Image } : {}),
+    },
   });
 };
 
@@ -402,8 +465,21 @@ export const createHandler = ({
 } = {}) => {
   const deps = { s3: s3Client, codebuild: codebuildClient };
   const initialize = createRetryableInitializer(() => ensureSeeded(store, { ecrClient }));
+  const refresher = createRefresher({
+    store,
+    startBuild: (args) => startBuild({ ...args, deps }),
+    cloneOnLatestBase,
+    createStandardPatchRevision,
+    logger,
+  });
   return async (event, context) => {
     if (context) logger.addContext(context);
+    // The fixed-rate refresh tick (EventBridge); a no-op unless enabled.
+    if (event?.action === 'refresh') {
+      if (!refreshEnabled()) return { enabled: false };
+      await initialize();
+      return { enabled: true, ...(await refresher.tick()) };
+    }
     if (event?.httpMethod) logSafeEventIfEnabled(eventLogger, event);
     const response = buildResponse(event);
     if (event.httpMethod === 'OPTIONS') return response(200, {});
@@ -431,7 +507,47 @@ export const createHandler = ({
       // the selectable combinations instead of surfacing a 409 at draft
       // creation.
       if (event.httpMethod === 'GET' && tail.length === 1 && environmentId === 'capabilities') {
-        return response(200, capabilities());
+        return response(200, { ...capabilities(), refresh: refreshEnabled() });
+      }
+
+      // Refresh settings, and a run on demand. Only when the deployment
+      // enables the refresh; the tick reads the same settings.
+      if (environmentId === 'settings' && tail[1] === 'refresh' && tail.length <= 3) {
+        const denied = requirePlatformAdmin(event);
+        if (denied)
+          return response(denied.statusCode, {
+            error: denied.error,
+            code: denied.code,
+          });
+        if (!refreshEnabled()) {
+          return response(404, {
+            error: 'Scheduled refresh is not enabled on this deployment',
+            code: 'REFRESH_DISABLED',
+          });
+        }
+        if (tail.length === 2 && event.httpMethod === 'GET') {
+          return response(200, refreshSettingsView(await store.getRefreshSettings()));
+        }
+        if (tail.length === 2 && event.httpMethod === 'PUT') {
+          const settings = normalizeRefreshSettings(parseBody(event));
+          const current = await store.getRefreshSettings();
+          const saved = await store.saveRefreshSettings({
+            settings,
+            // A requested run stays due; otherwise the schedule decides.
+            nextRunAt: current?.pendingRun
+              ? current.nextRunAt
+              : nextScheduledRun(settings.schedule, new Date()),
+            actor,
+          });
+          return response(200, refreshSettingsView(saved));
+        }
+        // Run now only records the request: the next tick (within five
+        // minutes) starts the builds, so this request never waits on them.
+        if (tail.length === 3 && tail[2] === 'run' && event.httpMethod === 'POST') {
+          await store.requestRefreshRun({ actor });
+          return response(202, refreshSettingsView(await store.getRefreshSettings()));
+        }
+        return response(405, { error: 'Method not allowed' });
       }
 
       // Default environment for new spaces. Unset means Standard. A two-segment
@@ -510,6 +626,7 @@ export const createHandler = ({
           flattenedRecipe: prepared.flattenedRecipe,
           compute,
           createdBy: actor,
+          autoRebuild: data.autoRebuild !== false,
         });
         return response(201, created);
       }
@@ -637,6 +754,30 @@ export const createHandler = ({
             : {}),
         });
         return response(200, { environment: updated, revision });
+      }
+
+      // Auto rebuild: whether the refresh may rebuild this environment. A
+      // setting of the environment, not of a revision, so it creates none.
+      if (event.httpMethod === 'PUT' && tail.length === 2 && action === 'auto-rebuild') {
+        const denied = requirePlatformAdmin(event);
+        if (denied)
+          return response(denied.statusCode, {
+            error: denied.error,
+            code: denied.code,
+          });
+        if (environmentId === STANDARD_ENVIRONMENT_ID) {
+          return response(409, {
+            error: 'Standard is refreshed by the deployment refresh settings',
+          });
+        }
+        const { enabled } = parseBody(event);
+        if (typeof enabled !== 'boolean') {
+          return response(400, { error: 'enabled must be true or false' });
+        }
+        return response(
+          200,
+          await store.updateEnvironment(environmentId, { autoRebuild: enabled }),
+        );
       }
 
       if (event.httpMethod === 'POST' && action === 'rebuild') {
@@ -888,4 +1029,10 @@ export const createHandler = ({
 
 export const handler = createHandler();
 
-export { startBuild, cloneOnLatestBase, prepareCatalogRecipe, assertAcyclicBase };
+export {
+  startBuild,
+  cloneOnLatestBase,
+  createStandardPatchRevision,
+  prepareCatalogRecipe,
+  assertAcyclicBase,
+};

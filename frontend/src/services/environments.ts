@@ -52,6 +52,7 @@ export interface FixedToolEnvironmentRecipe {
   aptPackages: { name: string; version: string }[];
   environmentVariables: Record<string, string>;
   buildCommands: string[];
+  osUpdates?: boolean;
 }
 
 export interface EnvironmentToolSnapshot {
@@ -92,6 +93,7 @@ export interface CatalogEnvironmentRecipe {
   aptPackages: { name: string; version: string }[];
   environmentVariables: Record<string, string>;
   buildCommands: string[];
+  osUpdates?: boolean;
 }
 
 export type EnvironmentRecipe = FixedToolEnvironmentRecipe | CatalogEnvironmentRecipe;
@@ -102,6 +104,8 @@ export interface EnvironmentRecipeInput {
   aptPackages: { name: string; version: string }[];
   environmentVariables: Record<string, string>;
   buildCommands: string[];
+  // Apply the OS updates published since the base image was built.
+  osUpdates?: boolean;
 }
 
 export interface EnvironmentScanFinding {
@@ -123,6 +127,8 @@ export interface ManagedEnvironment {
   currentRevisionId: string;
   publishedRevisionId: string | null;
   updateAvailable: boolean;
+  // Whether a scheduled refresh may rebuild this environment; absent means on.
+  autoRebuild?: boolean;
   toolUpdates?: {
     toolId: string;
     currentVersionId: string;
@@ -328,6 +334,58 @@ export interface EnvironmentCapabilities {
   amd64CoreImage: boolean;
   default: ComputeSelection;
   combinations: ComputeCapability[];
+  // Whether this deployment enables scheduled refresh (Refresh card).
+  refresh?: boolean;
+}
+
+export type RefreshFrequency = 'off' | 'daily' | 'weekly';
+
+// off: never publish. clean: only refresh revisions with nothing to review.
+// known-findings: also those whose Critical and High findings are all in the
+// published revision already.
+export type RefreshPublishMode = 'off' | 'clean' | 'known-findings';
+
+export interface RefreshSchedule {
+  frequency: RefreshFrequency;
+  // 0 (Sunday) to 6 (Saturday); used by weekly schedules.
+  day: number;
+  // HH:MM, 24-hour, in timeZone.
+  time: string;
+  timeZone: string;
+}
+
+export interface RefreshRunEntry {
+  environmentId: string;
+  revisionId?: string;
+  reason?: string;
+  code?: string | null;
+  error?: string;
+}
+
+export interface RefreshRun {
+  runId: string;
+  trigger: 'schedule' | 'manual';
+  requestedBy: string;
+  startedAt: string;
+  completedAt?: string;
+  started: RefreshRunEntry[];
+  skipped: RefreshRunEntry[];
+}
+
+export interface RefreshSettingsInput {
+  schedule: RefreshSchedule;
+  patchStandard: boolean;
+  rebuildDependents: boolean;
+  publishMode: RefreshPublishMode;
+}
+
+export interface RefreshSettings extends RefreshSettingsInput {
+  nextRunAt: string | null;
+  // A Run now request that has not started yet.
+  pendingRun: { requestedBy: string | null; requestedAt: string } | null;
+  lastRun: RefreshRun | null;
+  updatedAt: string | null;
+  updatedBy: string | null;
 }
 
 const environmentPath = (environmentId: string) =>
@@ -342,6 +400,12 @@ export const environmentsService = {
   getDefault: () => api.get<DefaultEnvironment>('/environments/settings/default'),
   setDefault: (environmentId: string) =>
     api.put<DefaultEnvironment>('/environments/settings/default', { environmentId }),
+  getRefresh: () => api.get<RefreshSettings>('/environments/settings/refresh'),
+  saveRefresh: (settings: RefreshSettingsInput) =>
+    api.put<RefreshSettings>('/environments/settings/refresh', settings),
+  runRefresh: () => api.post<RefreshSettings>('/environments/settings/refresh/run', {}),
+  setAutoRebuild: (environmentId: string, enabled: boolean) =>
+    api.put<ManagedEnvironment>(`${environmentPath(environmentId)}/auto-rebuild`, { enabled }),
   get: (environmentId: string) => api.get<EnvironmentDetail>(environmentPath(environmentId)),
   create: (input: {
     environmentId?: string;

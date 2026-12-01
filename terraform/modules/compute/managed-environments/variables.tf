@@ -169,6 +169,12 @@ variable "instances_compute_enabled" {
   default     = false
 }
 
+variable "refresh_enabled" {
+  description = "Let platform administrators schedule managed environment refreshes (OS updates and base-update rebuilds) from the UI"
+  type        = bool
+  default     = false
+}
+
 variable "core_image_uri_amd64" {
   description = "ECR repository URI of the amd64 core image (required for x86_64 environments)"
   type        = string
