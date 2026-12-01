@@ -8,8 +8,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
-- The Standard environment's **Image check** no longer says "Not scanned yet" forever. Standard reuses the core AgentCore image instead of building one, so the scan that custom revisions get never ran for it; the environments service now reads the core image's ECR scan when it starts and stores it on the Standard revision (and on a core update waiting to be published), updating it after enhanced-scanning rescans. The control Lambda can read scan findings from the core image repository (and, with ECR enhanced scanning, from Amazon Inspector).
-
 - The durable watchdog and the unit PR-wait reconciler no longer stop at the first 100 rows of their index. With more than 100 active intents or parked unit PR waits, the rest were never checked: an intent whose durable run had ended stayed RUNNING or WAITING with its grants live, and a merged or closed unit PR never woke its lane. Each scheduled tick now checks the next page from a durable cursor, claims it before touching any row so overlapping ticks never take the same page, and stays inside the one-minute schedule interval, even when a durable status lookup or a PR status call hangs. The watchdog runs first, and a failure in one sweep no longer stops the other. See [Scheduled maintenance sweeps](docs/development/recovery-ownership.md#scheduled-maintenance-sweeps).
 
 ### Security
