@@ -33,7 +33,7 @@ run "localhost_allowed_by_default" {
     condition = (
       toset(one(aws_s3_bucket_cors_configuration.artifacts.cors_rule).allowed_origins) ==
       toset(["https://d111111abcdef8.cloudfront.net", "http://localhost:5173"])
-    )
+    ) && local.cors_allowed_origins == "https://d111111abcdef8.cloudfront.net,http://localhost:5173"
     error_message = "By default the allowlist must contain the CloudFront origin and the frontend dev origin."
   }
 }
@@ -49,7 +49,7 @@ run "localhost_removed_when_disabled" {
     condition = (
       toset(one(aws_s3_bucket_cors_configuration.artifacts.cors_rule).allowed_origins) ==
       toset(["https://d111111abcdef8.cloudfront.net"])
-    )
+    ) && local.cors_allowed_origins == "https://d111111abcdef8.cloudfront.net"
     error_message = "With cors_allow_localhost = false the allowlist must contain only the deployment's own origins."
   }
 }
