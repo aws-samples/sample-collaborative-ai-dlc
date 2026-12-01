@@ -7,6 +7,7 @@ export type SourceControlAuthType =
   | 'github-app'
   | 'gitlab-oauth'
   | 'bitbucket-oauth'
+  | 'azure-devops-oauth'
   | 'codecommit-role';
 export type SourceControlBindingState = 'active' | 'invalid' | 'unbound';
 
@@ -52,6 +53,15 @@ export const SOURCE_CONTROL_AUTH_OPTIONS: Record<GitProvider, SourceControlAuthO
       authType: 'bitbucket-oauth',
       label: 'Delegated Bitbucket OAuth',
       description: 'The space delegates your personal Bitbucket connection for repository access.',
+      requiresDelegationConfirmation: true,
+    },
+  ],
+  'azure-devops': [
+    {
+      authType: 'azure-devops-oauth',
+      label: 'Delegated Azure Repos OAuth',
+      description:
+        'The space delegates your personal Azure Repos connection for repository access.',
       requiresDelegationConfirmation: true,
     },
   ],

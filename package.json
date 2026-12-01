@@ -19,6 +19,7 @@
     "lambda/intents",
     "lambda/gitlab",
     "lambda/bitbucket",
+    "lambda/azure-devops",
     "lambda/codecommit",
     "lambda/mcp-interceptor",
     "lambda/mcp-tools",

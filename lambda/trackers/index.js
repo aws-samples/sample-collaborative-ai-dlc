@@ -1,3 +1,4 @@
+import { validTenant } from '../shared/git-providers/azure-devops-oauth.js';
 import { spacePermissions, VIEWER_DENIED } from '../shared/space-permissions.js';
 import { parseGitlabRepo } from '../shared/gitlab-instance.js';
 import { gitlabInstanceSecrets } from '../shared/git-providers/gitlab-instance.js';
@@ -167,6 +168,12 @@ const PROVIDER_OAUTH_CONFIG = {
     secretEnvVar: 'GITLAB_OAUTH_SECRET_NAME',
     callbackPath: '/gitlab/callback',
   },
+  'azure-devops': {
+    label: 'Azure Repos',
+    instances: ['public'],
+    secretEnvVar: 'AZURE_DEVOPS_OAUTH_SECRET_NAME',
+    callbackPath: '/azure-devops/callback',
+  },
   'bitbucket-issues': {
     label: 'Bitbucket Issues',
     instances: ['public'],
@@ -203,7 +210,11 @@ const readOAuthSecret = async (envVarName) => {
   } catch {
     return { configured: false, reason: 'invalid-json' };
   }
-  if (!parsed?.client_id || !parsed?.client_secret) {
+  if (
+    !parsed?.client_id ||
+    !parsed?.client_secret ||
+    (envVarName === 'AZURE_DEVOPS_OAUTH_SECRET_NAME' && !validTenant(parsed.tenant))
+  ) {
     return { configured: false, reason: 'missing-fields' };
   }
   return { configured: true, clientId: parsed.client_id, clientSecret: parsed.client_secret };
@@ -220,7 +231,7 @@ const getJiraOAuthCredentials = async () => {
 // Writes a {client_id, client_secret} OAuth pair to the provider's
 // Secrets-Manager slot. Operator-facing — invoked from the Admin panel.
 // Caller validates input shape; this helper just persists.
-const writeOAuthSecret = async (envVarName, clientId, clientSecret) => {
+const writeOAuthSecret = async (envVarName, clientId, clientSecret, tenant) => {
   const secretId = process.env[envVarName];
   if (!secretId) {
     throw new ProviderError(
@@ -231,7 +242,11 @@ const writeOAuthSecret = async (envVarName, clientId, clientSecret) => {
   await secrets.send(
     new PutSecretValueCommand({
       SecretId: secretId,
-      SecretString: JSON.stringify({ client_id: clientId, client_secret: clientSecret }),
+      SecretString: JSON.stringify({
+        client_id: clientId,
+        client_secret: clientSecret,
+        ...(tenant && { tenant }),
+      }),
     }),
   );
 };
@@ -848,7 +863,10 @@ export const handler = async (event, context) => {
       return response(400, { error: 'clientId / clientSecret too long' });
     }
     try {
-      await writeOAuthSecret(cfg.secretEnvVar, clientId, clientSecret);
+      const tenant = pathParameters.provider === 'azure-devops' ? data.tenant?.trim?.() : undefined;
+      if (pathParameters.provider === 'azure-devops' && !validTenant(tenant))
+        return response(400, { error: 'A valid directory (tenant) ID is required' });
+      await writeOAuthSecret(cfg.secretEnvVar, clientId, clientSecret, tenant);
     } catch (err) {
       if (err instanceof ProviderError) {
         return response(err.status, { error: err.message });

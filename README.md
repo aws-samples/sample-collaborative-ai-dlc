@@ -129,7 +129,7 @@ Work is organized around **intents**. An intent is a title and a prompt (a featu
 2. **Start it.** A durable orchestrator compiles the pinned workflow into an execution plan and walks its stages. Each stage runs a headless agent CLI in an isolated Bedrock AgentCore session; agents write typed artifacts into the graph through MCP tools, and the engine owns all git operations.
 3. **Collaborate.** Answer clarifying questions, approve gates, discuss artifacts in threads, and steer the run with course corrections, all in real time.
 4. **Observe.** Watch live progress on the intent workbench, drill into per-stage sensors, durations, token usage, and cost, and explore the traceability graph.
-5. **Review.** On success the platform opens a pull request (GitHub, Bitbucket, CodeCommit) or merge request (GitLab) from the intent branch. Review the code alongside the intent's artifacts and metrics.
+5. **Review.** On success the platform opens a pull request (GitHub, Bitbucket, Azure Repos, CodeCommit) or merge request (GitLab) from the intent branch. Review the code alongside the intent's artifacts and metrics.
 
 Three orthogonal safety nets verify every stage: deterministic **sensors**, an LLM **reviewer** agent, and **human validation gates**. See the [architecture overview](https://aws-samples.github.io/sample-collaborative-ai-dlc/concepts/architecture/) for the full system diagram.
 
@@ -349,20 +349,21 @@ In local/hybrid mode, the installer creates the first Cognito user and grants `p
 
 ### Provider OAuth apps
 
-The platform integrates with external providers as **code hosts** (GitHub, GitLab, Bitbucket, AWS CodeCommit) and **issue trackers** (GitHub Issues, GitLab Issues, Jira Cloud), so an intent can be started from a tracker issue. All providers are optional; skip any you don't need and the corresponding **Connect** buttons in the UI stay disabled. CodeCommit needs no OAuth app: a platform admin connects one IAM role from the repository account that trusts the platform under the deployment's external ID (see [docs/getting-started/setup.md](docs/getting-started/setup.md#codecommit-code-host)).
+The platform integrates with external providers as **code hosts** (GitHub, GitLab, Bitbucket, Azure Repos, AWS CodeCommit) and **issue trackers** (GitHub Issues, GitLab Issues, Jira Cloud), so an intent can be started from a tracker issue. All providers are optional; skip any you don't need and the corresponding **Connect** buttons in the UI stay disabled. CodeCommit needs no OAuth app: a platform admin connects one IAM role from the repository account that trusts the platform under the deployment's external ID (see [docs/getting-started/setup.md](docs/getting-started/setup.md#codecommit-code-host)).
 
-For each provider you want to enable, register an OAuth app with it, then paste the credentials into **Admin → Trackers** (GitHub Issues, GitLab, Jira) or **Admin → Source Control** (Bitbucket, GitHub App) in the deployed app. For GitHub and GitLab a single OAuth app serves both the code host and that provider's issue tracker. Bitbucket registers a single OAuth app for repository access (code host only). Jira Cloud is a tracker only. Tracker integrations post delivery comments; GitHub and GitLab issues also close after all final delivery requests merge.
+For each provider you want to enable, register an OAuth app with it, then paste the credentials into **Admin → Trackers** (GitHub Issues, GitLab, Jira) or **Admin → Source Control** (Bitbucket, Azure Repos, GitHub App) in the deployed app. For GitHub and GitLab a single OAuth app serves both the code host and that provider's issue tracker. Bitbucket registers a single OAuth app for repository access (code host only). Jira Cloud is a tracker only. Tracker integrations post delivery comments; GitHub and GitLab issues also close after all final delivery requests merge.
 
 For GitLab Self-Managed, configure an OAuth application per instance using `gitlab_instance_secrets` in Terraform. See [Register a self-managed GitLab instance](docs/using-the-platform/git-integration.md#register-a-self-managed-gitlab-instance).
 
 `<your-app-domain>` is the deployment's canonical hostname: the custom domain when one is configured, otherwise the CloudFront domain. The Admin page shows it, and each provider's setup guide shows the exact callback URL to copy. To read it directly: `terraform -chdir=terraform output -raw application_domain`.
 
-| Provider     | Callback URL                                             | Scopes / permissions                                                    |
-| ------------ | -------------------------------------------------------- | ----------------------------------------------------------------------- |
-| GitHub OAuth | `https://<your-app-domain>/github/callback`              | `repo`, `workflow`, `read:user`                                         |
-| GitLab       | `https://<your-app-domain>/gitlab/callback`              | `api`, `read_user` (Confidential enabled)                               |
-| Bitbucket    | `https://<your-app-domain>/bitbucket/callback`           | Account (Read, Email), Repositories (R/W), Pull requests (R/W)          |
-| Jira Cloud   | `https://<your-app-domain>/trackers/callback/jira-cloud` | `read:jira-work`, `read:jira-user`, `write:jira-work`, `offline_access` |
+| Provider     | Callback URL                                             | Scopes / permissions                                                                                                             |
+| ------------ | -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| GitHub OAuth | `https://<your-app-domain>/github/callback`              | `repo`, `workflow`, `read:user`                                                                                                  |
+| GitLab       | `https://<your-app-domain>/gitlab/callback`              | `api`, `read_user` (Confidential enabled)                                                                                        |
+| Azure Repos  | `https://<your-app-domain>/azure-devops/callback`        | Microsoft Entra delegated Azure DevOps permissions. See [app registration](docs/getting-started/setup.md#azure-repos-code-host). |
+| Bitbucket    | `https://<your-app-domain>/bitbucket/callback`           | Account (Read, Email), Repositories (R/W), Pull requests (R/W)                                                                   |
+| Jira Cloud   | `https://<your-app-domain>/trackers/callback/jira-cloud` | `read:jira-work`, `read:jira-user`, `write:jira-work`, `offline_access`                                                          |
 
 GitHub also supports a **GitHub App** authentication type, configured independently in **Admin → Source Control → GitHub** with the App ID and private key; OAuth and App can be enabled simultaneously, and each space chooses its authentication type. Installation IDs are discovered per repository when a space is bound. See [Setup → Configure provider OAuth apps](https://aws-samples.github.io/sample-collaborative-ai-dlc/getting-started/setup/#configure-provider-oauth-apps) for the full step-by-step per provider, including GitHub App permissions and reauthorization notes.
 

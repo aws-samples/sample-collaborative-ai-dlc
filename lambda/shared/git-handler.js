@@ -1,3 +1,4 @@
+import { missingConnectionScopes } from './git-scopes.js';
 // Shared API-Gateway handler for the git-provider connection lambdas
 // (lambda/github, lambda/gitlab). Both providers expose the same logical routes
 // — OAuth connect/callback, status, repo list, disconnect, branches, tree,
@@ -71,13 +72,14 @@ export const createGitHandler = (provider, routes, instance) => {
           const creds = await getOAuthCredentials(secrets, secretName(), providerLabel);
           refreshed = await provider.oauth.refreshAccessToken({
             clientId: creds.client_id,
+            ...(creds.tenant && { tenant: creds.tenant }),
             clientSecret: creds.client_secret,
             refreshToken: tokens.refreshToken,
             instance,
             redirectUri: redirectUri(),
           });
         } catch (error) {
-          if (instance && error.status === 502) throw error;
+          if (error.extra?.scope !== 'credential') throw error;
           await invalidateBindingsByCredentialRef(
             ddb,
             oauthCredentialRef(provider.id, item.userId, instance),
@@ -108,7 +110,7 @@ export const createGitHandler = (provider, routes, instance) => {
         );
         await putGitConnection(ddb, {
           ...item,
-          scope: refreshed.scope,
+          scope: refreshed.scope ?? item.scope,
           updatedAt: new Date().toISOString(),
         });
         return refreshed.accessToken;
@@ -124,12 +126,12 @@ export const createGitHandler = (provider, routes, instance) => {
     return Item ? buildCtx(Item) : null;
   };
 
-  const handleOAuthCallback = async (query, response) => {
-    const { code, state } = query || {};
+  const handleOAuthCallback = async (params, response) => {
+    const { code, state } = params || {};
     if (!code) return response(400, { error: 'Missing code parameter' });
     if (!state) return response(400, { error: 'Missing state parameter' });
 
-    const { client_id, client_secret } = await getOAuthCredentials(
+    const { client_id, client_secret, tenant } = await getOAuthCredentials(
       secrets,
       secretName(),
       providerLabel,
@@ -144,6 +146,7 @@ export const createGitHandler = (provider, routes, instance) => {
 
     const tokens = await provider.oauth.exchangeCode({
       clientId: client_id,
+      ...(tenant && { tenant }),
       clientSecret: client_secret,
       code,
       instance,
@@ -216,14 +219,7 @@ export const createGitHandler = (provider, routes, instance) => {
     const Item = await getConnection(userId);
     const instances = provider.listInstances?.() ?? [];
     const statusDetails = instances.length ? { instances } : {};
-    const grantedScopes = new Set(
-      String(Item?.scope ?? '')
-        .split(/[\s,]+/)
-        .filter(Boolean),
-    );
-    const missingScopes = (provider.oauth.requiredConnectionScopes ?? []).filter(
-      (scope) => !grantedScopes.has(scope),
-    );
+    const missingScopes = missingConnectionScopes(Item?.scope, provider.oauth);
     if (Item && missingScopes.length > 0) {
       await invalidateBindingsByCredentialRef(
         ddb,
@@ -242,7 +238,7 @@ export const createGitHandler = (provider, routes, instance) => {
   };
 
   const handleAuthorize = async (userId, response) => {
-    const { client_id, client_secret } = await getOAuthCredentials(
+    const { client_id, client_secret, tenant } = await getOAuthCredentials(
       secrets,
       secretName(),
       providerLabel,
@@ -250,6 +246,7 @@ export const createGitHandler = (provider, routes, instance) => {
     const state = createSignedState({ userId, ts: Date.now(), instance }, client_secret);
     const url = provider.oauth.buildAuthorizeUrl({
       clientId: client_id,
+      ...(tenant && { tenant }),
       redirectUri: redirectUri(),
       state,
       instance,
@@ -360,6 +357,11 @@ export const createGitHandler = (provider, routes, instance) => {
       // The OAuth redirect identifies the caller through the verified signed state.
       if (httpMethod === 'GET' && path.endsWith('/callback')) {
         return await handleOAuthCallback(queryStringParameters, response);
+      }
+      // Only a dedicated API Gateway callback resource accepts an OAuth form.
+      // A path captured by a repository proxy must still authenticate below.
+      if (httpMethod === 'POST' && event.resource?.endsWith('/callback')) {
+        return await handleOAuthCallback(Object.fromEntries(new URLSearchParams(body)), response);
       }
 
       const userId = getUserId(event);

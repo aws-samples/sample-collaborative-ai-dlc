@@ -1,3 +1,4 @@
+import { parseScopes, missingConnectionScopes } from './git-scopes.js';
 import { getGitConnection } from './git-connection-store.js';
 import {
   discoverGitHubInstallation,
@@ -20,25 +21,14 @@ import { parseCodeCommitRepo } from './git-providers/codecommit-repo.js';
 import { signCodeCommitGitCredential } from './git-providers/codecommit-credential.js';
 import { DEFAULT_AUTHOR_NAME, defaultAuthorEmail } from './git-providers/codecommit.js';
 
-const parseScopes = (raw) =>
-  new Set(
-    String(raw || '')
-      .split(/[\s,]+/)
-      .map((scope) => scope.trim())
-      .filter(Boolean),
-  );
-
-const missingScopes = (connection, provider) => {
-  const required = getProvider(provider).oauth?.requiredConnectionScopes ?? [];
-  const granted = parseScopes(connection?.scope);
-  return required.filter((scope) => !granted.has(scope));
-};
+const missingScopes = (connection, provider) =>
+  missingConnectionScopes(connection?.scope, getProvider(provider).oauth);
 
 const capabilitiesFor = (provider, access) => ({
   metadata: 'read',
   contents: access.canWrite ? 'write' : access.canRead ? 'read' : 'none',
   pullRequests: access.canWrite ? 'write' : 'read',
-  issues: access.canWrite ? 'write' : 'read',
+  issues: provider === 'azure-devops' ? 'none' : access.canWrite ? 'write' : 'read',
   workflows: access.canWrite ? 'write' : 'none',
   repositoryWrite: Boolean(access.canWrite),
   ...(provider === 'gitlab' ? { accessLevel: access.accessLevel } : {}),
@@ -418,7 +408,7 @@ const resolveBindingCredential = async ({
     // token can be rejected before its recorded expiry (clock skew, revocation,
     // or a refresh race that this call read mid-rotation). Refresh past the
     // rejected token and retry before anyone concludes the binding is broken.
-    if (binding.provider === 'gitlab' || binding.provider === 'bitbucket') {
+    if (typeof adapter.oauth?.refreshAccessToken === 'function') {
       const rejectedToken = token;
       refresh = () =>
         ensureFreshGitToken({

@@ -190,10 +190,11 @@ export const trackersService = {
 
   // Operator OAuth-app config (Admin → Tracker OAuth Apps).
   listProviders: () => api.get<TrackerProviderStatus[]>('/trackers/providers'),
-  setOAuthConfig: (providerId: string, clientId: string, clientSecret: string) =>
+  setOAuthConfig: (providerId: string, clientId: string, clientSecret: string, tenant?: string) =>
     api.put<{ success: true }>(`/trackers/providers/${providerId}/oauth-config`, {
       clientId,
       clientSecret,
+      ...(tenant && { tenant }),
     }),
 
   // Project-binding lifecycle
