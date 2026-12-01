@@ -235,6 +235,16 @@ variable "image_tag" {
   default     = null
 }
 
+variable "image_repository_url" {
+  description = "URL of an existing ECR repository holding the pre-built image_tag, for example one shared by several environments or accounts. Its policy must let this account pull. Empty (the default) creates the repository here."
+  type        = string
+  default     = ""
+  validation {
+    condition     = var.image_repository_url == "" || can(regex("^[0-9]{12}\\.dkr\\.ecr\\.[a-z0-9-]+\\.[a-z0-9.]+/[a-z0-9][a-z0-9._/-]*$", var.image_repository_url))
+    error_message = "image_repository_url must be an ECR repository URL (<account>.dkr.ecr.<region>.<dns suffix>/<name>) or empty."
+  }
+}
+
 variable "build_amd64_image" {
   description = "Also build an amd64 variant of the core image (required for x86_64 managed environments on the Instances compute type)"
   type        = bool

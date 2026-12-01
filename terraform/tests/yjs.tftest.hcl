@@ -145,7 +145,7 @@ run "manual_cluster" {
     error_message = "ECS must explicitly monitor container liveness; image-only health checks are ignored."
   }
   assert {
-    condition     = jsondecode(aws_ecr_lifecycle_policy.yjs_server.policy).rules[0].selection.countNumber == 30
+    condition     = jsondecode(aws_ecr_lifecycle_policy.yjs_server[0].policy).rules[0].selection.countNumber == 30
     error_message = "Release images must survive routine deployments within the rollback retention window."
   }
 }
@@ -394,4 +394,46 @@ run "deploys_prebuilt_image_by_digest" {
     condition     = output.yjs_image_tag == "1.2.3"
     error_message = "The image tag output must report the supplied tag."
   }
+}
+
+run "deploys_from_existing_repository" {
+  command = apply
+  module { source = "./modules/realtime/yjs-server" }
+  override_data {
+    target = data.aws_ecr_image.yjs_server[0]
+    values = { image_digest = "sha256:2222222222222222222222222222222222222222222222222222222222222222" }
+  }
+  variables {
+    image_tag            = "1.2.3"
+    image_repository_url = "210987654321.dkr.ecr.us-east-1.amazonaws.com/shared/yjs-server"
+  }
+  assert {
+    condition     = length(aws_ecr_repository.yjs_server) == 0 && length(aws_ecr_lifecycle_policy.yjs_server) == 0
+    error_message = "An existing repository must replace the repository and lifecycle policy created here."
+  }
+  assert {
+    condition     = data.aws_ecr_image.yjs_server[0].registry_id == "210987654321" && data.aws_ecr_image.yjs_server[0].repository_name == "shared/yjs-server"
+    error_message = "The image must be looked up in the existing repository's registry."
+  }
+  assert {
+    condition     = jsondecode(aws_ecs_task_definition.yjs_server.container_definitions)[0].image == "210987654321.dkr.ecr.us-east-1.amazonaws.com/shared/yjs-server@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+    error_message = "The task must run the existing repository's image by digest."
+  }
+  assert {
+    condition     = output.ecr_repository_url == "210987654321.dkr.ecr.us-east-1.amazonaws.com/shared/yjs-server"
+    error_message = "The repository output must report the existing repository."
+  }
+}
+
+run "existing_repository_needs_prebuilt_image" {
+  command = plan
+  module { source = "./modules/realtime/yjs-server" }
+  override_module {
+    target  = module.yjs_docker_build
+    outputs = { image_uri = "example.test/yjs:test" }
+  }
+  variables {
+    image_repository_url = "210987654321.dkr.ecr.us-east-1.amazonaws.com/shared/yjs-server"
+  }
+  expect_failures = [aws_ecs_task_definition.yjs_server]
 }

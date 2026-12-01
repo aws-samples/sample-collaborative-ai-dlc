@@ -466,6 +466,29 @@ yjs_image_tag       = "1.2.3"
   `aws_ecr_repository` resources) before switching to pre-built images.
 - Leaving either variable unset (`null`) keeps the build during apply.
 
+To build the images once and deploy them to several environments or accounts,
+keep them in repositories you manage and point the deployment at those:
+
+```hcl
+agentcore_image_repository_url = "111122223333.dkr.ecr.us-east-1.amazonaws.com/shared-agentcore"
+yjs_image_repository_url       = "111122223333.dkr.ecr.us-east-1.amazonaws.com/shared-yjs-server"
+```
+
+- Terraform then creates neither repository (nor the Yjs lifecycle policy), and
+  looks the tags up, deploys them and grants pull access in those repositories.
+  Managed environment builds also sign in to that registry, since they build
+  FROM the core image.
+- Each needs its image tag variable; images are never built into a repository
+  Terraform doesn't own.
+- For another account's repositories, their repository policy must let this
+  account pull (`ecr:BatchGetImage`, `ecr:GetDownloadUrlForLayer`,
+  `ecr:BatchCheckLayerAvailability`, and `ecr:DescribeImages` for the plan's
+  digest lookup). The Standard managed environment shows the AgentCore image's
+  scan only if the policy also allows `ecr:DescribeImageScanFindings`.
+- Switching an existing deployment to them deletes the repositories Terraform
+  created, with their images; running revisions keep working only while the
+  images they pin are also in the new repositories.
+
 ### Bootstrap the first platform administrator
 
 The **Admin** page (user management, agent settings and default models, provider OAuth/App configuration, migrations) and workflow/building-block authoring require the **`platform-admin`** role. For local Cognito users, bootstrap the first administrator via the CLI (users must sign out and back in to pick up the group); afterwards, additional local admins can be granted or revoked in the UI under **Admin → Users**:

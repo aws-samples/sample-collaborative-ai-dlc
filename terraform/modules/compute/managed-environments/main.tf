@@ -27,6 +27,14 @@ locals {
   managed_workload_identity_directory_arn = "arn:${local.partition}:bedrock-agentcore:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:workload-identity-directory/default"
   managed_workload_identity_arn           = "${local.managed_workload_identity_directory_arn}/workload-identity/*"
   ecr_registry_host                       = split("/", var.environment_repository_url)[0]
+  # The core image may be in another registry (agentcore_image_repository_url).
+  core_registry_host = split("/", var.core_image_uri)[0]
+  ecr_login_commands = concat(
+    ["aws ecr get-login-password --region $AWS_REGION | docker login --username AWS --password-stdin ${local.ecr_registry_host}"],
+    local.core_registry_host == local.ecr_registry_host ? [] : [
+      "aws ecr get-login-password --region $AWS_REGION | docker login --username AWS --password-stdin ${local.core_registry_host}",
+    ],
+  )
 
   # Instances compute configuration. ONE map, merged into both lambdas: the
   # control lambda serves GET /environments/capabilities and validates
@@ -281,8 +289,7 @@ resource "aws_codebuild_project" "managed_environments" {
       version = 0.2
       phases = {
         pre_build = {
-          commands = [
-            "aws ecr get-login-password --region $AWS_REGION | docker login --username AWS --password-stdin ${local.ecr_registry_host}",
+          commands = concat(local.ecr_login_commands, [
             "mkdir -p build-context",
             "aws s3 cp s3://$CONTEXT_BUCKET/$CONTEXT_PREFIX/ build-context/ --recursive",
             "cd \"$CODEBUILD_SRC_DIR/build-context\"",
@@ -290,7 +297,7 @@ resource "aws_codebuild_project" "managed_environments" {
             "base_ref=$(jq -r '.base.imageUri + \"@sha256:\" + (.base.imageDigest | sub(\"^sha256:\"; \"\"))' manifest.json)",
             "grep -Fx \"FROM $base_ref\" Dockerfile >/dev/null",
             "chmod 0555 verification.sh",
-          ]
+          ])
         }
         build = {
           commands = [
@@ -899,14 +906,13 @@ resource "aws_codebuild_project" "managed_tools" {
       version = 0.2
       phases = {
         pre_build = {
-          commands = [
-            "aws ecr get-login-password --region $AWS_REGION | docker login --username AWS --password-stdin ${local.ecr_registry_host}",
+          commands = concat(local.ecr_login_commands, [
             "mkdir -p build-context",
             "aws s3 cp s3://$CONTEXT_BUCKET/$CONTEXT_PREFIX/ build-context/ --recursive",
             "cd \"$CODEBUILD_SRC_DIR/build-context\"",
             "sha256sum -c checksums.sha256",
             "chmod 0555 install.sh verify.sh build-tool.sh",
-          ]
+          ])
         }
         build = {
           commands = [

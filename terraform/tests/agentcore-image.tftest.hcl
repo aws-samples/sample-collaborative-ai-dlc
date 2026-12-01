@@ -152,3 +152,62 @@ run "rejects_an_invalid_os_packages_epoch" {
   variables { os_packages_epoch = "2026 W48; rm -rf /" }
   expect_failures = [var.os_packages_epoch]
 }
+
+run "uses_existing_repository" {
+  command = plan
+  module { source = "./modules/compute/agentcore" }
+  variables {
+    image_tag            = "1.2.3"
+    image_repository_url = "210987654321.dkr.ecr.us-east-1.amazonaws.com/shared/agentcore"
+  }
+  assert {
+    condition     = length(aws_ecr_repository.agentcore) == 0
+    error_message = "An existing repository must replace the one created here."
+  }
+  assert {
+    condition = (
+      data.aws_ecr_image.agentcore.registry_id == "210987654321" &&
+      data.aws_ecr_image.agentcore.repository_name == "shared/agentcore" &&
+      data.aws_ecr_image.agentcore_amd64[0].registry_id == "210987654321"
+    )
+    error_message = "The images must be looked up in the existing repository's registry."
+  }
+  assert {
+    condition     = startswith(awscc_bedrockagentcore_runtime.stage_executor.agent_runtime_artifact.container_configuration.container_uri, "210987654321.dkr.ecr.us-east-1.amazonaws.com/shared/agentcore@")
+    error_message = "The runtime must run the image from the existing repository."
+  }
+  assert {
+    condition = (
+      output.ecr_repository_url == "210987654321.dkr.ecr.us-east-1.amazonaws.com/shared/agentcore" &&
+      output.ecr_repository_arn == "arn:aws:ecr:us-east-1:210987654321:repository/shared/agentcore"
+    )
+    error_message = "The repository outputs must describe the existing repository."
+  }
+}
+
+run "existing_repository_needs_prebuilt_image" {
+  command = plan
+  module { source = "./modules/compute/agentcore" }
+  variables {
+    image_repository_url = "210987654321.dkr.ecr.us-east-1.amazonaws.com/shared/agentcore"
+  }
+  override_module {
+    target  = module.agentcore_docker_build
+    outputs = { image_uri = "example.test/agentcore:test" }
+  }
+  override_module {
+    target  = module.agentcore_docker_build_amd64
+    outputs = { image_uri = "example.test/agentcore:test-amd64" }
+  }
+  expect_failures = [data.aws_ecr_image.agentcore]
+}
+
+run "rejects_invalid_repository_url" {
+  command = plan
+  module { source = "./modules/compute/agentcore" }
+  variables {
+    image_tag            = "1.2.3"
+    image_repository_url = "shared/agentcore"
+  }
+  expect_failures = [var.image_repository_url]
+}

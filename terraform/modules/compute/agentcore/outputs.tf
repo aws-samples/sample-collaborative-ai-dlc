@@ -1,21 +1,21 @@
 output "ecr_repository_url" {
   description = "ECR repository URL for the AgentCore image"
-  value       = aws_ecr_repository.agentcore.repository_url
+  value       = local.repository_url
 }
 
 output "ecr_repository_name" {
   description = "ECR repository name"
-  value       = aws_ecr_repository.agentcore.name
+  value       = local.repository_name
 }
 
 output "ecr_repository_arn" {
   description = "ARN of the protected AgentCore image repository"
-  value       = aws_ecr_repository.agentcore.arn
+  value       = local.repository_arn
 }
 
 output "image_uri" {
   description = "Full image URI (with content-hash or pre-built tag) for the runtime"
-  value       = local.build_image ? module.agentcore_docker_build[0].image_uri : "${aws_ecr_repository.agentcore.repository_url}:${local.agentcore_image_tag}"
+  value       = local.build_image ? module.agentcore_docker_build[0].image_uri : "${local.repository_url}:${local.agentcore_image_tag}"
 }
 
 output "image_digest" {

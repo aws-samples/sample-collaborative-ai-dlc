@@ -76,6 +76,17 @@ locals {
   # A pre-built image (var.image_tag) replaces the build below.
   build_image         = var.image_tag == null
   agentcore_image_tag = local.build_image ? substr(local.agentcore_build_sha, 0, 16) : var.image_tag
+  # An existing repository (var.image_repository_url) replaces the one created
+  # here, for example one shared by several environments or accounts.
+  external_repository = var.image_repository_url != ""
+  repository_url      = local.external_repository ? var.image_repository_url : aws_ecr_repository.agentcore[0].repository_url
+  repository_parts    = split("/", var.image_repository_url)
+  repository_name     = local.external_repository ? join("/", slice(local.repository_parts, 1, length(local.repository_parts))) : aws_ecr_repository.agentcore[0].name
+  repository_registry = local.external_repository ? split(".", local.repository_parts[0])[0] : null
+  repository_arn = local.external_repository ? format(
+    "arn:%s:ecr:%s:%s:repository/%s", local.partition, split(".", local.repository_parts[0])[3],
+    local.repository_registry, local.repository_name
+  ) : aws_ecr_repository.agentcore[0].arn
 
   credential_broker_function_arn = "arn:${local.partition}:lambda:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:function:${var.project_name}-credential-broker-${var.environment}"
   source_control_function_arn    = "arn:${local.partition}:lambda:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:function:${var.project_name}-source-control-${var.environment}"
@@ -157,7 +168,14 @@ module "dynamodb_kms_runtime_access" {
 # ECR + ARM64 image build (AgentCore Runtime requires arm64)
 # ---------------------------------------------------------------------------
 
+moved {
+  from = aws_ecr_repository.agentcore
+  to   = aws_ecr_repository.agentcore[0]
+}
+
 resource "aws_ecr_repository" "agentcore" {
+  count = local.external_repository ? 0 : 1
+
   name                 = "${var.project_name}-agentcore-${var.environment}"
   image_tag_mutability = "MUTABLE"
   force_delete         = var.environment != "prod"
@@ -229,7 +247,7 @@ module "agentcore_docker_build" {
 
   keep_remotely   = true
   create_ecr_repo = false
-  ecr_repo        = aws_ecr_repository.agentcore.name
+  ecr_repo        = local.repository_name
   ecr_address     = format("%v.dkr.ecr.%v.%v", data.aws_caller_identity.current.account_id, data.aws_region.current.region, local.dns_suffix)
 
   use_image_tag    = true
@@ -247,8 +265,15 @@ module "agentcore_docker_build" {
 }
 
 data "aws_ecr_image" "agentcore" {
-  repository_name = aws_ecr_repository.agentcore.name
+  registry_id     = local.repository_registry
+  repository_name = local.repository_name
   image_tag       = local.agentcore_image_tag
+  lifecycle {
+    precondition {
+      condition     = !local.external_repository || !local.build_image
+      error_message = "image_repository_url needs image_tag: images are not built into an existing repository."
+    }
+  }
 
   depends_on = [module.agentcore_docker_build]
 }
@@ -268,7 +293,7 @@ module "agentcore_docker_build_amd64" {
   # must not delete the previous image from the repository.
   keep_remotely   = true
   create_ecr_repo = false
-  ecr_repo        = aws_ecr_repository.agentcore.name
+  ecr_repo        = local.repository_name
   ecr_address     = format("%v.dkr.ecr.%v.%v", data.aws_caller_identity.current.account_id, data.aws_region.current.region, local.dns_suffix)
 
   use_image_tag    = true
@@ -287,7 +312,8 @@ module "agentcore_docker_build_amd64" {
 data "aws_ecr_image" "agentcore_amd64" {
   count = var.build_amd64_image ? 1 : 0
 
-  repository_name = aws_ecr_repository.agentcore.name
+  registry_id     = local.repository_registry
+  repository_name = local.repository_name
   image_tag       = "${local.agentcore_image_tag}-amd64"
 
   depends_on = [module.agentcore_docker_build_amd64]
@@ -442,7 +468,7 @@ resource "aws_iam_role_policy" "agentcore" {
           Effect = "Allow"
           Action = ["ecr:GetDownloadUrlForLayer", "ecr:BatchGetImage", "ecr:BatchCheckLayerAvailability"]
           Resource = [
-            aws_ecr_repository.agentcore.arn,
+            local.repository_arn,
             aws_ecr_repository.managed_environments.arn,
           ]
         },
@@ -867,7 +893,7 @@ resource "awscc_bedrockagentcore_runtime" "stage_executor" {
 
   agent_runtime_artifact = {
     container_configuration = {
-      container_uri = "${aws_ecr_repository.agentcore.repository_url}@${data.aws_ecr_image.agentcore.image_digest}"
+      container_uri = "${local.repository_url}@${data.aws_ecr_image.agentcore.image_digest}"
     }
   }
 

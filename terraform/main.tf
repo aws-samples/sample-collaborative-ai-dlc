@@ -816,6 +816,7 @@ module "yjs_server" {
   docker_build_args             = var.docker_build_args
   os_packages_epoch             = var.os_packages_epoch
   image_tag                     = var.yjs_image_tag
+  image_repository_url          = var.yjs_image_repository_url
   vpc_id                        = module.networking.vpc_id
   private_subnet_ids            = module.networking.vpc_origin_subnet_ids
   cognito_user_pool_id          = module.auth.user_pool_id
@@ -852,6 +853,7 @@ module "agentcore" {
   docker_build_args                          = var.docker_build_args
   os_packages_epoch                          = var.os_packages_epoch
   image_tag                                  = var.agentcore_image_tag
+  image_repository_url                       = var.agentcore_image_repository_url
   build_amd64_image                          = var.enable_instances_compute
   neptune_endpoint                           = module.neptune.cluster_endpoint
   neptune_cluster_resource_id                = module.neptune.cluster_resource_id

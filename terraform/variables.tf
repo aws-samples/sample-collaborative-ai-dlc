@@ -276,6 +276,26 @@ variable "yjs_image_tag" {
   default     = null
 }
 
+variable "agentcore_image_repository_url" {
+  description = "URL of an existing ECR repository holding agentcore_image_tag (and <tag>-amd64 with enable_instances_compute), for example one shared by several environments or accounts. Its policy must let this account pull. Requires agentcore_image_tag. Empty (the default) creates the repository in this deployment."
+  type        = string
+  default     = ""
+  validation {
+    condition     = var.agentcore_image_repository_url == "" || can(regex("^[0-9]{12}\\.dkr\\.ecr\\.[a-z0-9-]+\\.[a-z0-9.]+/[a-z0-9][a-z0-9._/-]*$", var.agentcore_image_repository_url))
+    error_message = "agentcore_image_repository_url must be an ECR repository URL (<account>.dkr.ecr.<region>.<dns suffix>/<name>) or empty."
+  }
+}
+
+variable "yjs_image_repository_url" {
+  description = "URL of an existing ECR repository holding yjs_image_tag, for example one shared by several environments or accounts. Its policy must let this account pull. Requires yjs_image_tag. Empty (the default) creates the repository in this deployment."
+  type        = string
+  default     = ""
+  validation {
+    condition     = var.yjs_image_repository_url == "" || can(regex("^[0-9]{12}\\.dkr\\.ecr\\.[a-z0-9-]+\\.[a-z0-9.]+/[a-z0-9][a-z0-9._/-]*$", var.yjs_image_repository_url))
+    error_message = "yjs_image_repository_url must be an ECR repository URL (<account>.dkr.ecr.<region>.<dns suffix>/<name>) or empty."
+  }
+}
+
 # ---------------------------------------------------------------------------
 # AWS WAF (optional)
 # ---------------------------------------------------------------------------

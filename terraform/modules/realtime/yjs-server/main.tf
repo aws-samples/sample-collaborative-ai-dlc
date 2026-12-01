@@ -66,19 +66,38 @@ locals {
   # A pre-built image (var.image_tag) replaces the build below.
   build_image   = var.image_tag == null
   yjs_image_tag = local.build_image ? substr(local.yjs_build_sha, 0, 16) : var.image_tag
+  # An existing repository (var.image_repository_url) replaces the one created
+  # here, for example one shared by several environments or accounts.
+  external_repository = var.image_repository_url != ""
+  repository_url      = local.external_repository ? var.image_repository_url : aws_ecr_repository.yjs_server[0].repository_url
+  repository_parts    = split("/", var.image_repository_url)
+  repository_name     = local.external_repository ? join("/", slice(local.repository_parts, 1, length(local.repository_parts))) : aws_ecr_repository.yjs_server[0].name
+  repository_registry = local.external_repository ? split(".", local.repository_parts[0])[0] : null
+  repository_arn = local.external_repository ? format(
+    "arn:%s:ecr:%s:%s:repository/%s", local.partition, split(".", local.repository_parts[0])[3],
+    local.repository_registry, local.repository_name
+  ) : aws_ecr_repository.yjs_server[0].arn
   # Pre-built images deploy by digest, so a moved tag can't change a revision.
-  yjs_image_uri = local.build_image ? module.yjs_docker_build[0].image_uri : "${aws_ecr_repository.yjs_server.repository_url}@${data.aws_ecr_image.yjs_server[0].image_digest}"
+  yjs_image_uri = local.build_image ? module.yjs_docker_build[0].image_uri : "${local.repository_url}@${data.aws_ecr_image.yjs_server[0].image_digest}"
 }
 
 data "aws_ecr_image" "yjs_server" {
   count = local.build_image ? 0 : 1
 
-  repository_name = aws_ecr_repository.yjs_server.name
+  registry_id     = local.repository_registry
+  repository_name = local.repository_name
   image_tag       = local.yjs_image_tag
 }
 
 # ECR Repository
+moved {
+  from = aws_ecr_repository.yjs_server
+  to   = aws_ecr_repository.yjs_server[0]
+}
+
 resource "aws_ecr_repository" "yjs_server" {
+  count = local.external_repository ? 0 : 1
+
   name                 = "${var.project_name}-yjs-server-${var.environment}"
   image_tag_mutability = "MUTABLE"
   force_delete         = var.environment != "prod"
@@ -89,8 +108,16 @@ resource "aws_ecr_repository" "yjs_server" {
 
 }
 
+moved {
+  from = aws_ecr_lifecycle_policy.yjs_server
+  to   = aws_ecr_lifecycle_policy.yjs_server[0]
+}
+
+# An existing repository keeps its own lifecycle policy.
 resource "aws_ecr_lifecycle_policy" "yjs_server" {
-  repository = aws_ecr_repository.yjs_server.name
+  count = local.external_repository ? 0 : 1
+
+  repository = aws_ecr_repository.yjs_server[0].name
 
   policy = jsonencode({
     rules = [{
@@ -122,7 +149,7 @@ module "yjs_docker_build" {
 
   keep_remotely   = true
   create_ecr_repo = false
-  ecr_repo        = aws_ecr_repository.yjs_server.name
+  ecr_repo        = local.repository_name
   ecr_address     = format("%v.dkr.ecr.%v.%v", data.aws_caller_identity.current.account_id, data.aws_region.current.region, local.dns_suffix)
 
   use_image_tag = true
@@ -334,6 +361,10 @@ resource "aws_ecs_task_definition" "yjs_server" {
     precondition {
       condition     = try(contains(local.valid_memory[tostring(local.worker_cpu)], local.worker_memory), false)
       error_message = "Choose a supported Fargate CPU/memory pair (256–4096 CPU units)."
+    }
+    precondition {
+      condition     = !local.external_repository || !local.build_image
+      error_message = "image_repository_url needs image_tag: images are not built into an existing repository."
     }
   }
 }
