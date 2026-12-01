@@ -9,8 +9,11 @@
 //     removed) v1 pool worker: retry + linear backoff + remote-HEAD
 //     verification, `'empty'` as a neutral no-commit sentinel,
 //   - owns credentials: the checkout's remote URL is credential-free and each
-//     network operation receives a temporary GIT_ASKPASS environment from the
-//     AgentCore-only broker,
+//     network operation receives a temporary credential environment from the
+//     AgentCore-only broker (git-auth.js). Its commands answer the remote's
+//     host only and run in a Git directory the engine makes for them, so the
+//     checkout's own configuration, which the agent can write, does not reach
+//     them,
 //   - skips the network entirely when there is nothing to push (no new commit
 //     and the remote-tracking ref already matches HEAD), so artifact-only
 //     stages on repository-free projects behave exactly as before.
@@ -208,6 +211,10 @@ const withAuthenticatedRemote = async (
       provider: gitProvider,
       repository: repo,
       requiredAccess,
+      // The commands run against this checkout's objects and refs, with
+      // `origin` set to this URL; the credential is released to its host only.
+      directory: dir,
+      remoteUrl: urls.clean ?? cleanRemoteUrl(repo, gitProvider),
     },
     ({ env }) => operation(env),
   );
