@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ASKPASS_BODY, resolveGitCommitter, withGitCredential } from '../git-auth.js';
+import { devNull } from 'node:os';
+import { CREDENTIAL_HELPER_BODY, resolveGitCommitter, withGitCredential } from '../git-auth.js';
 import { runWithGatewayGrant } from '../mcp/gateway-context.js';
 
 afterEach(() => vi.unstubAllEnvs());
@@ -20,12 +21,25 @@ const fsHarness = () => {
         calls.push(['mkdtemp', prefix]);
         return '/tmp/askpass-test';
       }),
+      mkdir: vi.fn(async (...args) => calls.push(['mkdir', ...args])),
       writeFile: vi.fn(async (...args) => calls.push(['writeFile', ...args])),
       chmod: vi.fn(async (...args) => calls.push(['chmod', ...args])),
+      readFile: vi.fn(async () => 'ref: refs/heads/main\n'),
+      symlink: vi.fn(async (...args) => calls.push(['symlink', ...args])),
+      // The checkout's Git directory is one; the link to its shallow boundary
+      // is still there after the command.
+      lstat: vi.fn(async () => ({ isDirectory: () => true })),
       rm: vi.fn(async (...args) => calls.push(['rm', ...args])),
     },
   };
 };
+
+// The configuration the environment passes to Git, in order.
+const configOf = (env) =>
+  Array.from({ length: Number(env.GIT_CONFIG_COUNT) }, (_, index) => [
+    env[`GIT_CONFIG_KEY_${index}`],
+    env[`GIT_CONFIG_VALUE_${index}`],
+  ]);
 
 describe('AgentCore git credential isolation', () => {
   it('attaches the current invocation grant independently on every enabled-mode request', async () => {
@@ -60,7 +74,7 @@ describe('AgentCore git credential isolation', () => {
       gatewayGrant: null,
     });
   });
-  it('uses a temporary askpass helper and destroys its environment and directory', async () => {
+  it('uses a temporary helper for one host and destroys its environment and directory', async () => {
     const secret = ['temporary', 'broker', 'secret'].join('-');
     const broker = vi.fn(async () => ({
       ok: true,
@@ -76,11 +90,21 @@ describe('AgentCore git credential isolation', () => {
       async ({ env, committer }) => {
         childEnv = env;
         expect(env).toMatchObject({
-          GIT_ASKPASS: '/tmp/askpass-test/askpass.sh',
+          GIT_CONFIG_GLOBAL: devNull,
+          GIT_ALLOW_PROTOCOL: 'https',
+          GIT_ASKPASS: '',
           GIT_TERMINAL_PROMPT: '0',
+          AIDLC_GIT_PROTOCOL: 'https',
+          AIDLC_GIT_HOST: 'github.com',
           AIDLC_GIT_USERNAME: 'x-access-token',
           AIDLC_GIT_PASSWORD: secret,
         });
+        expect(configOf(env)).toEqual(
+          expect.arrayContaining([
+            ['credential.helper', ''],
+            ['credential.helper', "!'/tmp/askpass-test/credential-helper.sh'"],
+          ]),
+        );
         expect(committer).toEqual({ name: 'Project App', email: 'app@example.com' });
         return 'done';
       },
@@ -89,15 +113,17 @@ describe('AgentCore git credential isolation', () => {
 
     expect(result).toBe('done');
     expect(broker).toHaveBeenCalledWith({ ...context, requiredAccess: 'write' });
+    expect(calls[0]).toEqual(['mkdir', '/tmp', { recursive: true, mode: 0o700 }]);
+    expect(calls[1]).toEqual(['mkdtemp', '/tmp/git-credential-']);
     expect(calls.find(([name]) => name === 'writeFile')).toEqual([
       'writeFile',
-      '/tmp/askpass-test/askpass.sh',
-      ASKPASS_BODY,
+      '/tmp/askpass-test/credential-helper.sh',
+      CREDENTIAL_HELPER_BODY,
       { encoding: 'utf8', mode: 0o700 },
     ]);
     expect(calls.at(-1)).toEqual(['rm', '/tmp/askpass-test', { recursive: true, force: true }]);
     expect(childEnv).toEqual({});
-    expect(ASKPASS_BODY).not.toContain(secret);
+    expect(CREDENTIAL_HELPER_BODY).not.toContain(secret);
   });
 
   it('cleans up when the git operation fails', async () => {
@@ -129,6 +155,123 @@ describe('AgentCore git credential isolation', () => {
     await expect(withGitCredential(context, operation, { broker, fsOps })).rejects.toMatchObject({
       code: 'SOURCE_CONTROL_NOT_READY',
     });
+    expect(operation).not.toHaveBeenCalled();
+    expect(fsOps.mkdtemp).not.toHaveBeenCalled();
+  });
+
+  it('runs the commands of a checkout in a Git directory of its own making', async () => {
+    const { calls, fsOps } = fsHarness();
+    // The checkout's configuration names no object format.
+    const git = vi.fn(async () => ({ code: 1, stdout: '' }));
+
+    await withGitCredential(
+      { ...context, directory: '/workspace/repo' },
+      async ({ env }) => {
+        expect(env).toMatchObject({
+          GIT_DIR: '/tmp/askpass-test/git',
+          GIT_OBJECT_DIRECTORY: '/workspace/repo/.git/objects',
+        });
+        expect(configOf(env)).toEqual(
+          expect.arrayContaining([
+            ['remote.origin.url', 'https://github.com/owner/repo.git'],
+            ['remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*'],
+            ['gc.auto', '0'],
+            ['maintenance.auto', 'false'],
+          ]),
+        );
+      },
+      {
+        broker: async () => ({ username: 'user', password: 'inert' }),
+        fsOps,
+        tempRoot: '/tmp',
+        git,
+      },
+    );
+
+    expect(git).toHaveBeenCalledExactlyOnceWith(
+      'git',
+      ['config', '--file', '/workspace/repo/.git/config', '--get', 'extensions.objectformat'],
+      { captureOutput: true },
+    );
+    expect(calls).toEqual(
+      expect.arrayContaining([
+        ['mkdir', '/tmp/askpass-test/git'],
+        [
+          'writeFile',
+          '/tmp/askpass-test/git/config',
+          '[core]\n\trepositoryformatversion = 0\n\tbare = true\n',
+        ],
+        ['writeFile', '/tmp/askpass-test/git/HEAD', 'ref: refs/heads/main\n'],
+        ['symlink', '/workspace/repo/.git/refs', '/tmp/askpass-test/git/refs'],
+        ['symlink', '/workspace/repo/.git/packed-refs', '/tmp/askpass-test/git/packed-refs'],
+        ['symlink', '/workspace/repo/.git/shallow', '/tmp/askpass-test/git/shallow'],
+      ]),
+    );
+    // The link to the shallow boundary is still there: the boundary stays.
+    expect(calls.filter(([name]) => name === 'rm')).toEqual([
+      ['rm', '/tmp/askpass-test', { recursive: true, force: true }],
+    ]);
+  });
+
+  it.each([
+    [
+      'sha256\n',
+      '[core]\n\trepositoryformatversion = 1\n\tbare = true\n[extensions]\n\tobjectformat = sha256\n',
+    ],
+    ['anything else\n', '[core]\n\trepositoryformatversion = 0\n\tbare = true\n'],
+  ])('takes nothing but the object format from the checkout: %j', async (stdout, config) => {
+    const { calls, fsOps } = fsHarness();
+
+    await withGitCredential({ ...context, directory: '/workspace/repo' }, async () => {}, {
+      broker: async () => ({ username: 'user', password: 'inert' }),
+      fsOps,
+      tempRoot: '/tmp',
+      git: async () => ({ code: 0, stdout }),
+    });
+
+    expect(calls).toContainEqual(['writeFile', '/tmp/askpass-test/git/config', config]);
+  });
+
+  it('gives a clone no Git directory', async () => {
+    const { fsOps } = fsHarness();
+
+    await withGitCredential(
+      context,
+      async ({ env }) => {
+        expect(env).not.toHaveProperty('GIT_DIR');
+        expect(env).not.toHaveProperty('GIT_OBJECT_DIRECTORY');
+        expect(configOf(env).map(([key]) => key)).not.toContain('remote.origin.url');
+      },
+      { broker: async () => ({ username: 'user', password: 'inert' }), fsOps, tempRoot: '/tmp' },
+    );
+
+    expect(fsOps.symlink).not.toHaveBeenCalled();
+  });
+
+  it('refuses a remote URL that cannot be passed to Git as written', async () => {
+    const { fsOps } = fsHarness();
+    const broker = vi.fn();
+
+    await expect(
+      withGitCredential(
+        { ...context, remoteUrl: 'https://github.com/owner/repo.git\n[url "x"]' },
+        vi.fn(),
+        { broker, fsOps },
+      ),
+    ).rejects.toMatchObject({ code: 'INVALID_CREDENTIAL_CONTEXT' });
+    expect(broker).not.toHaveBeenCalled();
+  });
+
+  it('refuses a credential that cannot be handed to Git line by line', async () => {
+    const { fsOps } = fsHarness();
+    const operation = vi.fn();
+
+    await expect(
+      withGitCredential(context, operation, {
+        broker: async () => ({ username: 'user', password: 'first\nsecond' }),
+        fsOps,
+      }),
+    ).rejects.toMatchObject({ code: 'CREDENTIAL_BROKER_FAILED' });
     expect(operation).not.toHaveBeenCalled();
     expect(fsOps.mkdtemp).not.toHaveBeenCalled();
   });
