@@ -15,8 +15,9 @@ Collaborative surfaces show who else is currently viewing or editing. Each user 
 
 ## Files and artifact references in discussions
 
-In an intent discussion, choose **Attach files**, drop files into the composer,
-or paste a clipboard image. Each file shows its upload progress and any error.
+In an intent discussion, use the paperclip button inside the left side of the message
+field and choose **Documents** or **Images**. You can also drop files into the
+composer or paste a clipboard image. Each file shows its upload progress and any error.
 You can cancel or retry an upload. Send becomes available when every selected
 file is ready, and a message can contain files without accompanying text.
 Each message can include up to twenty file and artifact references.
@@ -28,13 +29,14 @@ up to **5 MiB**. Each discussion has its own allowance of **20 uploaded files**
 and **10 MiB combined**, including outstanding upload reservations. Intent input
 attachments have their existing separate allowance. [See intent attachment formats](creating-intents.md#attachments).
 
-Sent files appear in message history. PNG, JPEG and WebP offer image previews.
-Other formats, including HTML and SVG, are served as downloads. Access is checked
+Sent files appear in message history. Click a PNG, JPEG or WebP image card to
+open its preview, then use **Download** in the preview dialog to save it.
+Click other file cards, including HTML and SVG, to download them. Access is checked
 when you request a preview or download. Download links expire after five minutes.
 Revoked membership prevents new links from being issued. An existing link may
 remain usable until it expires.
 
-Choose **Share existing artifact** to select an artifact and its current or
+Choose **Share existing artifact** from the paperclip menu to select an artifact and its current or
 archived version. The message pins that version and identifies newer or
 unavailable versions when its card is opened or refreshed. Sharing preserves the
 source artifact and its version history.

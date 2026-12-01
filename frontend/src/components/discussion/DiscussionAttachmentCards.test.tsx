@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { DiscussionAttachmentCards } from './DiscussionAttachmentCards';
 import { discussionsService, type DiscussionFile } from '@/services/discussions';
@@ -17,6 +17,7 @@ const file: DiscussionFile = {
   size: 10,
 };
 beforeEach(() => vi.resetAllMocks());
+afterEach(() => vi.restoreAllMocks());
 describe('discussion attachment cards', () => {
   it('offers downloads for SVG without embedding an active-content preview', () => {
     render(
@@ -27,15 +28,104 @@ describe('discussion attachment cards', () => {
         attachments={[file]}
       />,
     );
-    expect(screen.getByRole('button', { name: 'Download' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Download image.svg' })).toHaveTextContent(
+      'image.svg',
+    );
+    expect(screen.queryByText('Download')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Preview image' })).not.toBeInTheDocument();
     expect(screen.queryByRole('img')).not.toBeInTheDocument();
   });
-  it('authorizes raster previews on demand against their message reference', async () => {
+  it('downloads a document by activating its card with the keyboard', async () => {
     vi.mocked(discussionsService.downloadAttachment).mockResolvedValue({
-      url: 'https://example.test/authorized.png',
+      url: 'https://example.test/authorized.pdf',
       expiresIn: 300,
     });
+    const download = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    render(
+      <DiscussionAttachmentCards
+        scope={scope}
+        discussionId="d1"
+        messageId="m1"
+        attachments={[{ ...file, filename: 'spec.pdf', mimeType: 'application/pdf' }]}
+      />,
+    );
+    const card = screen.getByRole('button', { name: 'Download spec.pdf' });
+    expect(card).toHaveTextContent('application/pdf');
+    expect(discussionsService.downloadAttachment).not.toHaveBeenCalled();
+    card.focus();
+    await userEvent.keyboard('{Enter}');
+    expect(discussionsService.downloadAttachment).toHaveBeenCalledWith(
+      scope,
+      'd1',
+      'm1',
+      'a1',
+      false,
+    );
+    await waitFor(() => expect(download).toHaveBeenCalledOnce());
+    expect(download.mock.instances[0]).toHaveProperty(
+      'href',
+      'https://example.test/authorized.pdf',
+    );
+    expect(download.mock.instances[0]).toHaveProperty('download', 'spec.pdf');
+  });
+  it('allows a failed card download to be retried', async () => {
+    vi.mocked(discussionsService.downloadAttachment)
+      .mockRejectedValueOnce(new Error('File access denied'))
+      .mockResolvedValueOnce({ url: 'https://example.test/authorized.svg', expiresIn: 300 });
+    const download = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    render(
+      <DiscussionAttachmentCards
+        scope={scope}
+        discussionId="d1"
+        messageId="m1"
+        attachments={[file]}
+      />,
+    );
+    const card = screen.getByRole('button', { name: 'Download image.svg' });
+    await userEvent.click(card);
+    expect(await screen.findByRole('alert')).toHaveTextContent('File access denied');
+    expect(card).toBeEnabled();
+    await userEvent.click(card);
+    await waitFor(() => expect(download).toHaveBeenCalledOnce());
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+  it.each([
+    ['png', 'image/png'],
+    ['jpg', 'image/jpeg'],
+    ['webp', 'image/webp'],
+  ])('opens the preview directly from a %s image card', async (extension, mimeType) => {
+    const filename = `image.${extension}`;
+    const url = `https://example.test/authorized.${extension}`;
+    vi.mocked(discussionsService.downloadAttachment).mockResolvedValue({ url, expiresIn: 300 });
+    render(
+      <DiscussionAttachmentCards
+        scope={scope}
+        discussionId="d1"
+        messageId="m1"
+        attachments={[{ ...file, filename, mimeType }]}
+      />,
+    );
+    expect(discussionsService.downloadAttachment).not.toHaveBeenCalled();
+    expect(screen.queryByText('Preview image')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Download' })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: `Preview ${filename}` }));
+    expect(discussionsService.downloadAttachment).toHaveBeenCalledWith(
+      scope,
+      'd1',
+      'm1',
+      'a1',
+      true,
+    );
+    const dialog = await screen.findByRole('dialog', { name: filename });
+    expect(within(dialog).getByRole('img')).toHaveAttribute('src', url);
+    expect(within(dialog).getByRole('button', { name: 'Download' })).toBeEnabled();
+  });
+  it('authorizes downloads from the preview dialog and allows retry without closing it', async () => {
+    vi.mocked(discussionsService.downloadAttachment)
+      .mockResolvedValueOnce({ url: 'https://example.test/preview.png', expiresIn: 300 })
+      .mockRejectedValueOnce(new Error('Download failed'))
+      .mockResolvedValueOnce({ url: 'https://example.test/download.png', expiresIn: 300 });
+    const download = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
     render(
       <DiscussionAttachmentCards
         scope={scope}
@@ -44,19 +134,28 @@ describe('discussion attachment cards', () => {
         attachments={[{ ...file, filename: 'image.png', mimeType: 'image/png' }]}
       />,
     );
-    expect(discussionsService.downloadAttachment).not.toHaveBeenCalled();
-    await userEvent.click(screen.getByRole('button', { name: 'Preview image' }));
-    expect(discussionsService.downloadAttachment).toHaveBeenCalledWith(
+    await userEvent.click(screen.getByRole('button', { name: 'Preview image.png' }));
+    const dialog = await screen.findByRole('dialog', { name: 'image.png' });
+    expect(download).not.toHaveBeenCalled();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Download' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Download failed');
+    expect(within(dialog).getByRole('img')).toHaveAttribute(
+      'src',
+      'https://example.test/preview.png',
+    );
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Download' }));
+    expect(discussionsService.downloadAttachment).toHaveBeenLastCalledWith(
       scope,
       'd1',
       'm1',
       'a1',
-      true,
+      false,
     );
-    expect(await screen.findByRole('img')).toHaveAttribute(
-      'src',
-      'https://example.test/authorized.png',
-    );
+    await waitFor(() => expect(download).toHaveBeenCalledOnce());
+    expect(download.mock.instances[0]).toHaveProperty('href', 'https://example.test/download.png');
+    expect(download.mock.instances[0]).toHaveProperty('download', 'image.png');
+    expect(dialog).toBeVisible();
+    expect(within(dialog).queryByRole('alert')).not.toBeInTheDocument();
   });
   it('checks artifact version metadata and renders shared Markdown without fetching embedded images', async () => {
     vi.mocked(discussionsService.readArtifact)
@@ -95,7 +194,9 @@ describe('discussion attachment cards', () => {
     );
     fireEvent.focus(window);
     expect(discussionsService.readArtifact).toHaveBeenCalledTimes(1);
-    await userEvent.click(screen.getByRole('button', { name: 'View shared version' }));
+    await userEvent.click(
+      screen.getByRole('button', { name: 'View shared version: Requirements' }),
+    );
     expect(await screen.findByText('Shared version content')).toBeInTheDocument();
     expect(screen.queryByRole('img')).not.toBeInTheDocument();
   });

@@ -20,6 +20,7 @@ interface Props {
   members: Member[];
   disabled?: boolean;
   attachmentControls?: ReactNode;
+  attachmentPreview?: ReactNode;
   hasAttachments?: boolean;
   sendBlocked?: boolean;
 }
@@ -43,6 +44,7 @@ export function DiscussionInput({
   members,
   disabled,
   attachmentControls,
+  attachmentPreview,
   hasAttachments = false,
   sendBlocked = false,
 }: Props) {
@@ -186,58 +188,64 @@ export function DiscussionInput({
         </div>
       )}
 
-      {attachmentControls}
+      {attachmentPreview}
       <div className="flex items-end gap-2 p-3">
-        <textarea
-          ref={textareaRef}
-          rows={1}
-          value={value}
-          disabled={disabled}
-          placeholder="Write a message..."
-          className={cn(
-            'flex-1 resize-none rounded-md border bg-background px-3 py-2 text-sm leading-5',
-            'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
-            'disabled:opacity-50 min-h-10 max-h-40',
+        <div className="relative min-w-0 flex-1">
+          {attachmentControls && (
+            <div className="absolute bottom-1 left-1">{attachmentControls}</div>
           )}
-          onChange={(e) => {
-            setValue(e.target.value);
-            onTyping(e.target.value.length > 0);
-            updateMentionQuery(e.target.value, e.target.selectionStart ?? e.target.value.length);
-            autoGrow();
-          }}
-          onKeyDown={(e) => {
-            if (suggestions.length > 0) {
-              if (e.key === 'ArrowDown') {
+          <textarea
+            ref={textareaRef}
+            rows={1}
+            value={value}
+            disabled={disabled}
+            placeholder="Write a message..."
+            className={cn(
+              'block w-full min-w-0 resize-none rounded-md border bg-background px-3 py-2 text-sm leading-5',
+              'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
+              'disabled:opacity-50 min-h-10 max-h-40',
+              attachmentControls && 'pl-11',
+            )}
+            onChange={(e) => {
+              setValue(e.target.value);
+              onTyping(e.target.value.length > 0);
+              updateMentionQuery(e.target.value, e.target.selectionStart ?? e.target.value.length);
+              autoGrow();
+            }}
+            onKeyDown={(e) => {
+              if (suggestions.length > 0) {
+                if (e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  setHighlight((h) => (h + 1) % suggestions.length);
+                  return;
+                }
+                if (e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  setHighlight((h) => (h - 1 + suggestions.length) % suggestions.length);
+                  return;
+                }
+                if (e.key === 'Enter' || e.key === 'Tab') {
+                  e.preventDefault();
+                  insertMention(suggestions[highlight]);
+                  return;
+                }
+                if (e.key === 'Escape') {
+                  setMentionQuery(null);
+                  return;
+                }
+              }
+              if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
-                setHighlight((h) => (h + 1) % suggestions.length);
-                return;
+                send();
               }
-              if (e.key === 'ArrowUp') {
-                e.preventDefault();
-                setHighlight((h) => (h - 1 + suggestions.length) % suggestions.length);
-                return;
-              }
-              if (e.key === 'Enter' || e.key === 'Tab') {
-                e.preventDefault();
-                insertMention(suggestions[highlight]);
-                return;
-              }
-              if (e.key === 'Escape') {
-                setMentionQuery(null);
-                return;
-              }
-            }
-            if (e.key === 'Enter' && !e.shiftKey) {
-              e.preventDefault();
-              send();
-            }
-          }}
-          onBlur={() => {
-            onTyping(false);
-            // Delay so a click on a suggestion lands first (mousedown).
-            setTimeout(() => setMentionQuery(null), 100);
-          }}
-        />
+            }}
+            onBlur={() => {
+              onTyping(false);
+              // Delay so a click on a suggestion lands first (mousedown).
+              setTimeout(() => setMentionQuery(null), 100);
+            }}
+          />
+        </div>
         <Button
           size="icon"
           className="h-10 w-10 shrink-0"

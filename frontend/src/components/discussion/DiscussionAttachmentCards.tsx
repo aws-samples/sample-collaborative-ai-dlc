@@ -1,12 +1,14 @@
 import { useEffect, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { Download, FileText, Image as ImageIcon } from 'lucide-react';
+import { Download } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { DiscussionAttachmentIcon } from './DiscussionAttachmentIcon';
 import {
   Dialog,
   DialogContent,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
@@ -64,6 +66,13 @@ function AttachmentCard({
   const image =
     attachment.kind === 'file' &&
     ['image/png', 'image/jpeg', 'image/webp'].includes(attachment.mimeType);
+  const artifactStatus = [
+    artifact?.hasNewerVersion && 'Newer version available',
+    artifact?.sourceAvailable === false && 'No current artifact version',
+    artifact?.available === false && 'This version is no longer available',
+  ]
+    .filter(Boolean)
+    .join(' · ');
   useEffect(() => {
     if (!artifactId) return;
     let cancelled = false;
@@ -122,56 +131,45 @@ function AttachmentCard({
     }
   };
   return (
-    <div className="not-prose rounded-md border bg-background p-2 text-xs">
-      <div className="flex items-start gap-2">
-        <FileText className="h-4 w-4 mt-0.5 shrink-0 text-muted-foreground" />
-        <div className="min-w-0 flex-1">
-          <p className="break-words">
+    <div className="not-prose rounded-md border bg-background text-xs">
+      <button
+        type="button"
+        className="flex w-full cursor-pointer items-start gap-2 rounded-md p-2 text-left transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-default disabled:opacity-50"
+        disabled={busy || artifact?.available === false}
+        aria-busy={busy}
+        aria-label={
+          attachment.kind === 'artifact'
+            ? `View shared version: ${attachment.title}`
+            : `${image ? 'Preview' : 'Download'} ${attachment.filename}`
+        }
+        onClick={() => void run(image ? 'preview' : 'download')}
+      >
+        <DiscussionAttachmentIcon
+          type={
+            attachment.kind === 'artifact'
+              ? 'artifact'
+              : attachment.mimeType.startsWith('image/')
+                ? 'image'
+                : 'document'
+          }
+        />
+        <span className="min-w-0 flex-1">
+          <span className="block break-words">
             {attachment.kind === 'artifact' ? attachment.title : attachment.filename}
-          </p>
-          <p className="text-muted-foreground">
+          </span>
+          <span className="block text-muted-foreground">
             {attachment.mimeType} · {(attachment.size / 1024).toFixed(1)} KiB
-          </p>
-          {attachment.kind === 'artifact' && (
-            <p className="text-muted-foreground">
-              Artifact · generation {attachment.generation}
-              {artifact?.hasNewerVersion && ' · Newer version available'}
-              {artifact?.sourceAvailable === false && ' · No current artifact version'}
-              {artifact?.available === false && ' · This version is no longer available'}
-            </p>
+          </span>
+          {attachment.kind === 'artifact' && artifactStatus && (
+            <span className="block text-muted-foreground">{artifactStatus}</span>
           )}
-          <div className="flex flex-wrap gap-1 mt-1">
-            {image && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="h-6 text-xs"
-                disabled={busy}
-                onClick={() => void run('preview')}
-              >
-                <ImageIcon className="h-3 w-3 mr-1" /> Preview image
-              </Button>
-            )}
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="h-6 text-xs"
-              disabled={busy || artifact?.available === false}
-              onClick={() => void run('download')}
-            >
-              <Download className="h-3 w-3 mr-1" />
-              {attachment.kind === 'artifact' ? 'View shared version' : 'Download'}
-            </Button>
-          </div>
-          {error && (
-            <p role="alert" className="text-destructive">
-              {error}
-            </p>
-          )}
-        </div>
-      </div>
+        </span>
+      </button>
+      {error && (
+        <p role="alert" className="px-2 pb-2 text-destructive">
+          {error}
+        </p>
+      )}
       <Dialog
         open={open}
         onOpenChange={(value) => {
@@ -216,6 +214,13 @@ function AttachmentCard({
             <p role="alert" className="text-sm text-destructive">
               {error}
             </p>
+          )}
+          {image && (
+            <DialogFooter>
+              <Button type="button" size="sm" disabled={busy} onClick={() => void run('download')}>
+                <Download aria-hidden="true" /> Download
+              </Button>
+            </DialogFooter>
           )}
         </DialogContent>
       </Dialog>

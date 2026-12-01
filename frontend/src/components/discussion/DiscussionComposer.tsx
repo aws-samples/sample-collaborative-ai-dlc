@@ -1,6 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { Paperclip, FileText, RotateCcw, X } from 'lucide-react';
+import { Paperclip, RotateCcw, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import {
   Dialog,
   DialogContent,
@@ -17,6 +23,7 @@ import {
 } from '@/services/discussions';
 import { uploadDiscussionFile } from '@/services/discussion-uploads';
 import { DiscussionInput } from './DiscussionInput';
+import { DiscussionAttachmentIcon } from './DiscussionAttachmentIcon';
 
 type InputProps = React.ComponentProps<typeof DiscussionInput>;
 interface Props extends Omit<InputProps, 'onSend'> {
@@ -41,6 +48,7 @@ export function DiscussionComposer({ scope, discussionId, onSend, ...inputProps 
   const [error, setError] = useState<string | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
+  const imageInput = useRef<HTMLInputElement>(null);
   const controllers = useRef(new Map<string, AbortController>());
   const alive = useRef(true);
   useEffect(() => {
@@ -197,110 +205,148 @@ export function DiscussionComposer({ scope, discussionId, onSend, ...inputProps 
         hasAttachments={files.some((entry) => entry.status === 'ready')}
         sendBlocked={files.length > 20 || files.some((entry) => entry.status !== 'ready')}
         attachmentControls={
-          <div className="px-3 pt-2 space-y-2">
-            <div className="flex flex-wrap gap-1">
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                disabled={inputProps.disabled || files.length >= 20}
-                onClick={() => fileInput.current?.click()}
-              >
-                <Paperclip className="h-3.5 w-3.5 mr-1" /> Attach files
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                disabled={inputProps.disabled || files.length >= 20}
-                onClick={() => setPickerOpen(true)}
-              >
-                <FileText className="h-3.5 w-3.5 mr-1" /> Share existing artifact
-              </Button>
-              <input
-                ref={fileInput}
-                type="file"
-                multiple
-                disabled={inputProps.disabled}
-                className="sr-only"
-                aria-label="Choose discussion files"
-                accept={Object.keys(ATTACHMENT_TYPES)
-                  .map((extension) => `.${extension}`)
-                  .join(',')}
-                onChange={(event) => {
-                  pick([...(event.target.files ?? [])]);
-                  event.target.value = '';
-                }}
-              />
-            </div>
-            <div className="max-h-48 overflow-y-auto space-y-2">
-              {files.map((entry) => (
-                <div
-                  key={entry.id}
-                  className="rounded-md border p-2 text-xs"
-                  aria-label={`Attachment ${entry.filename}`}
+          <>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="h-8 w-8 text-muted-foreground hover:text-foreground"
+                  disabled={inputProps.disabled || files.length >= 20}
+                  aria-label="Add attachment"
+                  title="Add attachment"
                 >
-                  <div className="flex items-start gap-2">
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate" title={entry.filename}>
-                        {entry.filename}
-                      </p>
-                      <p className="text-muted-foreground">
-                        {(entry.size / 1024).toFixed(1)} KiB
-                        {` · ${entry.mimeType}`}
-                        {entry.status === 'ready' && ' · Ready'}
-                      </p>
-                      {entry.status === 'uploading' && (
-                        <progress
-                          value={entry.progress}
-                          max={100}
-                          className="w-full"
-                          aria-label={`Uploading ${entry.filename}`}
-                        />
-                      )}
-                      {entry.error && (
-                        <p role="alert" className="text-destructive">
-                          {entry.error}
+                  <Paperclip className="h-4 w-4" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent side="top" align="start" sideOffset={8}>
+                <DropdownMenuItem onSelect={() => fileInput.current?.click()}>
+                  <DiscussionAttachmentIcon type="document" /> Documents
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => imageInput.current?.click()}>
+                  <DiscussionAttachmentIcon type="image" /> Images
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => setPickerOpen(true)}>
+                  <DiscussionAttachmentIcon type="artifact" /> Share existing artifact
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+            <input
+              ref={fileInput}
+              type="file"
+              multiple
+              disabled={inputProps.disabled}
+              hidden
+              aria-label="Choose discussion documents"
+              accept={Object.entries(ATTACHMENT_TYPES)
+                .filter(([, mimeType]) => !mimeType.startsWith('image/'))
+                .map(([extension]) => `.${extension}`)
+                .join(',')}
+              onChange={(event) => {
+                pick([...(event.target.files ?? [])]);
+                event.target.value = '';
+              }}
+            />
+            <input
+              ref={imageInput}
+              type="file"
+              multiple
+              disabled={inputProps.disabled}
+              hidden
+              aria-label="Choose discussion images"
+              accept={Object.entries(ATTACHMENT_TYPES)
+                .filter(([, mimeType]) => mimeType.startsWith('image/'))
+                .map(([extension]) => `.${extension}`)
+                .join(',')}
+              onChange={(event) => {
+                pick([...(event.target.files ?? [])]);
+                event.target.value = '';
+              }}
+            />
+          </>
+        }
+        attachmentPreview={
+          (files.length > 0 || error) && (
+            <div className="px-3 pt-2 space-y-2">
+              <div className="max-h-48 overflow-y-auto space-y-2">
+                {files.map((entry) => (
+                  <div
+                    key={entry.id}
+                    className="rounded-md border p-2 text-xs"
+                    aria-label={`Attachment ${entry.filename}`}
+                  >
+                    <div className="flex items-start gap-2">
+                      <DiscussionAttachmentIcon
+                        type={
+                          entry.attachment?.kind === 'artifact'
+                            ? 'artifact'
+                            : entry.mimeType.startsWith('image/')
+                              ? 'image'
+                              : 'document'
+                        }
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate" title={entry.filename}>
+                          {entry.filename}
                         </p>
+                        <p className="text-muted-foreground">
+                          {(entry.size / 1024).toFixed(1)} KiB
+                          {` · ${entry.mimeType}`}
+                          {entry.status === 'ready' && ' · Ready'}
+                        </p>
+                        {entry.status === 'uploading' && (
+                          <progress
+                            value={entry.progress}
+                            max={100}
+                            className="w-full"
+                            aria-label={`Uploading ${entry.filename}`}
+                          />
+                        )}
+                        {entry.error && (
+                          <p role="alert" className="text-destructive">
+                            {entry.error}
+                          </p>
+                        )}
+                      </div>
+                      {entry.status === 'failed' && entry.file && (
+                        <Button
+                          type="button"
+                          size="icon"
+                          variant="ghost"
+                          className="h-6 w-6"
+                          aria-label={`Retry ${entry.filename}`}
+                          onClick={() => void upload(entry)}
+                        >
+                          <RotateCcw className="h-3 w-3" />
+                        </Button>
                       )}
-                    </div>
-                    {entry.status === 'failed' && entry.file && (
                       <Button
                         type="button"
                         size="icon"
                         variant="ghost"
                         className="h-6 w-6"
-                        aria-label={`Retry ${entry.filename}`}
-                        onClick={() => void upload(entry)}
+                        aria-label={`${entry.status === 'uploading' ? 'Cancel' : 'Remove'} ${entry.filename}`}
+                        onClick={() => void remove(entry)}
                       >
-                        <RotateCcw className="h-3 w-3" />
+                        <X className="h-3 w-3" />
                       </Button>
-                    )}
-                    <Button
-                      type="button"
-                      size="icon"
-                      variant="ghost"
-                      className="h-6 w-6"
-                      aria-label={`${entry.status === 'uploading' ? 'Cancel' : 'Remove'} ${entry.filename}`}
-                      onClick={() => void remove(entry)}
-                    >
-                      <X className="h-3 w-3" />
-                    </Button>
+                    </div>
                   </div>
-                </div>
-              ))}
+                ))}
+              </div>
+              {files.length > 20 && (
+                <p role="alert" className="text-xs text-destructive">
+                  A message can reference at most 20 attachments. Remove some before sending.
+                </p>
+              )}
+              {error && (
+                <p role="alert" className="text-xs text-destructive">
+                  {error}
+                </p>
+              )}
             </div>
-            {files.length > 20 && (
-              <p role="alert" className="text-xs text-destructive">
-                A message can reference at most 20 attachments. Remove some before sending.
-              </p>
-            )}
-            {error && (
-              <p role="alert" className="text-xs text-destructive">
-                {error}
-              </p>
-            )}
-          </div>
+          )
         }
       />
       <ArtifactPicker

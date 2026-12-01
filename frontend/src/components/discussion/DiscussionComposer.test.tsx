@@ -38,6 +38,77 @@ beforeEach(() => {
 });
 
 describe('discussion composer files', () => {
+  it('supports tabbing from the attachment control to typing and sending', async () => {
+    const input = props();
+    render(<DiscussionComposer {...input} />);
+    const user = userEvent.setup();
+    await user.tab();
+    expect(screen.getByRole('button', { name: 'Add attachment' })).toHaveFocus();
+    await user.tab();
+    expect(screen.getByRole('textbox')).toHaveFocus();
+    await user.keyboard('Please review these files.');
+    await user.tab();
+    expect(screen.getByRole('button', { name: 'Send message' })).toHaveFocus();
+    await user.keyboard('{Enter}');
+    expect(input.onSend).toHaveBeenCalledWith('Please review these files.', [], []);
+  });
+
+  it('opens the document and image choosers from the attachment menu', async () => {
+    render(<DiscussionComposer {...props()} />);
+    const user = userEvent.setup();
+    const documents = screen.getByLabelText('Choose discussion documents');
+    const images = screen.getByLabelText('Choose discussion images');
+    const chooseDocuments = vi.spyOn(documents, 'click');
+    const chooseImages = vi.spyOn(images, 'click');
+
+    expect(screen.queryByRole('menuitem')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Add attachment' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Documents' }));
+    expect(chooseDocuments).toHaveBeenCalledOnce();
+    expect(documents.getAttribute('accept')).toContain('.pdf');
+    expect(documents.getAttribute('accept')).not.toContain('.png');
+    expect(screen.queryByRole('menuitem')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Add attachment' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Images' }));
+    expect(chooseImages).toHaveBeenCalledOnce();
+    expect(images.getAttribute('accept')).toContain('.png');
+    expect(images.getAttribute('accept')).not.toContain('.pdf');
+  });
+
+  it('opens the artifact picker from the attachment menu with the keyboard', async () => {
+    vi.mocked(discussionsService.listArtifacts).mockResolvedValue([
+      { artifactId: 'requirements', title: 'Requirements' },
+    ]);
+    render(<DiscussionComposer {...props()} />);
+    const user = userEvent.setup();
+    screen.getByRole('button', { name: 'Add attachment' }).focus();
+    await user.keyboard('{Enter}{End}{Enter}');
+    expect(await screen.findByRole('dialog', { name: 'Share existing artifact' })).toBeVisible();
+    expect(await screen.findByRole('option', { name: 'Requirements' })).toBeInTheDocument();
+    expect(discussionsService.listArtifacts).toHaveBeenCalledWith(scope, 'd1');
+  });
+
+  it('disables the attachment menu when the discussion is read-only', () => {
+    render(<DiscussionComposer {...props()} disabled />);
+    expect(screen.getByRole('button', { name: 'Add attachment' })).toBeDisabled();
+  });
+
+  it('uploads images selected through the image chooser', async () => {
+    const image = { ...attachment, filename: 'screen.png', mimeType: 'image/png' };
+    vi.mocked(uploadDiscussionFile).mockResolvedValue(image);
+    const input = props();
+    render(<DiscussionComposer {...input} />);
+    const user = userEvent.setup();
+    await user.upload(
+      screen.getByLabelText('Choose discussion images'),
+      new File(['image'], 'screen.png', { type: 'image/png' }),
+    );
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled());
+    await user.click(screen.getByRole('button', { name: 'Send message' }));
+    expect(input.onSend).toHaveBeenCalledWith('', [], [image]);
+  });
+
   it('sends an attachment-only message only after the immutable upload is ready', async () => {
     let finishUpload!: (file: DiscussionFile) => void;
     const pending = new Promise<DiscussionFile>((resolve) => {
@@ -48,7 +119,7 @@ describe('discussion composer files', () => {
     render(<DiscussionComposer {...input} />);
     const user = userEvent.setup();
     await user.upload(
-      screen.getByLabelText('Choose discussion files'),
+      screen.getByLabelText('Choose discussion documents'),
       new File(['spec'], 'spec.pdf', { type: 'application/pdf' }),
     );
     expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled();
@@ -65,7 +136,7 @@ describe('discussion composer files', () => {
     render(<DiscussionComposer {...props()} />);
     const user = userEvent.setup();
     await user.upload(
-      screen.getByLabelText('Choose discussion files'),
+      screen.getByLabelText('Choose discussion documents'),
       new File(['spec'], 'spec.pdf', { type: 'application/pdf' }),
     );
     expect(await screen.findByRole('alert')).toHaveTextContent('Network interrupted');
@@ -81,7 +152,7 @@ describe('discussion composer files', () => {
     render(<DiscussionComposer {...props()} />);
     const user = userEvent.setup();
     await user.upload(
-      screen.getByLabelText('Choose discussion files'),
+      screen.getByLabelText('Choose discussion documents'),
       new File(['spec'], 'spec.pdf', { type: 'application/pdf' }),
     );
     const call = vi.mocked(uploadDiscussionFile).mock.calls[0];
