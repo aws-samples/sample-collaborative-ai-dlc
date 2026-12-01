@@ -151,7 +151,7 @@ for publication, selection, and snapshot behavior.
 
 ### Source Control
 
-- **Repositories** — add or remove the repositories that agents check out. Multi-repository spaces are supported; at intent creation you can pick a base branch per repository. For CodeCommit, repositories come from the shared platform connection; a space created before the connection existed (or before a connection change) keeps working on its original role and moves to the current connection the next time an owner runs **Rebind and verify**.
+- **Repositories** — add or remove the repositories that agents check out. Multi-repository spaces are supported, up to 50 repositories per space; at intent creation you can pick a base branch per repository. For CodeCommit, repositories come from the shared platform connection; a space created before the connection existed (or before a connection change) keeps working on its original role and moves to the current connection the next time an owner runs **Rebind and verify**.
 - **PR strategy** — select whether the space inherits the platform delivery default or explicitly uses Intent PR / PR per unit.
 
 ### Trackers
