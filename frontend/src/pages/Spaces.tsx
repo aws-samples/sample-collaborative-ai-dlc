@@ -75,13 +75,6 @@ import {
   type ProjectSort,
 } from '@/hooks/useProjectSort';
 
-// Filter values the Space page understands (`/space/:id?filter=…`);
-// `needs-attention` covers questions, resumes, failures and stalled runs.
-const SPACE_FILTER = {
-  attention: 'needs-attention',
-  failed: 'failed',
-} as const;
-
 // min-h-6: the pill is a link, so it keeps a 24 px target.
 const pillClass =
   'relative z-10 inline-flex min-h-6 items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-0.5 text-2xs font-medium';
@@ -126,7 +119,7 @@ function SignalPill({
   );
 }
 
-function SpaceSignalPills({ projectId, signals }: { projectId: string; signals: SpaceSignals }) {
+function SpaceSignalPills({ signals }: { signals: SpaceSignals }) {
   if (!hasOpenWork(signals)) {
     return (
       <span className="text-muted-foreground" aria-label="No open work">
@@ -137,28 +130,19 @@ function SpaceSignalPills({ projectId, signals }: { projectId: string; signals: 
   return (
     <span className="inline-flex flex-wrap items-center gap-1.5">
       {signals.questions > 0 && (
-        <SignalPill
-          tone="waiting"
-          to={`/space/${projectId}?filter=${SPACE_FILTER.attention}`}
-          hint="Questions, reviews or resumes waiting for someone. Open the space filtered to them."
-        >
+        <SignalPill tone="waiting" hint="Questions, reviews or resumes waiting for someone.">
           {plural(signals.questions, 'question')}
         </SignalPill>
       )}
       {signals.failed > 0 && (
-        <SignalPill
-          tone="danger"
-          to={`/space/${projectId}?filter=${SPACE_FILTER.failed}`}
-          hint="Runs that stopped on an error. Open the space filtered to them."
-        >
+        <SignalPill tone="danger" hint="Runs that stopped on an error.">
           {plural(signals.failed, 'failed', 'failed')}
         </SignalPill>
       )}
       {signals.stalled > 0 && (
         <SignalPill
           tone="warning"
-          to={`/space/${projectId}?filter=${SPACE_FILTER.attention}`}
-          hint="Runs marked as running but with no recorded progress for over 30 minutes. Open the space filtered to them."
+          hint="Runs marked as running but with no recorded progress for over 30 minutes."
         >
           {plural(signals.stalled, 'stalled', 'stalled')}
         </SignalPill>
@@ -387,7 +371,7 @@ function spaceColumns(sortBy: ProjectSort, now: number): DataTableColumn<Dashboa
       id: 'status',
       header: 'Work status',
       width: '30%',
-      cell: (p) => <SpaceSignalPills projectId={p.id} signals={p.signals} />,
+      cell: (p) => <SpaceSignalPills signals={p.signals} />,
     },
     {
       id: 'repo',
@@ -715,7 +699,7 @@ export default function Spaces() {
 
                     {hasOpenWork(project.signals) && (
                       <div className="mb-2.5">
-                        <SpaceSignalPills projectId={project.id} signals={project.signals} />
+                        <SpaceSignalPills signals={project.signals} />
                       </div>
                     )}
 

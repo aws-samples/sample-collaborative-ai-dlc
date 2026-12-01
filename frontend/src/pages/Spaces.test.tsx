@@ -238,7 +238,7 @@ describe('Work status', () => {
     ]);
   const quiet = () => space('quiet', 'Quiet', [intent('s2', 'SUCCEEDED', hoursAgo(1))]);
 
-  it('splits each space signal into clickable pills and never counts a stalled run as live', () => {
+  it('splits each space signal into pills and never counts a stalled run as live', () => {
     rememberListView();
     fixtures.projects = [quiet(), platform(), retail()];
     renderSpaces();
@@ -251,26 +251,22 @@ describe('Work status', () => {
       'Quiet',
     ]);
     const retailRow = rows[1];
-    expect(within(retailRow).getByRole('link', { name: '1 question' })).toHaveAttribute(
-      'href',
-      '/space/retail?filter=needs-attention',
-    );
-    expect(within(retailRow).getByRole('link', { name: '1 failed' })).toHaveAttribute(
-      'href',
-      '/space/retail?filter=failed',
-    );
-    expect(within(retailRow).getByText('1 running')).toBeVisible();
-    // Stalled runs are attention too: the pill opens the same filter as questions.
-    expect(within(retailRow).getByRole('link', { name: '1 stalled' })).toHaveAttribute(
-      'href',
-      '/space/retail?filter=needs-attention',
-    );
+    for (const pill of ['1 question', '1 failed', '1 running', '1 stalled'])
+      expect(within(retailRow).getByText(pill)).toBeVisible();
     expect(within(retailRow).queryByText(/need attention/)).not.toBeInTheDocument();
-    expect(within(rows[2]).getByRole('link', { name: '1 question' })).toHaveAttribute(
-      'href',
-      '/space/platform?filter=needs-attention',
-    );
+    expect(within(rows[2]).getByText('1 question')).toBeVisible();
     expect(within(rows[3]).getByLabelText('No open work')).toBeInTheDocument();
+  });
+
+  it('does not make a pill a link to a filter the space page cannot apply', () => {
+    rememberListView();
+    fixtures.projects = [retail()];
+    renderSpaces();
+    const row = within(screen.getByRole('table', { name: 'Spaces' })).getAllByRole('row')[1];
+    for (const pill of ['1 question', '1 failed', '1 stalled'])
+      expect(within(row).queryByRole('link', { name: pill })).not.toBeInTheDocument();
+    for (const link of within(row).queryAllByRole('link'))
+      expect(link.getAttribute('href')).not.toContain('filter=');
   });
 });
 
