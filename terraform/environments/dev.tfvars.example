@@ -95,7 +95,8 @@ app_domain_aliases  = []
 acm_certificate_arn = ""
 route53_zone_id     = ""
 
-# CORS allowlist for the API and the artifacts bucket. The deployment's own
+# CORS allowlist for the API function responses and the artifacts bucket
+# (API Gateway preflight responses are not affected). The deployment's own
 # hostnames are always allowed. http://localhost:5173 (the frontend dev server,
 # see docs/getting-started/setup.md#local-frontend-development) is allowed by
 # default; set this to false on deployments that do not need it, which is

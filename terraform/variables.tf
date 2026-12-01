@@ -404,7 +404,7 @@ variable "app_domain_aliases" {
 }
 
 variable "cors_allow_localhost" {
-  description = "Include http://localhost:5173 in the CORS allowlist of the API and the artifacts bucket so the frontend dev server (npm run dev) can call a deployed stack. Defaults to true to keep existing deployments unchanged; false is recommended in production, where nothing needs local frontend development."
+  description = "Include http://localhost:5173 in the CORS allowlist of the API function responses and the artifacts bucket so the frontend dev server (npm run dev) can call a deployed stack. Defaults to true to keep existing deployments unchanged; false is recommended in production, where nothing needs local frontend development."
   type        = bool
   default     = true
 }
