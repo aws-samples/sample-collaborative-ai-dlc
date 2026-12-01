@@ -111,6 +111,12 @@ variable "lambda_vpc_scope" {
   }
 }
 
+variable "manage_api_gateway_account" {
+  description = "Manage the account-level API Gateway CloudWatch logging role (aws_api_gateway_account) and its IAM role. Set to false where the account owner already sets it, for example through an account baseline, so the deployment doesn't overwrite it. The REST and WebSocket stages' access logging needs the account-level role either way"
+  type        = bool
+  default     = true
+}
+
 variable "vpc_block_public_access_exclusion" {
   description = "Exclude the private subnets (bidirectional) and the NAT gateway subnets (egress-only) from account-level VPC Block Public Access. Required when the account enables Block Public Access in either mode: CloudFront VPC origins cannot reach the internal Yjs ALB otherwise, and in bidirectional mode the NAT gateways lose internet egress."
   type        = bool

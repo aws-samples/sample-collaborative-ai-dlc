@@ -16,6 +16,10 @@ skip_final_snapshot     = false
 # encryption. See docs/getting-started/prerequisites.md before supplying an ARN.
 kms_key_arn = ""
 
+# Set to false when something else (for example an account baseline) manages
+# the account-level API Gateway CloudWatch logging role.
+# manage_api_gateway_account = true
+
 # Controls which Lambda functions run in the VPC:
 # "required"      - only Lambdas that access private resources (default)
 # "public-egress" - required Lambdas plus integrations needing static NAT IPs

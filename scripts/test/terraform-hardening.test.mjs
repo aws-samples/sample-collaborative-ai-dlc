@@ -659,6 +659,39 @@ test('VPC Block Public Access exclusions are opt-in and scoped to the private an
   assert.match(example, /^vpc_block_public_access_exclusion = false$/m);
 });
 
+test('the account-level API Gateway CloudWatch role is managed by default and can be left to the account', () => {
+  assert.match(
+    read('terraform/variables.tf'),
+    /variable "manage_api_gateway_account" \{[^}]*type\s+= bool[^}]*default\s+= true/,
+  );
+
+  const rootMain = read('terraform/main.tf');
+  const managed = [
+    ['aws_iam_role', 'api_gateway_cloudwatch'],
+    ['aws_iam_role_policy_attachment', 'api_gateway_cloudwatch'],
+    ['aws_api_gateway_account', 'main'],
+  ];
+  for (const [type, name] of managed) {
+    const block = resourceBlocks(rootMain, type).find((resource) => resource.name === name);
+    assert.ok(block, `missing ${type} "${name}"`);
+    assert.match(block.body, /count\s+= var\.manage_api_gateway_account \? 1 : 0/);
+    // Existing deployments keep their state addresses, so their plans stay unchanged.
+    assert.match(
+      rootMain,
+      new RegExp(
+        `moved \\{\\s*from = ${type}\\.${name}\\s+to\\s+= ${type}\\.${name}\\[0\\]\\s*\\}`,
+      ),
+      `missing moved block for ${type}.${name}`,
+    );
+  }
+
+  // The REST stage's ordering reference must not index the absent account setting.
+  assert.match(
+    moduleBlock(rootMain, 'api'),
+    /api_gateway_account_id = var\.manage_api_gateway_account \? aws_api_gateway_account\.main\[0\]\.cloudwatch_role_arn : "account-managed"/,
+  );
+});
+
 test('runtime grant enforcement is a separate, engine-data-gated broker rollout flag', () => {
   const rootVariables = read('terraform/variables.tf');
   assert.match(rootVariables, /variable "enforce_runtime_grants"[\s\S]*?default\s+= false/);

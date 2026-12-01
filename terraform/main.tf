@@ -334,8 +334,12 @@ module "domain" {
 
 # Account-level API Gateway CloudWatch logging role.
 # This is a singleton per AWS account/region — both the REST API and WebSocket
-# API stages need it configured before they can enable access logging.
+# API stages need it configured before they can enable access logging. Set
+# manage_api_gateway_account = false where the account owner already manages
+# it, so the two don't overwrite each other's setting.
 resource "aws_iam_role" "api_gateway_cloudwatch" {
+  count = var.manage_api_gateway_account ? 1 : 0
+
   path                 = var.iam_role_path
   permissions_boundary = var.iam_permissions_boundary_arn == "" ? null : var.iam_permissions_boundary_arn
   name                 = "${var.project_name}-apigw-cw-${var.environment}"
@@ -351,12 +355,31 @@ resource "aws_iam_role" "api_gateway_cloudwatch" {
 }
 
 resource "aws_iam_role_policy_attachment" "api_gateway_cloudwatch" {
-  role       = aws_iam_role.api_gateway_cloudwatch.name
+  count = var.manage_api_gateway_account ? 1 : 0
+
+  role       = aws_iam_role.api_gateway_cloudwatch[0].name
   policy_arn = "arn:${local.partition}:iam::aws:policy/service-role/AmazonAPIGatewayPushToCloudWatchLogs"
 }
 
 resource "aws_api_gateway_account" "main" {
-  cloudwatch_role_arn = aws_iam_role.api_gateway_cloudwatch.arn
+  count = var.manage_api_gateway_account ? 1 : 0
+
+  cloudwatch_role_arn = aws_iam_role.api_gateway_cloudwatch[0].arn
+}
+
+moved {
+  from = aws_iam_role.api_gateway_cloudwatch
+  to   = aws_iam_role.api_gateway_cloudwatch[0]
+}
+
+moved {
+  from = aws_iam_role_policy_attachment.api_gateway_cloudwatch
+  to   = aws_iam_role_policy_attachment.api_gateway_cloudwatch[0]
+}
+
+moved {
+  from = aws_api_gateway_account.main
+  to   = aws_api_gateway_account.main[0]
 }
 
 # Networking
@@ -767,7 +790,7 @@ module "api" {
   # deprecated `.id`). The value itself is unused — the api module interpolates it
   # into the stage description to create an implicit dependency so the stage waits
   # for this account-level CloudWatch config (see modules/api/main.tf).
-  api_gateway_account_id = aws_api_gateway_account.main.cloudwatch_role_arn
+  api_gateway_account_id = var.manage_api_gateway_account ? aws_api_gateway_account.main[0].cloudwatch_role_arn : "account-managed"
 }
 
 # Real-time (WebSocket)

@@ -135,6 +135,7 @@ For managed installations, set the deployment name, AWS Region, application doma
 | [`kms_key_arn`](#kms_key_arn)                                                                 | Existing customer-managed encryption key for supported resources.                          |
 | [`lambda_vpc_scope`](#lambda_vpc_scope)                                                       | Choose which Lambda functions use the private VPC subnets.                                 |
 | [`lane_sync_policy`](#lane_sync_policy)                                                       | Initial default for when unit lanes receive intent-branch changes.                         |
+| [`manage_api_gateway_account`](#manage_api_gateway_account)                                   | Whether the deployment sets the account's API Gateway CloudWatch logging role.             |
 | [`mcp_gateway_custom_targets`](#mcp_gateway_custom_targets)                                   | Customer MCP endpoints, credentials, and space/stage/tool allow rules.                     |
 | [`neptune_apply_immediately`](#neptune_apply_immediately)                                     | Apply a Neptune resize now or at the maintenance window.                                   |
 | [`neptune_instance_class`](#neptune_instance_class)                                           | Capacity of the single Neptune database instance.                                          |
@@ -1776,6 +1777,14 @@ Example: `iam_role_path = "/org/aidlc/"`. Choose this at installation when your 
 `""` attaches no permissions boundary. An IAM managed-policy ARN attaches that existing boundary to the roles the deployment creates. A boundary limits what role policies can grant; it grants nothing by itself. It must allow the service actions this deployment needs, including any enabled Gateway features.
 
 Example: `iam_permissions_boundary_arn = "arn:aws:iam::111122223333:policy/aidlc-boundary"`. Terraform does not create the policy or validate that its contents permit a working deployment.
+
+#### `manage_api_gateway_account`
+
+**Type:** bool. **Default:** `true`.
+
+API Gateway's CloudWatch logging role is a single setting per account and Region. `true` sets it to a role the deployment creates, which the REST and WebSocket stages' access logging needs. If something else already manages that setting, for example an account baseline applied to every account in an organization, the two overwrite each other and each shows drift. `false` creates neither the account setting nor its IAM role.
+
+Example: `manage_api_gateway_account = false`. The account must already have a CloudWatch logging role set for API Gateway in the deployment Region, or creating the stages with access logging fails.
 
 ### Gateway and runtime access
 
