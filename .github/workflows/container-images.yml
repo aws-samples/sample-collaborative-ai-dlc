@@ -29,7 +29,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: container-images-${{ github.ref }}
+  # A new push to a pull request cancels the run of the previous push.
+  # Pushes to main, schedules and manual runs get a group of their own, so
+  # a later run neither cancels them nor replaces them while pending.
+  group: container-images-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 env:
