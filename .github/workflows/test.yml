@@ -4,7 +4,6 @@ on:
   push:
     branches:
       - main
-      - aidlc-v2
   pull_request:
   workflow_dispatch:
 
@@ -12,12 +11,16 @@ permissions:
   contents: read
 
 concurrency:
-  group: test-${{ github.workflow }}-${{ github.ref }}
+  # A new push to a pull request cancels the run of the previous push.
+  # Pushes to main, schedules and manual runs get a group of their own, so
+  # a later run neither cancels them nor replaces them while pending.
+  group: test-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
