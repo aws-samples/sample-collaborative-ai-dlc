@@ -106,6 +106,9 @@ jobs:
       - name: Test Neptune egress stays inside the VPC
         run: terraform test -filter=tests/neptune-egress.tftest.hcl
 
+      - name: Test the CORS allowlist and the local frontend origin toggle (mock providers)
+        run: terraform test -filter=tests/cors-origins.tftest.hcl
+
       - name: Verify SSO plan output privacy
         run: node --test ../scripts/test/terraform-sso-privacy.test.mjs
 
