@@ -431,7 +431,7 @@ Dev check, after a plan with the variable on, the review of the plan, and `--pha
   - **Card.** It looks and behaves as before. It sends and reads its settings inside the methodology, and it puts the paths of a refused save, which now start with `settings.`, into the words of the form as before.
   - **Request log.** It leaves `nativeMethodology` out, as it left `aidlcSource` out (D66).
   - **No migration** (D97). The former field was never on `main`. A space in dev that saved a source with the earlier build keeps a property `aidlc_source` that nothing reads, and it reports the default until the setting is saved again.
-  - **Checks.** `npx vitest run --project=shared --project=projects`, the frontend suite and the frontend build passed. The dev check is open again.
+  - **Checks.** `npx vitest run --project=shared --project=projects`, the frontend suite and the frontend build passed. The dev check was open again until the plan owner repeated it on 2026-12-01.
 
 Acceptance criteria:
 
@@ -447,11 +447,11 @@ Acceptance criteria:
 - [x] The setting names plugin sources under the rules of the source: at most 20, in the order given, the same reference once. Added by D58.
 - [x] A refused save writes nothing, not even the other fields of the same request. Added by PR 4.
 - [x] The space list, a v1 space and a save that does not send the setting are as before. The existing tests of the projects Lambda and of the space settings pass unmodified. Added by PR 4 for the rule "flag off means no change"; the one change with the flag off is the new field on the space detail response (D64).
-- [ ] Dev check: with the flag enabled, the General tab of the space settings shows the card. A source and a plugin can be saved and are still there after a reload. A member who is not an Owner sees them and cannot change them. With the flag removed, the card is gone. Open again since the nesting of 2026-12-01: the card looks as before, but it saves and loads through `nativeMethodology`. First done by the plan owner on 2026-11-30, with the build that had `aidlcSource`. The screenshots in pull request #950 show the card for an unset space, a plugin by URL, the repository list of a connected provider, and a saved source with a plugin. The steps are at the end of this section.
+- [x] Dev check: with the flag enabled, the General tab of the space settings shows the card. A source and a plugin can be saved and are still there after a reload. A member who is not an Owner sees them and cannot change them. With the flag removed, the card is gone. Done by the plan owner on 2026-12-01, after the nesting, with the top of the stack deployed to dev: by the plan owner's report, every step at the end of this section showed what it should. The card looks as before, and it saves and loads through `nativeMethodology`. First done on 2026-11-30, with the build that had `aidlcSource`. The screenshots in pull request #950 are from that first check and show the card for an unset space, a plugin by URL, the repository list of a connected provider, and a saved source with a plugin. The steps are at the end of this section.
 
 Verify: `npx vitest run --project=shared --project=projects`, `npm --prefix frontend test`, `npm --prefix frontend run build`. In dev, set the flag and open the space settings.
 
-Testing steps for the dev check, which is the check left to the plan owner (D73). Run them from the repository root, in a shell with AWS credentials for dev. The session that nested the setting has no access to dev, so none of these steps ran there. The tests named above cover the same paths without a deployment.
+Testing steps for the dev check, which is the check left to the plan owner (D73). Run them from the repository root, in a shell with AWS credentials for dev. The session that nested the setting has no access to dev, so the plan owner ran them, on 2026-12-01 with the top of the stack deployed, and reported that every step showed what it should. The tests named above cover the same paths without a deployment.
 
 1. **Deploy** the top of the stack, which contains this PR. Deploying `feat/native-aidlc-source` itself would take the image of PRs 5 and 6 away from dev.
 
