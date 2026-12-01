@@ -1,10 +1,10 @@
 # Native execution: PR plan
 
-Agreed on 2026-11-26. This document is the single source of truth for the native execution work. Names of fields, error codes, commands, files and branches are proposals; a PR may change them.
+Agreed on 2026-11-26. Rewritten on 2026-12-01 around a methodology adapter, which has a section of its own below. This document is the single source of truth for the native execution work. Names of fields, error codes, commands, files and branches are proposals; a PR may change them.
 
 ## Goal
 
-A member runs an intent with the AI-DLC methodology itself ("native") instead of the platform's stage engine. Native reuses the existing runtime image, credential chain, orchestrator, gates, graph and UI. The work lands as small, stacked PRs on `main`, hidden behind a runtime flag until it is ready. The target is near feature parity with platform intents.
+A member runs an intent with a methodology's own tooling ("native") instead of the platform's stage engine. The first methodology, and the only one this plan builds, is AI-DLC. Native reuses the existing runtime image, credential chain, orchestrator, gates, graph and UI. What is specific to a methodology sits behind one adapter, so that another methodology can be added later without a change to the orchestrator or the frontend (D83). The work lands as small, stacked PRs on `main`, hidden behind a runtime flag until it is ready. The target is near feature parity with platform intents.
 
 ## How this document is used
 
@@ -16,47 +16,51 @@ A member runs an intent with the AI-DLC methodology itself ("native") instead of
 
 ## Terms
 
-| Term               | Meaning                                                                                                                                     |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| Platform intent    | Today's v2 intent. Unchanged by this plan.                                                                                                  |
-| Native intent      | An intent with `engine: "native"`.                                                                                                          |
-| Workspace          | The native intent's directory on EFS. It holds the repository checkouts and the CLI's conversation store.                                   |
-| Turn               | One run of the coding CLI in the workspace. It ends when AI-DLC waits for a human, reports completion, or fails.                            |
-| AI-DLC source      | The Git repository and ref a space takes AI-DLC from.                                                                                       |
-| Primary repository | The repository that holds AI-DLC's framework files and records. AI-DLC runs from its root.                                                  |
-| Flag               | The SSM parameter `/<project>/<env>/native-execution`, of type `String`. `enabled` switches native on; anything else, or no parameter, off. |
+| Term                | Meaning                                                                                                                                                                                                                                           |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Platform intent     | Today's v2 intent. Unchanged by this plan.                                                                                                                                                                                                        |
+| Native intent       | An intent with `engine: "native"`.                                                                                                                                                                                                                |
+| Methodology         | A way of working that brings its own tooling for a coding CLI: instructions, commands and records. AI-DLC is the only one for now.                                                                                                                |
+| Host                | Everything in native execution that knows no methodology: the flag, the draft, the workspace, the sandbox scope, the checkout, the credentials, the run of the CLI, the orchestrator loop, the gates, the stage rows, the graph and the delivery. |
+| Adapter             | The one module that knows a methodology: how it is installed and updated, what a turn runs, how the end of a turn is read, and where its progress, its documents and its finished units are found.                                                |
+| Workspace           | The native intent's directory on EFS. It holds the repository checkouts and the CLI's conversation store.                                                                                                                                         |
+| Turn                | One run of the coding CLI in the workspace. It ends when the methodology waits for a human, reports completion, or fails. The adapter reads which of these happened (D87).                                                                        |
+| Methodology setting | The space setting `nativeMethodology`: the id of the space's methodology and the settings that its adapter defines (D84).                                                                                                                         |
+| AI-DLC source       | The settings of the AI-DLC adapter: the Git repository and ref a space takes AI-DLC from.                                                                                                                                                         |
+| Primary repository  | The repository the member picks for the methodology to work from. For AI-DLC it holds the framework files and records, and AI-DLC runs from its root.                                                                                             |
+| Flag                | The SSM parameter `/<project>/<env>/native-execution`, of type `String`. `enabled` switches native on; anything else, or no parameter, off.                                                                                                       |
 
 ## Decisions this plan is built on
 
-All confirmed by the plan owner on 2026-11-26.
+All confirmed by the plan owner on 2026-11-26. D4 to D7, D9, D10, D12 and D14 were changed or reworded on 2026-12-01 with the methodology adapter; each row says how.
 
-| #   | Decision                                                                                                                                                                                                                                                            |
-| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| D1  | Small PRs into `main`, hidden behind a flag. Reuse the runtime image, credential chain and UI. No separate control plane.                                                                                                                                           |
-| D2  | One shared EFS mount. The harness sandbox isolates workspaces from each other.                                                                                                                                                                                      |
-| D3  | The flag is a runtime platform setting in SSM, like `stage-skipping`. Terraform has one variable, for the storage only.                                                                                                                                             |
-| D4  | The AI-DLC source is a space setting. Unset means upstream `awslabs/aidlc-workflows` at its newest stable release tag.                                                                                                                                              |
-| D5  | The source may be any Git repository on any connected provider, private ones included, through the existing connections.                                                                                                                                            |
-| D6  | One install path for every source: clone at the ref, run the repository's own packaging script, copy the result into the workspace. No dependency on published releases.                                                                                            |
-| D7  | An intent keeps the AI-DLC commit it started with. Updating is an explicit member action, and that action is in the first release.                                                                                                                                  |
-| D8  | Claude Code first. Codex, OpenCode and Kiro follow as one PR each.                                                                                                                                                                                                  |
-| D9  | No push per turn. With the PR strategy `intent-pr`, commit, push and pull request happen once, at the end. With `pr-per-unit`, each finished unit is also committed, pushed and given its pull request. Changed by D33; it was "once, at the end" for every intent. |
-| D10 | AI-DLC's records live inside the primary repository. The commit contains everything Git does not ignore, AI-DLC's framework files included.                                                                                                                         |
-| D11 | An intent may have several repositories. The member picks the primary one.                                                                                                                                                                                          |
-| D12 | AI-DLC's stages are written into the existing stage rows. The plan the UI joins them against comes from AI-DLC's state file.                                                                                                                                        |
-| D13 | Stage rows for native are display only, have one writer, and can be rebuilt from the file. Stage actions (rewind, revise, recompose and similar) are refused in the first release.                                                                                  |
-| D14 | No check of the AI-DLC version or identity anywhere. An unknown format degrades to a simpler view; it never blocks a turn.                                                                                                                                          |
-| D15 | Near feature parity with platform intents is the target. Attachments and tracker-issue import apply to native intents.                                                                                                                                              |
-| D16 | A space's custom MCP servers apply to native turns.                                                                                                                                                                                                                 |
-| D17 | A workspace lives until its intent is deleted.                                                                                                                                                                                                                      |
-| D18 | Output and usage per stage come after the release. Postponed work is tracked under "Open topics".                                                                                                                                                                   |
-| D19 | The PRs are stacked: one branch per PR, named `feat/native-<description>`, each based on the branch of the PR before it. Rebase onto `main` before working. One checkout, no worktrees.                                                                             |
-| D20 | Dev is deployed only through `scripts/deploy-terraform.sh dev` and `scripts/deploy-frontend.sh dev`.                                                                                                                                                                |
+| #   | Decision                                                                                                                                                                                                                                                                                                                                                                          |
+| --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| D1  | Small PRs into `main`, hidden behind a flag. Reuse the runtime image, credential chain and UI. No separate control plane.                                                                                                                                                                                                                                                         |
+| D2  | One shared EFS mount. The harness sandbox isolates workspaces from each other.                                                                                                                                                                                                                                                                                                    |
+| D3  | The flag is a runtime platform setting in SSM, like `stage-skipping`. Terraform has one variable, for the storage only.                                                                                                                                                                                                                                                           |
+| D4  | The methodology of a space's native intents is a space setting, and the setting holds that methodology's own settings (D84). For AI-DLC these are the AI-DLC source. Unset means AI-DLC from upstream `awslabs/aidlc-workflows` at its newest stable release tag. Changed by D84; it was a setting for the AI-DLC source alone.                                                   |
+| D5  | The AI-DLC source may be any Git repository on any connected provider, private ones included, through the existing connections. A rule of the AI-DLC adapter since D83.                                                                                                                                                                                                           |
+| D6  | One install path for every AI-DLC source: clone at the ref, run the repository's own packaging script, copy the result into the workspace. No dependency on published releases. A rule of the AI-DLC adapter since D83; the host runs the steps (D86).                                                                                                                            |
+| D7  | An intent keeps the methodology and the version it started with; for AI-DLC the version is the commit. Updating the version is an explicit member action, and that action is in the first release. Widened by D85; it named the AI-DLC commit only.                                                                                                                               |
+| D8  | Claude Code first. Codex, OpenCode and Kiro follow as one PR each.                                                                                                                                                                                                                                                                                                                |
+| D9  | No push per turn. With the PR strategy `intent-pr`, commit, push and pull request happen once, at the end. With `pr-per-unit`, each finished unit is also committed, pushed and given its pull request. Changed by D33; it was "once, at the end" for every intent. Since D89, commits that the CLI or the methodology makes locally are allowed and are delivered with the rest. |
+| D10 | AI-DLC's records live inside the primary repository; since D83 this is a rule of the AI-DLC adapter. The commit contains everything Git does not ignore, AI-DLC's framework files included.                                                                                                                                                                                       |
+| D11 | An intent may have several repositories. The member picks the primary one.                                                                                                                                                                                                                                                                                                        |
+| D12 | The methodology's stages are written into the existing stage rows. The plan the UI joins them against comes from the progress the adapter reports (D88); the AI-DLC adapter reads it from AI-DLC's state file. Reworded with D88; it named AI-DLC's state file as the source.                                                                                                     |
+| D13 | Stage rows for native are display only, have one writer, and can be rebuilt from the file. Stage actions (rewind, revise, recompose and similar) are refused in the first release.                                                                                                                                                                                                |
+| D14 | No check of the methodology's version or identity anywhere. An unknown format degrades to a simpler view; it never blocks a turn. It never counts as completion either: a turn whose end the adapter cannot read is `needs-attention`, not `done` (D87).                                                                                                                          |
+| D15 | Near feature parity with platform intents is the target. Attachments and tracker-issue import apply to native intents.                                                                                                                                                                                                                                                            |
+| D16 | A space's custom MCP servers apply to native turns.                                                                                                                                                                                                                                                                                                                               |
+| D17 | A workspace lives until its intent is deleted.                                                                                                                                                                                                                                                                                                                                    |
+| D18 | Output and usage per stage come after the release. Postponed work is tracked under "Open topics".                                                                                                                                                                                                                                                                                 |
+| D19 | The PRs are stacked: one branch per PR, named `feat/native-<description>`, each based on the branch of the PR before it. Rebase onto `main` before working. One checkout, no worktrees.                                                                                                                                                                                           |
+| D20 | Dev is deployed only through `scripts/deploy-terraform.sh dev` and `scripts/deploy-frontend.sh dev`.                                                                                                                                                                                                                                                                              |
 
 Three consequences worth knowing before starting:
 
 - **Sandbox always on for native.** D2 only isolates if every native process runs in the sandbox, whatever the Admin sandbox setting says.
-- **Source code from the AI-DLC source runs in the runtime.** D6 executes the source's packaging script. It runs in the same sandbox as the CLI.
+- **A methodology's code runs in the runtime.** An install executes code from outside the platform: for AI-DLC, D6 runs the source's packaging script. It runs in the same sandbox as the CLI.
 - **The commit is the version.** With D6 there is no release-signature check. The intent records the exact commit instead.
 
 ### Decisions taken in the PRs
@@ -80,21 +84,87 @@ Settled when a PR started, on the date given. "Plan owner" means the plan owner 
 | D33 | 1   | Native intents honour the space's PR strategy. With `pr-per-unit`, a unit that AI-DLC has finished is committed and pushed and gets its pull request, without waiting for the end of the intent. There is still no push per turn. This changes D9 and takes the pull request per unit out of T5. | Plan owner |
 | D34 | 1   | The delivery per unit is built as PR 18, right after the delivery at the end. The former PRs 18 to 22 are now 19 to 23. Their branch names stay.                                                                                                                                                 | Proposed   |
 
+## Methodology adapter
+
+Added on 2026-12-01. A review of PR 1 asked whether the design allows another methodology than AI-DLC. Until then the plan spread what it knows about AI-DLC over the runtime commands, the orchestrator loop, the stage sync and the delivery. It now keeps that knowledge in one place, the adapter. Only the AI-DLC adapter is built; a second methodology is not planned (T41).
+
+A native intent is the result of three choices that do not depend on each other:
+
+| Choice         | Made                     | Stored                                                                               |
+| -------------- | ------------------------ | ------------------------------------------------------------------------------------ |
+| Execution mode | On the New Intent page   | `engine: "native"` on the intent (PR 1)                                              |
+| Methodology    | In the space settings    | `nativeMethodology.id` on the space (PR 4), recorded on the intent by prepare (PR 8) |
+| Coding CLI     | On the native draft page | `cli` and its model on the intent (PR 2)                                             |
+
+The work is divided between the host and the adapter:
+
+| The host keeps                                                       | The adapter takes over                                                                           |
+| -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| Flag, draft, workspace storage, sandbox scope, checkout, credentials | The rules of its settings; install, update and plugins                                           |
+| The run of the coding CLI, usage, MCP servers                        | Where a turn runs, and what the CLI is given for a start, an answer, a resume and a continuation |
+| The orchestrator loop, gates, durable steps, cancel                  | Reading the end of a turn: a question, an approval, completion                                   |
+| Stage rows and the graph writer                                      | Progress and documents, read from the methodology's own files                                    |
+| Commit, push and pull request                                        | Which unit is finished, and the commit that holds it                                             |
+
+What the host asks an adapter, and the PR that builds each answer for AI-DLC:
+
+| Question                                   | The adapter's answer                                                                                   | PR        |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------ | --------- |
+| What may a space set?                      | Rules that check, store and describe its settings                                                      | 4         |
+| How is it installed and updated?           | What to fetch, what to run inside the workspace scope, what to copy, and what the installed version is | 8, 20     |
+| Where does a turn run?                     | A directory in the workspace                                                                           | 9, 19     |
+| What does a turn run?                      | What the CLI is given, and whether it continues the conversation or starts a new one                   | 9, 11, 12 |
+| How did the turn end?                      | One of the five results below, with the question or approval to show                                   | 9, 11, 13 |
+| How far is the work?                       | A tree of phases and stages with their states                                                          | 15        |
+| Which documents were written?              | Paths with artifact types                                                                              | 16        |
+| Which unit is finished?                    | A checkpoint: the unit, the repository and the commit                                                  | 18        |
+| How does it learn of further repositories? | A step the host runs at prepare                                                                        | 19        |
+
+A turn ends with one of five results (D87):
+
+| Result            | Meaning                                                                             | What the loop does                             |
+| ----------------- | ----------------------------------------------------------------------------------- | ---------------------------------------------- |
+| `waiting`         | The methodology needs a member: a question, or an approval it requires.             | Opens a gate. The answer starts the next turn. |
+| `continue`        | The CLI stopped, no member is needed, and the methodology's records show work left. | Starts the next turn, up to a limit.           |
+| `done`            | The methodology's own records say the work is complete.                             | Ends the intent as succeeded and delivers.     |
+| `failed`          | The CLI or the runtime failed.                                                      | Ends the intent as failed. Resume works.       |
+| `needs-attention` | The adapter cannot tell which of the above happened.                                | Stops and leaves the intent to a member.       |
+
+Decisions taken with this section, on 2026-12-01. Their numbers go on after D82, and the topics they add after T40. Those were the last ones of PR 6, the top of the stack on that day.
+
+| #   | Decision                                                                                                                                                                                                                                                                                                                                                                                                                                                            | Source     |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
+| D83 | Native execution is split into a host, which knows no methodology, and one adapter per methodology. What is specific to AI-DLC lives in the AI-DLC adapter and in the rules of its settings, and nowhere else: the orchestrator, the Lambdas and the frontend name no file, state or command of AI-DLC. This makes other methodologies possible later. Only the AI-DLC adapter is built.                                                                            | Plan owner |
+| D84 | The methodology is chosen per space, in the setting `nativeMethodology` with `id` and `settings`. `settings` belongs to the adapter that `id` names; for `aidlc` it is the AI-DLC source. A space that set nothing has `aidlc` with its default, and an unknown id is refused. The property of the space is `native_methodology`, and a refused save is 400 `native_methodology_setting_invalid`. PR 4 builds it; before, the setting was `aidlcSource` on its own. | Plan owner |
+| D85 | An intent records its methodology and the installed version at prepare and keeps both (D7). A later change of the space setting does not reach it, and the update of PR 20 stays within the intent's methodology.                                                                                                                                                                                                                                                   | Proposed   |
+| D86 | Install and update are divided. The host keeps what guards the platform: it resolves the setting, fetches with a brokered credential, runs every step inside the workspace scope, keeps the cache and writes the record on the intent. The adapter says what to fetch, what to run, what to copy and what the version is. D5 and D6 are the AI-DLC adapter's answers.                                                                                               | Proposed   |
+| D87 | A turn ends with `waiting`, `continue`, `done`, `failed` or `needs-attention`. When the CLI has exited, the adapter reads the result from the methodology's own records. `done` needs evidence of completion from those records, and an end the adapter cannot read is `needs-attention`. The adapter also says for each turn whether it continues the conversation or starts a new one: a new conversation is a normal way to run a turn, not only a fallback.     | Proposed   |
+| D88 | Progress and documents reach the host in neutral shapes: a tree of phases and stages with states, and a list of paths with artifact types. The host writes stage rows and ingests artifacts from those. The mapping from AI-DLC's state file and document paths belongs to the AI-DLC adapter.                                                                                                                                                                      | Proposed   |
+| D89 | Local commits in a workspace are allowed, whether the CLI, the methodology or the engine makes them. Prepare records the commit each repository starts on. Delivery covers everything since that commit: the local commits and what is not committed. "No changes" means neither. Only the engine pushes (D9).                                                                                                                                                      | Proposed   |
+| D90 | A finished unit reaches the host as a checkpoint: the unit, the repository and the commit that holds it. Delivery per unit (PR 18) pushes checkpoints, so what a unit delivers does not depend on what later turns leave in the working tree.                                                                                                                                                                                                                       | Proposed   |
+| D91 | An adapter is one module of plain functions in `lambda/agentcore/`, with the rules of its settings in `lambda/shared/`. There is no registry, and nothing is loaded at run time. A function is added when a PR needs it for AI-DLC, not before. The contract is drawn from one methodology, so it may change when a second one comes (T41).                                                                                                                         | Proposed   |
+| D92 | The names stay as they are: the mount `/mnt/aidlc`, the access point root `/aidlc`, the cache directory `aidlc-cache`, the conversation store `.aidlc`, the label "Native AI-DLC" and the branch names. They carry the product's name, or name the one methodology there is (T42, T43).                                                                                                                                                                             | Proposed   |
+| D93 | PRs 1 to 6 keep their code, except PR 4, whose setting is nested now (D84). The plan is rewritten on PR 1's branch, and the stack is rebased on it.                                                                                                                                                                                                                                                                                                                 | Plan owner |
+| D94 | For this change: a rebase of the stack onto `main`, a commit of the plan on PR 1's branch and of the nested setting on PR 4's, a force-push with lease of all six branches, and new texts for the pull requests #910 and #950.                                                                                                                                                                                                                                      | Plan owner |
+
 ## Workspace layout
 
 ```text
 /mnt/aidlc/                                  EFS mount on the runtime
   spaces/<projectId>/
-    aidlc-cache/<commit>/                    packaged AI-DLC, per source commit
+    aidlc-cache/<commit>/                    the AI-DLC adapter's cache: packaged AI-DLC, per source commit
     intents/<intentId>/                      the workspace, same layout as /mnt/workspace today
       .aidlc/                                CLI conversation store; never committed
       <owner>/<repo>/                        repository checkouts; one is primary
 ```
 
+The layout belongs to the host. An adapter gets one cache directory per space, outside every workspace; `aidlc-cache` is the AI-DLC adapter's. The names stay as they are (D92).
+
 ## Rules for every PR
 
 - **Flag off means no change.** Each PR has a criterion that proves platform intents behave as before.
-- **No new tables, queues or Lambdas.** New code is runtime commands, one orchestrator module and shared helpers.
+- **No new tables, queues or Lambdas.** New code is runtime commands, one orchestrator module, one adapter module and shared helpers.
+- **Methodology knowledge stays in the adapter.** The orchestrator, the Lambdas and the frontend name no file, state or command of a methodology; they work with what the adapter reports (D83). A PR that needs something from AI-DLC adds it to the AI-DLC adapter.
 - **Durable steps.** Native adds new step names prefixed `native-`. Existing names and their order stay untouched.
 - **Authorization.** Every new route and command gets a test for denied access as well as success.
 - **Branch code is reference material.** Nothing is copied from `feat/native-aidlc-execution` without review. The modules worth reading are named per PR.
@@ -145,36 +215,36 @@ One PR is worked on at a time, in the order of the sequence table. The checkout 
 
 ## Sequence
 
-| #   | PR                                       | Branch                             | Area               | Depends on |
-| --- | ---------------------------------------- | ---------------------------------- | ------------------ | ---------- |
-|     | **A. Hidden foundations**                |                                    |                    |            |
-| 1   | Flag and `engine` on intents             | `feat/native-flag-and-engine`      | backend            |            |
-| 2   | New Intent choice and the native draft   | `feat/native-new-intent-choice`    | frontend           | 1          |
-| 3   | Workspace storage and runtime capability | `feat/native-workspace-storage`    | Terraform, runtime |            |
-| 4   | AI-DLC source per space                  | `feat/native-aidlc-source`         | backend, frontend  | 1          |
-|     | **B. Runtime building blocks**           |                                    |                    |            |
-| 5   | Bun version in the image                 | `feat/native-bun-version`          | image              |            |
-| 6   | Sandbox scope for a workspace            | `feat/native-sandbox-scope`        | runtime            | 3          |
-| 7   | Prepare: directory and checkout          | `feat/native-prepare-workspace`    | runtime            | 3          |
-| 8   | Install AI-DLC into the workspace        | `feat/native-install-aidlc`        | runtime            | 4, 5, 6, 7 |
-| 9   | Turn with Claude Code                    | `feat/native-claude-turn`          | runtime            | 6, 8       |
-|     | **C. First end-to-end run in dev**       |                                    |                    |            |
-| 10  | Intent page for a native intent          | `feat/native-intent-page`          | frontend           | 2          |
-| 11  | Orchestrator loop: start, answer, finish | `feat/native-orchestrator-loop`    | orchestrator       | 9, 10      |
-| 12  | Resume after a failed turn               | `feat/native-resume-failed-turn`   | backend            | 11         |
-|     | **D. Full experience**                   |                                    |                    |            |
-| 13  | Structured questions from question files | `feat/native-structured-questions` | runtime, backend   | 11         |
-| 14  | Stage actions refused for native         | `feat/native-refuse-stage-actions` | backend, frontend  | 11         |
-| 15  | Stage sync: plan and stage rows          | `feat/native-stage-sync`           | all                | 14         |
-| 16  | Artifacts and graph                      | `feat/native-artifacts-graph`      | runtime            | 11         |
-| 17  | Delivery at the end                      | `feat/native-delivery`             | runtime, backend   | 11         |
-| 18  | Delivery per unit                        | `feat/native-delivery-per-unit`    | all                | 15, 17     |
-| 19  | Several repositories with a primary      | `feat/native-multi-repo`           | all                | 17         |
-| 20  | Update AI-DLC on a running intent        | `feat/native-update-aidlc`         | all                | 11         |
-|     | **E. Release**                           |                                    |                    |            |
-| 21  | Managed environments                     | `feat/native-managed-environments` | environments       | 3, 11      |
-| 22  | Cleanup on deletion                      | `feat/native-cleanup-on-deletion`  | backend, runtime   | 11         |
-| 23  | Admin switch and documentation           | `feat/native-admin-switch`         | frontend, docs     | all above  |
+| #   | PR                                         | Branch                             | Area               | Depends on |
+| --- | ------------------------------------------ | ---------------------------------- | ------------------ | ---------- |
+|     | **A. Hidden foundations**                  |                                    |                    |            |
+| 1   | Flag and `engine` on intents               | `feat/native-flag-and-engine`      | backend            |            |
+| 2   | New Intent choice and the native draft     | `feat/native-new-intent-choice`    | frontend           | 1          |
+| 3   | Workspace storage and runtime capability   | `feat/native-workspace-storage`    | Terraform, runtime |            |
+| 4   | Methodology setting per space              | `feat/native-aidlc-source`         | backend, frontend  | 1          |
+|     | **B. Runtime building blocks**             |                                    |                    |            |
+| 5   | Bun version in the image                   | `feat/native-bun-version`          | image              |            |
+| 6   | Sandbox scope for a workspace              | `feat/native-sandbox-scope`        | runtime            | 3          |
+| 7   | Prepare: directory and checkout            | `feat/native-prepare-workspace`    | runtime            | 3          |
+| 8   | Install the methodology into the workspace | `feat/native-install-aidlc`        | runtime            | 4, 5, 6, 7 |
+| 9   | Turn with Claude Code                      | `feat/native-claude-turn`          | runtime            | 6, 8       |
+|     | **C. First end-to-end run in dev**         |                                    |                    |            |
+| 10  | Intent page for a native intent            | `feat/native-intent-page`          | frontend           | 2          |
+| 11  | Orchestrator loop: start, answer, finish   | `feat/native-orchestrator-loop`    | orchestrator       | 9, 10      |
+| 12  | Resume after a failed turn                 | `feat/native-resume-failed-turn`   | backend            | 11         |
+|     | **D. Full experience**                     |                                    |                    |            |
+| 13  | Structured questions from question files   | `feat/native-structured-questions` | runtime, backend   | 11         |
+| 14  | Stage actions refused for native           | `feat/native-refuse-stage-actions` | backend, frontend  | 11         |
+| 15  | Stage sync: plan and stage rows            | `feat/native-stage-sync`           | all                | 14         |
+| 16  | Artifacts and graph                        | `feat/native-artifacts-graph`      | runtime            | 11         |
+| 17  | Delivery at the end                        | `feat/native-delivery`             | runtime, backend   | 11         |
+| 18  | Delivery per unit                          | `feat/native-delivery-per-unit`    | all                | 15, 17     |
+| 19  | Several repositories with a primary        | `feat/native-multi-repo`           | all                | 17         |
+| 20  | Update the methodology on a running intent | `feat/native-update-aidlc`         | all                | 11         |
+|     | **E. Release**                             |                                    |                    |            |
+| 21  | Managed environments                       | `feat/native-managed-environments` | environments       | 3, 11      |
+| 22  | Cleanup on deletion                        | `feat/native-cleanup-on-deletion`  | backend, runtime   | 11         |
+| 23  | Admin switch and documentation             | `feat/native-admin-switch`         | frontend, docs     | all above  |
 
 Each branch is based on the branch in the row above; the first is based on `main`. "Depends on" names the PRs a PR builds on. It matters only when the order changes. Work after the release is listed under "Open topics".
 
@@ -190,6 +260,7 @@ Backend only. Nothing visible in the UI.
 - **Built:** the reader and the engine helpers are in `lambda/shared/native-execution.js`. The intents and projects Lambdas read the flag; the orchestrator does not need it yet. An independent review of the change led to D31.
 - **Reviewed again** on 2026-11-27, after the rebase onto `main` at d3a4e4f6. No defect was found and no code changed. The review recorded the first version of D32, T15, T16, the addition to T13 and the note on PR 2, and added the `shared` project to the Verify line.
 - **Changed by D33** on 2026-11-27: a native create makes the PR-strategy check again (D32). Both create paths share one helper in `lambda/intents/index.js`.
+- **Reviewed** on 2026-12-01 by a maintainer, who found nothing in the code and asked whether the design allows another methodology than AI-DLC. `engine` and `primaryRepo` name no methodology, so the code of PR 1 stays. The plan was rewritten around a methodology adapter (D83 to D94). The stack was rebased onto `main` at 0ed54083 first. One commit conflicted, in PR 2: #955 had added `importing` to two conditions in `NewIntentPage.tsx` that PR 2 changes, and both are kept.
 
 Acceptance criteria:
 
@@ -247,20 +318,21 @@ Acceptance criteria:
 
 Verify: `terraform -chdir=terraform fmt -check -recursive`, `terraform test`, review of the saved plan before apply.
 
-### PR 4: AI-DLC source per space
+### PR 4: Methodology setting per space
 
-- **Scope:** space setting `aidlcSource` with `repository` and `ref`, stored like the other space settings in `lambda/projects/index.js`. A section in the space settings UI, shown only when the flag is enabled.
+- **Scope:** space setting `nativeMethodology` with `id` and `settings` (D84), stored like the other space settings in `lambda/projects/index.js`. `id` names the methodology; `aidlc` is the only one and the default. `settings` belongs to that methodology: for AI-DLC it is the AI-DLC source with `repository` and `ref`, and its rules are a module of their own in `lambda/shared/`. A section in the space settings UI, shown only when the flag is enabled.
 - **To settle with the plan owner when this PR starts:** whether the setting also names plugin sources, a list of repositories and refs beside the AI-DLC source (T18). The answer changes the shape of the setting, so it comes before the setting is built.
 
 Acceptance criteria:
 
-- [ ] Unset: the API returns the default (upstream repository, newest stable release tag) and marks it as the default.
+- [ ] Unset: the API returns the default (methodology `aidlc`, upstream repository, newest stable release tag) and marks it as the default.
 - [ ] The repository can be picked from the space's connected providers or entered as a public HTTPS URL.
 - [ ] `ref` accepts a tag, a branch or a commit. Empty means the newest stable release tag of that repository.
 - [ ] A URL containing credentials is rejected.
 - [ ] The same roles that may change other space settings may change this one. A member can read it. A non-member gets 403.
 - [ ] Saving does not contact the repository. Resolution to a commit happens in PR 8.
 - [ ] Flag disabled: the section is not rendered.
+- [ ] An unknown methodology id is refused. The projects Lambda and the settings page keep no rule of the AI-DLC source themselves; they use the rules of the methodology that `id` names (D83, D84).
 
 Verify: `npx vitest run --project=projects`, frontend tests.
 
@@ -308,14 +380,16 @@ Acceptance criteria:
 - [ ] The intent's attachments are placed in the workspace the way `init-ws` places them (`materializeAttachments`).
 - [ ] Credentials reach Git the same way as in `init-ws`. None appear in the payload, in logs or in files on EFS.
 - [ ] Running it again on an existing workspace keeps local work. It neither resets nor clones again.
+- [ ] Prepare records the commit each repository starts on, once. Running it again keeps that record and the commits made locally since. Delivery counts from it (D89).
 - [ ] It fails with a named reason when the storage is missing (`native_storage_unavailable`), the repository is unreachable, or an identifier is invalid.
 - [ ] It is refused without a valid grant for that execution, and for an execution that is not native.
 - [ ] Platform commands still use `/mnt/workspace`. Existing `init-ws` tests pass unmodified.
 
-### PR 8: Install AI-DLC into the workspace
+### PR 8: Install the methodology into the workspace
 
-- **Scope:** `native-prepare-start` gains the install step. It resolves the space's source to a commit, clones it, runs the source's packaging script (`bun scripts/package.ts <harness>`) inside the PR 6 scope, caches the result per space and commit, copies the harness tree into the primary repository, runs AI-DLC's own project setup, and records repository, ref, commit and version on the intent.
+- **Scope:** `native-prepare-start` gains the install step, and the adapter module starts here (D83, D91). The host's part works for any methodology (D86): it reads the methodology and its settings from the space, has the adapter resolve them to a version, fetches with a brokered credential, runs the adapter's steps inside the PR 6 scope, caches the result per space and version, and records the methodology and what the adapter reports on the intent. The AI-DLC adapter's part is D6: it names the repository and the commit of the AI-DLC source, the packaging script to run (`bun scripts/package.ts <harness>`), the harness tree to copy into the primary repository and AI-DLC's own project setup to run after it. It reports repository, ref, commit and version.
 - **Check first:** whether the packaging script needs network access or a dependency install, and how long clone plus packaging take in the image.
+- **To settle with the plan owner when this PR starts:** the functions of the adapter module, and where exactly the line between host and adapter runs in the install. Only what the install of AI-DLC needs is added (D91).
 - **To settle with the plan owner when this PR starts:** whether prepare also installs the space's AI-DLC plugins (T18). If it does, the cache and the record on the intent carry each plugin's commit beside the AI-DLC commit, and the checks named under T18 come first.
 
 Acceptance criteria:
@@ -324,17 +398,19 @@ Acceptance criteria:
 - [ ] A private source reachable through one of the space's connections clones with a brokered credential. Covered per supported provider by a fixture repository.
 - [ ] An unreachable source fails with `aidlc_source_unreachable`, naming the repository.
 - [ ] A source without a working packaging script fails with `aidlc_source_invalid`, and the timeline shows the script's last lines.
-- [ ] The intent records the resolved commit. Preparing the same intent again uses that commit, even when the space setting or the branch head has changed.
+- [ ] The intent records its methodology and the resolved commit. Preparing the same intent again uses both, even when the space setting or the branch head has changed (D85).
 - [ ] Packaging and setup run inside the workspace scope. A fixture script that tries to read another workspace or a credential fails.
 - [ ] A second intent on the same commit neither clones nor packages again.
 - [ ] After install, the primary repository contains AI-DLC's files for Claude Code.
+- [ ] Outside the adapter module, prepare names no file, script or command of AI-DLC. A test runs the host's part of the install with a fixture adapter (D83, D86).
 
 ### PR 9: Turn with Claude Code
 
 The largest uncertainty in the plan.
 
-- **Scope:** runtime command `native-turn-start`. It reuses the CLI driver, spawn, usage recorder and credential chain, runs inside the workspace scope from the primary repository, and returns `waiting`, `done` or `failed`. Output goes to the existing intent-level output stream.
+- **Scope:** runtime command `native-turn-start`. It reuses the CLI driver, spawn, usage recorder and credential chain, and runs inside the workspace scope. The adapter says where the turn runs, what the CLI is given, and whether the conversation is continued; AI-DLC runs from the primary repository. When the CLI has exited, the adapter reads how the turn ended. The command returns `waiting`, `continue`, `done`, `failed` or `needs-attention` (D87), with what the adapter found: the message or the approval to show, and from PRs 13 to 18 on the questions, the progress, the documents and the checkpoints. Output goes to the existing intent-level output stream.
 - **Check first:** how AI-DLC asks its questions when Claude Code runs without a terminal. This decides how reliably `waiting` can be detected.
+- **To settle with the plan owner when this PR starts:** the shape of the turn's result, and when the AI-DLC adapter answers `continue` and `needs-attention`.
 - **Reference:** `native/turn-interaction.js`, `native/transport-instructions.js`, `native/harness-output.js` and `native/method-output.js` on the branch show what version 2.11.1 needed. Read them; do not copy the version-specific parts.
 
 Acceptance criteria:
@@ -342,14 +418,17 @@ Acceptance criteria:
 - [ ] The first turn starts AI-DLC with the intent's title and prompt, and tells it where the attachments are.
 - [ ] A turn that ends with AI-DLC asking something returns `waiting` with AI-DLC's message.
 - [ ] A later turn delivers the member's reply into the same conversation, also after the runtime session was replaced.
-- [ ] If the conversation cannot be continued, a new one starts and AI-DLC resumes from its own saved state.
-- [ ] `done` is returned only when AI-DLC's state says the workflow is complete, not because the CLI exited.
+- [ ] If the conversation cannot be continued, a new one starts and AI-DLC resumes from its own saved state. The adapter can also ask for a new conversation itself, and that path has a test as well (D87).
+- [ ] `done` is returned only on evidence from the methodology's records: for AI-DLC, when its state says the workflow is complete. An exit of the CLI is no evidence.
+- [ ] An end the adapter cannot read returns `needs-attention` with what it found. It is never `done`, and it is not passed off as a question (D14, D87).
+- [ ] `continue` is returned when the CLI stopped, AI-DLC asks nothing and its state shows work left (D87).
 - [ ] `failed` carries a reason for a CLI error, a credential error and a timeout. Work already done stays in the workspace.
 - [ ] CLI and model credentials resolve as for platform intents. A CLI disabled by the Admin is refused.
 - [ ] The CLI gets no platform stage prompt and no platform question or artifact tools.
 - [ ] The space's custom MCP servers are available to the CLI under the same policy as for platform intents (`lambda/shared/runtime-mcp-policy.js`).
 - [ ] Token usage is recorded through the existing usage recorder.
-- [ ] A turn never pushes to a remote.
+- [ ] A turn never pushes to a remote. A commit the CLI makes locally is kept (D89).
+- [ ] Outside the adapter module, the command names no file, state or command of AI-DLC (D83).
 
 Verify: `npx vitest run --project=agentcore` with a scripted model provider, plus the credentialed agent procedure in `docs/development/testing.md` once.
 
@@ -368,21 +447,25 @@ Acceptance criteria:
 
 ### PR 11: Orchestrator loop: start, answer, finish
 
-- **Scope:** one module `lambda/v2-orchestrator/native.js`, entered when the execution is native. Steps: prepare, then turns. `waiting` opens a human gate with AI-DLC's message and a free-text answer. The answer starts the next turn. Removes the Start refusal from PR 1.
+- **Scope:** one module `lambda/v2-orchestrator/native.js`, entered when the execution is native. Steps: prepare, then turns. The module acts on the result of a turn and knows no methodology (D83). `waiting` opens a human gate with the message the turn reported and a free-text answer; an approval that the methodology requires is such a gate as well. The answer starts the next turn. `continue` starts the next turn without a gate, up to a limit. `needs-attention` stops the loop and leaves the intent to a member. Removes the Start refusal from PR 1.
+- **To settle with the plan owner when this PR starts:** how many turns may follow each other without a member, and what an intent with `needs-attention` looks like: failed with Resume, or waiting with a gate.
 
 Acceptance criteria:
 
-- [ ] Start on a native draft sets the intent running. The timeline shows the workspace prepared and the AI-DLC version and commit installed.
+- [ ] Start on a native draft sets the intent running. The timeline shows the workspace prepared and the methodology installed, for AI-DLC with its version and commit.
 - [ ] When AI-DLC waits, the intent is waiting and a gate shows AI-DLC's message.
 - [ ] A member answers in free text through the existing answer endpoint. The answer is recorded with the member's identity.
 - [ ] One answer starts exactly one turn. A double submit and a replay of the durable execution do not start a second one.
 - [ ] `done` ends the intent as succeeded. `failed` ends it as failed with the reason.
+- [ ] `continue` starts exactly one next turn, without a gate. When the limit of such turns in a row is reached, the loop stops as for `needs-attention`.
+- [ ] `needs-attention` never ends the intent as succeeded. The member sees what the adapter found and can resume or cancel.
 - [ ] Cancel during a turn stops the CLI and ends the intent as cancelled. The workspace stays.
 - [ ] The page updates without a reload when a turn starts, a question arrives and the intent ends.
 - [ ] Start is refused with `native_storage_unavailable` when the space's runtime does not report the storage.
 - [ ] Flag switched off: no new start and no new turn. Existing native intents stay readable.
 - [ ] A non-member can neither start nor answer.
 - [ ] For platform executions, step names and order are unchanged. Existing orchestrator and replay tests pass unmodified.
+- [ ] The module names no file, state or message format of AI-DLC. Its tests drive the loop with scripted results of every kind (D83).
 
 Verify: `npx vitest run --project=v2-orchestrator --project=intents`. Dev journey: create, start, answer AI-DLC's questions in free text, reach "complete".
 
@@ -391,9 +474,10 @@ Verify: `npx vitest run --project=v2-orchestrator --project=intents`. Dev journe
 Acceptance criteria:
 
 - [ ] Resume on a failed native intent starts a new turn in the same workspace, without cloning or installing again.
-- [ ] AI-DLC continues from its saved state.
+- [ ] The adapter says what the resumed turn runs. AI-DLC continues from its saved state.
 - [ ] A runtime session lost in the middle of a turn fails the turn within the heartbeat timeout, and Resume then works.
 - [ ] Resume is refused while a turn is running.
+- [ ] Resume also works on an intent that stopped with `needs-attention` (D87).
 
 ---
 
@@ -401,7 +485,7 @@ Acceptance criteria:
 
 ### PR 13: Structured questions from question files
 
-- **Scope:** at the end of a turn, the runtime reads the active stage's question file. Open `[Answer]:` slots become questions in the gate's existing shape. The answer is written into the slots before the next turn.
+- **Scope:** with a `waiting` result, the adapter can report structured questions in the gate's existing shape, and it applies the answers before the next turn. The host carries questions and answers and knows no question format (D83). The AI-DLC adapter reads the active stage's question file at the end of a turn: open `[Answer]:` slots become the questions, and the answer is written into the slots before the next turn.
 - **Reference:** `native/question-file.js` on the branch, without its identity gate.
 
 Acceptance criteria:
@@ -426,36 +510,39 @@ Acceptance criteria:
 
 ### PR 15: Stage sync: plan and stage rows
 
-- **Scope:** the runtime parses `aidlc-state.md` at the end of a turn. The orchestrator writes stage rows and the plan in one step. The intent API returns the plan in the shape the frontend already consumes, and `IntentContext.tsx` uses it for native intents.
+- **Scope:** at the end of a turn, the adapter reports the progress as a tree of phases and stages, each stage in one of five states (D88). The AI-DLC adapter parses `aidlc-state.md` for it. The orchestrator writes stage rows and the plan from that tree in one step. The intent API returns the plan in the shape the frontend already consumes, and `IntentContext.tsx` uses it for native intents.
 - **Reference:** `lambda/shared/native-workspace-projector.js` on main holds the same mapping in the other direction. `native/workflow-resume-state.js` on the branch reads the file.
 - **Note from the research for PR 18:** the projector writes the state format of AI-DLC 2.3.3. From 2.11.0 on, the state file still has one row per stage, not per unit. While units are built one after the other, a stage's row is ticked only once every unit has finished that stage.
 
-| AI-DLC marker                     | Stage row state     |
-| --------------------------------- | ------------------- |
-| `[ ]` not started                 | `PENDING`           |
-| `[-]` in progress, `[R]` revising | `RUNNING`           |
-| `[?]` awaiting approval           | `WAITING_FOR_HUMAN` |
-| `[x]` completed                   | `SUCCEEDED`         |
-| `[S]` skipped                     | `SKIPPED`           |
-| the turn fails                    | `FAILED`            |
+The first column is the AI-DLC adapter's mapping, and the last one is the host's:
+
+| AI-DLC marker                     | State the adapter reports | Stage row state     |
+| --------------------------------- | ------------------------- | ------------------- |
+| `[ ]` not started                 | `pending`                 | `PENDING`           |
+| `[-]` in progress, `[R]` revising | `running`                 | `RUNNING`           |
+| `[?]` awaiting approval           | `waiting`                 | `WAITING_FOR_HUMAN` |
+| `[x]` completed                   | `done`                    | `SUCCEEDED`         |
+| `[S]` skipped                     | `skipped`                 | `SKIPPED`           |
+| the turn fails                    | none; the host sets it    | `FAILED`            |
 
 Acceptance criteria:
 
 - [ ] Every row of the mapping table has a test.
+- [ ] The sync step and the frontend work on the reported tree and know no marker of AI-DLC (D83, D88).
 - [ ] After a turn, the pipeline bar, the phase diagram and the stage list show AI-DLC's phases and stages with their states. The scope badge shows AI-DLC's scope.
 - [ ] The intents list shows the native intent's current phase and stage.
 - [ ] A stage awaiting approval links to the open gate.
 - [ ] Only the sync step writes stage rows for a native intent.
 - [ ] Running the sync twice gives the same rows. Deleting the rows and syncing again restores them.
 - [ ] The native loop never reads stage rows to decide what runs next.
-- [ ] A state file that cannot be parsed writes no rows and adds a warning to the timeline. The turn still succeeds, and the intent shows without a stage breakdown.
+- [ ] A state file that cannot be parsed writes no rows and adds a warning to the timeline. The turn does not fail because of it, and the intent shows without a stage breakdown. Whether such a turn can still end as `done` is decided by D87, not here.
 - [ ] No background job treats a native `RUNNING` row as orphaned.
 - [ ] `docs/concepts/execution.md` records that stage rows of native intents are a projection.
 - [ ] Platform intents are unaffected.
 
 ### PR 16: Artifacts and graph
 
-- **Scope:** after each turn, AI-DLC's documents in the primary repository are ingested through the existing graph writer and `lambda/shared/artifact-extractors.js`.
+- **Scope:** after each turn, the adapter lists the documents the methodology wrote, each with its path and its artifact type (D88). The host ingests them through the existing graph writer and `lambda/shared/artifact-extractors.js`. The AI-DLC adapter lists AI-DLC's documents in the primary repository.
 - **Check first:** which AI-DLC document paths map to which artifact types. `artifactPath` in `native-workspace-projector.js` has the mapping in the other direction.
 
 Acceptance criteria:
@@ -463,29 +550,31 @@ Acceptance criteria:
 - [ ] Documents AI-DLC wrote appear as artifacts in Work and Graph, with content identical to the file.
 - [ ] A changed document becomes a new version of the same artifact, not a duplicate.
 - [ ] Items and relationships are derived by the existing extractors. A derivation failure does not fail the turn.
-- [ ] Only known document paths are ingested. Nothing outside the repositories is read.
+- [ ] Only the documents the adapter lists are ingested, and the AI-DLC adapter lists known document paths only. The host refuses a path outside the repositories, so nothing outside them is read.
 - [ ] Reading artifacts follows the same authorization as for platform intents.
 
 ### PR 17: Delivery at the end
 
-- **Scope:** on `done`, the runtime commits and pushes, and the orchestrator opens the pull request with the step platform intents use.
+- **Scope:** on `done`, the runtime commits and pushes, and the orchestrator opens the pull request with the step platform intents use. Delivery covers everything since the commit a repository started on: the commits made locally and the work that is not committed yet (D89).
+- **Reference:** `commitAndPushAll` in `lambda/agentcore/git-engine.js` already pushes a branch that is ahead of its remote when nothing is left to commit (`isAheadOfRemote`).
 - **Note:** this PR delivers once, at the end, for every native intent, whatever its PR strategy says. PR 18 adds the delivery per unit for `pr-per-unit` (D33).
 
 Acceptance criteria:
 
-- [ ] The platform neither commits nor pushes before completion. PR 18 changes this for `pr-per-unit`.
+- [ ] The platform neither commits nor pushes before completion. Commits that the CLI or the methodology made locally stay local until then (D89). PR 18 changes this for `pr-per-unit`.
 - [ ] At completion, each repository with changes gets one push and one pull request against its base branch. The link appears on the intent as for platform intents.
-- [ ] The commit contains everything Git does not ignore: code, AI-DLC's records and AI-DLC's framework files.
+- [ ] The engine's commit contains everything that Git does not ignore and that is not committed yet: code, AI-DLC's records and AI-DLC's framework files.
 - [ ] Nothing from outside the repositories is committed, in particular not the conversation store.
 - [ ] A push or pull-request failure loses no work and leaves the intent succeeded. The intent shows the failed delivery, and the existing delivery retry works.
-- [ ] No changes means no empty commit and no pull request. The timeline says so.
+- [ ] No changes means no empty commit and no pull request. The timeline says so. "No changes" is a clean working tree and no commit since the start (D89).
+- [ ] A repository with a clean working tree and new local commits is delivered: its branch is pushed and gets its pull request (D89).
 - [ ] A tracker issue linked to the intent is updated at completion, and notifications are sent, as for platform intents.
 
 ### PR 18: Delivery per unit
 
 Added by D33. For a native intent with the PR strategy `pr-per-unit`.
 
-- **Scope:** at the end of a turn, the runtime reads from AI-DLC's records which units are finished. For every unit that is newly finished, the engine commits and pushes, and the orchestrator opens the unit's pull request, in durable steps after the turn. What is left is delivered at the end by PR 17. With `intent-pr` nothing changes.
+- **Scope:** at the end of a turn, the adapter reports the units that are newly finished, each as a checkpoint: the unit, the repository and the commit that holds it (D90). For every checkpoint, the engine pushes that commit and the orchestrator opens the unit's pull request, in durable steps after the turn. What is left is delivered at the end by PR 17. With `intent-pr` nothing changes. The AI-DLC adapter reads the finished units from AI-DLC's records.
 - **Check first:** which of AI-DLC's records shows that a unit is finished, at which turn end it appears, and what else is in the working tree by then.
 - **Reference:** `commitAndPushAll` and `pushBranch` in `lambda/agentcore/git-engine.js` take a directory and a branch, and need no unit or stage rows. The source-control operations `create-pr`, `set-pr-draft` and `pr-status` take a repository and a branch. The platform's unit pull requests (`ensureDraftPullRequests` and `integrateUnitPullRequests` in `lambda/v2-orchestrator/section.js`) are bound to lanes and their rows and cannot be called from the native loop.
 
@@ -510,7 +599,7 @@ To settle with the plan owner when this PR starts:
 
 - **Branch and base of a unit's pull request.** Either a stack, where each unit's branch targets the branch of the unit before it. Or the platform's shape, where every unit targets the intent branch and the next unit waits for the merge.
 - **Waiting for the merge.** Whether the loop goes on to the next unit while a unit's pull request is open.
-- **What a unit's commit holds.** Either everything in the working tree at the turn end that shows the approval, which includes the start of the next unit. Or a local commit taken when AI-DLC asks for the approval, pushed once the approval is recorded.
+- **When a checkpoint's commit is taken.** D90 settles that a unit is delivered as a commit, not as the working tree at some turn end, which would include the start of the next unit. The moment is open. The candidate for AI-DLC is a local commit by the engine when AI-DLC asks for the unit's approval, pushed once the approval is recorded.
 - **Several units finished in one turn.** This happens when AI-DLC approves units itself. Their changes are then in one working tree and cannot be told apart, so one pull request would cover all of them.
 - **A delivered unit that changes later.** Where those changes go. A pushed unit branch is not rewritten.
 - **Draft or ready.** If the native pull requests need no draft state, D32's refusal can be dropped for native.
@@ -519,17 +608,19 @@ To settle with the plan owner when this PR starts:
 Acceptance criteria:
 
 - [ ] With `intent-pr`, delivery is exactly as in PR 17. Nothing is committed or pushed before completion.
-- [ ] With `pr-per-unit`, a turn end that shows a newly finished unit leads to one commit and one push for each repository with changes, and to a pull request that names the unit.
+- [ ] With `pr-per-unit`, a turn end that reports a newly finished unit leads to one push for each repository with changes, of the commit the unit's checkpoint names, and to a pull request that names the unit (D90).
 - [ ] A turn end that shows no newly finished unit pushes nothing.
 - [ ] A unit is delivered once. A double answer, a replay of the durable execution and a resumed turn create no second commit, push or pull request.
 - [ ] The CLI never pushes. The push runs after the turn, with the engine's credentials.
 - [ ] The commit contains everything Git does not ignore, and nothing from outside the repositories, as in PR 17.
+- [ ] What a unit delivers is fixed by its checkpoint. Work that later turns leave in the working tree is not part of it (D90).
 - [ ] At completion, everything not yet delivered is delivered as in PR 17. Nothing is delivered twice and nothing is left out.
 - [ ] An intent without units, or without a signal per unit in its records, is delivered once at the end. No AI-DLC version is checked (D14).
 - [ ] A failed push or pull request for a unit fails neither the turn nor the intent and loses no work. The intent shows the failure, and the next delivery makes up for it.
 - [ ] Cancel, a failed turn and Resume keep the units already delivered. The next delivery continues after them.
 - [ ] The unit pull requests appear on the intent with their links.
 - [ ] A new runtime command is refused without a valid grant for that execution, and for an execution that is not native.
+- [ ] The orchestrator and the engine work on checkpoints and name no record of AI-DLC (D83).
 - [ ] For platform intents, step names and order are unchanged, and `pr-per-unit` works as before. Existing tests pass unmodified.
 
 Verify: `npx vitest run --project=agentcore --project=v2-orchestrator --project=intents`. Dev journey: an intent with at least two units in a space set to `pr-per-unit`. One pull request appears after each approved unit, and the rest at completion.
@@ -537,18 +628,19 @@ Verify: `npx vitest run --project=agentcore --project=v2-orchestrator --project=
 ### PR 19: Several repositories with a primary
 
 - **Check first:** how AI-DLC expects additional repositories to be laid out relative to the primary one (`/aidlc intent add-repo`, `set-repos`).
-- **Changed by D21:** a native draft holds every repository of the space since PR 1, so the PRs before this one already check out and deliver several repositories. What is left here is making AI-DLC itself aware of the repositories beside the primary one. The picker for the primary repository moved to PR 2.
+- **Changed by D21:** a native draft holds every repository of the space since PR 1, so the PRs before this one already check out and deliver several repositories. What is left here is making AI-DLC itself aware of the repositories beside the primary one. The picker for the primary repository moved to PR 2. Since D83 that is a step of the AI-DLC adapter, which also says where a turn runs. If the check shows that AI-DLC wants its records beside the repositories and not inside one of them (T14), the adapter's answers change and the host does not.
 
 Acceptance criteria:
 
 - [x] Creating a native intent with several repositories requires `primaryRepo`, one of them. Otherwise 400. Met by PR 1.
-- [ ] Prepare installs AI-DLC in the primary repository and registers the others with AI-DLC's own command. The checkout of all repositories is PR 7.
+- [ ] Prepare installs AI-DLC in the primary repository and registers the others with AI-DLC's own command. The registration is a step of the adapter, and the host runs it (D86). The checkout of all repositories is PR 7.
 - [ ] Delivery pushes and opens a pull request for every repository with changes.
 - [x] The primary repository cannot change after Start. Met by PR 1: it is set at creation and no route changes it. Changing it on a draft is T13.
 - [ ] Single-repository native intents behave as before.
 
-### PR 20: Update AI-DLC on a running intent
+### PR 20: Update the methodology on a running intent
 
+- **Scope:** an action on a native intent that installs the current version of its methodology. The host resolves the space's setting again, runs the adapter's update steps inside the workspace scope and records the new version (D86). The AI-DLC adapter packages the new commit and copies it over the project with AI-DLC's own refresh. The methodology of an intent does not change (D85).
 - **If plugins are taken in (T18):** the update also resolves the plugin sources again and composes them over the new AI-DLC. AI-DLC's guide asks for a plugin sync after every engine refresh.
 
 Acceptance criteria:
@@ -592,8 +684,9 @@ Acceptance criteria:
 
 - [ ] An Admin card switches the flag through `PUT /agents/settings`, like `StageSkippingCard.tsx`. Only platform admins can use it.
 - [ ] A parity review walks through every feature and every space and Admin setting of platform intents, and records whether each applies to native. Every gap is in "Open topics".
+- [ ] A review of the code confirms D83: outside the AI-DLC adapter and the rules of its settings, no native code names a file, state or command of AI-DLC. What it finds is fixed or listed in "Open topics".
 - [ ] `docs/using-the-platform/` describes creating, answering, updating AI-DLC and delivery for native intents.
-- [ ] A short `docs/concepts/native-execution.md` describes this design. The installation docs describe `enable_native_workspace_storage`.
+- [ ] A short `docs/concepts/native-execution.md` describes this design: the host, the adapter and what an adapter provides (D83). The installation docs describe `enable_native_workspace_storage`.
 - [ ] The full journey passes in dev with a real model: create, start, structured answers, stage progress, artifacts, update, completion, pull request.
 - [ ] Switching the flag off afterwards hides native and leaves existing native intents readable.
 
@@ -601,7 +694,7 @@ Acceptance criteria:
 
 ## Checks to do first
 
-Each is the first task of its PR. A negative result changes that PR and is recorded here.
+Each is the first task of its PR. A negative result changes that PR and is recorded here. The checks of PRs 8, 9, 15, 18 and 19 are about AI-DLC; what they find goes into the AI-DLC adapter (D83).
 
 | PR  | Question                                                                                       |
 | --- | ---------------------------------------------------------------------------------------------- |
@@ -627,26 +720,29 @@ The plan owner signs off:
 
 Work that is postponed, so it can be followed. Whoever works on a PR, person or agent, adds a row here in that PR whenever something is left out, found missing or put off.
 
-| #   | Topic                                                                                                                                                                                                                                                                | When                              |
-| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------- |
-| T1  | Output and token usage per stage; a pipeline bar that moves during a turn                                                                                                                                                                                            | After release                     |
-| T2  | Codex, OpenCode and Kiro, one PR each                                                                                                                                                                                                                                | After release                     |
-| T3  | Stage actions for native: rewind, revise, repair, recompose, compose                                                                                                                                                                                                 | After release                     |
-| T4  | Quorum edit, artifact verification, unit feedback and workspace export for native                                                                                                                                                                                    | After release                     |
-| T5  | Units as separate lanes that run in parallel. Native builds units one after the other and shows one row per stage. The pull request per unit moved into the release (D33, PR 18).                                                                                    | After release                     |
-| T6  | Messages to the agent outside a question                                                                                                                                                                                                                             | After release                     |
-| T7  | Sensor results and stage review views. AI-DLC runs its own checks; the views stay empty.                                                                                                                                                                             | After release                     |
-| T8  | Exact stage start and end times, from AI-DLC's `runtime-graph.json`                                                                                                                                                                                                  | After release                     |
-| T9  | A check of AI-DLC release signatures. The recorded commit identifies the version instead.                                                                                                                                                                            | Not planned                       |
-| T10 | Further parity gaps                                                                                                                                                                                                                                                  | Found by the parity review, PR 23 |
-| T11 | Sparse checkout for native intents. Refused with 400 since PR 1 (D25).                                                                                                                                                                                               | Parity review, PR 23              |
-| T12 | `compose` on a native draft still runs the composer when called through the API directly.                                                                                                                                                                            | PR 14                             |
-| T13 | Changing the primary repository of a native draft. It is set at creation only. A PATCH that carries `primaryRepo` is ignored, not refused.                                                                                                                           | PR 19                             |
-| T14 | Several repositories reach PRs 7 to 18 before PR 19 has checked AI-DLC's layout (D21). First finding, 2026-11-27: the AI-DLC 2.11.5 guide puts several repositories beside one `aidlc/` directory with the records, not inside one of them. That does not match D10. | Checked in PR 7 and PR 19         |
-| T15 | The orchestrator's `quorum-edit`, `cleanup-branches` and `retry-delivery` events return before the native check (D27). No native intent can reach them while it stays a draft.                                                                                       | PR 11                             |
-| T16 | `POST /delivery` and `POST /derive` are not in PR 14's list. On a native draft, `delivery` is refused only because no workflow resolves, and `derive` runs as on a platform draft.                                                                                   | PR 14; delivery retry in PR 17    |
-| T17 | Unit branches and open unit pull requests of a native intent that is cancelled, failed or deleted.                                                                                                                                                                   | Parity review, PR 23              |
-| T18 | AI-DLC plugins in native workspaces ([#916](https://github.com/aws-samples/sample-collaborative-ai-dlc/issues/916)): plugin sources per space, composed by prepare and pinned on the intent. Whether it is in the first release is open. Notes below.                | Decided when PR 4 starts          |
+| #   | Topic                                                                                                                                                                                                                                                                                                                                                                           | When                              |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------- |
+| T1  | Output and token usage per stage; a pipeline bar that moves during a turn                                                                                                                                                                                                                                                                                                       | After release                     |
+| T2  | Codex, OpenCode and Kiro, one PR each                                                                                                                                                                                                                                                                                                                                           | After release                     |
+| T3  | Stage actions for native: rewind, revise, repair, recompose, compose                                                                                                                                                                                                                                                                                                            | After release                     |
+| T4  | Quorum edit, artifact verification, unit feedback and workspace export for native                                                                                                                                                                                                                                                                                               | After release                     |
+| T5  | Units as separate lanes that run in parallel. Native builds units one after the other and shows one row per stage. The pull request per unit moved into the release (D33, PR 18).                                                                                                                                                                                               | After release                     |
+| T6  | Messages to the agent outside a question                                                                                                                                                                                                                                                                                                                                        | After release                     |
+| T7  | Sensor results and stage review views. AI-DLC runs its own checks; the views stay empty.                                                                                                                                                                                                                                                                                        | After release                     |
+| T8  | Exact stage start and end times, from AI-DLC's `runtime-graph.json`                                                                                                                                                                                                                                                                                                             | After release                     |
+| T9  | A check of AI-DLC release signatures. The recorded commit identifies the version instead.                                                                                                                                                                                                                                                                                       | Not planned                       |
+| T10 | Further parity gaps                                                                                                                                                                                                                                                                                                                                                             | Found by the parity review, PR 23 |
+| T11 | Sparse checkout for native intents. Refused with 400 since PR 1 (D25).                                                                                                                                                                                                                                                                                                          | Parity review, PR 23              |
+| T12 | `compose` on a native draft still runs the composer when called through the API directly.                                                                                                                                                                                                                                                                                       | PR 14                             |
+| T13 | Changing the primary repository of a native draft. It is set at creation only. A PATCH that carries `primaryRepo` is ignored, not refused.                                                                                                                                                                                                                                      | PR 19                             |
+| T14 | Several repositories reach PRs 7 to 18 before PR 19 has checked AI-DLC's layout (D21). First finding, 2026-11-27: the AI-DLC 2.11.5 guide puts several repositories beside one `aidlc/` directory with the records, not inside one of them. That does not match D10. Since D83 the answer changes the AI-DLC adapter only: it says where a turn runs and where the records are. | Checked in PR 7 and PR 19         |
+| T15 | The orchestrator's `quorum-edit`, `cleanup-branches` and `retry-delivery` events return before the native check (D27). No native intent can reach them while it stays a draft.                                                                                                                                                                                                  | PR 11                             |
+| T16 | `POST /delivery` and `POST /derive` are not in PR 14's list. On a native draft, `delivery` is refused only because no workflow resolves, and `derive` runs as on a platform draft.                                                                                                                                                                                              | PR 14; delivery retry in PR 17    |
+| T17 | Unit branches and open unit pull requests of a native intent that is cancelled, failed or deleted.                                                                                                                                                                                                                                                                              | Parity review, PR 23              |
+| T18 | AI-DLC plugins in native workspaces ([#916](https://github.com/aws-samples/sample-collaborative-ai-dlc/issues/916)): plugin sources per space, composed by prepare and pinned on the intent. Whether it is in the first release is open. Notes below.                                                                                                                           | Decided when PR 4 starts          |
+| T41 | A second methodology. The adapter's contract is drawn from AI-DLC alone (D91), so it is a guess until a second adapter exists. A second methodology needs, beside its adapter, a way to choose it in the space settings, a card for its settings, and a check of the contract against the way it runs without a terminal.                                                       | Not planned                       |
+| T42 | Texts and choices that assume one methodology (D92): the label "Native AI-DLC" on the New Intent page, and the CLIs the native draft page offers. With a second methodology both come from the methodology of the space.                                                                                                                                                        | With a second methodology         |
+| T43 | The mount `/mnt/aidlc`, the access point root `/aidlc`, the cache directory `aidlc-cache` and the conversation store `.aidlc` keep their names (D92). Once PR 7 has put workspaces on the storage, a new name for the mount or the access point root means moving every workspace.                                                                                              | Not planned                       |
 
 Criteria kept for T1:
 
@@ -670,3 +766,4 @@ Notes kept for T18. The request is [#916](https://github.com/aws-samples/sample-
 
 - Anything from the branch's control plane: its tables, queues, Lambdas and per-intent runtimes.
 - Moving intents that were created on the branch.
+- A second methodology, a registry of adapters, and a picker for the methodology (T41).
