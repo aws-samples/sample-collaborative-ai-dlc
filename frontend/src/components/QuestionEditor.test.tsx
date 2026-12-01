@@ -75,6 +75,24 @@ describe('QuestionEditor', () => {
     answer.selections.clear();
   });
 
+  it('allows a file-only answer to one question and blocks submission during upload', async () => {
+    const onAnswer = vi.fn().mockResolvedValue(undefined);
+    const props = {
+      question,
+      scope: { kind: 'intent' as const, id: 'i1', projectId: 'p1' },
+      userName: 'Ada',
+      onAnswer,
+      hasAttachments: true,
+    };
+    const { rerender } = render(<QuestionEditor {...props} attachmentsBusy />);
+    expect(screen.getByRole('button', { name: 'Submit Answer' })).toBeDisabled();
+    rerender(<QuestionEditor {...props} attachmentsBusy={false} />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Submit Answer' }));
+    });
+    expect(onAnswer).toHaveBeenCalledTimes(1);
+  });
+
   it('opens and reopens each question with its own title and unread badge even when the first open finishes last', async () => {
     const base = {
       entityType: 'question',

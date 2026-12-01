@@ -1,3 +1,4 @@
+import { executionAttachments } from '../shared/intent-attachment-keys.js';
 import { readSpaceStageRoleEnforcement } from '../shared/stage-role-enforcement.js';
 import { spacePermissions, VIEWER_DENIED } from '../shared/space-permissions.js';
 import { reconcileYjsDeletion } from '../shared/yjs-revocation.js';
@@ -79,6 +80,7 @@ import {
   CONSTRUCTION_AUTONOMY_MODES,
   isHumanTaskAnswerStatus,
   isLaneResumeInFlight,
+  humanTaskKey,
 } from '../shared/v2-process-keys.js';
 import { deleteIntentCascade, IntentRunningError } from '../shared/intent-deletion.js';
 import { buildResponse } from '../shared/response.js';
@@ -224,6 +226,7 @@ import {
   attachmentStagingKey,
   createAttachmentCleanupService,
   pendingAttachmentDeletions,
+  resolveGateAttachments,
   validateAttachmentDescriptor,
 } from './attachments.js';
 import {
@@ -319,11 +322,9 @@ const ingestAttachmentUpload = async (event) => {
   let source;
 
   for (let attempt = 0; attempt < ATTACHMENT_PROMOTION_CAS_ATTEMPTS; attempt += 1) {
-    const meta = await store.getExecution(intentId);
+    const meta = await store.getExecution(intentId, { consistentRead: true });
     if (!meta) return;
-    if (meta.status !== 'DRAFT') {
-      throw new Error(`Attachment upload arrived after intent ${intentId} left DRAFT`);
-    }
+
     // Delayed S3 events must still be able to consume their reservation. Expiry
     // limits allocation and Start, not the backend's durable upload record.
     const pending = Array.isArray(meta.pendingAttachmentUploads)
@@ -333,6 +334,18 @@ const ingestAttachmentUpload = async (event) => {
       (attachment) => attachment.attachmentId === attachmentId && attachment.s3Key === key,
     );
     if (!allocation) return;
+    const gate = allocation.humanTaskId
+      ? await store.getHumanTask(intentId, allocation.humanTaskId, { consistentRead: true })
+      : null;
+    if (allocation.humanTaskId) {
+      if (
+        gate?.status !== 'pending' ||
+        (gate.orchestratorRunId ?? null) !== allocation.orchestratorRunId
+      )
+        return;
+    } else if (meta.status !== 'DRAFT') {
+      throw new Error(`Attachment upload arrived after intent ${intentId} left DRAFT`);
+    }
     const descriptor = validateAttachmentDescriptor(allocation);
     if (!descriptor.value) return;
     if (!source) {
@@ -354,6 +367,18 @@ const ingestAttachmentUpload = async (event) => {
     }
 
     const current = Array.isArray(meta.attachments) ? meta.attachments : [];
+    if (gate) {
+      // A delayed event can outlive its reservation and the user can have
+      // allocated more files meanwhile. Recheck before committing its bytes.
+      const capacityError = attachmentCapacityError(
+        {
+          ...meta,
+          pendingAttachmentUploads: pending.filter((entry) => entry.attachmentId !== attachmentId),
+        },
+        [allocation],
+      );
+      if (capacityError) throw new Error(capacityError);
+    }
     if (current.some((attachment) => attachment.attachmentId === attachmentId)) {
       await s3
         .send(
@@ -386,13 +411,19 @@ const ingestAttachmentUpload = async (event) => {
       uploadedBy: allocation.uploadedBy ?? null,
       uploadedAt: new Date().toISOString(),
       ...(allocation.source ? { source: allocation.source } : {}),
+      ...(gate ? { humanTaskId: gate.humanTaskId } : {}),
     };
     try {
       await store.updateExecution({
         executionId: intentId,
-        fromStatus: 'DRAFT',
+        ...(gate
+          ? {
+              ifOrchestratorRunId: allocation.orchestratorRunId,
+              pendingGateAttachments: [...(meta.pendingGateAttachments ?? []), committed],
+              additionalWrites: [pendingGateCheck(intentId, gate.humanTaskId)],
+            }
+          : { fromStatus: 'DRAFT', attachments: [...current, committed] }),
         ifAttachmentRevision: Number(meta.attachmentRevision ?? 0),
-        attachments: [...current, committed],
         pendingAttachmentUploads: pending.filter(
           (attachment) => attachment.attachmentId !== attachmentId,
         ),
@@ -1443,6 +1474,7 @@ const buildGateAnswerEvents = async (g, gates) => {
       humanTaskId: gate.humanTaskId,
       questions: gate.questions ?? null,
       answer: gate.answer ?? null,
+      attachments: gate.attachments ?? [],
       answeredBy: gate.answeredBy ?? null,
       answeredByName: gate.answeredByName ?? null,
       artifacts,
@@ -1590,7 +1622,7 @@ const mapIntent = (meta) => ({
   ...(meta.conversationLanguage ? { conversationLanguage: meta.conversationLanguage } : {}),
   source: meta.source ?? null,
   planWarnings: meta.planWarnings ?? null,
-  attachments: Array.isArray(meta.attachments) ? meta.attachments : [],
+  attachments: executionAttachments(meta),
   attachmentRevision: Number(meta.attachmentRevision ?? 0),
   createdAt: meta.startedAt ?? null,
   updatedAt: meta.updatedAt ?? null,
@@ -3179,9 +3211,9 @@ const handleGateAnswer = async ({
   response,
 }) => {
   const data = body ? JSON.parse(body) : {};
-  const gate = await store.getHumanTask(intentId, humanTaskId);
+  const gate = await store.getHumanTask(intentId, humanTaskId, { consistentRead: true });
   if (!gate) return response(404, { error: 'Gate not found' });
-  const meta = await store.getExecution(intentId);
+  const meta = await store.getExecution(intentId, { consistentRead: true });
   if (!meta || meta.projectId !== projectId) {
     return response(404, { error: 'Intent not found' });
   }
@@ -3324,6 +3356,12 @@ const handleGateAnswer = async ({
   // than one pending gate; answer the one addressed by the URL, never blindly
   // META.pendingHumanTaskId.
   const responder = getResponder(event);
+  let files;
+  try {
+    files = resolveGateAttachments(meta, humanTaskId, responder.sub, data.attachmentIds);
+  } catch (error) {
+    return response(error.statusCode, { error: error.message });
+  }
   const answerInput = {
     executionId: intentId,
     humanTaskId,
@@ -3331,6 +3369,18 @@ const handleGateAnswer = async ({
     answer: data.answer ?? null,
     answeredBy: responder.sub,
     answeredByName: responder.displayName,
+    ...(files.length
+      ? {
+          attachments: files,
+          attachmentUpdate: {
+            ifAttachmentRevision: Number(meta.attachmentRevision ?? 0),
+            answerAttachments: [...(meta.answerAttachments ?? []), ...files],
+            pendingGateAttachments: (meta.pendingGateAttachments ?? []).filter(
+              (file) => !files.some((selected) => selected.attachmentId === file.attachmentId),
+            ),
+          },
+        }
+      : {}),
     ifOrchestratorRunId: gate.orchestratorRunId ?? null,
     ifStageCallbackId: gate.stageCallbackId ?? null,
     stageInstanceId: gate.stageInstanceId ?? null,
@@ -3353,7 +3403,8 @@ const handleGateAnswer = async ({
     // The answer transaction also checks META, which running workers write
     // constantly. A conflict that outlasts the store's retries committed
     // nothing, so the same answer can simply be sent again.
-    if (!isTransactionConflict(error)) throw error;
+    if (error?.name !== 'ConditionalCheckFailedException' && !isTransactionConflict(error))
+      throw error;
     return response(409, {
       error: 'The intent was busy saving other changes. Send the answer again.',
       code: 'gate_answer_conflict',
@@ -4108,13 +4159,33 @@ const handleTrackerAttachmentImport = async ({
   return response(200, await trackerAttachmentImporter.importOne(meta, sub, data.attachmentId));
 };
 
-const handleAttachmentUpload = async ({ body, projectId, intentId, sub, response }) => {
-  const meta = await store.getExecution(intentId);
+const pendingGateCheck = (intentId, humanTaskId) => ({
+  ConditionCheck: {
+    TableName: process.env.V2_PROCESS_TABLE,
+    Key: humanTaskKey(intentId, humanTaskId),
+    ConditionExpression: '#status = :pending',
+    ExpressionAttributeNames: { '#status': 'status' },
+    ExpressionAttributeValues: { ':pending': 'pending' },
+  },
+});
+
+const handleAttachmentUpload = async ({ body, projectId, intentId, sub, role, response }) => {
+  let meta = await store.getExecution(intentId, { consistentRead: true });
   if (!meta || meta.projectId !== projectId) return response(404, { error: 'Intent not found' });
-  if (meta.status !== 'DRAFT')
-    return response(409, { error: 'Attachments can only be changed while DRAFT' });
-  if (!ARTIFACTS_BUCKET()) return response(503, { error: 'Attachment uploads are not configured' });
   const data = body ? JSON.parse(body) : {};
+  const gate =
+    typeof data.humanTaskId === 'string'
+      ? await store.getHumanTask(intentId, data.humanTaskId, { consistentRead: true })
+      : null;
+  if (data.humanTaskId !== undefined) {
+    if (gate?.status !== 'pending') return response(409, { error: 'Gate is no longer pending' });
+    if (!(await mayActOnGate({ meta, intentId, gate, userId: sub, role, action: 'decide' })))
+      throw stageForbidden();
+  } else if (meta.status !== 'DRAFT') {
+    return response(409, { error: 'Attachments can only be changed while DRAFT' });
+  }
+  if (!ARTIFACTS_BUCKET()) return response(503, { error: 'Attachment uploads are not configured' });
+  meta = await attachmentCleanup.retryPendingDeletions(meta);
   const descriptors = Array.isArray(data.attachments) ? data.attachments : [];
   const current = Array.isArray(meta.attachments) ? meta.attachments : [];
   const pending = activePendingAttachments(meta);
@@ -4138,14 +4209,22 @@ const handleAttachmentUpload = async ({ body, projectId, intentId, sub, response
       s3Key: attachmentStagingKey(intentId, attachmentId, value.extension),
       expiresAt,
       uploadedBy: sub,
+      ...(gate
+        ? { humanTaskId: gate.humanTaskId, orchestratorRunId: gate.orchestratorRunId ?? null }
+        : {}),
     };
   });
   try {
     await store.updateExecution({
       executionId: intentId,
-      fromStatus: 'DRAFT',
+      ...(gate
+        ? {
+            ifOrchestratorRunId: gate.orchestratorRunId,
+            additionalWrites: [pendingGateCheck(intentId, gate.humanTaskId)],
+            pendingGateAttachments: meta.pendingGateAttachments ?? [],
+          }
+        : { fromStatus: 'DRAFT', attachments: current }),
       ifAttachmentRevision: Number(meta.attachmentRevision ?? 0),
-      attachments: current,
       pendingAttachmentUploads: [...pending, ...allocated],
     });
   } catch (error) {
@@ -4174,10 +4253,39 @@ const handleAttachmentUpload = async ({ body, projectId, intentId, sub, response
   return response(200, { uploads });
 };
 
-const handleListAttachments = async ({ projectId, intentId, response }) => {
-  let meta = await store.getExecution(intentId);
+const handleListAttachments = async ({ event, projectId, intentId, sub, response }) => {
+  let meta = await store.getExecution(intentId, { consistentRead: true });
   if (!meta || meta.projectId !== projectId) return response(404, { error: 'Intent not found' });
   meta = await attachmentCleanup.retryPendingDeletions(meta);
+  const { humanTaskId, download } = event.queryStringParameters ?? {};
+  if (download) {
+    const file = executionAttachments(meta).find((entry) => entry.attachmentId === download);
+    if (!file) return response(404, { error: 'Attachment not found' });
+    const filename = encodeURIComponent(file.filename).replace(
+      /['()*]/g,
+      (character) => `%${character.charCodeAt(0).toString(16)}`,
+    );
+    const url = await getSignedUrl(
+      s3,
+      new GetObjectCommand({
+        Bucket: ARTIFACTS_BUCKET(),
+        Key: file.s3Key,
+        VersionId: file.s3VersionId,
+        ResponseContentType: 'application/octet-stream',
+        ResponseContentDisposition: `attachment; filename*=UTF-8''${filename}`,
+        ResponseCacheControl: 'private, no-store',
+      }),
+      { expiresIn: ATTACHMENT_UPLOAD_TTL_SECONDS },
+    );
+    return response(200, { url });
+  }
+  if (humanTaskId)
+    return response(200, {
+      attachments: (meta.pendingGateAttachments ?? []).filter(
+        (file) => file.humanTaskId === humanTaskId && file.uploadedBy === sub,
+      ),
+      attachmentRevision: Number(meta.attachmentRevision ?? 0),
+    });
   return response(200, {
     attachments: mapIntent(meta).attachments,
     attachmentRevision: Number(meta.attachmentRevision ?? 0),
@@ -4213,17 +4321,28 @@ const releaseAttachmentUpload = async (intentId, meta, attachmentId) => {
   }
   return null;
 };
-const handleDeleteAttachment = async ({ event, path, projectId, intentId, response }) => {
-  const meta = await store.getExecution(intentId);
+const handleDeleteAttachment = async ({ event, path, projectId, intentId, sub, response }) => {
+  const meta = await store.getExecution(intentId, { consistentRead: true });
   if (!meta || meta.projectId !== projectId) return response(404, { error: 'Intent not found' });
-  if (meta.status !== 'DRAFT')
+  const humanTaskId = event.queryStringParameters?.humanTaskId;
+  if (!humanTaskId && meta.status !== 'DRAFT')
     return response(409, { error: 'Attachments can only be changed while DRAFT' });
   const attachmentId = path.split('/').at(-1);
   const attachmentRevision = Number(event.queryStringParameters?.attachmentRevision);
   if (!Number.isInteger(attachmentRevision) || attachmentRevision < 0) {
     return response(400, { error: 'attachmentRevision must be a non-negative integer' });
   }
-  const current = Array.isArray(meta.attachments) ? meta.attachments : [];
+  const current = humanTaskId ? (meta.pendingGateAttachments ?? []) : (meta.attachments ?? []);
+  if (
+    humanTaskId &&
+    current.some(
+      (entry) =>
+        entry.attachmentId === attachmentId &&
+        (entry.humanTaskId !== humanTaskId || entry.uploadedBy !== sub),
+    )
+  ) {
+    return response(403, { error: 'Only the uploader can remove an unsent file' });
+  }
   const pending = activePendingAttachments(meta);
   const pendingDeletions = pendingAttachmentDeletions(meta);
   const attachment = current.find((entry) => entry.attachmentId === attachmentId);
@@ -4247,9 +4366,11 @@ const handleDeleteAttachment = async ({ event, path, projectId, intentId, respon
   try {
     updated = await store.updateExecution({
       executionId: intentId,
-      fromStatus: 'DRAFT',
+      ...(humanTaskId ? {} : { fromStatus: 'DRAFT' }),
       ifAttachmentRevision: attachmentRevision,
-      attachments: current.filter((entry) => entry.attachmentId !== attachmentId),
+      [humanTaskId ? 'pendingGateAttachments' : 'attachments']: current.filter(
+        (entry) => entry.attachmentId !== attachmentId,
+      ),
       pendingAttachmentUploads: pending,
       pendingAttachmentDeletions: [...pendingDeletions, attachment],
     });
@@ -8236,15 +8357,22 @@ export const handler = async (event, context) => {
     }
 
     if (intentId && httpMethod === 'POST' && path?.endsWith('/attachments/upload')) {
-      return await handleAttachmentUpload({ body, projectId, intentId, sub, response });
+      return await handleAttachmentUpload({
+        body,
+        projectId,
+        intentId,
+        sub,
+        role: auth.role,
+        response,
+      });
     }
 
     if (intentId && httpMethod === 'GET' && path?.endsWith('/attachments')) {
-      return await handleListAttachments({ projectId, intentId, response });
+      return await handleListAttachments({ event, projectId, intentId, sub, response });
     }
 
     if (intentId && httpMethod === 'DELETE' && path?.match(/\/attachments\/[^/]+$/)) {
-      return await handleDeleteAttachment({ event, path, projectId, intentId, response });
+      return await handleDeleteAttachment({ event, path, projectId, intentId, sub, response });
     }
 
     if (intentId && httpMethod === 'POST' && path?.endsWith('/compose')) {
@@ -9271,6 +9399,7 @@ const mapHumanTask = (h) => ({
   ...('nextStageId' in h ? { nextStageId: h.nextStageId ?? null } : {}),
   questions: h.questions ?? null,
   answer: h.answer ?? null,
+  attachments: h.attachments ?? [],
   answeredBy: h.answeredBy ?? null,
   answeredByName: h.answeredByName ?? null,
   answeredAt: h.answeredAt ?? null,

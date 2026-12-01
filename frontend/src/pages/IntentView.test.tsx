@@ -82,6 +82,7 @@ const compiled = vi.fn();
 const workflowGet = vi.fn();
 vi.mock('@/services/intents', () => ({
   intentsService: {
+    gateAttachments: vi.fn(async () => ({ attachments: [], attachmentRevision: 0 })),
     get: (...a: unknown[]) => get(...a),
     start: (...a: unknown[]) => start(...a),
     rewind: (...a: unknown[]) => rewind(...a),
@@ -1155,6 +1156,28 @@ describe('IntentView', () => {
     expect(await screen.findByText('Resuming')).toBeInTheDocument();
     expect(screen.getByText('Resuming agent session...')).toBeInTheDocument();
     expect(screen.queryByText('Waiting for your input')).not.toBeInTheDocument();
+  });
+
+  it('shows files supplied with an approval in the decision history', async () => {
+    get.mockResolvedValue({
+      ...baseDetail({ status: 'SUCCEEDED' }),
+      gates: [
+        {
+          humanTaskId: 'h-files',
+          kind: 'approval',
+          status: 'approved',
+          prompt: 'Review design',
+          answer: { decision: 'approve' },
+          attachments: [{ attachmentId: 'a1', filename: 'design.pdf', size: 42 }],
+        },
+      ],
+    });
+    renderAt();
+    await userEvent.click(
+      await screen.findByRole('button', { name: /Past questions & corrections/i }),
+    );
+    await userEvent.click(await screen.findByRole('button', { name: /Review design/i }));
+    expect(await screen.findByRole('button', { name: 'design.pdf' })).toBeInTheDocument();
   });
 
   it('offers an owner repair action for orphaned parallel lane waits', async () => {

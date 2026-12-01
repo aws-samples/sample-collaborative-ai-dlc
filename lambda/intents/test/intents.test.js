@@ -16854,3 +16854,146 @@ describe('native engine', () => {
     });
   });
 });
+
+describe('files supplied with a human answer', () => {
+  it('cannot exceed the intent limit when a delayed upload finishes after its reservation expired', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const { id } = JSON.parse((await createIntent(sub, projectId)).body);
+    seedGate(id, 'h1');
+    const meta = procStore.get(keyOf(`EXEC#${id}`, 'META'));
+    meta.status = 'WAITING';
+    meta.pendingGateAttachments = Array.from({ length: 50 }, (_, index) => ({
+      attachmentId: `existing-${index}`,
+      size: 1,
+      uploadedAt: new Date().toISOString(),
+    }));
+    const key = `intent-attachments/staging/${id}/late.pdf`;
+    meta.pendingAttachmentUploads = [
+      {
+        attachmentId: 'late',
+        filename: 'late.pdf',
+        mimeType: 'application/pdf',
+        size: 42,
+        humanTaskId: 'h1',
+        orchestratorRunId: null,
+        s3Key: key,
+        uploadedBy: sub,
+        expiresAt: '2000-01-01T00:00:00Z',
+      },
+    ];
+    s3Mock.on(HeadObjectCommand).resolves({
+      ContentType: 'application/pdf',
+      ContentLength: 42,
+      VersionId: 'staged',
+    });
+    await expect(
+      handler({
+        source: 'aws.s3',
+        detail: {
+          bucket: { name: 'artifacts-test' },
+          object: { key, 'version-id': 'staged' },
+        },
+      }),
+    ).rejects.toThrow('Maximum 50 attachments per intent');
+    expect(s3Mock.commandCalls(CopyObjectCommand)).toHaveLength(0);
+  });
+  const reserve = (sub, projectId, intentId, humanTaskId) =>
+    handler({
+      httpMethod: 'POST',
+      path: `/projects/${projectId}/intents/${intentId}/attachments/upload`,
+      pathParameters: { projectId, intentId },
+      ...claims(sub),
+      body: JSON.stringify({
+        humanTaskId,
+        attachments: [{ filename: 'design.pdf', mimeType: 'application/pdf', size: 42 }],
+      }),
+    });
+  const list = (sub, projectId, intentId, queryStringParameters) =>
+    handler({
+      httpMethod: 'GET',
+      path: `/projects/${projectId}/intents/${intentId}/attachments`,
+      pathParameters: { projectId, intentId },
+      queryStringParameters,
+      ...claims(sub),
+    });
+  it('keeps uploads out of inputs until accepted, then records history and serves an authorized download', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const { id } = JSON.parse((await createIntent(sub, projectId)).body);
+    seedGate(id, 'h1');
+    procStore.get(keyOf(`EXEC#${id}`, 'META')).status = 'WAITING';
+    const reserved = await reserve(sub, projectId, id, 'h1');
+    expect(reserved.statusCode).toBe(200);
+    const upload = JSON.parse(reserved.body).uploads[0];
+    s3Mock.on(HeadObjectCommand).resolves({
+      ContentType: 'application/pdf',
+      ContentLength: 42,
+      VersionId: 'staged',
+    });
+    s3Mock.on(CopyObjectCommand).resolves({ VersionId: 'committed' });
+    s3Mock.on(DeleteObjectCommand).resolves({});
+    await handler({
+      source: 'aws.s3',
+      detail: {
+        bucket: { name: 'artifacts-test' },
+        object: { key: upload.s3Key, 'version-id': 'staged' },
+      },
+    });
+    const metaKey = keyOf(`EXEC#${id}`, 'META');
+    expect(procStore.get(metaKey).attachments).toEqual([]);
+    expect(
+      JSON.parse((await list(sub, projectId, id, { humanTaskId: 'h1' })).body).attachments,
+    ).toEqual([
+      expect.objectContaining({ attachmentId: upload.attachmentId, s3VersionId: 'committed' }),
+    ]);
+    expect((await list(sub, projectId, id, { download: upload.attachmentId })).statusCode).toBe(
+      404,
+    );
+    expect(
+      (
+        await answerGate(sub, projectId, id, 'h1', {
+          answer: { freeText: 'Use this design' },
+          attachmentIds: [upload.attachmentId],
+        })
+      ).statusCode,
+    ).toBe(200);
+    const meta = procStore.get(metaKey);
+    expect(meta.attachments).toEqual([]);
+    expect(meta.answerAttachments).toEqual([expect.objectContaining({ s3VersionId: 'committed' })]);
+    expect(procStore.get(keyOf(`EXEC#${id}`, 'HUMAN#h1')).attachments).toEqual(
+      meta.answerAttachments,
+    );
+    const download = await list(sub, projectId, id, { download: upload.attachmentId });
+    expect(download.statusCode).toBe(200);
+    expect(JSON.parse(download.body).url).toContain('versionId=committed');
+    expect(
+      (await list('outsider', projectId, id, { download: upload.attachmentId })).statusCode,
+    ).toBe(403);
+  });
+  it('rejects another gate’s file, pending files, duplicate IDs and closed gates', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const { id } = JSON.parse((await createIntent(sub, projectId)).body);
+    seedGate(id, 'h1');
+    const meta = procStore.get(keyOf(`EXEC#${id}`, 'META'));
+    meta.pendingGateAttachments = [
+      {
+        attachmentId: 'a1',
+        humanTaskId: 'h2',
+        uploadedBy: sub,
+        uploadedAt: new Date().toISOString(),
+        s3VersionId: 'v1',
+      },
+    ];
+    for (const attachmentIds of [['a1'], ['pending'], ['a1', 'a1']]) {
+      expect(
+        (await answerGate(sub, projectId, id, 'h1', { attachmentIds })).statusCode,
+      ).toBeGreaterThanOrEqual(400);
+      expect(procStore.get(keyOf(`EXEC#${id}`, 'HUMAN#h1')).status).toBe('pending');
+    }
+    expect((await reserve('outsider', projectId, id, 'h1')).statusCode).toBe(403);
+    procStore.get(keyOf(`EXEC#${id}`, 'HUMAN#h1')).status = 'superseded';
+    expect((await reserve(sub, projectId, id, 'h1')).statusCode).toBe(409);
+  });
+});

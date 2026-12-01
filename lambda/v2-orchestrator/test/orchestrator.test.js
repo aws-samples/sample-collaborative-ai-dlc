@@ -212,6 +212,35 @@ beforeEach(() => {
 const stageStarts = () => invokes.filter((p) => p.command === 'run-stage-start');
 
 describe('orchestrator durable handler', () => {
+  it('adds answer inputs to the resumed and subsequent stage dispatches without changing creation inputs', async () => {
+    const original = { attachmentId: 'original', s3VersionId: 'v0' };
+    const added = { attachmentId: 'answer', s3VersionId: 'v1' };
+    const meta = { ...META, attachments: [original], pendingHumanTaskId: null };
+    deps.store.getExecution.mockImplementation(async () => ({ ...meta }));
+    deps.invokeRuntime = makeRuntime(ctx, (_payload, n) => {
+      if (n === 1) return { ok: true };
+      if (n === 2) {
+        meta.answerAttachments = [added];
+        meta.pendingGateAttachments = [{ attachmentId: 'unsent' }];
+        meta.pendingHumanTaskId = 'h1';
+        return { ok: true, state: 'WAITING_FOR_HUMAN', humanTaskId: 'h1' };
+      }
+      return { ok: true, state: 'SUCCEEDED' };
+    });
+    const result = await __durableHandler(
+      { action: 'start', intentId: 'i1', executionId: 'i1' },
+      ctx,
+      deps,
+    );
+    expect(result.ok).toBe(true);
+    const starts = stageStarts();
+    expect(starts).toHaveLength(3);
+    expect(starts[0].attachments).toEqual([original]);
+    expect(starts[1]).toMatchObject({ resumeFrom: 'h1', attachments: [original, added] });
+    expect(starts[2].attachments).toEqual([original, added]);
+    expect(meta.attachments).toEqual([original]);
+  });
+
   it('ignores non-start invocations', async () => {
     const res = await __durableHandler({ action: 'answer', intentId: 'i1' }, ctx, deps);
     expect(res).toEqual({ ok: false, reason: 'not_a_start' });

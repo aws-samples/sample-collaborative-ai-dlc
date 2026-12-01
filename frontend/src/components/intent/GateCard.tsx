@@ -1,3 +1,5 @@
+import { useGateAttachments } from '@/hooks/useGateAttachments';
+import { GateAttachments } from './GateAttachments';
 import { useCollaborativeReviewFeedback } from '@/hooks/useCollaborativeReviewFeedback';
 import { CollaborativeTextarea } from '@/components/CollaborativeTextarea';
 import { StagePermissionNotice } from './StagePermissionNotice';
@@ -44,7 +46,20 @@ export interface GateCardProps {
   onAnswer: (gate: IntentGate, input: GateAnswer) => Promise<void>;
 }
 
-export function GateCard({ gate, projectId, intentId, userName, onAnswer }: GateCardProps) {
+export function GateCard({ gate, projectId, intentId, userName, onAnswer: answer }: GateCardProps) {
+  const upload = useGateAttachments(
+    projectId,
+    intentId,
+    gate.humanTaskId,
+    gate.kind !== 'validation',
+  );
+  const onAnswer = (target: IntentGate, input: GateAnswer) => {
+    if (upload.busy) return Promise.resolve();
+    return answer(target, {
+      ...input,
+      ...(upload.attachmentIds.length ? { attachmentIds: upload.attachmentIds } : {}),
+    });
+  };
   const navigate = useNavigate();
   const { readOnly: spaceReadOnly, role } = useSpacePermissions();
   const {
@@ -55,7 +70,7 @@ export function GateCard({ gate, projectId, intentId, userName, onAnswer }: Gate
     openItemPreview,
   } = useIntent();
   const permission = gateAccess(gate);
-  const readOnly = spaceReadOnly || !permission.access?.decide;
+  const readOnly = spaceReadOnly || !permission.access?.decide || upload.busy;
   const cannotEdit = spaceReadOnly || !permission.access?.edit;
   // Recovery: any writer may choose Retry on the engine's failed-unit
   // questions; every other option keeps its decision permission.
@@ -190,11 +205,12 @@ export function GateCard({ gate, projectId, intentId, userName, onAnswer }: Gate
         <CardContent className="space-y-2 py-3">
           {notice}
           <p className="text-sm font-medium">{gate.prompt || 'Review verdict required'}</p>
+          <GateAttachments upload={upload} disabled={readOnly} />
           <div className="flex flex-wrap gap-2">
             {options.length > 0 ? (
               options.map((opt) => (
                 <Button
-                  disabled={optionDisabled(opt)}
+                  disabled={optionDisabled(opt) || upload.busy}
                   key={opt}
                   size="sm"
                   variant="outline"
@@ -286,11 +302,12 @@ export function GateCard({ gate, projectId, intentId, userName, onAnswer }: Gate
               />
             </div>
           )}
+          <GateAttachments upload={upload} disabled={readOnly} />
           <div className="flex flex-wrap gap-2">
             {options.length > 0 ? (
               options.map((opt) => (
                 <Button
-                  disabled={optionDisabled(opt)}
+                  disabled={optionDisabled(opt) || upload.busy}
                   key={opt}
                   size="sm"
                   variant={engineGateStatusFor(opt) === 'rejected' ? 'outline' : 'default'}
@@ -328,6 +345,9 @@ export function GateCard({ gate, projectId, intentId, userName, onAnswer }: Gate
     <div>
       <div className="pb-2">{notice}</div>
       <QuestionEditor
+        attachments={<GateAttachments upload={upload} disabled={readOnly} />}
+        attachmentsBusy={upload.busy}
+        hasAttachments={upload.files.length > 0}
         canEdit={!cannotEdit}
         canSubmit={!readOnly}
         question={question}

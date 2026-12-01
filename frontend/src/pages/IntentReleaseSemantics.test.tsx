@@ -65,6 +65,7 @@ const answerGate = vi.fn();
 const graph = vi.fn();
 vi.mock('@/services/intents', () => ({
   intentsService: {
+    gateAttachments: vi.fn(async () => ({ attachments: [], attachmentRevision: 0 })),
     get: (...a: unknown[]) => get(...a),
     resume: (...a: unknown[]) => resume(...a),
     answerGate: (...a: unknown[]) => answerGate(...a),

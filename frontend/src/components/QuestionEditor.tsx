@@ -37,6 +37,9 @@ export interface QuestionReferences {
 }
 
 interface Props {
+  attachments?: React.ReactNode;
+  attachmentsBusy?: boolean;
+  hasAttachments?: boolean;
   canEdit?: boolean;
   canSubmit?: boolean;
   question: Question;
@@ -51,6 +54,9 @@ interface Props {
 
 export default function QuestionEditor({
   question,
+  attachments,
+  attachmentsBusy = false,
+  hasAttachments = false,
   references,
   scope,
   userName,
@@ -96,12 +102,12 @@ export default function QuestionEditor({
   }, [synced, canEdit, readOnly, documentReadOnly, question.draftAnswer, doc, initFromDraft]);
 
   const handleSubmit = async () => {
-    if (documentReadOnly || readOnly || !canSubmit || submitting) return;
+    if (documentReadOnly || readOnly || !canSubmit || submitting || attachmentsBusy) return;
     const answer = toStructuredAnswer();
     const allAnswered = answer.answers.every(
       (a) => a.selectedOptions.length > 0 || (a.freeText && a.freeText.trim().length > 0),
     );
-    if (!allAnswered) return;
+    if (!allAnswered && !(hasAttachments && question.questions.length === 1)) return;
 
     setSubmitting(true);
     setError(null);
@@ -178,9 +184,17 @@ export default function QuestionEditor({
         ))}
       </div>
 
+      {attachments && <div className="mt-3">{attachments}</div>}
       <Button
         onClick={handleSubmit}
-        disabled={documentReadOnly || readOnly || !canSubmit || !allAnswered || submitting}
+        disabled={
+          documentReadOnly ||
+          readOnly ||
+          !canSubmit ||
+          (!allAnswered && !(hasAttachments && question.questions.length === 1)) ||
+          submitting ||
+          attachmentsBusy
+        }
         className="mt-4"
       >
         {submitting ? (

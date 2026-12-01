@@ -380,6 +380,7 @@ export interface GateFinding {
 // JSON string when kind === 'question' — parsed into the QuestionEditor shape
 // by the IntentView.
 export interface IntentGate {
+  attachments?: IntentAttachment[];
   humanTaskId: string;
   stageInstanceId: string | null;
   // Unit lane attribution (docs/v2-parallel.md WP4); null outside lanes.
@@ -787,6 +788,7 @@ export interface IntentActivityEvent {
   timestamp: string;
   humanTaskId?: string;
   questions?: string | null;
+  attachments?: IntentAttachment[];
   answer?: unknown;
   answeredBy?: string | null;
   answeredByName?: string | null;
@@ -1054,6 +1056,7 @@ export interface CreateIntentInput {
 // formatResumeAnswer parses. `steering` optionally rides a course correction on
 // the answer — injected into the resumed conversation right after it.
 export interface GateAnswer {
+  attachmentIds?: string[];
   status?: 'answered' | 'approved' | 'rejected';
   answer?: unknown;
   steering?: string;
@@ -1385,6 +1388,14 @@ export const intentsService = {
     type Result = { attachments: IntentAttachment[]; attachmentRevision: number };
     return options ? api.get<Result>(path, options) : api.get<Result>(path);
   },
+  gateAttachments: (projectId: string, intentId: string, humanTaskId: string) =>
+    api.get<{ attachments: IntentAttachment[]; attachmentRevision: number }>(
+      `/projects/${projectId}/intents/${intentId}/attachments?humanTaskId=${encodeURIComponent(humanTaskId)}`,
+    ),
+  attachmentDownload: (projectId: string, intentId: string, attachmentId: string) =>
+    api.get<{ url: string }>(
+      `/projects/${projectId}/intents/${intentId}/attachments?download=${encodeURIComponent(attachmentId)}`,
+    ),
   trackerAttachments: (projectId: string, intentId: string) =>
     api.get<{ attachments?: TrackerAttachmentCandidate[]; reason?: string }>(
       `/projects/${projectId}/intents/${intentId}/attachments/import`,
@@ -1398,19 +1409,21 @@ export const intentsService = {
     projectId: string,
     intentId: string,
     attachments: Array<{ filename: string; mimeType: string; size: number }>,
+    humanTaskId?: string,
   ) =>
     api.post<{ uploads: IntentAttachmentUpload[] }>(
       `/projects/${projectId}/intents/${intentId}/attachments/upload`,
-      { attachments },
+      { attachments, ...(humanTaskId ? { humanTaskId } : {}) },
     ),
   deleteAttachment: (
     projectId: string,
     intentId: string,
     attachmentId: string,
     attachmentRevision: number,
+    humanTaskId?: string,
   ) =>
     api.delete(
-      `/projects/${projectId}/intents/${intentId}/attachments/${encodeURIComponent(attachmentId)}?attachmentRevision=${attachmentRevision}`,
+      `/projects/${projectId}/intents/${intentId}/attachments/${encodeURIComponent(attachmentId)}?attachmentRevision=${attachmentRevision}${humanTaskId ? `&humanTaskId=${encodeURIComponent(humanTaskId)}` : ''}`,
     ),
   // In-flight reshape: replace the run's projection with a new composed grid
   // and relaunch at the first not-yet-done stage. Accepted only while the run

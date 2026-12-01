@@ -1,6 +1,10 @@
 import { DeleteObjectCommand } from '@aws-sdk/client-s3';
 import { Logger } from '@aws-lambda-powertools/logger';
-import { MAX_ATTACHMENT_BYTES, attachmentCommittedKey } from '../shared/intent-attachment-keys.js';
+import {
+  MAX_ATTACHMENT_BYTES,
+  attachmentCommittedKey,
+  executionAttachments,
+} from '../shared/intent-attachment-keys.js';
 import { attachmentTypes, validateAttachmentDescriptor } from '../shared/attachment-validation.js';
 import { purgeAttachmentObjects } from '../shared/attachment-storage.js';
 
@@ -11,6 +15,7 @@ const logger = new Logger({ persistentKeys: { component: 'intent-attachments' } 
 export const MAX_ATTACHMENTS = 50;
 export const MAX_ATTACHMENT_TOTAL_BYTES = 25 * 1024 * 1024; // 25MB across all files
 export const ATTACHMENT_UPLOAD_TTL_SECONDS = 300;
+export const GATE_ATTACHMENT_TTL_MS = 24 * 60 * 60 * 1000;
 
 // Builds the short-lived upload object's intent-scoped staging key.
 export const attachmentStagingKey = (intentId, attachmentId, extension) =>
@@ -23,7 +28,11 @@ export const activePendingAttachments = (meta, now = Date.now()) =>
   );
 
 export const attachmentCapacityError = (meta, incoming) => {
-  const existing = [...(meta.attachments || []), ...activePendingAttachments(meta)];
+  const existing = [
+    ...executionAttachments(meta),
+    ...(meta.pendingGateAttachments ?? []),
+    ...activePendingAttachments(meta),
+  ];
   if (existing.length + incoming.length > MAX_ATTACHMENTS) {
     return `Maximum ${MAX_ATTACHMENTS} attachments per intent`;
   }
@@ -34,6 +43,36 @@ export const attachmentCapacityError = (meta, incoming) => {
     return 'Attachments cannot exceed 25 MB in total';
   }
   return null;
+};
+
+// Only committed files reserved for this gate by the answering user may become
+// inputs. Browser-supplied filenames, object keys and versions are never trusted.
+export const resolveGateAttachments = (meta, humanTaskId, userId, ids) => {
+  if (ids === undefined) return [];
+  if (
+    !Array.isArray(ids) ||
+    ids.length > MAX_ATTACHMENTS ||
+    ids.some((id) => typeof id !== 'string') ||
+    new Set(ids).size !== ids.length
+  ) {
+    throw Object.assign(new Error('Invalid attachment IDs'), { statusCode: 400 });
+  }
+  return ids.map((id) => {
+    const file = (meta.pendingGateAttachments ?? []).find(
+      (entry) =>
+        entry.attachmentId === id &&
+        entry.humanTaskId === humanTaskId &&
+        entry.uploadedBy === userId &&
+        Date.parse(entry.uploadedAt) + GATE_ATTACHMENT_TTL_MS > Date.now() &&
+        entry.s3VersionId,
+    );
+    if (!file) {
+      throw Object.assign(new Error('Attachment is unavailable or has not finished uploading'), {
+        statusCode: 409,
+      });
+    }
+    return file;
+  });
 };
 
 export const normalizeImportedAttachment = (raw) => {
@@ -75,6 +114,19 @@ export const createAttachmentCleanupService = ({ s3, store, bucket }) => {
   };
 
   const retryPendingDeletions = async (meta) => {
+    const expired = (meta.pendingGateAttachments ?? []).filter(
+      (file) => Date.parse(file.uploadedAt) + GATE_ATTACHMENT_TTL_MS <= Date.now(),
+    );
+    if (expired.length) {
+      meta = await store.updateExecution({
+        executionId: meta.executionId,
+        ifAttachmentRevision: Number(meta.attachmentRevision ?? 0),
+        pendingGateAttachments: meta.pendingGateAttachments.filter(
+          (file) => !expired.includes(file),
+        ),
+        pendingAttachmentDeletions: [...pendingAttachmentDeletions(meta), ...expired],
+      });
+    }
     const pending = pendingAttachmentDeletions(meta);
     if (!pending.length) return meta;
     const remaining = [];

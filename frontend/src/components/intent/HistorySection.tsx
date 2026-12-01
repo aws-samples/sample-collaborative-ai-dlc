@@ -1,3 +1,4 @@
+import { GateAttachmentHistory } from './GateAttachments';
 import { useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight, Compass, FileQuestion } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
@@ -171,7 +172,7 @@ function CompactQuestionRow({
   onToggle: () => void;
   influencedArtifacts: { id: string; title: string }[];
 }) {
-  const { detail, steering, reviseGate, gateAccess } = useIntent();
+  const { detail, steering, reviseGate, gateAccess, projectId, intentId } = useIntent();
   const questions = parseGateQuestions(gate.questions);
   const answer = formatGateAnswer(gate.answer, questions);
   const superseded = gate.status === 'superseded';
@@ -205,7 +206,8 @@ function CompactQuestionRow({
     }
   };
 
-  const preview = questions[0]?.text || 'Question';
+  const preview =
+    questions[0]?.text || gate.prompt || (gate.kind === 'question' ? 'Question' : 'Decision');
 
   return (
     <div
@@ -294,6 +296,12 @@ function CompactQuestionRow({
               <p className="mt-0.5 whitespace-pre-wrap text-xs">{answer}</p>
             </div>
           )}
+
+          <GateAttachmentHistory
+            files={gate.attachments}
+            projectId={projectId}
+            intentId={intentId}
+          />
 
           {superseded && <p className="text-[11px] text-muted-foreground">Retired unanswered.</p>}
 

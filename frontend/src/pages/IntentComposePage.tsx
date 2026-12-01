@@ -1,5 +1,13 @@
-import { attachmentType } from '@/lib/attachment-policy';
 import { ApiError } from '@/services/api';
+import { uploadAttachment } from '@/services/attachment-upload';
+import {
+  attachmentType,
+  formatAttachmentBytes,
+  ATTACHMENT_ACCEPT,
+  MAX_ATTACHMENTS,
+  MAX_ATTACHMENT_BYTES,
+  MAX_ATTACHMENT_TOTAL_BYTES,
+} from '@/lib/attachment-policy';
 import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { useParams, useNavigate, useLocation } from 'react-router';
@@ -75,8 +83,6 @@ type ScopeSummary = {
   outOfScopeStages: number;
 };
 
-const formatBytes = (bytes: number) =>
-  `${(bytes / 1024 / 1024).toFixed(bytes >= 1024 * 1024 ? 1 : 2)} MB`;
 const ATTACHMENT_INGEST_POLL_MS = 500;
 const ATTACHMENT_INGEST_TIMEOUT_MS = 30_000;
 
@@ -218,34 +224,18 @@ function IntentComposePageContent() {
   }, [projectId, intentId, intent]);
 
   const uploadFile = (upload: { url: string; fields: Record<string, string> }, file: File) =>
-    new Promise<void>((resolve, reject) => {
-      const request = new XMLHttpRequest();
-      request.open('POST', upload.url);
-      request.upload.onprogress = (event) => {
-        if (event.lengthComputable)
-          setUploadProgress(Math.round((event.loaded / event.total) * 100));
-      };
-      request.onerror = () => reject(new Error(`Failed to upload ${file.name}`));
-      request.onload = () =>
-        request.status >= 200 && request.status < 300
-          ? resolve()
-          : reject(new Error(`Failed to upload ${file.name}`));
-      const form = new FormData();
-      for (const [name, value] of Object.entries(upload.fields)) form.append(name, value);
-      form.append('file', file);
-      request.send(form);
-    });
+    uploadAttachment(upload, file, new AbortController().signal, setUploadProgress);
 
   const handleAttachmentPick = async (files: FileList | null) => {
     if (!projectId || !intentId || !draftReady || !files?.length) return;
     setAttachmentError(null);
     const selected = [...files];
-    if (attachments.length + selected.length > 50) {
+    if (attachments.length + selected.length > MAX_ATTACHMENTS) {
       setAttachmentError('Attach up to 50 files.');
       return;
     }
     const invalid = selected.find(
-      (file) => !attachmentType(file) || file.size < 1 || file.size > 5 * 1024 * 1024,
+      (file) => !attachmentType(file) || file.size < 1 || file.size > MAX_ATTACHMENT_BYTES,
     );
     if (invalid) {
       setAttachmentError(`${invalid.name} is unsupported or larger than 5 MB.`);
@@ -254,7 +244,7 @@ function IntentComposePageContent() {
     if (
       attachments.reduce((sum, attachment) => sum + attachment.size, 0) +
         selected.reduce((sum, file) => sum + file.size, 0) >
-      25 * 1024 * 1024
+      MAX_ATTACHMENT_TOTAL_BYTES
     ) {
       setAttachmentError('Attachments cannot exceed 25 MB in total.');
       return;
@@ -900,7 +890,7 @@ function IntentComposePageContent() {
                 type="file"
                 className="hidden"
                 data-testid="attachment-picker"
-                accept=".txt,.md,.csv,.html,.pdf,.docx,.xlsx,.png,.jpg,.jpeg,.webp,.svg"
+                accept={ATTACHMENT_ACCEPT}
                 multiple
                 disabled={
                   readOnly ||
@@ -921,7 +911,7 @@ function IntentComposePageContent() {
                   starting ||
                   uploadProgress !== null ||
                   trackerImportBusy ||
-                  attachments.length >= 50
+                  attachments.length >= MAX_ATTACHMENTS
                 }
                 onClick={() => attachmentInput.current?.click()}
               >
@@ -992,7 +982,7 @@ function IntentComposePageContent() {
                       )}
                     </span>
                     <span className="text-xs text-muted-foreground">
-                      {formatBytes(attachment.size)}
+                      {formatAttachmentBytes(attachment.size)}
                     </span>
                     <Button
                       type="button"

@@ -182,6 +182,27 @@ before it was included, an administrator must rebuild on the updated Standard
 base and publish the new revision before you create the intent. Existing
 intents keep their pinned environment.
 
+#### Attach files while answering a question or reviewing a gate
+
+Use **Attach files** below an agent question or in the review panel's **Decision**
+section to supply a specification, screenshot, or other reference with your
+answer. The same formats, **5 MB per file**, **50 files**, and **25 MB combined**
+limits apply across the intent's original inputs and later answers.
+
+Wait for processing to finish before submitting. You can remove an unsent file
+or return to the same question to recover your uploaded files. Unsubmitted files
+expire after 24 hours; cleanup runs when attachments are next accessed. Uploading
+alone does not give a file to the agent. The accepted answer adds the selected
+immutable file versions to the intent's inputs, together with its history entry.
+The resumed stage and subsequent stage invocations can read them. A stage already
+running in another parallel lane receives them on its next start or resume.
+
+Original creation inputs remain pinned. Files supplied in accepted answers remain
+available after a rewind. Question history and completed review panels offer
+downloads; access requires current space membership and download links expire
+after five minutes. HTML and SVG files download as files rather than rendering
+inside the application.
+
 ### Agent CLI
 
 Explicitly choose one of the CLIs available to you through your effective personal, space, or platform credentials. The space recommendation is labeled **recommended** but is not selected for you. Unavailable CLIs show why: disabled by an admin, not installed, no credential, or not supported by the [Bedrock gateway](bedrock-gateway.md).

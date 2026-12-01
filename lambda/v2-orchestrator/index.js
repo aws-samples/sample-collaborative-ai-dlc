@@ -21,6 +21,7 @@
 // REPLAY DISCIPLINE: every side effect (agent invokes, provider operations,
 // and all store writes) MUST be inside ctx.step(...) or it re-executes on replay.
 
+import { executionAttachments } from '../shared/intent-attachment-keys.js';
 import { randomUUID } from 'node:crypto';
 import { withDurableExecution } from '@aws/durable-execution-sdk-js';
 import { Logger } from '@aws-lambda-powertools/logger';
@@ -3526,6 +3527,13 @@ const runStage = async (
           detail: RUNTIME_MCP_GATEWAY_ONLY_MESSAGE,
         };
       }
+      // Answers can add inputs after the initial execution snapshot. Capture
+      // them inside this existing durable dispatch step, including on resume,
+      // so replay reuses the same invocation and no operation names change.
+      const attachmentMeta = await store.getExecution(ids.executionId, { consistentRead: true });
+      const currentAttachments = attachmentMeta
+        ? executionAttachments(attachmentMeta)
+        : attachments;
       return invokeRuntime(
         {
           command: 'run-stage-start',
@@ -3557,7 +3565,7 @@ const runStage = async (
           ...(mcpServersByTier ? { mcpServersByTier } : {}),
           ...(customRules ? { customRules } : {}),
           ...(laneSyncPolicy && laneSyncPolicy !== 'none' ? { laneSyncPolicy } : {}),
-          ...(attachments ? { attachments } : {}),
+          ...(currentAttachments ? { attachments: currentAttachments } : {}),
           // Repository and branch references for source self-heal. AgentCore
           // resolves a short-lived credential directly from the broker.
           ...cloneInputs,

@@ -5,9 +5,54 @@ import {
   attachmentStagingKey,
   createAttachmentCleanupService,
   validateAttachmentDescriptor,
+  resolveGateAttachments,
+  attachmentCapacityError,
 } from '../attachments.js';
 
 describe('intent attachments', () => {
+  it('accepts only the answering user’s committed files for the addressed gate', () => {
+    const file = {
+      attachmentId: 'a1',
+      humanTaskId: 'h1',
+      uploadedBy: 'u1',
+      uploadedAt: new Date().toISOString(),
+      s3VersionId: 'v1',
+    };
+    const meta = { pendingGateAttachments: [file] };
+    expect(resolveGateAttachments(meta, 'h1', 'u1', ['a1'])).toEqual([file]);
+    for (const [gate, user, ids] of [
+      ['h2', 'u1', ['a1']],
+      ['h1', 'u2', ['a1']],
+      ['h1', 'u1', ['missing']],
+      ['h1', 'u1', ['a1', 'a1']],
+      ['h1', 'u1', [{ s3Key: 'forged' }]],
+    ])
+      expect(() => resolveGateAttachments(meta, gate, user, ids)).toThrow();
+    expect(() =>
+      resolveGateAttachments(
+        {
+          pendingGateAttachments: [{ ...file, uploadedAt: '2000-01-01T00:00:00Z' }],
+        },
+        'h1',
+        'u1',
+        ['a1'],
+      ),
+    ).toThrow();
+  });
+
+  it('counts creation, accepted answers and unsent files against one intent budget', () => {
+    const file = { size: 5 * 1024 * 1024 };
+    expect(
+      attachmentCapacityError(
+        {
+          attachments: [file, file],
+          answerAttachments: [file],
+          pendingGateAttachments: [file, file],
+        },
+        [{ size: 1 }],
+      ),
+    ).toBe('Attachments cannot exceed 25 MB in total');
+  });
   it('validates supported descriptors and rejects prompt-breaking filenames', () => {
     expect(
       validateAttachmentDescriptor({ filename: 'notes.md', mimeType: 'text/markdown', size: 1 }),

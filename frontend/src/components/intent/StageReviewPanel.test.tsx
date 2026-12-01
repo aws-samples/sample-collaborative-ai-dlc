@@ -12,6 +12,16 @@ import {
   reviewerRunVerdict,
 } from './StageReviewPanel';
 import type { GateAnswer, IntentDetail, IntentGate, IntentSensorRun } from '@/services/intents';
+const uploads = vi.hoisted(() => ({
+  files: [] as { attachmentId: string; filename: string; size: number }[],
+  attachmentIds: [] as string[],
+  busy: false,
+  progress: null,
+  error: null,
+  upload: vi.fn(),
+  remove: vi.fn(),
+}));
+vi.mock('@/hooks/useGateAttachments', () => ({ useGateAttachments: () => uploads }));
 
 // The panel pulls the intent context, the graph and a Yjs-backed textarea. None
 // of that is under test here — the learnings ritual is — so each is stubbed to
@@ -119,6 +129,34 @@ beforeEach(() => {
   vi.clearAllMocks();
   sharedDoc = fakeYDoc();
   Object.assign(access, { edit: true, decide: true });
+  Object.assign(uploads, { files: [], attachmentIds: [], busy: false });
+});
+
+it.each(['approve', 'request-changes'])(
+  'includes file references with %s and feedback',
+  async (decision) => {
+    uploads.files = [{ attachmentId: 'a1', filename: 'design.pdf', size: 42 }];
+    uploads.attachmentIds = ['a1'];
+    renderPanel(gate());
+    await userEvent.type(screen.getByLabelText('Feedback for the agent'), 'See this design');
+    await userEvent.click(
+      screen.getByRole('button', {
+        name: decision === 'approve' ? /^Approve/ : /Request changes/i,
+      }),
+    );
+    expect(onAnswer).toHaveBeenCalledWith(expect.anything(), {
+      status: decision === 'approve' ? 'approved' : 'rejected',
+      answer: { decision, feedback: 'See this design' },
+      attachmentIds: ['a1'],
+    });
+  },
+);
+
+it('blocks decisions until file processing finishes', () => {
+  uploads.busy = true;
+  renderPanel(gate());
+  expect(screen.getByRole('button', { name: /^Approve/ })).toBeDisabled();
+  expect(onAnswer).not.toHaveBeenCalled();
 });
 
 it('lets a Contributor write shared feedback while reserving submission for a Decision Maker', async () => {

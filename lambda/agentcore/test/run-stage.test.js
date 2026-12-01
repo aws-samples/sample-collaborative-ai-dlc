@@ -3740,6 +3740,48 @@ describe('runStage — resume mode', () => {
     expect(seen[0].conversationLanguage).toEqual(korean);
   });
 
+  it('materializes accepted answer files on resume and includes their paths in the resumed conversation', async () => {
+    const cap = captureArgv();
+    const original = { attachmentId: 'original', filename: 'old.txt' };
+    const accepted = { attachmentId: 'new', filename: 'design.pdf', mimeType: 'application/pdf' };
+    const materializeAttachments = vi.fn(async () => ({
+      attachments: [
+        {
+          filename: 'design.pdf',
+          mimeType: 'application/pdf',
+          path: '.aidlc/references/new-design.pdf',
+        },
+      ],
+    }));
+    const deps = baseDeps({
+      spawnFn: cap.spawnFn,
+      materializeAttachments,
+      store: spyStore({
+        execution: {
+          attachments: [original],
+          answerAttachments: [accepted],
+          pendingGateAttachments: [{ attachmentId: 'unsent' }],
+        },
+        humanTask: { humanTaskId: 'q-1', status: 'answered', answer: 'Use the design' },
+        stage: { cli: 'claude', cliSessionId: 'sess-7' },
+      }),
+    });
+    const result = await runStage(
+      {
+        ...baseArgs,
+        resumeFrom: 'q-1',
+        attachments: [original, accepted],
+      },
+      deps,
+    );
+    expect(result).toMatchObject({ ok: true });
+    expect(materializeAttachments).toHaveBeenCalledWith(
+      expect.objectContaining({ attachments: [original, accepted] }),
+    );
+    expect(cap.get().prompt).toContain('.aidlc/references/new-design.pdf');
+    expect(cap.get().prompt).toContain('Use the design');
+  });
+
   // The gate UI answers a single-choice question with an option index. The
   // resumed agent must read the chosen label (and any note), not raw JSON: the
   // 2.11.3 plan-review fallback asks Approve plan / Request changes this way and

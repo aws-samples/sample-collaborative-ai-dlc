@@ -806,6 +806,29 @@ when diagnosing deployed infrastructure or routing behavior.
 The credentialed E2E is intentionally local and manual; it is not a GitHub
 Actions workflow.
 
+## Question and gate attachments
+
+The deterministic suites cover upload validation and promotion, answer/file
+transactions (including competing answers and stale run/stage ownership),
+engine-data reads, and resumed agent context. For a deployed-stack check:
+
+1. Start an intent and wait for an agent question. Attach a PDF and an image,
+   wait for processing, then submit the answer. Verify their names and downloads
+   in question history and that the resumed agent can read both files.
+2. At a stage review, attach a file and request changes. Repeat with **Approve**
+   and feedback at a later review; verify the next invocation can read the file.
+3. Upload and remove a file without answering. Verify it never becomes an input.
+   Switch between parallel questions and verify files stay with their question.
+4. Try an unsupported format, an empty file, and a file larger than 5 MB.
+   Verify an unauthorized user cannot upload or download the files.
+
+Deploy the intents, orchestrator, and MCP tools Lambdas, AgentCore image,
+engine-data Lambda (when enabled), and frontend together for this feature.
+It adds optional persisted fields and
+uses existing attachment routes, bucket prefixes, and permissions; no migration
+or orchestrator replay-step changes are needed. No credentialed E2E is required
+for the deterministic checks above.
+
 ## Frontend design-system guards
 
 Two deterministic tests in the frontend suite (`npm --prefix frontend test`)
