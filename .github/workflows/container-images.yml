@@ -29,7 +29,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: container-images-${{ github.ref }}
+  # A new push to a pull request cancels the run of the previous push.
+  # Pushes to main, schedules and manual runs get a group of their own, so
+  # a later run neither cancels them nor replaces them while pending.
+  group: container-images-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 env:
@@ -40,6 +43,7 @@ jobs:
   scan:
     name: scan (${{ matrix.image }})
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -58,6 +62,8 @@ jobs:
       security-events: write
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
 
       - name: Build image
         run: docker build --file "${{ matrix.dockerfile }}" --tag "scan/${{ matrix.image }}:${{ github.sha }}" "${{ matrix.context }}"

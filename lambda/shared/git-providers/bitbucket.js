@@ -153,8 +153,10 @@ const oauth = {
         error: data.error,
         errorDescription: data.error_description,
       });
-      throw new ProviderError(400, data.error_description || data.error);
+      throw new ProviderError(400, data.error_description || data.error, { scope: 'credential' });
     }
+    if (!data.access_token)
+      throw new ProviderError(502, 'Bitbucket did not return an OAuth access token');
     logger.info('refresh ok', { expiresIn: data.expires_in });
     return {
       accessToken: data.access_token,

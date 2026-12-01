@@ -70,6 +70,9 @@ const redactKnownValues = (value, { route = '' } = {}) => {
       const normalized = normalizedKey(key);
       if (SECRET_MAP_KEYS.has(normalized)) return [key, redactMapValues(child)];
       if (SENSITIVE_VALUE_KEYS.has(normalized)) return [key, REDACTED];
+      if (route.endsWith('/callback') && (normalized === 'code' || normalized === 'state')) {
+        return [key, REDACTED];
+      }
       if (normalized === 'ticket' && route.includes('/trackers/connections/')) {
         return [key, REDACTED];
       }

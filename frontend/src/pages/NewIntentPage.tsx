@@ -235,16 +235,22 @@ export default function NewIntentPage() {
     async (issue: TrackerIssue, binding: TrackerBinding) => {
       if (!projectId) return;
       const request = ++importRequest.current;
+      const isAzureBoards = binding.provider === 'azure-boards';
       setSource({ binding, issue });
       setTitle(issue.title);
+      setPrompt('');
       setImporting(true);
       setError(null);
       try {
         const [fullIssue, comments] = await Promise.all([
-          // Resolve Jira media filenames for the selected issue, rather than
-          // fetching attachment metadata for every row in the issue picker.
-          binding.provider === 'jira-cloud'
-            ? trackersService.getIssue(projectId, binding.id, issue.resourceId).catch(() => issue)
+          // Azure lists omit the description. Jira details resolve media filenames.
+          isAzureBoards || binding.provider === 'jira-cloud'
+            ? trackersService.getIssue(projectId, binding.id, issue.resourceId).catch(() => {
+                if (isAzureBoards && request === importRequest.current) {
+                  setError('Could not import the work item description. Select it again to retry.');
+                }
+                return issue;
+              })
             : Promise.resolve(issue),
           // Comments remain a best-effort enrichment.
           trackersService.listComments(projectId, binding.id, issue.resourceId).catch(() => []),
@@ -271,7 +277,8 @@ export default function NewIntentPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if ((!title.trim() && !prompt.trim()) || !projectId || requestedReleaseBlocked) return;
+    if ((!title.trim() && !prompt.trim()) || !projectId || requestedReleaseBlocked || importing)
+      return;
     setCreating(true);
     setError(null);
     let releaseSelectionFallback = false;
@@ -528,15 +535,25 @@ export default function NewIntentPage() {
             </div>
 
             <div>
-              <Label htmlFor="intent-prompt">
-                Prompt
-                {importing && (
-                  <span className="ml-2 text-xs text-muted-foreground">Importing issue…</span>
-                )}
-              </Label>
+              <div className="flex items-center gap-2">
+                <Label htmlFor="intent-prompt">Prompt</Label>
+                <span aria-live="polite" aria-atomic="true">
+                  {importing && (
+                    <>
+                      <Loader2
+                        aria-hidden="true"
+                        className="h-3.5 w-3.5 motion-safe:animate-spin text-muted-foreground"
+                      />
+                      <span className="sr-only">Importing issue…</span>
+                    </>
+                  )}
+                </span>
+              </div>
               <textarea
                 id="intent-prompt"
                 disabled={readOnly}
+                readOnly={importing}
+                aria-busy={importing}
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
                 rows={10}
@@ -716,6 +733,7 @@ export default function NewIntentPage() {
                 disabled={
                   readOnly ||
                   creating ||
+                  importing ||
                   (!title.trim() && !prompt.trim()) ||
                   requestedReleaseBlocked
                 }

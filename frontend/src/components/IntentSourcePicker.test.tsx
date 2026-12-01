@@ -58,6 +58,9 @@ const SOFTWARE_TYPES: TrackerIssueType[] = [
   { name: 'Sub-task', iconUrl: null, hierarchyLevel: -1, subtask: true },
 ];
 
+const AZURE_BOARDS_ALL_TYPES =
+  'Epic,Feature,Story,User Story,Product Backlog Item,Requirement,Task,Issue,Bug';
+
 const pageOf = (
   items: TrackerIssue[],
   issueTypes?: TrackerIssueType[],
@@ -78,6 +81,89 @@ beforeEach(() => {
 });
 
 describe('IntentSourcePicker', () => {
+  it('reuses the hierarchy controls for Azure Boards work items', async () => {
+    listIssuePages.mockImplementation(
+      pageOf(
+        [issue('42', 'Epic')],
+        [{ name: 'Epic', iconUrl: null, hierarchyLevel: 0, subtask: false }],
+      ),
+    );
+    renderPicker('azure-boards');
+    expect(screen.getByRole('textbox', { name: 'Search work items' })).toBeEnabled();
+    await userEvent.click(screen.getByRole('button', { name: 'All' }));
+    await waitFor(() => expect(lastRequest()[0]).toBe('all'));
+    const select = screen.getByRole('combobox', { name: 'Issue type' });
+    await userEvent.selectOptions(select, 'Epic');
+    await userEvent.click(await screen.findByRole('button', { name: 'Children of 42' }));
+    await waitFor(() =>
+      expect(lastRequest()).toEqual([
+        'all',
+        undefined,
+        { type: AZURE_BOARDS_ALL_TYPES, parent: '42', withTypes: true },
+      ]),
+    );
+    expect(select).toHaveValue('');
+  });
+
+  it.each([
+    { process: 'Basic', workTypes: ['Epic', 'Task', 'Issue'], selection: 'Issue' },
+    {
+      process: 'Agile',
+      workTypes: ['Epic', 'Feature', 'User Story', 'Task', 'Issue', 'Bug'],
+      selection: 'User Story',
+    },
+    {
+      process: 'Scrum',
+      workTypes: ['Epic', 'Feature', 'Product Backlog Item', 'Task', 'Bug'],
+      selection: 'Product Backlog Item',
+    },
+    {
+      process: 'CMMI',
+      workTypes: ['Epic', 'Feature', 'Requirement', 'Task', 'Issue', 'Bug'],
+      selection: 'Requirement',
+    },
+  ])(
+    'offers the $process planning and defect types in Azure Boards',
+    async ({ workTypes, selection }) => {
+      const types = [...workTypes, 'Test Case', 'Shared Steps', 'Code Review Request'].map(
+        (name) => ({
+          name,
+          iconUrl: null,
+          hierarchyLevel: 0,
+          subtask: false,
+        }),
+      );
+      listIssuePages.mockImplementation(pageOf([issue('42', selection)], types));
+      renderPicker('azure-boards');
+
+      const select = screen.getByRole('combobox', { name: 'Issue type' });
+      await within(select).findByRole('option', { name: 'Epic' });
+      expect(
+        within(select)
+          .getAllByRole('option')
+          .map((option) => option.textContent),
+      ).toEqual([
+        'All types',
+        ...workTypes.map((name) => (name === 'User Story' ? 'Story' : name)),
+      ]);
+      expect(select).toHaveValue('');
+      expect(lastRequest()).toEqual([
+        'open',
+        undefined,
+        { type: AZURE_BOARDS_ALL_TYPES, withTypes: true },
+      ]);
+
+      await userEvent.selectOptions(select, selection === 'User Story' ? 'Story' : selection);
+      expect(lastRequest()).toEqual([
+        'open',
+        undefined,
+        { type: selection === 'User Story' ? 'Story,User Story' : selection, withTypes: true },
+      ]);
+      await userEvent.selectOptions(select, '');
+      expect(lastRequest()[2]).toEqual({ type: AZURE_BOARDS_ALL_TYPES, withTypes: true });
+    },
+  );
+
   it('allows drilling into a renamed Discovery project but not a reused old key', async () => {
     listIssuePages.mockImplementation(
       pageOf(

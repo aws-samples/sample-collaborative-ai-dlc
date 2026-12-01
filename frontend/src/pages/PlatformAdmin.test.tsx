@@ -124,7 +124,8 @@ describe('PlatformAdmin', () => {
     expect(screen.getByText('GitLab')).toBeInTheDocument();
     expect(screen.getByText('Bitbucket')).toBeInTheDocument();
     expect(screen.getByText('AWS CodeCommit')).toBeInTheDocument();
-    expect(screen.getAllByText('Not configured')).toHaveLength(3);
+    expect(screen.getByText('Azure Repos')).toBeInTheDocument();
+    expect(screen.getAllByText('Not configured')).toHaveLength(4);
   });
 
   it('renders Jira and git-backed tracker rows on the Trackers tab', async () => {

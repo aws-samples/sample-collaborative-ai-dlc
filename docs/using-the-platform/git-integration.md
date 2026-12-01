@@ -2,12 +2,12 @@
 
 AIDLC Collaborative integrates with external systems on two independent axes:
 
-- **Code host** — GitHub, GitLab, Bitbucket or AWS CodeCommit. The repository is cloned into the agent workspace and all code changes flow back as a pull request (GitHub / Bitbucket / CodeCommit) or merge request (GitLab).
-- **Issue trackers** — GitHub Issues, GitLab Issues, and Jira Cloud. An intent can be started from any tracker issue; the issue's title, body, and comments become the intent's brief for the agent.
+- **Code host** — GitHub, GitLab, Bitbucket, Azure Repos or AWS CodeCommit. The repository is cloned into the agent workspace and all code changes flow back as a pull request (GitHub / Bitbucket / Azure Repos / CodeCommit) or merge request (GitLab).
+- **Issue trackers** — GitHub Issues, GitLab Issues, Azure Boards, and Jira Cloud. The title, body, and comments of an imported issue or work item become the intent's brief for the agent.
 
 A space can attach one or more repositories and zero or more trackers. Repository authorization is configured explicitly per space in **Space Settings**.
 
-GitHub and GitLab each span both axes: a single connection serves as the code host **and** backs that provider's issue tracker (GitHub Issues / GitLab Issues), so you authenticate once per provider instance. Bitbucket and CodeCommit are code hosts only. Jira Cloud is a tracker only.
+GitHub and GitLab each use one connection for code hosting and issue tracking. Azure Boards uses the delegated Azure Repos connection from a repository attached to the space. Bitbucket and AWS CodeCommit provide repository hosting. Jira Cloud provides issue tracking.
 
 ## Operator setup (one time per deployment)
 
@@ -59,6 +59,7 @@ Each user connects their own account on each provider instance they use. A perso
 - **GitHub**: from the dashboard (or the space-creation flow), click **Connect GitHub** and approve the OAuth flow. The connection requests `repo`, `workflow`, and `read:user` so the engine can also push workflow-file changes. After upgrading an older connection that lacks `workflow`, click **Reauthorize GitHub** when prompted. The button stays disabled if your administrator hasn't configured GitHub OAuth credentials yet.
 - **GitLab**: choose **GitLab** as the provider in the space-creation flow, then click **Connect GitLab** and approve the OAuth flow. The required `api` scope covers repository writes, including `.gitlab-ci.yml`; GitLab has no separate workflow-file scope. The button stays disabled until your administrator has configured GitLab OAuth credentials. GitLab access tokens are short-lived; the platform refreshes them automatically using the stored refresh token, so you don't need to reconnect periodically.
 - **Bitbucket**: choose **Bitbucket** as the provider in the space-creation flow, then click **Connect Bitbucket** and approve the OAuth flow. The connection requests the `account`, `email`, `repository`, `repository:write`, `pullrequest` and `pullrequest:write` scopes (the `email` scope is used for commit attribution). The button stays disabled until your administrator has configured Bitbucket OAuth credentials. Bitbucket access tokens are short-lived (~2h); the platform refreshes them automatically from the stored refresh token, so you don't need to reconnect periodically.
+- **Azure Repos**: choose **Connect Azure Repos** and authorize the Entra application. Select an `organization/project/repository` and confirm personal delegation. The connection requires repository write access. Pull requests, drafts and review threads appear in Azure DevOps Services. The platform periodically checks pull request state. [Entra app setup](../getting-started/setup.md#azure-repos-code-host)
 - **AWS CodeCommit**: there is nothing to connect on your account, and no role to supply. Once a platform admin has set the CodeCommit connection, choose **AWS CodeCommit** in the space-creation flow and pick repositories from the usual list, like any other provider. See [CodeCommit](#codecommit).
 - **Jira Cloud**: open **Space Settings → Trackers → Connect Jira Cloud**. After the Atlassian consent screen, if your account has access to multiple Atlassian sites you'll be asked to pick one. The chosen site is remembered; you can disconnect and reconnect later to change it.
 
@@ -67,9 +68,9 @@ A connection is scoped to its provider and instance: connecting GitHub does not 
 ## Selecting a code repository
 
 1. Click **New Space** on the dashboard.
-2. Choose the code host — **GitHub**, **GitLab**, **Bitbucket** or **AWS CodeCommit**.
-3. For GitHub, choose the authentication type: **GitHub App** (uses the platform App's installations — no personal connection needed) or **My GitHub OAuth identity** (delegates your own connection). GitLab and Bitbucket always delegate your OAuth identity. On the OAuth paths the platform prompts you to connect if no active connection exists. CodeCommit needs no connection step from you: it uses the shared platform connection a platform admin configured (see below).
-4. Pick the repository (GitHub / Bitbucket / CodeCommit) or project (GitLab) that should back the space. On the App path the picker lists the repositories the App is installed on; on the OAuth paths it lists your own (on GitHub, the 1,000 most recently updated, loaded one page of 100 at a time; an older repository beyond that is not listed, and the base branch list of a new intent holds the first 1,000 branches); on the CodeCommit path it lists the repositories the platform role can read (the ones an AWS admin has shared), in the connection's region — the same generic repository picker as every other provider.
+2. Choose the code host — **GitHub**, **GitLab**, **Bitbucket**, **Azure Repos** or **AWS CodeCommit**.
+3. For GitHub, choose the authentication type: **GitHub App** (uses the platform App's installations — no personal connection needed) or **My GitHub OAuth identity** (delegates your own connection). GitLab, Bitbucket and Azure Repos always delegate your OAuth identity. On the OAuth paths the platform prompts you to connect if no active connection exists. CodeCommit needs no connection step from you: it uses the shared platform connection a platform admin configured (see below).
+4. Pick the repository (GitHub / Bitbucket / Azure Repos / CodeCommit) or project (GitLab) that should back the space. On the App path the picker lists the repositories the App is installed on; on the OAuth paths it lists your own (on GitHub, the 1,000 most recently updated, loaded one page of 100 at a time; an older repository beyond that is not listed, and the base branch list of a new intent holds the first 1,000 branches); on the CodeCommit path it lists the repositories the platform role can read (the ones an AWS admin has shared), in the connection's region — the same generic repository picker as every other provider.
 5. Confirm the binding (OAuth delegation requires an explicit confirmation). If verification fails, the space is created unbound — rebind it in **Space Settings → Repositories** before starting intents.
 
 The repository is cloned into the agent workspace and becomes available to the agents while an intent executes. Additional repositories can be added later in **Space Settings → Repositories**; the space binding must then be reverified.
@@ -110,6 +111,7 @@ In **Space Settings → Trackers**:
 
 - **GitHub Issues**: click **Add GitHub Issues for `<owner>/<repo>`**. The repository name comes from the space's code-host setting. Shown for GitHub-backed spaces.
 - **GitLab Issues**: click **Add GitLab Issues for `<group>/<project>`**. The project path comes from the space's code-host setting. Shown for GitLab-backed spaces.
+- **Azure Boards** — click **Add Azure Boards** next to the Azure DevOps project you want to connect. The option appears once per project with Boards enabled and an attached Azure Repos repository with an active source-control connection. The binding uses that connection and follows the Azure project GUID across renames. If a rename requires updating a space's repository reference, update it in **Space Settings → Repositories**.
 - **Jira Cloud**: click **Add Jira project**, pick the Jira project, and confirm that the space may use your Jira account. All space members then use that binding to read issues and post comments, without connecting their own accounts. Automated delivery uses the same account. You can bind multiple Jira projects to the same space.
 
 Jira bindings belong to the space. A Space Owner delegates an account to each bound Jira project; ordinary members never need a personal Jira connection. Reads and comments are limited to that project and, for Product Discovery, its directly linked issues. Comments appear in Jira under the delegating account.
@@ -125,15 +127,17 @@ Cancelling Atlassian site selection returns you to the originating space and cle
 When using **Add Jira project**, connections created before the platform recorded their OAuth client ID require this authorization once per user, even if their access token has not expired. Bindings that already have explicit delegation continue using and refreshing these older connections without requiring the OAuth-client migration. The new authorization records the issuing client ID for future reuse. Rotating only the client secret keeps the existing connection and uses the new secret on the next token refresh. Existing project bindings are preserved. An authorization already in progress when the app credentials change may need to be started again.
 
 You can also enable the matching git-issues tracker in one step at space creation by checking **Enable GitHub/GitLab issue integration**.
+For Azure Repos, choose **Enable Azure Boards issues** to add a tracker for each eligible project among the selected repositories.
 
 When a space has more than one tracker bound, the space page renders a tab strip above the issue list — one tab per binding, labeled with the provider and external project key.
 
 ## Starting an intent from an issue
 
-On the **New Intent** page, use the **Import from tracker** panel to browse open issues from the bound tracker(s). Selecting an issue seeds the intent:
+On the **New Intent** page, use the **Import from tracker** panel to browse open issues and import one into your intent. Selecting an issue clears the prompt and shows a spinner next to **Prompt** until the import finishes. You can then edit the imported text and continue to compose.
 
 - The issue title becomes the intent title
 - The issue body and any comments are imported into the intent prompt (Jira's ADF body is converted to Markdown server-side; comments are appended in chronological order)
+- Azure Boards imports the work item description, acceptance criteria, reproduction steps, and comments as Markdown. **All types** includes the project's available Epic, Feature, Story (including User Story), Product Backlog Item, Requirement, Task, Issue, and Bug work items. Filter by type and state, search by title or ID, and use **Children** to browse the hierarchy. **Open** includes every state outside the Completed and Removed categories.
 - A polymorphic link back to the originating tracker resource is stored so the intent can reference it
 - Supported issue attachments are imported when the draft opens, with a result
   for each file and a retry control. See [tracker attachment support and
@@ -145,6 +149,8 @@ Issues that were already linked to a read-only v1 sprint keep their **Open sprin
 
 When an intent imported from a tracker completes and opens final delivery pull/merge requests, the platform comments on the originating GitHub issue, GitLab issue, or Jira task with links to the intent, branches, and delivery requests. After every final delivery request has merged, it adds a merge confirmation and closes GitHub or GitLab issues. Jira receives the comments without changing the task's status.
 
+Azure Boards receives the delivery links and merge confirmation on the originating work item. Its state stays the same. The delegated Azure Repos identity needs permission to read work items and add comments in the Azure project.
+
 Synchronization waits until all delivery requests have merged. Closing a delivery request without merging blocks synchronization; authorization failures and exhausted write retries are recorded in the intent's activity. Tracker write failures do not change a successfully completed intent to failed.
 
 Jira delivery comments require `write:jira-work`. For connections created before v2.1.0, add that scope to the Atlassian OAuth application and reconnect Jira to grant it. The existing `read:jira-work`, `read:jira-user`, and `offline_access` scopes remain required.
@@ -153,7 +159,7 @@ Jira delivery comments require `write:jira-work`. For connections created before
 
 If an OAuth token or refresh token is revoked, every dependent space source-control binding is marked invalid. Reconnect the personal account, then have a Space Owner explicitly rebind the affected repositories. Removing the delegating member or uninstalling a GitHub App installation also invalidates dependent bindings.
 
-For GitLab and Bitbucket specifically, routine token expiry does **not** require reconnecting: their short-lived access tokens are refreshed automatically from the stored refresh token. A reconnect is only needed if that refresh token itself is revoked.
+For GitLab, Bitbucket and Azure Repos, the platform automatically refreshes expired access tokens. If Microsoft Entra requires you to sign in again or renew consent during an Azure Repos refresh, reconnect your personal account and have a Space Owner rebind the affected repositories.
 
 ## Migrating from legacy issue integration
 
@@ -181,7 +187,7 @@ Why nothing is removed: this is open source. Downstream forks are on their own u
 
 The platform supports two delivery strategies:
 
-- **Intent PR** — completed unit branches are engine-merged into the intent branch. After shared stages pass, one pull request (GitHub / Bitbucket / CodeCommit) or merge request (GitLab) opens from intent to base.
+- **Intent PR** — completed unit branches are engine-merged into the intent branch. After shared stages pass, one pull request (GitHub / Bitbucket / Azure Repos / CodeCommit) or merge request (GitLab) opens from intent to base.
 - **PR per unit** — every changed repository gets a draft unit-to-intent PR/MR. Draft reviews may happen concurrently, but the platform promotes one dependency-ready unit at a time after reconciling it with the latest intent branch. The final intent-to-base PR/MR still opens after all units and shared stages complete.
 
 In the intent view, each unit card shows repository-specific review state and links. Space members can open **Address feedback**, select up to 20 current human-authored comments, and queue a targeted revision. The backend refetches selected comments by provider ID, records their versions, and ignores provider comments unless a member explicitly selects them. The agent does not automatically resolve discussion threads.
