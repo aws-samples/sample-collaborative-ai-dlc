@@ -91,6 +91,14 @@ app_domain_aliases  = []
 acm_certificate_arn = ""
 route53_zone_id     = ""
 
+# CORS allowlist for the API and the artifacts bucket. The deployment's own
+# hostnames are always allowed. http://localhost:5173 (the frontend dev server,
+# see docs/getting-started/setup.md#local-frontend-development) is allowed by
+# default; set this to false on deployments that do not need it, which is
+# recommended in production.
+#
+#   cors_allow_localhost = false
+
 # Enterprise SSO redirects through a Cognito managed-login domain, by default a
 # generated *.amazoncognito.com hostname. Set auth_domain to provision a custom
 # login domain. The certificate must be in us-east-1; auth_certificate_arn defaults
