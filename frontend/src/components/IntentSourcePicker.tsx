@@ -35,6 +35,17 @@ interface Props {
 }
 
 const PER_PAGE = 30;
+const AZURE_BOARDS_TYPES = [
+  { label: 'Epic', names: ['Epic'] },
+  { label: 'Feature', names: ['Feature'] },
+  { label: 'Story', names: ['Story', 'User Story'] },
+  { label: 'Product Backlog Item', names: ['Product Backlog Item'] },
+  { label: 'Requirement', names: ['Requirement'] },
+  { label: 'Task', names: ['Task'] },
+  { label: 'Issue', names: ['Issue'] },
+  { label: 'Bug', names: ['Bug'] },
+];
+const AZURE_BOARDS_ALL_TYPES = AZURE_BOARDS_TYPES.flatMap(({ names }) => names).join(',');
 
 // Jira projects define their own issue types (Spike, Defect, Initiative,
 // Idea, ...), so the type filter lists what the bound project has,
@@ -79,9 +90,11 @@ export function IntentSourcePicker({ project, selected, onSelect }: Props) {
   );
 
   const [state, setState] = useState<IssueStateFilter>('open');
-  const [jiraType, setJiraType] = useState('');
-  const isJira = binding?.provider === 'jira-cloud';
-  // Issue types and project type of the bound Jira project, keyed by binding.
+  const [issueType, setIssueType] = useState('');
+  const chrome = binding ? getTrackerProvider(binding.provider) : null;
+  const hierarchy = chrome?.hierarchy;
+  const isAzureBoards = binding?.provider === 'azure-boards';
+  // Issue types and project type of the current tracker project.
   const [projectInfo, setProjectInfo] = useState<{
     bindingId: string;
     issueTypes: TrackerIssueType[];
@@ -97,11 +110,15 @@ export function IntentSourcePicker({ project, selected, onSelect }: Props) {
   const [trail, setTrail] = useState<Crumb[]>([]);
   const parentKey = trail.at(-1)?.resourceId;
   // Linked items sit in other projects with their own types, so no Type filter.
-  const showTypeFilter = isJira && !(isDiscovery && trail.length > 0);
-  // 'all', types and drill-down only exist for Jira; don't send them elsewhere.
-  const effectiveState: IssueStateFilter = !isJira && state === 'all' ? 'open' : state;
-  const effectiveType = showTypeFilter && jiraType ? jiraType : undefined;
-  const effectiveParent = isJira ? parentKey : undefined;
+  const showTypeFilter = hierarchy && !(isDiscovery && trail.length > 0);
+  const effectiveState: IssueStateFilter = !hierarchy && state === 'all' ? 'open' : state;
+  const effectiveType = isAzureBoards
+    ? (AZURE_BOARDS_TYPES.find(({ label }) => label === issueType)?.names.join(',') ??
+      AZURE_BOARDS_ALL_TYPES)
+    : showTypeFilter && issueType
+      ? issueType
+      : undefined;
+  const effectiveParent = hierarchy ? parentKey : undefined;
   const [searchInput, setSearchInput] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [issues, setIssues] = useState<TrackerIssue[]>([]);
@@ -118,17 +135,18 @@ export function IntentSourcePicker({ project, selected, onSelect }: Props) {
     bindingId: string;
   } | null>(null);
 
-  // A new binding starts at the top level with no type filter.
+  // A new binding starts at the top level with its default types.
   useEffect(() => {
     setTrail([]);
-    setJiraType('');
+    setIssueType('');
   }, [binding?.id]);
 
   const typeByName = useMemo(() => new Map(issueTypes.map((t) => [t.name, t])), [issueTypes]);
   // Software projects nest through the parent field, so anything above
   // sub-task level can have children. Discovery items are joined by links.
   const canDrill = (issue: TrackerIssue) => {
-    if (!isJira) return false;
+    if (!hierarchy) return false;
+    if (hierarchy === 'parent') return true;
     // Foreign linked issues can be selected, but their own links are outside
     // the space's delegation. Project IDs survive Jira key renames.
     if (isDiscovery)
@@ -144,16 +162,10 @@ export function IntentSourcePicker({ project, selected, onSelect }: Props) {
   // (type=Epic AND parent=PROJ-5 is empty), so they are cleared.
   const drillInto = (issue: TrackerIssue) => {
     setTrail([...trail, { resourceId: issue.resourceId, title: issue.title }]);
-    setJiraType('');
+    setIssueType('');
     setSearchInput('');
     setDebouncedQuery('');
   };
-
-  const chrome = useMemo(() => {
-    if (!binding) return null;
-    const meta = getTrackerProvider(binding.provider);
-    return { resourceLabel: meta.resourceLabel };
-  }, [binding]);
 
   const debounceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
@@ -216,7 +228,7 @@ export function IntentSourcePicker({ project, selected, onSelect }: Props) {
       debouncedQuery || undefined,
       PER_PAGE,
       abortController.signal,
-      isJira ? { type: effectiveType, parent: effectiveParent, withTypes: true } : {},
+      hierarchy ? { type: effectiveType, parent: effectiveParent, withTypes: true } : {},
     );
     const request = { iter, bindingId: binding.id };
     requestRef.current = request;
@@ -230,7 +242,7 @@ export function IntentSourcePicker({ project, selected, onSelect }: Props) {
   }, [
     project.id,
     binding,
-    isJira,
+    hierarchy,
     effectiveState,
     effectiveType,
     effectiveParent,
@@ -303,12 +315,12 @@ export function IntentSourcePicker({ project, selected, onSelect }: Props) {
             type="button"
             variant={state === 'closed' ? 'secondary' : 'ghost'}
             size="sm"
-            className={cn('h-7 gap-1', isJira ? 'rounded-none' : 'rounded-l-none')}
+            className={cn('h-7 gap-1', hierarchy ? 'rounded-none' : 'rounded-l-none')}
             onClick={() => setState('closed')}
           >
             <CheckCircle2 className="h-3 w-3" /> Closed
           </Button>
-          {isJira && (
+          {hierarchy && (
             <Button
               type="button"
               variant={state === 'all' ? 'secondary' : 'ghost'}
@@ -326,7 +338,7 @@ export function IntentSourcePicker({ project, selected, onSelect }: Props) {
             value={searchInput}
             onChange={(e) => setSearchInput(e.target.value)}
             placeholder={
-              isJira
+              hierarchy
                 ? `Search ${chrome.resourceLabel}s or type a key…`
                 : `Search ${chrome.resourceLabel}s…`
             }
@@ -336,30 +348,38 @@ export function IntentSourcePicker({ project, selected, onSelect }: Props) {
         </div>
       </div>
 
-      {isJira && (
+      {hierarchy && (
         <div className="flex items-center gap-2 flex-wrap">
           {showTypeFilter && (
             <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
               Type
               <select
-                value={jiraType}
-                onChange={(e) => setJiraType(e.target.value)}
+                value={issueType}
+                onChange={(e) => setIssueType(e.target.value)}
                 className="h-7 rounded-md border bg-background px-2 text-xs text-foreground"
                 aria-label="Issue type"
               >
                 <option value="">All types</option>
-                {(['Parent level', 'Standard', 'Sub-task level'] as const).map((group) => {
-                  const inGroup = issueTypes.filter((t) => levelLabel(t) === group);
-                  return inGroup.length === 0 ? null : (
-                    <optgroup key={group} label={group}>
-                      {inGroup.map((t) => (
-                        <option key={t.name} value={t.name}>
-                          {t.name}
-                        </option>
-                      ))}
-                    </optgroup>
-                  );
-                })}
+                {isAzureBoards
+                  ? AZURE_BOARDS_TYPES.filter(({ names }) =>
+                      names.some((name) => typeByName.has(name)),
+                    ).map(({ label }) => (
+                      <option key={label} value={label}>
+                        {label}
+                      </option>
+                    ))
+                  : (['Parent level', 'Standard', 'Sub-task level'] as const).map((group) => {
+                      const inGroup = issueTypes.filter((t) => levelLabel(t) === group);
+                      return inGroup.length === 0 ? null : (
+                        <optgroup key={group} label={group}>
+                          {inGroup.map((t) => (
+                            <option key={t.name} value={t.name}>
+                              {t.name}
+                            </option>
+                          ))}
+                        </optgroup>
+                      );
+                    })}
               </select>
             </label>
           )}
@@ -417,7 +437,11 @@ export function IntentSourcePicker({ project, selected, onSelect }: Props) {
         ) : issues.length === 0 ? (
           <p className="text-xs text-muted-foreground py-4 text-center">
             {(() => {
-              const noun = [STATE_LABEL[effectiveState], effectiveType, 'issues']
+              const noun = [
+                STATE_LABEL[effectiveState],
+                effectiveType,
+                hierarchy === 'parent' ? 'work items' : 'issues',
+              ]
                 .filter(Boolean)
                 .join(' ');
               return debouncedQuery ? `No ${noun} match "${debouncedQuery}".` : `No ${noun}.`;

@@ -86,7 +86,7 @@ const installDdbFake = () => {
   });
   ddbMock.on(GetCommand).callsFake(async (input) => {
     if (input.TableName === PROCESS_TABLE) {
-      const item = processStore.get(input.Key.pk);
+      const item = processStore.get(`${input.Key.pk}/${input.Key.sk}`);
       return item ? { Item: { ...item } } : {};
     }
     if (input.TableName !== LOCKS_TABLE) return {};
@@ -290,8 +290,9 @@ const seedDiscussion = async (sprintId, discussionId, { entityType = 'sprint', c
 
 const seedMessage = async (
   discussionId,
-  sprintId,
+  scopeId,
   { id, content, authorId = MEMBER_SUB, mentions = [], createdAt, updatedAt },
+  scopeProperty = 'sprint_id',
 ) =>
   g
     .V()
@@ -307,7 +308,7 @@ const seedMessage = async (
     .property('created_at', createdAt)
     .property('updated_at', updatedAt || createdAt)
     .property('discussion_id', discussionId)
-    .property('sprint_id', sprintId)
+    .property(scopeProperty, scopeId)
     .as('m')
     .addE('HAS_MESSAGE')
     .from_('d')
@@ -1334,10 +1335,12 @@ describe('intent-scoped discussions', () => {
   // stamps it) + one produced Artifact (Intent --CONTAINS--> Artifact) + one
   // mirrored question gate (Intent --CONTAINS--> Question, as the graph-writer's
   // recordQuestion creates it — id is the gate's humanTaskId, no title prop).
-  const seedIntent = async () => {
+  const seedIntent = async (
+    questions = [{ text: 'Which database?' }, { text: 'Which region?' }],
+  ) => {
     const projectId = randomUUID();
     const intentId = randomUUID();
-    processStore.set(`EXEC#${intentId}`, {
+    processStore.set(`EXEC#${intentId}/META`, {
       pk: `EXEC#${intentId}`,
       sk: 'META',
       projectId,
@@ -1381,7 +1384,7 @@ describe('intent-scoped discussions', () => {
       .addV('Question')
       .property('id', questionId)
       .property('intent_id', intentId)
-      .property('questions', JSON.stringify([{ text: 'Which database?' }]))
+      .property('questions', JSON.stringify(questions))
       .property('structured_answer', '')
       .as('q')
       .addE('CONTAINS')
@@ -1426,6 +1429,7 @@ describe('intent-scoped discussions', () => {
     expect(before.statusCode).toBe(200);
     for (const [method, suffix, body] of [
       ['POST', '/discussions', { entityType: 'intent' }],
+      ['POST', '/discussions', { entityType: 'question', entityId: 'gate', questionIndex: 1 }],
       ['POST', '/discussions/{discussionId}/messages', { content: 'change', clientMessageId: 'm' }],
       ['PUT', '/discussions/{discussionId}', { status: 'resolved' }],
       ['POST', '/discussions/{discussionId}/assist', { action: 'summarize' }],
@@ -1481,11 +1485,14 @@ describe('intent-scoped discussions', () => {
 
   it('creates a question-anchored thread on a mirrored question gate', async () => {
     const { projectId, intentId, questionId } = await seedIntent();
-    // The Question vertex carries no title/name — the client-provided
-    // entityTitle (the question text) is the fallback.
     const created = await call('POST', intentPath('/discussions'), {
       pathParameters: { projectId, intentId },
-      body: { entityType: 'question', entityId: questionId, entityTitle: 'Which database?' },
+      body: {
+        entityType: 'question',
+        entityId: questionId,
+        questionIndex: 0,
+        entityTitle: 'Client fallback',
+      },
     });
     expect(created.statusCode).toBe(200);
     expect(json(created).entityType).toBe('question');
@@ -1495,7 +1502,7 @@ describe('intent-scoped discussions', () => {
     // Idempotent get-or-create: same anchor returns the same thread.
     const again = await call('POST', intentPath('/discussions'), {
       pathParameters: { projectId, intentId },
-      body: { entityType: 'question', entityId: questionId },
+      body: { entityType: 'question', entityId: questionId, questionIndex: 0 },
     });
     expect(again.statusCode).toBe(200);
     expect(json(again).id).toBe(json(created).id);
@@ -1505,9 +1512,213 @@ describe('intent-scoped discussions', () => {
     const { projectId, intentId } = await seedIntent();
     const res = await call('POST', intentPath('/discussions'), {
       pathParameters: { projectId, intentId },
-      body: { entityType: 'question', entityId: 'ht-not-here' },
+      body: { entityType: 'question', entityId: 'ht-not-here', questionIndex: 0 },
     });
     expect(res.statusCode).toBe(404);
+  });
+
+  it('rejects a missing, invalid or out-of-range index without starting a thread', async () => {
+    const { projectId, intentId, questionId } = await seedIntent();
+    const pathParameters = { projectId, intentId };
+    for (const questionIndex of [undefined, null, -1, 0.5, '0', 2]) {
+      const response = await call('POST', intentPath('/discussions'), {
+        pathParameters,
+        body: { entityType: 'question', entityId: questionId, questionIndex },
+      });
+      expect(response.statusCode).toBe(questionIndex === 2 ? 404 : 400);
+    }
+    expect(json(await call('GET', intentPath('/discussions'), { pathParameters }))).toEqual([]);
+  });
+
+  const seedLegacyQuestionDiscussion = async (intentId, questionId) => {
+    await g
+      .V()
+      .has('Intent', 'id', intentId)
+      .as('i')
+      .out('CONTAINS')
+      .has('Question', 'id', questionId)
+      .as('q')
+      .addV('Discussion')
+      .property('id', 'legacy-set')
+      .property('intent_id', intentId)
+      .property('entity_type', 'question')
+      .property('entity_id', questionId)
+      .property('entity_title', 'Which database?')
+      .property('status', 'resolved')
+      .property('resolution_summary', 'Both choices agreed')
+      .property('created_at', NOW.toISOString())
+      .as('d')
+      .addE('HAS_DISCUSSION')
+      .from_('i')
+      .to('d')
+      .select('d')
+      .addE('DISCUSSES')
+      .to('q')
+      .next();
+    await seedMessage(
+      'legacy-set',
+      intentId,
+      {
+        id: 'dm-set-message',
+        content: 'Both choices agreed',
+        createdAt: NOW.toISOString(),
+      },
+      'intent_id',
+    );
+  };
+
+  it('reopens the historical single-question thread with its original history and unread badge', async () => {
+    const { projectId, intentId, questionId } = await seedIntent([{ text: 'Which database?' }]);
+    await seedLegacyQuestionDiscussion(intentId, questionId);
+    const pathParameters = { projectId, intentId };
+    const expected = {
+      id: 'legacy-set',
+      questionIndex: 0,
+      entityTitle: 'Which database?',
+      status: 'resolved',
+      messageCount: 1,
+    };
+    const list = async () =>
+      json(await call('GET', intentPath('/discussions'), { pathParameters }));
+    expect(await list()).toMatchObject([{ ...expected, unreadCount: 1 }]);
+    for (const questionIndex of [0, undefined, 0]) {
+      const result = await call('POST', intentPath('/discussions'), {
+        pathParameters,
+        body: { entityType: 'question', entityId: questionId, questionIndex },
+      });
+      expect(result.statusCode).toBe(200);
+      expect(json(result)).toMatchObject(expected);
+    }
+    expect(await list()).toMatchObject([{ ...expected, unreadCount: 1 }]);
+    const search = await call('GET', intentPath('/discussions/search'), {
+      pathParameters,
+      query: { q: 'Both choices agreed' },
+    });
+    expect(json(search).results).toMatchObject([
+      { discussion: { id: 'legacy-set', questionIndex: 0 }, message: { id: 'dm-set-message' } },
+    ]);
+  });
+
+  it('prefers an existing indexed thread when a single question already has both histories', async () => {
+    const { projectId, intentId, questionId } = await seedIntent([{ text: 'Which database?' }]);
+    const pathParameters = { projectId, intentId };
+    const open = async () =>
+      json(
+        await call('POST', intentPath('/discussions'), {
+          pathParameters,
+          body: { entityType: 'question', entityId: questionId, questionIndex: 0 },
+        }),
+      );
+    const indexed = await open();
+    await seedLegacyQuestionDiscussion(intentId, questionId);
+    expect(await open()).toMatchObject({ id: indexed.id, questionIndex: 0 });
+    const list = json(await call('GET', intentPath('/discussions'), { pathParameters }));
+    expect(list).toHaveLength(2);
+    const legacy = list.find((d) => d.id === 'legacy-set');
+    expect(legacy).toMatchObject({ entityTitle: 'Stage questions', unreadCount: 1 });
+    expect(legacy).not.toHaveProperty('questionIndex');
+    expect(list.find((d) => d.questionIndex === 0)).toMatchObject({
+      id: indexed.id,
+      unreadCount: 0,
+    });
+    // The status filter excludes the indexed thread from the search results.
+    const search = await call('GET', intentPath('/discussions/search'), {
+      pathParameters,
+      query: { q: 'Both choices agreed', status: 'resolved' },
+    });
+    expect(json(search).results[0].discussion).not.toHaveProperty('questionIndex');
+  });
+
+  it('keeps the old set and its unread history separate from both individual questions', async () => {
+    const { projectId, intentId, questionId } = await seedIntent();
+    const stageInstanceId = 'si-legacy';
+    processStore.set(`EXEC#${intentId}/HUMAN#${questionId}`, {
+      humanTaskId: questionId,
+      stageInstanceId,
+    });
+    processStore.set(`EXEC#${intentId}/STAGE#${stageInstanceId}`, {
+      stageInstanceId,
+      stageId: 'requirement',
+    });
+    const pathParameters = { projectId, intentId };
+    const open = (questionIndex) =>
+      call('POST', intentPath('/discussions'), {
+        pathParameters,
+        body: { entityType: 'question', entityId: questionId, questionIndex },
+      });
+    await seedLegacyQuestionDiscussion(intentId, questionId);
+    const second = json(await open(1));
+    const first = json(await open(0));
+    expect(json(await open())).toMatchObject({
+      id: 'legacy-set',
+      status: 'resolved',
+      entityTitle: "Requirement's questions",
+    });
+    expect(json(await open(1)).id).toBe(second.id);
+    const secondMessage = await call('POST', intentPath('/discussions/{discussionId}/messages'), {
+      pathParameters: { ...pathParameters, discussionId: second.id },
+      body: { id: 'dm-eu-region', content: 'Europe' },
+      sub: ADMIN_SUB,
+    });
+    expect(secondMessage.statusCode).toBe(201);
+    const list = json(await call('GET', intentPath('/discussions'), { pathParameters }));
+    expect(list).toHaveLength(3);
+    expect(list).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: 'legacy-set',
+          entityTitle: "Requirement's questions",
+          resolutionSummary: 'Both choices agreed',
+          unreadCount: 1,
+        }),
+        expect.objectContaining({
+          id: first.id,
+          entityTitle: 'Which database?',
+          questionIndex: 0,
+          unreadCount: 0,
+        }),
+        expect.objectContaining({
+          id: second.id,
+          entityTitle: 'Which region?',
+          questionIndex: 1,
+          unreadCount: 1,
+        }),
+      ]),
+    );
+    const history = await call('GET', intentPath('/discussions/{discussionId}/messages'), {
+      pathParameters: { ...pathParameters, discussionId: 'legacy-set' },
+    });
+    expect(json(history).messages).toMatchObject([{ content: 'Both choices agreed' }]);
+    for (const q of ["Requirement's questions", 'Both choices agreed']) {
+      const search = await call('GET', intentPath('/discussions/search'), {
+        pathParameters,
+        query: { q, status: 'resolved', entityType: 'question' },
+      });
+      expect(json(search).results).toMatchObject([
+        { discussion: { id: 'legacy-set', entityTitle: "Requirement's questions" } },
+      ]);
+    }
+    const reopened = await call('PUT', intentPath('/discussions/{discussionId}'), {
+      pathParameters: { ...pathParameters, discussionId: 'legacy-set' },
+      body: { status: 'open' },
+    });
+    expect(json(reopened)).toMatchObject({
+      status: 'open',
+      entityTitle: "Requirement's questions",
+    });
+    processStore.delete(`EXEC#${intentId}/STAGE#${stageInstanceId}`);
+    expect(json(await open()).entityTitle).toBe('Stage questions');
+    const marked = await call('PUT', intentPath('/discussions/{discussionId}/read'), {
+      pathParameters: { ...pathParameters, discussionId: second.id },
+      body: { lastReadAt: json(secondMessage).createdAt, lastReadMessageId: 'dm-eu-region' },
+    });
+    expect(marked.statusCode).toBe(200);
+    const afterRead = json(await call('GET', intentPath('/discussions'), { pathParameters }));
+    expect(Object.fromEntries(afterRead.map((d) => [d.id, d.unreadCount]))).toEqual({
+      'legacy-set': 1,
+      [first.id]: 0,
+      [second.id]: 0,
+    });
   });
 
   it('creates a thread anchored on a derived item (Artifact --HAS_ITEM--> Story)', async () => {
@@ -1779,7 +1990,7 @@ describe('intent-scoped discussions', () => {
       },
     });
     const { projectId, intentId } = await seedIntent();
-    processStore.set(`EXEC#${intentId}`, {
+    processStore.set(`EXEC#${intentId}/META`, {
       pk: `EXEC#${intentId}`,
       sk: 'META',
       projectId,
@@ -1903,7 +2114,7 @@ describe('intent-scoped discussions', () => {
       response: { transformToString: async () => JSON.stringify({ ok: true, accepted: true }) },
     });
     const { projectId, intentId } = await seedIntent();
-    processStore.set(`EXEC#${intentId}`, {
+    processStore.set(`EXEC#${intentId}/META`, {
       projectId,
       status: 'RUNNING',
       agentCli: 'kiro',
@@ -1952,7 +2163,7 @@ describe('intent-scoped discussions', () => {
 
   it('requires an explicit CLI for a DRAFT assist before creating a Quorum message', async () => {
     const { projectId, intentId } = await seedIntent();
-    processStore.set(`EXEC#${intentId}`, {
+    processStore.set(`EXEC#${intentId}/META`, {
       projectId,
       status: 'DRAFT',
       agentCli: null,

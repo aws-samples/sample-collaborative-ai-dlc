@@ -8,11 +8,11 @@ afterEach(() => {
   vi.unstubAllGlobals();
   sessionStorage.clear();
 });
-function show(query: string) {
+function show(query: string, provider = 'github-issues') {
   render(
     <StrictMode>
-      <MemoryRouter initialEntries={[`/github/callback?${query}`]}>
-        <GitOAuthCallback trackerProviderId="github-issues" />
+      <MemoryRouter initialEntries={[`/${provider.replace(/-issues$/, '')}/callback?${query}`]}>
+        <GitOAuthCallback trackerProviderId={provider} />
       </MemoryRouter>
     </StrictMode>,
   );
@@ -41,4 +41,47 @@ it('exchanges a single-use code once when effects replay, and keeps query values
   await waitFor(() => expect(screen.getByRole('heading', { name: /connected$/ })).toBeVisible());
   expect(exchange).toHaveBeenCalledTimes(1);
   expect(exchange.mock.calls[0][0]).toContain('code=sample%2Bcode&state=a%26b');
+});
+
+it.each<{ params: Record<string, string>; message: string }>([
+  {
+    params: {
+      error: 'invalid_client',
+      error_description: 'AADSTS650052: Missing service principal.',
+    },
+    message: 'AADSTS650052: Missing service principal.',
+  },
+  { params: { error: 'access_denied' }, message: 'Authorization was not granted.' },
+  { params: {}, message: 'The authorization link is incomplete. Start the connection again.' },
+])('shows "$message" without exchanging credentials', ({ params, message }) => {
+  const fetch = vi.fn();
+  vi.stubGlobal('fetch', fetch);
+  show(new URLSearchParams(params).toString(), 'azure-devops');
+  expect(screen.getByText(message)).toBeInTheDocument();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it('sends a long Entra code and signed state in the POST body', async () => {
+  const fetch = vi.fn().mockResolvedValue(Response.json({ error: 'Example exchange error' }));
+  vi.stubGlobal('fetch', fetch);
+  const params = { code: `${'x'.repeat(2500)}+/=`, state: 'signed+/=state' };
+  show(new URLSearchParams({ ...params, session_state: 'unneeded' }).toString(), 'azure-devops');
+  expect(await screen.findByText('Example exchange error')).toBeInTheDocument();
+  expect(fetch).toHaveBeenCalledExactlyOnceWith(
+    `${import.meta.env.VITE_API_BASE_URL}/azure-devops/callback`,
+    { method: 'POST', body: new URLSearchParams(params), referrerPolicy: 'no-referrer' },
+  );
+});
+
+it.each(['github', 'gitlab', 'bitbucket'])('keeps the %s GET callback', async (provider) => {
+  const fetch = vi.fn().mockResolvedValue(Response.json({ error: 'Example exchange error' }));
+  vi.stubGlobal('fetch', fetch);
+  show(
+    new URLSearchParams({ code: 'example+code', state: 'signed/state' }).toString(),
+    `${provider}-issues`,
+  );
+  expect(await screen.findByText('Example exchange error')).toBeInTheDocument();
+  expect(fetch).toHaveBeenCalledExactlyOnceWith(
+    `${import.meta.env.VITE_API_BASE_URL}/${provider}/callback?code=example%2Bcode&state=signed%2Fstate`,
+  );
 });

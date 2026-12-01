@@ -49,11 +49,12 @@
 import github from './git-providers/github.js';
 import gitlab from './git-providers/gitlab.js';
 import bitbucket from './git-providers/bitbucket.js';
+import azureDevops from './git-providers/azure-devops.js';
 import codecommit from './git-providers/codecommit.js';
 import { ProviderError } from './git-providers/errors.js';
 
 const REGISTRY = Object.fromEntries(
-  [github, gitlab, bitbucket, codecommit].map((provider) => [
+  [github, gitlab, bitbucket, azureDevops, codecommit].map((provider) => [
     provider.id,
     { instanceFor: () => undefined, repoPathFor: (repo) => repo, ...provider },
   ]),
