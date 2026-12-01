@@ -7,6 +7,7 @@ const fixtures = vi.hoisted(() => ({
   projects: [] as unknown[],
   loading: false,
   error: null as string | null,
+  refreshError: null as string | null,
   refresh: vi.fn(),
   preloadRoute: vi.fn(),
   prefetchHref: vi.fn(),
@@ -21,6 +22,7 @@ vi.mock('@/hooks/useProjectsCache', () => ({
     projects: fixtures.projects,
     loading: fixtures.loading,
     error: fixtures.error,
+    refreshError: fixtures.refreshError,
     refresh: fixtures.refresh,
     invalidate: () => {},
   }),
@@ -109,6 +111,7 @@ afterEach(() => {
   fixtures.projects = [];
   fixtures.loading = false;
   fixtures.error = null;
+  fixtures.refreshError = null;
   fixtures.refresh.mockReset();
   fixtures.preloadRoute.mockReset();
   fixtures.prefetchHref.mockReset();
@@ -205,6 +208,22 @@ describe('My work — branding and states', () => {
         .closest<HTMLElement>('[data-tone="warning"]')!;
       expect(notice).toHaveTextContent(
         "This list may be incomplete. Couldn't load the intents of Down.",
+      );
+      await user.click(within(notice).getByRole('button', { name: 'Retry' }));
+      expect(fixtures.refresh).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the known work and says the list is incomplete when refreshing the spaces failed', async () => {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      fixtures.projects = [asking()];
+      fixtures.refreshError = 'Service unavailable';
+      renderDashboard();
+      expect(screen.getByText('Intent q1')).toBeVisible();
+      const notice = screen
+        .getByText(/This list may be incomplete/)
+        .closest<HTMLElement>('[data-tone="warning"]')!;
+      expect(notice).toHaveTextContent(
+        "This list may be incomplete. Couldn't refresh your spaces.",
       );
       await user.click(within(notice).getByRole('button', { name: 'Retry' }));
       expect(fixtures.refresh).toHaveBeenCalledTimes(1);

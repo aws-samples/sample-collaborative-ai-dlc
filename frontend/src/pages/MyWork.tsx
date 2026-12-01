@@ -278,12 +278,14 @@ function spaceNames(projects: readonly ProjectWithSprint[]): string {
 
 function IncompleteNotice({
   unchecked,
+  refreshFailed,
   onRetry,
 }: {
   unchecked: ReturnType<typeof uncheckedSpaces>;
+  refreshFailed: boolean;
   onRetry: () => void;
 }) {
-  if (unchecked.failed.length)
+  if (unchecked.failed.length || refreshFailed)
     return (
       <Alert
         tone="warning"
@@ -294,7 +296,10 @@ function IncompleteNotice({
           </Button>
         }
       >
-        This list may be incomplete. Couldn't load the intents of {spaceNames(unchecked.failed)}.
+        This list may be incomplete.{' '}
+        {unchecked.failed.length
+          ? `Couldn't load the intents of ${spaceNames(unchecked.failed)}.`
+          : "Couldn't refresh your spaces."}
       </Alert>
     );
   if (unchecked.loading.length)
@@ -332,7 +337,7 @@ function InboxSkeleton() {
 // themselves are on the Spaces dashboard and in the sidebar; a
 // `?reopenCreateSpace=1` link is the shell's to handle.
 export default function MyWork() {
-  const { projects: portfolio, loading, error, refresh } = useProjectsCache();
+  const { projects: portfolio, loading, error, refreshError, refresh } = useProjectsCache();
 
   // The portfolio re-renders on every 30 s poll, so one clock per render is
   // enough for ages and the stall rule.
@@ -397,6 +402,14 @@ export default function MyWork() {
           description={`Couldn't load the intents of ${spaceNames(unchecked.failed)}, so some work may be missing here.`}
           onRetry={() => refresh()}
         />
+      ) : inbox.length === 0 && refreshError ? (
+        // The spaces shown are from an earlier load: work added since may be missing.
+        <ErrorState
+          headingLevel={2}
+          title="Couldn't check every space"
+          description="Couldn't refresh your spaces, so some work may be missing here."
+          onRetry={() => refresh()}
+        />
       ) : inbox.length === 0 && !complete ? (
         <InboxSkeleton />
       ) : inbox.length === 0 ? (
@@ -413,7 +426,11 @@ export default function MyWork() {
         />
       ) : (
         <>
-          <IncompleteNotice unchecked={unchecked} onRetry={() => refresh()} />
+          <IncompleteNotice
+            unchecked={unchecked}
+            refreshFailed={Boolean(refreshError)}
+            onRetry={() => refresh()}
+          />
           <WaitingForYou items={inbox} now={now} />
         </>
       )}

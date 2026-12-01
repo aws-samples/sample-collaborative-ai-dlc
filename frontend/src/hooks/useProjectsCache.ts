@@ -346,6 +346,8 @@ interface PortfolioView {
   hasData: boolean;
   loading: boolean;
   error: string | null;
+  // The last refresh of the space list failed while an earlier value is shown.
+  refreshError: string | null;
 }
 
 interface ItemMemo {
@@ -358,7 +360,13 @@ interface ItemMemo {
 }
 
 const itemMemo = new Map<string, ItemMemo>();
-let viewMemo: PortfolioView = { items: [], hasData: false, loading: true, error: null };
+let viewMemo: PortfolioView = {
+  items: [],
+  hasData: false,
+  loading: true,
+  error: null,
+  refreshError: null,
+};
 let dirty = true;
 const viewListeners = new Set<() => void>();
 
@@ -469,13 +477,15 @@ function getView(): PortfolioView {
   const hasData = projects !== undefined;
   const loading = !hasData && portfolioError === null && querySessionOpen;
   const error = hasData ? null : portfolioError;
+  const refreshError = hasData ? portfolioError : null;
   const same =
     viewMemo.hasData === hasData &&
     viewMemo.loading === loading &&
     viewMemo.error === error &&
+    viewMemo.refreshError === refreshError &&
     viewMemo.items.length === items.length &&
     viewMemo.items.every((item, index) => item === items[index]);
-  if (!same) viewMemo = { items, hasData, loading, error };
+  if (!same) viewMemo = { items, hasData, loading, error, refreshError };
   return viewMemo;
 }
 
@@ -849,6 +859,7 @@ export function useProjectsCache() {
     projects: view.items,
     loading: view.loading,
     error: view.error,
+    refreshError: view.refreshError,
     refresh: refreshProjects,
     invalidate: invalidateProjects,
   };
