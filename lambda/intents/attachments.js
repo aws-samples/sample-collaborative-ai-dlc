@@ -118,14 +118,20 @@ export const createAttachmentCleanupService = ({ s3, store, bucket }) => {
       (file) => Date.parse(file.uploadedAt) + GATE_ATTACHMENT_TTL_MS <= Date.now(),
     );
     if (expired.length) {
-      meta = await store.updateExecution({
-        executionId: meta.executionId,
-        ifAttachmentRevision: Number(meta.attachmentRevision ?? 0),
-        pendingGateAttachments: meta.pendingGateAttachments.filter(
-          (file) => !expired.includes(file),
-        ),
-        pendingAttachmentDeletions: [...pendingAttachmentDeletions(meta), ...expired],
-      });
+      try {
+        meta = await store.updateExecution({
+          executionId: meta.executionId,
+          ifAttachmentRevision: Number(meta.attachmentRevision ?? 0),
+          pendingGateAttachments: meta.pendingGateAttachments.filter(
+            (file) => !expired.includes(file),
+          ),
+          pendingAttachmentDeletions: [...pendingAttachmentDeletions(meta), ...expired],
+        });
+      } catch (error) {
+        logger.error('Expired gate attachment cleanup update failed', error, {
+          executionId: meta.executionId,
+        });
+      }
     }
     const pending = pendingAttachmentDeletions(meta);
     if (!pending.length) return meta;

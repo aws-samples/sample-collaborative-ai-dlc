@@ -3385,6 +3385,12 @@ const handleGateAnswer = async ({
     ifStageCallbackId: gate.stageCallbackId ?? null,
     stageInstanceId: gate.stageInstanceId ?? null,
   };
+  const answerConflict = () =>
+    response(409, {
+      error: 'The intent was busy saving other changes. Send the answer again.',
+      code: 'gate_answer_conflict',
+      retryable: true,
+    });
   let answerResult;
   try {
     answerResult = steeringMessage
@@ -3403,16 +3409,15 @@ const handleGateAnswer = async ({
     // The answer transaction also checks META, which running workers write
     // constantly. A conflict that outlasts the store's retries committed
     // nothing, so the same answer can simply be sent again.
-    if (error?.name !== 'ConditionalCheckFailedException' && !isTransactionConflict(error))
-      throw error;
-    return response(409, {
-      error: 'The intent was busy saving other changes. Send the answer again.',
-      code: 'gate_answer_conflict',
-      retryable: true,
-    });
+    if (!isTransactionConflict(error)) throw error;
+    return answerConflict();
   }
   const answered = steeringMessage ? answerResult?.answered : answerResult;
   if (!answered) {
+    // The store returns null for any failed condition, including an attachment
+    // revision race. Only a fresh gate read can tell it from a competing answer.
+    const currentGate = await store.getHumanTask(intentId, humanTaskId, { consistentRead: true });
+    if (currentGate?.status === 'pending') return answerConflict();
     return response(409, { error: 'Gate already answered or not pending' });
   }
   // Optional course correction riding on the answer (docs/v2-steering.md):

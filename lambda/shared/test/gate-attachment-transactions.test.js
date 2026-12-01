@@ -57,9 +57,22 @@ describe('gate attachment acceptance', () => {
     expect(await store.getExecution('i1')).toBeNull();
     expect((await store.getHumanTask('i1', 'h1')).status).toBe('pending');
   });
-  it.each([false, true])(
-    'records the files, answer and optional steering atomically (%s)',
-    async (steering) => {
+  it.each(
+    ['RUNNING', 'WAITING'].flatMap((status) =>
+      [false, true].map((steering) => ({ status, steering })),
+    ),
+  )(
+    'records the files, answer and optional steering atomically ($status, steering: $steering)',
+    async ({ status, steering }) => {
+      await ddb.send(
+        new UpdateCommand({
+          TableName: tableName,
+          Key: { pk: 'EXEC#i1', sk: 'META' },
+          UpdateExpression: 'SET #status = :status',
+          ExpressionAttributeNames: { '#status': 'status' },
+          ExpressionAttributeValues: { ':status': status },
+        }),
+      );
       const result = steering
         ? (
             await store.answerHumanTaskWithSteering({
@@ -126,28 +139,44 @@ describe('gate attachment acceptance', () => {
     expect((await store.getExecution('i1')).answerAttachments).toEqual([file, sibling]);
   });
 
-  it.each(['run', 'stage', 'revision'])(
-    'refuses a stale %s without accepting any files or answer',
-    async (changed) => {
+  it.each(
+    [
+      { changed: 'run', row: 'META', field: 'orchestratorRunId', value: 'new-owner' },
+      { changed: 'stage', row: 'STAGE#s1', field: 'stageCallbackId', value: 'new-owner' },
+      { changed: 'revision', row: 'META', field: 'attachmentRevision', value: 1 },
+      ...['CANCELLED', 'FAILED', 'SUCCEEDED'].map((status) => ({
+        changed: status,
+        row: 'META',
+        field: 'status',
+        value: status,
+      })),
+    ].flatMap((change) => [false, true].map((steering) => ({ ...change, steering }))),
+  )(
+    'refuses a stale $changed without accepting files, answer or steering (steering: $steering)',
+    async ({ row, field, value, steering }) => {
       await ddb.send(
         new UpdateCommand({
           TableName: tableName,
-          Key: { pk: 'EXEC#i1', sk: changed === 'stage' ? 'STAGE#s1' : 'META' },
+          Key: { pk: 'EXEC#i1', sk: row },
           UpdateExpression: 'SET #field = :value',
-          ExpressionAttributeNames: {
-            '#field':
-              changed === 'run'
-                ? 'orchestratorRunId'
-                : changed === 'stage'
-                  ? 'stageCallbackId'
-                  : 'attachmentRevision',
-          },
-          ExpressionAttributeValues: { ':value': changed === 'revision' ? 1 : 'new-owner' },
+          ExpressionAttributeNames: { '#field': field },
+          ExpressionAttributeValues: { ':value': value },
         }),
       );
-      expect(await store.answerHumanTask(input())).toBeNull();
+      const result = steering
+        ? await store.answerHumanTaskWithSteering({
+            ...input(),
+            steering: { kind: 'gate-steer', message: 'Use this spec', targetGateId: 'h1' },
+          })
+        : await store.answerHumanTask(input());
+      expect(result).toBeNull();
       expect((await store.getHumanTask('i1', 'h1')).status).toBe('pending');
+      expect(await store.getExecution('i1')).toMatchObject({
+        attachments: [original],
+        pendingGateAttachments: [file],
+      });
       expect((await store.getExecution('i1')).answerAttachments).toBeUndefined();
+      expect(await store.listSteering('i1')).toEqual([]);
     },
   );
 });

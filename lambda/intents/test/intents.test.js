@@ -16856,6 +16856,78 @@ describe('native engine', () => {
 });
 
 describe('files supplied with a human answer', () => {
+  it.each(
+    ['pending', 'answered', 'superseded'].flatMap((gateStatus) =>
+      [false, true].map((steering) => ({ gateStatus, steering })),
+    ),
+  )(
+    'reports a revision race as retryable only while the gate is pending ($gateStatus, steering: $steering)',
+    async ({ gateStatus, steering }) => {
+      const sub = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(sub);
+      const { id } = JSON.parse((await createIntent(sub, projectId)).body);
+      seedGate(id, 'h1');
+      const metaKey = keyOf(`EXEC#${id}`, 'META');
+      const gateKey = keyOf(`EXEC#${id}`, 'HUMAN#h1');
+      const file = {
+        attachmentId: 'a1',
+        humanTaskId: 'h1',
+        uploadedBy: sub,
+        uploadedAt: new Date().toISOString(),
+        s3VersionId: 'v1',
+      };
+      Object.assign(procStore.get(metaKey), {
+        status: 'WAITING',
+        attachmentRevision: 0,
+        pendingGateAttachments: [file],
+      });
+      let raced = false;
+      ddbMock.on(TransactWriteCommand).callsFake(async (input) => {
+        if (input.TransactItems.some((item) => item.Update?.Key.sk === 'HUMAN#h1')) {
+          // Land another attachment write after the handler read META and
+          // before DynamoDB evaluates the answer transaction's conditions.
+          if (!raced) {
+            procStore.get(metaKey).attachmentRevision++;
+            procStore.get(gateKey).status = gateStatus;
+            raced = true;
+          }
+          const failed = input.TransactItems.some(
+            ({ Update }) =>
+              Update?.ConditionExpression &&
+              !conditionCheckPasses(Update, procStore.get(keyOf(Update.Key.pk, Update.Key.sk))),
+          );
+          if (failed) {
+            throw Object.assign(new Error('transaction cancelled'), {
+              name: 'TransactionCanceledException',
+              CancellationReasons: [{ Code: 'ConditionalCheckFailed' }],
+            });
+          }
+        }
+        return procTransact(input);
+      });
+      const answer = {
+        answer: { freeText: 'Use this design' },
+        attachmentIds: [file.attachmentId],
+        ...(steering ? { steering: 'Use the attached spec' } : {}),
+      };
+      const result = await answerGate(sub, projectId, id, 'h1', answer);
+      expect(result.statusCode).toBe(409);
+      expect(procStore.get(metaKey).answerAttachments).toBeUndefined();
+      expect(procStore.get(metaKey).pendingGateAttachments).toEqual([file]);
+      expect([...procStore.values()].filter((row) => row.sk?.startsWith('STEER#'))).toEqual([]);
+      if (gateStatus === 'pending') {
+        expect(JSON.parse(result.body)).toMatchObject({
+          code: 'gate_answer_conflict',
+          retryable: true,
+        });
+        expect((await answerGate(sub, projectId, id, 'h1', answer)).statusCode).toBe(200);
+        expect(procStore.get(gateKey).status).toBe('answered');
+        expect(procStore.get(metaKey).answerAttachments).toEqual([file]);
+      } else {
+        expect(JSON.parse(result.body)).toEqual({ error: 'Gate already answered or not pending' });
+      }
+    },
+  );
   it('cannot exceed the intent limit when a delayed upload finishes after its reservation expired', async () => {
     const sub = `u-${randomUUID()}`;
     const projectId = await seedV2Project(sub);
@@ -16917,6 +16989,37 @@ describe('files supplied with a human answer', () => {
       queryStringParameters,
       ...claims(sub),
     });
+  it('keeps the attachment list available when expiry cleanup loses a revision race', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const { id } = JSON.parse((await createIntent(sub, projectId)).body);
+    const metaKey = keyOf(`EXEC#${id}`, 'META');
+    const expired = {
+      attachmentId: 'expired',
+      humanTaskId: 'h1',
+      uploadedBy: sub,
+      uploadedAt: '2000-01-01T00:00:00Z',
+      s3Key: `intent-attachments/committed/${id}/expired.pdf`,
+      s3VersionId: 'v1',
+    };
+    Object.assign(procStore.get(metaKey), {
+      attachmentRevision: 0,
+      pendingGateAttachments: [expired],
+    });
+    beforeMetaUpdate = () => {
+      procStore.get(metaKey).attachmentRevision++;
+      beforeMetaUpdate = null;
+    };
+    expect((await list(sub, projectId, id, { humanTaskId: 'h1' })).statusCode).toBe(200);
+    expect(procStore.get(metaKey).pendingGateAttachments).toEqual([expired]);
+    expect(s3Mock.commandCalls(ListObjectVersionsCommand)).toHaveLength(0);
+
+    const retry = await list(sub, projectId, id, { humanTaskId: 'h1' });
+    expect(retry.statusCode).toBe(200);
+    expect(JSON.parse(retry.body).attachments).toEqual([]);
+    expect(procStore.get(metaKey).pendingGateAttachments).toEqual([]);
+    expect(procStore.get(metaKey).pendingAttachmentDeletions).toEqual([]);
+  });
   it('keeps uploads out of inputs until accepted, then records history and serves an authorized download', async () => {
     const sub = `u-${randomUUID()}`;
     const projectId = await seedV2Project(sub);

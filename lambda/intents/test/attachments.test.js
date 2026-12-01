@@ -159,4 +159,61 @@ describe('intent attachments', () => {
     });
     expect(result.attachmentRevision).toBe(3);
   });
+
+  it('leaves expired gate files intact after a revision race and purges them on a later retry', async () => {
+    const expired = {
+      attachmentId: 'expired',
+      s3Key: 'committed/i1/expired.md',
+      s3VersionId: 'v1',
+      uploadedAt: '2000-01-01T00:00:00Z',
+    };
+    const meta = {
+      executionId: 'i1',
+      attachmentRevision: 3,
+      pendingGateAttachments: [expired],
+    };
+    const tombstoned = {
+      ...meta,
+      attachmentRevision: 4,
+      pendingGateAttachments: [],
+      pendingAttachmentDeletions: [expired],
+    };
+    const cleared = { ...tombstoned, pendingAttachmentDeletions: [] };
+    const updateExecution = vi
+      .fn()
+      .mockRejectedValueOnce(
+        Object.assign(new Error('revision changed'), { name: 'ConditionalCheckFailedException' }),
+      )
+      .mockResolvedValueOnce(tombstoned)
+      .mockResolvedValueOnce(cleared);
+    const send = vi
+      .fn()
+      .mockResolvedValueOnce({
+        Versions: [{ Key: expired.s3Key, VersionId: expired.s3VersionId }],
+        IsTruncated: false,
+      })
+      .mockResolvedValueOnce({});
+    const cleanup = createAttachmentCleanupService({
+      s3: { send },
+      store: { updateExecution },
+      bucket: 'bucket',
+    });
+    expect(await cleanup.retryPendingDeletions(meta)).toBe(meta);
+    expect(send).not.toHaveBeenCalled();
+    expect(meta.pendingGateAttachments).toEqual([expired]);
+
+    expect(await cleanup.retryPendingDeletions(meta)).toBe(cleared);
+    expect(updateExecution).toHaveBeenNthCalledWith(2, {
+      executionId: 'i1',
+      ifAttachmentRevision: 3,
+      pendingGateAttachments: [],
+      pendingAttachmentDeletions: [expired],
+    });
+    expect(updateExecution).toHaveBeenNthCalledWith(3, {
+      executionId: 'i1',
+      ifAttachmentRevision: 4,
+      pendingAttachmentDeletions: [],
+    });
+    expect(send).toHaveBeenCalledTimes(2);
+  });
 });

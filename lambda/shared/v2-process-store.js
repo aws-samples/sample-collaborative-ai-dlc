@@ -736,12 +736,15 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
   // `ifOrchestratorRunId` (optional) additionally requires META to still carry
   // that ownership token — a retired orchestrator run (cancel/rewind relaunch)
   // fails the condition instead of clobbering the new run's state.
+  // `ifActiveOrchestratorRunId` also applies the worker ownership status check:
+  // the run must still be RUNNING or WAITING.
   const updateExecution = async ({
     executionId,
     projectId,
     status,
     fromStatus = null,
     ifOrchestratorRunId = null,
+    ifActiveOrchestratorRunId = null,
     ifUpdatedAt,
     ifUnitPlan,
     ifPendingHumanTaskId,
@@ -1220,6 +1223,18 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     if (ifOrchestratorRunId) {
       conditions.push('orchestratorRunId = :ifOrid');
       params.ExpressionAttributeValues[':ifOrid'] = ifOrchestratorRunId;
+    }
+    if (ifActiveOrchestratorRunId) {
+      const { ownsRun } = ownershipConditions({
+        executionId,
+        orchestratorRunId: ifActiveOrchestratorRunId,
+      });
+      conditions.push(ownsRun.ConditionExpression);
+      params.ExpressionAttributeNames = {
+        ...params.ExpressionAttributeNames,
+        ...ownsRun.ExpressionAttributeNames,
+      };
+      Object.assign(values, ownsRun.ExpressionAttributeValues);
     }
     if (ifUpdatedAt !== undefined) {
       conditions.push('updatedAt = :ifUpdatedAt');
@@ -1975,12 +1990,12 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     try {
       const update = humanTaskAnswerUpdate({ ...input, answeredAt: now() });
       if (input.attachmentUpdate) {
-        // The META update already checks run ownership; retain only the
+        // The META update checks active run ownership; retain only the
         // stage check so the transaction never targets META twice.
         await updateExecution({
           executionId: input.executionId,
-          ifOrchestratorRunId: input.ifOrchestratorRunId,
           ...input.attachmentUpdate,
+          ifActiveOrchestratorRunId: input.ifOrchestratorRunId,
           additionalWrites: [...humanTaskAnswerOwnershipChecks(input).slice(1), { Update: update }],
         });
         return getHumanTask(input.executionId, input.humanTaskId, { consistentRead: true });
@@ -2029,8 +2044,8 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
       if (answerInput.attachmentUpdate) {
         await updateExecution({
           executionId: answerInput.executionId,
-          ifOrchestratorRunId: answerInput.ifOrchestratorRunId,
           ...answerInput.attachmentUpdate,
+          ifActiveOrchestratorRunId: answerInput.ifOrchestratorRunId,
           additionalWrites: [...humanTaskAnswerOwnershipChecks(answerInput).slice(1), ...writes],
         });
       } else {
