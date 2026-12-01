@@ -145,6 +145,15 @@ const { cardinality } = gremlin.process;
 // The trackers lambda special-cases this id on the issue routes.
 export const LEGACY_GITHUB_BINDING_ID = 'legacy-github';
 
+// Most repositories one space can hold. Bounds the request size and the
+// per-repository graph writes of POST /projects and POST /projects/:id/repos;
+// every repository is also cloned into the agent workspace of each intent.
+export const MAX_PROJECT_REPOS = 50;
+const TOO_MANY_REPOS_ERROR = {
+  error: `A space can have at most ${MAX_PROJECT_REPOS} repositories`,
+  code: 'REPOSITORY_LIMIT_EXCEEDED',
+};
+
 // Project kind discriminator. v2 is the only kind that can be created: POST
 // rejects an explicit kind='v1' and an omitted kind now means v2. Pre-freeze
 // projects without the property remain implicitly v1 and are read-only —
@@ -1262,6 +1271,7 @@ const handleReposRoute = async (g, response, event, projectId, userId) => {
       .out('HAS_REPO')
       .values('url')
       .toList();
+    if (existingUrls.length >= MAX_PROJECT_REPOS) return response(400, TOO_MANY_REPOS_ERROR);
     const collision = findCheckoutPathCollision([...existingUrls, data.url]);
     if (collision) {
       return response(409, {
@@ -1603,6 +1613,7 @@ export const handler = async (event, context) => {
         if (data.repos !== undefined && !Array.isArray(data.repos)) {
           return response(400, { error: 'repos must be an array' });
         }
+        if (data.repos?.length > MAX_PROJECT_REPOS) return response(400, TOO_MANY_REPOS_ERROR);
         // Copy so the legacy-fallback push below never mutates the parsed body.
         const inputRepos = [...(data.repos || [])];
         const legacyGitRepo = data.gitRepo || '';
