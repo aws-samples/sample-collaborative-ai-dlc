@@ -1,12 +1,13 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { Logger } from '@aws-lambda-powertools/logger';
 import { fileURLToPath } from 'node:url';
 import { childEnvironment } from '../cli/environment.js';
+import { ENGINE_PRIVATE_DIRECTORY } from '../engine-private.js';
 import { DEFAULT_SANDBOX_CONFIG } from '../../shared/sandbox-settings.js';
 
 export { DEFAULT_SANDBOX_CONFIG };
@@ -37,6 +38,84 @@ export const withSandbox = (
 
 export const currentSandbox = () => context.getStore() ?? DEFAULT_SANDBOX_CONFIG;
 
+const isInside = (path, directory) => path === directory || path.startsWith(directory + sep);
+
+// The part of a path that exists, with its links followed, and the rest as
+// written.
+const linksFollowed = (path) => {
+  const rest = [];
+  for (let at = path; ; at = dirname(at)) {
+    try {
+      return join(realpathSync(at), ...rest);
+    } catch {
+      if (at === dirname(at)) return path;
+      rest.unshift(basename(at));
+    }
+  }
+};
+
+// Whether an SRT pattern can match the directory or a path in it. `*` and `?`
+// stay within one name and `**` crosses names; a set (`[…]`) counts as a match.
+// A pattern that ends above the directory matches nothing in it.
+const patternReaches = (pattern, directory) => {
+  const segments = pattern.split(sep).filter(Boolean);
+  for (const [index, name] of directory.split(sep).filter(Boolean).entries()) {
+    const segment = segments[index];
+    if (segment === undefined) return false;
+    if (segment.includes('**')) return true;
+    if (/[[\]]/.test(segment)) continue;
+    const names = segment
+      .replace(/[\\^$.+|(){}]/g, '\\$&')
+      .replaceAll('*', '.*')
+      .replaceAll('?', '.');
+    if (!new RegExp(`^${names}$`).test(name)) return false;
+  }
+  return true;
+};
+
+// SRT lets a read exception (`allowRead`) take precedence over a read deny, at
+// the denied path and below it. One that names the engine's directory or a
+// path in it, or a pattern that can match there, would give the command what
+// the deny hides. An exception for a directory above it does not.
+const reopensEngineDirectory = (entry, cwd) => {
+  const marked = typeof entry !== 'string';
+  // SRT reads `<directory>/**` as the directory.
+  const written = marked ? entry.path : entry.replace(/\/\*\*$/, '') || sep;
+  const expanded = written.replace(/^~(?=\/|$)/, homedir());
+  const path = isAbsolute(expanded) ? expanded : cwd + sep + expanded;
+  const isPattern = !marked && /[*?[\]]/.test(written);
+  // A pattern names one directory up to its first segment with a wildcard.
+  const firstWildcard = isPattern ? path.search(/\/[^/]*[*?[\]]/) : -1;
+  const fixed = firstWildcard < 0 ? path : path.slice(0, firstWildcard) || sep;
+  const spellings = [resolve(path), join(linksFollowed(fixed), path.slice(fixed.length))];
+  return [ENGINE_PRIVATE_DIRECTORY, realpathSync(ENGINE_PRIVATE_DIRECTORY)].some((directory) =>
+    spellings.some((spelling) =>
+      isPattern ? patternReaches(spelling, directory) : isInside(spelling, directory),
+    ),
+  );
+};
+
+// The file rules a command runs under: the policy's, and the engine's own. No
+// policy opens the engine's files to the command: the helper that hands out a
+// Git credential, and the Git directory that command runs in.
+const filesystemRules = ({ filesystem = {} }, { scratch, cwd }) => {
+  if ((filesystem.allowRead ?? []).some((entry) => reopensEngineDirectory(entry, cwd))) {
+    throw new Error("A read exception of the sandbox policy reaches the engine's own files");
+  }
+  return {
+    ...filesystem,
+    // SRT applies no file rule while this is true, the engine's included. Such
+    // a policy keeps every other path writable instead.
+    disabled: false,
+    allowWrite: [
+      ...(filesystem.disabled === true ? ['/'] : (filesystem.allowWrite ?? [])),
+      scratch,
+    ],
+    denyRead: [...(filesystem.denyRead ?? []), ENGINE_PRIVATE_DIRECTORY],
+    denyWrite: [...(filesystem.denyWrite ?? []), ENGINE_PRIVATE_DIRECTORY],
+  };
+};
+
 export const spawnSandbox = (
   command,
   args,
@@ -44,9 +123,13 @@ export const spawnSandbox = (
   { sandbox, spawnFn = spawn, invocationId = randomUUID() },
 ) => {
   const scratch = mkdtempSync(join(tmpdir(), 'aidlc-srt-'));
+  // A path the sandbox denies has to exist when the sandbox starts.
+  mkdirSync(ENGINE_PRIVATE_DIRECTORY, { recursive: true, mode: 0o700 });
   const cleanup = () => rmSync(scratch, { recursive: true, force: true });
   let child;
+  let filesystem;
   try {
+    filesystem = filesystemRules(sandbox.settings, { scratch, cwd: options.cwd ?? process.cwd() });
     // AgentCore mounts /proc/sys read-only. SRT's bwrap --disable-userns
     // needs a writable sysctl in its own user namespace. Give the worker a
     // private /proc first; host mounts and namespace limits stay unchanged.
@@ -123,13 +206,7 @@ export const spawnSandbox = (
         command,
         args,
         env: { ...options.env, TMPDIR: scratch, CLAUDE_CODE_TMPDIR: scratch },
-        settings: {
-          ...sandbox.settings,
-          filesystem: {
-            ...sandbox.settings.filesystem,
-            allowWrite: [...(sandbox.settings.filesystem?.allowWrite ?? []), scratch],
-          },
-        },
+        settings: { ...sandbox.settings, filesystem },
         invocationId,
         observeFileWrites: sandbox.observeFileWrites,
       },

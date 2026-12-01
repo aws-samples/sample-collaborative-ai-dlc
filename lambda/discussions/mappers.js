@@ -34,25 +34,31 @@ export const parseJsonArray = (raw) => {
   }
 };
 
-export const mapDiscussion = (v, messageCount = undefined) => ({
-  id: getVal(v, 'id'),
-  title: getVal(v, 'title') || null,
-  entityType: getVal(v, 'entity_type'),
-  entityId: getVal(v, 'entity_id'),
-  entityTitle: getVal(v, 'entity_title'),
-  sprintId: getVal(v, 'sprint_id') || getVal(v, 'intent_id'),
-  status: getVal(v, 'status') || 'open',
-  resolvedBy: getVal(v, 'resolved_by') || undefined,
-  resolvedByName: getVal(v, 'resolved_by_name') || undefined,
-  resolvedAt: getVal(v, 'resolved_at') || undefined,
-  resolutionSummary: getVal(v, 'resolution_summary') || undefined,
-  outcomeMessageId: getVal(v, 'outcome_message_id') || undefined,
-  createdAt: getVal(v, 'created_at'),
-  createdBy: getVal(v, 'created_by'),
-  createdByName: getVal(v, 'created_by_name'),
-  lastMessageAt: getVal(v, 'last_message_at'),
-  ...(messageCount !== undefined ? { messageCount: Number(messageCount) } : {}),
-});
+export const mapDiscussion = (v, messageCount = undefined) => {
+  const entityType = getVal(v, 'entity_type');
+  const title = getVal(v, 'entity_title');
+  const questionIndex = getVal(v, 'question_index');
+  return {
+    id: getVal(v, 'id'),
+    title: getVal(v, 'title') || null,
+    entityType,
+    entityId: getVal(v, 'entity_id'),
+    entityTitle: title,
+    ...(questionIndex !== '' ? { questionIndex } : {}),
+    sprintId: getVal(v, 'sprint_id') || getVal(v, 'intent_id'),
+    status: getVal(v, 'status') || 'open',
+    resolvedBy: getVal(v, 'resolved_by') || undefined,
+    resolvedByName: getVal(v, 'resolved_by_name') || undefined,
+    resolvedAt: getVal(v, 'resolved_at') || undefined,
+    resolutionSummary: getVal(v, 'resolution_summary') || undefined,
+    outcomeMessageId: getVal(v, 'outcome_message_id') || undefined,
+    createdAt: getVal(v, 'created_at'),
+    createdBy: getVal(v, 'created_by'),
+    createdByName: getVal(v, 'created_by_name'),
+    lastMessageAt: getVal(v, 'last_message_at'),
+    ...(messageCount !== undefined ? { messageCount: Number(messageCount) } : {}),
+  };
+};
 
 export const mapMessage = (v) => ({
   id: getVal(v, 'id'),

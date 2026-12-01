@@ -92,3 +92,11 @@ output "tracker_connections_table_name" {
 output "tracker_connections_table_arn" {
   value = aws_dynamodb_table.tracker_connections.arn
 }
+
+output "azure_devops_oauth_secret_arn" {
+  value = aws_secretsmanager_secret.azure_devops_oauth.arn
+}
+
+output "azure_devops_oauth_secret_name" {
+  value = aws_secretsmanager_secret.azure_devops_oauth.name
+}
