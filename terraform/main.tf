@@ -822,6 +822,9 @@ module "yjs_server" {
   cognito_client_id             = module.auth.user_pool_client_id
   realtime_doc_secret_param_arn = module.realtime.realtime_doc_secret_param_arn
   scaling                       = var.yjs_scaling
+  extra_environment             = var.yjs_extra_environment
+  extra_secrets                 = var.yjs_extra_secrets
+  execution_role_policy         = var.yjs_execution_role_policy
   documents_table_name          = module.dynamodb.yjs_documents_table_name
   documents_table_arn           = module.dynamodb.yjs_documents_table_arn
   snapshots_bucket_name         = module.s3.artifacts_bucket_name

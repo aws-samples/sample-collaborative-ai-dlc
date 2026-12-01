@@ -276,6 +276,24 @@ variable "yjs_image_tag" {
   default     = null
 }
 
+variable "yjs_extra_environment" {
+  description = "Additional environment variables for the yjs-server container, for example to configure a monitoring agent baked into the image. Can't set a variable the platform sets."
+  type        = map(string)
+  default     = {}
+}
+
+variable "yjs_extra_secrets" {
+  description = "Additional secrets for the yjs-server container: variable name to ECS valueFrom (a Secrets Manager secret or SSM parameter ARN, optionally <secret-arn>:<json-key>::). Grant access with yjs_execution_role_policy. Can't set a variable the platform sets."
+  type        = map(string)
+  default     = {}
+}
+
+variable "yjs_execution_role_policy" {
+  description = "Optional IAM policy document (JSON) added to the yjs-server task execution role, so it can resolve yjs_extra_secrets (for example another account's secret and its KMS key). Empty adds none."
+  type        = string
+  default     = ""
+}
+
 # ---------------------------------------------------------------------------
 # AWS WAF (optional)
 # ---------------------------------------------------------------------------

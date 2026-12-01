@@ -395,3 +395,104 @@ run "deploys_prebuilt_image_by_digest" {
     error_message = "The image tag output must report the supplied tag."
   }
 }
+
+run "no_extra_container_settings_by_default" {
+  command = plan
+  module { source = "./modules/realtime/yjs-server" }
+  override_module {
+    target  = module.yjs_docker_build
+    outputs = { image_uri = "example.test/yjs:test" }
+  }
+  assert {
+    condition     = length(aws_iam_role_policy.ecs_execution_extra) == 0
+    error_message = "The execution role must get no extra policy unless one is given."
+  }
+  assert {
+    condition     = [for s in jsondecode(aws_ecs_task_definition.yjs_server.container_definitions)[0].secrets : s.name] == ["REALTIME_DOC_SECRET"]
+    error_message = "The container must receive only the platform's own secret by default."
+  }
+}
+
+run "extra_container_settings" {
+  command = plan
+  module { source = "./modules/realtime/yjs-server" }
+  override_module {
+    target  = module.yjs_docker_build
+    outputs = { image_uri = "example.test/yjs:test" }
+  }
+  variables {
+    extra_environment = { AGENT_PRODUCT = "example" }
+    extra_secrets = {
+      AGENT_TOKEN = "arn:aws:secretsmanager:us-east-1:210987654321:secret:agent/config-AbCdEf:token::"
+    }
+    execution_role_policy = jsonencode({
+      Version = "2012-10-17"
+      Statement = [{
+        Effect   = "Allow"
+        Action   = "secretsmanager:GetSecretValue"
+        Resource = "arn:aws:secretsmanager:us-east-1:210987654321:secret:agent/*"
+      }]
+    })
+  }
+  assert {
+    condition = contains(jsondecode(aws_ecs_task_definition.yjs_server.container_definitions)[0].environment, {
+      name  = "AGENT_PRODUCT"
+      value = "example"
+    })
+    error_message = "extra_environment must be added to the container's environment."
+  }
+  assert {
+    condition = contains(jsondecode(aws_ecs_task_definition.yjs_server.container_definitions)[0].environment, {
+      name  = "AWS_SDK_UA_APP_ID"
+      value = var.aws_sdk_ua_app_id
+    })
+    error_message = "extra_environment must not replace the platform's environment."
+  }
+  assert {
+    condition     = [for s in jsondecode(aws_ecs_task_definition.yjs_server.container_definitions)[0].secrets : s.name] == ["REALTIME_DOC_SECRET", "AGENT_TOKEN"]
+    error_message = "extra_secrets must be added after the platform's own secret."
+  }
+  assert {
+    condition     = length(aws_iam_role_policy.ecs_execution_extra) == 1 && aws_iam_role_policy.ecs_execution_extra[0].policy == var.execution_role_policy
+    error_message = "execution_role_policy must be added to the execution role."
+  }
+}
+
+run "reject_extra_environment_platform_name" {
+  command = plan
+  module { source = "./modules/realtime/yjs-server" }
+  override_module {
+    target  = module.yjs_docker_build
+    outputs = { image_uri = "example.test/yjs:test" }
+  }
+  variables {
+    extra_environment = { COGNITO_CLIENT_ID = "other" }
+  }
+  expect_failures = [aws_ecs_task_definition.yjs_server]
+}
+
+run "reject_extra_secret_platform_name" {
+  command = plan
+  module { source = "./modules/realtime/yjs-server" }
+  override_module {
+    target  = module.yjs_docker_build
+    outputs = { image_uri = "example.test/yjs:test" }
+  }
+  variables {
+    extra_secrets = { REALTIME_DOC_SECRET = "arn:aws:ssm:us-east-1:123456789012:parameter/other" }
+  }
+  expect_failures = [aws_ecs_task_definition.yjs_server]
+}
+
+run "reject_extra_secret_not_an_arn" {
+  command = plan
+  module { source = "./modules/realtime/yjs-server" }
+  override_module {
+    target  = module.yjs_docker_build
+    outputs = { image_uri = "example.test/yjs:test" }
+  }
+  variables {
+    extra_secrets = { AGENT_TOKEN = "plain-text-token" }
+  }
+  expect_failures = [var.extra_secrets]
+}
