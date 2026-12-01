@@ -78,7 +78,7 @@ describe('gateway grant', () => {
     );
     const claims = await verifyGatewayGrant(token, { publicKeyFor: resolver(), now: () => NOW });
     expect(claims).toMatchObject({ mode: 'discussion', executionId: 'i-1', stageId: null });
-    expect(claims.expiresAt - claims.issuedAt).toBe(300);
+    expect(claims.expiresAt - claims.issuedAt).toBe(600);
   });
 
   it('rejects scopes that are incomplete or inconsistent with their mode', async () => {

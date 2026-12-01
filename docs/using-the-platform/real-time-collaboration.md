@@ -63,6 +63,14 @@ runtime command so an older image cannot silently ignore the files. Existing
 intents retain their pinned runtime environment. Using file context with Quorum
 requires an environment revision containing this command.
 
+Quorum discussion responses have a five-minute execution limit, including file
+reading and tool calls. A response that reaches this limit reports a timeout;
+retry or ask a more focused question.
+
+Deploy the updated discussions Lambda before publishing the runtime revision
+that uses this limit. The Lambda issues a ten-minute discussion access grant so
+setup, queueing and saving the response have time around the five-minute run.
+
 ## Access levels
 
 Realtime access is **membership-scoped**: every WebSocket connection (both the

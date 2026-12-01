@@ -2102,7 +2102,7 @@ describe('intent-scoped discussions', () => {
     }
     expect(issuer).toHaveBeenCalledWith(
       { mode: 'discussion', projectId, intentId, executionId: intentId },
-      { ttlSeconds: 300 },
+      { ttlSeconds: 600 },
     );
     const calls = agentcoreMock.commandCalls(InvokeAgentRuntimeCommand);
     const payload = JSON.parse(Buffer.from(calls.at(-1).args[0].input.payload).toString('utf8'));
