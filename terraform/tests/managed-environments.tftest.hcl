@@ -44,6 +44,7 @@ variables {
   environment_repository_url    = "123456789012.dkr.ecr.us-east-1.amazonaws.com/envs"
   environment_repository_arn    = "arn:aws:ecr:us-east-1:123456789012:repository/envs"
   cors_allowed_origins          = "*"
+  access_logs_bucket_name       = "test-access-logs"
 }
 
 # The Lambda packages are built by the upstream module at plan time; the
@@ -190,5 +191,29 @@ run "control_reads_only_the_core_image_scan" {
         Resource = "arn:aws:ecr:us-east-1:123456789012:repository/core"
     }]
     error_message = "The control lambda may read scan findings only from the core image repository."
+  }
+}
+
+run "build_context_logs_and_expires_old_versions" {
+  command = plan
+  module {
+    source = "./modules/compute/managed-environments"
+  }
+
+  assert {
+    condition = (
+      aws_s3_bucket_logging.build_context.target_bucket == "test-access-logs" &&
+      aws_s3_bucket_logging.build_context.target_prefix == "s3/environment-builds/"
+    )
+    error_message = "The build context bucket must write server access logs under s3/environment-builds/ in the access logs bucket."
+  }
+  assert {
+    condition = (
+      length(aws_s3_bucket_lifecycle_configuration.build_context.rule) == 1 &&
+      aws_s3_bucket_lifecycle_configuration.build_context.rule[0].noncurrent_version_expiration[0].noncurrent_days == 30 &&
+      aws_s3_bucket_lifecycle_configuration.build_context.rule[0].expiration[0].expired_object_delete_marker == true &&
+      aws_s3_bucket_lifecycle_configuration.build_context.rule[0].abort_incomplete_multipart_upload[0].days_after_initiation == 7
+    )
+    error_message = "By default the build context bucket must expire noncurrent versions after 30 days, delete markers left without versions, and incomplete multipart uploads after 7 days."
   }
 }

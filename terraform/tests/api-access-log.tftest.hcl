@@ -68,6 +68,8 @@ variables {
   source_control_lambda_name               = "source-control-lambda"
   trackers_lambda_invoke_arn               = "arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/arn:aws:lambda:us-east-1:123456789012:function:trackers-lambda/invocations"
   trackers_lambda_name                     = "trackers-lambda"
+  azure_devops_lambda_invoke_arn           = "arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/arn:aws:lambda:us-east-1:123456789012:function:azure-devops-lambda/invocations"
+  azure_devops_lambda_name                 = "azure-devops-lambda"
 }
 
 run "non_prod_keeps_the_existing_format" {
