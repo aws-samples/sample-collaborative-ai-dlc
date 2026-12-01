@@ -40,9 +40,22 @@ bash /tmp/aidlc-install.sh install \
 
 Terraform providers are kept in `terraform-plugin-cache` under the XDG data
 directory, so a new checkout does not download them again. Set
-`TF_PLUGIN_CACHE_DIR` to use another cache directory. Old provider versions
-are not pruned; the directory is safe to delete, and should not be shared by
-Terraform runs that happen at the same time.
+`TF_PLUGIN_CACHE_DIR` to use another cache directory. The directory should
+not be shared by Terraform runs that happen at the same time. Old provider
+versions are not pruned, and the deployed checkout links its providers from
+the cache: after deleting it, the installer cannot read that checkout's
+Terraform outputs. Initialize the deployed checkout again, with the AWS
+credentials of the installation, before the next installer command (drop
+`AWS_PROFILE` when it uses the default credentials):
+
+```bash
+data="${XDG_DATA_HOME:-$HOME/.local/share}/collaborative-ai-dlc"
+mkdir -p "$data/terraform-plugin-cache"
+AWS_PROFILE=<aws-profile> TF_PLUGIN_CACHE_DIR="$data/terraform-plugin-cache" \
+  terraform -chdir="$(readlink "$data/current")/terraform" init
+```
+
+With a custom `TF_PLUGIN_CACHE_DIR`, use that directory instead.
 
 The installer passes non-empty standard proxy variables, including lowercase
 variants, to both Docker Buildx builds. It adds no proxy build arguments in a
