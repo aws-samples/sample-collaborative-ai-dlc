@@ -45,7 +45,7 @@ variable "existing_vpc_id" {
 }
 
 variable "existing_private_subnet_ids" {
-  description = "Private subnet IDs in existing_vpc_id, each with an explicit route table association that provides internet egress (for example through a NAT gateway). Required when existing_vpc_id is set"
+  description = "Private subnet IDs in existing_vpc_id, in at least two Availability Zones (both checked at plan time), each with an explicit route table association that provides internet egress (for example through a NAT gateway). Required when existing_vpc_id is set"
   type        = list(string)
   default     = []
 }

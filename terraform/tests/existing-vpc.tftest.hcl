@@ -26,6 +26,9 @@ mock_provider "aws" {
   mock_data "aws_nat_gateway" {
     defaults = { public_ip = "203.0.113.10", state = "available" }
   }
+  mock_data "aws_subnet" {
+    defaults = { vpc_id = "vpc-0e0e0e0e0e0e0e0e0", availability_zone_id = "use1-az1" }
+  }
   mock_data "aws_internet_gateway" {
     defaults = { internet_gateway_id = "igw-0d0d0d0d0d0d0d0d0", attachments = [{ vpc_id = "vpc-0e0e0e0e0e0e0e0e0", state = "available" }] }
   }
@@ -44,6 +47,13 @@ mock_provider "aws" {
 }
 
 mock_provider "awscc" {}
+
+# The networking runs' existing private subnets: subnet-0b... is in a second
+# Availability Zone, the others in the mock default use1-az1.
+override_data {
+  target = data.aws_subnet.existing_private["subnet-0b0b0b0b0b0b0b0b0"]
+  values = { vpc_id = "vpc-0e0e0e0e0e0e0e0e0", availability_zone_id = "use1-az2" }
+}
 
 override_module {
   target  = module.agentcore_docker_build
@@ -88,7 +98,7 @@ run "networking_creates_vpc_by_default" {
   }
 
   assert {
-    condition     = length(data.aws_vpc.existing) == 0 && length(data.aws_route_table.existing_private) == 0 && length(data.aws_nat_gateway.existing) == 0 && length(data.aws_internet_gateway.existing) == 0
+    condition     = length(data.aws_vpc.existing) == 0 && length(data.aws_subnet.existing_private) == 0 && length(data.aws_route_table.existing_private) == 0 && length(data.aws_nat_gateway.existing) == 0 && length(data.aws_internet_gateway.existing) == 0
     error_message = "Without existing_vpc_id the module must not look up an existing VPC or its internet gateway."
   }
 
@@ -304,7 +314,7 @@ run "networking_existing_vpc_secondary_cidrs" {
 
   variables {
     existing_vpc_id             = "vpc-0e0e0e0e0e0e0e0e0"
-    existing_private_subnet_ids = ["subnet-0a0a0a0a0a0a0a0a0"]
+    existing_private_subnet_ids = ["subnet-0a0a0a0a0a0a0a0a0", "subnet-0b0b0b0b0b0b0b0b0"]
   }
 
   override_data {
@@ -424,6 +434,41 @@ run "networking_existing_vpc_creates_no_flow_logs" {
     ])
     error_message = "enable_vpc_flow_logs must not create a flow log, log group or role for an existing VPC."
   }
+}
+
+run "networking_existing_vpc_rejects_subnet_in_another_vpc" {
+  command = plan
+
+  module {
+    source = "./modules/networking"
+  }
+
+  variables {
+    existing_vpc_id             = "vpc-0e0e0e0e0e0e0e0e0"
+    existing_private_subnet_ids = ["subnet-0a0a0a0a0a0a0a0a0", "subnet-0b0b0b0b0b0b0b0b0", "subnet-0c0c0c0c0c0c0c0c0"]
+  }
+
+  override_data {
+    target = data.aws_subnet.existing_private["subnet-0c0c0c0c0c0c0c0c0"]
+    values = { vpc_id = "vpc-0909090909090909a", availability_zone_id = "use1-az3" }
+  }
+
+  expect_failures = [data.aws_subnet.existing_private]
+}
+
+run "networking_existing_vpc_requires_two_availability_zones" {
+  command = plan
+
+  module {
+    source = "./modules/networking"
+  }
+
+  variables {
+    existing_vpc_id             = "vpc-0e0e0e0e0e0e0e0e0"
+    existing_private_subnet_ids = ["subnet-0a0a0a0a0a0a0a0a0", "subnet-0c0c0c0c0c0c0c0c0"]
+  }
+
+  expect_failures = [aws_security_group.default]
 }
 
 run "networking_existing_vpc_requires_subnets" {

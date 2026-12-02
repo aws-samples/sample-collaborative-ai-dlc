@@ -118,7 +118,7 @@ variable "existing_vpc_id" {
 }
 
 variable "existing_private_subnet_ids" {
-  description = "Private subnet IDs in existing_vpc_id, in at least two Availability Zones. Each needs an explicit route table association with internet egress (for example a NAT gateway); AgentCore uses up to two of them in its supported Availability Zones"
+  description = "Private subnet IDs in existing_vpc_id, in at least two Availability Zones (both checked at plan time). Each needs an explicit route table association with internet egress (for example a NAT gateway); AgentCore uses up to two of them in its supported Availability Zones"
   type        = list(string)
   default     = []
 }

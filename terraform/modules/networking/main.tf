@@ -56,6 +56,23 @@ data "aws_vpc" "existing" {
   id = var.existing_vpc_id
 }
 
+# The given private subnets must be in existing_vpc_id, and (checked on the
+# default security group) in at least two Availability Zones, so a mistake
+# fails the plan instead of the Neptune subnet group or the load balancer
+# part-way through the apply.
+data "aws_subnet" "existing_private" {
+  for_each = local.create_vpc ? toset([]) : toset(var.existing_private_subnet_ids)
+
+  id = each.value
+
+  lifecycle {
+    postcondition {
+      condition     = self.vpc_id == var.existing_vpc_id
+      error_message = "Subnet ${each.value} in existing_private_subnet_ids is in ${self.vpc_id}, not in existing_vpc_id ${var.existing_vpc_id}."
+    }
+  }
+}
+
 # Each private subnet must have an explicit route table association.
 data "aws_route_table" "existing_private" {
   for_each = local.create_vpc ? toset([]) : toset(var.existing_private_subnet_ids)
@@ -263,6 +280,11 @@ resource "aws_security_group" "default" {
     precondition {
       condition     = local.create_vpc == (length(var.existing_private_subnet_ids) == 0)
       error_message = "existing_vpc_id and existing_private_subnet_ids must be set together."
+    }
+
+    precondition {
+      condition     = local.create_vpc || length(distinct([for subnet in data.aws_subnet.existing_private : subnet.availability_zone_id])) >= 2
+      error_message = "existing_private_subnet_ids must cover at least two distinct Availability Zones."
     }
   }
 }
