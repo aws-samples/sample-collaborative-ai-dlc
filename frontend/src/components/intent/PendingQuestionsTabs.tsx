@@ -90,10 +90,7 @@ export function PendingQuestionsTabs({
 
   const headerLabel = selectedGate.kind === 'validation' ? 'Review required' : 'Questions for you';
   const HeaderIcon = selectedGate.kind === 'validation' ? FileCheck : FileQuestion;
-  const headerClass =
-    selectedGate.kind === 'validation'
-      ? 'text-sm font-semibold text-foreground'
-      : 'text-sm font-medium text-muted-foreground';
+  const headerClass = 'text-sm font-semibold text-foreground';
 
   if (gates.length === 1) {
     return (
