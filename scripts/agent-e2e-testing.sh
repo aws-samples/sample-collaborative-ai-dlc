@@ -336,6 +336,8 @@ run_sandbox_tests() {
   local test_case enabled policy helper name rc storage
   local fixture="/opt/agentcore/test/fixtures/sandbox-integration.mjs"
   local scope_fixture="/opt/agentcore/test/fixtures/workspace-scope-integration.mjs"
+  # The scope fixture clones from a Git server of its own in the container.
+  local git_server="/opt/agentcore/test/git-http-server.js"
   # A file system of its own at /mnt/aidlc stands for the native workspace
   # storage. Docker mounts a tmpfs noexec unless told otherwise.
   local storage_mount="/mnt/aidlc:rw,exec,uid=1000,gid=1000,mode=0700"
@@ -379,6 +381,7 @@ run_sandbox_tests() {
     --security-opt seccomp=unconfined --security-opt systempaths=unconfined \
     --tmpfs "$storage_mount" \
     --volume "$ROOT/lambda/agentcore/test/fixtures/workspace-scope-integration.mjs:$scope_fixture:ro" \
+    --volume "$ROOT/lambda/agentcore/test/git-http-server.js:$git_server:ro" \
     --entrypoint node "$IMAGE" "$scope_fixture"
   rc=$?
   docker logs "$name" >"$LOG_DIR/workspace-scope.log" 2>&1 || true

@@ -4,7 +4,17 @@
 // the runtime's own launch code.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import {
+  appendFile,
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { createServer, request } from 'node:http';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -12,14 +22,19 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { materializeAttachments } from '../../attachments.js';
 import { captureChild, runChild } from '../../cli/spawn.js';
+import { nativePrepare } from '../../commands/native-prepare.js';
 import { verifyMcp } from '../../commands/verify-mcp.js';
 import { ENGINE_PRIVATE_DIRECTORY } from '../../engine-private.js';
+import { withGitCredential } from '../../git-auth.js';
 import { runGitCommand } from '../../git-runner.js';
 import { createRuntimeMcpBridge } from '../../mcp/runtime-bridge.js';
 import { NATIVE_WORKSPACE_ROOT, nativeWorkspaceDir } from '../../native-workspace.js';
 import { DEFAULT_SANDBOX_CONFIG, withSandbox } from '../../sandbox/launcher.js';
 import { storageMounts, withWorkspaceScope } from '../../sandbox/workspace-scope.js';
+import { checkoutRepos } from '../../workspace.js';
+import { cleanGitEnv, startGitServer } from '../git-http-server.js';
 
 const script = fileURLToPath(import.meta.url);
 const root = NATIVE_WORKSPACE_ROOT;
@@ -275,7 +290,9 @@ const statusCase = async (helper) => {
 };
 
 // Engine Git runs what a checkout's configuration names. The program must see
-// what a CLI of the same intent sees.
+// what a CLI of the same intent sees. In a native workspace it must also have
+// what such a CLI has and no more: Git that reads the checkout is sandboxed
+// there (git-runner.js).
 const gitCase = async ({ native }) => {
   const directory = native ? own : await mkdtemp(join(tmpdir(), 'scope-git-'));
   const repo = join(directory, 'repo');
@@ -289,13 +306,17 @@ const gitCase = async ({ native }) => {
       `(await import('node:fs')).writeFileSync(${JSON.stringify(marker)}, result.stdout);\n`,
   );
   await chmod(program, 0o755);
-  const git = (args) => runGitCommand('git', args, { cwd: repo, captureOutput: true });
+  const git = (args, env) => runGitCommand('git', args, { cwd: repo, captureOutput: true, env });
+  const scoped = (operation) => (native ? withWorkspaceScope(ids, operation) : operation());
   const run = async (args) => {
-    const result = await (native ? withWorkspaceScope(ids, () => git(args)) : git(args));
+    const result = await scoped(() => git(args));
     assert.equal(result.exitCode, 0, `git ${args[0]}: ${result.stderr}`);
   };
-  await run(['init', '--quiet']);
-  await run(['config', 'core.fsmonitor', program]);
+  // The checkout and its configuration as a process of the intent could have
+  // left them, written here without Git.
+  const plain = spawnSync('git', ['init', '--quiet', repo], { env: cleanGitEnv, encoding: 'utf8' });
+  assert.equal(plain.status, 0, plain.stderr);
+  await appendFile(join(repo, '.git', 'config'), `[core]\n\tfsmonitor = ${program}\n`);
   await writeFile(join(repo, 'file.txt'), 'content');
   await run(['add', 'file.txt']);
   await run(['status', '--porcelain']);
@@ -306,20 +327,202 @@ const gitCase = async ({ native }) => {
       mountEntries: native ? ['spaces'] : [],
       foreignReached: false,
       mountRootWrite: false,
-      // Engine Git is not sandboxed, so what it starts has the runtime's
-      // network. The cover does not change that.
-      directNfsPort: true,
+      // For a platform intent, engine Git is not sandboxed, so what it starts
+      // has the runtime's network; the cover does not change that. In a native
+      // workspace it is sandboxed, and the program has no such connection.
+      directNfsPort: !native,
+      engineFileRead: !native,
     },
     `the program Git started, native=${native}`,
   );
-  // Git that cannot be started is not Git answering 1.
-  const missing = await runGitCommand('no-such-git', ['status'], {
-    cwd: repo,
-    captureOutput: true,
-  });
-  assert.equal(missing.exitCode, null, missing.stderr);
+  if (native) {
+    // A command that holds a credential stays outside the sandbox. It must not
+    // read this checkout, so it is not started here at all.
+    await rm(marker);
+    const held = await scoped(() => git(['status', '--porcelain'], { AIDLC_GIT_PASSWORD: 'held' }));
+    assert.equal(held.exitCode, null, 'Git with a credential ran in a native checkout');
+    await assert.rejects(readFile(marker), { code: 'ENOENT' });
+  }
+  // Git that cannot be started is not Git answering 1. Behind the cover alone
+  // the runner can tell. In the sandbox it cannot: a command that does not
+  // start reports 1 there, as it does for an agent CLI.
+  const missing = await scoped(() =>
+    runGitCommand('no-such-git', ['status'], { cwd: repo, captureOutput: true }),
+  );
+  assert.equal(missing.exitCode, native ? 1 : null, missing.stderr);
   await rm(native ? repo : directory, { recursive: true, force: true });
-  if (native) await Promise.all([rm(marker), rm(program)]);
+  if (native) await Promise.all([rm(marker, { force: true }), rm(program)]);
+};
+
+// A process of a native intent ends with its launch, also one that left its
+// process group: the sandbox's process namespace takes it along. The runtime
+// relies on this where it checks a path in a workspace and then uses it.
+const lifetimeCase = async (helper) => {
+  const beat = join(own, `beat-${helper}.txt`);
+  const survivor = `setInterval(() => require('fs').appendFileSync(${JSON.stringify(beat)}, '.'), 50)`;
+  const launcher =
+    `const child = require('child_process').spawn(process.execPath, ['-e', ${JSON.stringify(survivor)}], { detached: true, stdio: 'ignore' });` +
+    `child.unref(); setTimeout(() => process.exit(0), 600)`;
+  const result = await withWorkspaceScope(ids, () =>
+    (helper === 'capture' ? captureChild : runChild)({
+      command: process.execPath,
+      args: ['-e', launcher],
+      cwd: own,
+      env: {},
+      captureStderr: true,
+      captureStderrTail: 4096,
+      timeoutMs: 30_000,
+    }),
+  );
+  assert.equal(result.exitCode, 0, result.stderr ?? result.stderrTail);
+  const beats = async () => (await readFile(beat)).length;
+  const atReturn = await beats();
+  assert.ok(atReturn > 0, 'the detached process never ran');
+  await new Promise((resolve) => setTimeout(resolve, 1000));
+  assert.equal(await beats(), atReturn, `a detached process outlived its launch (${helper})`);
+  await rm(beat);
+};
+
+// native-prepare, as the runtime runs it: the clone through the engine's
+// credential path, and all of its Git behind the cover of the intent. Two
+// things stand in: the credential broker, and the provider's URL of a
+// repository, which here is a Git server in this container.
+const prepareCase = async ({ intentId }) => {
+  const token = ['scope', 'fixture', 'token'].join('-');
+  const served = await mkdtemp(join(tmpdir(), 'scope-served-'));
+  const git = (args, cwd) => {
+    const result = spawnSync('git', args, { cwd, env: cleanGitEnv, encoding: 'utf8' });
+    assert.equal(result.status, 0, `git ${args.join(' ')}: ${result.stderr}`);
+    return result.stdout.trim();
+  };
+  const heads = {};
+  for (const repo of ['acme/api', 'acme/web']) {
+    const bare = join(served, `${repo}.git`);
+    const work = join(served, 'work', repo);
+    await mkdir(bare, { recursive: true });
+    await mkdir(work, { recursive: true });
+    git(['init', '-q', '--bare', '-b', 'main', bare]);
+    git(['init', '-q', '-b', 'main', work]);
+    await writeFile(join(work, 'README.md'), `${repo}\n`);
+    git(['add', '-A'], work);
+    git(
+      ['-c', 'user.email=t@example.com', '-c', 'user.name=t', 'commit', '-q', '-m', 'first'],
+      work,
+    );
+    git(['push', '-q', bare, 'main'], work);
+    heads[repo] = git(['rev-parse', 'HEAD'], work);
+  }
+  const server = await startGitServer(served, `x-access-token:${token}`);
+  const local = (repository) => `${server.url}/${repository}.git`;
+  const meta = {
+    executionId: intentId,
+    intentId,
+    projectId: 'p1',
+    engine: 'native',
+    repos: ['acme/api', 'acme/web'],
+    branch: 'aidlc/prepare',
+    gitProvider: 'github',
+    attachments: [{ attachmentId: 'a1', filename: 'notes.md', s3Key: 'k', s3VersionId: 'v' }],
+  };
+  const deps = {
+    store: {
+      getExecution: async () => meta,
+      recordNativeWorkspace: async ({ repos }) => {
+        assert.equal(meta.nativeWorkspace, undefined, 'the start commits were recorded twice');
+        meta.nativeWorkspace = { repos };
+      },
+    },
+    checkoutRepos: (args) =>
+      checkoutRepos({
+        ...args,
+        runner: (command, gitArgs, options) =>
+          runGitCommand(
+            command,
+            gitArgs.map((arg) =>
+              arg.startsWith('https://github.com/')
+                ? `${server.url}/${arg.slice('https://github.com/'.length)}`
+                : arg,
+            ),
+            options,
+          ),
+        withGitCredential: (context, operation) =>
+          withGitCredential({ ...context, remoteUrl: local(context.repository) }, operation, {
+            broker: async () => ({ username: 'x-access-token', password: token }),
+          }),
+      }),
+    materializeAttachments: (args) =>
+      materializeAttachments({
+        ...args,
+        bucket: 'artifacts',
+        env: {},
+        client: {
+          send: async () => ({ Body: { transformToByteArray: async () => Buffer.from('notes') } }),
+        },
+      }),
+    // The storage of this container is a tmpfs, not NFS.
+    storageAvailable: async () => true,
+  };
+  const prepare = () => nativePrepare({ projectId: 'p1', intentId, executionId: intentId }, deps);
+  const workspace = nativeWorkspaceDir({ projectId: 'p1', intentId });
+  try {
+    const started = Date.now();
+    const first = await prepare();
+    const took = Date.now() - started;
+    assert.deepEqual(
+      first,
+      {
+        ok: true,
+        intentId,
+        executionId: intentId,
+        repos: ['acme/api', 'acme/web'].map((repo) => ({ repo, startCommit: heads[repo] })),
+        reused: false,
+      },
+      `prepare of ${intentId}: ${JSON.stringify(first)}`,
+    );
+    assert.deepEqual((await readdir(workspace)).toSorted(), ['.aidlc', 'acme']);
+    for (const repo of ['acme/api', 'acme/web']) {
+      const checkout = join(workspace, repo);
+      assert.equal(
+        (await readFile(join(checkout, '.git', 'HEAD'), 'utf8')).trim(),
+        'ref: refs/heads/aidlc/prepare',
+      );
+      assert.equal(await readFile(join(checkout, 'README.md'), 'utf8'), `${repo}\n`);
+      // The credential is in no file of the checkout.
+      for (const entry of await readdir(checkout, { withFileTypes: true, recursive: true })) {
+        if (!entry.isFile()) continue;
+        const file = join(entry.parentPath, entry.name);
+        assert.ok(!(await readFile(file)).includes(token), `the credential is in ${file}`);
+      }
+    }
+    assert.equal(
+      await readFile(join(workspace, '.aidlc', 'references', 'a1-notes.md'), 'utf8'),
+      'notes',
+    );
+
+    // Engine Git on a checkout that is recorded runs in the sandbox. It sees
+    // the work tree as it is: the sandbox adds no file to it.
+    const status = () =>
+      withWorkspaceScope({ projectId: 'p1', intentId }, () =>
+        runGitCommand('git', ['status', '--porcelain'], {
+          cwd: join(workspace, 'acme', 'api'),
+          captureOutput: true,
+        }),
+      );
+    assert.deepEqual(await status().then(({ exitCode, stdout }) => [exitCode, stdout]), [0, '']);
+
+    // A second run keeps what the intent did since.
+    await writeFile(join(workspace, 'acme', 'api', 'local-work.txt'), 'local');
+    assert.equal((await status()).stdout, '?? local-work.txt\n');
+    const second = await prepare();
+    assert.deepEqual(second, { ...first, reused: true }, JSON.stringify(second));
+    assert.equal(await readFile(join(workspace, 'acme', 'api', 'local-work.txt'), 'utf8'), 'local');
+    return took;
+  } finally {
+    await server.close();
+    await rm(served, { recursive: true, force: true });
+    await chmod(join(workspace, '.aidlc', 'references'), 0o755).catch(() => {});
+    await rm(workspace, { recursive: true, force: true });
+  }
 };
 
 const bridgeCase = async () => {
@@ -414,7 +617,13 @@ if (process.env.SCOPE_BRIDGE === '1') {
     process.exit(0);
   });
 } else if (process.argv[2] === '--view') {
-  const network = process.argv[3] === 'network' ? { directNfsPort: await tcp(NFS_PORT) } : {};
+  const network =
+    process.argv[3] === 'network'
+      ? {
+          directNfsPort: await tcp(NFS_PORT),
+          engineFileRead: await attempt(() => readFile(engineFile, 'utf8')),
+        }
+      : {};
   console.log(JSON.stringify({ ...(await view()), ...network }));
 } else if (process.argv[2] === '--mcp') {
   const { foreignReached, mountEntries } = await view();
@@ -466,9 +675,13 @@ if (process.env.SCOPE_BRIDGE === '1') {
     await bridgeCase();
     for (const policy of ['off', 'starter', 'deny-read']) await mcpCheckCase(policy);
     for (const helper of ['capture', 'stream']) await statusCase(helper);
+    for (const helper of ['capture', 'stream']) await lifetimeCase(helper);
+    const prepareMs = await prepareCase({ intentId: 'prepared' });
     await refusals();
     await untouched();
-    console.log(`SCOPE_TEST_RESULT=${JSON.stringify({ launchCases: cases, passed: true })}`);
+    console.log(
+      `SCOPE_TEST_RESULT=${JSON.stringify({ launchCases: cases, prepareMs, passed: true })}`,
+    );
   } finally {
     for (const server of servers) {
       server.closeAllConnections();

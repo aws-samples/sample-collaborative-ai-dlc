@@ -495,14 +495,27 @@ A native intent is sandboxed in all three runs: with sandboxing disabled it gets
 the starter configuration. The fixture also checks:
 
 - a program that engine Git starts from a checkout's configuration. It sees what a
-  process of the same intent sees. Engine Git is not sandboxed, so that program
-  still reaches port 2049 of the test server;
+  process of the same intent sees. For a platform intent engine Git is not
+  sandboxed, so that program still reaches port 2049 of the test server. In the
+  workspace of a native intent, engine Git that reads a checkout runs in the
+  sandbox: the program has no such connection and cannot read the engine
+  credential directory. A Git command that holds a credential is not started in a
+  native checkout;
 - the runtime-owned MCP server, and an MCP server under a connection check, with
   sandboxing disabled, with the starter configuration, and with a policy that
   denies reading `/mnt/aidlc` itself;
 - exit codes and a timeout with sandboxing disabled: a command that is stopped does
   not outlive its launch, and Git that cannot be started is not read as an answer
-  of Git;
+  of Git. Inside the sandbox of a native workspace it reports exit code 1, as any
+  command that cannot be started does there;
+- a process of a native intent that leaves its process group: it ends with its
+  launch;
+- `native-prepare` against a Git server in the container. The clone runs through
+  the engine's credential path behind the cover. Afterwards the checkouts lie
+  below `<owner>/<repo>/` on the intent branch, the start commits are recorded,
+  the attachments are in place, and no file of the workspace holds the credential.
+  Engine Git on the prepared checkout runs in the sandbox and sees the work tree
+  as it is. A second run keeps local work;
 - that a scope is refused for an unsafe id and for a workspace path that is a link.
 
 Docker cannot provide an NFS mount, so the deny of the local port of an NFS mount
