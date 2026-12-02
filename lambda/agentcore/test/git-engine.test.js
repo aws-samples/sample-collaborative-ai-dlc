@@ -15,6 +15,7 @@ import {
   aheadFiles,
   pushBranch,
   remoteBranchExists,
+  remoteHasBranches,
   commitAndPushAll,
   discardUnpushedCommits,
   gitResultForCommitRefs,
@@ -610,6 +611,7 @@ describe('seedInitialCommit', () => {
       dir: work,
       branch: 'aidlc/i1',
       baseBranch: 'main',
+      remoteIsEmpty: async () => ({ empty: true }),
     });
     expect(res.seeded).toBe(true);
     expect(res.sha).toMatch(/^[0-9a-f]{40}$/);
@@ -641,7 +643,11 @@ describe('seedInitialCommit', () => {
 
   it('defaults the base branch to main when none is provided', async () => {
     const { work } = await initRemoteAndClone({ withInitialCommit: false });
-    const res = await seedInitialCommit({ dir: work, branch: 'aidlc/i1' });
+    const res = await seedInitialCommit({
+      dir: work,
+      branch: 'aidlc/i1',
+      remoteIsEmpty: async () => ({ empty: true }),
+    });
     expect(res.seeded).toBe(true);
     expect(res.baseBranch).toBe('main');
     expect((await git(['rev-parse', '--verify', 'main'], work)).exitCode).toBe(0);
@@ -651,6 +657,65 @@ describe('seedInitialCommit', () => {
     const { work } = await initRemoteAndClone({ withInitialCommit: true });
     const res = await seedInitialCommit({ dir: work, branch: 'aidlc/i1', baseBranch: 'main' });
     expect(res).toEqual({ seeded: false, reason: 'not_empty' });
+  });
+
+  it('does not ask the remote when HEAD already exists', async () => {
+    const { work } = await initRemoteAndClone({ withInitialCommit: true });
+    let asked = false;
+    const res = await seedInitialCommit({
+      dir: work,
+      branch: 'aidlc/i1',
+      baseBranch: 'main',
+      remoteIsEmpty: async () => {
+        asked = true;
+        return { empty: true };
+      },
+    });
+    expect(res).toEqual({ seeded: false, reason: 'not_empty' });
+    expect(asked).toBe(false);
+  });
+
+  it('refuses to seed an unborn HEAD when the remote has a branch', async () => {
+    const { work } = await initRemoteAndClone({ withInitialCommit: false });
+    const res = await seedInitialCommit({
+      dir: work,
+      branch: 'aidlc/i1',
+      baseBranch: 'main',
+      remoteIsEmpty: async () => ({ empty: false }),
+    });
+    expect(res).toEqual({ seeded: false, reason: 'remote_not_empty' });
+    // No commit was created on the base branch.
+    expect((await git(['rev-parse', '--verify', 'HEAD'], work)).exitCode).not.toBe(0);
+  });
+
+  it('refuses to seed when the remote cannot be asked', async () => {
+    const { work } = await initRemoteAndClone({ withInitialCommit: false });
+    const res = await seedInitialCommit({
+      dir: work,
+      branch: 'aidlc/i1',
+      baseBranch: 'main',
+      remoteIsEmpty: async () => ({ empty: null, detail: 'ls-remote failed' }),
+    });
+    expect(res).toEqual({ seeded: false, reason: 'remote_unknown', detail: 'ls-remote failed' });
+    expect((await git(['rev-parse', '--verify', 'HEAD'], work)).exitCode).not.toBe(0);
+  });
+
+  it('refuses to seed by default when the caller cannot prove the remote is empty', async () => {
+    const { work } = await initRemoteAndClone({ withInitialCommit: false });
+    const res = await seedInitialCommit({ dir: work, branch: 'aidlc/i1', baseBranch: 'main' });
+    expect(res).toEqual({ seeded: false, reason: 'remote_unknown' });
+    expect((await git(['rev-parse', '--verify', 'HEAD'], work)).exitCode).not.toBe(0);
+  });
+
+  it('seeds when the remote has no branch', async () => {
+    const { work } = await initRemoteAndClone({ withInitialCommit: false });
+    const res = await seedInitialCommit({
+      dir: work,
+      branch: 'aidlc/i1',
+      baseBranch: 'main',
+      remoteIsEmpty: async () => ({ empty: true }),
+    });
+    expect(res.seeded).toBe(true);
   });
 });
 
@@ -871,6 +936,36 @@ describe('remoteBranchExists', () => {
       dir: work,
       repo: 'o/r',
       branch: 'main',
+      urls: { auth: path.join(root, 'does-not-exist.git'), clean: 'https://github.com/o/r.git' },
+    });
+    expect(res.exists).toBeNull();
+  });
+});
+
+describe('remoteHasBranches', () => {
+  it('is true when the remote has any branch, false when it has none', async () => {
+    const { work, remote } = await initRemoteAndClone();
+    const urls = { auth: remote, clean: 'https://github.com/o/r.git' };
+    expect(await remoteHasBranches({ dir: work, repo: 'o/r', urls })).toEqual({ exists: true });
+
+    const emptyRemote = path.join(root, 'empty.git');
+    const emptyWork = path.join(root, 'empty-work');
+    await git(['init', '--bare', '-b', 'main', emptyRemote], root);
+    await git(['clone', emptyRemote, emptyWork], root);
+    expect(
+      await remoteHasBranches({
+        dir: emptyWork,
+        repo: 'o/r',
+        urls: { auth: emptyRemote, clean: 'https://github.com/o/r.git' },
+      }),
+    ).toEqual({ exists: false });
+  });
+
+  it('returns exists:null when the remote is unreachable', async () => {
+    const { work } = await initRemoteAndClone();
+    const res = await remoteHasBranches({
+      dir: work,
+      repo: 'o/r',
       urls: { auth: path.join(root, 'does-not-exist.git'), clean: 'https://github.com/o/r.git' },
     });
     expect(res.exists).toBeNull();
