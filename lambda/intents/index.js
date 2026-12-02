@@ -222,11 +222,13 @@ import {
   ATTACHMENT_UPLOAD_TTL_SECONDS,
   activePendingAttachments,
   attachmentCapacityError,
+  attachmentQuestionIndexError,
   attachmentCommittedKey,
   attachmentStagingKey,
   createAttachmentCleanupService,
   pendingAttachmentDeletions,
   resolveGateAttachments,
+  GATE_ATTACHMENT_TTL_MS,
   GATE_ATTACHMENTS_UNSUPPORTED,
   validateAttachmentDescriptor,
 } from './attachments.js';
@@ -399,7 +401,9 @@ const copyAttachmentUpload = async (intentId, { allocation, descriptor, gate }, 
     uploadedByName: allocation.uploadedByName ?? null,
     uploadedAt: new Date().toISOString(),
     ...(allocation.source ? { source: allocation.source } : {}),
-    ...(gate ? { humanTaskId: gate.humanTaskId } : {}),
+    ...(gate
+      ? { humanTaskId: gate.humanTaskId, questionIndex: allocation.questionIndex ?? null }
+      : {}),
   };
 };
 
@@ -4245,6 +4249,8 @@ const handleAttachmentUpload = async ({
     response,
   });
   if (accessError) return accessError;
+  const questionIndexError = attachmentQuestionIndexError(gate, data.questionIndex);
+  if (questionIndexError) return response(400, { error: questionIndexError });
   if (gate && !supportsGateAttachments(meta)) return response(409, GATE_ATTACHMENTS_UNSUPPORTED);
   if (!ARTIFACTS_BUCKET()) return response(503, { error: 'Attachment uploads are not configured' });
   meta = await attachmentCleanup.retryPendingDeletions(meta);
@@ -4273,7 +4279,11 @@ const handleAttachmentUpload = async ({
       uploadedBy: sub,
       uploadedByName: getResponder(event).displayName,
       ...(gate
-        ? { humanTaskId: gate.humanTaskId, orchestratorRunId: gate.orchestratorRunId ?? null }
+        ? {
+            humanTaskId: gate.humanTaskId,
+            orchestratorRunId: gate.orchestratorRunId ?? null,
+            questionIndex: data.questionIndex ?? null,
+          }
         : {}),
     };
   });
@@ -4322,8 +4332,19 @@ const handleListAttachments = async ({ event, projectId, intentId, response }) =
   meta = await attachmentCleanup.retryPendingDeletions(meta);
   const { humanTaskId, download } = event.queryStringParameters ?? {};
   if (download) {
-    const file = executionAttachments(meta).find((entry) => entry.attachmentId === download);
+    const file = [
+      ...executionAttachments(meta),
+      ...(meta.pendingGateAttachments ?? []).filter(
+        (entry) =>
+          entry.s3VersionId && Date.parse(entry.uploadedAt) + GATE_ATTACHMENT_TTL_MS > Date.now(),
+      ),
+    ].find((entry) => entry.attachmentId === download);
     if (!file) return response(404, { error: 'Attachment not found' });
+    const preview =
+      event.queryStringParameters?.preview === 'true' &&
+      ['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml'].includes(file.mimeType);
+    // SVG is inert in an <img>, but direct navigation must download the document.
+    const inline = preview && file.mimeType !== 'image/svg+xml';
     const filename = encodeURIComponent(file.filename).replace(
       /['()*]/g,
       (character) => `%${character.charCodeAt(0).toString(16)}`,
@@ -4334,8 +4355,8 @@ const handleListAttachments = async ({ event, projectId, intentId, response }) =
         Bucket: ARTIFACTS_BUCKET(),
         Key: file.s3Key,
         VersionId: file.s3VersionId,
-        ResponseContentType: 'application/octet-stream',
-        ResponseContentDisposition: `attachment; filename*=UTF-8''${filename}`,
+        ResponseContentType: preview ? file.mimeType : 'application/octet-stream',
+        ResponseContentDisposition: `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${filename}`,
         ResponseCacheControl: 'private, no-store',
       }),
       { expiresIn: ATTACHMENT_UPLOAD_TTL_SECONDS },

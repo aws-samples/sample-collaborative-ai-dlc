@@ -1,20 +1,26 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
 import QuestionEditor, { type QuestionReferences } from '@/components/QuestionEditor';
-import type { Question } from '@/services/questions';
+import type { Question, StructuredAnswer } from '@/services/questions';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { DiscussionProvider, useDiscussions } from '@/components/discussion/DiscussionProvider';
 import { DiscussionsTab } from '@/components/discussion/DiscussionsTab';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { discussionsService, type Discussion } from '@/services/discussions';
+import { GateAttachmentControl, GateAttachmentFiles } from '@/components/intent/GateAttachments';
+import type { useGateAttachments } from '@/hooks/useGateAttachments';
+import userEvent from '@testing-library/user-event';
 import { projectsService } from '@/services/projects';
 
 const setSelection = vi.fn();
 const initFromDraft = vi.fn();
 const collaboration = { doc: new Y.Doc(), synced: true, documentReadOnly: false };
 const access = vi.hoisted(() => ({ readOnly: false }));
-const answer = vi.hoisted(() => ({ selections: new Map<number, number[]>() }));
+const answer = vi.hoisted(() => ({
+  selections: new Map<number, number[]>(),
+  snapshot: { answers: [] } as StructuredAnswer,
+}));
 vi.mock('@/contexts/SpacePermissionsContext', () => ({
   useSpacePermissions: () => access,
 }));
@@ -31,11 +37,21 @@ vi.mock('@/hooks/useCollaborativeStructuredAnswer', () => ({
     awareness: {},
     remoteUsers: new Map(),
     initFromDraft,
-    toStructuredAnswer: () => ({ answers: [] }),
+    toStructuredAnswer: () => answer.snapshot,
   }),
 }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: null }) }));
-vi.mock('@/components/CollaborativeTextarea', () => ({ CollaborativeTextarea: () => null }));
+vi.mock('@/components/CollaborativeTextarea', () => ({
+  CollaborativeTextarea: ({
+    className,
+    disabled,
+    placeholder,
+  }: {
+    className: string;
+    disabled: boolean;
+    placeholder: string;
+  }) => <textarea className={className} disabled={disabled} placeholder={placeholder} />,
+}));
 
 const question: Question = {
   id: 'h1',
@@ -73,6 +89,7 @@ describe('QuestionEditor', () => {
     collaboration.documentReadOnly = false;
     collaboration.synced = true;
     answer.selections.clear();
+    answer.snapshot = { answers: [] };
   });
 
   it('allows a file-only answer to one question and blocks submission during upload', async () => {
@@ -91,6 +108,100 @@ describe('QuestionEditor', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Submit Answer' }));
     });
     expect(onAnswer).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([false, true])(
+    'offers only documents and images in the question field (agent Other: %s)',
+    async (agentOther) => {
+      if (agentOther) answer.selections.set(0, [1]);
+      const upload = {
+        files: [
+          {
+            attachmentId: 'q-file',
+            filename: 'design.pdf',
+            mimeType: 'application/pdf',
+            size: 42,
+            questionIndex: 0,
+          },
+          { attachmentId: 'shared', filename: 'requirements.pdf', size: 42 },
+        ],
+        busy: false,
+        progress: null,
+        error: null,
+        upload: vi.fn(),
+        remove: vi.fn(),
+        attachmentIds: ['q-file', 'shared'],
+      } as unknown as ReturnType<typeof useGateAttachments>;
+      const props = {
+        question: {
+          ...question,
+          questions: [
+            {
+              ...question.questions[0],
+              options: agentOther
+                ? [{ label: 'Use existing' }, { label: 'Other (please specify)' }]
+                : question.questions[0].options,
+            },
+          ],
+        },
+        scope: { kind: 'intent' as const, id: 'i1', projectId: 'p1' },
+        userName: 'Ada',
+        onAnswer: vi.fn(),
+        renderAnswerAttachmentControl: (index: number, disabled: boolean) => (
+          <GateAttachmentControl upload={upload} questionIndex={index} disabled={disabled} />
+        ),
+        renderAnswerAttachmentFiles: (index: number, disabled: boolean) => (
+          <GateAttachmentFiles upload={upload} questionIndex={index} disabled={disabled} />
+        ),
+      };
+      const { rerender } = render(<QuestionEditor {...props} />);
+      const control = screen.getByRole('button', { name: 'Add attachment for question 1' });
+      expect(control.parentElement?.parentElement).toContainElement(screen.getByRole('textbox'));
+      await userEvent.click(control);
+      expect(screen.getByRole('menuitem', { name: 'Documents' })).toBeInTheDocument();
+      expect(screen.getByRole('menuitem', { name: 'Images' })).toBeInTheDocument();
+      expect(screen.queryByRole('menuitem', { name: /artifact/i })).not.toBeInTheDocument();
+      await userEvent.keyboard('{Escape}');
+      const file = new File(['pdf'], 'spec.pdf', { type: 'application/pdf' });
+      fireEvent.change(screen.getByLabelText('Choose question 1 documents'), {
+        target: { files: [file] },
+      });
+      expect(upload.upload).toHaveBeenCalledWith([file], 0);
+      expect(
+        within(screen.getByLabelText('Attachments for question 1')).getByText('design.pdf'),
+      ).toBeInTheDocument();
+      expect(screen.queryByText('requirements.pdf')).not.toBeInTheDocument();
+      answer.selections.set(0, [0]);
+      rerender(<QuestionEditor {...props} />);
+      expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+      expect(screen.getByText('design.pdf')).toBeInTheDocument();
+      rerender(<QuestionEditor {...props} canSubmit={false} />);
+      expect(screen.getByRole('button', { name: 'Remove design.pdf' })).toBeDisabled();
+    },
+  );
+
+  it('counts a file-only answer for its question without letting shared files answer the rest', async () => {
+    const onAnswer = vi.fn().mockResolvedValue(undefined);
+    answer.snapshot = { answers: [{ selectedOptions: [] }, { selectedOptions: [] }] };
+    const props = {
+      question: {
+        ...question,
+        questions: [question.questions[0], { ...question.questions[0], text: 'Availability?' }],
+      },
+      scope: { kind: 'intent' as const, id: 'i1', projectId: 'p1' },
+      userName: 'Ada',
+      onAnswer,
+      hasAttachments: true,
+    };
+    const { rerender } = render(
+      <QuestionEditor {...props} hasQuestionAttachments={(index) => index === 0} />,
+    );
+    expect(screen.getByRole('button', { name: 'Submit All Answers' })).toBeDisabled();
+    rerender(<QuestionEditor {...props} hasQuestionAttachments={() => true} attachmentsBusy />);
+    expect(screen.getByRole('button', { name: 'Submit All Answers' })).toBeDisabled();
+    rerender(<QuestionEditor {...props} hasQuestionAttachments={() => true} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Submit All Answers' }));
+    expect(onAnswer).toHaveBeenCalledWith(answer.snapshot);
   });
 
   it('opens and reopens each question with its own title and unread badge even when the first open finishes last', async () => {

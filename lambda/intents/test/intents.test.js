@@ -17124,7 +17124,7 @@ describe('files supplied with a human answer', () => {
     ).rejects.toThrow('Maximum 50 attachments per intent');
     expect(s3Mock.commandCalls(CopyObjectCommand)).toHaveLength(0);
   });
-  const reserve = (sub, projectId, intentId, humanTaskId, name = sub) =>
+  const reserve = (sub, projectId, intentId, humanTaskId, name = sub, questionIndex) =>
     handler({
       httpMethod: 'POST',
       path: `/projects/${projectId}/intents/${intentId}/attachments/upload`,
@@ -17133,6 +17133,7 @@ describe('files supplied with a human answer', () => {
       requestContext: { authorizer: { claims: { sub, name } } },
       body: JSON.stringify({
         humanTaskId,
+        questionIndex,
         attachments: [{ filename: 'design.pdf', mimeType: 'application/pdf', size: 42 }],
       }),
     });
@@ -17158,6 +17159,19 @@ describe('files supplied with a human answer', () => {
       expect(result.statusCode).toBe(409);
       expect(JSON.parse(result.body).error).toBe('Gate is no longer pending');
       expect(procStore.get(metaKey)).toEqual(before);
+    },
+  );
+  it.each([-1, 1, 0.5, '0', false])(
+    'rejects an invalid question position before reserving storage (%j)',
+    async (questionIndex) => {
+      const sub = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(sub);
+      const { id } = JSON.parse((await createIntent(sub, projectId)).body);
+      seedGate(id, 'h1', { questions: JSON.stringify([{ text: 'Architecture?' }]) });
+      enableGateAttachments(id);
+      const before = structuredClone(procStore.get(keyOf(`EXEC#${id}`, 'META')));
+      expect((await reserve(sub, projectId, id, 'h1', sub, questionIndex)).statusCode).toBe(400);
+      expect(procStore.get(keyOf(`EXEC#${id}`, 'META'))).toEqual(before);
     },
   );
   it.each([undefined, null, 'retired-run'])(
@@ -17216,7 +17230,9 @@ describe('files supplied with a human answer', () => {
     await seedMembership(projectId, b, 'owner');
     await seedMembership(projectId, c, 'owner');
     const { id } = JSON.parse((await createIntent(a, projectId)).body);
-    seedGate(id, 'h1');
+    seedGate(id, 'h1', {
+      questions: JSON.stringify([{ text: 'Architecture?' }, { text: 'Availability?' }]),
+    });
     const metaKey = keyOf(`EXEC#${id}`, 'META');
     procStore.get(metaKey).status = 'WAITING';
     enableGateAttachments(id);
@@ -17225,11 +17241,11 @@ describe('files supplied with a human answer', () => {
       .resolves({ ContentType: 'application/pdf', ContentLength: 42, VersionId: 'staged' });
     s3Mock.on(CopyObjectCommand).resolves({ VersionId: 'committed' });
     s3Mock.on(DeleteObjectCommand).resolves({});
-    for (const [user, name] of [
-      [a, 'Ada'],
-      [b, 'Ben'],
+    for (const [user, name, questionIndex] of [
+      [a, 'Ada', 0],
+      [b, 'Ben', null],
     ]) {
-      const reserved = await reserve(user, projectId, id, 'h1', name);
+      const reserved = await reserve(user, projectId, id, 'h1', name, questionIndex);
       expect(reserved.statusCode).toBe(200);
       const upload = JSON.parse(reserved.body).uploads[0];
       await handler({
@@ -17244,6 +17260,7 @@ describe('files supplied with a human answer', () => {
       (await list(c, projectId, id, { humanTaskId: 'h1' })).body,
     ).attachments;
     expect(files.map((file) => file.uploadedByName)).toEqual(['Ada', 'Ben']);
+    expect(files.map((file) => file.questionIndex)).toEqual([0, null]);
     const late = { ...files[0], attachmentId: 'late', s3Key: 'late' };
     procStore.get(metaKey).pendingGateAttachments.push(late);
     expect(
@@ -17362,7 +17379,7 @@ describe('files supplied with a human answer', () => {
       Prefix: s3Key,
     });
   });
-  it('keeps the attachment list available when expiry cleanup loses a revision race', async () => {
+  it('rejects expired downloads when cleanup loses a revision race and retries cleanup on the next list', async () => {
     const sub = `u-${randomUUID()}`;
     const projectId = await seedV2Project(sub);
     const { id } = JSON.parse((await createIntent(sub, projectId)).body);
@@ -17383,7 +17400,9 @@ describe('files supplied with a human answer', () => {
       procStore.get(metaKey).attachmentRevision++;
       beforeMetaUpdate = null;
     };
-    expect((await list(sub, projectId, id, { humanTaskId: 'h1' })).statusCode).toBe(200);
+    expect((await list(sub, projectId, id, { download: expired.attachmentId })).statusCode).toBe(
+      404,
+    );
     expect(procStore.get(metaKey).pendingGateAttachments).toEqual([expired]);
     expect(s3Mock.commandCalls(ListObjectVersionsCommand)).toHaveLength(0);
 
@@ -17393,7 +17412,7 @@ describe('files supplied with a human answer', () => {
     expect(procStore.get(metaKey).pendingGateAttachments).toEqual([]);
     expect(procStore.get(metaKey).pendingAttachmentDeletions).toEqual([]);
   });
-  it('keeps uploads out of inputs until accepted, then records history and serves an authorized download', async () => {
+  it('allows authorized downloads before submission but keeps uploads out of agent inputs until accepted', async () => {
     const sub = `u-${randomUUID()}`;
     const projectId = await seedV2Project(sub);
     const { id } = JSON.parse((await createIntent(sub, projectId)).body);
@@ -17424,7 +17443,14 @@ describe('files supplied with a human answer', () => {
     ).toEqual([
       expect.objectContaining({ attachmentId: upload.attachmentId, s3VersionId: 'committed' }),
     ]);
-    expect((await list(sub, projectId, id, { download: upload.attachmentId })).statusCode).toBe(
+    const pendingDownload = await list(sub, projectId, id, { download: upload.attachmentId });
+    expect(pendingDownload.statusCode).toBe(200);
+    expect(JSON.parse(pendingDownload.body).url).toContain('versionId=committed');
+    expect(
+      (await list('outsider', projectId, id, { download: upload.attachmentId })).statusCode,
+    ).toBe(403);
+    const otherProject = await seedV2Project(sub);
+    expect((await list(sub, otherProject, id, { download: upload.attachmentId })).statusCode).toBe(
       404,
     );
     expect(
@@ -17450,6 +17476,73 @@ describe('files supplied with a human answer', () => {
     expect(
       (await list('outsider', projectId, id, { download: upload.attachmentId })).statusCode,
     ).toBe(403);
+  });
+  it.each([
+    ['pendingGateAttachments', 'image/png', 'image/png', 'inline'],
+    ['pendingGateAttachments', 'image/jpeg', 'image/jpeg', 'inline'],
+    ['pendingGateAttachments', 'image/webp', 'image/webp', 'inline'],
+    ['pendingGateAttachments', 'image/svg+xml', 'image/svg+xml', 'attachment'],
+    ['pendingGateAttachments', 'text/html', 'application/octet-stream', 'attachment'],
+    ['pendingGateAttachments', 'application/pdf', 'application/octet-stream', 'attachment'],
+    ['attachments', 'image/png', 'image/png', 'inline'],
+    ['answerAttachments', 'image/png', 'image/png', 'inline'],
+    ['attachments', 'image/svg+xml', 'image/svg+xml', 'attachment'],
+    ['answerAttachments', 'image/svg+xml', 'image/svg+xml', 'attachment'],
+  ])(
+    'serves %s %s with the permitted content disposition',
+    async (field, mimeType, contentType, disposition) => {
+      const sub = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(sub);
+      const { id } = JSON.parse((await createIntent(sub, projectId)).body);
+      const file = {
+        attachmentId: 'a1',
+        humanTaskId: 'h1',
+        questionIndex: 0,
+        filename: "reference's diagram",
+        mimeType,
+        uploadedAt: new Date().toISOString(),
+        s3Key: `intent-attachments/committed/${id}/a1`,
+        s3VersionId: 'immutable-version',
+      };
+      procStore.get(keyOf(`EXEC#${id}`, 'META'))[field] = [file];
+      const result = await list(sub, projectId, id, { download: 'a1', preview: 'true' });
+      expect(result.statusCode).toBe(200);
+      const url = new URL(JSON.parse(result.body).url);
+      expect(decodeURIComponent(url.pathname)).toContain(file.s3Key);
+      expect(url.searchParams.get('versionId')).toBe(file.s3VersionId);
+      expect(url.searchParams.get('response-content-type')).toBe(contentType);
+      expect(url.searchParams.get('response-content-disposition')).toBe(
+        `${disposition}; filename*=UTF-8''reference%27s%20diagram`,
+      );
+      expect(url.searchParams.get('response-cache-control')).toBe('private, no-store');
+      expect(url.searchParams.get('X-Amz-Expires')).toBe('300');
+
+      const download = await list(sub, projectId, id, { download: 'a1' });
+      const downloadUrl = new URL(JSON.parse(download.body).url);
+      expect(downloadUrl.searchParams.get('response-content-type')).toBe(
+        'application/octet-stream',
+      );
+      expect(downloadUrl.searchParams.get('response-content-disposition')).toMatch(/^attachment;/);
+    },
+  );
+  it('does not expose unfinished or deleted gate uploads through download or preview', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const { id } = JSON.parse((await createIntent(sub, projectId)).body);
+    const file = {
+      attachmentId: 'a1',
+      humanTaskId: 'h1',
+      filename: 'design.png',
+      mimeType: 'image/png',
+      uploadedAt: new Date().toISOString(),
+      s3Key: `intent-attachments/staging/${id}/a1.png`,
+    };
+    const meta = procStore.get(keyOf(`EXEC#${id}`, 'META'));
+    meta.pendingAttachmentUploads = [file];
+    meta.pendingGateAttachments = [file]; // Missing a committed immutable version.
+    for (const download of ['a1', 'removed']) {
+      expect((await list(sub, projectId, id, { download, preview: 'true' })).statusCode).toBe(404);
+    }
   });
   it('rejects another gate’s file, pending files, duplicate IDs and closed gates', async () => {
     const sub = `u-${randomUUID()}`;

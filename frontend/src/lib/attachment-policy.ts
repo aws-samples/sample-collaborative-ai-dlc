@@ -21,8 +21,7 @@ export const MAX_ATTACHMENT_TOTAL_BYTES = 25 * 1024 * 1024;
 export const ATTACHMENT_ACCEPT = Object.keys(ATTACHMENT_TYPES)
   .map((ext) => `.${ext}`)
   .join(',');
-export const formatAttachmentBytes = (bytes: number) =>
-  `${(bytes / 1024 / 1024).toFixed(bytes >= 1024 * 1024 ? 1 : 2)} MB`;
+export const formatAttachmentBytes = (bytes: number) => `${(bytes / 1024).toFixed(1)} KiB`;
 
 export function validateAttachmentFile(file: File) {
   if (!attachmentType(file)) throw new Error('Unsupported file format');

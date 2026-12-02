@@ -1631,10 +1631,19 @@ const renderStructuredAnswers = (gate) => {
       .map((choice) => options[choice]?.label ?? options[choice])
       .filter((label) => typeof label === 'string' && label);
     const note = typeof entry?.freeText === 'string' ? entry.freeText.trim() : '';
-    if (!labels.length && !note) return;
+    const hasFiles = (gate.attachments ?? []).some(
+      (file) =>
+        file.questionIndex === index || (file.questionIndex == null && questions.length === 1),
+    );
+    if (!labels.length && !note && !hasFiles) return;
     const asked = question.text ?? question.question ?? `Question ${index + 1}`;
-    const chosen = labels.length ? labels.map((label) => `"${label}"`).join(', ') : '(no option)';
-    lines.push(`- ${asked}: ${chosen}${note ? `\n  They added: ${note}` : ''}`);
+    const chosen = labels.length
+      ? labels.map((label) => `"${label}"`).join(', ')
+      : hasFiles && !note
+        ? '(see attached files)'
+        : '(no option)';
+    const prefix = hasFiles ? `Question ${index + 1}. ` : '';
+    lines.push(`- ${prefix}${asked}: ${chosen}${note ? `\n  They added: ${note}` : ''}`);
   });
   if (!lines.length) return null;
   return lines.length === 1 && gate.answer.answers.length === 1
@@ -3845,7 +3854,8 @@ const runStageAttempt = async (
             attachmentRefs.filter((file) => answerFileIds.has(file.id)),
             {
               heading: 'Files supplied with this answer',
-              description: 'The following files accompanied this answer.',
+              description:
+                'The following files accompanied this answer. questionIndex is the zero-based position in the questions just answered; null means reference material for all those questions.',
             },
           ),
           attachmentPromptManifest(

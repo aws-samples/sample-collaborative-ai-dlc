@@ -3840,6 +3840,49 @@ describe('runStage — resume mode', () => {
     },
   );
 
+  it('keeps a file-only question answer and its scope in the resumed conversation', async () => {
+    const cap = captureArgv();
+    const files = [
+      {
+        attachmentId: 'design',
+        filename: 'design.pdf',
+        mimeType: 'application/pdf',
+        humanTaskId: 'q-1',
+        questionIndex: 0,
+      },
+      { attachmentId: 'spec', filename: 'spec.md', mimeType: 'text/markdown', humanTaskId: 'q-1' },
+    ];
+    const deps = baseDeps({
+      spawnFn: cap.spawnFn,
+      materializeAttachments: async () => ({ attachments: attachmentReferences(files) }),
+      store: spyStore({
+        execution: { answerAttachments: files },
+        humanTask: {
+          humanTaskId: 'q-1',
+          kind: 'question',
+          status: 'answered',
+          questions: JSON.stringify([
+            { text: 'Architecture?', options: [] },
+            { text: 'Availability?', options: [] },
+          ]),
+          answer: {
+            answers: [{ selectedOptions: [] }, { selectedOptions: [], freeText: '99.9%' }],
+          },
+          attachments: files,
+        },
+        stage: { cli: 'claude', cliSessionId: 'sess-7' },
+      }),
+    });
+    expect(await runStage({ ...baseArgs, resumeFrom: 'q-1' }, deps)).toMatchObject({ ok: true });
+    const prompt = cap.get().prompt;
+    expect(prompt).toContain('Question 1. Architecture?: (see attached files)');
+    expect(prompt).toContain('Availability?');
+    expect(prompt).toContain('99.9%');
+    expect(prompt).toContain('"questionIndex":0');
+    expect(prompt).toContain('"questionIndex":null');
+    expect(prompt).toContain('.aidlc/references/design-design.pdf');
+  });
+
   it('renders reviewer approval guidance only on fresh prompts and preserves prompts without it', async () => {
     for (const guidance of [
       [],

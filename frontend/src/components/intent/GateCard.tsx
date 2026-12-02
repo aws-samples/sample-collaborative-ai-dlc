@@ -1,5 +1,5 @@
 import { useGateAttachments } from '@/hooks/useGateAttachments';
-import { GateAttachments } from './GateAttachments';
+import { GateAttachments, GateAttachmentControl, GateAttachmentFiles } from './GateAttachments';
 import { useCollaborativeReviewFeedback } from '@/hooks/useCollaborativeReviewFeedback';
 import { CollaborativeTextarea } from '@/components/CollaborativeTextarea';
 import { StagePermissionNotice } from './StagePermissionNotice';
@@ -353,6 +353,31 @@ export function GateCard({ gate, projectId, intentId, userName, onAnswer: answer
       <QuestionEditor
         attachmentsBusy={supportsAttachments && upload.busy}
         hasAttachments={supportsAttachments && upload.files.length > 0}
+        hasQuestionAttachments={(index) =>
+          supportsAttachments && upload.files.some((file) => file.questionIndex === index)
+        }
+        renderAnswerAttachmentControl={
+          supportsAttachments
+            ? (index, disabled) => (
+                <GateAttachmentControl
+                  upload={upload}
+                  disabled={disabled || readOnly}
+                  questionIndex={index}
+                />
+              )
+            : undefined
+        }
+        renderAnswerAttachmentFiles={
+          supportsAttachments
+            ? (index, disabled) => (
+                <GateAttachmentFiles
+                  upload={upload}
+                  disabled={disabled || readOnly}
+                  questionIndex={index}
+                />
+              )
+            : undefined
+        }
         canEdit={!cannotEdit}
         canSubmit={!readOnly}
         question={question}

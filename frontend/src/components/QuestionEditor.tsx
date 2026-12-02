@@ -40,6 +40,9 @@ interface Props {
   children?: React.ReactNode;
   attachmentsBusy?: boolean;
   hasAttachments?: boolean;
+  hasQuestionAttachments?: (questionIndex: number) => boolean;
+  renderAnswerAttachmentControl?: (questionIndex: number, disabled: boolean) => React.ReactNode;
+  renderAnswerAttachmentFiles?: (questionIndex: number, disabled: boolean) => React.ReactNode;
   canEdit?: boolean;
   canSubmit?: boolean;
   question: Question;
@@ -57,6 +60,9 @@ export default function QuestionEditor({
   children,
   attachmentsBusy = false,
   hasAttachments = false,
+  hasQuestionAttachments,
+  renderAnswerAttachmentControl,
+  renderAnswerAttachmentFiles,
   references,
   scope,
   userName,
@@ -105,7 +111,10 @@ export default function QuestionEditor({
     if (documentReadOnly || readOnly || !canSubmit || submitting || attachmentsBusy) return;
     const answer = toStructuredAnswer();
     const allAnswered = answer.answers.every(
-      (a) => a.selectedOptions.length > 0 || (a.freeText && a.freeText.trim().length > 0),
+      (a, i) =>
+        a.selectedOptions.length > 0 ||
+        (a.freeText && a.freeText.trim().length > 0) ||
+        hasQuestionAttachments?.(i),
     );
     if (!allAnswered && !(hasAttachments && question.questions.length === 1)) return;
 
@@ -122,7 +131,7 @@ export default function QuestionEditor({
   const allAnswered = question.questions.every((_, i) => {
     const sel = selections.get(i) || [];
     const ft = freeTexts.get(i) || '';
-    return sel.length > 0 || ft.trim().length > 0;
+    return sel.length > 0 || ft.trim().length > 0 || hasQuestionAttachments?.(i);
   });
 
   const remoteCount = remoteUsers.size;
@@ -156,6 +165,14 @@ export default function QuestionEditor({
             key={qIdx}
             question={q}
             references={references}
+            attachmentControl={renderAnswerAttachmentControl?.(
+              qIdx,
+              documentReadOnly || readOnly || !canSubmit || submitting || !synced,
+            )}
+            attachmentFiles={renderAnswerAttachmentFiles?.(
+              qIdx,
+              documentReadOnly || readOnly || !canSubmit || submitting || !synced,
+            )}
             questionIndex={qIdx}
             totalQuestions={question.questions.length}
             selectedOptions={selections.get(qIdx) || []}
@@ -282,6 +299,8 @@ function StructuredQuestionBlock({
   onFocus,
   onBlur,
   trailing,
+  attachmentControl,
+  attachmentFiles,
 }: {
   question: StructuredQuestion;
   references?: QuestionReferences;
@@ -298,6 +317,8 @@ function StructuredQuestionBlock({
   onBlur?: () => void;
   /** Extra control (discuss button) rendered on the title row, right-aligned. */
   trailing?: React.ReactNode;
+  attachmentControl?: React.ReactNode;
+  attachmentFiles?: React.ReactNode;
 }) {
   const isSingle = question.type === 'single';
   const [otherOpen, setOtherOpen] = useState(freeText.length > 0);
@@ -345,6 +366,7 @@ function StructuredQuestionBlock({
   }, [disabled, isSingle, otherOpen, onSelectionChange, onFreeTextChange]);
 
   const showTextarea = isOtherActive || (isSingle && selectedOptions.length === 0);
+  const hasFreeTextOption = question.options.some(requiresFreeTextOption);
 
   return (
     <div className={cn(itemized && 'rounded-md border bg-background/60 p-3')}>
@@ -433,7 +455,7 @@ function StructuredQuestionBlock({
                 </span>
               </label>
               {isSelected && requiresFreeText && (
-                <div className="mt-1.5 ml-6 mr-2">
+                <div className="relative mt-1.5 ml-6 mr-2">
                   <CollaborativeTextarea
                     yText={freeTextDoc}
                     awareness={awareness}
@@ -443,12 +465,18 @@ function StructuredQuestionBlock({
                         ? 'Describe what needs to change...'
                         : 'Type your answer...'
                     }
-                    className="w-full px-2 py-1 border border-border rounded-md text-sm bg-background"
+                    className={cn(
+                      'w-full px-2 py-1 border border-border rounded-md text-sm bg-background',
+                      attachmentControl && 'pr-11 min-h-16',
+                    )}
                     rows={2}
                     disabled={disabled}
                     onFocus={onFocus}
                     onBlur={onBlur}
                   />
+                  {attachmentControl && (
+                    <div className="absolute top-1 right-1">{attachmentControl}</div>
+                  )}
                 </div>
               )}
             </div>
@@ -457,7 +485,7 @@ function StructuredQuestionBlock({
 
         {/* App-injected "Other (free text)" — only when the agent hasn't
             supplied its own free-text-style option (handled inline above). */}
-        {!question.options.some((opt) => requiresFreeTextOption(opt)) && (
+        {!hasFreeTextOption && (
           <div
             className={cn(
               'p-2 rounded-md border transition-colors',
@@ -505,23 +533,41 @@ function StructuredQuestionBlock({
               <span className="text-sm font-medium text-muted-foreground">Other (free text)</span>
             </label>
             {showTextarea && (
-              <div className="mt-1.5 ml-6">
+              <div className="relative mt-1.5 ml-6">
                 <CollaborativeTextarea
                   yText={freeTextDoc}
                   awareness={awareness}
                   value={freeText}
                   placeholder="Type your answer..."
-                  className="w-full px-2 py-1 border border-border rounded-md text-sm bg-background"
+                  className={cn(
+                    'w-full px-2 py-1 border border-border rounded-md text-sm bg-background',
+                    attachmentControl && 'pr-11 min-h-16',
+                  )}
                   rows={2}
                   disabled={disabled}
                   onFocus={onFocus}
                   onBlur={onBlur}
                 />
+                {attachmentControl && (
+                  <div className="absolute top-1 right-1">{attachmentControl}</div>
+                )}
               </div>
             )}
           </div>
         )}
       </div>
+      {attachmentFiles && (
+        <div
+          className={
+            hasFreeTextOption
+              ? 'ml-6 mr-2'
+              : // The injected Other textarea also sits inside its option's padding and border.
+                'ml-[calc(2rem+1px)] mr-[calc(0.5rem+1px)]'
+          }
+        >
+          {attachmentFiles}
+        </div>
+      )}
     </div>
   );
 }

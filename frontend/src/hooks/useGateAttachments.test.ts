@@ -8,6 +8,7 @@ vi.mock('@/services/intents', () => ({
   intentsService: {
     gateAttachments: vi.fn(),
     attachmentUploadUrls: vi.fn(),
+    attachmentDownload: vi.fn(),
     deleteAttachment: vi.fn(),
   },
 }));
@@ -25,6 +26,18 @@ beforeEach(() => {
   vi.mocked(uploadAttachment).mockResolvedValue();
 });
 
+it('requests preview and download URLs in the current intent', async () => {
+  const { result } = renderHook(() => useGateAttachments('p1', 'i1', 'h1'));
+  await waitFor(() => expect(result.current.busy).toBe(false));
+  vi.mocked(intentsService.attachmentDownload).mockResolvedValue({ url: 'https://files.test/a1' });
+  for (const preview of [true, false]) {
+    expect(await result.current.getFileUrl('a1', preview)).toEqual({
+      url: 'https://files.test/a1',
+    });
+    expect(intentsService.attachmentDownload).toHaveBeenLastCalledWith('p1', 'i1', 'a1', preview);
+  }
+});
+
 it('waits for immutable metadata and scopes uploads to the current question', async () => {
   const { result } = renderHook(() => useGateAttachments('p1', 'i1', 'h1'));
   await waitFor(() => expect(result.current.busy).toBe(false));
@@ -40,6 +53,7 @@ it('waits for immutable metadata and scopes uploads to the current question', as
     'i1',
     [{ filename: 'design.pdf', mimeType: 'application/pdf', size: 3 }],
     'h1',
+    null,
   );
   expect(result.current.attachmentIds).toEqual(['a1']);
   expect(result.current.busy).toBe(false);
@@ -163,4 +177,27 @@ it('refreshes the shared list when the existing intent subscription version chan
   });
   rerender({ version: 2 });
   await waitFor(() => expect(result.current.files).toEqual([]));
+});
+
+it('retains per-question scope through upload and recovery without partitioning the gate list', async () => {
+  const questionFile = { ...file, humanTaskId: 'h1', questionIndex: 0 };
+  const shared = { ...file, attachmentId: 'shared' };
+  const { result } = renderHook(() => useGateAttachments('p1', 'i1', 'h1'));
+  await waitFor(() => expect(result.current.busy).toBe(false));
+  vi.mocked(intentsService.gateAttachments).mockResolvedValue({
+    attachments: [shared, questionFile],
+    attachmentRevision: 2,
+  });
+  await act(() =>
+    result.current.upload([new File(['pdf'], 'design.pdf', { type: 'application/pdf' })], 0),
+  );
+  expect(intentsService.attachmentUploadUrls).toHaveBeenCalledWith(
+    'p1',
+    'i1',
+    [{ filename: 'design.pdf', mimeType: 'application/pdf', size: 3 }],
+    'h1',
+    0,
+  );
+  expect(result.current.files).toEqual([shared, questionFile]);
+  expect(result.current.attachmentIds).toEqual(['shared', 'a1']);
 });

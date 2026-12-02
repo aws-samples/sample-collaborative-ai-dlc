@@ -170,6 +170,10 @@ for the agents. Supported formats are PDF, DOCX, XLSX, TXT, Markdown, CSV,
 HTML, PNG, JPEG, WebP, and SVG. You can attach up to **50 files**, each at most
 **5 MB**, with **25 MB** combined (limits use 1 MB = 1,048,576 bytes).
 
+Click an uploaded file to open it. PNG, JPEG, WebP, and SVG images open in a preview
+with a **Download** button; documents download directly. This also
+works for files attached to a question or the whole batch before submitting an answer.
+
 The original files are made available read-only in the agent workspace.
 Agents decide when to read them; the platform does not automatically convert
 them. For PDF, DOCX, and XLSX, the runtime includes MarkItDown to extract text
@@ -184,9 +188,15 @@ intents keep their pinned environment.
 
 #### Attach files while answering a question or reviewing a gate
 
-Use **Attach files** below an agent question or in the review panel's **Decision**
-section to supply a specification, screenshot, or other reference with your
-answer. The same formats, **5 MB per file**, **50 files**, and **25 MB combined**
+Use the paperclip at the top-right of a question's answer text field to attach
+**Documents** or **Images** to that question. Attached files appear beneath the
+question and remain associated with it if you change your selected option.
+A file can also serve as the answer to that question without additional text.
+
+Use **Attach files** in the batch's **Attachments (optional)** section for documents
+that inform the whole batch. Shared files do not replace individual answers in a multi-question batch.
+The review panel's **Decision** section also accepts files with your decision.
+The same formats, **5 MB per file**, **50 files**, and **25 MB combined**
 limits apply across the intent's original inputs and later answers.
 
 The attachment picker appears only when the current execution has confirmed
@@ -210,8 +220,8 @@ another parallel lane receives them on its next start or resume.
 Original creation inputs remain pinned. Files supplied in accepted answers remain
 available after a rewind. Question history and completed review panels offer
 downloads; access requires current space membership and download links expire
-after five minutes. HTML and SVG files download as files rather than rendering
-inside the application.
+after five minutes. SVG previews display the image without running embedded scripts;
+opening the file URL directly downloads it. HTML files download directly.
 
 For stage reviews, feedback accompanies **Approve**, **Override and approve**,
 and **Grant autonomy**, as well as **Request changes**. Approval feedback guides

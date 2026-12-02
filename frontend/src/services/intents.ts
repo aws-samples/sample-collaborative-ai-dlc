@@ -194,6 +194,9 @@ export interface Intent {
 
 export interface IntentAttachment {
   attachmentId: string;
+  humanTaskId?: string;
+  /** Position in the owning gate's questions; omitted/null means the whole gate. */
+  questionIndex?: number | null;
   filename: string;
   mimeType: string;
   size: number;
@@ -1394,9 +1397,14 @@ export const intentsService = {
     api.get<{ attachments: IntentAttachment[]; attachmentRevision: number }>(
       `/projects/${projectId}/intents/${intentId}/attachments?humanTaskId=${encodeURIComponent(humanTaskId)}`,
     ),
-  attachmentDownload: (projectId: string, intentId: string, attachmentId: string) =>
+  attachmentDownload: (
+    projectId: string,
+    intentId: string,
+    attachmentId: string,
+    preview = false,
+  ) =>
     api.get<{ url: string }>(
-      `/projects/${projectId}/intents/${intentId}/attachments?download=${encodeURIComponent(attachmentId)}`,
+      `/projects/${projectId}/intents/${intentId}/attachments?download=${encodeURIComponent(attachmentId)}${preview ? '&preview=true' : ''}`,
     ),
   trackerAttachments: (projectId: string, intentId: string) =>
     api.get<{ attachments?: TrackerAttachmentCandidate[]; reason?: string }>(
@@ -1412,10 +1420,15 @@ export const intentsService = {
     intentId: string,
     attachments: Array<{ filename: string; mimeType: string; size: number }>,
     humanTaskId?: string,
+    questionIndex?: number | null,
   ) =>
     api.post<{ uploads: IntentAttachmentUpload[] }>(
       `/projects/${projectId}/intents/${intentId}/attachments/upload`,
-      { attachments, ...(humanTaskId ? { humanTaskId } : {}) },
+      {
+        attachments,
+        ...(humanTaskId ? { humanTaskId } : {}),
+        ...(questionIndex != null ? { questionIndex } : {}),
+      },
     ),
   deleteAttachment: (
     projectId: string,

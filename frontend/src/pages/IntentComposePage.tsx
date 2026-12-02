@@ -886,6 +886,9 @@ function IntentComposePageContent() {
             removingId={removingAttachmentId}
             error={attachmentError}
             onPick={handleAttachmentPick}
+            getFileUrl={(attachmentId, preview) =>
+              intentsService.attachmentDownload(projectId!, intentId!, attachmentId, preview)
+            }
             onRemove={removeAttachment}
           >
             {intent?.source && projectId && intentId && (

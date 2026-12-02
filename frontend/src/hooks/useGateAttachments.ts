@@ -15,6 +15,7 @@ export function useGateAttachments(
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [activeQuestionIndex, setActiveQuestionIndex] = useState<number | null>(null);
   const controller = useRef<AbortController | null>(null);
   const scope = `${projectId}/${intentId}/${humanTaskId}`;
   const revision = useRef(-1);
@@ -39,6 +40,7 @@ export function useGateAttachments(
     setBusy(false);
     setProgress(null);
     setError(null);
+    setActiveQuestionIndex(null);
     if (!enabled) {
       setLoadedScope(scope);
       return () => abort.abort();
@@ -71,10 +73,11 @@ export function useGateAttachments(
     );
   }, [attachmentVersion, projectId, intentId, humanTaskId, enabled, applyFiles]);
 
-  const upload = async (selected: File[]) => {
+  const upload = async (selected: File[], questionIndex: number | null = null) => {
     if (busy || !selected.length) return;
     const signal = controller.current!.signal;
     setBusy(true);
+    setActiveQuestionIndex(questionIndex);
     setError(null);
     try {
       selected.forEach(validateAttachmentFile);
@@ -87,6 +90,7 @@ export function useGateAttachments(
           size: file.size,
         })),
         humanTaskId,
+        questionIndex,
       );
       signal.throwIfAborted();
       const results = await Promise.allSettled(
@@ -134,6 +138,9 @@ export function useGateAttachments(
     if (busy) return;
     const signal = controller.current!.signal;
     setBusy(true);
+    setActiveQuestionIndex(
+      files.find((file) => file.attachmentId === attachmentId)?.questionIndex ?? null,
+    );
     setError(null);
     try {
       const current = await intentsService.gateAttachments(projectId, intentId, humanTaskId);
@@ -162,6 +169,9 @@ export function useGateAttachments(
     busy: busy || (enabled && loadedScope !== scope),
     progress,
     error,
+    activeQuestionIndex,
+    getFileUrl: (attachmentId: string, preview: boolean) =>
+      intentsService.attachmentDownload(projectId, intentId, attachmentId, preview),
     upload,
     remove,
     attachmentIds: currentFiles.map((file) => file.attachmentId),

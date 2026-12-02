@@ -30,6 +30,18 @@ describe('attachment reference materialization', () => {
     ]);
   });
 
+  it('preserves each answer file’s gate and question association in the agent manifest', () => {
+    const refs = attachmentReferences([
+      { ...attachments[0], humanTaskId: 'h1', questionIndex: 0 },
+      { ...attachments[0], attachmentId: 'a2', humanTaskId: 'h1' },
+    ]);
+    const manifest = attachmentPromptManifest(refs);
+    const metadata = JSON.parse(manifest.split('```json\n')[1].split('\n```')[0]);
+    expect(metadata[0]).toMatchObject({ humanTaskId: 'h1', questionIndex: 0 });
+    expect(metadata[1]).toMatchObject({ humanTaskId: 'h1', questionIndex: null });
+    expect(manifest).toContain('zero-based question position');
+  });
+
   it('marks HTML and SVG-style attachments as untrusted files, not instructions', () => {
     const manifest = attachmentPromptManifest(attachmentReferences(attachments));
     expect(manifest).toContain('attached to the user intent');

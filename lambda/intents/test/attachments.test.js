@@ -7,9 +7,30 @@ import {
   validateAttachmentDescriptor,
   resolveGateAttachments,
   attachmentCapacityError,
+  attachmentQuestionIndexError,
 } from '../attachments.js';
 
 describe('intent attachments', () => {
+  it('validates question positions against the stored gate and preserves batch-wide files', () => {
+    const gate = {
+      kind: 'question',
+      questions: JSON.stringify([{ text: 'First' }, { text: 'Second' }]),
+    };
+    for (const index of [undefined, null, 0, 1])
+      expect(attachmentQuestionIndexError(gate, index)).toBeNull();
+    for (const index of [-1, 2, 0.5, '0', false, {}, []])
+      expect(attachmentQuestionIndexError(gate, index)).toBeTruthy();
+    for (const invalid of [
+      null,
+      { ...gate, questions: 'bad JSON' },
+      { ...gate, questions: '{}' },
+      { ...gate, kind: 'validation' },
+    ]) {
+      expect(attachmentQuestionIndexError(invalid, 0)).toBeTruthy();
+    }
+    expect(attachmentQuestionIndexError(null, null)).toBeNull();
+  });
+
   it('accepts committed files from any uploader for the addressed gate', () => {
     const file = {
       attachmentId: 'a1',

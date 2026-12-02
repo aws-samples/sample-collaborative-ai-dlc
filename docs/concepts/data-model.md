@@ -330,6 +330,18 @@ graph LR
 
 ### Record types
 
+Files uploaded while answering a gate use the existing attachment collection:
+`META.pendingAttachmentUploads` reserves uploads, `META.pendingGateAttachments`
+holds committed files awaiting submission, and accepted files are recorded in
+both `META.answerAttachments` and the `HUMAN#<humanTaskId>` answer's `attachments`.
+Each gate file carries `humanTaskId` and an optional `questionIndex`, the zero-based
+position in that gate's fixed `questions` array. A missing or null index means
+reference material for the whole batch, including files accepted before
+per-question attachments were introduced. The API validates the position when
+reserving the upload and preserves it with the immutable object version through
+submission, history, and the runtime's reference manifest. Attachment limits
+remain shared across the intent's original inputs and all gate answers.
+
 | Sort-key pattern                              | Record             | Purpose                                                                                          |
 | --------------------------------------------- | ------------------ | ------------------------------------------------------------------------------------------------ |
 | `META`                                        | Execution          | Captured intent and workflow configuration, overall status, timestamps, and repository context.  |
