@@ -219,6 +219,33 @@ describe('CreateProjectModal', () => {
     );
   });
 
+  it('sends an optional description, trimmed, and leaves a blank one out', async () => {
+    const user = userEvent.setup();
+    const create = async (description: string) => {
+      const view = render(
+        <CreateProjectModal onClose={() => {}} onCreated={() => {}} initialProvider="github" />,
+      );
+      await act(async () => {});
+      await user.click(screen.getByRole('button', { name: 'Next' }));
+      await user.click(screen.getByRole('button', { name: 'select-repo' }));
+      await user.click(screen.getByRole('button', { name: 'Next' }));
+      const field = await screen.findByLabelText('Description (optional)');
+      expect(field).toHaveAttribute('maxlength', '500');
+      if (description) await user.type(field, description);
+      const createBtn = await screen.findByRole('button', { name: 'Create Space' });
+      await waitFor(() => expect(createBtn).toBeEnabled());
+      await user.click(createBtn);
+      await waitFor(() => expect(projectsService.create).toHaveBeenCalledTimes(1));
+      const input = vi.mocked(projectsService.create).mock.calls[0][0];
+      view.unmount();
+      vi.mocked(projectsService.create).mockClear();
+      return input;
+    };
+
+    expect((await create('  Card payments team  ')).description).toBe('Card payments team');
+    expect((await create('   ')).description).toBeUndefined();
+  });
+
   it('shows the requested GitLab hostname even when it is absent from the registry', async () => {
     await renderModal(
       <CreateProjectModal
