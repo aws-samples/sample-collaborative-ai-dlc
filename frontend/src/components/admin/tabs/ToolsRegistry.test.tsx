@@ -1063,6 +1063,106 @@ describe('ToolsRegistry', () => {
     expect(screen.getByRole('button', { name: 'Build' })).toBeDisabled();
   });
 
+  describe('cloning a version as a new tool', () => {
+    const goWithChecksum = {
+      ...goTool,
+      versions: [
+        {
+          ...publishedVersion,
+          definition: {
+            ...publishedVersion.definition,
+            distribution: 'Go',
+            publisher: 'Google',
+            source: {
+              type: 'https' as const,
+              url: 'https://go.dev/dl/go1.24.6.linux-arm64.tar.gz',
+              expectedChecksum: {
+                algorithm: 'sha256' as const,
+                value: 'c'.repeat(64),
+                evidenceUrl: 'https://go.dev/dl/?mode=json',
+              },
+            },
+            aptPackages: [{ name: 'git', version: '1:2.47.3-0+deb13u1' }],
+          },
+        },
+      ],
+    };
+
+    it('opens a new tool family prefilled from the selected version, without its identity', async () => {
+      const user = userEvent.setup();
+      list.mockResolvedValue([goWithChecksum]);
+
+      render(<ToolsRegistry />);
+      await user.click(await screen.findByRole('button', { name: 'Clone as new tool' }));
+
+      expect(
+        screen.getByRole('heading', { name: 'New tool family from Go SDK 1.24.6' }),
+      ).toBeInTheDocument();
+      expect(screen.getByLabelText('Name')).toHaveValue('Go SDK copy');
+      expect(screen.getByLabelText('Publisher')).toHaveValue('The Go project');
+      expect(screen.getByLabelText('ID')).toHaveValue('');
+      expect(screen.getByLabelText('Description')).toHaveValue('Go toolchain');
+      expect(screen.getByLabelText('Exact version')).toHaveValue('');
+      expect(screen.getByLabelText('Linux ARM64 download URL')).toHaveValue(
+        'https://go.dev/dl/go1.24.6.linux-arm64.tar.gz',
+      );
+      // The copied definition is open to read.
+      expect(screen.getByLabelText('Environment variables')).toHaveValue('GOROOT=${TOOL_ROOT}');
+      expect(screen.getByLabelText('Required apt packages')).toHaveValue('git=1:2.47.3-0+deb13u1');
+      expect(screen.getByLabelText('Version command')).toHaveValue('go version');
+      expect(screen.getByLabelText('Expected output')).toHaveValue('');
+      expect(screen.getByLabelText('Publisher checksum')).toHaveValue('');
+      expect(screen.getByLabelText('Checksum evidence URL')).toHaveValue('');
+    });
+
+    it('creates the clone as a separate tool family with its first version', async () => {
+      const user = userEvent.setup();
+      list.mockResolvedValue([goWithChecksum]);
+      create.mockResolvedValueOnce({
+        ...goTool,
+        toolId: 'go-1-23',
+        name: 'Go SDK 1.23',
+        versions: [],
+      });
+
+      render(<ToolsRegistry />);
+      await user.click(await screen.findByRole('button', { name: 'Clone as new tool' }));
+      const name = screen.getByLabelText('Name');
+      await user.clear(name);
+      await user.type(name, 'Go SDK 1.23');
+      await user.type(screen.getByLabelText('ID'), 'go-1-23');
+      await user.type(screen.getByLabelText('Exact version'), '1.23.12');
+      const url = screen.getByLabelText('Linux ARM64 download URL');
+      await user.clear(url);
+      await user.type(url, 'https://go.dev/dl/go1.23.12.linux-arm64.tar.gz');
+      // The Go preset derives the expected output from the new version.
+      expect(screen.getByLabelText('Expected output')).toHaveValue('go1.23.12');
+      await user.click(screen.getByRole('button', { name: 'Create and start build' }));
+
+      expect(create).toHaveBeenCalledWith({
+        toolId: 'go-1-23',
+        name: 'Go SDK 1.23',
+        description: 'Go toolchain',
+        category: 'language-sdk',
+        publisher: 'The Go project',
+      });
+      expect(createVersion).toHaveBeenCalledWith(
+        'go-1-23',
+        expect.objectContaining({
+          version: '1.23.12',
+          distribution: 'Go',
+          source: { type: 'https', url: 'https://go.dev/dl/go1.23.12.linux-arm64.tar.gz' },
+          environmentVariables: { GOROOT: '${TOOL_ROOT}' },
+          aptPackages: [{ name: 'git', version: '1:2.47.3-0+deb13u1' }],
+          verification: expect.objectContaining({
+            versionCommand: { argv: ['go', 'version'], expected: 'go1.23.12' },
+          }),
+        }),
+      );
+      expect(createVersion).not.toHaveBeenCalledWith('go', expect.anything());
+    });
+  });
+
   describe('x86_64 builds', () => {
     const x86Version = {
       ...publishedVersion,

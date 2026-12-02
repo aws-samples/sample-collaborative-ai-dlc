@@ -25,6 +25,7 @@ vi.mock('../hooks/useGitProviderStatus', () => ({
 }));
 vi.mock('./GitConnectButton', () => ({ GitConnectButton: () => null }));
 const CODECOMMIT_ARN = 'arn:aws:codecommit:eu-west-1:123456789012:widgets';
+const AZURE_REPO = 'azure-devops:acme/Example/widgets';
 // The repo picker is stubbed to a single "select" button. CodeCommit now lists
 // through the generic provider path (no pre-fetched list prop), so the stub
 // returns an ARN id for codecommit and an owner/repo id otherwise.
@@ -44,7 +45,16 @@ vi.mock('./GitRepoSelect', () => ({
         onChange(
           provider === 'codecommit'
             ? [{ fullName: CODECOMMIT_ARN }]
-            : [{ fullName: instance ? `gitlab:${instance}/acme/widgets` : 'acme/widgets' }],
+            : [
+                {
+                  fullName:
+                    provider === 'azure-devops'
+                      ? AZURE_REPO
+                      : instance
+                        ? `gitlab:${instance}/acme/widgets`
+                        : 'acme/widgets',
+                },
+              ],
         )
       }
     >
@@ -68,7 +78,12 @@ vi.mock('../services/workflows', () => ({
     }),
   },
 }));
-vi.mock('../services/trackers', () => ({ trackersService: { addToProject: vi.fn() } }));
+vi.mock('../services/trackers', () => ({
+  trackersService: {
+    addToProject: vi.fn(),
+    getAzureBoardsProjectForRepo: vi.fn(),
+  },
+}));
 vi.mock('../services/gitProvider', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../services/gitProvider')>();
   return {
@@ -170,6 +185,65 @@ describe('CreateProjectModal', () => {
     });
     expect(onCreated).toHaveBeenCalled();
     expect(onClose).toHaveBeenCalled();
+  });
+
+  it('adds Azure Boards by project after source-control delegation', async () => {
+    const boards = { key: 'acme/3995b4a0-f3f1-44fb-ae30-8eea17888710', name: 'acme/Example' };
+    vi.mocked(trackersService.getAzureBoardsProjectForRepo).mockResolvedValue({ boards });
+    const user = userEvent.setup();
+    await renderModal(
+      <CreateProjectModal onClose={vi.fn()} onCreated={vi.fn()} initialProvider="azure-devops" />,
+    );
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    await user.click(screen.getByRole('button', { name: 'select-repo' }));
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    await user.click(await screen.findByRole('checkbox', { name: /Enable Azure Boards issues/ }));
+    await user.click(
+      screen.getByRole('checkbox', {
+        name: /I confirm that this space may use my connected identity/,
+      }),
+    );
+    await user.click(screen.getByRole('button', { name: 'Create Space' }));
+
+    expect(trackersService.getAzureBoardsProjectForRepo).toHaveBeenCalledWith(AZURE_REPO);
+    expect(sourceControlService.bind).toHaveBeenCalledWith('p1', {
+      'azure-devops': { authType: 'azure-devops-oauth', confirmDelegation: true },
+    });
+    expect(trackersService.addToProject).toHaveBeenCalledWith('p1', {
+      provider: 'azure-boards',
+      instance: 'public',
+      externalProjectKey: boards.key,
+    });
+    expect(vi.mocked(sourceControlService.bind).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(trackersService.addToProject).mock.invocationCallOrder[0],
+    );
+  });
+
+  it('sends an optional description, trimmed, and leaves a blank one out', async () => {
+    const user = userEvent.setup();
+    const create = async (description: string) => {
+      const view = render(
+        <CreateProjectModal onClose={() => {}} onCreated={() => {}} initialProvider="github" />,
+      );
+      await act(async () => {});
+      await user.click(screen.getByRole('button', { name: 'Next' }));
+      await user.click(screen.getByRole('button', { name: 'select-repo' }));
+      await user.click(screen.getByRole('button', { name: 'Next' }));
+      const field = await screen.findByLabelText('Description (optional)');
+      expect(field).toHaveAttribute('maxlength', '500');
+      if (description) await user.type(field, description);
+      const createBtn = await screen.findByRole('button', { name: 'Create Space' });
+      await waitFor(() => expect(createBtn).toBeEnabled());
+      await user.click(createBtn);
+      await waitFor(() => expect(projectsService.create).toHaveBeenCalledTimes(1));
+      const input = vi.mocked(projectsService.create).mock.calls[0][0];
+      view.unmount();
+      vi.mocked(projectsService.create).mockClear();
+      return input;
+    };
+
+    expect((await create('  Card payments team  ')).description).toBe('Card payments team');
+    expect((await create('   ')).description).toBeUndefined();
   });
 
   it('shows the requested GitLab hostname even when it is absent from the registry', async () => {

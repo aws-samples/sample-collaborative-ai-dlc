@@ -17,7 +17,10 @@ import { humanizeStageId } from '@/components/intent/documentHelpers';
 import { deriveLaneWaits } from '@/lib/intentRecovery';
 import { completionExplanation } from '@/lib/completionExplanation';
 import { ApiError } from '@/services/api';
-import { PendingQuestionsTabs } from '@/components/intent/PendingQuestionsTabs';
+import {
+  PendingQuestionsTabs,
+  PENDING_GATES_ANCHOR_ID,
+} from '@/components/intent/PendingQuestionsTabs';
 import { IntentPhaseBreadcrumb } from '@/components/layout/IntentPipelineBar';
 import { QuorumEditPanel } from '@/components/intent/QuorumEditPanel';
 import { UnitLaneBoard, isFanoutActive } from '@/components/intent/UnitLaneBoard';
@@ -127,7 +130,6 @@ export default function IntentView() {
     resumeIntent,
     focusOutput,
     stageRows,
-    gateAccess,
     mayControlStage,
     firstNonAutomaticStageId,
     stageNameOf,
@@ -141,7 +143,9 @@ export default function IntentView() {
   const { project } = useProjectCache(projectId ?? null);
   const { readOnly, canManage } = useSpacePermissions();
   const canDelete = canManage ?? project?.userRole === 'owner';
-  const canRepair = canDelete;
+  // Recovery (repair, delivery retry, resume, failed-run retry) is open to
+  // every writer; the server still decides whether anything needs recovering.
+  const canRepair = !readOnly;
 
   const [starting, setStarting] = useState(false);
   const [cancelling, setCancelling] = useState(false);
@@ -168,6 +172,7 @@ export default function IntentView() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [dismissedError, setDismissedError] = useState<string | null>(null);
   const [pinningEnabled, setPinningEnabled] = useState(false);
+  const [revealValidationSignal, setRevealValidationSignal] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -376,14 +381,12 @@ export default function IntentView() {
   }
   const isActive = intent.status === 'RUNNING' || intent.status === 'WAITING';
   const isFailed = intent.status === 'FAILED';
-  const recoveryStageId = isFailed ? (failedStage?.stageId ?? intent.currentStage) : null;
   // The server decides whether a recorded answer still needs its callback
   // re-sent (`resumeAvailable`): the run is live and still parked on that gate,
   // through META for an engine gate or through the asking stage for a question,
   // which covers a unit lane while the intent keeps running.
   const resumeRequired = gates.some((gate) => gate.resumeAvailable === true);
-  const canResume =
-    canDelete || gates.some((gate) => gate.resumeAvailable && gateAccess(gate).access?.decide);
+  const canResume = !readOnly;
   const activeStages = detail.stages.filter((r) =>
     ['RUNNING', 'WAITING_FOR_HUMAN'].includes(r.state),
   );
@@ -488,6 +491,22 @@ export default function IntentView() {
             >
               Autonomous construction
             </Badge>
+          )}
+          {!reviewGateId && pendingGates.some((g) => g.kind === 'validation') && (
+            <button
+              type="button"
+              data-testid="waiting-for-review-badge"
+              className="shrink-0 rounded-full border border-primary/50 bg-primary/10 px-2 py-0.5 text-[10px] font-semibold text-primary"
+              onClick={() => {
+                // Select a validation gate first: with parallel lanes the open tab may be a question.
+                setRevealValidationSignal((n) => n + 1);
+                document
+                  .getElementById(PENDING_GATES_ANCHOR_ID)
+                  ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              }}
+            >
+              Waiting for review
+            </button>
           )}
           {isActive && (
             <span
@@ -800,7 +819,12 @@ export default function IntentView() {
               <Button
                 onClick={handleRecovery}
                 disabled={
-                  readOnly || starting || (!!recoveryStageId && !mayControlStage(recoveryStageId))
+                  readOnly ||
+                  starting ||
+                  // Undoing a human Abort is a decision, not recovery.
+                  (intent.failure?.code === 'section_aborted' &&
+                    !!(failedStage?.stageId ?? intent.currentStage) &&
+                    !mayControlStage(failedStage?.stageId ?? intent.currentStage))
                 }
                 size="sm"
                 variant="outline"
@@ -860,6 +884,7 @@ export default function IntentView() {
             <PendingQuestionsTabs
               gates={pendingGates}
               activeGateId={intent.pendingHumanTaskId}
+              revealValidationSignal={revealValidationSignal}
               gateContext={(gate) => {
                 // stageNameOf falls back to the raw instance id when the stage
                 // row is unknown — no prefix beats an opaque id on the tab.

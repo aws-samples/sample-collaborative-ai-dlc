@@ -859,6 +859,21 @@ describe('gitlab handler', () => {
         });
         expect(ddbMock).toHaveReceivedCommandTimes(UpdateCommand, 1);
       });
+
+      it('preserves bindings when Secrets Manager fails before refresh', async () => {
+        const { refreshBodies } = stubGitLab({});
+        secretsMock.on(GetSecretValueCommand).rejects(new Error('Secrets Manager unavailable'));
+
+        const handler = await loadHandler();
+        const res = await handler(makeEvent('GET', '/gitlab/repos'));
+
+        expect(res.statusCode).toBe(400);
+        expect(secretsMock).toHaveReceivedCommand(GetSecretValueCommand);
+        expect(refreshBodies).toHaveLength(0);
+        expect(ssmMock).toHaveReceivedCommandTimes(PutParameterCommand, 0);
+        expect(ddbMock).toHaveReceivedCommandTimes(QueryCommand, 0);
+        expect(ddbMock).toHaveReceivedCommandTimes(UpdateCommand, 0);
+      });
     });
 
     it('returns 400 when GitLab API returns an error object instead of array', async () => {

@@ -64,6 +64,7 @@ beforeAll(async () => {
   vi.stubEnv('GITHUB_OAUTH_SECRET_NAME', GITHUB_OAUTH_SECRET_NAME);
   vi.stubEnv('GITLAB_OAUTH_SECRET_NAME', GITLAB_OAUTH_SECRET_NAME);
   vi.stubEnv('BITBUCKET_OAUTH_SECRET_NAME', BITBUCKET_OAUTH_SECRET_NAME);
+  vi.stubEnv('AZURE_DEVOPS_OAUTH_SECRET_NAME', 'azure-oauth-test');
   vi.stubEnv('JIRA_REDIRECT_URI', JIRA_REDIRECT_URI);
   vi.stubEnv('JIRA_TOKEN_SSM_PREFIX', 'aidlc/dev/jira-token');
   vi.stubEnv('SOURCE_CONTROL_FUNCTION', 'source-control-test');
@@ -561,6 +562,15 @@ describe('Auth/callback stubs', () => {
 });
 
 describe('GET /projects/{id}/trackers', () => {
+  const discoverBoards = (projectId) =>
+    handler(
+      baseEvent({
+        path: `/projects/${projectId}/trackers`,
+        pathParameters: { projectId },
+        queryStringParameters: { available: 'azure-boards' },
+      }),
+    );
+
   it('lists bindings for the project', async () => {
     const { projectId } = await seedProjectAndBinding();
     const res = await handler({
@@ -579,9 +589,99 @@ describe('GET /projects/{id}/trackers', () => {
       externalProjectKey: 'acme/widgets',
     });
   });
+
+  it('returns available Azure Boards projects from the source-control service for an owner', async () => {
+    const projectId = await seedProjectWithRole('owner');
+    const projects = [{ key: 'acme/3995b4a0-f3f1-44fb-ae30-8eea17888710', name: 'acme/Widgets' }];
+    lambdaMock.on(InvokeCommand).resolves(sourceControlResponse(projects));
+
+    const res = await discoverBoards(projectId);
+
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body)).toEqual(projects);
+    expect(lambdaMock.commandCalls(InvokeCommand)).toHaveLength(1);
+    expect(sourceControlRequest()).toEqual({
+      action: 'operate',
+      projectId,
+      provider: 'azure-devops',
+      operation: 'list-azure-boards-projects',
+      args: {},
+    });
+  });
+
+  it('denies Azure Boards discovery to a member before invoking source control', async () => {
+    const projectId = await seedProjectWithRole('member');
+
+    expect((await discoverBoards(projectId)).statusCode).toBe(403);
+    expect(lambdaMock.commandCalls(InvokeCommand)).toHaveLength(0);
+  });
 });
 
 describe('POST /projects/{id}/trackers', () => {
+  const boardsKey = 'acme/3995b4a0-f3f1-44fb-ae30-8eea17888710';
+  const boardsEvent = (projectId, overrides = {}) => ({
+    httpMethod: 'POST',
+    path: `/projects/${projectId}/trackers`,
+    pathParameters: { projectId },
+    body: JSON.stringify({
+      provider: 'azure-boards',
+      externalProjectKey: boardsKey.toUpperCase(),
+      displayName: 'Client-provided name',
+    }),
+    ...claims(),
+    ...overrides,
+  });
+
+  it('verifies an Azure Boards project through source control and deduplicates the binding', async () => {
+    const projectId = await seedProjectWithRole('owner');
+    lambdaMock.on(InvokeCommand).resolves({
+      Payload: Buffer.from(
+        JSON.stringify({ ok: true, result: { key: boardsKey, name: 'acme/Renamed project' } }),
+      ),
+    });
+    const first = await handler(boardsEvent(projectId));
+    expect(first.statusCode).toBe(201);
+    const binding = JSON.parse(first.body);
+    expect(binding).toMatchObject({
+      externalProjectKey: boardsKey,
+      displayName: 'acme/Renamed project',
+      provider: 'azure-boards',
+    });
+    expect(
+      JSON.parse(Buffer.from(lambdaMock.commandCalls(InvokeCommand)[0].args[0].input.Payload)),
+    ).toEqual({
+      action: 'operate',
+      projectId,
+      provider: 'azure-devops',
+      operation: 'azure-boards-project',
+      args: { projectKey: boardsKey },
+    });
+    const repeat = await handler(boardsEvent(projectId));
+    expect(repeat.statusCode).toBe(200);
+    expect(JSON.parse(repeat.body).id).toBe(binding.id);
+  });
+
+  it('denies members and fails closed when the delegated connection cannot access the Boards project', async () => {
+    const memberProject = await seedProjectWithRole('member');
+    expect((await handler(boardsEvent(memberProject))).statusCode).toBe(403);
+    expect(lambdaMock.commandCalls(InvokeCommand)).toHaveLength(0);
+
+    const projectId = await seedProjectWithRole('owner');
+    for (const [code, status] of [
+      ['BOARDS_PROJECT_MISMATCH', 403],
+      ['BOARDS_DISABLED', 409],
+    ]) {
+      lambdaMock.on(InvokeCommand).resolves({
+        Payload: Buffer.from(JSON.stringify({ ok: false, code })),
+      });
+      const denied = await handler(boardsEvent(projectId));
+      expect(denied.statusCode).toBe(status);
+      expect(JSON.parse(denied.body)).toMatchObject({ code });
+    }
+    const stored = await handler(boardsEvent(projectId, { httpMethod: 'GET' }));
+    expect(JSON.parse(stored.body)).toEqual([]);
+  });
+
   it('creates a github-issues binding for an owner with GitHub connected', async () => {
     const projectId = await seedProjectWithRole('owner');
     const res = await handler({
@@ -1502,6 +1602,13 @@ describe('Jira Cloud — GET /trackers/external-projects/jira-cloud/cloud', () =
 
 describe('GET /trackers/providers — operator OAuth-config status', () => {
   it('reports configured: true for all providers when their secrets are populated', async () => {
+    secretsMock.on(GetSecretValueCommand, { SecretId: 'azure-oauth-test' }).resolves({
+      SecretString: JSON.stringify({
+        client_id: 'app',
+        client_secret: 'fixture',
+        tenant: '11111111-2222-3333-4444-555555555555',
+      }),
+    });
     const res = await handler({
       httpMethod: 'GET',
       path: '/trackers/providers',
@@ -1589,6 +1696,23 @@ describe('PUT /trackers/providers/{provider}/oauth-config — admin secret write
     secretsMock.on(PutSecretValueCommand).resolves({});
   });
 
+  it('validates the Entra tenant before storing the three app credentials', async () => {
+    const save = (tenant) =>
+      handler({
+        httpMethod: 'PUT',
+        path: '/trackers/providers/azure-devops/oauth-config',
+        pathParameters: { provider: 'azure-devops' },
+        body: JSON.stringify({ tenant, clientId: 'app', clientSecret: 'fixture' }),
+        ...adminClaims(),
+      });
+    expect((await save('invalid')).statusCode).toBe(400);
+    expect(secretsMock.commandCalls(PutSecretValueCommand)).toHaveLength(0);
+    const tenant = '11111111-2222-3333-4444-555555555555';
+    expect(JSON.parse((await save(tenant)).body)).toEqual({ success: true });
+    expect(
+      JSON.parse(secretsMock.commandCalls(PutSecretValueCommand)[0].args[0].input.SecretString),
+    ).toEqual({ tenant, client_id: 'app', client_secret: 'fixture' });
+  });
   it('writes the Jira OAuth pair to the Jira secret slot', async () => {
     const res = await handler({
       httpMethod: 'PUT',

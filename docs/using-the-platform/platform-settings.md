@@ -25,12 +25,14 @@ Platform Admins can select the **trash icon** beside a local or SSO account and
 confirm the deletion. The dialog shows the user's spaces when available.
 You cannot delete yourself or a space's last Owner; assign another Owner first.
 
-Deletion removes the account and all space memberships. Existing work and audit
-history remain. For SSO users, also revoke access at the identity provider to
-prevent them from signing in again as a new account.
+Deletion removes the account, all space memberships and any pending access
+requests. Existing work and audit history remain. For SSO users, also revoke
+access at the identity provider to prevent them from signing in again as a new
+account.
 
-Accounts deleted directly in Cognito have their space memberships cleaned up
-after two consecutive hourly checks, normally within one to two hours.
+Accounts deleted directly in Cognito have their space memberships and pending
+access requests cleaned up after two consecutive hourly checks, normally within
+one to two hours.
 
 ### Business roles
 

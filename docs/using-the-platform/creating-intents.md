@@ -25,13 +25,14 @@ You can keep refining the prompt with your teammates on the Compose page.
 
 ### Import from tracker
 
-If the space has one or more trackers bound (GitHub Issues, GitLab Issues, Jira Cloud), a tracker panel appears next to the form. Browse open issues and pick one to seed the intent:
+If the space has one or more trackers bound (GitHub Issues, GitLab Issues, Jira Cloud, Azure Boards), a tracker panel appears next to the form. Browse open issues and pick one to seed the intent:
 
 - The issue title becomes the intent title.
 - The issue body and all comments are imported into the prompt (Jira's rich-text body is converted to Markdown; comments are appended chronologically). For GitHub Issues the first 1,000 comments are read, one page of 100 per request; if a later page fails, the comments already read are kept.
 - Jira attachment references are replaced with their corresponding filenames in
   the original text position when they can be resolved. Unresolved references
-  keep a placeholder.
+  keep a placeholder. Azure Boards images embedded in work item fields also
+  appear by filename in the prompt.
 - A source badge links back to the originating issue, and the link is stored on the intent.
 - After the draft opens, supported issue attachments are imported automatically.
   Imported files appear in the attachment list. **Files from the source issue**
@@ -54,6 +55,7 @@ as **not imported** until retried.
 | GitHub Issues | Uploaded files and images referenced in the description or comments, including older `/files/` URLs from the bound repository; links to another repository's uploads are skipped. Private images use temporary signed URLs from GitHub's rendered issue/comment content when available, including with GitHub App connections. Other files must be accessible with the space's connected credential. |
 | GitLab Issues | Project Markdown uploads (`/uploads/<secret>/<filename>`) in the description or comments, downloaded through the project's authenticated uploads API.                                                                                                                                                                                                                                                |
 | Jira Cloud    | Native issue attachments, including files embedded in the description or comments, using the Jira account delegated to the binding. Jira does not identify the originating comment in its attachment list.                                                                                                                                                                                           |
+| Azure Boards  | Work item attachments and Azure-hosted images embedded in Description, Acceptance Criteria, or Repro Steps. The importer uses the space's Azure DevOps connection to download them.                                                                                                                                                                                                                  |
 
 Links to arbitrary external storage are not downloaded. Links to supported file
 formats outside GitHub's and GitLab's upload locations are shown as skipped;
@@ -212,7 +214,7 @@ The stage grid shows the stages of the selected scope. Deselect stages you don't
 
 ### Output language
 
-The space's [output language](projects.md#agent) is snapshotted onto the draft and can be overridden here with another BCP 47 tag, or cleared for the default behaviour. The choice is collaborative like the scope, applies to agent prose only (artifacts, questions, summaries, review findings — code and commit messages stay in English), and locks when the intent starts. Changing the space setting later does not affect this intent.
+The space's [output language](projects.md#agent) is snapshotted onto the draft and can be overridden here: pick a language from the list, choose **Other** to enter any other BCP 47 tag, or pick **Default (not set)** for the default behaviour. The choice is collaborative like the scope, applies to agent prose only (artifacts, questions, summaries, review findings — code and commit messages stay in English), and locks when the intent starts. Changing the space setting later does not affect this intent.
 
 ### Start the intent
 
@@ -244,6 +246,6 @@ Running intents export their latest completed workflow checkpoint, so work from 
 
 ## The space intent list
 
-The space page lists all intents with live status (Running, Waiting for input, Completed, Failed), created/updated timestamps, and sorting. The global dashboard surfaces each space's latest intent and floats spaces with active work to the top.
+The space page lists all intents with live status (Running, Waiting for input, Completed, Failed), created/updated timestamps, and sorting. **My work** lists the intents that need you across spaces; the **Spaces** dashboard shows each space's work status and active intents.
 
 Space Owners can delete non-running intents from the list; deletion removes the intent's artifacts, process history, and discussions.

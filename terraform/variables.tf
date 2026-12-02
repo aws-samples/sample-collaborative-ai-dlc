@@ -397,6 +397,12 @@ variable "app_domain_aliases" {
   }
 }
 
+variable "cors_allow_localhost" {
+  description = "Include http://localhost:5173 in the CORS allowlist of the API function responses and the artifacts bucket so the frontend dev server (npm run dev) can call a deployed stack. Defaults to true to keep existing deployments unchanged; false is recommended in production, where nothing needs local frontend development."
+  type        = bool
+  default     = true
+}
+
 variable "acm_certificate_arn" {
   description = "ARN of an existing ACM certificate in us-east-1 covering app_domain and app_domain_aliases. Use this when certificates are managed centrally, imported, or issued from a private CA. Leave empty to have Terraform request and DNS-validate one, which requires route53_zone_id."
   type        = string
@@ -467,6 +473,12 @@ variable "auth_certificate_arn" {
     condition     = var.auth_certificate_arn == "" || can(regex("^arn:aws[a-z-]*:acm:us-east-1:[0-9]{12}:certificate/", var.auth_certificate_arn))
     error_message = "auth_certificate_arn must be an ACM certificate ARN in us-east-1 — Cognito custom domains only accept certificates from that region."
   }
+}
+
+variable "enable_native_workspace_storage" {
+  description = "Create the encrypted EFS file system for native intent workspaces and mount it on the core AgentCore runtime at /mnt/aidlc. Every session of that runtime sees the mount, and a mount that fails makes every invocation of the runtime fail. Setting it back to false deletes the file system with every workspace on it, and new sessions of that runtime fail while that apply runs"
+  type        = bool
+  default     = false
 }
 
 variable "enable_instances_compute" {

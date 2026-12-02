@@ -482,6 +482,29 @@ describe('stage attempt ownership transactions', () => {
       ),
     ).toBe(false);
   });
+  it('creates a lane gate under the run check without parking META', async () => {
+    const { ddb, store } = setup();
+    await store.createHumanTask({
+      executionId: 'e1',
+      humanTaskId: 'eg-lane-1',
+      unitSlug: 'billing',
+      orchestratorRunId: 'run1',
+      laneGate: true,
+    });
+    const tx = ddb.send.mock.calls.find(([cmd]) => cmd instanceof TransactWriteCommand)[0].input;
+    expect(tx.TransactItems).toHaveLength(2);
+    expect(tx.TransactItems[0].Put.Item).toMatchObject({
+      humanTaskId: 'eg-lane-1',
+      unitSlug: 'billing',
+      orchestratorRunId: 'run1',
+      laneGate: true,
+    });
+    const meta = tx.TransactItems[1].Update;
+    expect(meta.ConditionExpression).toContain('orchestratorRunId = :ifOrid');
+    expect(meta.ExpressionAttributeValues).toMatchObject({ ':ifOrid': 'run1' });
+    expect(meta.UpdateExpression).not.toContain('#status');
+    expect(meta.UpdateExpression).not.toContain('pendingHumanTaskId');
+  });
   it.each([false, true])(
     'conditions answers on the gate run and stage callback, and returns the committed row (steering: %s)',
     async (withSteering) => {
@@ -891,6 +914,34 @@ describe('createProcessStore', () => {
     const input = ddb.commandCalls(UpdateCommand)[0].args[0].input;
     expect(input.ExpressionAttributeValues[':pt']).toBe('greenfield');
     expect(input.UpdateExpression).toContain('projectType = :pt');
+  });
+
+  it('persists the per-CLI models of a draft and stores an empty map as null', async () => {
+    ddb.on(UpdateCommand).resolves({ Attributes: {} });
+    await store.updateExecution({ executionId: 'e1', cliModels: { claude: 'model-a' } });
+    await store.updateExecution({ executionId: 'e1', cliModels: {} });
+    await store.updateExecution({ executionId: 'e1', cliModels: null });
+    const inputs = ddb.commandCalls(UpdateCommand).map((call) => call.args[0].input);
+    expect(inputs.map((input) => input.ExpressionAttributeValues[':clm'])).toEqual([
+      { claude: 'model-a' },
+      null,
+      null,
+    ]);
+    for (const input of inputs) {
+      expect(input.UpdateExpression).toContain('cliModels = :clm');
+      // A change of the models is a draft edit: it moves the revision a
+      // browser's save is checked against, with or without a precondition.
+      expect(input.UpdateExpression).toContain(
+        'draftRevision = if_not_exists(draftRevision, :draftZero) + :draftOne',
+      );
+    }
+    await store.updateExecution({ executionId: 'e1', cliModels: null, ifDraftRevision: 4 });
+    const guarded = ddb.commandCalls(UpdateCommand).at(-1).args[0].input;
+    expect(guarded.UpdateExpression).toContain('draftRevision = :nextDraftRevision');
+    expect(guarded.ExpressionAttributeValues[':nextDraftRevision']).toBe(5);
+    await expect(
+      store.updateExecution({ executionId: 'e1', cliModels: ['model-a'] }),
+    ).rejects.toThrow('cliModels must be a {cli: model} object or null');
   });
 
   it('removes the sparse active projection on a terminal execution state', async () => {
@@ -3233,5 +3284,98 @@ describe('createProcessStore — clearing the resume marker of one gate', () => 
     const input = ddb.commandCalls(UpdateCommand)[0].args[0].input;
     expect(input.ConditionExpression).toContain('resumeRequired.humanTaskId = :ifRrh');
     expect(input.ExpressionAttributeValues[':ifRrh']).toBe('h1');
+  });
+});
+
+describe('createProcessStore — missing execution id', () => {
+  const ddb = mockClient(DynamoDBDocumentClient);
+  let store;
+  const writes = () =>
+    [PutCommand, UpdateCommand, TransactWriteCommand, BatchWriteCommand].flatMap((command) =>
+      ddb.commandCalls(command),
+    );
+  beforeEach(() => {
+    ddb.reset();
+    ddb.on(TransactWriteCommand).resolves({});
+    ddb.on(UpdateCommand).resolves({ Attributes: {} });
+    ddb.on(PutCommand).resolves({});
+    ddb.on(GetCommand).resolves({});
+    ddb.on(QueryCommand).resolves({ Items: [] });
+    ddb.on(BatchWriteCommand).resolves({});
+    store = createProcessStore({ ddb, tableName: 'v2-proc', clock: () => 'T' });
+  });
+
+  const meta = (executionId) => ({
+    executionId,
+    projectId: 'p1',
+    intentId: 'i1',
+    status: 'CREATED',
+    workflowId: 'w',
+    workflowVersion: 1,
+  });
+  const missing = [undefined, null, '', ' ', 'undefined', 'null'];
+
+  it.each(missing)('createExecution refuses the id %j and writes nothing', async (executionId) => {
+    await expect(store.createExecution(meta(executionId))).rejects.toMatchObject({
+      name: 'InvalidExecutionIdError',
+      statusCode: 400,
+    });
+    expect(writes()).toHaveLength(0);
+  });
+
+  it.each(missing)('updateExecution refuses the id %j and writes nothing', async (executionId) => {
+    await expect(store.updateExecution({ executionId, status: 'RUNNING' })).rejects.toMatchObject({
+      name: 'InvalidExecutionIdError',
+    });
+    expect(writes()).toHaveLength(0);
+  });
+
+  it.each(missing)('appendEvent refuses the id %j and writes nothing', async (executionId) => {
+    await expect(
+      store.appendEvent({ executionId, type: 'STAGE_STARTED', actor: 'system', summary: 's' }),
+    ).rejects.toMatchObject({ name: 'InvalidExecutionIdError' });
+    expect(writes()).toHaveLength(0);
+  });
+
+  it.each(missing)(
+    'updateStageState refuses the id %j in its transaction and writes nothing',
+    async (executionId) => {
+      ddb.on(GetCommand).resolves({ Item: { projectId: 'p1', startedAt: 'T' } });
+      await expect(
+        store.updateStageState({
+          executionId,
+          stageInstanceId: 's1',
+          state: 'FAILED',
+          ownership: { orchestratorRunId: 'run1', stageCallbackId: 'cb1', stageInstanceId: 's1' },
+        }),
+      ).rejects.toMatchObject({ name: 'InvalidExecutionIdError' });
+      expect(writes()).toHaveLength(0);
+    },
+  );
+
+  it('still writes a real execution id', async () => {
+    await store.createExecution(meta('e1'));
+    expect(ddb.commandCalls(TransactWriteCommand)).toHaveLength(1);
+  });
+
+  it('does not block reads for an unknown id', async () => {
+    await expect(store.getExecution(undefined)).resolves.toBeNull();
+    expect(ddb.commandCalls(GetCommand)).toHaveLength(1);
+  });
+
+  it('lets deleteExecution clean up an orphan partition', async () => {
+    ddb.on(QueryCommand).resolves({
+      Items: [
+        { pk: 'EXEC#undefined', sk: 'META' },
+        { pk: 'EXEC#undefined', sk: 'EVENT#T#e1' },
+      ],
+    });
+    await store.deleteExecution('undefined');
+    const deleted = ddb
+      .commandCalls(BatchWriteCommand)
+      .flatMap((call) => Object.values(call.args[0].input.RequestItems).flat());
+    expect(deleted).toEqual([
+      { DeleteRequest: { Key: { pk: 'EXEC#undefined', sk: 'EVENT#T#e1' } } },
+    ]);
   });
 });

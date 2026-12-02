@@ -62,6 +62,7 @@ import { createProcessStore } from '../shared/v2-process-store.js';
 import { eventTypeOf } from '../shared/v2-process-keys.js';
 import { loadExecutionPlan } from '../shared/v2-workflow-plan.js';
 import { intentMethodologyOptions, planProjectionOptions } from '../shared/intent-methodology.js';
+import { isNativeExecution } from '../shared/native-execution.js';
 import {
   planSegments,
   stageInstanceId as planStageInstanceId,
@@ -656,6 +657,8 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
     // steps (section.js waitForIntegrationTurn).
     // unusedBranchCleanup: the run ends with a branch-cleanup step; older
     // histories have none and replay without it.
+    // laneFailurePolicy 'ask': a failed lane stage asks at once whether to retry
+    // it; older histories have none and keep halting (section.js runLaneBody).
     return loaded
       ? {
           ...loaded,
@@ -664,10 +667,21 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
           autonomousLoopBackVersion: 1,
           deliveryPolicyVersion: 1,
           ...(typeof deleteUnusedBranches === 'function' ? { unusedBranchCleanup: true } : {}),
+          laneFailurePolicy: 'ask',
         }
       : null;
   });
   if (!meta) return { ok: false, reason: 'execution_not_found' };
+  // A native intent is not run by this stage engine, and the intents API
+  // refuses to start one. Fail closed if one arrives anyway: before the run is
+  // claimed, the workspace is initialized or a stage plan is loaded, and
+  // without writing to the execution.
+  if (isNativeExecution(meta)) {
+    logger.error('refusing to run a native execution on the stage engine', {
+      status: meta.status,
+    });
+    return { ok: false, reason: 'native_engine_unsupported' };
+  }
   const runtimeTarget = resolveRuntimeTarget(meta, RUNTIME_ARN());
   const stopIntentSession = (sessionId) => stopSession(sessionId, runtimeTarget);
 
@@ -1255,6 +1269,8 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
     //   cloneInputs  — branch inputs (a lane's unit branch, or the intent's)
     //   suffix       — durable-identity suffix for halt-and-ask / validation rounds
     //   initialResumeFrom — answered gate id to inject into the first attempt
+    //   retry        — the failure and guidance a lane retry hands the first
+    //                  attempt (section.js askLaneRetry; run-stage `retry`)
     // Every durable identity (callback names, step names) carries the unit
     // dimension + suffix so lanes and rounds never collide. Outcomes (the
     // caller owns terminal META writes + lane bookkeeping):
@@ -1270,6 +1286,7 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
         cloneInputs: stageCloneInputs = cloneInputs,
         suffix = '',
         initialResumeFrom = null,
+        retry = null,
         reviewFeedback = null,
         validationRound = 0,
         validationGateId = null,
@@ -1328,6 +1345,7 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
       let result = await runStage(ctxArg, invokeIntentRuntime, {
         ...stageOpts,
         resumeFrom: initialResumeFrom,
+        ...(retry ? { retry } : {}),
       });
 
       // Park loop (D3): the stage may open more than one gate across resumes. Each
@@ -1586,6 +1604,7 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
       runId: null, // stamped below once minted
       completionPolicyVersion: meta.completionPolicyVersion ?? 0,
       laneWaitPolicyVersion: meta.laneWaitPolicyVersion ?? 0,
+      laneFailurePolicy: meta.laneFailurePolicy === 'ask' ? 'ask' : 'halt',
       intentBranch: meta.branch,
       cloneBase: {
         repos: meta.repos ?? [],
@@ -3388,6 +3407,7 @@ const runStage = async (
     sessionId,
     cloneInputs,
     resumeFrom,
+    retry = null,
     reviewFeedback = null,
     validationRound = 0,
     validationGateId = null,
@@ -3552,6 +3572,7 @@ const runStage = async (
           // changes; naming the validation gate is what keeps the personas on the
           // real feedback.
           ...(stage.policy && validationRound && validationGateId ? { validationGateId } : {}),
+          ...(retry ? { retry } : {}),
           reviewFeedback: reviewFeedback
             ? {
                 batchId: reviewFeedback.batchId ?? null,

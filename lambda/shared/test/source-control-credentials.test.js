@@ -22,6 +22,7 @@ import {
   missingScopes,
   parseScopes,
   verifyCodeCommitRoleBinding,
+  verifyOAuthBinding,
   verifyGitHubAppBinding,
   resolveBindingCredential,
 } from '../source-control-credentials.js';
@@ -49,6 +50,84 @@ describe('source-control credential validation', () => {
   it('requires GitLab api and read_user scopes', () => {
     expect(missingScopes({ scope: 'api' }, 'gitlab')).toEqual(['read_user']);
     expect(missingScopes({ scope: 'api read_user' }, 'gitlab')).toEqual([]);
+  });
+});
+
+describe('Azure Repos space delegation', () => {
+  const provider = 'azure-devops';
+  const repo = 'azure-devops:example/team/app';
+  const scope = '499b84ac-1321-427f-aa17-267ca6975798/vso.code_write vso.profile vso.work_write';
+  const input = {
+    ddb: {},
+    ssm: {},
+    secrets: {},
+    userId: 'owner',
+    provider,
+    repo,
+    confirmDelegation: true,
+  };
+  const identity = { login: 'user', authorName: 'Developer', authorEmail: 'dev@example.org' };
+  beforeEach(async () => {
+    const adapter = (await vi.importActual('../git-providers.js')).getProvider(provider);
+    getProvider.mockReturnValue({
+      ...adapter,
+      getRepositoryAccess: vi.fn().mockResolvedValue({ canRead: true, canWrite: true }),
+      getAuthenticatedUser: vi.fn().mockResolvedValue(identity),
+    });
+    getGitConnection.mockResolvedValue({
+      parameterName: '/test/dev/git-token/owner/azure-devops',
+      scope,
+    });
+    ensureFreshGitToken.mockResolvedValue('test-access');
+  });
+  it('resolves a verified delegated identity for Git and refreshes on rejection', async () => {
+    const binding = await verifyOAuthBinding(input);
+    expect(binding).toMatchObject({
+      authType: 'azure-devops-oauth',
+      actorName: 'Developer',
+      capabilities: { repositoryWrite: true, issues: 'none' },
+    });
+    const credential = await resolveBindingCredential({
+      ddb: input.ddb,
+      ssm: input.ssm,
+      secrets: input.secrets,
+      binding: {
+        status: 'active',
+        repo,
+        provider,
+        authType: binding.authType,
+        credentialRef: binding.credentialRef,
+        connectionUserId: binding.connectionUserId,
+        actorLogin: binding.actorLogin,
+        actorName: binding.actorName,
+        actorEmail: binding.actorEmail,
+      },
+    });
+    expect(credential).toMatchObject({
+      token: 'test-access',
+      username: 'x-access-token',
+      actor: identity.login,
+      committer: { name: identity.authorName, email: identity.authorEmail },
+    });
+    await credential.refresh();
+    expect(ensureFreshGitToken).toHaveBeenLastCalledWith(
+      expect.objectContaining({ staleToken: 'test-access', gitProvider: provider }),
+    );
+  });
+  it('rejects scope from another resource, unconfirmed delegation and read-only access', async () => {
+    expect(
+      missingScopes(
+        { scope: scope.replace('499b84ac-1321-427f-aa17-267ca6975798', 'another-resource') },
+        provider,
+      ),
+    ).toEqual(['vso.code_write']);
+    await expect(verifyOAuthBinding({ ...input, confirmDelegation: false })).rejects.toMatchObject({
+      code: 'DELEGATION_CONFIRMATION_REQUIRED',
+    });
+    getProvider().getRepositoryAccess.mockResolvedValue({ canRead: true, canWrite: false });
+    await expect(verifyOAuthBinding(input)).rejects.toMatchObject({
+      code: 'INSUFFICIENT_REPOSITORY_ACCESS',
+    });
   });
 });
 
