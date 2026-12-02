@@ -1459,6 +1459,48 @@ describe('POST /projects/{id}/intents', () => {
     expect(JSON.parse(res.body).branch).toBe('custom/my-branch');
   });
 
+  it.each([
+    ['an option-shaped name', { branch: '--detach' }],
+    ['a short option', { branch: '-f' }],
+    ['an option with a value', { branch: '--pathspec-from-file=/dev/./null' }],
+    ['revision syntax', { branch: 'main@{upstream}' }],
+    ['a range', { branch: 'main..dev' }],
+    ['HEAD', { branch: 'HEAD' }],
+    ['a full ref spelling', { branch: 'refs/heads/main' }],
+    ['a unit-lane separator', { branch: 'feature--s1-unit-auth' }],
+    ['a trailing separator', { branch: 'feature-' }],
+    ['a lock suffix', { branch: 'feature.lock' }],
+    ['a leading slash', { branch: '/feature' }],
+    ['an empty path component', { branch: 'team//feature' }],
+    ['a leading dot', { branch: '.feature' }],
+    ['a component with a leading dot', { branch: 'team/.feature' }],
+    ['a component with a lock suffix', { branch: 'team/feature.lock/x' }],
+    ['whitespace', { branch: 'my branch' }],
+    ['a non-ASCII name', { branch: 'feature/ação' }],
+    ['an over-long name', { branch: `b${'x'.repeat(200)}` }],
+    ['a non-string', { branch: 42 }],
+    ['an option-shaped base', { baseBranch: '--detach' }],
+    ['a non-string base', { baseBranch: ['main'] }],
+    ['an option-shaped per-repo base', { baseBranches: { 'owner/repo': '-f' } }],
+    ['revision syntax as per-repo base', { baseBranches: { 'owner/repo': 'main@{1}' } }],
+    ['a non-ASCII per-repo base', { baseBranches: { 'owner/repo': 'feature/ação' } }],
+  ])('rejects %s before writing the intent', async (_label, override) => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const res = await createIntent(sub, projectId, {
+      title: 'Whatever',
+      prompt: 'Build X',
+      scope: 'feature',
+      ...override,
+    });
+    expect(res.statusCode).toBe(400);
+    expect(JSON.parse(res.body).error).toMatch(/not a valid branch name/);
+    const written = [...procStore.values()].filter(
+      (row) => row?.sk === 'META' && row.projectId === projectId,
+    );
+    expect(written).toHaveLength(0);
+  });
+
   it('defaults baseBranch/baseBranches to null (never hardcodes "main") when the caller omits them', async () => {
     const sub = `u-${randomUUID()}`;
     const projectId = await seedV2Project(sub);

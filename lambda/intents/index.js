@@ -2,6 +2,7 @@ import { readSpaceStageRoleEnforcement } from '../shared/stage-role-enforcement.
 import { spacePermissions, VIEWER_DENIED } from '../shared/space-permissions.js';
 import { reconcileYjsDeletion } from '../shared/yjs-revocation.js';
 import { validateSparseCheckout } from '../shared/sparse-checkout.js';
+import { isSafeRef } from '../shared/repo-validation.js';
 import { mergedUnitPrDelivered } from '../shared/unit-pr-delivery.js';
 import gremlin from 'gremlin';
 import { PartitionStrategy } from 'gremlin/lib/process/traversal-strategy.js';
@@ -624,9 +625,42 @@ const validateBaseBranches = (input, repos) => {
     if (typeof branchName !== 'string' || !branchName.trim()) {
       return { error: `baseBranches.${repoUrl} must be a non-empty branch name` };
     }
+    if (!isSafeRef(branchName.trim())) {
+      return { error: `baseBranches.${repoUrl} is not a valid branch name` };
+    }
     out[repoUrl] = branchName.trim();
   }
   return { value: Object.keys(out).length ? out : null };
+};
+
+// A caller-chosen working branch reaches the engine's git commands as an
+// argument and a refspec, so only a plain branch name is accepted: no
+// option-shaped value or revision syntax (isSafeRef), no `HEAD` or `refs/`
+// spelling, and no `--` or trailing separator, which would collide with the
+// unit-lane branches `<branch>--s<k>-unit-<slug>`. The path rules of
+// `git check-ref-format` also apply, so a name git would refuse fails here
+// with 400 instead of at start: no empty component (leading `/`, `//`), and
+// no component that starts with `.` or ends with `.lock`.
+const isSafeIntentBranch = (value) =>
+  isSafeRef(value) &&
+  value !== 'HEAD' &&
+  !value.startsWith('refs/') &&
+  !value.includes('--') &&
+  !/[-./]$/.test(value) &&
+  value.split('/').every((part) => part !== '' && !part.startsWith('.') && !part.endsWith('.lock'));
+
+// The 400 body for a create request whose working branch or single base
+// branch is not usable, or null. The create path calls it before anything is
+// written; per-repository bases are checked by
+// validateBaseBranches.
+const newIntentBranchError = (data) => {
+  if (data.baseBranch && !isSafeRef(data.baseBranch)) {
+    return { error: 'baseBranch is not a valid branch name' };
+  }
+  if (data.branch && !isSafeIntentBranch(data.branch)) {
+    return { error: 'branch is not a valid branch name' };
+  }
+  return null;
 };
 
 const getConnection = async () => {
@@ -7574,6 +7608,8 @@ const handleCreateIntent = async ({ event, body, projectId, sub, g, response, ro
   if (baseBranchesError) {
     return response(400, { error: baseBranchesError });
   }
+  const branchError = newIntentBranchError(data);
+  if (branchError) return response(400, branchError);
   const { value: sparseCheckout, error: sparseCheckoutError } = validateSparseCheckout(
     data.sparseCheckout,
     cfg.repos,
