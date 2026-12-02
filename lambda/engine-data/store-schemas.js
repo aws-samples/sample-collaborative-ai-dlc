@@ -4,10 +4,17 @@
 // Each op lists its positional arguments, which of them name the execution, and
 // which stage ids address a STAGE# row the call reads or writes. Unknown object
 // keys are dropped (zod's default), so a field the store would act on but the
-// runtime never sends cannot be smuggled through. `updateExecution` is the one
-// strict schema: it can rewrite META, so it accepts only what the runtime sends.
+// runtime never sends cannot be smuggled through. `updateExecution` and
+// `recordNativeWorkspace` are the strict schemas: they write META, so they
+// accept only what the runtime sends.
 import { z } from 'zod';
-import { EXECUTION_STATUS, RECEIPT_KINDS, STAGE_STATE } from '../shared/v2-process-keys.js';
+import {
+  EXECUTION_STATUS,
+  RECEIPT_KINDS,
+  STAGE_STATE,
+  isNativeExecution,
+} from '../shared/v2-process-keys.js';
+import { GIT_OBJECT_ID } from '../shared/v2-process-store.js';
 import { customRuleDescriptor } from './blob-schemas.js';
 
 const id = z.string().min(1);
@@ -89,6 +96,28 @@ const unlistedCustomRuleRef = ([checkpoint], meta, grant) => {
   return null;
 };
 
+// The start commits of a native workspace, under the store's own rules: each
+// repository once, with a full commit id or null.
+const nativeWorkspaceRepos = z
+  .array(z.strictObject({ repo: id, startCommit: z.string().regex(GIT_OBJECT_ID).nullable() }))
+  .min(1)
+  .refine((repos) => new Set(repos.map(({ repo }) => repo)).size === repos.length);
+// Only a native execution has the record, and it names exactly the execution's
+// repositories: a runtime can neither record a commit for a repository the
+// execution does not have nor leave one out. META lists a repository as its id
+// or as an object with a `url`.
+const otherThanExecutionRepos = ([{ repos }], meta) => {
+  if (!isNativeExecution(meta)) return 'scope_mismatch';
+  const owned = new Set(
+    (Array.isArray(meta.repos) ? meta.repos : []).map((repo) =>
+      typeof repo === 'string' ? repo : repo?.url,
+    ),
+  );
+  return repos.length === owned.size && repos.every(({ repo }) => owned.has(repo))
+    ? null
+    : 'scope_mismatch';
+};
+
 export const STORE_OPS = Object.freeze({
   appendEvent: op({
     args: [
@@ -148,6 +177,13 @@ export const STORE_OPS = Object.freeze({
     ],
     executionId: inputExecution,
     stageIds: (args) => ownedStage(args[0]),
+  }),
+  // Written once by the runtime that prepared a native intent's workspace; the
+  // store refuses a second record.
+  recordNativeWorkspace: op({
+    args: [z.strictObject({ executionId: id, repos: nativeWorkspaceRepos })],
+    executionId: inputExecution,
+    checkMeta: otherThanExecutionRepos,
   }),
   recordMetric: op({
     args: [

@@ -14,7 +14,9 @@
 //      (consistent read) must belong to the grant's project and intent and,
 //      for a stage grant, still name the grant's run;
 //   4. ops whose arguments must agree with META are checked against it
-//      (a workflow checkpoint may only pin the custom rules META lists);
+//      (a workflow checkpoint may only pin the custom rules META lists; a
+//      native workspace record names exactly the repositories of a native
+//      execution);
 //   5. every stage id that addresses a STAGE# row must resolve to a row of that
 //      execution;
 //   6. a stage grant reads the whole execution (prior stages' rows, receipts,
@@ -27,8 +29,8 @@
 //      grant's unit and section and no stage.
 // Under runtime_mcp_credentials = gateway_only, every response that carries the
 // META row (getExecution, getExecutionRecords' `meta`, and the META that
-// createExecution and updateExecution return) omits the stored direct MCP
-// configuration; the record itself is untouched.
+// createExecution, updateExecution and recordNativeWorkspace return) omits the
+// stored direct MCP configuration; the record itself is untouched.
 // There is deliberately no execution/stage status gate: a grant may keep
 // acting on its own execution, never outside it. The real store method then
 // runs unchanged (its CAS and transaction-conflict retries stay server-side),
@@ -84,8 +86,8 @@ export const STORE_READ_METHODS = Object.freeze([
   'getReceipt',
 ]);
 // The writes run-stage (and the ensemble runner it drives) makes. Everything
-// else (unit plans, compose, checkpoints, Quorum edits, execution seeding) is
-// execution-grant work.
+// else (unit plans, compose, checkpoints, Quorum edits, execution seeding, the
+// native workspace record) is execution-grant work.
 export const STAGE_WRITE_METHODS = Object.freeze([
   'appendEvent',
   'appendOutput',
@@ -154,6 +156,7 @@ const META_RESULTS = Object.freeze({
   getExecution: withoutDirectMcpConfig,
   createExecution: withoutDirectMcpConfig,
   updateExecution: withoutDirectMcpConfig,
+  recordNativeWorkspace: withoutDirectMcpConfig,
   getExecutionRecords: (records) =>
     records && typeof records === 'object'
       ? { ...records, meta: withoutDirectMcpConfig(records.meta) }

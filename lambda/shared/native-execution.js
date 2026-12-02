@@ -11,8 +11,10 @@
 // created with, and an existing native intent stays readable while the flag is
 // off.
 import { GetParameterCommand } from '@aws-sdk/client-ssm';
+import { NATIVE_ENGINE, isNativeExecution } from './v2-process-keys.js';
 
-export const NATIVE_ENGINE = 'native';
+// Defined with the execution row, so that code without the SSM client can ask.
+export { NATIVE_ENGINE, isNativeExecution };
 
 export const nativeExecutionParameterName = (prefix) => `${prefix}/native-execution`;
 
@@ -47,8 +49,6 @@ export const normalizeEngine = (value) => {
     },
   };
 };
-
-export const isNativeExecution = (meta) => meta?.engine === NATIVE_ENGINE;
 
 // Inputs that select or shape the platform's stage plan. A native intent has
 // no workflow, scope, release or stage plan of its own, so the intents API
