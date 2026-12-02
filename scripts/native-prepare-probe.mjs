@@ -6,7 +6,8 @@
 //   1 the storage check that prepare makes first
 //   2 a first run: the workspace directory and a clone, behind the cover
 //   3 what the workspace holds afterwards
-//   4 engine Git on that checkout, which runs in the sandbox there
+//   4 engine Git on that checkout, which runs in the sandbox there, and the
+//     setting of the parallel checkout that it reads from the checkout
 //   5 a second run, which has to keep what the intent did since
 //
 // Before PR 11 no intent can reach the command: its callback needs a durable
@@ -110,6 +111,15 @@ try {
     say('stderr', status.stderr.slice(-600));
   }
   expect('Git answers, and the checkout is clean', status.exitCode === 0 && status.stdout === '');
+  // The first run left the setting of the parallel checkout in the checkout.
+  const workers = await withWorkspaceScope(ids, () =>
+    runGitCommand('git', ['config', '--get', 'checkout.workers'], {
+      cwd: checkout,
+      captureOutput: true,
+    }),
+  );
+  say('checkout.workers', workers.stdout.trim());
+  expect('Git reads the parallel checkout setting there', workers.stdout.trim() === '8');
 
   console.log('== 5 second run');
   await writeFile(join(checkout, 'local-work.txt'), 'local');

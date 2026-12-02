@@ -513,21 +513,36 @@ const prepareCase = async ({ intentId }) => {
 
     // Engine Git on a checkout that is recorded runs in the sandbox. It sees
     // the work tree as it is: the sandbox adds no file to it.
-    const status = () =>
+    const api = join(workspace, 'acme', 'api');
+    const sandboxedGit = (args, env) =>
       withWorkspaceScope({ projectId: 'p1', intentId }, () =>
-        runGitCommand('git', ['status', '--porcelain'], {
-          cwd: join(workspace, 'acme', 'api'),
-          captureOutput: true,
-        }),
+        runGitCommand('git', args, { cwd: api, captureOutput: true, env }),
       );
+    const status = () => sandboxedGit(['status', '--porcelain']);
     assert.deepEqual(await status().then(({ exitCode, stdout }) => [exitCode, stdout]), [0, '']);
 
+    // Prepare left the setting of the parallel checkout in the checkout, and
+    // Git in the sandbox works by it: it writes a work tree with its workers.
+    assert.equal((await sandboxedGit(['config', '--get', 'checkout.workers'])).stdout, '8\n');
+    await rm(join(api, 'many'), { recursive: true });
+    const trace = join(workspace, 'git-trace.log');
+    const restored = await sandboxedGit(['checkout', '--', 'many'], { GIT_TRACE: trace });
+    assert.equal(restored.exitCode, 0, restored.stderr);
+    assert.equal(
+      (await readFile(trace, 'utf8')).match(/run_command: git checkout--worker/g)?.length,
+      8,
+      'sandboxed Git did not start the workers of the parallel checkout',
+    );
+    await rm(trace);
+    assert.equal((await readdir(join(api, 'many'))).length, MANY_FILES);
+    assert.equal((await status()).stdout, '');
+
     // A second run keeps what the intent did since.
-    await writeFile(join(workspace, 'acme', 'api', 'local-work.txt'), 'local');
+    await writeFile(join(api, 'local-work.txt'), 'local');
     assert.equal((await status()).stdout, '?? local-work.txt\n');
     const second = await prepare();
     assert.deepEqual(second, { ...first, reused: true }, JSON.stringify(second));
-    assert.equal(await readFile(join(workspace, 'acme', 'api', 'local-work.txt'), 'utf8'), 'local');
+    assert.equal(await readFile(join(api, 'local-work.txt'), 'utf8'), 'local');
     return took;
   } finally {
     await server.close();

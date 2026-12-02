@@ -116,12 +116,15 @@ describe('nativePrepare', () => {
   // Git asked about a fresh checkout: which branch it is on, and the tip of
   // the intent branch. A tip is a commit, nothing for a branch without one, or
   // an answer that is none (`{ code }`). `on` names the branch per checkout.
-  const fakeGit = (tips = heads, on = {}) =>
+  // Told to keep a setting in the checkout, it does, unless `config` says
+  // otherwise for that checkout.
+  const fakeGit = (tips = heads, on = {}, config = {}) =>
     vi.fn(async (_command, args, { cwd }) => {
       const repo = path.relative(workspace, cwd);
       if (args[0] === 'symbolic-ref') {
         return { code: 0, stdout: `${on[repo] ?? 'refs/heads/aidlc/add-search'}\n`, stderr: '' };
       }
+      if (args[0] === 'config') return { code: 0, stdout: '', stderr: '', ...config[repo] };
       const answer = tips[repo];
       if (answer && typeof answer === 'object') return { stdout: '', stderr: '', ...answer };
       return { code: 0, stdout: answer ? `${answer}\n` : '', stderr: '' };
@@ -355,6 +358,7 @@ describe('nativePrepare', () => {
         ['checkout', '-b', 'aidlc/add-search', 'origin/develop'],
         ['symbolic-ref', '--quiet', 'HEAD'],
         ['for-each-ref', '--format=%(objectname)', 'refs/heads/aidlc/add-search'],
+        ['config', '--local', 'checkout.workers', '8'],
       ]);
       for (const { command, args, options } of launches) {
         expect(command).toBe('/usr/bin/bwrap');
@@ -366,7 +370,7 @@ describe('nativePrepare', () => {
       // Only the clone holds the credential, and it runs in no checkout.
       expect(launches.map(({ options }) => options.env.AIDLC_GIT_PASSWORD)).toEqual([
         'fixture-credential',
-        ...Array(5).fill(undefined),
+        ...Array(6).fill(undefined),
       ]);
       expect(launches[0].options.cwd).toBeUndefined();
       expect(launches.slice(1).every(({ options }) => options.cwd === checkout)).toBe(true);
@@ -376,6 +380,8 @@ describe('nativePrepare', () => {
       );
       expect(writers).toHaveLength(3);
       for (const { args } of writers) expect(args).toContain('checkout.workers=8');
+      // And the checkout keeps the setting, for Git that runs there later.
+      expect(launches.at(-1).git[0]).toBe('config');
     });
 
     it('records the commit each repository starts on, once', async () => {
@@ -396,6 +402,7 @@ describe('nativePrepare', () => {
           [
             ['symbolic-ref', '--quiet', 'HEAD'],
             ['for-each-ref', '--format=%(objectname)', 'refs/heads/aidlc/add-search'],
+            ['config', '--local', 'checkout.workers', '8'],
           ].map((args) => ['git', args, { cwd: path.join(workspace, repo), captureOutput: true }]),
         ),
       );
@@ -496,6 +503,21 @@ describe('nativePrepare', () => {
         ok: false,
         reason: 'checkout_failed',
         detail: expect.stringContaining('acme/web'),
+      });
+      expect(deps.store.recordNativeWorkspace).not.toHaveBeenCalled();
+    });
+
+    // A recorded workspace is not touched again, so the setting of the
+    // parallel checkout is in every checkout before the record is written.
+    it('fails when the parallel checkout setting cannot be kept in a checkout', async () => {
+      const deps = depsFor(nativeMeta(), {
+        enterScope: (_ids, operation) => operation(),
+        git: fakeGit(heads, {}, { 'acme/web': { code: 1 } }),
+      });
+      expect(await nativePrepare(ids, deps)).toEqual({
+        ok: false,
+        reason: 'checkout_failed',
+        detail: 'could not write the Git configuration of acme/web',
       });
       expect(deps.store.recordNativeWorkspace).not.toHaveBeenCalled();
     });
@@ -809,6 +831,8 @@ describe.skipIf(!existsSync(gitHttpBackend))('nativePrepare with real Git', () =
       expect(git(['status', '--porcelain'], checkout)).toBe('');
       // The remote is the provider's URL, without a credential.
       expect(git(['remote', 'get-url', 'origin'], checkout)).toBe(`${server.url}/${repo}.git`);
+      // Git that runs in the checkout later writes a work tree with workers.
+      expect(git(['config', '--local', '--get', 'checkout.workers'], checkout)).toBe('8');
     }
     expect(await readFile(path.join(workspace, 'acme', 'api', 'README.md'), 'utf8')).toBe(
       'acme/api develop\n',

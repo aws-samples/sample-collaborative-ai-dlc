@@ -517,7 +517,9 @@ the starter configuration. The fixture also checks:
   below `<owner>/<repo>/` on the intent branch, the start commits are recorded,
   the attachments are in place, and no file of the workspace holds the credential.
   Engine Git on the prepared checkout runs in the sandbox and sees the work tree
-  as it is. A second run keeps local work;
+  as it is. It reads the parallel checkout setting that prepare left in the
+  checkout, and writes 150 removed files back with eight workers. A second run
+  keeps local work;
 - that a scope is refused for an unsafe id and for a workspace path that is a link.
 
 Docker cannot provide an NFS mount, so the deny of the local port of an NFS mount

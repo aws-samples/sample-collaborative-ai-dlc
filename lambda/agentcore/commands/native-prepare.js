@@ -52,7 +52,12 @@ const STORAGE_CHECK_TIMEOUT_MS = 5000;
 // files took 37 seconds that way in dev, and 12 seconds with eight workers
 // (T50 of the native execution plan). The workers wait for the storage, so
 // their number does not follow the two processors of the runtime.
-const PARALLEL_CHECKOUT_ARGS = Object.freeze(['-c', 'checkout.workers=8']);
+//
+// The clone gets the setting on its command line. Each checkout then gets it
+// in its configuration, for Git that runs there later, of the engine and of a
+// turn.
+const CHECKOUT_WORKERS = Object.freeze(['checkout.workers', '8']);
+const PARALLEL_CHECKOUT_ARGS = Object.freeze(['-c', CHECKOUT_WORKERS.join('=')]);
 const withParallelCheckout = (runner) => (command, args, options) =>
   runner(command, [...PARALLEL_CHECKOUT_ARGS, ...args], options);
 
@@ -160,6 +165,12 @@ const freshCheckouts = async ({
     const commit = tip.stdout.trim();
     if (tip.code !== 0 || (commit !== '' && !GIT_OBJECT_ID.test(commit))) {
       return failure('checkout_failed', `could not read the commit ${repo} starts on`);
+    }
+    // Before the record: a recorded workspace is not touched again, so one
+    // without the setting would keep writing its files one after the other.
+    const setting = await ask(['config', '--local', ...CHECKOUT_WORKERS]);
+    if (setting.code !== 0) {
+      return failure('checkout_failed', `could not write the Git configuration of ${repo}`);
     }
     repos.push({ repo, startCommit: commit || null });
   }
