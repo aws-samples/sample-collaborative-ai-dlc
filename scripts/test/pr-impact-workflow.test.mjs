@@ -61,20 +61,20 @@ test('write tokens are limited to dependency-free trusted publishers with a shar
   );
 });
 
-test('publish downloads the review signals of the analyze attempt, not its own', () => {
+test('publish downloads and binds the review signals of the attempt that uploaded them', () => {
   const { analyze, publish } = load('pr-impact.yml').jobs;
-  // The lookup matches the API job name, which is the job key only without a name or matrix.
-  assert.equal(analyze.name, undefined);
-  assert.equal(analyze.strategy, undefined);
   const upload = analyze.steps.find((s) => s.uses?.startsWith('actions/upload-artifact@'));
   assert.equal(upload.with.name, 'review-signals-${{ github.run_attempt }}');
   const lookup = publish.steps.find((s) => s.id === 'signals');
-  assert.match(lookup.with.script, /reviewSignalsArtifactName/);
+  assert.match(lookup.with.script, /reviewSignalsArtifact\(/);
   assert.match(lookup.with.script, /GITHUB_RUN_ATTEMPT/);
   assert.equal(publish.permissions.actions, 'read');
   const download = publish.steps.find((s) => s.with?.path === 'review-report');
   assert.ok(publish.steps.indexOf(lookup) < publish.steps.indexOf(download));
   assert.equal(download.with.name, '${{ steps.signals.outputs.artifact }}');
+  const publisher = publish.steps.find((s) => s.with?.script?.includes('publishReviewSignals'));
+  assert.equal(publisher.env.SIGNALS_ATTEMPT, '${{ steps.signals.outputs.attempt }}');
+  assert.match(publisher.with.script, /attempt: Number\(process\.env\.SIGNALS_ATTEMPT\)/);
 });
 
 test('fork tests retain their pull_request trigger and read-token execution boundary', () => {
