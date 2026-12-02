@@ -65,7 +65,7 @@ function AttachmentCard({
   const versionId = attachment.versionId;
   const image =
     attachment.kind === 'file' &&
-    ['image/png', 'image/jpeg', 'image/webp'].includes(attachment.mimeType);
+    ['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml'].includes(attachment.mimeType);
   const artifactStatus = [
     artifact?.hasNewerVersion && 'Newer version available',
     artifact?.sourceAvailable === false && 'No current artifact version',

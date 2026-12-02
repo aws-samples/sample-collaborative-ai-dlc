@@ -29,9 +29,10 @@ up to **5 MiB**. Each discussion has its own allowance of **20 uploaded files**
 and **10 MiB combined**, including outstanding upload reservations. Intent input
 attachments have their existing separate allowance. [See intent attachment formats](creating-intents.md#attachments).
 
-Sent files appear in message history. Click a PNG, JPEG or WebP image card to
+Sent files appear in message history. Click a PNG, JPEG, WebP or SVG image card to
 open its preview, then use **Download** in the preview dialog to save it.
-Click other file cards, including HTML and SVG, to download them. Access is checked
+SVG previews display the image without running embedded scripts; opening the file URL
+directly downloads it. Click other file cards, including HTML, to download them. Access is checked
 when you request a preview or download. Download links expire after five minutes.
 Revoked membership prevents new links from being issued. An existing link may
 remain usable until it expires.

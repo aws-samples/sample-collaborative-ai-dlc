@@ -461,7 +461,8 @@ describe('discussion attachment API', () => {
     ['image/jpeg', 'true', 'inline', 'image/jpeg'],
     ['image/webp', 'true', 'inline', 'image/webp'],
     ['image/png', undefined, 'attachment', 'application/octet-stream'],
-    ['image/svg+xml', 'true', 'attachment', 'application/octet-stream'],
+    ['image/svg+xml', 'true', 'attachment', 'image/svg+xml'],
+    ['image/svg+xml', undefined, 'attachment', 'application/octet-stream'],
     ['text/html', 'true', 'attachment', 'application/octet-stream'],
   ])(
     'signs %s downloads with preview=%s safely',

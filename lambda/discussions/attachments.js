@@ -377,7 +377,9 @@ const downloadAttachment = async (event, scope, attachmentId, res) => {
   if (!readable) fail(404, 'Message attachment not found');
   const preview =
     params.preview === 'true' &&
-    ['image/png', 'image/jpeg', 'image/webp'].includes(readable.mimeType);
+    ['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml'].includes(readable.mimeType);
+  // SVG is inert in an <img>, but direct navigation must download the document.
+  const inline = preview && readable.mimeType !== 'image/svg+xml';
   const filename = encodeURIComponent(readable.filename).replace(
     /['()*]/g,
     (character) => `%${character.charCodeAt(0).toString(16)}`,
@@ -389,7 +391,7 @@ const downloadAttachment = async (event, scope, attachmentId, res) => {
       Key: readable.s3Key,
       VersionId: readable.s3VersionId,
       ResponseContentType: preview ? readable.mimeType : 'application/octet-stream',
-      ResponseContentDisposition: `${preview ? 'inline' : 'attachment'}; filename*=UTF-8''${filename}`,
+      ResponseContentDisposition: `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${filename}`,
       ResponseCacheControl: 'private, no-store',
     }),
     { expiresIn: DISCUSSION_UPLOAD_SECONDS },
