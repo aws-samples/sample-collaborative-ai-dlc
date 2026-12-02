@@ -54,6 +54,8 @@ bedrock_model = "us.anthropic.claude-sonnet-4-6"
 # Claude Code is the only Bedrock agent CLI. See docs/using-the-platform/bedrock-gateway.md.
 # bedrock_gateway_url = "https://gateway.example.com"
 # bedrock_gateway_disable_content_type_guard = true
+# With or without a gateway, bedrock_model_aliases also pins the models of Claude
+# Code's subagents and background calls. See docs/using-the-platform/bedrock-gateway.md#model-aliases.
 # bedrock_model_aliases = {
 #   opus   = "eu.anthropic.claude-opus-5-5"
 #   sonnet = "eu.anthropic.claude-sonnet-5-5"
