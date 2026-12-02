@@ -326,7 +326,7 @@ export function GateCard({ gate, projectId, intentId, userName, onAnswer }: Gate
 
   return (
     <div>
-      {notice}
+      <div className="pb-2">{notice}</div>
       <QuestionEditor
         canEdit={!cannotEdit}
         canSubmit={!readOnly}
