@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { ProvenanceTree } from './ProvenanceTree';
 import { focusWorkProduct } from './workProductsFocus';
 import type { IntentArtifact, IntentDetail, IntentGraphNode } from '@/services/intents';
@@ -347,6 +347,30 @@ describe('ProvenanceTree — focus navigation', () => {
 
     expect(stage).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getByText(item.label)).toBeInTheDocument();
+  });
+
+  // The anchor of a collapsed stage is not in the document when the focus
+  // arrives, so the scroll retries. A retry that fired after the test file had
+  // ended found no `document` and failed the whole run.
+  it('stops looking for the anchor once the tree has unmounted', () => {
+    vi.useFakeTimers();
+    try {
+      const anchorId = `artifact-${artifactId}`;
+      const lookups = vi.spyOn(document, 'getElementById');
+      const lookupsOfAnchor = () => lookups.mock.calls.filter(([id]) => id === anchorId).length;
+      renderSectionedTree();
+
+      act(() => focusWorkProduct({ kind: 'artifact', id: artifactId }));
+      expect(lookupsOfAnchor()).toBe(1);
+
+      cleanup();
+      vi.advanceTimersByTime(2000);
+
+      expect(lookupsOfAnchor()).toBe(1);
+    } finally {
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    }
   });
 });
 
