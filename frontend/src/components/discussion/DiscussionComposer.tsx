@@ -294,7 +294,6 @@ export function DiscussionComposer({ scope, discussionId, onSend, ...inputProps 
                         <p className="text-muted-foreground">
                           {(entry.size / 1024).toFixed(1)} KiB
                           {` · ${entry.mimeType}`}
-                          {entry.status === 'ready' && ' · Ready'}
                         </p>
                         {entry.status === 'uploading' && (
                           <AttachmentUploadProgress
