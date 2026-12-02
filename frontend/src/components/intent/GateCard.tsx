@@ -135,7 +135,10 @@ export function GateCard({ gate, projectId, intentId, userName, onAnswer }: Gate
     const stageArtifacts =
       detail?.artifacts.filter((a) => a.createdByStageInstanceId === gate.stageInstanceId) ?? [];
     return (
-      <Card data-testid="validation-gate-card">
+      <Card
+        className="border-agent-waiting/40 bg-agent-waiting/5"
+        data-testid="validation-gate-card"
+      >
         <CardContent className="space-y-3 py-3">
           <div>
             <p className="text-sm font-medium">
