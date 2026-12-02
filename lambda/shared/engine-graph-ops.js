@@ -283,6 +283,14 @@ export const discussionMessageInIntent = async (g, { intentId, discussionId, mes
   Boolean(await fetchDiscussion(g, intentId, discussionId)) &&
   (await discussionMessageAt(g, { intentId, discussionId, messageId }).hasNext());
 
+// The stored message of a discussion in the intent (the wire shape every
+// reader gets), or null when the discussion or the message is not there.
+export const readDiscussionMessage = async (g, { intentId, discussionId, messageId }) => {
+  if (!(await fetchDiscussion(g, intentId, discussionId))) return null;
+  const row = await discussionMessageAt(g, { intentId, discussionId, messageId }).valueMap().next();
+  return row.done ? null : discussionMessageDto(row.value);
+};
+
 // `scope` is the trusted scope engine-data rebuilt from the grant (or the
 // runtime's own scope in local mode): { projectId, intentId, executionId,
 // stageInstanceId?, stageId?, sectionIndex?, unitSlug? }.
