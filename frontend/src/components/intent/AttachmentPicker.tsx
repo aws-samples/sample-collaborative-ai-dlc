@@ -40,7 +40,7 @@ export function AttachmentPicker({
     <div className="space-y-2">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0 flex-1 space-y-1">
-          <Label className="block text-sm font-medium">Attachments</Label>
+          <Label className="block text-sm font-medium">Attachments (optional)</Label>
           <p className="text-xs text-muted-foreground">
             PDF, DOCX, XLSX, text, Markdown, CSV, HTML, or images (PNG, JPEG, WebP, SVG). Up to 50
             files, 5 MB each, 25 MB total.
