@@ -2589,7 +2589,7 @@ describe('IntentView — provenance tree structure', () => {
 });
 
 describe('IntentView — resume after a failed gate callback', () => {
-  const marker = { humanTaskId: 'h1', callbackId: 'cb-h1', answeredAt: null };
+  const marker = { humanTaskId: 'h1', answeredAt: null };
 
   beforeEach(() => {
     clearIntentCache();
@@ -2655,7 +2655,7 @@ describe('IntentView — resume after a failed gate callback', () => {
     get.mockResolvedValue({
       ...baseDetail({
         status: 'RUNNING',
-        resumeRequired: { ...marker, humanTaskId: 'h-lane', callbackId: 'cb-lane' },
+        resumeRequired: { ...marker, humanTaskId: 'h-lane' },
       }),
       gates: [answered({ humanTaskId: 'h-lane', unitSlug: 'billing', sectionIndex: 1 })],
     });

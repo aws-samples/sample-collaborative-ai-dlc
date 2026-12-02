@@ -74,7 +74,6 @@ export interface MethodologyReleasePin {
 
 export interface IntentResumeRequired {
   humanTaskId: string;
-  callbackId: string;
   answeredAt: string | null;
 }
 
