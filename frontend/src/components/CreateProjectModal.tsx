@@ -34,7 +34,6 @@ import {
   codecommitStatus,
   githubAppService,
   gitProviderTerminology,
-  isOAuthGitProvider,
   repoDisplayName,
   trackerIdForGitProvider,
   type GitProvider,
@@ -70,6 +69,82 @@ const repoShortName = (id: string) => {
 
 // Local form shape: gitProvider may be '' before the user selects one.
 type ProjectForm = Omit<CreateProjectInput, 'gitProvider'> & { gitProvider: GitProvider | '' };
+
+type GitConnection = ReturnType<typeof useGitProviderStatus>;
+
+function providerStepNavigation(
+  provider: GitProvider | '',
+  usesGitHubApp: boolean,
+  appConfigured: boolean | null,
+  { loading, status }: GitConnection,
+) {
+  if (!provider) return { canProceed: false, hint: 'Select a git provider' };
+  if (usesGitHubApp) {
+    return {
+      canProceed: appConfigured === true,
+      hint: appConfigured === false ? 'GitHub App is not configured' : null,
+    };
+  }
+  if (loading) return { canProceed: false, hint: null };
+  if (status?.connected) return { canProceed: true, hint: null };
+  const hint =
+    provider === 'codecommit'
+      ? 'CodeCommit is not set up yet'
+      : `Connect ${gitProviderTerminology(provider).label} to continue`;
+  return { canProceed: false, hint };
+}
+
+function ProviderConnectionNotice({
+  provider,
+  instance,
+  usesGitHubApp,
+  appConfigured,
+  connection: { status, loading, error },
+}: {
+  provider: GitProvider | '';
+  instance?: string;
+  usesGitHubApp: boolean;
+  appConfigured: boolean | null;
+  connection: GitConnection;
+}) {
+  if (!provider) {
+    return <p className="text-sm text-muted-foreground">Select a git provider to continue.</p>;
+  }
+  if (usesGitHubApp && appConfigured !== null) return null;
+  if (usesGitHubApp || loading) {
+    return (
+      <p className="text-sm text-muted-foreground" role="status">
+        {usesGitHubApp ? 'Checking GitHub App configuration…' : 'Checking connection…'}
+      </p>
+    );
+  }
+  if (provider === 'codecommit') {
+    return status?.connected ? null : (
+      <Alert tone="warning" title="CodeCommit is not set up yet.">
+        Ask a platform admin to set up CodeCommit in Platform Admin › Source Control.
+      </Alert>
+    );
+  }
+  if (provider === 'gitlab' && instance && error) return null;
+  if (status?.connected) {
+    return (
+      <p className="flex items-center gap-1.5 text-sm text-agent-success-fg">
+        <Check className="h-4 w-4" aria-hidden="true" />
+        {gitProviderTerminology(provider).label} connected
+      </p>
+    );
+  }
+  return (
+    <GitConnectButton
+      provider={provider}
+      instance={instance}
+      connected={false}
+      reauthorizationRequired={status?.reauthorizationRequired}
+      missingScopes={status?.missingScopes}
+      onDisconnect={() => {}}
+    />
+  );
+}
 
 function StepProgress({ step }: { step: number }) {
   return (
@@ -143,16 +218,12 @@ export function CreateProjectModal({
   });
   // Personal OAuth is needed only for the OAuth-delegation path; the GitHub
   // App path discovers repositories with platform App credentials.
-  const {
-    status: gitStatus,
-    instances: gitlabInstances,
-    loading: gitStatusLoading,
-    error: gitStatusError,
-    refresh: gitRefresh,
-  } = useGitProviderStatus(formData.gitProvider, instance);
+  const gitConnection = useGitProviderStatus(formData.gitProvider, instance);
+  const { instances: gitlabInstances, error: gitStatusError, refresh: gitRefresh } = gitConnection;
   const [sourceControlAuthType, setSourceControlAuthType] = useState<SourceControlAuthType>(
     defaultAuthTypeFor(initialProvider),
   );
+  const usesGitHubApp = sourceControlAuthType === 'github-app';
   // Whether the platform GitHub App is configured — gates the App option in
   // step 1. null = still loading.
   const [appConfigured, setAppConfigured] = useState<boolean | null>(null);
@@ -227,10 +298,10 @@ export function CreateProjectModal({
 
   // If the App turns out to be unconfigured, fall back to the OAuth path.
   useEffect(() => {
-    if (appConfigured === false && sourceControlAuthType === 'github-app') {
+    if (appConfigured === false && usesGitHubApp) {
       setSourceControlAuthType('github-oauth');
     }
-  }, [appConfigured, sourceControlAuthType]);
+  }, [appConfigured, usesGitHubApp]);
 
   // v2 workflow options — every new project is a v2 (AI-DLC workflow runtime)
   // project; the backend rejects v1 creation. Scope is chosen per-intent (not
@@ -393,42 +464,24 @@ export function CreateProjectModal({
     }
   };
 
-  // The App path needs no personal connection — only a configured App. The
-  // OAuth paths (github-oauth / gitlab-oauth) need the caller connected for
-  // both repository discovery and binding delegation.
-  const canProceedStep1 = formData.gitProvider
-    ? sourceControlAuthType === 'github-app'
-      ? appConfigured === true
-      : // OAuth and CodeCommit both gate on a platform-level connection the
-        // status route reports (OAuth: the caller connected; CodeCommit: an
-        // admin configured the one platform role).
-        !gitStatusLoading && Boolean(gitStatus?.connected)
-    : false;
+  const { canProceed: canProceedStep1, hint: step1Hint } = providerStepNavigation(
+    formData.gitProvider,
+    usesGitHubApp,
+    appConfigured,
+    gitConnection,
+  );
   const canProceedStep2 = selectedRepos.length > 0;
   const repoCount = selectedRepos.length;
   const nextHintId = useId();
-  const step1Blocker = !formData.gitProvider
-    ? 'Select a git provider'
-    : sourceControlAuthType === 'github-app'
-      ? appConfigured === false
-        ? 'GitHub App is not configured'
-        : null
-      : gitStatusLoading
-        ? null
-        : formData.gitProvider === 'codecommit'
-          ? 'CodeCommit is not set up yet'
-          : `Connect ${gitProviderTerminology(formData.gitProvider).label} to continue`;
-  const step1Hint = canProceedStep1 ? null : step1Blocker;
   const step2Hint = canProceedStep2 ? null : 'Select at least one repository';
   const providerLabel = formData.gitProvider
     ? gitProviderTerminology(formData.gitProvider).label
     : 'Git';
-  const connectionSummary =
-    sourceControlAuthType === 'github-app'
-      ? 'GitHub App installation'
-      : sourceControlAuthType === 'codecommit-role'
-        ? `AWS CodeCommit (${codecommitRegion ?? 'region set by your platform admin'})`
-        : `Delegated ${providerLabel} OAuth identity`;
+  const connectionSummary = usesGitHubApp
+    ? 'GitHub App installation'
+    : sourceControlAuthType === 'codecommit-role'
+      ? `AWS CodeCommit (${codecommitRegion ?? 'region set by your platform admin'})`
+      : `Delegated ${providerLabel} OAuth identity`;
 
   return (
     <Dialog
@@ -540,7 +593,7 @@ export function CreateProjectModal({
                 </Select>
               </div>
             ) : null}
-            {gitStatusError && sourceControlAuthType !== 'github-app' && (
+            {gitStatusError && !usesGitHubApp && (
               <Alert
                 tone="danger"
                 action={
@@ -552,86 +605,51 @@ export function CreateProjectModal({
                 {gitStatusError}
               </Alert>
             )}
-            {!formData.gitProvider ? (
-              <p className="text-sm text-muted-foreground">Select a git provider to continue.</p>
-            ) : (
-              <>
-                {formData.gitProvider === 'github' && (
-                  <fieldset className="space-y-2">
-                    <legend className="text-sm font-medium">Authentication</legend>
-                    <label className="flex cursor-pointer items-start gap-2">
-                      <input
-                        type="radio"
-                        name="sourceControlAuthType"
-                        checked={sourceControlAuthType === 'github-app'}
-                        onChange={() => handleAuthTypeChange('github-app')}
-                        disabled={appConfigured === false}
-                        className="mt-1 accent-primary"
-                      />
-                      <span className="text-sm">
-                        <span className="font-medium">GitHub App</span>
-                        <span className="block text-xs text-muted-foreground">
-                          {appConfigured === false
-                            ? 'Not configured — ask a platform admin to set up the GitHub App.'
-                            : 'Uses the platform GitHub App installation. No personal GitHub connection needed.'}
-                        </span>
-                      </span>
-                    </label>
-                    <label className="flex cursor-pointer items-start gap-2">
-                      <input
-                        type="radio"
-                        name="sourceControlAuthType"
-                        checked={sourceControlAuthType === 'github-oauth'}
-                        onChange={() => handleAuthTypeChange('github-oauth')}
-                        className="mt-1 accent-primary"
-                      />
-                      <span className="text-sm">
-                        <span className="font-medium">My GitHub OAuth identity</span>
-                        <span className="block text-xs text-muted-foreground">
-                          The space delegates your personal connection for repository access.
-                        </span>
-                      </span>
-                    </label>
-                  </fieldset>
-                )}
-                {sourceControlAuthType === 'github-app' ? (
-                  appConfigured === null ? (
-                    <p className="text-sm text-muted-foreground" role="status">
-                      Checking GitHub App configuration…
-                    </p>
-                  ) : null
-                ) : gitStatusLoading ? (
-                  <p className="text-sm text-muted-foreground" role="status">
-                    Checking connection…
-                  </p>
-                ) : formData.gitProvider === 'gitlab' &&
-                  instance &&
-                  gitStatusError ? null : isOAuthGitProvider(formData.gitProvider) ? (
-                  gitStatus?.connected ? (
-                    <p className="flex items-center gap-1.5 text-sm text-agent-success-fg">
-                      <Check className="h-4 w-4" aria-hidden="true" />
-                      {providerLabel} connected
-                    </p>
-                  ) : (
-                    <GitConnectButton
-                      provider={formData.gitProvider}
-                      instance={instance}
-                      connected={false}
-                      reauthorizationRequired={gitStatus?.reauthorizationRequired}
-                      missingScopes={gitStatus?.missingScopes}
-                      onDisconnect={() => {}}
-                    />
-                  )
-                ) : formData.gitProvider === 'codecommit' && !gitStatus?.connected ? (
-                  // Not configured: a platform admin sets up the one CodeCommit
-                  // connection. Same pattern as the GitHub App — Next is blocked
-                  // until it exists (canProceedStep1).
-                  <Alert tone="warning" title="CodeCommit is not set up yet.">
-                    Ask a platform admin to set up CodeCommit in Platform Admin › Source Control.
-                  </Alert>
-                ) : null}
-              </>
+            {formData.gitProvider === 'github' && (
+              <fieldset className="space-y-2">
+                <legend className="text-sm font-medium">Authentication</legend>
+                <label className="flex cursor-pointer items-start gap-2">
+                  <input
+                    type="radio"
+                    name="sourceControlAuthType"
+                    checked={usesGitHubApp}
+                    onChange={() => handleAuthTypeChange('github-app')}
+                    disabled={appConfigured === false}
+                    className="mt-1 accent-primary"
+                  />
+                  <span className="text-sm">
+                    <span className="font-medium">GitHub App</span>
+                    <span className="block text-xs text-muted-foreground">
+                      {appConfigured === false
+                        ? 'Not configured — ask a platform admin to set up the GitHub App.'
+                        : 'Uses the platform GitHub App installation. No personal GitHub connection needed.'}
+                    </span>
+                  </span>
+                </label>
+                <label className="flex cursor-pointer items-start gap-2">
+                  <input
+                    type="radio"
+                    name="sourceControlAuthType"
+                    checked={sourceControlAuthType === 'github-oauth'}
+                    onChange={() => handleAuthTypeChange('github-oauth')}
+                    className="mt-1 accent-primary"
+                  />
+                  <span className="text-sm">
+                    <span className="font-medium">My GitHub OAuth identity</span>
+                    <span className="block text-xs text-muted-foreground">
+                      The space delegates your personal connection for repository access.
+                    </span>
+                  </span>
+                </label>
+              </fieldset>
             )}
+            <ProviderConnectionNotice
+              provider={formData.gitProvider}
+              instance={instance}
+              usesGitHubApp={usesGitHubApp}
+              appConfigured={appConfigured}
+              connection={gitConnection}
+            />
             <DialogFooter className="sm:items-center">
               {step1Hint && (
                 <p
@@ -673,7 +691,7 @@ export function CreateProjectModal({
               multiple
               value={selectedRepos}
               onChange={handleReposChange}
-              repoSource={sourceControlAuthType === 'github-app' ? 'github-app' : 'oauth'}
+              repoSource={usesGitHubApp ? 'github-app' : 'oauth'}
             />
             {selectedRepos.length > 1 && (
               <fieldset className="divide-y rounded-md border">

@@ -519,6 +519,25 @@ describe('CreateProjectModal', () => {
     expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
   });
 
+  it('waits for GitHub App configuration before enabling Next even when OAuth is connected', async () => {
+    let finishCheck!: (result: { configured: boolean }) => void;
+    const appStatus = new Promise<{ configured: boolean }>((resolve) => {
+      finishCheck = resolve;
+    });
+    vi.mocked(githubAppService.getStatus).mockReturnValueOnce(appStatus);
+    await renderModal(
+      <CreateProjectModal onClose={() => {}} onCreated={() => {}} initialProvider="github" />,
+    );
+
+    const next = screen.getByRole('button', { name: 'Next' });
+    expect(next).toBeDisabled();
+    expect(screen.getByRole('status')).toHaveTextContent('Checking GitHub App configuration…');
+
+    await act(async () => finishCheck({ configured: true }));
+    expect(next).toBeEnabled();
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  });
+
   it('keeps a newly created project (unbound) when binding verification fails', async () => {
     vi.mocked(sourceControlService.bind).mockRejectedValueOnce(
       new Error('GitHub App is not installed for acme/widgets'),
