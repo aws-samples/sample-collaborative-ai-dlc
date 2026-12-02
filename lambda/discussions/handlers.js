@@ -451,6 +451,146 @@ export const listMessages = async (event, res) => {
   return res(200, { messages, hasMore });
 };
 
+const publishPostedMessage = async (scope, discussion, projectId, message) => {
+  const {
+    id: messageId,
+    discussionId,
+    content,
+    attachments,
+    mentions,
+    authorId,
+    authorName,
+    createdAt,
+  } = message;
+  // Server-driven fanout with the FULL persisted message — sender
+  // included; delivery never depends on the sender's tab surviving.
+  await broadcastToScope(scope, {
+    action: 'discussion.message',
+    sprintId: scope.rootId,
+    discussionId,
+    message,
+  });
+
+  // Per-user mention notifications (online, in-app only; self-mention
+  // makes no sense to notify).
+  const previewContent = content || attachments.map((attachment) => attachment.filename).join(', ');
+  const excerpt =
+    previewContent.length > MENTION_EXCERPT_LENGTH
+      ? `${previewContent.slice(0, MENTION_EXCERPT_LENGTH)}…`
+      : previewContent;
+  await Promise.all(
+    mentions
+      .filter((userId) => userId !== authorId)
+      .map((userId) =>
+        broadcastToUser(userId, {
+          action: 'notification',
+          type: 'discussion.mention',
+          sprintId: scope.rootId,
+          discussionId,
+          messageId,
+          byName: authorName,
+          excerpt,
+        }),
+      ),
+  );
+
+  // Notification event for integrations (best-effort, never throws).
+  if (scope.kind === 'intent') {
+    await publishNotificationEvent('discussion.message', {
+      // The intent's own project, checked by authorizeScope, not the URL's.
+      projectId,
+      intentId: scope.rootId,
+      // Message ids are unique within a thread only.
+      eventId: `${discussionId}:${messageId}`,
+      discussionId,
+      entityType: getVal(discussion, 'entity_type'),
+      messageId,
+      authorId,
+      authorName,
+      excerpt: previewContent.slice(0, 1000),
+      mentions,
+      createdAt,
+    });
+  }
+
+  // Auto-advance the author's read cursor — your own message is read.
+  // Best-effort: a failure only leaves a stale badge.
+  await upsertReadCursor(authorId, discussionId, scope.rootId, createdAt, messageId).catch((err) =>
+    logger.error('Read-cursor auto-advance failed', err),
+  );
+};
+
+const persistPostedMessage = async (
+  {
+    scope,
+    discussion,
+    projectId,
+    caller,
+    messageId,
+    discussionId,
+    content,
+    mentions,
+    attachments,
+    payloadHash,
+    guardKey,
+    ownerToken,
+  },
+  res,
+) => {
+  const storageScope = attachmentScopeFor(scope, discussionId);
+  // Winner. Idempotent re-check first: the vertex may already exist after
+  // a takeover from a winner that crashed AFTER the Neptune write but
+  // before marking complete, or after a complete-row TTL cleanup (≥1 h).
+  const existingVertex = await query((g) => fetchMessageInDiscussion(g, discussionId, messageId));
+  if (existingVertex) {
+    const existing = mapMessage(existingVertex);
+    const existingHash = payloadHashOf(existing.content, existing.mentions, existing.attachments);
+    if (existing.authorId !== caller.sub || existingHash !== payloadHash) {
+      // Different message reusing the id — restore prior guard state
+      // (delete ours) and conflict.
+      await ddb
+        .send(new DeleteCommand({ TableName: locksTable(), Key: { lockId: guardKey } }))
+        .catch(() => {});
+      return res(409, { reason: 'duplicate_message_id' });
+    }
+    // Idempotent echo: skip the write, mark complete.
+    await completeGuard(guardKey, ownerToken);
+    if (attachments.some((attachment) => attachment.kind === 'file')) {
+      await attachmentStore.complete(storageScope, messageId);
+    }
+    return res(200, existing);
+  }
+
+  const createdAt = new Date().toISOString();
+  const message = {
+    id: messageId,
+    content,
+    authorId: caller.sub,
+    authorName: caller.displayName,
+    authorType: 'user',
+    mentions,
+    attachments,
+    redacted: false,
+    createdAt,
+    updatedAt: createdAt, // = created_at on create; bumped on redact
+    discussionId,
+    // DTO field is `sprintId` for the v1 wire contract; carries the scope
+    // root id (sprintId or intentId).
+    sprintId: scope.rootId,
+  };
+
+  await retainMessageFiles(storageScope, messageId, caller.sub, payloadHash, attachments);
+  await query((g) => createMessageVertex(g, { discussionId, scope, message }));
+  if (attachments.some((attachment) => attachment.kind === 'file')) {
+    await attachmentStore.complete(storageScope, messageId);
+  }
+  await completeGuard(guardKey, ownerToken);
+
+  await publishPostedMessage(scope, discussion, projectId, message);
+
+  return res(201, message);
+};
+
 export const postMessage = async (event, res) => {
   const { discussionId } = event.pathParameters || {};
   const scope = resolveScope(event.pathParameters);
@@ -494,7 +634,6 @@ export const postMessage = async (event, res) => {
   mentions = canonicalMentions(mentions);
 
   const payloadHash = payloadHashOf(content, mentions, attachments);
-  const storageScope = attachmentScopeFor(scope, discussionId);
   const guardKey = `msg:${discussionId}:${messageId}`;
   const ownerToken = randomUUID();
 
@@ -535,119 +674,23 @@ export const postMessage = async (event, res) => {
     }
 
     if (acquired) {
-      // Winner. Idempotent re-check first: the vertex may already exist after
-      // a takeover from a winner that crashed AFTER the Neptune write but
-      // before marking complete, or after a complete-row TTL cleanup (≥1 h).
-      const existingVertex = await query((g) =>
-        fetchMessageInDiscussion(g, discussionId, messageId),
-      );
-      if (existingVertex) {
-        const existing = mapMessage(existingVertex);
-        const existingHash = payloadHashOf(
-          existing.content,
-          existing.mentions,
-          existing.attachments,
-        );
-        if (existing.authorId !== caller.sub || existingHash !== payloadHash) {
-          // Different message reusing the id — restore prior guard state
-          // (delete ours) and conflict.
-          await ddb
-            .send(new DeleteCommand({ TableName: locksTable(), Key: { lockId: guardKey } }))
-            .catch(() => {});
-          return res(409, { reason: 'duplicate_message_id' });
-        }
-        // Idempotent echo: skip the write, mark complete.
-        await completeGuard(guardKey, ownerToken);
-        if (attachments.some((attachment) => attachment.kind === 'file')) {
-          await attachmentStore.complete(storageScope, messageId);
-        }
-        return res(200, existing);
-      }
-
-      const createdAt = new Date().toISOString();
-      const message = {
-        id: messageId,
-        content,
-        authorId: caller.sub,
-        authorName: caller.displayName,
-        authorType: 'user',
-        mentions,
-        attachments,
-        redacted: false,
-        createdAt,
-        updatedAt: createdAt, // = created_at on create; bumped on redact
-        discussionId,
-        // DTO field is `sprintId` for the v1 wire contract; carries the scope
-        // root id (sprintId or intentId).
-        sprintId: scope.rootId,
-      };
-
-      await retainMessageFiles(storageScope, messageId, caller.sub, payloadHash, attachments);
-      await query((g) => createMessageVertex(g, { discussionId, scope, message }));
-      if (attachments.some((attachment) => attachment.kind === 'file')) {
-        await attachmentStore.complete(storageScope, messageId);
-      }
-      await completeGuard(guardKey, ownerToken);
-
-      // Server-driven fanout with the FULL persisted message — sender
-      // included; delivery never depends on the sender's tab surviving.
-      await broadcastToScope(scope, {
-        action: 'discussion.message',
-        sprintId: scope.rootId,
-        discussionId,
-        message,
-      });
-
-      // Per-user mention notifications (online, in-app only; self-mention
-      // makes no sense to notify).
-      const previewContent =
-        content || attachments.map((attachment) => attachment.filename).join(', ');
-      const excerpt =
-        previewContent.length > MENTION_EXCERPT_LENGTH
-          ? `${previewContent.slice(0, MENTION_EXCERPT_LENGTH)}…`
-          : previewContent;
-      await Promise.all(
-        mentions
-          .filter((userId) => userId !== caller.sub)
-          .map((userId) =>
-            broadcastToUser(userId, {
-              action: 'notification',
-              type: 'discussion.mention',
-              sprintId: scope.rootId,
-              discussionId,
-              messageId,
-              byName: caller.displayName,
-              excerpt,
-            }),
-          ),
-      );
-
-      // Notification event for integrations (best-effort, never throws).
-      if (scope.kind === 'intent') {
-        await publishNotificationEvent('discussion.message', {
-          // The intent's own project, checked by authorizeScope, not the URL's.
+      return persistPostedMessage(
+        {
+          scope,
+          discussion,
           projectId: auth.projectId,
-          intentId: scope.rootId,
-          // Message ids are unique within a thread only.
-          eventId: `${discussionId}:${messageId}`,
-          discussionId,
-          entityType: getVal(discussion, 'entity_type'),
+          caller,
           messageId,
-          authorId: caller.sub,
-          authorName: caller.displayName,
-          excerpt: previewContent.slice(0, 1000),
+          discussionId,
+          content,
           mentions,
-          createdAt,
-        });
-      }
-
-      // Auto-advance the author's read cursor — your own message is read.
-      // Best-effort: a failure only leaves a stale badge.
-      await upsertReadCursor(caller.sub, discussionId, scope.rootId, createdAt, messageId).catch(
-        (err) => logger.error('Read-cursor auto-advance failed', err),
+          attachments,
+          payloadHash,
+          guardKey,
+          ownerToken,
+        },
+        res,
       );
-
-      return res(201, message);
     }
 
     // Condition failure → inspect the guard and branch.
@@ -687,6 +730,19 @@ export const postMessage = async (event, res) => {
     // the PutItem condition lets this caller become the new winner.
   }
   return res(409, { reason: 'message_in_progress', retryAfter: 1 });
+};
+
+const unsupportedFilesMessage =
+  'The selected runtime cannot read discussion attachments. Use an updated runtime environment that supports discussion files.';
+
+const assistFailureDetail = (error, requiresFileSupport) => {
+  if (requiresFileSupport && /unknown command/i.test(String(error?.message ?? ''))) {
+    return unsupportedFilesMessage;
+  }
+  if (error?.code === 'agent_credential_required' || error?.code === 'agent_cli_disabled') {
+    return `Reason: ${error.message}`;
+  }
+  return '';
 };
 
 export const assistDiscussion = async (event, res) => {
@@ -826,8 +882,6 @@ export const assistDiscussion = async (event, res) => {
 
   const invokeAssist = async () => {
     let requiresFileSupport = false;
-    const unsupportedFilesMessage =
-      'The selected runtime cannot read discussion attachments. Use an updated runtime environment that supports discussion files.';
     try {
       const {
         requestedCli: effectiveRequestedCli,
@@ -900,13 +954,7 @@ export const assistDiscussion = async (event, res) => {
       }
     } catch (err) {
       logger.error('discussion assist invoke failed', err);
-      return await failMessage(
-        requiresFileSupport && /unknown command/i.test(String(err?.message ?? ''))
-          ? unsupportedFilesMessage
-          : err?.code === 'agent_credential_required' || err?.code === 'agent_cli_disabled'
-            ? `Reason: ${err.message}`
-            : '',
-      );
+      return await failMessage(assistFailureDetail(err, requiresFileSupport));
     }
     return null;
   };

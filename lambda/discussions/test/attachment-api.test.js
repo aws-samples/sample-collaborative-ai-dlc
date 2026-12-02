@@ -1,8 +1,10 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { handler } from '../index.js';
 import { ddb, s3, query } from '../clients.js';
 import { authorizeScope } from '../services.js';
 import { createPresignedPost } from '@aws-sdk/s3-presigned-post';
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import { attachmentStore, resolveMessageAttachments } from '../attachments.js';
 
 vi.mock('../clients.js', () => ({
   ddb: { send: vi.fn() },
@@ -26,6 +28,7 @@ vi.mock('../services.js', () => ({
   invokeDiscussionAssist: vi.fn(),
 }));
 vi.mock('@aws-sdk/s3-presigned-post', () => ({ createPresignedPost: vi.fn() }));
+vi.mock('@aws-sdk/s3-request-presigner', () => ({ getSignedUrl: vi.fn() }));
 
 const attachmentId = '11111111-1111-4111-8111-111111111111';
 const file = {
@@ -65,6 +68,114 @@ beforeEach(() => {
   vi.mocked(createPresignedPost).mockResolvedValue({
     url: 'https://example.test/upload',
     fields: {},
+  });
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
+
+const readyFile = () => ({
+  ...file,
+  status: 'ready',
+  references: 0,
+  s3Key: `discussion-attachments/committed/i1/d1/${attachmentId}.pdf`,
+  s3VersionId: 'committed-v1',
+});
+const fileRef = { kind: 'file', attachmentId, versionId: 'committed-v1' };
+const scope = { kind: 'intent', projectId: 'p1', rootId: 'i1' };
+
+describe('message attachment references', () => {
+  it.each([undefined, []])('allows messages without attachments (%j)', async (input) => {
+    expect(await resolveMessageAttachments(scope, 'd1', input)).toEqual([]);
+    expect(ddb.send).not.toHaveBeenCalled();
+    expect(query).not.toHaveBeenCalled();
+  });
+
+  it.each([null, {}, 'file', Array.from({ length: 21 }, () => ({ ...fileRef }))])(
+    'rejects invalid attachment lists (%j)',
+    async (input) => {
+      await expect(resolveMessageAttachments(scope, 'd1', input)).rejects.toMatchObject({
+        status: 400,
+        message: 'Provide at most 20 attachment references',
+      });
+      expect(ddb.send).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    null,
+    {},
+    { ...fileRef, kind: 'url' },
+    { ...fileRef, versionId: undefined },
+    { ...fileRef, versionId: 1 },
+    { ...fileRef, versionId: '' },
+    { ...fileRef, versionId: 'current' },
+    { ...fileRef, versionId: 'v'.repeat(1025) },
+    { ...fileRef, attachmentId: undefined },
+    { ...fileRef, attachmentId: '' },
+    { ...fileRef, attachmentId: 123 },
+    { ...fileRef, attachmentId: 'a'.repeat(513) },
+  ])('rejects malformed or unpinned references %#', async (reference) => {
+    await expect(resolveMessageAttachments(scope, 'd1', [reference])).rejects.toMatchObject({
+      status: 400,
+    });
+    expect(query).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    undefined,
+    { files: [] },
+    { files: [file] },
+    { files: [{ ...readyFile(), status: 'removed' }] },
+    { files: [{ ...readyFile(), s3VersionId: 'other-version' }] },
+  ])('rejects missing, unfinished, removed or mismatched file versions %#', async (record) => {
+    vi.mocked(ddb.send).mockResolvedValue({ Item: record });
+    await expect(resolveMessageAttachments(scope, 'd1', [fileRef])).rejects.toMatchObject({
+      status: 409,
+    });
+    expect(ddb.send.mock.calls[0][0].input.Key).toEqual({
+      pk: 'EXEC#i1',
+      sk: 'DISCUSSION_ATTACHMENTS#d1',
+    });
+  });
+
+  it('uses stored metadata and preserves the order of mixed file and artifact references', async () => {
+    vi.mocked(ddb.send).mockResolvedValue({ Item: { files: [readyFile()] } });
+    const artifact = { kind: 'artifact', artifactId: 'art-1', versionId: 'version-1' };
+    const pinned = { ...artifact, filename: 'requirements.md' };
+    vi.mocked(query).mockResolvedValue(pinned);
+    const result = await resolveMessageAttachments(scope, 'd1', [
+      artifact,
+      { ...fileRef, filename: 'forged.exe', s3Key: 'foreign-key', mimeType: 'text/html' },
+    ]);
+    expect(result).toEqual([
+      pinned,
+      {
+        ...fileRef,
+        filename: 'notes.pdf',
+        mimeType: 'application/pdf',
+        size: 10,
+        uploadedBy: 'u1',
+        uploadedAt: undefined,
+      },
+    ]);
+    expect(ddb.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects duplicate references but allows different versions of an artifact', async () => {
+    vi.mocked(ddb.send).mockResolvedValue({ Item: { files: [readyFile()] } });
+    await expect(resolveMessageAttachments(scope, 'd1', [fileRef, fileRef])).rejects.toMatchObject({
+      status: 400,
+      message: 'Duplicate attachment reference',
+    });
+    vi.mocked(ddb.send).mockClear();
+    const first = { kind: 'artifact', artifactId: 'art-1', versionId: 'version-1' };
+    const second = { ...first, versionId: 'version-2' };
+    vi.mocked(query).mockResolvedValueOnce(first).mockResolvedValueOnce(second);
+    expect(await resolveMessageAttachments(scope, 'd1', [first, second])).toEqual([first, second]);
+    expect(ddb.send).not.toHaveBeenCalled();
   });
 });
 
@@ -211,5 +322,236 @@ describe('discussion attachment API', () => {
     const deletion = vi.mocked(s3.send).mock.calls[2][0];
     expect(deletion.constructor.name).toBe('DeleteObjectCommand');
     expect(deletion.input).toEqual({ Bucket: 'files', Key: s3Key, VersionId: 'losing-copy' });
+  });
+
+  it.each([
+    undefined,
+    { projectId: 'other' },
+    { projectId: 'p1', discussionAttachmentsClosed: true },
+  ])('rejects unavailable intents before accessing discussion files %#', async (meta) => {
+    vi.mocked(ddb.send).mockResolvedValue({ Item: meta });
+    expect((await handler(event())).statusCode).toBe(404);
+    expect(query).not.toHaveBeenCalled();
+    expect(s3.send).not.toHaveBeenCalled();
+    expect(createPresignedPost).not.toHaveBeenCalled();
+  });
+
+  it('rejects missing discussions before reserving an upload', async () => {
+    vi.mocked(query).mockResolvedValue(null);
+    expect((await handler(event())).statusCode).toBe(404);
+    expect(createPresignedPost).not.toHaveBeenCalled();
+  });
+
+  it.each(['{', JSON.stringify({ ...file, attachmentId: 'invalid' })])(
+    'rejects malformed reservation requests (%s)',
+    async (body) => {
+      expect((await handler(event('', { body }))).statusCode).toBe(400);
+      expect(createPresignedPost).not.toHaveBeenCalled();
+    },
+  );
+
+  it('returns an existing committed reservation without granting another upload', async () => {
+    vi.spyOn(attachmentStore, 'reserve').mockResolvedValue(readyFile());
+    const response = await handler(event());
+    expect(response.statusCode).toBe(200);
+    expect(JSON.parse(response.body)).toMatchObject({ attachment: fileRef });
+    expect(createPresignedPost).not.toHaveBeenCalled();
+  });
+
+  it('only restores live unsent drafts belonging to the caller', async () => {
+    vi.spyOn(attachmentStore, 'read').mockResolvedValue({
+      files: [
+        readyFile(),
+        { ...file, attachmentId: 'uploading' },
+        { ...readyFile(), attachmentId: 'someone-else', uploadedBy: 'u2' },
+        { ...readyFile(), attachmentId: 'sent', references: 1 },
+        { ...readyFile(), attachmentId: 'removed', status: 'removed' },
+        { ...readyFile(), attachmentId: 'expired', abandonedAt: Date.now() - 1 },
+      ],
+    });
+    const response = await handler(event('', { httpMethod: 'GET' }));
+    expect(response.statusCode).toBe(200);
+    expect(JSON.parse(response.body)).toEqual([
+      {
+        ...fileRef,
+        filename: file.filename,
+        mimeType: file.mimeType,
+        size: file.size,
+        status: 'ready',
+        uploadedBy: 'u1',
+      },
+      {
+        kind: 'file',
+        attachmentId: 'uploading',
+        filename: file.filename,
+        mimeType: file.mimeType,
+        size: file.size,
+        status: 'uploading',
+        uploadedBy: 'u1',
+      },
+    ]);
+  });
+
+  it.each([
+    [{ ...file, uploadedBy: 'u2' }, 403],
+    [{ ...file, abandonedAt: Date.now() - 1 }, 410],
+    [{ ...file, status: 'removed' }, 404],
+    [null, 404],
+  ])(
+    'rejects commits without a live reservation owned by the caller %#',
+    async (stored, status) => {
+      vi.spyOn(attachmentStore, 'read').mockResolvedValue({ files: stored ? [stored] : [] });
+      expect((await handler(event('/{attachmentId}/commit'))).statusCode).toBe(status);
+      expect(s3.send).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([{ ContentType: 'text/plain' }, { ContentType: undefined }, { VersionId: undefined }])(
+    'rejects mismatched or unversioned uploaded objects %#',
+    async (overrides) => {
+      vi.spyOn(attachmentStore, 'read').mockResolvedValue({ files: [file] });
+      vi.mocked(s3.send).mockResolvedValue({
+        ContentLength: file.size,
+        ContentType: file.mimeType,
+        VersionId: 'source',
+        ...overrides,
+      });
+      expect((await handler(event('/{attachmentId}/commit'))).statusCode).toBe(400);
+      expect(s3.send).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([true, false])(
+    'reconciles an ambiguous commit only when its copy was recorded (%s)',
+    async (saved) => {
+      vi.spyOn(attachmentStore, 'read')
+        .mockResolvedValueOnce({ files: [file] })
+        .mockResolvedValue({ files: saved ? [readyFile()] : [file] });
+      vi.spyOn(attachmentStore, 'commit').mockRejectedValue(new Error('transaction response lost'));
+      vi.mocked(s3.send)
+        .mockResolvedValueOnce({
+          ContentLength: file.size,
+          ContentType: file.mimeType,
+          VersionId: 'source',
+        })
+        .mockResolvedValueOnce({ VersionId: 'committed-v1' });
+      const response = await handler(event('/{attachmentId}/commit'));
+      expect(response.statusCode).toBe(saved ? 200 : 500);
+      if (saved) expect(JSON.parse(response.body)).toMatchObject(fileRef);
+      expect(s3.send).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it('refuses to record a committed copy without an immutable version', async () => {
+    vi.spyOn(attachmentStore, 'read').mockResolvedValue({ files: [file] });
+    const commit = vi.spyOn(attachmentStore, 'commit');
+    vi.mocked(s3.send)
+      .mockResolvedValueOnce({
+        ContentLength: file.size,
+        ContentType: file.mimeType,
+        VersionId: 'source',
+      })
+      .mockResolvedValueOnce({});
+    expect((await handler(event('/{attachmentId}/commit'))).statusCode).toBe(500);
+    expect(commit).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['image/png', 'true', 'inline', 'image/png'],
+    ['image/jpeg', 'true', 'inline', 'image/jpeg'],
+    ['image/webp', 'true', 'inline', 'image/webp'],
+    ['image/png', undefined, 'attachment', 'application/octet-stream'],
+    ['image/svg+xml', 'true', 'attachment', 'application/octet-stream'],
+    ['text/html', 'true', 'attachment', 'application/octet-stream'],
+  ])(
+    'signs %s downloads with preview=%s safely',
+    async (mimeType, preview, disposition, contentType) => {
+      const stored = { ...readyFile(), mimeType, filename: "design's (draft)*.png" };
+      vi.spyOn(attachmentStore, 'read').mockResolvedValue({ files: [stored] });
+      // Authorization itself is covered separately in the shared access tests.
+      vi.mocked(query)
+        .mockResolvedValueOnce(new Map([['id', ['d1']]]))
+        .mockResolvedValueOnce(stored);
+      vi.mocked(getSignedUrl).mockResolvedValue('https://example.test/download');
+      const response = await handler(
+        event('/{attachmentId}/download', {
+          httpMethod: 'GET',
+          queryStringParameters: { messageId: 'dm-message', preview },
+        }),
+      );
+      expect(response.statusCode).toBe(200);
+      const [client, command, options] = getSignedUrl.mock.calls[0];
+      expect(client).toBe(s3);
+      expect(command.input).toEqual({
+        Bucket: 'files',
+        Key: stored.s3Key,
+        VersionId: stored.s3VersionId,
+        ResponseContentType: contentType,
+        ResponseContentDisposition: `${disposition}; filename*=UTF-8''design%27s%20%28draft%29%2a.png`,
+        ResponseCacheControl: 'private, no-store',
+      });
+      expect(options).toEqual({ expiresIn: 300 });
+    },
+  );
+
+  it('does not sign a download without a message or when message authorization fails', async () => {
+    vi.spyOn(attachmentStore, 'read').mockResolvedValue({ files: [readyFile()] });
+    expect(
+      (await handler(event('/{attachmentId}/download', { httpMethod: 'GET' }))).statusCode,
+    ).toBe(400);
+    vi.mocked(query)
+      .mockResolvedValueOnce(new Map([['id', ['d1']]]))
+      .mockResolvedValueOnce(null);
+    expect(
+      (
+        await handler(
+          event('/{attachmentId}/download', {
+            httpMethod: 'GET',
+            queryStringParameters: { messageId: 'dm-other' },
+          }),
+        )
+      ).statusCode,
+    ).toBe(404);
+    expect(getSignedUrl).not.toHaveBeenCalled();
+  });
+
+  it('keeps removal successful when object cleanup needs a retry', async () => {
+    vi.spyOn(attachmentStore, 'remove').mockResolvedValue();
+    vi.spyOn(attachmentStore, 'read').mockRejectedValue(new Error('cleanup unavailable'));
+    const response = await handler(event('/{attachmentId}', { httpMethod: 'DELETE' }));
+    expect(response.statusCode).toBe(200);
+    expect(attachmentStore.remove).toHaveBeenCalledWith(
+      {
+        projectId: 'p1',
+        intentId: 'i1',
+        discussionId: 'd1',
+      },
+      attachmentId,
+      'u1',
+    );
+  });
+
+  it('serves artifact metadata without file storage and omits content only when requested', async () => {
+    vi.stubEnv('ARTIFACTS_BUCKET', '');
+    const resource =
+      '/api/projects/{projectId}/intents/{intentId}/discussions/{discussionId}/artifact-references';
+    for (const metadataOnly of ['true', 'false']) {
+      vi.mocked(query)
+        .mockResolvedValueOnce(new Map([['id', ['d1']]]))
+        .mockResolvedValueOnce({ artifactId: 'art-1', versionId: 'v1', content: 'Requirements' });
+      const response = await handler(
+        event('', {
+          resource,
+          httpMethod: 'GET',
+          queryStringParameters: { artifactId: 'art-1', versionId: 'v1', metadataOnly },
+        }),
+      );
+      expect(response.statusCode).toBe(200);
+      const result = JSON.parse(response.body);
+      expect(result.artifactId).toBe('art-1');
+      if (metadataOnly === 'true') expect(result).not.toHaveProperty('content');
+      else expect(result.content).toBe('Requirements');
+    }
+    expect((await handler(event())).statusCode).toBe(503);
   });
 });
