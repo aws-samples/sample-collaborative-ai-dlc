@@ -31,7 +31,8 @@ vpc_block_public_access_exclusion = false
 
 # VPC flow logs (all traffic) to CloudWatch Logs. Off by default: ingestion is
 # billed per GB and grows with the traffic. Leave false when the account already
-# collects flow logs centrally.
+# collects flow logs centrally. Ignored with existing_vpc_id: no flow log is
+# created on an existing VPC.
 enable_vpc_flow_logs = false
 
 # Deploy into an existing VPC instead of creating one. Set both together; see

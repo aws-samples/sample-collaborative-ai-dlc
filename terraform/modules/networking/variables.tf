@@ -21,7 +21,7 @@ variable "vpc_block_public_access_exclusion" {
 }
 
 variable "enable_vpc_flow_logs" {
-  description = "Publish flow logs for all VPC traffic to a CloudWatch Logs group"
+  description = "Publish flow logs for all VPC traffic to a CloudWatch Logs group. Only for a VPC this module creates: with existing_vpc_id no flow log is created"
   type        = bool
   default     = false
 }

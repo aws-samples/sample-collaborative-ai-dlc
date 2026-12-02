@@ -400,6 +400,32 @@ run "networking_existing_vpc_block_public_access_exclusions" {
   }
 }
 
+# Flow logs are created only for a VPC the module creates; the owner of an
+# existing VPC may already capture its traffic.
+run "networking_existing_vpc_creates_no_flow_logs" {
+  command = plan
+
+  module {
+    source = "./modules/networking"
+  }
+
+  variables {
+    existing_vpc_id             = "vpc-0e0e0e0e0e0e0e0e0"
+    existing_private_subnet_ids = ["subnet-0a0a0a0a0a0a0a0a0", "subnet-0b0b0b0b0b0b0b0b0"]
+    enable_vpc_flow_logs        = true
+  }
+
+  assert {
+    condition = alltrue([
+      length(aws_flow_log.vpc) == 0,
+      length(aws_cloudwatch_log_group.vpc_flow_logs) == 0,
+      length(aws_iam_role.vpc_flow_logs) == 0,
+      length(aws_iam_role_policy.vpc_flow_logs) == 0,
+    ])
+    error_message = "enable_vpc_flow_logs must not create a flow log, log group or role for an existing VPC."
+  }
+}
+
 run "networking_existing_vpc_requires_subnets" {
   command = plan
 

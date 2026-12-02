@@ -980,6 +980,8 @@ The subnets can be in the VPC's primary IPv4 CIDR or any associated secondary on
 
 The deployment summary's NAT addresses (`nat_egress_public_ips`) are the public IPs of the NAT gateways that the given private subnets' default routes (`0.0.0.0/0`) point to, not of every NAT gateway in the VPC, and a private NAT gateway contributes none. When the default route is not a NAT gateway in this VPC, for example a Transit Gateway to a central egress VPC, `nat_egress_public_ips` is empty and the allowlists must use the egress VPC's addresses instead. With `vpc_block_public_access_exclusion = true`, exclusions are created for the given private subnets only; exclusions for the subnets holding the VPC's NAT gateways are the VPC owner's to manage.
 
+`enable_vpc_flow_logs` creates no flow log on an existing VPC; capturing its traffic is left to the VPC's owner.
+
 Moving an existing deployment from its own VPC to an existing VPC replaces every VPC-attached resource, including the Neptune cluster. Plan it as a new deployment with a data migration, not an in-place change.
 
 #### `cors_allow_localhost`
@@ -1006,7 +1008,7 @@ enable_vpc_flow_logs = true
 
 For a managed installation, add it to the environment `.tfvars` file and deploy it with `update --reapply`, as described in [Change settings on a managed installation](#change-settings-on-a-managed-installation).
 
-The log group keeps records for 7 days (30 in `prod`). CloudWatch Logs bills the ingestion per GB and the stored records until they expire, and the volume grows with the number of flows: a lightly used test deployment produced about 0.08 GB per day, and busier deployments produce more. Review [CloudWatch pricing](https://aws.amazon.com/cloudwatch/pricing/) (vended logs) before enabling it. Leave it disabled when the account already collects flow logs centrally. Setting it back to `false` removes the flow log, its delivery role and its log group, including the records already delivered.
+The log group keeps records for 7 days (30 in `prod`). CloudWatch Logs bills the ingestion per GB and the stored records until they expire, and the volume grows with the number of flows: a lightly used test deployment produced about 0.08 GB per day, and busier deployments produce more. Review [CloudWatch pricing](https://aws.amazon.com/cloudwatch/pricing/) (vended logs) before enabling it. Leave it disabled when the account already collects flow logs centrally. It applies only to a VPC the platform creates: with [`existing_vpc_id`](#deploy-into-an-existing-vpc) no flow log is created, since the VPC's owner may already capture its traffic. Setting it back to `false` removes the flow log, its delivery role and its log group, including the records already delivered.
 
 #### `powertools_log_level`
 
