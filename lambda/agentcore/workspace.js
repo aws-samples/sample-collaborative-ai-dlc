@@ -174,7 +174,10 @@ export const checkoutRepo = async ({
     }
   };
   // Ensure the working branch exists and is checked out. Rungs:
-  //   1. `git checkout <branch>`                    — already exists (warm session).
+  //   1. `git checkout <branch> --`                 — already exists, locally or only on
+  //       the remote (warm session). The `--` takes the name as a branch only:
+  //       a tracked path of that name would otherwise be restored, exit 0 and
+  //       leave the checkout on the current branch, skipping every rung below.
   //   2a. `git checkout -b <branch>`                 — no base requested: branch off
   //       the clone's current HEAD (the repo's real default).
   //   2b. `git checkout -b <branch> origin/<base>`   — an explicit base: MUST resolve
@@ -201,7 +204,7 @@ export const checkoutRepo = async ({
   // caller must surface (the run would otherwise commit to the wrong branch).
   const ensureBranch = async () => {
     if (!branch) return true;
-    const checkout = await runner('git', ['checkout', branch], { cwd: targetDir });
+    const checkout = await runner('git', ['checkout', branch, '--'], { cwd: targetDir });
     if (checkout.code === 0) return true;
 
     if (!baseBranch) {

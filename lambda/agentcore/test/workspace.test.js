@@ -252,6 +252,93 @@ describe('checkoutRepo Git isolation', () => {
   );
 });
 
+describe('checkoutRepo with a branch named like a tracked path', () => {
+  // `git checkout <name>` also accepts a tracked path: it restores the path,
+  // exits 0 and leaves the checkout on the branch the clone landed on.
+  const cleanUrl = 'https://github.com/acme/api.git';
+  const withGitCredential = async (_context, operation) =>
+    operation({ env: { GIT_TERMINAL_PROMPT: '0' } });
+  const git = async (args, cwd = root) => {
+    const result = await runGit(args, { cwd });
+    expect(result.exitCode, result.stderr).toBe(0);
+    return result.stdout.trim();
+  };
+  const commit = (cwd, message) =>
+    git(
+      [
+        '-c',
+        'user.name=Workspace Test',
+        '-c',
+        'user.email=workspace@test',
+        'commit',
+        '-m',
+        message,
+      ],
+      cwd,
+    );
+
+  // `main` tracks docs/ and aidlc/requirements/; the base branch `develop` is
+  // one commit ahead. Returns the head of `develop`.
+  const createRemote = async () => {
+    vi.stubEnv('GIT_CONFIG_GLOBAL', path.join(root, 'global.gitconfig'));
+    vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
+    const remote = path.join(root, 'remote');
+    await git(['init', '-b', 'main', remote]);
+    for (const file of ['docs/guide.md', 'aidlc/requirements/notes.md']) {
+      await mkdir(path.dirname(path.join(remote, file)), { recursive: true });
+      await writeFile(path.join(remote, file), 'seed\n');
+    }
+    await git(['add', '-A'], remote);
+    await commit(remote, 'seed');
+    await git(['checkout', '-b', 'develop'], remote);
+    await writeFile(path.join(remote, 'docs/guide.md'), 'develop\n');
+    await git(['add', '-A'], remote);
+    await commit(remote, 'develop');
+    const developHead = await git(['rev-parse', 'HEAD'], remote);
+    await git(['checkout', 'main'], remote);
+    await git(['config', '--global', `url.${pathToFileURL(remote).href}.insteadOf`, cleanUrl]);
+    return developHead;
+  };
+
+  it.each(['docs', 'aidlc/requirements'])(
+    'creates %s from its base branch and checks it out',
+    async (branch) => {
+      const developHead = await createRemote();
+
+      const result = await checkoutRepo({
+        repo: 'acme/api',
+        targetDir: ws,
+        branch,
+        baseBranch: 'develop',
+        withGitCredential,
+      });
+
+      expect(result).toMatchObject({ cloned: true, branchOk: true });
+      expect(await git(['branch', '--show-current'], ws)).toBe(branch);
+      expect(await git(['rev-parse', 'HEAD'], ws)).toBe(developHead);
+    },
+    30_000,
+  );
+
+  it('keeps uncommitted changes under that path when it reuses the workspace', async () => {
+    await createRemote();
+    await git(['clone', cleanUrl, ws]);
+    await writeFile(path.join(ws, 'docs/guide.md'), 'work in progress\n');
+
+    const result = await checkoutRepo({
+      repo: 'acme/api',
+      targetDir: ws,
+      branch: 'docs',
+      baseBranch: 'main',
+      withGitCredential,
+    });
+
+    expect(result).toMatchObject({ cloned: true, reused: true, branchOk: true });
+    expect(await git(['branch', '--show-current'], ws)).toBe('docs');
+    expect(await readFile(path.join(ws, 'docs/guide.md'), 'utf8')).toBe('work in progress\n');
+  }, 30_000);
+});
+
 describe('redirectHeavyDirs', () => {
   it('symlinks node_modules for every package.json dir (root + nested) to the off-mount root', async () => {
     await pkg(ws);

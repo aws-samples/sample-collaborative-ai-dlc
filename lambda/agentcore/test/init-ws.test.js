@@ -475,7 +475,7 @@ describe('workspace checkout (mocked git runner)', () => {
     expect(cmds.some((c) => c.startsWith('git init'))).toBe(false);
     // Remote is still (re-)scrubbed and the intent branch ensured.
     expect(cmds[0]).toBe('git remote set-url origin https://github.com/acme/api.git');
-    expect(cmds[1]).toBe('git checkout aidlc/x');
+    expect(cmds[1]).toBe('git checkout aidlc/x --');
     // Nothing in the reuse path ever sees a credential.
     for (const c of cmds) expect(c).not.toContain(TEST_SECRET);
   });
@@ -502,7 +502,7 @@ describe('workspace checkout (mocked git runner)', () => {
       AIDLC_GIT_PASSWORD: TEST_SECRET,
     });
     expect(cmds[1]).toBe('git remote set-url origin https://github.com/acme/api.git');
-    expect(cmds[2]).toBe('git checkout feat/x');
+    expect(cmds[2]).toBe('git checkout feat/x --');
     for (const c of cmds) expect(c).not.toContain(TEST_SECRET);
   });
 
@@ -692,7 +692,7 @@ describe('workspace checkout (mocked git runner)', () => {
     const cmds = [];
     const runner = async (command, args) => {
       cmds.push(args.join(' '));
-      return { code: args[0] === 'checkout' && args.length === 2 ? 1 : 0 };
+      return { code: args.join(' ') === 'checkout feat/y --' ? 1 : 0 };
     };
     await checkoutRepo({
       repo: 'a/b',
@@ -760,7 +760,7 @@ describe('workspace checkout (mocked git runner)', () => {
     const cmds = [];
     const runner = async (command, args) => {
       cmds.push(args.join(' '));
-      if (args.join(' ') === 'checkout aidlc/i1') return { code: 1 };
+      if (args.join(' ') === 'checkout aidlc/i1 --') return { code: 1 };
       if (args.join(' ') === 'checkout -b aidlc/i1') return { code: 0 };
       if (args[0] === 'checkout') return { code: 1 };
       return { code: 0 }; // clone / remote set-url succeed
@@ -886,7 +886,7 @@ describe('workspace checkout (mocked git runner)', () => {
     // and falls back to the legacy `baseBranch` string.
     const basesUsed = [];
     const runner = async (command, args) => {
-      if (args[0] === 'checkout' && args.length === 2) return { code: 1 }; // rung 1: no local ref yet
+      if (args.join(' ') === 'checkout aidlc/i1 --') return { code: 1 }; // rung 1: no local ref yet
       if (args[0] === 'checkout' && args[1] === '-b') basesUsed.push(args[3] ?? null);
       return { code: 0 };
     };
@@ -905,7 +905,7 @@ describe('workspace checkout (mocked git runner)', () => {
   it('falls back to null (branch off clone HEAD) when a repo is absent from both baseBranches and the legacy baseBranch', async () => {
     const basesUsed = [];
     const runner = async (command, args) => {
-      if (args[0] === 'checkout' && args.length === 2) return { code: 1 }; // rung 1: no local ref yet
+      if (args.join(' ') === 'checkout aidlc/i1 --') return { code: 1 }; // rung 1: no local ref yet
       if (args[0] === 'checkout' && args[1] === '-b') basesUsed.push(args[3] ?? null);
       return { code: 0 };
     };
@@ -1206,7 +1206,7 @@ describe('ensureWorkspaceSource (self-heal a wiped checkout)', () => {
   it('resolves the re-cloned repo base branch from the per-repo baseBranches map', async () => {
     const basesUsed = [];
     const runner = async (command, args) => {
-      if (args[0] === 'checkout' && args.length === 2) return { code: 1 }; // rung 1: fresh clone
+      if (args.join(' ') === 'checkout aidlc/i1 --') return { code: 1 }; // rung 1: fresh clone
       if (args[0] === 'checkout' && args[1] === '-b') basesUsed.push(args[3] ?? null);
       return { code: 0 };
     };
