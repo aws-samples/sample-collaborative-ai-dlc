@@ -6,8 +6,8 @@
 // whether it is there is asked per call and never cached at boot.
 
 import { constants } from 'node:fs';
-import { access, statfs } from 'node:fs/promises';
-import { join } from 'node:path';
+import { access, lstat, mkdir, statfs } from 'node:fs/promises';
+import { join, relative, sep } from 'node:path';
 
 export const NATIVE_WORKSPACE_ROOT = '/mnt/aidlc';
 
@@ -54,4 +54,45 @@ export const nativeWorkspaceAvailable = async ({
   } catch {
     return false;
   }
+};
+
+// The same question with a limit, for a command in a session that lives long.
+// On a mount that stops answering, the calls above wait without end. The wait
+// cannot be taken back: it keeps one of Node's file system threads until the
+// mount answers. The caller gets `false` after `timeoutMs` and goes on.
+export const nativeWorkspaceAvailableWithin = (timeoutMs, check = nativeWorkspaceAvailable) =>
+  new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(false), timeoutMs);
+    const settle = (available) => {
+      clearTimeout(timer);
+      resolve(available);
+    };
+    Promise.resolve()
+      .then(check)
+      .then(settle, () => settle(false));
+  });
+
+// Make the directory of one native intent, level by level below the root. Each
+// level has to be a real directory. A link in the place of one would lead a
+// recursive mkdir to wherever it points; the workspace scope refuses such a
+// workspace too, but only once it exists.
+export const ensureNativeWorkspace = async ({
+  projectId,
+  intentId,
+  root = NATIVE_WORKSPACE_ROOT,
+}) => {
+  const workspace = nativeWorkspaceDir({ projectId, intentId, root });
+  let directory = root;
+  for (const name of relative(root, workspace).split(sep)) {
+    directory = join(directory, name);
+    await mkdir(directory, { mode: 0o700 }).catch((error) => {
+      if (error.code !== 'EEXIST') throw error;
+    });
+    if (!(await lstat(directory)).isDirectory()) {
+      throw Object.assign(new Error('The native workspace is not a directory'), {
+        code: 'native_workspace_invalid',
+      });
+    }
+  }
+  return workspace;
 };

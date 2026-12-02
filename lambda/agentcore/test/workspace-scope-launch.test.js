@@ -4,7 +4,7 @@
 import { EventEmitter } from 'node:events';
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { connect } from 'node:net';
-import { tmpdir } from 'node:os';
+import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { readdir, readFile } from 'node:fs/promises';
@@ -13,7 +13,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { captureChild, runChild } from '../cli/spawn.js';
 import { verifyMcp } from '../commands/verify-mcp.js';
 import { ENGINE_PRIVATE_DIRECTORY } from '../engine-private.js';
-import { runGitCommand } from '../git-runner.js';
+import { withGitCredential } from '../git-auth.js';
+import { runGitCommand, withUntouchedWorkspace } from '../git-runner.js';
 import { createRuntimeMcpBridge } from '../mcp/runtime-bridge.js';
 import { currentSandbox, DEFAULT_SANDBOX_CONFIG, withSandbox } from '../sandbox/launcher.js';
 import { mountTable, withWorkspaceScope } from '../sandbox/workspace-scope.js';
@@ -481,26 +482,197 @@ describe('a process in the scope of a native intent', () => {
     });
   });
 
-  it('gives engine Git that workspace and nothing else of the storage', async () => {
-    const spawnFn = vi.fn(() => fakeChild());
-    await enter(() => runGitCommand('git', ['status'], { cwd: workspace, spawnFn }));
-    const [command, args] = spawnFn.mock.calls[0];
-    expect(command).toBe('/usr/bin/bwrap');
-    expect(args.slice(4, 11)).toEqual([
-      '--tmpfs',
-      root,
-      '--bind',
-      workspace,
-      workspace,
-      '--remount-ro',
-      root,
-    ]);
-    expect(args.slice(args.indexOf('--') + 1)).toEqual([
-      'git',
-      '-c',
-      'core.hooksPath=/dev/null',
-      'status',
-    ]);
+  // Engine Git in a native workspace has one of two shapes (git-runner.js): it
+  // reads the checkout and runs in the sandbox, or it holds a credential and
+  // reads no configuration the intent can write.
+  describe('engine Git', () => {
+    const credential = (context, operation) =>
+      withGitCredential(
+        {
+          executionId: 'i1',
+          projectId: 'p1',
+          provider: 'github',
+          repository: 'acme/api',
+          ...context,
+        },
+        operation,
+        {
+          broker: async () => ({ username: 'x-access-token', password: 'fixture-credential' }),
+          // The one Git call of the credential code itself: the object format.
+          git: async () => ({ code: 0, stdout: '' }),
+        },
+      );
+    const coverOf = (args) => args.slice(4, 11);
+    const ownCover = () => ['--tmpfs', root, '--bind', workspace, workspace, '--remount-ro', root];
+    let checkout;
+    beforeEach(async () => {
+      checkout = join(workspace, 'acme', 'api');
+      await mkdir(join(checkout, '.git'), { recursive: true });
+      await writeFile(join(checkout, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+    });
+
+    it('runs in the sandbox when it reads the checkout, without the runtime environment', async () => {
+      vi.stubEnv('V2_PROCESS_TABLE', 'the-process-table');
+      const requests = [];
+      const spawnFn = vi.fn(fakeWorker(requests));
+      const result = await enter(() =>
+        runGitCommand('git', ['status', '--porcelain'], {
+          cwd: checkout,
+          env: { GIT_AUTHOR_NAME: 'A Member' },
+          captureOutput: true,
+          spawnFn,
+        }),
+      ).finally(() => vi.unstubAllEnvs());
+      expect(result.exitCode).toBe(0);
+      const [command, args, options] = spawnFn.mock.calls[0];
+      expect(command).toBe('/usr/bin/bwrap');
+      expect(coverOf(args)).toEqual(ownCover());
+      expect(args.at(-1)).toContain('sandbox/worker.js');
+      // The sandbox starts beside the repositories, not in the checkout: the
+      // placeholders it puts into its working directory are no files of a
+      // work tree. Git is told where to run.
+      expect(options.cwd).toBe(workspace);
+      const [request] = requests;
+      expect([request.command, request.args]).toEqual([
+        'git',
+        ['-C', checkout, '-c', 'core.hooksPath=/dev/null', 'status', '--porcelain'],
+      ]);
+      // What the command asked for and what any child may have, nothing else.
+      expect(request.env).toMatchObject({ GIT_AUTHOR_NAME: 'A Member', PATH: process.env.PATH });
+      expect(request.env).not.toHaveProperty('V2_PROCESS_TABLE');
+      expect(request.settings.network.deniedDomains).toEqual(['*:2049', '*:20362']);
+      expect(request.settings.filesystem.allowWrite).toContain(workspace);
+      expect(request.settings.filesystem.denyRead).toContain(ENGINE_PRIVATE_DIRECTORY);
+    });
+
+    it('stays behind the cover only in a workspace no process of the intent has run in', async () => {
+      const spawnFn = vi.fn(() => fakeChild());
+      await enter(async () => {
+        await withUntouchedWorkspace(() =>
+          runGitCommand('git', ['checkout', '-b', 'aidlc/i1'], { cwd: checkout, spawnFn }),
+        );
+        const [command, args, options] = spawnFn.mock.calls[0];
+        expect(command).toBe('/usr/bin/bwrap');
+        expect(coverOf(args)).toEqual(ownCover());
+        expect(args.slice(args.indexOf('--') + 1)).toEqual([
+          'git',
+          '-c',
+          'core.hooksPath=/dev/null',
+          'checkout',
+          '-b',
+          'aidlc/i1',
+        ]);
+        expect(options.stdio).not.toContain('ipc');
+        // The session's user may have a configuration older than the workspace.
+        expect(options.env.GIT_CONFIG_GLOBAL).toBe(devNull);
+        // It ends with the operation that said so.
+        const requests = [];
+        await runGitCommand('git', ['status'], { cwd: checkout, spawnFn: fakeWorker(requests) });
+        expect(requests).toHaveLength(1);
+      });
+    });
+
+    it('keeps the policy an Admin applied for it', async () => {
+      const requests = [];
+      const spawnFn = vi.fn(fakeWorker(requests));
+      await withSandbox({ enabled: true, version: 7, settings: restrictive }, () =>
+        enter(() => runGitCommand('git', ['status'], { cwd: checkout, spawnFn })),
+      );
+      expect(requests[0].settings.network.strictAllowlist).toBe(true);
+      expect(requests[0].settings.filesystem.allowWrite).toEqual([
+        '/work',
+        expect.stringContaining('aidlc-srt-'),
+        workspace,
+      ]);
+    });
+
+    it('is no answer of Git when the sandbox does not start', async () => {
+      const spawnFn = vi.fn(() => {
+        const child = fakeChild({ exit: null });
+        child.send = (_request, callback) => {
+          callback?.();
+          // The worker ends without having started the sandbox.
+          setImmediate(() => child.emit('close', 1));
+        };
+        return child;
+      });
+      const result = await enter(() =>
+        runGitCommand('git', ['merge-base', '--is-ancestor', 'a', 'b'], { cwd: checkout, spawnFn }),
+      );
+      expect(result).toMatchObject({ exitCode: null, code: null });
+    });
+
+    it('runs a clone behind the cover only: it holds a credential and has no checkout yet', async () => {
+      const spawnFn = vi.fn(() => fakeChild());
+      const target = join(workspace, 'acme', 'web');
+      await enter(() =>
+        credential({}, ({ env }) =>
+          runGitCommand('git', ['clone', 'https://github.com/acme/web.git', target], {
+            env,
+            spawnFn,
+          }),
+        ),
+      );
+      const [command, args, options] = spawnFn.mock.calls[0];
+      expect(command).toBe('/usr/bin/bwrap');
+      expect(coverOf(args)).toEqual(ownCover());
+      expect(args.slice(args.indexOf('--') + 1)).toEqual([
+        'git',
+        '-c',
+        'core.hooksPath=/dev/null',
+        'clone',
+        'https://github.com/acme/web.git',
+        target,
+      ]);
+      expect(options.stdio).not.toContain('ipc');
+      expect(options.env.AIDLC_GIT_PASSWORD).toBe('fixture-credential');
+    });
+
+    it('runs a credentialed command of a checkout in the Git directory of the engine', async () => {
+      const spawnFn = vi.fn(() => fakeChild());
+      await enter(() =>
+        credential({ directory: checkout }, ({ env }) =>
+          runGitCommand('git', ['fetch', 'origin'], { cwd: checkout, env, spawnFn }),
+        ),
+      );
+      const [command, args, options] = spawnFn.mock.calls[0];
+      expect(command).toBe('/usr/bin/bwrap');
+      expect(args.slice(args.indexOf('--') + 1)).toEqual([
+        'git',
+        '-c',
+        'core.hooksPath=/dev/null',
+        'fetch',
+        'origin',
+      ]);
+      expect(options.stdio).not.toContain('ipc');
+      expect(options.env.GIT_DIR.startsWith(`${ENGINE_PRIVATE_DIRECTORY}/`)).toBe(true);
+    });
+
+    it('does not start a credentialed command that would read the checkout', async () => {
+      const spawnFn = vi.fn(() => fakeChild());
+      const results = await enter(() =>
+        credential({}, async ({ env }) => [
+          await runGitCommand('git', ['fetch', 'origin'], { cwd: checkout, env, spawnFn }),
+          await runGitCommand('git', ['ls-remote', 'origin'], { cwd: workspace, env, spawnFn }),
+        ]),
+      );
+      expect(results.map((result) => result.exitCode)).toEqual([null, null]);
+      expect(spawnFn).not.toHaveBeenCalled();
+    });
+
+    it('is as before outside a scope: a platform checkout keeps one shape', async () => {
+      const spawnFn = vi.fn(() => fakeChild());
+      await credential({}, ({ env }) =>
+        runGitCommand('git', ['fetch', 'origin'], { cwd: checkout, env, spawnFn }),
+      );
+      await runGitCommand('git', ['status'], { cwd: checkout, spawnFn });
+      // Nothing is mounted at the default root here, so there is no cover.
+      expect(spawnFn.mock.calls.map(([command, args]) => [command, args.at(-1)])).toEqual([
+        ['git', 'origin'],
+        ['git', 'status'],
+      ]);
+      for (const [, , options] of spawnFn.mock.calls) expect(options.stdio).not.toContain('ipc');
+    });
   });
 
   it('fails the launch, without an unscoped fallback, when the storage is gone', async () => {

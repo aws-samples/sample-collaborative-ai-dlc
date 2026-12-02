@@ -21,6 +21,12 @@ import {
 //     → accepts in ms, runs init-ws as a background job (clone + branch
 //       publish can outlive the orchestrator Lambda), completes the
 //       orchestrator's durable callback with init-ws's {ok, reason, detail}.
+//   { "command": "native-prepare-start", projectId, intentId, executionId, callbackId }
+//     → accepts in ms like init-ws-start; a background job prepares the
+//       workspace of a NATIVE intent on the workspace storage (directory,
+//       checkouts, attachments) and completes the orchestrator's durable
+//       callback with {ok, reason, detail}. What belongs to the intent is read
+//       from its execution row, not from the payload.
 //   { "command": "run-stage", ...runStage args }
 //   { "command": "run-stage-start", ...runStage args, stageCallbackId }
 //     → accepts in ms, runs the stage as a background job, completes the
@@ -371,6 +377,7 @@ const main = async () => {
   const { runStage } = await import('./commands/run-stage.js');
   const { createRunStageStart } = await import('./commands/run-stage-start.js');
   const { createInitWsStart } = await import('./commands/init-ws-start.js');
+  const { createNativePrepareStart, nativePrepare } = await import('./commands/native-prepare.js');
   const { createDiscussionAssistStart } = await import('./commands/discussion-assist-start.js');
   const { createComposePlanStart } = await import('./commands/compose-plan-start.js');
   const { createQuorumEditPlanStart } = await import('./commands/quorum-edit-plan-start.js');
@@ -526,6 +533,20 @@ const main = async () => {
       busy,
       activeJobs: initJobs,
       completedJobs: initCompletedJobs,
+    })(p);
+  // The workspace of a native intent. Its directory is on the workspace
+  // storage and follows from the invocation's intent, where every platform
+  // command works in the one `workspaceDir` of its session.
+  const nativePrepareJobs = new Map();
+  const nativePrepareCompletedJobs = new Map();
+  handlers.nativePrepareStart = (p) =>
+    createNativePrepareStart({
+      nativePrepare: (q) => nativePrepare(q, { store, checkoutRepos }),
+      sendCallbackSuccess: sendStageCallbackSuccess,
+      sendCallbackHeartbeat: sendStageCallbackHeartbeat,
+      busy,
+      activeJobs: nativePrepareJobs,
+      completedJobs: nativePrepareCompletedJobs,
     })(p);
   const discussionJobs = new Map();
   handlers.discussionAssistStart = (p, context) =>
