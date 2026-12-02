@@ -1306,6 +1306,7 @@ describe('IntentView', () => {
       'pending-gates',
     );
     unmount();
+    clearIntentCache();
     get.mockResolvedValue(detail('approval', 'eg-approval-si-a-0'));
     renderAt();
     expect(await screen.findByText('Review stage stage-a.')).toBeInTheDocument();
