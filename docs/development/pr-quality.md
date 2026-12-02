@@ -51,7 +51,8 @@ Tools come from the workflow's merge commit so older PR branches need not contai
 Docs-only and Terraform-only PRs skip coverage. Frontend-only PRs skip the backend suite.
 Each `coverage-base-*` / `coverage-pr-*` artifact contains the requested suites' measurements.
 Dependency analysis failures leave only those counts unknown. Partial reruns reuse artifacts only when their producers
-were not rerun; missing or stale results are reported explicitly.
+were not rerun; missing or stale results are reported explicitly. A partial rerun lists the jobs it did not rerun again
+under the new attempt, so the publisher names their artifacts by the attempt whose start and end times they share.
 
 `PR Review Signals` uses `pull_request_target` and the trusted default-branch controller.
 It reads contributor Git objects as data without checking out or executing contributor code.
