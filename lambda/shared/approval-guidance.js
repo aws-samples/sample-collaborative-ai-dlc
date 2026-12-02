@@ -1,5 +1,5 @@
-// Derive guidance from authoritative records on every dispatch. Keeping only
-// the latest validation gate per stage makes a reset/re-run supersede old text.
+// Pass approval feedback to agents working on later stages.
+// Use each stage's latest review and ignore reviews from before a restart.
 export const APPROVAL_GUIDANCE_ENTRY_LIMIT = 6000;
 export const APPROVAL_GUIDANCE_TOTAL_LIMIT = 24000;
 

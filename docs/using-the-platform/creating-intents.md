@@ -186,51 +186,18 @@ before it was included, an administrator must rebuild on the updated Standard
 base and publish the new revision before you create the intent. Existing
 intents keep their pinned environment.
 
-#### Attach files while answering a question or reviewing a gate
+#### Attach files to answers and reviews
 
-Use the paperclip at the top-right of a question's answer text field to attach
-**Documents** or **Images** to that question. Attached files appear beneath the
-question and remain associated with it if you change your selected option.
-A file can also serve as the answer to that question without additional text.
+- **One question:** use the paperclip at the top-right of its answer field to add
+  documents or images. A file can serve as the answer without text.
+- **Whole batch:** use **Attach files** under **Attachments (optional)** for shared
+  context. These files do not replace individual answers.
+- **Review:** attach files in the **Decision** section.
 
-Use **Attach files** in the batch's **Attachments (optional)** section for documents
-that inform the whole batch. Shared files do not replace individual answers in a multi-question batch.
-The review panel's **Decision** section also accepts files with your decision.
-The same formats, **5 MB per file**, **50 files**, and **25 MB combined**
-limits apply across the intent's original inputs and later answers.
-
-The attachment picker appears only when the current execution has confirmed
-support for gate files. Executions started with older orchestrator or runtime
-versions may need to be restarted on the current version first. Text answers
-and downloads of previously accepted files remain available.
-
-Wait for processing to finish before submitting. Everyone who can view the gate
-sees its files and who uploaded them. Anyone allowed to decide on the gate can
-remove an unsent file, including another person's upload. Submitting sends all
-files currently listed with the answer. A co-editor's upload that is still
-processing when you submit is dropped because the gate has closed; wait for it
-to appear in the list if it should accompany the answer. Unsubmitted files
-expire after 24 hours; cleanup runs when attachments are next accessed. Uploading
-alone does not give a file to the agent. The accepted answer adds the selected
-immutable file versions to the intent's inputs, together with its history entry.
-The resumed stage and subsequent stage invocations can read them, including
-collaborators and reviewers working on those stages. A stage already running in
-another parallel lane receives them on its next start or resume.
-
-Original creation inputs remain pinned. Files supplied in accepted answers remain
-available after a rewind. Question history and completed review panels offer
-downloads; access requires current space membership and download links expire
-after five minutes. SVG previews display the image without running embedded scripts;
-opening the file URL directly downloads it. HTML files download directly.
-
-For stage reviews, feedback accompanies **Approve**, **Override and approve**,
-and **Grant autonomy**, as well as **Request changes**. Approval feedback guides
-later stages, including every unit lane for an approval outside a lane; feedback
-from a lane applies to that lane. A stage already running receives it on its next
-start. Rewinding past the reviewed stage removes that guidance until a new
-approval is recorded; a newer review replaces the earlier feedback, even when
-left blank. Very long guidance is truncated with a notice.
-Construction engine gates continue to accept feedback only with request changes.
+The formats and limits above apply across the intent's original inputs and later
+answers. Wait for all uploads to finish, including collaborators' uploads, then
+submit to share the files with the agent. Accepted files remain downloadable
+from question history and completed reviews.
 
 ### Agent CLI
 
