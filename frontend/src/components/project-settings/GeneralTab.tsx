@@ -1,10 +1,11 @@
-// Project Settings → General tab: project name + v2 runtime knobs.
+// Project Settings → General tab: project name and description + v2 runtime knobs.
 // Self-contained: owns its form state and saves; the page only provides the
 // project and a callback to sync the updated fields upward.
 
 import { useState } from 'react';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Textarea } from '@/components/ui/textarea';
 import {
   Select,
   SelectContent,
@@ -21,8 +22,13 @@ import {
   type StageSkippingOverride,
 } from '@/services/projects';
 import { invalidateProjects } from '@/hooks/useProjectsCache';
+import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
 import { SettingsCard } from '@/components/settings/SettingsCard';
 import { SaveStatusButton, type SaveResult } from '@/components/settings/SaveStatusButton';
+import { AidlcSourceCard } from './AidlcSourceCard';
+import { SpaceDiscoveryCard } from './SpaceDiscoveryCard';
+
+export const MAX_DESCRIPTION_LENGTH = 500;
 
 interface Props {
   project: Project;
@@ -31,27 +37,54 @@ interface Props {
 }
 
 export function GeneralTab({ project, canEdit, onProjectUpdated }: Props) {
-  // --- Name -----------------------------------------------------------------
-  const [editName, setEditName] = useState(project.name);
-  const [savingName, setSavingName] = useState(false);
-  const [nameResult, setNameResult] = useState<SaveResult>(null);
-  const [nameError, setNameError] = useState<string | null>(null);
+  // The methodology setting belongs to native execution: without the
+  // platform's flag its card is not rendered. Nor is it for a backend that
+  // predates the setting and reports none. The card is the one of the space's
+  // methodology; AI-DLC is the only methodology, and its settings are the
+  // AI-DLC source.
+  const { nativeExecution } = useSpacePermissions();
 
-  const saveName = async () => {
-    if (editName === project.name || !editName.trim()) return;
-    setSavingName(true);
-    setNameResult(null);
+  // --- Name and description ------------------------------------------------
+  // A field shows the space's current value until the Owner edits it, so a
+  // fresh copy of the space arriving after the page opened is never hidden
+  // behind (or saved over by) the value the form started with.
+  const [nameDraft, setNameDraft] = useState<string | null>(null);
+  const [descriptionDraft, setDescriptionDraft] = useState<string | null>(null);
+  const [savingGeneral, setSavingGeneral] = useState(false);
+  const [generalResult, setGeneralResult] = useState<SaveResult>(null);
+  const [generalError, setGeneralError] = useState<string | null>(null);
+
+  const editName = nameDraft ?? project.name;
+  const editDescription = descriptionDraft ?? project.description ?? '';
+  const nameChanged = nameDraft !== null && nameDraft !== project.name;
+  const descriptionChanged =
+    descriptionDraft !== null && descriptionDraft.trim() !== (project.description ?? '');
+  const canSaveGeneral = (nameChanged || descriptionChanged) && editName.trim() !== '';
+
+  const saveGeneral = async () => {
+    if (!canSaveGeneral) return;
+    setSavingGeneral(true);
+    setGeneralResult(null);
     try {
-      await projectsService.update(project.id, { name: editName });
-      onProjectUpdated({ name: editName });
+      // Only what the Owner changed is sent.
+      const saved = await projectsService.update(project.id, {
+        ...(nameChanged ? { name: editName } : {}),
+        ...(descriptionChanged ? { description: editDescription } : {}),
+      });
+      onProjectUpdated({
+        ...(nameChanged ? { name: editName } : {}),
+        ...(descriptionChanged ? { description: saved.description ?? editDescription.trim() } : {}),
+      });
+      setNameDraft(null);
+      setDescriptionDraft(null);
       invalidateProjects();
-      setNameResult('saved');
+      setGeneralResult('saved');
     } catch (err) {
-      setNameError(err instanceof Error ? err.message : 'Failed to save');
-      setNameResult('error');
+      setGeneralError(err instanceof Error ? err.message : 'Failed to save');
+      setGeneralResult('error');
     } finally {
-      setSavingName(false);
-      setTimeout(() => setNameResult((prev) => (prev === 'saved' ? null : prev)), 4000);
+      setSavingGeneral(false);
+      setTimeout(() => setGeneralResult((prev) => (prev === 'saved' ? null : prev)), 4000);
     }
   };
 
@@ -125,24 +158,46 @@ export function GeneralTab({ project, canEdit, onProjectUpdated }: Props) {
             <Input
               id="proj-name"
               value={editName}
-              onChange={(e) => setEditName(e.target.value)}
-              disabled={!canEdit || savingName}
+              onChange={(e) => setNameDraft(e.target.value)}
+              disabled={!canEdit || savingGeneral}
               className="text-sm h-9 disabled:cursor-default"
               required
             />
           </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="proj-description" className="text-xs">
+              Description
+            </Label>
+            <Textarea
+              id="proj-description"
+              value={editDescription}
+              onChange={(e) => setDescriptionDraft(e.target.value)}
+              maxLength={MAX_DESCRIPTION_LENGTH}
+              rows={3}
+              placeholder="What this space is for."
+              disabled={!canEdit || savingGeneral}
+              className="text-sm disabled:cursor-default"
+              aria-describedby="proj-description-help"
+            />
+            <p id="proj-description-help" className="text-[11px] text-muted-foreground">
+              Optional. Shown with the space in Browse spaces when it is discoverable.{' '}
+              {editDescription.length}/{MAX_DESCRIPTION_LENGTH}
+            </p>
+          </div>
           {canEdit && (
             <SaveStatusButton
-              onClick={saveName}
-              disabled={editName === project.name || !editName.trim()}
-              saving={savingName}
+              onClick={saveGeneral}
+              disabled={!canSaveGeneral}
+              saving={savingGeneral}
               label="Save Changes"
-              result={nameResult}
-              errorMessage={nameError}
+              result={generalResult}
+              errorMessage={generalError}
             />
           )}
         </div>
       </SettingsCard>
+
+      <SpaceDiscoveryCard project={project} canEdit={canEdit} onProjectUpdated={onProjectUpdated} />
 
       <SettingsCard
         icon={<SlidersHorizontal />}
@@ -273,6 +328,15 @@ export function GeneralTab({ project, canEdit, onProjectUpdated }: Props) {
           )}
         </div>
       </SettingsCard>
+
+      {nativeExecution && project.nativeMethodology?.id === 'aidlc' && (
+        <AidlcSourceCard
+          project={project}
+          source={project.nativeMethodology.settings}
+          canEdit={canEdit}
+          onProjectUpdated={onProjectUpdated}
+        />
+      )}
     </div>
   );
 }
