@@ -11,7 +11,7 @@
     "format:check": "oxfmt --check ."
   },
   "dependencies": {
-    "@aws-lambda-powertools/logger": "^2.35.0",
+    "@aws-lambda-powertools/logger": "^2.37.0",
     "@aws-sdk/client-apigatewaymanagementapi": "^3.1133.0",
     "@aws-sdk/client-dynamodb": "^3.1133.0",
     "@aws-sdk/client-kms": "^3.1133.0",

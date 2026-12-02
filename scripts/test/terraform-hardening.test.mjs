@@ -8,6 +8,31 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const read = (path) => readFileSync(join(root, path), 'utf8');
 const count = (text, pattern) => text.match(pattern)?.length ?? 0;
 
+test('application SDK IDs opt out of Powertools rewriting in every Lambda environment', () => {
+  let checked = 0;
+  for (const path of readdirSync(join(root, 'terraform/modules'), { recursive: true })) {
+    if (!path.endsWith('.tf')) continue;
+    const source = read(`terraform/modules/${path}`);
+    // Includes inline Lambda maps and the shared users/intents/cognito maps.
+    for (const [, environment] of source.matchAll(
+      /(?:environment_variables|\w+_environment)\s*=\s*(?:merge\()?\{([\s\S]*?)^\s*\}/gm,
+    )) {
+      if (!environment.includes('AWS_SDK_UA_APP_ID')) continue;
+      checked += 1;
+      assert.match(
+        environment,
+        /POWERTOOLS_SDK_UA_APP_ID_DISABLED\s*=\s*"true"/,
+        `${path} must preserve its application ID at Powertools import time`,
+      );
+    }
+  }
+  assert.ok(checked >= 40, `Expected the platform's Lambda environments, found ${checked}`);
+  assert.ok(
+    !read('terraform/main.tf').includes('/PTEnv/'),
+    'The old marker workaround must be removed',
+  );
+});
+
 test('version selection is enabled by default and explicit deployment overrides remain authoritative', () => {
   for (const path of ['terraform/variables.tf', 'terraform/modules/api/lambda/variables.tf']) {
     assert.match(

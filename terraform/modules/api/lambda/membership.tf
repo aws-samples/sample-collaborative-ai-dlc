@@ -86,6 +86,8 @@ resource "aws_iam_role_policy" "membership_write" {
 
 locals {
   membership_migration_environment = {
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     NEPTUNE_ENDPOINT        = var.neptune_endpoint
     ACCESS_TABLE            = var.access_table_name
     AUDIT_TABLE             = var.audit_table_name

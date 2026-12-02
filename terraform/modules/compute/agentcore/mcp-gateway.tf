@@ -231,6 +231,8 @@ module "mcp_tools_lambda" {
   vpc_security_group_ids = [aws_security_group.mcp_tools[0].id]
 
   environment_variables = {
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     AWS_SDK_UA_APP_ID       = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME = var.powertools_service_name
     POWERTOOLS_LOG_LEVEL    = var.powertools_log_level
@@ -375,6 +377,8 @@ module "mcp_interceptor_lambda" {
   vpc_security_group_ids = [aws_security_group.mcp_interceptor[0].id]
 
   environment_variables = merge({
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     AWS_SDK_UA_APP_ID       = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME = var.powertools_service_name
     POWERTOOLS_LOG_LEVEL    = var.powertools_log_level

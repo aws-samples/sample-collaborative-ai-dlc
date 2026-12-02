@@ -71,6 +71,14 @@ run "amazon_bedrock_by_default" {
     values = { agent_runtime_version = "47" }
   }
   assert {
+    condition = (
+      output.runtime_environment_variables.POWERTOOLS_SDK_UA_APP_ID_DISABLED == "true" &&
+      output.runtime_environment_variables.AWS_SDK_UA_APP_ID == var.aws_sdk_ua_app_id &&
+      awscc_bedrockagentcore_runtime.stage_executor.environment_variables["POWERTOOLS_SDK_UA_APP_ID_DISABLED"] == "true"
+    )
+    error_message = "Core and managed runtimes must preserve the application ID through the Powertools opt-out."
+  }
+  assert {
     condition = length(setintersection(keys(output.runtime_environment_variables), [
       "BEDROCK_GATEWAY_URL",
       "BEDROCK_GATEWAY_DISABLE_CONTENT_TYPE_GUARD",

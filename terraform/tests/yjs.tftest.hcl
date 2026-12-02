@@ -80,8 +80,11 @@ run "standalone_defaults" {
     condition = contains(jsondecode(aws_ecs_task_definition.yjs_server.container_definitions)[0].environment, {
       name  = "AWS_SDK_UA_APP_ID"
       value = var.aws_sdk_ua_app_id
+      }) && contains(jsondecode(aws_ecs_task_definition.yjs_server.container_definitions)[0].environment, {
+      name  = "POWERTOOLS_SDK_UA_APP_ID_DISABLED"
+      value = "true"
     })
-    error_message = "The Yjs container must receive the release application ID for AWS SDK requests."
+    error_message = "The Yjs container must receive the release application ID and opt out of Powertools rewriting it."
   }
   module {
     source = "./modules/realtime/yjs-server"

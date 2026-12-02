@@ -76,6 +76,8 @@ module "user_access_cleanup_lambda" {
   vpc_security_group_ids            = [aws_security_group.lambda.id]
   cloudwatch_logs_retention_in_days = var.environment == "prod" ? 30 : 7
   environment_variables = {
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     NEPTUNE_ENDPOINT              = var.neptune_endpoint
     ACCESS_TABLE                  = var.access_table_name
     AUDIT_TABLE                   = var.audit_table_name
