@@ -87,71 +87,72 @@ All deployment inputs are listed below. Configure them in `~/.config/collaborati
 
 For managed installations, set the deployment name, AWS Region, application domain, and enterprise SSO through [installer options](#installer-managed-settings); the installer overrides those values in the file.
 
-| Variable                                                                                      | Description                                                                  |
-| --------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| [`acm_certificate_arn`](#acm_certificate_arn)                                                 | Existing us-east-1 certificate for the application hostnames.                |
-| [`agentcore_image_tag`](#agentcore_image_tag)                                                 | Use a pre-built AgentCore ECR image instead of a local build.                |
-| [`aidlc_custom_source_gitlab_token_secret_arn`](#aidlc_custom_source_gitlab_token_secret_arn) | Token secret for importing private GitLab methodology releases.              |
-| [`aidlc_custom_source_gitlab_url`](#aidlc_custom_source_gitlab_url)                           | GitLab origin for importing custom methodology releases.                     |
-| [`aidlc_release_pinning`](#aidlc_release_pinning)                                             | Enable methodology-version selection for new intents.                        |
-| [`aidlc_repo_ref`](#aidlc_repo_ref)                                                           | Upstream methodology ref used by the baseline seed and runtime.              |
-| [`app_domain`](#app_domain)                                                                   | Canonical custom application hostname.                                       |
-| [`app_domain_aliases`](#app_domain_aliases)                                                   | Additional hostnames served by the application distribution.                 |
-| [`auth_access_token_validity_minutes`](#auth_access_token_validity_minutes)                   | Lifetime of newly issued Cognito access tokens.                              |
-| [`auth_certificate_arn`](#auth_certificate_arn)                                               | Existing us-east-1 certificate for the managed-login hostname.               |
-| [`auth_domain`](#auth_domain)                                                                 | Custom hostname to provision for Cognito managed login.                      |
-| [`auth_domain_active`](#auth_domain_active)                                                   | Select the prepared custom hostname for login.                               |
-| [`auth_id_token_validity_minutes`](#auth_id_token_validity_minutes)                           | Lifetime of Cognito ID tokens used by the web app.                           |
-| [`auth_mode`](#auth_mode)                                                                     | Choose local login, enterprise SSO, or both.                                 |
-| [`auth_refresh_token_validity_hours`](#auth_refresh_token_validity_hours)                     | How long Cognito permits token refresh after sign-in.                        |
-| [`auth_route53_zone_id`](#auth_route53_zone_id)                                               | Hosted zone for the custom managed-login hostname.                           |
-| [`aws_region`](#aws_region)                                                                   | AWS Region for the platform infrastructure.                                  |
-| [`backup_retention_period`](#backup_retention_period)                                         | Days to retain automated Neptune backups.                                    |
-| [`bedrock_gateway_disable_content_type_guard`](#bedrock_gateway_disable_content_type_guard)   | Relax Claude Code's streaming-header check for a gateway.                    |
-| [`bedrock_gateway_url`](#bedrock_gateway_url)                                                 | Optional HTTPS Bedrock gateway for Claude Code in Keys mode.                 |
-| [`bedrock_model`](#bedrock_model)                                                             | Primary Bedrock model and initial OpenCode model default.                    |
-| [`bedrock_model_aliases`](#bedrock_model_aliases)                                             | Override the opus, sonnet, and haiku model targets.                          |
-| [`bedrock_region`](#bedrock_region)                                                           | Region for Bedrock inference and model discovery.                            |
-| [`codex_model`](#codex_model)                                                                 | Initial Codex-on-Bedrock default model.                                      |
-| [`deletion_protection`](#deletion_protection)                                                 | Protect durable tables, Neptune, and Cognito from deletion.                  |
-| [`disabled_clis`](#disabled_clis)                                                             | Agent CLIs unavailable for new intents at initial setup.                     |
-| [`dns_role_arn`](#dns_role_arn)                                                               | Role to assume for application and login DNS records.                        |
-| [`docker_build_args`](#docker_build_args)                                                     | Arguments, such as proxy settings, for local container builds.               |
-| [`enable_engine_data`](#enable_engine_data)                                                   | Route runtime data and credential operations through verifying services.     |
-| [`enable_instances_compute`](#enable_instances_compute)                                       | Enable AgentCore Instances capacity for managed environments.                |
-| [`enable_mcp_gateway`](#enable_mcp_gateway)                                                   | Serve built-in MCP tools through a grant-verifying Gateway.                  |
-| [`enable_vpc_flow_logs`](#enable_vpc_flow_logs)                                               | Publish VPC traffic flow logs to CloudWatch Logs.                            |
-| [`enable_waf`](#enable_waf)                                                                   | Enable WAF protections and the REST API origin-secret restriction.           |
-| [`enforce_runtime_grants`](#enforce_runtime_grants)                                           | Reject legacy runtime requests and retire direct data permissions.           |
-| [`environment`](#environment)                                                                 | Deployment name; only prod selects production behavior.                      |
-| [`extra_tags`](#extra_tags)                                                                   | Additional AWS provider default tags.                                        |
-| [`gitlab_instance_secrets`](#gitlab_instance_secrets)                                         | Register self-managed GitLab OAuth applications by hostname.                 |
-| [`iam_permissions_boundary_arn`](#iam_permissions_boundary_arn)                               | Existing permissions boundary for deployment-created IAM roles.              |
-| [`iam_role_path`](#iam_role_path)                                                             | Organization path for deployment-created IAM roles.                          |
-| [`instances_allowed_instance_types`](#instances_allowed_instance_types)                       | Allowed x86_64 EC2 types for Instances capacity.                             |
-| [`instances_allowed_instance_types_arm64`](#instances_allowed_instance_types_arm64)           | Allowed Graviton EC2 types for Instances capacity.                           |
-| [`instances_workspace_gib`](#instances_workspace_gib)                                         | Persistent workspace size for new Instances capacity providers.              |
-| [`kms_key_arn`](#kms_key_arn)                                                                 | Existing customer-managed encryption key for supported resources.            |
-| [`lambda_vpc_scope`](#lambda_vpc_scope)                                                       | Choose which Lambda functions use the private VPC subnets.                   |
-| [`lane_sync_policy`](#lane_sync_policy)                                                       | Initial default for when unit lanes receive intent-branch changes.           |
-| [`mcp_gateway_custom_targets`](#mcp_gateway_custom_targets)                                   | Customer MCP endpoints, credentials, and space/stage/tool allow rules.       |
-| [`neptune_apply_immediately`](#neptune_apply_immediately)                                     | Apply a Neptune resize now or at the maintenance window.                     |
-| [`neptune_instance_class`](#neptune_instance_class)                                           | Capacity of the single Neptune database instance.                            |
-| [`notification_event_bus_name`](#notification_event_bus_name)                                 | Name of the notification event bus to create.                                |
-| [`notification_event_source`](#notification_event_source)                                     | Event source string that notification consumers match.                       |
-| [`notification_events_enabled`](#notification_events_enabled)                                 | Publish platform activity to a new EventBridge bus.                          |
-| [`os_packages_epoch`](#os_packages_epoch)                                                     | Refresh OS packages in locally built AgentCore and Yjs images.               |
-| [`powertools_log_event`](#powertools_log_event)                                               | Enable sanitized incoming API-event logging.                                 |
-| [`powertools_log_level`](#powertools_log_level)                                               | Minimum severity for Powertools structured logs.                             |
-| [`pr_title_tracker_key`](#pr_title_tracker_key)                                               | Prefix intent PR titles with their source Jira issue key.                    |
-| [`project_name`](#project_name)                                                               | Resource-name prefix and Project tag for the deployment.                     |
-| [`route53_zone_id`](#route53_zone_id)                                                         | Hosted zone for application DNS and optional certificate validation.         |
-| [`runtime_mcp_credentials`](#runtime_mcp_credentials)                                         | Allow direct custom MCP servers or require Gateway targets.                  |
-| [`skip_final_snapshot`](#skip_final_snapshot)                                                 | Skip the final Neptune snapshot during non-production teardown.              |
-| [`sso_providers`](#sso_providers)                                                             | Enterprise OIDC/SAML providers, claims, and role/access mappings.            |
-| [`vpc_block_public_access_exclusion`](#vpc_block_public_access_exclusion)                     | Allow CloudFront origin access and NAT egress under VPC Block Public Access. |
-| [`yjs_image_tag`](#yjs_image_tag)                                                             | Use a pre-built Yjs ECR image instead of a local build.                      |
-| [`yjs_scaling`](#yjs_scaling)                                                                 | Size, safeguard, and optionally autoscale collaboration workers.             |
+| Variable                                                                                      | Description                                                                                |
+| --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| [`acm_certificate_arn`](#acm_certificate_arn)                                                 | Existing us-east-1 certificate for the application hostnames.                              |
+| [`agentcore_image_tag`](#agentcore_image_tag)                                                 | Use a pre-built AgentCore ECR image instead of a local build.                              |
+| [`aidlc_custom_source_gitlab_token_secret_arn`](#aidlc_custom_source_gitlab_token_secret_arn) | Token secret for importing private GitLab methodology releases.                            |
+| [`aidlc_custom_source_gitlab_url`](#aidlc_custom_source_gitlab_url)                           | GitLab origin for importing custom methodology releases.                                   |
+| [`aidlc_release_pinning`](#aidlc_release_pinning)                                             | Enable methodology-version selection for new intents.                                      |
+| [`aidlc_repo_ref`](#aidlc_repo_ref)                                                           | Upstream methodology ref used by the baseline seed and runtime.                            |
+| [`app_domain`](#app_domain)                                                                   | Canonical custom application hostname.                                                     |
+| [`app_domain_aliases`](#app_domain_aliases)                                                   | Additional hostnames served by the application distribution.                               |
+| [`auth_access_token_validity_minutes`](#auth_access_token_validity_minutes)                   | Lifetime of newly issued Cognito access tokens.                                            |
+| [`auth_certificate_arn`](#auth_certificate_arn)                                               | Existing us-east-1 certificate for the managed-login hostname.                             |
+| [`auth_domain`](#auth_domain)                                                                 | Custom hostname to provision for Cognito managed login.                                    |
+| [`auth_domain_active`](#auth_domain_active)                                                   | Select the prepared custom hostname for login.                                             |
+| [`auth_id_token_validity_minutes`](#auth_id_token_validity_minutes)                           | Lifetime of Cognito ID tokens used by the web app.                                         |
+| [`auth_mode`](#auth_mode)                                                                     | Choose local login, enterprise SSO, or both.                                               |
+| [`auth_refresh_token_validity_hours`](#auth_refresh_token_validity_hours)                     | How long Cognito permits token refresh after sign-in.                                      |
+| [`auth_route53_zone_id`](#auth_route53_zone_id)                                               | Hosted zone for the custom managed-login hostname.                                         |
+| [`aws_region`](#aws_region)                                                                   | AWS Region for the platform infrastructure.                                                |
+| [`backup_retention_period`](#backup_retention_period)                                         | Days to retain automated Neptune backups.                                                  |
+| [`bedrock_gateway_disable_content_type_guard`](#bedrock_gateway_disable_content_type_guard)   | Relax Claude Code's streaming-header check for a gateway.                                  |
+| [`bedrock_gateway_url`](#bedrock_gateway_url)                                                 | Optional HTTPS Bedrock gateway for Claude Code in Keys mode.                               |
+| [`bedrock_model`](#bedrock_model)                                                             | Primary Bedrock model and initial OpenCode model default.                                  |
+| [`bedrock_model_aliases`](#bedrock_model_aliases)                                             | Override the opus, sonnet, and haiku model targets.                                        |
+| [`bedrock_region`](#bedrock_region)                                                           | Region for Bedrock inference and model discovery.                                          |
+| [`codex_model`](#codex_model)                                                                 | Initial Codex-on-Bedrock default model.                                                    |
+| [`cors_allow_localhost`](#cors_allow_localhost)                                               | Allow the local frontend development server to call the deployed API and artifacts bucket. |
+| [`deletion_protection`](#deletion_protection)                                                 | Protect durable tables, Neptune, and Cognito from deletion.                                |
+| [`disabled_clis`](#disabled_clis)                                                             | Agent CLIs unavailable for new intents at initial setup.                                   |
+| [`dns_role_arn`](#dns_role_arn)                                                               | Role to assume for application and login DNS records.                                      |
+| [`docker_build_args`](#docker_build_args)                                                     | Arguments, such as proxy settings, for local container builds.                             |
+| [`enable_engine_data`](#enable_engine_data)                                                   | Route runtime data and credential operations through verifying services.                   |
+| [`enable_instances_compute`](#enable_instances_compute)                                       | Enable AgentCore Instances capacity for managed environments.                              |
+| [`enable_mcp_gateway`](#enable_mcp_gateway)                                                   | Serve built-in MCP tools through a grant-verifying Gateway.                                |
+| [`enable_vpc_flow_logs`](#enable_vpc_flow_logs)                                               | Publish VPC traffic flow logs to CloudWatch Logs.                                          |
+| [`enable_waf`](#enable_waf)                                                                   | Enable WAF protections and the REST API origin-secret restriction.                         |
+| [`enforce_runtime_grants`](#enforce_runtime_grants)                                           | Reject legacy runtime requests and retire direct data permissions.                         |
+| [`environment`](#environment)                                                                 | Deployment name; only prod selects production behavior.                                    |
+| [`extra_tags`](#extra_tags)                                                                   | Additional AWS provider default tags.                                                      |
+| [`gitlab_instance_secrets`](#gitlab_instance_secrets)                                         | Register self-managed GitLab OAuth applications by hostname.                               |
+| [`iam_permissions_boundary_arn`](#iam_permissions_boundary_arn)                               | Existing permissions boundary for deployment-created IAM roles.                            |
+| [`iam_role_path`](#iam_role_path)                                                             | Organization path for deployment-created IAM roles.                                        |
+| [`instances_allowed_instance_types`](#instances_allowed_instance_types)                       | Allowed x86_64 EC2 types for Instances capacity.                                           |
+| [`instances_allowed_instance_types_arm64`](#instances_allowed_instance_types_arm64)           | Allowed Graviton EC2 types for Instances capacity.                                         |
+| [`instances_workspace_gib`](#instances_workspace_gib)                                         | Persistent workspace size for new Instances capacity providers.                            |
+| [`kms_key_arn`](#kms_key_arn)                                                                 | Existing customer-managed encryption key for supported resources.                          |
+| [`lambda_vpc_scope`](#lambda_vpc_scope)                                                       | Choose which Lambda functions use the private VPC subnets.                                 |
+| [`lane_sync_policy`](#lane_sync_policy)                                                       | Initial default for when unit lanes receive intent-branch changes.                         |
+| [`mcp_gateway_custom_targets`](#mcp_gateway_custom_targets)                                   | Customer MCP endpoints, credentials, and space/stage/tool allow rules.                     |
+| [`neptune_apply_immediately`](#neptune_apply_immediately)                                     | Apply a Neptune resize now or at the maintenance window.                                   |
+| [`neptune_instance_class`](#neptune_instance_class)                                           | Capacity of the single Neptune database instance.                                          |
+| [`notification_event_bus_name`](#notification_event_bus_name)                                 | Name of the notification event bus to create.                                              |
+| [`notification_event_source`](#notification_event_source)                                     | Event source string that notification consumers match.                                     |
+| [`notification_events_enabled`](#notification_events_enabled)                                 | Publish platform activity to a new EventBridge bus.                                        |
+| [`os_packages_epoch`](#os_packages_epoch)                                                     | Refresh OS packages in locally built AgentCore and Yjs images.                             |
+| [`powertools_log_event`](#powertools_log_event)                                               | Enable sanitized incoming API-event logging.                                               |
+| [`powertools_log_level`](#powertools_log_level)                                               | Minimum severity for Powertools structured logs.                                           |
+| [`pr_title_tracker_key`](#pr_title_tracker_key)                                               | Prefix intent PR titles with their source Jira issue key.                                  |
+| [`project_name`](#project_name)                                                               | Resource-name prefix and Project tag for the deployment.                                   |
+| [`route53_zone_id`](#route53_zone_id)                                                         | Hosted zone for application DNS and optional certificate validation.                       |
+| [`runtime_mcp_credentials`](#runtime_mcp_credentials)                                         | Allow direct custom MCP servers or require Gateway targets.                                |
+| [`skip_final_snapshot`](#skip_final_snapshot)                                                 | Skip the final Neptune snapshot during non-production teardown.                            |
+| [`sso_providers`](#sso_providers)                                                             | Enterprise OIDC/SAML providers, claims, and role/access mappings.                          |
+| [`vpc_block_public_access_exclusion`](#vpc_block_public_access_exclusion)                     | Allow CloudFront origin access and NAT egress under VPC Block Public Access.               |
+| [`yjs_image_tag`](#yjs_image_tag)                                                             | Use a pre-built Yjs ECR image instead of a local build.                                    |
+| [`yjs_scaling`](#yjs_scaling)                                                                 | Size, safeguard, and optionally autoscale collaboration workers.                           |
 
 ## Advanced manual installation
 
@@ -950,6 +951,14 @@ Example: `lambda_vpc_scope = "public-egress"`. Allowlist every NAT address print
 **Type:** bool. **Default:** `false`.
 
 `false` creates no VPC Block Public Access exclusions. `true` creates bidirectional exclusions for the two private subnets used by the Yjs origin and egress-only exclusions for the public NAT subnets. For example, use `vpc_block_public_access_exclusion = true` when account-level Block Public Access prevents CloudFront from reaching the internal Yjs ALB or prevents NAT egress. The account must allow exclusions; this setting does not override an organization policy. Subnet routing and security groups still apply. See [troubleshooting](#troubleshooting) for recovery after a failed VPC Origin create.
+
+#### `cors_allow_localhost`
+
+**Type:** bool. **Default:** `true`.
+
+`true` includes `http://localhost:5173` in the CORS allowlist for API function responses and the artifacts bucket, allowing [local frontend development](../development/local-frontend.md) against the deployed backend. `false` removes only that local origin; the deployment's own hostnames remain allowed. This setting does not change API Gateway preflight (`OPTIONS`) responses.
+
+Example: `cors_allow_localhost = false` is recommended for production deployments that do not need local frontend development.
 
 ### Logging, encryption, and data protection
 
