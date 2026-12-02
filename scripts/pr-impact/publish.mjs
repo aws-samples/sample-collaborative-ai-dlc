@@ -3,7 +3,6 @@ import { join } from 'node:path';
 
 import {
   commentMarker,
-  latestProducerJobs,
   qualityArtifactNames,
   validCoverage,
   validateReport,
@@ -256,21 +255,34 @@ function identity(context) {
   return { owner, repo, repository };
 }
 
-// A rerun of only the publish job keeps the artifact of the attempt that ran analyze.
-// A later analyze attempt that did not succeed never falls back to older signals.
-export async function reviewSignalsArtifactName({ github, repo, runId, attempt }) {
-  const { analyze } = await latestProducerJobs({ github, repo, runId, attempt }, [
-    ['analyze', 'analyze'],
-  ]);
-  if (!analyze || analyze.conclusion === 'skipped')
-    throw new Error('No analyze job in this run produced review signals.');
-  if (analyze.conclusion !== 'success')
+// On a rerun of only the publish job, the jobs API lists analyze again under the new
+// attempt, so only the artifact name says which attempt produced the signals. Take the
+// newest one up to this attempt and bind the publication to the attempt that uploaded it.
+export async function reviewSignalsArtifact({ github, repo, runId, attempt, warn = console.warn }) {
+  const artifacts = await github.paginate(github.rest.actions.listWorkflowRunArtifacts, {
+    ...repo,
+    run_id: runId,
+    per_page: 100,
+  });
+  const signals = artifacts
+    .map((artifact) => ({
+      producer: Number(/^review-signals-([1-9]\d*)$/.exec(artifact.name)?.[1]),
+      expired: artifact.expired !== false,
+    }))
+    .filter(({ producer }) => Number.isSafeInteger(producer) && producer <= attempt);
+  const producers = signals.filter(({ expired }) => !expired).map(({ producer }) => producer);
+  if (producers.length === 0)
     throw new Error(
-      `The latest analyze job (attempt ${analyze.run_attempt}) ended with ` +
-        `${analyze.conclusion ?? 'no result yet'}, so it has no review signals to publish. ` +
-        'Re-run all jobs to compute them again.',
+      'No review signals artifact in this run. Re-run all jobs to compute them again.',
     );
-  return `review-signals-${analyze.run_attempt}`;
+  const producer = Math.max(...producers);
+  const expired = signals.filter((signal) => signal.expired && signal.producer > producer);
+  if (expired.length > 0)
+    warn(
+      `review-signals-${Math.max(...expired.map((signal) => signal.producer))} has expired; ` +
+        `publishing the review signals of attempt ${producer}.`,
+    );
+  return { name: `review-signals-${producer}`, attempt: producer };
 }
 
 // The publisher recovers JSON from a legacy bot report under the shared lock.
@@ -692,7 +704,8 @@ export async function publishReviewSignals({
   github,
   context,
   reportDirectory,
-  attempt = Number(process.env.GITHUB_RUN_ATTEMPT),
+  // The attempt that uploaded the artifact, from reviewSignalsArtifact; no default.
+  attempt,
   warn = console.warn,
   now = () => new Date().toISOString(),
   loadLegacyQuality,
