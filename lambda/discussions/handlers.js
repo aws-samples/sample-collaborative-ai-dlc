@@ -1188,9 +1188,9 @@ export const redactMessage = async (event, res) => {
   const now = new Date().toISOString();
   const replacement = REDACTION_PLACEHOLDER(caller.displayName);
   const original = mapMessage(vertex);
-  if (original.attachments.some((attachment) => attachment.kind === 'file')) {
-    await attachmentStore.release(attachmentScopeFor(scope, discussionId), messageId);
-  }
+  const hasFiles = original.attachments.some((attachment) => attachment.kind === 'file');
+  const storageScope = attachmentScopeFor(scope, discussionId);
+  if (hasFiles) await attachmentStore.beginRedaction(storageScope, messageId);
 
   // The original content is REPLACED (purged from Neptune); the audit trail
   // is preserved. `updated_at` is bumped so the redaction propagates through
@@ -1210,6 +1210,14 @@ export const redactMessage = async (event, res) => {
       .property(cardinality.single, 'updated_at', now)
       .next(),
   );
+
+  if (hasFiles) {
+    await attachmentStore.release(storageScope, messageId).catch((error) =>
+      logger.error('Redacted discussion file claims await cleanup retry', error, {
+        discussionId,
+      }),
+    );
+  }
 
   if (scope.timeline) {
     await query((g) =>
@@ -1245,8 +1253,8 @@ export const redactMessage = async (event, res) => {
     updatedAt: now,
   });
 
-  if (original.attachments.some((attachment) => attachment.kind === 'file')) {
-    await cleanupDiscussionAttachments(attachmentScopeFor(scope, discussionId)).catch((error) =>
+  if (hasFiles) {
+    await cleanupDiscussionAttachments(storageScope).catch((error) =>
       logger.error('Redacted discussion files await cleanup retry', error, { discussionId }),
     );
   }

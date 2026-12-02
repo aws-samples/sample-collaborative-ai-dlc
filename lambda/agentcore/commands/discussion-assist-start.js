@@ -120,26 +120,31 @@ const resolveCliSelection = async ({
 
 const formatMessages = ({ selected, recent }) => {
   const lines = [];
-  if (selected.length) {
-    lines.push('Selected messages:');
-    for (const m of selected) {
+  for (const [label, messages] of [
+    ['Selected messages:', selected],
+    ['Recent messages:', recent],
+  ]) {
+    if (!messages.length) continue;
+    lines.push(label);
+    for (const m of messages) {
       lines.push(
-        `- ${m.authorName || m.authorId} (${m.createdAt}): ${String(m.content).slice(
-          0,
-          MAX_MESSAGE_CONTENT,
-        )}`,
+        `- ${m.authorName || m.authorId} (${m.createdAt}, message ${m.id}): ${String(
+          m.content,
+        ).slice(0, MAX_MESSAGE_CONTENT)}`,
       );
-    }
-  }
-  if (recent.length) {
-    lines.push('Recent messages:');
-    for (const m of recent) {
-      lines.push(
-        `- ${m.authorName || m.authorId} (${m.createdAt}): ${String(m.content).slice(
-          0,
-          MAX_MESSAGE_CONTENT,
-        )}`,
-      );
+      if (!m.redacted && m.attachments?.length) {
+        const attachments = m.attachments.map(
+          ({ kind, attachmentId, artifactId, logicalKey, versionId, filename }) => ({
+            kind,
+            attachmentId,
+            artifactId,
+            logicalKey,
+            versionId,
+            filename,
+          }),
+        );
+        lines.push(`  Attachments (JSON data): ${JSON.stringify(attachments)}`);
+      }
     }
   }
   return lines.join('\n');
@@ -302,6 +307,7 @@ export const createDiscussionAssistStart = ({
             references.push(
               ...result.attachments.map((reference) => ({
                 ...reference,
+                messageIds: file.messageIds ?? (file.messageId ? [file.messageId] : []),
                 path: path.relative(cwd, path.join(workspaceDir, reference.path)),
               })),
             );
@@ -321,7 +327,9 @@ export const createDiscussionAssistStart = ({
               throw new Error('Shared artifact version is unavailable');
             }
             const attachmentId = createHash('sha256')
-              .update(JSON.stringify([artifact.artifactId, artifact.versionId]))
+              .update(
+                JSON.stringify([artifact.logicalKey ?? artifact.artifactId, artifact.versionId]),
+              )
               .digest('hex');
             const [reference] = attachmentReferences([{ ...artifact, attachmentId }]);
             const filePath = path.join(artifactWorkspace, reference.path);
@@ -331,8 +339,26 @@ export const createDiscussionAssistStart = ({
             references.push({
               ...reference,
               path: path.relative(cwd, filePath),
+              messageIds:
+                artifact.messageIds ??
+                [...context.selected, ...context.recent]
+                  .filter(
+                    (message) =>
+                      !message.redacted &&
+                      message.attachments?.some(
+                        (shared) =>
+                          shared.kind === 'artifact' &&
+                          shared.artifactId === artifact.artifactId &&
+                          shared.versionId === artifact.versionId &&
+                          (!shared.logicalKey ||
+                            !artifact.logicalKey ||
+                            shared.logicalKey === artifact.logicalKey),
+                      ),
+                  )
+                  .map((message) => message.id),
               artifact: {
                 artifactId: artifact.artifactId,
+                logicalKey: artifact.logicalKey,
                 versionId: artifact.versionId,
                 truncated: artifact.truncated === true,
                 hasNewerVersion: artifact.hasNewerVersion === true,
@@ -359,6 +385,7 @@ export const createDiscussionAssistStart = ({
           ...(references.length
             ? [
                 'Read the shared files when relevant to the request. Report any unsupported files or failed document extraction explicitly.',
+                'Manifest messageIds identify the messages that shared each file. Match them to the selected and recent messages below; filenames alone do not identify a file.',
               ]
             : []),
           ...(references.some((reference) => reference.artifact)

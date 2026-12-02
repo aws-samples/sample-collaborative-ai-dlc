@@ -97,9 +97,9 @@ export const cleanupAbandonedDiscussionAttachments = async () => {
           fetchMessageInDiscussion(g, record.discussionId, messageId),
         );
         if (vertex && !mapMessage(vertex).redacted) {
-          await attachmentStore.complete(scope, messageId);
+          await attachmentStore.complete(scope, messageId, record.revision);
         } else {
-          await attachmentStore.release(scope, messageId);
+          await attachmentStore.release(scope, messageId, record.revision);
         }
       }
       await cleanupDiscussionAttachments(scope);
@@ -118,6 +118,17 @@ export const cleanupAbandonedDiscussionAttachments = async () => {
   }
 };
 
+const validateArtifactLogicalKey = (reference) => {
+  if (
+    reference.logicalKey !== undefined &&
+    (typeof reference.logicalKey !== 'string' ||
+      !reference.logicalKey ||
+      reference.logicalKey.length > 4096)
+  ) {
+    fail(400, 'Invalid artifact logical key');
+  }
+};
+
 const attachmentReferenceId = (reference) => {
   if (
     !reference ||
@@ -131,6 +142,7 @@ const attachmentReferenceId = (reference) => {
   }
   const id = reference.kind === 'file' ? reference.attachmentId : reference.artifactId;
   if (typeof id !== 'string' || !id || id.length > 512) fail(400, 'Invalid attachment identity');
+  if (reference.kind === 'artifact') validateArtifactLogicalKey(reference);
   return id;
 };
 
@@ -145,7 +157,12 @@ export const resolveMessageAttachments = async (scope, discussionId, raw) => {
   const result = [];
   for (const reference of raw) {
     const id = attachmentReferenceId(reference);
-    const identity = `${reference.kind}:${id}:${reference.versionId}`;
+    const identity = JSON.stringify([
+      reference.kind,
+      id,
+      reference.versionId,
+      reference.kind === 'artifact' ? (reference.logicalKey ?? null) : null,
+    ]);
     if (seen.has(identity)) fail(400, 'Duplicate attachment reference');
     seen.add(identity);
     if (reference.kind === 'file') {
@@ -155,7 +172,11 @@ export const resolveMessageAttachments = async (scope, discussionId, raw) => {
       }
       result.push(fileReference(file));
     } else {
-      result.push(await query((g) => pinDiscussionArtifact(g, scope.rootId, reference)));
+      const pinned = await query((g) => pinDiscussionArtifact(g, scope.rootId, reference));
+      // Old messages were hashed without a logical key. Retrying their original
+      // payload must retain that identity even when the lineage now supplies it.
+      if (reference.logicalKey === undefined) delete pinned.logicalKey;
+      result.push(pinned);
     }
   }
   return result;
@@ -218,8 +239,16 @@ export const filesForDiscussionAssist = async (scope, discussionId) => {
             entry.status === 'ready' &&
             entry.references > 0,
         );
-        if (file) files.set(file.attachmentId, { ...file, messageId: message.id });
-        else omitted.add(reference.filename || reference.attachmentId);
+        if (file) {
+          const previous = files.get(file.attachmentId);
+          if (previous) previous.messageIds.push(message.id);
+          else
+            files.set(file.attachmentId, {
+              ...file,
+              messageId: message.id,
+              messageIds: [message.id],
+            });
+        } else omitted.add(reference.filename || reference.attachmentId);
       }
     }
   }
@@ -233,12 +262,16 @@ const handleArtifactReferences = async (event, scope, res) => {
     if (typeof input.artifactId !== 'string' || typeof input.versionId !== 'string') {
       fail(400, 'An artifact and version are required');
     }
+    validateArtifactLogicalKey(input);
     return res(200, await query((g) => pinDiscussionArtifact(g, scope.rootId, input)));
   }
+  validateArtifactLogicalKey(params);
   const result = await query((g) =>
     params.versionId
       ? readDiscussionArtifact(g, scope.rootId, params)
-      : listDiscussionArtifacts(g, scope.rootId, params.artifactId),
+      : listDiscussionArtifacts(g, scope.rootId, params.artifactId, {
+          logicalKey: params.logicalKey,
+        }),
   );
   return res(
     200,
@@ -255,7 +288,7 @@ const listDraftAttachments = async (scope, caller, res) => {
       .filter(
         (file) =>
           file.uploadedBy === caller.sub &&
-          !file.references &&
+          !file.published &&
           file.status !== 'removed' &&
           file.abandonedAt > Date.now(),
       )

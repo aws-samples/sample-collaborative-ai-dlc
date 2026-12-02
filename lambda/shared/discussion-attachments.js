@@ -54,6 +54,7 @@ export const canonicalAttachmentReferences = (attachments = []) =>
             kind: 'artifact',
             artifactId: attachment.artifactId,
             versionId: attachment.versionId,
+            ...(attachment.logicalKey !== undefined ? { logicalKey: attachment.logicalKey } : {}),
           }
         : {
             kind: 'file',
@@ -132,7 +133,7 @@ export const createDiscussionAttachmentStore = ({
           ...result.message,
           revision: (priorMessage?.revision ?? 0) + 1,
         };
-        if (message.state === 'pending') {
+        if (message.state === 'pending' || message.state === 'redacting') {
           Object.assign(message, dueIndex(message, message.abandonedAt));
         } else {
           delete message.GSI3PK;
@@ -241,11 +242,17 @@ export const createDiscussionAttachmentStore = ({
         },
         messageId,
       ),
-    complete: (scope, messageId) =>
+    complete: (scope, messageId, expectedRevision) =>
       mutate(
         scope,
         (state, message) => {
-          if (!message || message.state !== 'pending') return { unchanged: true };
+          if (
+            !message ||
+            (expectedRevision !== undefined && message.revision !== expectedRevision) ||
+            (message.state !== 'pending' &&
+              !(message.state === 'redacting' && expectedRevision !== undefined))
+          )
+            return { unchanged: true };
           for (const reference of message.attachments) {
             requireReady(state, reference).published = true;
           }
@@ -255,11 +262,33 @@ export const createDiscussionAttachmentStore = ({
         },
         messageId,
       ),
-    release: (scope, messageId) =>
+    beginRedaction: (scope, messageId) =>
       mutate(
         scope,
         (state, message) => {
           if (!message || message.state === 'removed') return { unchanged: true };
+          // Keep the files readable until Neptune records the redaction. If the
+          // request stops between stores, the cleanup worker reconciles the claim.
+          return {
+            message: {
+              ...message,
+              state: 'redacting',
+              abandonedAt: clock() + DISCUSSION_ABANDONED_MS,
+            },
+          };
+        },
+        messageId,
+      ),
+    release: (scope, messageId, expectedRevision) =>
+      mutate(
+        scope,
+        (state, message) => {
+          if (
+            !message ||
+            message.state === 'removed' ||
+            (expectedRevision !== undefined && message.revision !== expectedRevision)
+          )
+            return { unchanged: true };
           for (const reference of message.attachments) {
             const file = requireReady(state, reference);
             file.references--;
@@ -305,7 +334,7 @@ export const createDiscussionAttachmentStore = ({
         scope,
         (state, message) => {
           state.cleanupRetryAt = clock() + 15 * 60 * 1000;
-          return message?.state === 'pending'
+          return message?.state === 'pending' || message?.state === 'redacting'
             ? { message: { ...message, abandonedAt: state.cleanupRetryAt } }
             : {};
         },

@@ -357,6 +357,11 @@ Discussion file records are independent of `META.attachments`, which holds the
 intent's execution inputs. A file claim and its reference-count changes are
 written together, conditional on the intent still accepting discussion uploads.
 Message text and immutable attachment references persist in Neptune.
+The file's `published` marker distinguishes a successful append from an
+interrupted claim, so the uploader can recover unsent files after reloading.
+Redaction first queues a `redacting` claim, then purges the message in Neptune,
+and finally releases its file references. The cleanup sweep reconciles interrupted
+redactions against Neptune and checks the claim revision before changing it.
 Messages exceeding the 32-KiB WebSocket frame limit emit a refresh event with
 their message identity. The client fetches that exact message through the
 authorized discussion API, independently of its pagination cursor.

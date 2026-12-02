@@ -1,3 +1,4 @@
+import gremlin from 'gremlin';
 import {
   artifactAliases,
   artifactLogicalKeyFromRow,
@@ -32,7 +33,12 @@ const versionSummary = (row, { versionId = row.id, legacy = false } = {}) => ({
   legacy,
 });
 
-export const fetchArtifactHistory = async (g, intentId, artifactId, { versionId } = {}) => {
+export const fetchArtifactHistory = async (
+  g,
+  intentId,
+  artifactId,
+  { versionId, logicalKey } = {},
+) => {
   const rows = await readIntentArtifactEntries(g, intentId, { withContent: false });
   const groups = new Map();
   for (const row of rows) {
@@ -40,11 +46,37 @@ export const fetchArtifactHistory = async (g, intentId, artifactId, { versionId 
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(row);
   }
-  const candidates = [...groups.values()]
-    .filter((group) =>
-      group.some((row) => row.id === artifactId || artifactAliases(row).includes(artifactId)),
+  let candidates = [...groups.entries()]
+    .filter(
+      ([key, group]) =>
+        (!logicalKey || key === logicalKey) &&
+        group.some((row) => row.id === artifactId || artifactAliases(row).includes(artifactId)),
     )
-    .map((group) => ({ group, head: selectCanonicalArtifact(group) }));
+    .map(([key, group]) => ({ logicalKey: key, group, head: selectCanonicalArtifact(group) }));
+  // Older discussion references name only the public id and immutable version.
+  // When parallel units reuse that id, the selected version identifies its lane.
+  if (!logicalKey && versionId && candidates.length > 1) {
+    if (versionId.startsWith('legacy:')) {
+      const siblings = candidates.flatMap(({ group, head }) =>
+        group.filter((row) => row.vertexId !== head.vertexId),
+      );
+      const contents = await readArtifactContents(
+        g,
+        siblings.map((row) => row.vertexId),
+      );
+      for (const row of siblings) row.content = contents.get(row.vertexId) ?? '';
+      candidates = candidates.filter(({ group, head }) =>
+        group.some((row) => row.vertexId !== head.vertexId && legacyVersionId(row) === versionId),
+      );
+    } else {
+      const heads = await g
+        .V(...candidates.map(({ head }) => head.vertexId))
+        .where(gremlin.process.statics.out('HAS_VERSION').has('id', versionId))
+        .id()
+        .toList();
+      candidates = candidates.filter(({ head }) => heads.includes(head.vertexId));
+    }
+  }
   const selected = selectCanonicalArtifact(candidates.map(({ head }) => head).filter(Boolean));
   const entry = candidates.find(({ head }) => head?.vertexId === selected?.vertexId);
   if (!entry?.head) return null;
@@ -97,5 +129,5 @@ export const fetchArtifactHistory = async (g, intentId, artifactId, { versionId 
         byGeneration || String(b.summary.archivedAt).localeCompare(String(a.summary.archivedAt))
       );
     });
-  return { head, versions };
+  return { head, versions, logicalKey: entry.logicalKey };
 };

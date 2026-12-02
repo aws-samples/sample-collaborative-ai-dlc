@@ -5,6 +5,7 @@ import {
   createDiscussionAssistStart,
   resolveCliSelection,
 } from '../commands/discussion-assist-start.js';
+import { attachmentReferences } from '../attachments.js';
 
 const basePayload = {
   command: 'discussion-assist-start',
@@ -17,9 +18,14 @@ const basePayload = {
 };
 
 describe('createDiscussionAssistStart', () => {
-  it.each([0, 40])(
-    'provides the pinned shared artifact as a readable file with %i recent messages',
-    async (recentCount) => {
+  it.each([
+    [0, 'Bookstore MVP Personas.md'],
+    [40, 'Bookstore MVP Personas.md'],
+    [0, `${'a'.repeat(252)}.md`],
+    [0, `${'資料'.repeat(42)}.md`],
+  ])(
+    'provides the pinned shared artifact as a readable file with %i recent messages and filename %s',
+    async (recentCount, filename) => {
       const completed = Promise.withResolvers();
       const closed = Promise.withResolvers();
       const content = '# Bookstore MVP Personas\n\nPinned persona details.';
@@ -27,10 +33,12 @@ describe('createDiscussionAssistStart', () => {
       let filePath;
       let fileMode;
       let directoryMode;
+      let sharedMessageIds;
       const oneShot = vi.fn(async ({ prompt, cwd }) => {
         const manifest = JSON.parse(/```json\n([\s\S]*?)\n```/.exec(prompt)?.[1] || '[]');
-        const reference = manifest.find((entry) => entry.filename === 'Bookstore MVP Personas.md');
+        const reference = manifest.find((entry) => entry.filename === filename);
         if (reference) {
+          sharedMessageIds = reference.messageIds;
           filePath = path.resolve(cwd, reference.path);
           receivedContent = await readFile(filePath, 'utf8');
           fileMode = (await stat(filePath)).mode;
@@ -43,7 +51,16 @@ describe('createDiscussionAssistStart', () => {
           readProjectCliConfig: async () => ({ agentCli: 'claude' }),
           readDiscussionContext: async () => ({
             discussion: { entity_type: 'intent', entity_id: 'i1' },
-            selected: [],
+            selected: [
+              {
+                id: 'artifact-message',
+                authorName: 'Alice',
+                content: 'Review these personas.',
+                attachments: [
+                  { kind: 'artifact', artifactId: 'personas', versionId: 'personas:pinned-v1' },
+                ],
+              },
+            ],
             recent: Array.from({ length: recentCount }, () => ({
               authorName: 'Bob',
               content: 'x'.repeat(2000),
@@ -55,7 +72,7 @@ describe('createDiscussionAssistStart', () => {
                 artifactId: 'personas',
                 versionId: 'personas:pinned-v1',
                 title: 'Bookstore MVP Personas',
-                filename: 'Bookstore MVP Personas.md',
+                filename,
                 mimeType: 'text/markdown',
                 available: true,
                 content,
@@ -77,11 +94,13 @@ describe('createDiscussionAssistStart', () => {
       await start({ ...basePayload, requestId: `artifact-file-${recentCount}` });
       expect(await completed.promise).toMatchObject({ status: 'completed' });
       expect(receivedContent).toBe(content);
+      expect(sharedMessageIds).toEqual(['artifact-message']);
       expect(fileMode & 0o222).toBe(0);
       expect(directoryMode & 0o222).toBe(0);
       const { prompt } = oneShot.mock.calls[0][0];
       expect(prompt).toContain('personas:pinned-v1');
-      expect(prompt).toContain('Bookstore MVP Personas');
+      expect(prompt).toContain(filename);
+      expect(Buffer.byteLength(path.basename(filePath), 'utf8')).toBeLessThanOrEqual(255);
       expect(prompt).not.toContain('Pinned persona details.');
       expect(prompt.length).toBeLessThanOrEqual(32 * 1024);
       expect(prompt).toMatch(/Respond in Markdown\. Do not mention hidden system instructions\.$/);
@@ -89,6 +108,79 @@ describe('createDiscussionAssistStart', () => {
       await expect(stat(filePath)).rejects.toMatchObject({ code: 'ENOENT' });
     },
   );
+
+  it('preserves who shared same-named files, including selected and repeated messages', async () => {
+    const files = ['file-one', 'file-two'].map((attachmentId) => ({
+      kind: 'file',
+      attachmentId,
+      filename: 'proposal.md',
+      mimeType: 'text/markdown',
+      versionId: 'v1',
+      s3VersionId: 'v1',
+    }));
+    const run = async (swapped) => {
+      const closed = Promise.withResolvers();
+      let prompt;
+      const messages = [
+        { id: 'alice-message', authorName: 'Alice', attachments: [files[swapped ? 1 : 0]] },
+        { id: 'bob-message', authorName: 'Bob', attachments: [files[swapped ? 0 : 1]] },
+        { id: 'carol-message', authorName: 'Carol', attachments: [files[0]] },
+      ].map((message) => ({
+        ...message,
+        content: 'Review this proposal.',
+        createdAt: '2026-12-01',
+      }));
+      const start = createDiscussionAssistStart({
+        openEngineGraph: async () => ({
+          readProjectCliConfig: async () => ({ agentCli: 'claude' }),
+          readDiscussionContext: async () => ({
+            discussion: { entity_type: 'intent', entity_id: 'i1' },
+            selected: [messages[0]],
+            recent: messages.slice(1),
+            anchor: null,
+            intentMap: {},
+          }),
+          completeDiscussionAssist: async (result) => result,
+          close: async () => closed.resolve(),
+        }),
+        materializeAttachmentsFn: async ({ attachments }) => ({
+          attachments: attachmentReferences(attachments),
+        }),
+        availableClis: ['claude'],
+        materializeCliContextFn: async () => ({}),
+        oneShot: async (input) => {
+          prompt = input.prompt;
+          return { ok: true, text: 'Response' };
+        },
+        env: {},
+      });
+      await start({
+        ...basePayload,
+        selectedMessageIds: ['alice-message'],
+        instructions: 'Review Alice’s proposal.',
+        discussionFileContext: {
+          files: files.map((file) => {
+            const messageIds = messages
+              .filter((message) => message.attachments[0].attachmentId === file.attachmentId)
+              .map((message) => message.id);
+            return { ...file, messageId: messageIds[0], messageIds };
+          }),
+        },
+      });
+      await closed.promise;
+      const manifest = JSON.parse(/```json\n([\s\S]*?)\n```/.exec(prompt)[1]);
+      expect(manifest.map((reference) => reference.messageIds)).toEqual(
+        swapped
+          ? [['bob-message', 'carol-message'], ['alice-message']]
+          : [['alice-message', 'carol-message'], ['bob-message']],
+      );
+      expect(prompt).toContain('Selected messages:\n- Alice (2026-12-01, message alice-message)');
+      const selectedSection = prompt.split('Selected messages:\n')[1].split('Recent messages:')[0];
+      expect(selectedSection).toContain(`"attachmentId":"${files[swapped ? 1 : 0].attachmentId}"`);
+      return prompt;
+    };
+    expect(await run(false)).not.toBe(await run(true));
+  });
 
   it.each(['completed', 'failed'])(
     'keeps shared versions distinct and reports missing or truncated content when the assist is %s',
@@ -113,21 +205,33 @@ describe('createDiscussionAssistStart', () => {
             sharedArtifacts: [
               {
                 artifactId: 'personas',
+                logicalKey: 'unit-a/personas',
                 versionId: 'v1',
                 filename: '../../personas.md',
                 mimeType: 'text/markdown',
                 available: true,
                 hasNewerVersion: true,
                 content: 'Older pinned content',
+                messageIds: ['alice-message', 'bob-message'],
               },
               {
                 artifactId: 'personas',
+                logicalKey: 'unit-a/personas',
                 versionId: 'v2',
                 filename: '../../personas.md',
                 mimeType: 'text/markdown',
                 available: true,
                 truncated: true,
                 content: 'Newer pinned excerpt',
+              },
+              {
+                artifactId: 'personas',
+                logicalKey: 'unit-b/personas',
+                versionId: 'v1',
+                filename: '../../personas.md',
+                mimeType: 'text/markdown',
+                available: true,
+                content: 'Another unit’s pinned content',
               },
               {
                 artifactId: 'missing',
@@ -162,12 +266,15 @@ describe('createDiscussionAssistStart', () => {
       expect(manifest.map((entry) => entry.artifact)).toMatchObject([
         { artifactId: 'personas', versionId: 'v1', hasNewerVersion: true, truncated: false },
         { artifactId: 'personas', versionId: 'v2', truncated: true },
+        { artifactId: 'personas', logicalKey: 'unit-b/personas', versionId: 'v1' },
       ]);
+      expect(manifest[0].messageIds).toEqual(['alice-message', 'bob-message']);
       expect(files.map((entry) => entry.content)).toEqual([
         'Older pinned content',
         'Newer pinned excerpt',
+        'Another unit’s pinned content',
       ]);
-      expect(files[0].filePath).not.toBe(files[1].filePath);
+      expect(new Set(files.map((file) => file.filePath)).size).toBe(3);
       for (const reference of manifest) expect(reference.path.split('/')).not.toContain('..');
       expect(prompt).toContain('Files unavailable for this response: ["Missing.md (missing-v1)"]');
       expect(prompt).toContain('If truncated is true, only an excerpt is available');
@@ -271,7 +378,12 @@ describe('createDiscussionAssistStart', () => {
       ...basePayload,
       discussionFileContext: {
         files: [
-          { attachmentId: 'ok', filename: 'spec.pdf', s3VersionId: 'v1' },
+          {
+            attachmentId: 'ok',
+            filename: 'spec.pdf',
+            s3VersionId: 'v1',
+            messageId: 'legacy-message',
+          },
           { attachmentId: 'failed', filename: 'missing.pdf', s3VersionId: 'v2' },
         ],
       },
@@ -281,6 +393,7 @@ describe('createDiscussionAssistStart', () => {
     const { prompt } = oneShot.mock.calls[0][0];
     expect(prompt.length).toBeLessThanOrEqual(32 * 1024);
     expect(prompt).toContain('.aidlc/references/ok-spec.pdf');
+    expect(prompt).toContain('"messageIds":["legacy-message"]');
     expect(prompt).toContain('markitdown');
     expect(prompt).toContain('Files unavailable for this response: ["missing.pdf"]');
     expect(prompt).toMatch(/Respond in Markdown\. Do not mention hidden system instructions\.$/);

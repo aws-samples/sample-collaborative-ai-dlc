@@ -114,6 +114,8 @@ export interface DiscussionFile {
 export interface DiscussionArtifact {
   kind: 'artifact';
   artifactId: string;
+  /** Canonical lane identity; absent only on older persisted references. */
+  logicalKey?: string;
   versionId: string;
   title: string;
   filename: string;
@@ -249,33 +251,41 @@ export const discussionsService = {
       `${attachmentBasePath(scope, discussionId)}/attachments/${encodeURIComponent(attachmentId)}/download?${new URLSearchParams({ messageId, preview: String(preview) })}`,
     ),
   listArtifacts: (scope: DiscussionScope, discussionId: string) =>
-    api.get<Array<{ artifactId: string; title: string }>>(
+    api.get<Array<{ artifactId: string; logicalKey?: string; title: string }>>(
       `${attachmentBasePath(scope, discussionId)}/artifact-references`,
     ),
-  artifactVersions: (scope: DiscussionScope, discussionId: string, artifactId: string) =>
+  artifactVersions: (
+    scope: DiscussionScope,
+    discussionId: string,
+    artifactId: string,
+    logicalKey?: string,
+  ) =>
     api.get<DiscussionArtifact[]>(
-      `${attachmentBasePath(scope, discussionId)}/artifact-references?${new URLSearchParams({ artifactId })}`,
+      `${attachmentBasePath(scope, discussionId)}/artifact-references?${new URLSearchParams({ artifactId, ...(logicalKey ? { logicalKey } : {}) })}`,
     ),
   pinArtifact: (
     scope: DiscussionScope,
     discussionId: string,
     artifactId: string,
     versionId: string,
+    logicalKey?: string,
   ) =>
     api.post<DiscussionArtifact>(`${attachmentBasePath(scope, discussionId)}/artifact-references`, {
       artifactId,
       versionId,
+      ...(logicalKey ? { logicalKey } : {}),
     }),
   readArtifact: (
     scope: DiscussionScope,
     discussionId: string,
-    reference: Pick<DiscussionArtifact, 'artifactId' | 'versionId'>,
+    reference: Pick<DiscussionArtifact, 'artifactId' | 'versionId' | 'logicalKey'>,
     { includeContent = true }: { includeContent?: boolean } = {},
   ) =>
     api.get<DiscussionArtifactRead>(
       `${attachmentBasePath(scope, discussionId)}/artifact-references?${new URLSearchParams({
         artifactId: reference.artifactId,
         versionId: reference.versionId,
+        ...(reference.logicalKey ? { logicalKey: reference.logicalKey } : {}),
         ...(!includeContent ? { metadataOnly: 'true' } : {}),
       })}`,
     ),

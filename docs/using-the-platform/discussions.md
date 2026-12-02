@@ -62,12 +62,12 @@ arrow in the thread header returns to the thread list.
   after sending, the message reaches everyone.
 - Quorum gives the conversation, its anchor, and the intent overview priority
   within its bounded context. It includes up to 20 shared artifact versions from
-  selected messages first, then recent messages, as read-only Markdown files.
+  recent messages as read-only Markdown files.
   File paths and pinned versions stay in its prompt even in long threads, so
   document bodies do not crowd out the conversation. Each artifact file contains
   up to 12,288 characters; Quorum is told when this is an excerpt or a version is
-  unavailable. Older shares can be brought back into context by selecting their
-  messages.
+  unavailable. To bring an older artifact version back into context, share that
+  version again before asking Quorum.
 - Artifact cards check version status when they appear and when you open the
   shared version.
 - Unread badges only clear when you have actually **seen** the newest message

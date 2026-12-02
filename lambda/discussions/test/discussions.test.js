@@ -2004,7 +2004,7 @@ describe('intent-scoped discussions', () => {
       return { ...seeded, discussionId: json(response).id };
     };
 
-    const shareFile = async () => {
+    const prepareFile = async () => {
       const path = await openThread();
       const attachmentId = randomUUID();
       const file = {
@@ -2037,6 +2037,11 @@ describe('intent-scoped discussions', () => {
         mentions: [ADMIN_SUB],
         attachments: [{ kind: 'file', attachmentId, versionId: 'committed-v1' }],
       };
+      return { path, body, file, recordKey };
+    };
+
+    const shareFile = async () => {
+      const { path, body, file, recordKey } = await prepareFile();
       const response = await call('POST', intentPath('/discussions/{discussionId}/messages'), {
         pathParameters: path,
         body,
@@ -2133,6 +2138,40 @@ describe('intent-scoped discussions', () => {
       }
     });
 
+    it('recovers a claimed file after a failed send and a page reload', async () => {
+      const { path, body, file, recordKey } = await prepareFile();
+      s3Mock.on(PutObjectTaggingCommand).rejectsOnce(new Error('S3 temporarily unavailable'));
+      const failed = await call('POST', intentPath('/discussions/{discussionId}/messages'), {
+        pathParameters: path,
+        body,
+      });
+      expect(failed.statusCode).toBe(500);
+      expect(processStore.get(recordKey).files[0]).toMatchObject({
+        references: 1,
+        status: 'ready',
+      });
+      const recovered = await call('GET', intentPath('/discussions/{discussionId}/attachments'), {
+        pathParameters: path,
+      });
+      expect(recovered.statusCode).toBe(200);
+      expect(json(recovered)).toEqual([
+        expect.objectContaining({ attachmentId: file.attachmentId, status: 'ready' }),
+      ]);
+      s3Mock.on(PutObjectTaggingCommand).resolves({});
+      const sent = await call('POST', intentPath('/discussions/{discussionId}/messages'), {
+        pathParameters: path,
+        body: { ...body, id: 'dm-after-reload' },
+      });
+      expect(sent.statusCode).toBe(201);
+      const drafts = await call('GET', intentPath('/discussions/{discussionId}/attachments'), {
+        pathParameters: path,
+      });
+      expect(json(drafts)).toEqual([]);
+      expect(json(sent).attachments).toEqual([
+        expect.objectContaining({ attachmentId: file.attachmentId }),
+      ]);
+    });
+
     it('dispatches retained files with their exact version and originating message', async () => {
       const { path, file, body } = await shareFile();
       expect((await ask(path)).statusCode).toBe(202);
@@ -2146,6 +2185,20 @@ describe('intent-scoped discussions', () => {
           hasArtifactReferences: false,
         },
       });
+    });
+
+    it('preserves every message association when a file is shared more than once', async () => {
+      const { path, body, file } = await shareFile();
+      const second = await call('POST', intentPath('/discussions/{discussionId}/messages'), {
+        pathParameters: path,
+        body: { ...body, id: 'dm-second-file-share' },
+      });
+      expect(second.statusCode).toBe(201);
+      expect((await ask(path)).statusCode).toBe(202);
+      const files = lastPayload().discussionFileContext.files;
+      expect(files).toHaveLength(1);
+      expect(files[0].attachmentId).toBe(file.attachmentId);
+      expect(files[0].messageIds.sort()).toEqual([body.id, 'dm-second-file-share'].sort());
     });
 
     it('uses attachment-aware dispatch for missing files so Quorum can report the omission', async () => {

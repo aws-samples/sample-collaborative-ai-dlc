@@ -23,6 +23,7 @@ import {
   type DiscussionScope,
 } from '@/services/discussions';
 import { uploadDiscussionFile } from '@/services/discussion-uploads';
+import { ApiError } from '@/services/api';
 import { DiscussionInput } from './DiscussionInput';
 import { DiscussionAttachmentIcon } from './DiscussionAttachmentIcon';
 
@@ -51,6 +52,7 @@ export function DiscussionComposer({ scope, discussionId, onSend, ...inputProps 
   const fileInput = useRef<HTMLInputElement>(null);
   const imageInput = useRef<HTMLInputElement>(null);
   const controllers = useRef(new Map<string, AbortController>());
+  const uploadQueue = useRef(Promise.resolve());
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
@@ -95,12 +97,10 @@ export function DiscussionComposer({ scope, discussionId, onSend, ...inputProps 
         current.map((entry) => (entry.id === id ? { ...entry, ...value } : entry)),
       );
   };
-  const upload = async (entry: DraftFile) => {
+  const upload = async (entry: DraftFile, controller: AbortController) => {
     if (!entry.file) return;
-    const controller = new AbortController();
-    controllers.current.set(entry.id, controller);
-    update(entry.id, { status: 'uploading', progress: 0, error: undefined });
     try {
+      if (controller.signal.aborted || !alive.current) return;
       const attachment = await uploadDiscussionFile(
         scope,
         discussionId,
@@ -130,6 +130,14 @@ export function DiscussionComposer({ scope, discussionId, onSend, ...inputProps 
       controllers.current.delete(entry.id);
     }
   };
+  const queueUpload = (entry: DraftFile) => {
+    const controller = new AbortController();
+    controllers.current.set(entry.id, controller);
+    update(entry.id, { status: 'uploading', progress: 0, error: undefined });
+    // File reservations share one discussion quota row. Serialize all picks and
+    // retries so a multi-file selection does not race against its own uploads.
+    uploadQueue.current = uploadQueue.current.then(() => upload(entry, controller));
+  };
   const pick = (selected: File[]) => {
     if (inputProps.disabled) return;
     setError(null);
@@ -153,7 +161,7 @@ export function DiscussionComposer({ scope, discussionId, onSend, ...inputProps 
       progress: 0,
     }));
     setFiles((current) => [...current, ...entries]);
-    entries.forEach((entry) => void upload(entry));
+    entries.forEach(queueUpload);
   };
   const remove = async (entry: DraftFile) => {
     setError(null);
@@ -168,8 +176,14 @@ export function DiscussionComposer({ scope, discussionId, onSend, ...inputProps 
       try {
         await discussionsService.removeAttachment(scope, discussionId, entry.id);
       } catch (reason) {
-        setError(reason instanceof Error ? reason.message : 'Could not remove file');
-        return;
+        if (
+          !(reason instanceof ApiError) ||
+          reason.status !== 409 ||
+          reason.message !== 'File is already attached to a message'
+        ) {
+          setError(reason instanceof Error ? reason.message : 'Could not remove file');
+          return;
+        }
       }
     }
     setFiles((current) => current.filter((file) => file.id !== entry.id));
@@ -314,7 +328,7 @@ export function DiscussionComposer({ scope, discussionId, onSend, ...inputProps 
                           variant="ghost"
                           className="h-6 w-6"
                           aria-label={`Retry ${entry.filename}`}
-                          onClick={() => void upload(entry)}
+                          onClick={() => queueUpload(entry)}
                         >
                           <RotateCcw className="h-3 w-3" />
                         </Button>
@@ -357,7 +371,9 @@ export function DiscussionComposer({ scope, discussionId, onSend, ...inputProps 
             current.some(
               (entry) =>
                 entry.attachment?.kind === 'artifact' &&
-                entry.attachment.versionId === attachment.versionId,
+                entry.attachment.versionId === attachment.versionId &&
+                (entry.attachment.logicalKey || entry.attachment.artifactId) ===
+                  (attachment.logicalKey || attachment.artifactId),
             )
               ? current
               : [
@@ -392,8 +408,13 @@ function ArtifactPicker({
   onOpenChange: (open: boolean) => void;
   onPick: (attachment: DiscussionArtifact) => void;
 }) {
-  const [artifacts, setArtifacts] = useState<Array<{ artifactId: string; title: string }>>([]);
-  const [artifactId, setArtifactId] = useState('');
+  const [artifacts, setArtifacts] = useState<
+    Array<{ artifactId: string; logicalKey?: string; title: string }>
+  >([]);
+  const [artifactKey, setArtifactKey] = useState('');
+  const selectedArtifact = artifacts.find(
+    (row) => (row.logicalKey || row.artifactId) === artifactKey,
+  );
   const [versions, setVersions] = useState<DiscussionArtifact[]>([]);
   const [versionId, setVersionId] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -402,7 +423,7 @@ function ArtifactPicker({
     if (!open) return;
     let cancelled = false;
     setError(null);
-    setArtifactId('');
+    setArtifactKey('');
     setVersionId('');
     setVersions([]);
     discussionsService
@@ -418,10 +439,15 @@ function ArtifactPicker({
     };
   }, [open, scope, discussionId]);
   useEffect(() => {
-    if (!artifactId) return;
+    if (!selectedArtifact) return;
     let cancelled = false;
     discussionsService
-      .artifactVersions(scope, discussionId, artifactId)
+      .artifactVersions(
+        scope,
+        discussionId,
+        selectedArtifact.artifactId,
+        selectedArtifact.logicalKey,
+      )
       .then((rows) => {
         if (!cancelled) {
           setVersions(rows);
@@ -434,7 +460,7 @@ function ArtifactPicker({
     return () => {
       cancelled = true;
     };
-  }, [artifactId, scope, discussionId]);
+  }, [selectedArtifact, scope, discussionId]);
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
@@ -449,16 +475,19 @@ function ArtifactPicker({
           <select
             aria-label="Artifact"
             className="mt-1 block w-full rounded-md border bg-background p-2"
-            value={artifactId}
+            value={artifactKey}
             onChange={(event) => {
-              setArtifactId(event.target.value);
+              setArtifactKey(event.target.value);
               setVersions([]);
               setVersionId('');
             }}
           >
             <option value="">Choose an artifact</option>
             {artifacts.map((artifact) => (
-              <option key={artifact.artifactId} value={artifact.artifactId}>
+              <option
+                key={artifact.logicalKey || artifact.artifactId}
+                value={artifact.logicalKey || artifact.artifactId}
+              >
                 {artifact.title}
               </option>
             ))}
@@ -488,13 +517,20 @@ function ArtifactPicker({
           </p>
         )}
         <Button
-          disabled={!versionId || busy}
+          disabled={!selectedArtifact || !versionId || busy}
           onClick={async () => {
+            if (!selectedArtifact) return;
             setBusy(true);
             setError(null);
             try {
               onPick(
-                await discussionsService.pinArtifact(scope, discussionId, artifactId, versionId),
+                await discussionsService.pinArtifact(
+                  scope,
+                  discussionId,
+                  selectedArtifact.artifactId,
+                  versionId,
+                  selectedArtifact.logicalKey,
+                ),
               );
               onOpenChange(false);
             } catch (reason) {

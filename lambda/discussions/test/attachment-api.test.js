@@ -4,7 +4,11 @@ import { ddb, s3, query } from '../clients.js';
 import { authorizeScope } from '../services.js';
 import { createPresignedPost } from '@aws-sdk/s3-presigned-post';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import { attachmentStore, resolveMessageAttachments } from '../attachments.js';
+import {
+  attachmentStore,
+  cleanupAbandonedDiscussionAttachments,
+  resolveMessageAttachments,
+} from '../attachments.js';
 
 vi.mock('../clients.js', () => ({
   ddb: { send: vi.fn() },
@@ -85,6 +89,83 @@ const readyFile = () => ({
 });
 const fileRef = { kind: 'file', attachmentId, versionId: 'committed-v1' };
 const scope = { kind: 'intent', projectId: 'p1', rootId: 'i1' };
+
+describe('redaction attachment cleanup', () => {
+  const storageScope = { projectId: 'p1', intentId: 'i1', discussionId: 'd1' };
+  const messageId = 'dm-redact-file';
+  const messageVertex = (redacted = false) =>
+    new Map([
+      ['id', [messageId]],
+      ['attachments', [JSON.stringify(redacted ? [] : [fileRef])]],
+      ['redacted', [String(redacted)]],
+    ]);
+  const redactEvent = () =>
+    event('', {
+      resource:
+        '/api/projects/{projectId}/intents/{intentId}/discussions/{discussionId}/messages/{messageId}/redact',
+      pathParameters: { projectId: 'p1', intentId: 'i1', discussionId: 'd1', messageId },
+    });
+
+  it('does not release files when the graph redaction fails', async () => {
+    vi.mocked(authorizeScope).mockResolvedValue({ projectId: 'p1', role: 'owner' });
+    vi.spyOn(attachmentStore, 'beginRedaction').mockResolvedValue();
+    vi.spyOn(attachmentStore, 'release').mockResolvedValue();
+    vi.mocked(query)
+      .mockResolvedValueOnce(new Map([['id', ['d1']]]))
+      .mockResolvedValueOnce(messageVertex())
+      .mockRejectedValueOnce(new Error('Graph write unavailable'));
+    expect((await handler(redactEvent())).statusCode).toBe(500);
+    expect(attachmentStore.beginRedaction).toHaveBeenCalledWith(storageScope, messageId);
+    expect(attachmentStore.release).not.toHaveBeenCalled();
+    expect(s3.send).not.toHaveBeenCalled();
+  });
+
+  it('keeps a completed redaction successful when releasing its claim must be retried', async () => {
+    vi.mocked(authorizeScope).mockResolvedValue({ projectId: 'p1', role: 'owner' });
+    vi.spyOn(attachmentStore, 'beginRedaction').mockResolvedValue();
+    vi.spyOn(attachmentStore, 'release').mockRejectedValue(new Error('DynamoDB unavailable'));
+    vi.spyOn(attachmentStore, 'read').mockResolvedValue({
+      files: [{ ...readyFile(), references: 1, published: true }],
+    });
+    vi.mocked(query)
+      .mockResolvedValueOnce(new Map([['id', ['d1']]]))
+      .mockResolvedValueOnce(messageVertex())
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce(messageVertex(true));
+    const response = await handler(redactEvent());
+    expect(response.statusCode).toBe(200);
+    expect(JSON.parse(response.body).redacted).toBe(true);
+    expect(attachmentStore.beginRedaction.mock.invocationCallOrder[0]).toBeLessThan(
+      attachmentStore.release.mock.invocationCallOrder[0],
+    );
+    expect(s3.send).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])(
+    'reconciles a queued redaction against persisted redacted=%s state',
+    async (redacted) => {
+      vi.spyOn(attachmentStore, 'due').mockResolvedValue([
+        {
+          ...storageScope,
+          sk: `DISCUSSION_FILES#d1#${messageId}`,
+          state: 'redacting',
+          revision: 7,
+        },
+      ]);
+      vi.spyOn(attachmentStore, 'read').mockResolvedValue({ files: [] });
+      vi.spyOn(attachmentStore, 'release').mockResolvedValue();
+      vi.spyOn(attachmentStore, 'complete').mockResolvedValue();
+      vi.mocked(query).mockResolvedValue(messageVertex(redacted));
+      await cleanupAbandonedDiscussionAttachments();
+      expect(redacted ? attachmentStore.release : attachmentStore.complete).toHaveBeenCalledWith(
+        storageScope,
+        messageId,
+        7,
+      );
+      expect(redacted ? attachmentStore.complete : attachmentStore.release).not.toHaveBeenCalled();
+    },
+  );
+});
 
 describe('message attachment references', () => {
   it.each([undefined, []])('allows messages without attachments (%j)', async (input) => {
@@ -177,6 +258,29 @@ describe('message attachment references', () => {
     expect(await resolveMessageAttachments(scope, 'd1', [first, second])).toEqual([first, second]);
     expect(ddb.send).not.toHaveBeenCalled();
   });
+
+  it('preserves logical keys for parallel artifact lanes and the hash shape of legacy references', async () => {
+    const legacy = { kind: 'artifact', artifactId: 'design', versionId: 'version-1' };
+    const first = { ...legacy, logicalKey: 'unit/api/design' };
+    const second = { ...legacy, logicalKey: 'unit/ui/design' };
+    vi.mocked(query)
+      .mockResolvedValueOnce({ ...first })
+      .mockResolvedValueOnce({ ...second });
+    expect(await resolveMessageAttachments(scope, 'd1', [first, second])).toEqual([first, second]);
+    vi.mocked(query).mockResolvedValueOnce({ ...first });
+    expect(await resolveMessageAttachments(scope, 'd1', [legacy])).toEqual([legacy]);
+  });
+
+  it.each([null, '', 12, 'k'.repeat(4097)])(
+    'rejects malformed artifact logical keys %#',
+    async (logicalKey) => {
+      await expect(
+        resolveMessageAttachments(scope, 'd1', [
+          { kind: 'artifact', artifactId: 'design', versionId: 'v1', logicalKey },
+        ]),
+      ).rejects.toMatchObject({ status: 400, message: 'Invalid artifact logical key' });
+    },
+  );
 });
 
 describe('discussion attachment API', () => {
@@ -364,7 +468,7 @@ describe('discussion attachment API', () => {
         readyFile(),
         { ...file, attachmentId: 'uploading' },
         { ...readyFile(), attachmentId: 'someone-else', uploadedBy: 'u2' },
-        { ...readyFile(), attachmentId: 'sent', references: 1 },
+        { ...readyFile(), attachmentId: 'sent', references: 1, published: true },
         { ...readyFile(), attachmentId: 'removed', status: 'removed' },
         { ...readyFile(), attachmentId: 'expired', abandonedAt: Date.now() - 1 },
       ],
@@ -389,6 +493,17 @@ describe('discussion attachment API', () => {
         status: 'uploading',
         uploadedBy: 'u1',
       },
+    ]);
+  });
+
+  it('restores an unpublished file after a send claimed it but failed before publishing', async () => {
+    vi.spyOn(attachmentStore, 'read').mockResolvedValue({
+      files: [{ ...readyFile(), references: 1 }],
+    });
+    const response = await handler(event('', { httpMethod: 'GET' }));
+    expect(response.statusCode).toBe(200);
+    expect(JSON.parse(response.body)).toEqual([
+      expect.objectContaining({ ...fileRef, status: 'ready' }),
     ]);
   });
 

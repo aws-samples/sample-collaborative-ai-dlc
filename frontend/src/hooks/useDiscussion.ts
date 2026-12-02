@@ -99,6 +99,11 @@ export function useDiscussion({
   const changeCursorRef = useRef<string | null>(null);
 
   const messagesMap = useMemo(() => doc.getMap<DiscussionMessage>('messages'), [doc]);
+  const redactionsMap = useMemo(
+    () =>
+      doc.getMap<Pick<DiscussionMessage, 'content' | 'redactedByName' | 'updatedAt'>>('redactions'),
+    [doc],
+  );
 
   // ── Single render path: mirror Y.Map('messages') → sorted state ──
   useEffect(() => {
@@ -159,12 +164,17 @@ export function useDiscussion({
       if (incoming.length === 0) return;
       doc.transact(() => {
         for (const m of incoming) {
-          const next = newerOf(messagesMap.get(m.id), toPlain(m));
+          const redaction = redactionsMap.get(m.id);
+          const incomingMessage =
+            redaction && redaction.updatedAt >= m.updatedAt
+              ? { ...m, ...redaction, redacted: true, attachments: [] }
+              : toPlain(m);
+          const next = newerOf(messagesMap.get(m.id), incomingMessage);
           if (next !== messagesMap.get(m.id)) messagesMap.set(m.id, next);
         }
       });
     },
-    [doc, messagesMap],
+    [doc, messagesMap, redactionsMap],
   );
 
   // ── Seeding: the latest page on sync (Yjs docs evaporate 60 s after the
@@ -258,25 +268,25 @@ export function useDiscussion({
       }),
       realtimeService.on('discussion.message.redacted', (data) => {
         if (data.discussionId !== discussionId) return;
-        const existing = messagesMap.get(data.messageId);
-        if (!existing) return;
-        upsertMessages([
-          {
-            ...existing,
+        // Retain the tombstone even when an older REST response has not arrived.
+        // Every hydration path applies it before writing message content to Yjs.
+        const previous = redactionsMap.get(data.messageId);
+        if (!previous || previous.updatedAt < data.updatedAt) {
+          redactionsMap.set(data.messageId, {
             content: data.content,
-            redacted: true,
-            attachments: [],
             redactedByName: data.redactedBy,
             updatedAt: data.updatedAt,
-          },
-        ]);
+          });
+        }
+        const existing = messagesMap.get(data.messageId);
+        if (existing) upsertMessages([existing]);
       }),
     ];
     return () => {
       cancelled = true;
       unsubs.forEach((unsub) => unsub());
     };
-  }, [docId, discussionId, scope, messagesMap, upsertMessages]);
+  }, [docId, discussionId, scope, messagesMap, redactionsMap, upsertMessages]);
 
   const requestAssist = useCallback(
     async (

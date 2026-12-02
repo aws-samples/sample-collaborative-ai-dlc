@@ -457,8 +457,17 @@ export const createEngineGraphOps = ({
       )) {
         for (const reference of message.attachments) {
           if (reference.kind === 'artifact') {
-            const key = `${reference.artifactId}:${reference.versionId}`;
-            if (!artifactReferences.has(key)) artifactReferences.set(key, reference);
+            const key = JSON.stringify([
+              reference.artifactId,
+              reference.logicalKey ?? null,
+              reference.versionId,
+            ]);
+            const existing = artifactReferences.get(key);
+            if (existing) {
+              if (!existing.messageIds.includes(message.id)) existing.messageIds.push(message.id);
+            } else {
+              artifactReferences.set(key, { ...reference, messageIds: [message.id] });
+            }
           }
         }
       }

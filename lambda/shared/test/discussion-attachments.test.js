@@ -157,6 +157,47 @@ describe('discussion file ownership', () => {
       store.claim(scope, { ...message, authorId: 'u2', attachments: [reference] }),
     ).rejects.toMatchObject({ status: 403 });
   });
+  it('retains files until a durable redaction and fences stale cleanup against a new redaction', async () => {
+    const { reserve, store, scope } = fixture();
+    await reserve('a1');
+    await store.commit(scope, 'a1', { s3Key: 'key', s3VersionId: 'v1' });
+    await store.claim(scope, {
+      messageId: 'm1',
+      authorId: 'u1',
+      payloadHash: 'hash1',
+      attachments: [reference],
+    });
+    await store.complete(scope, 'm1');
+    await store.beginRedaction(scope, 'm1');
+    const firstAttempt = await store.getMessage(scope, 'm1');
+    expect(firstAttempt).toMatchObject({ state: 'redacting', GSI3PK: 'DISCUSSION_ATTACHMENTS' });
+    expect((await store.read('i1', 'd1')).files[0]).toMatchObject({
+      status: 'ready',
+      references: 1,
+    });
+    // A late completion from the original send cannot cancel redaction cleanup.
+    await store.complete(scope, 'm1');
+    expect((await store.getMessage(scope, 'm1')).state).toBe('redacting');
+    await store.beginRedaction(scope, 'm1');
+    await store.complete(scope, 'm1', firstAttempt.revision);
+    await store.release(scope, 'm1', firstAttempt.revision);
+    expect((await store.getMessage(scope, 'm1')).state).toBe('redacting');
+    expect((await store.read('i1', 'd1')).files[0].references).toBe(1);
+    // Reconciliation sees that the graph write failed: keep the published file.
+    const latest = await store.getMessage(scope, 'm1');
+    await store.complete(scope, 'm1', latest.revision);
+    expect((await store.getMessage(scope, 'm1')).state).toBe('complete');
+    await store.beginRedaction(scope, 'm1');
+    await store.retryCleanupLater(scope, 'm1');
+    const retry = await store.getMessage(scope, 'm1');
+    expect(retry).toMatchObject({ state: 'redacting', GSI3PK: 'DISCUSSION_ATTACHMENTS' });
+    // Once the graph is redacted, reconciliation can release and purge the file.
+    await store.release(scope, 'm1', retry.revision);
+    expect((await store.read('i1', 'd1')).files[0]).toMatchObject({
+      status: 'removed',
+      references: 0,
+    });
+  });
   it('expires abandoned reservations and fences deletion and cross-project writes', async () => {
     const { reserve, store, scope, rows, advance } = fixture();
     await reserve('a1');
@@ -185,5 +226,14 @@ describe('attachment message identity', () => {
     const hash = payloadHashOf('', [], [reference]);
     expect(payloadHashOf('', [], [{ ...reference, filename: 'display-only' }])).toBe(hash);
     expect(payloadHashOf('', [], [{ ...reference, versionId: 'v2' }])).not.toBe(hash);
+    const artifact = { kind: 'artifact', artifactId: 'design', versionId: 'v1' };
+    expect(payloadHashOf('', [], [artifact])).toBe(
+      createHash('sha256')
+        .update(JSON.stringify({ content: '', mentions: [], attachments: [artifact] }))
+        .digest('hex'),
+    );
+    expect(payloadHashOf('', [], [{ ...artifact, logicalKey: 'unit/api/design' }])).not.toBe(
+      payloadHashOf('', [], [{ ...artifact, logicalKey: 'unit/ui/design' }]),
+    );
   });
 });

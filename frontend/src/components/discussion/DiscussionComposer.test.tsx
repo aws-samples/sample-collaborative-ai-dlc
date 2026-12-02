@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { DiscussionComposer } from './DiscussionComposer';
 import { discussionsService, type DiscussionFile } from '@/services/discussions';
 import { uploadDiscussionFile } from '@/services/discussion-uploads';
+import { ApiError } from '@/services/api';
 
 vi.mock('@/services/discussions', () => ({
   discussionsService: {
@@ -94,6 +95,79 @@ describe('discussion composer files', () => {
     expect(screen.getByRole('button', { name: 'Add attachment' })).toBeDisabled();
   });
 
+  it('pins each selected unit when two artifacts share the same public id', async () => {
+    const artifacts = [
+      { artifactId: 'design', logicalKey: 'api-design', title: 'API design' },
+      { artifactId: 'design', logicalKey: 'ui-design', title: 'UI design' },
+    ];
+    vi.mocked(discussionsService.listArtifacts).mockResolvedValue(artifacts);
+    vi.mocked(discussionsService.artifactVersions).mockImplementation(
+      async (_scope, _discussionId, artifactId, logicalKey) => [
+        {
+          kind: 'artifact',
+          artifactId,
+          logicalKey,
+          versionId: 'current',
+          title: logicalKey === 'api-design' ? 'API design' : 'UI design',
+          filename: 'design.md',
+          mimeType: 'text/markdown',
+          size: 4,
+          generation: 1,
+          contentHash: 'hash',
+        },
+      ],
+    );
+    vi.mocked(discussionsService.pinArtifact).mockImplementation(
+      async (_scope, _discussionId, artifactId, _versionId, logicalKey) => ({
+        kind: 'artifact',
+        artifactId,
+        logicalKey,
+        versionId: `${logicalKey}:v1`,
+        title: logicalKey === 'api-design' ? 'API design' : 'UI design',
+        filename: 'design.md',
+        mimeType: 'text/markdown',
+        size: 4,
+        generation: 1,
+        contentHash: 'hash',
+      }),
+    );
+    const input = props();
+    render(<DiscussionComposer {...input} />);
+    const user = userEvent.setup();
+    for (const artifact of artifacts) {
+      screen.getByRole('button', { name: 'Add attachment' }).focus();
+      await user.keyboard('{Enter}{End}{Enter}');
+      await screen.findByRole('option', { name: artifact.title });
+      await user.selectOptions(screen.getByLabelText('Artifact'), artifact.logicalKey);
+      await waitFor(() =>
+        expect(screen.getByRole('button', { name: 'Share version' })).toBeEnabled(),
+      );
+      expect(discussionsService.artifactVersions).toHaveBeenLastCalledWith(
+        scope,
+        'd1',
+        'design',
+        artifact.logicalKey,
+      );
+      await user.click(screen.getByRole('button', { name: 'Share version' }));
+      expect(discussionsService.pinArtifact).toHaveBeenLastCalledWith(
+        scope,
+        'd1',
+        'design',
+        'current',
+        artifact.logicalKey,
+      );
+    }
+    await user.click(screen.getByRole('button', { name: 'Send message' }));
+    expect(input.onSend).toHaveBeenCalledWith(
+      '',
+      [],
+      [
+        expect.objectContaining({ logicalKey: 'api-design', versionId: 'api-design:v1' }),
+        expect.objectContaining({ logicalKey: 'ui-design', versionId: 'ui-design:v1' }),
+      ],
+    );
+  });
+
   it('uploads images selected through the image chooser', async () => {
     const image = { ...attachment, filename: 'screen.png', mimeType: 'image/png' };
     vi.mocked(uploadDiscussionFile).mockResolvedValue(image);
@@ -152,6 +226,84 @@ describe('discussion composer files', () => {
       vi.mocked(uploadDiscussionFile).mock.calls[1][2],
     );
   });
+  it('queues all 20 selected files and keeps Send disabled until every upload completes', async () => {
+    const completeUploads: Array<() => void> = [];
+    const readyFiles: DiscussionFile[] = [];
+    vi.mocked(uploadDiscussionFile).mockImplementation(
+      async (_scope, _discussionId, attachmentId, file) => {
+        const ready = { ...attachment, attachmentId, filename: file.name, size: file.size };
+        readyFiles.push(ready);
+        await new Promise<void>((resolve) => completeUploads.push(resolve));
+        return ready;
+      },
+    );
+    const input = props();
+    render(<DiscussionComposer {...input} />);
+    const user = userEvent.setup();
+    await user.upload(
+      screen.getByLabelText('Choose discussion documents'),
+      Array.from(
+        { length: 20 },
+        (_, i) => new File(['spec'], `spec-${i}.pdf`, { type: 'application/pdf' }),
+      ),
+    );
+    for (let i = 0; i < 20; i++) {
+      expect(uploadDiscussionFile).toHaveBeenCalledTimes(i + 1);
+      expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled();
+      await act(async () => completeUploads[i]());
+    }
+    expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled();
+    await user.click(screen.getByRole('button', { name: 'Send message' }));
+    expect(input.onSend).toHaveBeenCalledWith('', [], readyFiles);
+  });
+  it('allows a queued file from a later selection to be cancelled before reserving it', async () => {
+    let finishUpload!: (file: DiscussionFile) => void;
+    vi.mocked(uploadDiscussionFile).mockReturnValue(
+      new Promise((resolve) => {
+        finishUpload = resolve;
+      }),
+    );
+    render(<DiscussionComposer {...props()} />);
+    const user = userEvent.setup();
+    const chooser = screen.getByLabelText('Choose discussion documents');
+    await user.upload(chooser, new File(['spec'], 'spec.pdf', { type: 'application/pdf' }));
+    await user.upload(chooser, new File(['next'], 'next.pdf', { type: 'application/pdf' }));
+    expect(uploadDiscussionFile).toHaveBeenCalledOnce();
+    await user.click(screen.getByRole('button', { name: 'Cancel next.pdf' }));
+    await act(async () => finishUpload(attachment));
+    expect(uploadDiscussionFile).toHaveBeenCalledOnce();
+    expect(screen.queryByLabelText('Attachment next.pdf')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled();
+  });
+  it('queues a retry behind the remaining uploads without blocking the queue on failure', async () => {
+    let finishSecond!: (file: DiscussionFile) => void;
+    vi.mocked(uploadDiscussionFile)
+      .mockRejectedValueOnce(new Error('Network interrupted'))
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          finishSecond = resolve;
+        }),
+      )
+      .mockResolvedValueOnce(attachment);
+    render(<DiscussionComposer {...props()} />);
+    const user = userEvent.setup();
+    await user.upload(screen.getByLabelText('Choose discussion documents'), [
+      new File(['spec'], 'spec.pdf', { type: 'application/pdf' }),
+      new File(['next'], 'next.pdf', { type: 'application/pdf' }),
+    ]);
+    expect(uploadDiscussionFile).toHaveBeenCalledTimes(2);
+    await user.click(screen.getByRole('button', { name: 'Retry spec.pdf' }));
+    expect(uploadDiscussionFile).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled();
+    await act(async () =>
+      finishSecond({ ...attachment, attachmentId: 'a2', filename: 'next.pdf' }),
+    );
+    expect(uploadDiscussionFile).toHaveBeenCalledTimes(3);
+    expect(vi.mocked(uploadDiscussionFile).mock.calls[2][2]).toBe(
+      vi.mocked(uploadDiscussionFile).mock.calls[0][2],
+    );
+    expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled();
+  });
   it('cancels an upload and releases its reservation', async () => {
     vi.mocked(uploadDiscussionFile).mockReturnValue(new Promise(() => {}));
     render(<DiscussionComposer {...props()} />);
@@ -180,5 +332,34 @@ describe('discussion composer files', () => {
       [expect.objectContaining({ versionId: 'immutable-v1' })],
     );
     expect(uploadDiscussionFile).not.toHaveBeenCalled();
+  });
+  it('dismisses a recovered draft chip when another send has already published the file', async () => {
+    vi.mocked(discussionsService.draftAttachments).mockResolvedValue([
+      { ...attachment, status: 'ready' },
+    ]);
+    vi.mocked(discussionsService.removeAttachment).mockRejectedValue(
+      new ApiError(409, 'File is already attached to a message'),
+    );
+    render(<DiscussionComposer {...props()} />);
+    await screen.findByLabelText('Attachment spec.pdf');
+    await userEvent.click(screen.getByRole('button', { name: 'Remove spec.pdf' }));
+    expect(screen.queryByLabelText('Attachment spec.pdf')).not.toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(discussionsService.removeAttachment).toHaveBeenCalledExactlyOnceWith(scope, 'd1', 'a1');
+  });
+  it.each([
+    new ApiError(403, 'Forbidden'),
+    new ApiError(409, 'Another file operation is in progress'),
+    new Error('File is already attached to a message'),
+  ])('retains a draft and reports other removal errors: $message', async (error) => {
+    vi.mocked(discussionsService.draftAttachments).mockResolvedValue([
+      { ...attachment, status: 'ready' },
+    ]);
+    vi.mocked(discussionsService.removeAttachment).mockRejectedValue(error);
+    render(<DiscussionComposer {...props()} />);
+    await screen.findByLabelText('Attachment spec.pdf');
+    await userEvent.click(screen.getByRole('button', { name: 'Remove spec.pdf' }));
+    expect(screen.getByLabelText('Attachment spec.pdf')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent(error.message);
   });
 });

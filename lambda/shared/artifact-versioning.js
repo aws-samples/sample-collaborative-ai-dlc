@@ -390,12 +390,17 @@ export const snapshotCurrentArtifactHeads = async ({
   g,
   intentId,
   artifactIds = null,
+  logicalKeys = null,
   clock = () => new Date().toISOString(),
 }) => {
   let heads = selectCurrentArtifactHeads(
     await readIntentArtifactEntries(g, intentId, { withContent: !artifactIds }),
     intentId,
-  ).filter((head) => !artifactIds || artifactIds.includes(head.id));
+  ).filter(
+    (head) =>
+      (!artifactIds || artifactIds.includes(head.id)) &&
+      (!logicalKeys || logicalKeys.includes(artifactLogicalKeyFromRow(head, intentId))),
+  );
   if (artifactIds) {
     const hydrated = [];
     for (const head of heads) {

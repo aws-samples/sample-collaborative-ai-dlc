@@ -34,7 +34,13 @@ export function DiscussionAttachmentCards({
     <div className="my-1 space-y-1">
       {attachments.map((attachment) => (
         <AttachmentCard
-          key={`${attachment.kind}:${attachment.kind === 'file' ? attachment.attachmentId : attachment.artifactId}:${attachment.versionId}`}
+          key={JSON.stringify([
+            attachment.kind,
+            attachment.kind === 'file'
+              ? attachment.attachmentId
+              : attachment.logicalKey || attachment.artifactId,
+            attachment.versionId,
+          ])}
           scope={scope}
           discussionId={discussionId}
           messageId={messageId}

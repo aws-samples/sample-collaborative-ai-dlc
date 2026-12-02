@@ -3,7 +3,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import gremlin from 'gremlin';
 import { PartitionStrategy } from 'gremlin/lib/process/traversal-strategy.js';
 import { fetchArtifactHistory } from '../artifact-history.js';
-import { legacyVersionId } from '../artifact-versioning.js';
+import { artifactLogicalKeyFromRow, legacyVersionId } from '../artifact-versioning.js';
 import {
   listDiscussionArtifacts,
   pinDiscussionArtifact,
@@ -105,6 +105,120 @@ beforeEach(async () => {
 });
 
 describe('discussion artifact reads against Gremlin', () => {
+  it('lists, versions, pins and reads the selected logical artifact across parallel units', async () => {
+    const intent = (await g.V().has('Intent', 'id', intentId).id().next()).value;
+    const lanes = [];
+    for (const unitSlug of ['api', 'ui']) {
+      const props = {
+        id: 'unit-design',
+        intent_id: intentId,
+        artifact_type: 'design',
+        created_by_stage_instance_id: `si-${unitSlug}`,
+        unit_slug: unitSlug,
+        section_index: 0,
+        title: `${unitSlug} design`,
+        content: `# ${unitSlug} current`,
+        updated_at: unitSlug === 'ui' ? '2026-12-02' : '2026-12-01',
+      };
+      const vertexId = await add('Artifact', props);
+      await link(intent, 'CONTAINS', vertexId);
+      const legacyProps = {
+        ...props,
+        id: `old-${unitSlug}-design`,
+        content: `# ${unitSlug} legacy`,
+        updated_at: '2026-11-01',
+        superseded_at: '2026-12-01',
+      };
+      await link(intent, 'CONTAINS', await add('Artifact', legacyProps));
+      const archived = await add('ArtifactVersion', {
+        id: `${unitSlug}:v1`,
+        artifact_id: props.id,
+        intent_id: intentId,
+        content: `# ${unitSlug} archived`,
+        generation: 1,
+      });
+      await link(vertexId, 'HAS_VERSION', archived);
+      lanes.push({
+        unitSlug,
+        vertexId,
+        logicalKey: artifactLogicalKeyFromRow(props),
+        legacyId: legacyVersionId(legacyProps),
+      });
+    }
+    const artifacts = (await listDiscussionArtifacts(g, intentId)).filter(
+      (artifact) => artifact.artifactId === 'unit-design',
+    );
+    expect(artifacts).toHaveLength(2);
+    expect(new Set(artifacts.map((artifact) => artifact.logicalKey)).size).toBe(2);
+    for (const { unitSlug, vertexId, logicalKey, legacyId } of lanes) {
+      const versions = await listDiscussionArtifacts(g, intentId, 'unit-design', { logicalKey });
+      expect(versions.map((version) => version.versionId).toSorted()).toEqual(
+        ['current', `${unitSlug}:v1`, legacyId].toSorted(),
+      );
+      expect(versions.every((version) => version.logicalKey === logicalKey)).toBe(true);
+      const pinned = await pinDiscussionArtifact(g, intentId, {
+        artifactId: 'unit-design',
+        versionId: 'current',
+        logicalKey,
+      });
+      expect(pinned.logicalKey).toBe(logicalKey);
+      expect(await readDiscussionArtifact(g, intentId, pinned)).toMatchObject({
+        available: true,
+        content: `# ${unitSlug} current`,
+        hasNewerVersion: false,
+        logicalKey,
+      });
+      // Existing persisted pins lack a logical key. Their immutable version still
+      // identifies the original lane, even when another lane has a newer head.
+      expect(
+        await readDiscussionArtifact(g, intentId, {
+          artifactId: pinned.artifactId,
+          versionId: pinned.versionId,
+        }),
+      ).toMatchObject({ available: true, content: `# ${unitSlug} current`, logicalKey });
+      expect(
+        await readDiscussionArtifact(g, intentId, {
+          artifactId: 'unit-design',
+          versionId: `${unitSlug}:v1`,
+        }),
+      ).toMatchObject({ available: true, content: `# ${unitSlug} archived`, logicalKey });
+      expect(
+        await readDiscussionArtifact(g, intentId, {
+          artifactId: 'unit-design',
+          versionId: legacyId,
+        }),
+      ).toMatchObject({ available: true, content: `# ${unitSlug} legacy`, logicalKey });
+      const otherKey = lanes.find((lane) => lane.logicalKey !== logicalKey).logicalKey;
+      expect(
+        await readDiscussionArtifact(g, intentId, {
+          ...pinned,
+          logicalKey: otherKey,
+        }),
+      ).toEqual({ available: false, hasNewerVersion: false });
+      await g
+        .V(vertexId)
+        .property(gremlin.process.cardinality.single, 'content', '# edited')
+        .next();
+      expect(await readDiscussionArtifact(g, intentId, pinned)).toMatchObject({
+        available: true,
+        content: `# ${unitSlug} current`,
+        hasNewerVersion: true,
+      });
+    }
+    expect(
+      await listDiscussionArtifacts(g, intentId, 'unit-design', { logicalKey: 'unknown' }).catch(
+        (error) => error.status,
+      ),
+    ).toBe(404);
+    await expect(
+      pinDiscussionArtifact(g, intentId, {
+        artifactId: 'unit-design',
+        versionId: 'current',
+        logicalKey: 'unknown',
+      }),
+    ).rejects.toMatchObject({ status: 404 });
+  });
+
   it('loads only the requested native version and its current head', async () => {
     expect(
       await readDiscussionArtifact(g, intentId, {
@@ -210,7 +324,7 @@ describe('discussion artifact reads against Gremlin', () => {
       const attachments =
         index === 0
           ? [reference('too-old')]
-          : index === 1
+          : index === 1 || index === 6
             ? [reference('requirements', 'requirements:v1')]
             : index === 44
               ? Array.from({ length: 22 }, (_, id) => reference(`recent-${id}`))
@@ -252,6 +366,7 @@ describe('discussion artifact reads against Gremlin', () => {
     expect(context.sharedArtifacts[0]).toMatchObject({
       artifactId: 'requirements',
       content: '# Archived',
+      messageIds: ['message-1', 'message-6'],
     });
     const artifactIds = context.sharedArtifacts.map((artifact) => artifact.artifactId);
     expect(artifactIds).not.toContain('too-old');
