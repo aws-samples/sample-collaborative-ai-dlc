@@ -23,6 +23,8 @@ interface Props {
   grid: Record<string, 'EXECUTE' | 'SKIP'>;
   /** Stage ids whose current EXECUTE/SKIP value cannot be changed. */
   lockedStageIds: Set<string>;
+  /** Why a locked stage is locked, when it is not the default "already decided". */
+  lockReasons?: Record<string, string>;
   disabled?: boolean;
   onToggle: (stageId: string) => void;
 }
@@ -32,6 +34,7 @@ export function StageGridEditor({
   phaseNames,
   grid,
   lockedStageIds,
+  lockReasons,
   disabled,
   onToggle,
 }: Props) {
@@ -77,7 +80,7 @@ export function StageGridEditor({
                     {s.stageId}
                   </span>
                   {locked && (
-                    <span title="This stage can no longer be changed">
+                    <span title={lockReasons?.[s.stageId] ?? 'This stage can no longer be changed'}>
                       <Lock className="ml-auto h-3 w-3 text-muted-foreground" />
                     </span>
                   )}

@@ -37,6 +37,8 @@ const intent = (over: Partial<Intent> = {}): Intent =>
     workflowVersion: 4,
     scope: 'feature',
     composedGrid: null,
+    // Reshape mechanics; the tests of the disabled policy override it.
+    stageSkipping: 'enabled',
     ...over,
   }) as Intent;
 
@@ -80,7 +82,7 @@ describe('RecomposePanel', () => {
           { stageId: 'init', phasePath: '01', order: 0 },
           { stageId: 'ideation', phasePath: '02', order: 1 },
           { stageId: 'analyze', phasePath: '03', order: 2 },
-          { stageId: 'optional', phasePath: '03', order: 3 },
+          { stageId: 'optional', phasePath: '03', order: 3, execution: 'CONDITIONAL' },
           { stageId: 'build', phasePath: '04', order: 4 },
         ],
         edges: [],
@@ -320,5 +322,101 @@ describe('RecomposePanel', () => {
         scope: 'trimmed',
       }),
     );
+  });
+
+  describe('with stage skipping off for the intent', () => {
+    const disabledIntent = intent({ stageSkipping: 'disabled' });
+
+    it('locks the required pending stages and leaves conditional ones free', async () => {
+      const user = userEvent.setup();
+      renderPanel({ intent: disabledIntent, stageRows: [stageRow('analyze', 'SUCCEEDED')] });
+      await screen.findByTestId('stage-grid-editor');
+      expect(screen.getByTestId('recompose-dialog').textContent).toContain(
+        'Stage skipping is off for this intent, so required stages stay on.',
+      );
+      // build is required and pending: locked on. optional is CONDITIONAL.
+      const build = screen.getByTestId('grid-stage-build').querySelector('input')!;
+      expect(build.disabled).toBe(true);
+      expect(build.checked).toBe(true);
+      expect(
+        screen.getByTestId('grid-stage-build').querySelector('[title]')!.getAttribute('title'),
+      ).toBe('Required stage: stage skipping is off for this intent');
+      await user.click(screen.getByTestId('grid-stage-optional').querySelector('input')!);
+      await user.click(screen.getByTestId('recompose-apply-manual'));
+      await waitFor(() =>
+        expect(recompose).toHaveBeenCalledWith('p1', 'i1', {
+          composedGrid: expect.objectContaining({ optional: 'SKIP', build: 'EXECUTE' }),
+          scope: 'feature-recomposed',
+        }),
+      );
+    });
+
+    it('leaves a required stage the run does not execute free to add', async () => {
+      const user = userEvent.setup();
+      renderPanel({
+        intent: intent({
+          stageSkipping: 'disabled',
+          composedGrid: { init: 'EXECUTE', analyze: 'EXECUTE', optional: 'EXECUTE', build: 'SKIP' },
+        }),
+        stageRows: [stageRow('analyze', 'SUCCEEDED')],
+      });
+      await screen.findByTestId('stage-grid-editor');
+      const build = screen.getByTestId('grid-stage-build').querySelector('input')!;
+      expect(build.disabled).toBe(false);
+      await user.click(build);
+      await user.click(screen.getByTestId('recompose-apply-manual'));
+      await waitFor(() =>
+        expect(recompose).toHaveBeenCalledWith('p1', 'i1', {
+          composedGrid: expect.objectContaining({ build: 'EXECUTE' }),
+          scope: 'feature-recomposed',
+        }),
+      );
+    });
+
+    it('treats an intent without the setting as off', async () => {
+      renderPanel({
+        intent: intent({ stageSkipping: undefined }),
+        stageRows: [stageRow('analyze', 'SUCCEEDED')],
+      });
+      await screen.findByTestId('stage-grid-editor');
+      expect(screen.getByTestId('grid-stage-build').querySelector('input')!.disabled).toBe(true);
+    });
+
+    it('does not apply a composer proposal that drops a required stage', async () => {
+      const user = userEvent.setup();
+      renderPanel({ intent: disabledIntent, stageRows: [stageRow('analyze', 'SUCCEEDED')] });
+      await user.click(screen.getByTestId('recompose-ask-composer'));
+      // The poll returns a proposal composed before the in-flight pin.
+      listComposes.mockResolvedValue({
+        composes: [
+          {
+            composeId: 'c1',
+            mode: 'inflight',
+            state: 'COMPLETED',
+            source: 'llm',
+            proposal: {
+              mode: 'custom',
+              scope: 'trimmed',
+              grid: { init: 'EXECUTE', analyze: 'EXECUTE', optional: 'EXECUTE', build: 'SKIP' },
+              rationale: ['tail not needed'],
+              confidence: 0.9,
+            },
+            validation: { valid: true, errors: [], warnings: [] },
+            failureReason: null,
+          },
+        ],
+      });
+      const warning = await screen.findByTestId('recompose-proposal-required', undefined, {
+        timeout: 6000,
+      });
+      expect(warning.textContent).toContain('build');
+      expect(warning).toHaveAttribute('role', 'status');
+      expect(screen.getByTestId('recompose-apply-proposal')).toBeDisabled();
+      expect(screen.getByTestId('recompose-apply-proposal')).toHaveAttribute(
+        'aria-describedby',
+        'recompose-proposal-required',
+      );
+      expect(recompose).not.toHaveBeenCalled();
+    });
   });
 });
