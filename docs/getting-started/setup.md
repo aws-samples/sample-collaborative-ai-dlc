@@ -826,7 +826,7 @@ pipeline that builds them.
 
 ### Roll back an update
 
-A rollback is an `update` to the previous code. It runs the same plan, safeguards, apply, baseline reseed and frontend deployment as any other update.
+A rollback is an `update` to the previous code, and the previous code plans and checks it: the installer runs that release's `deploy-terraform.sh`, with that release's plan safeguards, then the apply, baseline reseed and frontend deployment.
 
 For a release installation, select the previous version. The installer refuses a lower version without `--allow-downgrade`:
 
@@ -834,7 +834,11 @@ For a release installation, select the previous version. The installer refuses a
 bash /tmp/aidlc-install.sh update --version <previous-version> --allow-downgrade
 ```
 
-`--version` without `--ref` also moves a branch-tracking installation back to release tags.
+`--version` without `--ref` also moves a branch-tracking installation back to release tags. When the branch has the same package version as the selected release, as `main` does between releases, the installer reports that it is already on that version and changes nothing; add `--reapply`:
+
+```bash
+bash /tmp/aidlc-install.sh update --version <release-version> --reapply
+```
 
 A branch-tracking installation resolves `--ref` to the branch head in the repository it tracks (`--repo-url`), so push a branch that points at the previous commit to that repository and update to it. The installer records the tracked branch, and later updates follow it, so switch back once the fix is ready:
 
@@ -850,10 +854,10 @@ For an advanced manual installation, check out the previous commit and run `./sc
 
 A rollback does not undo everything the newer code did:
 
-- **Data migrations.** Records written or moved by the newer release stay as they are. Read the release notes and the migration guide before going back across a release that migrated data; for 2.4.0, see the [Space membership rollback](../development/membership-migration.md#rollback).
-- **Persistent resources.** The plan is refused when it would destroy a Cognito user pool, a Neptune cluster or instance, an S3 bucket or a DynamoDB table. A rollback across a release that added one of these stops at the plan.
+- **Data migrations.** Records written or moved by the newer release stay as they are. Read the release notes and the migration guide before going back across a release that migrated data.
+- **Persistent resources.** The plan is refused when it would destroy a Cognito user pool, a Neptune cluster or instance, an S3 bucket or a DynamoDB table. A rollback across a release that added one of these stops at the plan, with no override. Release 2.4.0 added the access and audit DynamoDB tables, so this procedure cannot roll back from 2.4.x to 2.3.x or earlier; the [Space membership rollback](../development/membership-migration.md#rollback) is a separate procedure.
 - **Baseline.** The reseed rewrites the SYSTEM workflow and building blocks from the previous code. Customer forks, release approvals and the versions pinned by existing intents are not changed.
-- **Running intents.** The plan is refused when it switches the agent runtime's engine-data, MCP Gateway or Bedrock gateway path while executions are created, running or waiting. Let them finish first.
+- **Running intents.** Let executions finish first. From 2.3.0, the plan is refused when it switches the agent runtime's engine-data or MCP Gateway path while executions are created, running or waiting; 2.4.0 adds the Bedrock gateway path. Earlier releases do not check.
 - **Terraform state.** Each managed update writes a copy of the state to `${XDG_DATA_HOME:-~/.local/share}/collaborative-ai-dlc/backups/terraform-<UTC timestamp>.tfstate` before planning. It covers Terraform state only, not application data.
 
 ### Test an unreleased branch
