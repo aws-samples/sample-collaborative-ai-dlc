@@ -442,7 +442,15 @@ async function selectArtifacts(jobs, attempt = 2) {
     },
   });
 }
-const job = (name, run_attempt, conclusion = 'success') => ({ name, run_attempt, conclusion });
+const job = (name, run_attempt, conclusion = 'success') => ({
+  name,
+  run_attempt,
+  conclusion,
+  started_at: `2026-12-02T10:0${run_attempt}:00Z`,
+  completed_at: `2026-12-02T10:0${run_attempt}:30Z`,
+});
+// "Re-run failed jobs" lists a job it did not rerun again under the new attempt.
+const copy = (original, run_attempt) => ({ ...original, run_attempt });
 
 test('report rerun reuses coverage from producers that were not rerun', async () => {
   assert.deepEqual(
@@ -466,6 +474,59 @@ test('comment-only rerun resolves the previous report producer', async () => {
       ])
     ).report,
     'pr-quality-1',
+  );
+});
+
+test('a comment-only rerun resolves producers listed again under the new attempt', async () => {
+  const baseJob = job('coverage-base', 1);
+  const pr = job('coverage-pr', 1);
+  const reportJob = job('report', 1);
+  assert.deepEqual(
+    await selectArtifacts(
+      [
+        baseJob,
+        pr,
+        reportJob,
+        job('comment', 1, 'failure'),
+        copy(baseJob, 2),
+        copy(pr, 2),
+        copy(reportJob, 2),
+        job('comment', 2, null),
+      ],
+      2,
+    ),
+    { base: 'coverage-base-1', pr: 'coverage-pr-1', report: 'pr-quality-1' },
+  );
+});
+
+test('a producer copied across several reruns keeps the attempt that ran it', async () => {
+  const baseJob = job('coverage-base', 1);
+  const reportJob = job('report', 2);
+  assert.deepEqual(
+    await selectArtifacts(
+      [
+        baseJob,
+        job('report', 1, 'failure'),
+        copy(baseJob, 2),
+        reportJob,
+        copy(baseJob, 3),
+        copy(reportJob, 3),
+        job('comment', 3, null),
+      ],
+      3,
+    ),
+    { base: 'coverage-base-1', pr: '', report: 'pr-quality-2' },
+  );
+});
+
+test('a rerun that failed again names its own attempt, not an earlier one', async () => {
+  const baseJob = job('coverage-base', 1);
+  assert.deepEqual(
+    await selectArtifacts(
+      [baseJob, job('report', 1, 'failure'), copy(baseJob, 2), job('report', 2, 'failure')],
+      2,
+    ),
+    { base: 'coverage-base-1', pr: '', report: 'pr-quality-2' },
   );
 });
 
