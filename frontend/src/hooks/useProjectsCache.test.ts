@@ -244,6 +244,51 @@ describe('useProjectsCache — sessionStorage hydration', () => {
   });
 });
 
+describe('useProjectsCache — a read cancelled by a remount', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    queryClient.clear();
+    vi.resetModules();
+    sessionStorage.clear();
+  });
+
+  it('reads the portfolio again at once after a remount cancels the first read', async () => {
+    const space = {
+      id: 'p1',
+      name: 'Space One',
+      kind: 'v2',
+      gitProvider: 'github',
+      gitRepo: 'https://github.com/example/repo',
+      agentCli: 'codex',
+      trackers: [],
+      createdAt: '2026-09-22T07:00:00.000Z',
+    } as Project;
+    // The first read honours its signal like fetch does: when every observer
+    // lets go (the whole shell remounts, or StrictMode in development) the
+    // query cancels it.
+    cacheServiceMocks.listProjects
+      .mockImplementationOnce(
+        (options) =>
+          new Promise<Project[]>((_resolve, reject) => {
+            options?.signal?.addEventListener('abort', () =>
+              reject(new DOMException('aborted', 'AbortError')),
+            );
+          }),
+      )
+      .mockResolvedValue([space]);
+    cacheServiceMocks.listIntents.mockResolvedValue([]);
+
+    const { useProjectsCache } = await import('./useProjectsCache');
+    const first = renderHook(() => useProjectsCache());
+    first.unmount();
+    const { result } = renderHook(() => useProjectsCache());
+
+    await waitFor(() => expect(result.current.projects).toHaveLength(1), { timeout: 2000 });
+    expect(cacheServiceMocks.listProjects.mock.calls[0][0]?.signal?.aborted).toBe(true);
+    expect(cacheServiceMocks.listProjects).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('useProjectsCache — v2 Intent lists', () => {
   beforeEach(() => {
     vi.clearAllMocks();
