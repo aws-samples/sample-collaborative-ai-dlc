@@ -165,11 +165,12 @@ export default function QuestionEditor({
             }}
             onBlur={onBlur}
             trailing={
-              qIdx === 0 ? (
+              scope.kind === 'intent' || qIdx === 0 ? (
                 <DiscussButton
                   entityType="question"
                   entityId={question.id}
-                  entityTitle={question.questions[0]?.text || `${question.agent} agent question`}
+                  questionIndex={scope.kind === 'intent' ? qIdx : undefined}
+                  entityTitle={q.text || `${question.agent} agent question`}
                 />
               ) : undefined
             }

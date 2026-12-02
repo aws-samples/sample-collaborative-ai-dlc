@@ -19,6 +19,7 @@ import { contributionArtifactId } from './ensemble-contribution.js';
 import { flattenVertexMap } from './graph-rows.js';
 import { parseCliModels } from './cli-models.js';
 import { parseTierModels } from './tier-models.js';
+import { questionAnswerAt } from './question-discussion.js';
 import {
   applyArtifactEdit,
   fetchDownstreamClosure,
@@ -212,7 +213,7 @@ const fetchArtifactAnchor = async (g, intentId, artifactId) => {
   );
 };
 
-const fetchQuestionAnchor = async (g, intentId, questionId) => {
+const fetchQuestionAnchor = async (g, intentId, questionId, questionIndex) => {
   const r = await g
     .V()
     .has('Intent', 'id', intentId)
@@ -222,7 +223,21 @@ const fetchQuestionAnchor = async (g, intentId, questionId) => {
     .has('id', questionId)
     .valueMap()
     .next();
-  return r.done ? null : plainValueMap(r.value);
+  if (r.done) return null;
+  const gate = plainValueMap(r.value);
+  if (questionIndex === undefined) return gate;
+  const questions = parseJsonArray(gate.questions);
+  const question = questions[questionIndex];
+  if (!question) return null;
+  return {
+    id: questionId,
+    stageInstanceId: gate.stage_instance_id,
+    questionIndex,
+    question,
+    answer: questionAnswerAt(gate.structured_answer, questionIndex, questions.length),
+    answeredAt: gate.answered_at,
+    answeredByName: gate.answered_by_name,
+  };
 };
 
 const fetchIntentMap = async (g, intentId) => {
@@ -434,7 +449,12 @@ export const createEngineGraphOps = ({
       if (discussion.entity_type === 'artifact') {
         anchor = withoutVertexId(await fetchArtifactAnchor(g, intentId, discussion.entity_id));
       } else if (discussion.entity_type === 'question') {
-        anchor = await fetchQuestionAnchor(g, intentId, discussion.entity_id);
+        anchor = await fetchQuestionAnchor(
+          g,
+          intentId,
+          discussion.entity_id,
+          discussion.question_index,
+        );
       } else {
         anchor = { id: intentId, entityType: 'intent', title: discussion.entity_title || '' };
       }

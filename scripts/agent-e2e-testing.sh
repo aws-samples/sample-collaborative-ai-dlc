@@ -336,7 +336,7 @@ run_sandbox_tests() {
   local test_case enabled policy helper name rc
   local fixture="/opt/agentcore/test/fixtures/sandbox-integration.mjs"
   mkdir -p "$LOG_DIR"
-  for test_case in false:starter true:starter true:restricted-unix true:restrictive; do
+  for test_case in false:starter true:starter true:files-disabled true:restricted-unix true:restrictive; do
     enabled="${test_case%%:*}"
     policy="${test_case#*:}"
     for helper in capture stream; do

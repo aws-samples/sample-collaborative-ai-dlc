@@ -4,7 +4,7 @@ A space is the workspace where intents run. It represents a product, service, or
 
 - One or more **git repositories** (the code host backing the agents' workspace)
 - **Members** with space-level roles
-- **Tracker bindings** (GitHub Issues, GitLab Issues, Jira Cloud)
+- **Tracker bindings** (GitHub Issues, GitLab Issues, Azure Boards, Jira Cloud)
 - A published **managed environment** for new intents
 - **Runtime settings** — which agent CLI runs, which models, how parallel construction behaves
 - The space's **intents** and their history
@@ -15,7 +15,7 @@ A space is the workspace where intents run. It represents a product, service, or
 
 ## Creating a space
 
-From the dashboard, choose **New Space**. Enter a name, pick the code host (**GitHub**, **GitLab**, **Bitbucket** or **AWS CodeCommit**), connect your account if prompted, and select the repository. CodeCommit needs no connection step: once a platform admin has set the CodeCommit connection, you pick repositories from the usual list; if it is not configured yet, you can still select it, but a note asks you to contact a platform admin and **Next** stays disabled. You can optionally enable the provider's issue tracker in the same step. See [Git and Tracker Integration](git-integration.md) for details on connections and auth modes.
+From the dashboard, choose **New Space**. Enter a name, pick the code host (**GitHub**, **GitLab**, **Bitbucket**, **Azure Repos** or **AWS CodeCommit**), connect your account if prompted, and select the repository. CodeCommit needs no connection step: once a platform admin has set the CodeCommit connection, you pick repositories from the usual list; if it is not configured yet, you can still select it, but a note asks you to contact a platform admin and **Next** stays disabled. You can optionally enable the provider's issue tracker in the same step. See [Git and Tracker Integration](git-integration.md) for details on connections and auth modes.
 
 ## Roles and permissions
 
@@ -121,6 +121,12 @@ to retry, skip, or stop the section, an Owner or someone who can decide for
 all affected stages can answer. A question from a single stage uses that
 stage’s own responsibilities.
 
+Owners and Members can also recover failed work without a business role:
+**Resume run** for an answer that was saved, **Retry** or **Restart workflow**
+on a failed run, **Retry** when Collab asks about failed units, **Repair
+execution**, and retrying or checking pull requests. Retrying with guidance,
+Skip, Abort, approvals and other decisions keep their stage permissions.
+
 ### Agent
 
 - **Space Agent Credentials** — optional shared Bedrock and Kiro credentials for members without personal credentials. Personal credentials take precedence; platform credentials remain the fallback.
@@ -150,7 +156,7 @@ for publication, selection, and snapshot behavior.
 
 ### Trackers
 
-- **Tracker bindings** — bind GitHub Issues, GitLab Issues, or one or more Jira Cloud projects so intents can be started from issues. See [Binding a tracker to a space](git-integration.md#binding-a-tracker-to-a-space).
+- **Tracker bindings** — connect GitHub Issues, GitLab Issues, Azure Boards, or Jira Cloud to start intents from issues and work items. Azure Boards uses the delegated connection of a repository attached to the space. See [Binding a tracker to a space](git-integration.md#binding-a-tracker-to-a-space).
 
 ## Settings snapshots
 

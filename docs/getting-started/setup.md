@@ -40,9 +40,22 @@ bash /tmp/aidlc-install.sh install \
 
 Terraform providers are kept in `terraform-plugin-cache` under the XDG data
 directory, so a new checkout does not download them again. Set
-`TF_PLUGIN_CACHE_DIR` to use another cache directory. Old provider versions
-are not pruned; the directory is safe to delete, and should not be shared by
-Terraform runs that happen at the same time.
+`TF_PLUGIN_CACHE_DIR` to use another cache directory. The directory should
+not be shared by Terraform runs that happen at the same time. Old provider
+versions are not pruned, and the deployed checkout links its providers from
+the cache: after deleting it, the installer cannot read that checkout's
+Terraform outputs. Initialize the deployed checkout again, with the AWS
+credentials of the installation, before the next installer command (drop
+`AWS_PROFILE` when it uses the default credentials):
+
+```bash
+data="${XDG_DATA_HOME:-$HOME/.local/share}/collaborative-ai-dlc"
+mkdir -p "$data/terraform-plugin-cache"
+AWS_PROFILE=<aws-profile> TF_PLUGIN_CACHE_DIR="$data/terraform-plugin-cache" \
+  terraform -chdir="$(readlink "$data/current")/terraform" init
+```
+
+With a custom `TF_PLUGIN_CACHE_DIR`, use that directory instead.
 
 The installer passes non-empty standard proxy variables, including lowercase
 variants, to both Docker Buildx builds. It adds no proxy build arguments in a
@@ -515,9 +528,9 @@ Codes are sent with Cognito's default email sender (`email_sending_account = "CO
 
 ### Configure provider OAuth apps
 
-The platform integrates with external providers as code hosts (GitHub, GitLab, Bitbucket, AWS CodeCommit) and issue trackers (GitHub Issues, GitLab Issues, Jira Cloud) so an intent can be started from a tracker issue. For each OAuth provider you want to enable, register an OAuth app and paste the credentials into **Admin → Trackers** (GitHub Issues, GitLab, Jira) or **Admin → Source Control** (Bitbucket, GitHub App) in the deployed app. CodeCommit needs no OAuth app and no secret: a platform admin sets one shared connection to an IAM role in the repository account, and every space uses it (see [CodeCommit](#codecommit-code-host) below).
+The platform integrates with external providers as code hosts (GitHub, GitLab, Bitbucket, Azure Repos, AWS CodeCommit) and issue trackers (GitHub Issues, GitLab Issues, Azure Boards, Jira Cloud) so an intent can be started from a tracker issue or work item. For each OAuth provider you want to enable, register an OAuth app and paste the credentials into **Admin → Trackers** (GitHub Issues, GitLab, Jira) or **Admin → Source Control** (Bitbucket, Azure Repos, GitHub App) in the deployed app. CodeCommit needs no OAuth app and no secret: a platform admin sets one shared connection to an IAM role in the repository account, and every space uses it (see [CodeCommit](#codecommit-code-host) below).
 
-For GitHub and GitLab a single OAuth app serves both the code host and that provider's issue tracker. Bitbucket registers a single OAuth app for repository access (code host only). Jira Cloud is a tracker only. All providers are optional — skip a section if you don't need that provider; the corresponding **Connect** buttons in the UI stay disabled with a hint pointing to this admin panel.
+For GitHub and GitLab a single OAuth app serves both the code host and that provider's issue tracker. Azure Boards uses the space's delegated Azure Repos connection. Bitbucket registers a single OAuth app for repository access (code host only). Jira Cloud is a tracker only. All providers are optional — skip a section if you don't need that provider; the corresponding **Connect** buttons in the UI stay disabled with a hint pointing to this admin panel.
 
 `<your-app-domain>` below is the deployment's canonical hostname: the custom domain when one is configured, otherwise the CloudFront domain. The Admin page shows it at the top and each provider's setup guide shows the exact callback URL to paste, so copying from there is safer than assembling it by hand. Retrieve it directly with:
 
@@ -700,6 +713,22 @@ This uses the same code path. Do not use `NotResource`: it would open every repo
 
 Bitbucket OAuth scopes are the singular scope names (`account`, `email`, `repository`, `repository:write`, `pullrequest`, `pullrequest:write`), requested automatically by the platform. The `email` scope is required for commit attribution — enable the **Email** permission on the consumer, otherwise the connection is reported as needing reauthorization. Bitbucket access tokens are short-lived (~2h); the engine refreshes them just-in-time from the stored refresh token, so long-running construction jobs keep a valid token and users don't need to reconnect periodically.
 
+#### Azure Repos (code host)
+
+1. Open the [Microsoft Entra admin center](https://entra.microsoft.com/) and select the tenant your Azure DevOps organization uses. If you need to check which tenant that is, open **Organization settings → Microsoft Entra ID** in Azure DevOps.
+2. Go to **Entra ID → App registrations** and open your existing Collab app, or select **New registration** to create one. On the app’s **Overview** page, copy its **Application (client) ID** and **Directory (tenant) ID**.
+3. Under **Authentication**, add the URL shown in **Admin → Source Control → Azure Repos** as a **Web** redirect URI. It ends in `/azure-devops/callback`. If you reuse the Collab app, keep its existing sign-in redirect URI as well.
+4. Under **API permissions**, select **Azure DevOps** and add the delegated permissions `vso.code_write`, `vso.work_write` and `vso.profile`. Grant consent according to your tenant’s policy. The connector also requests `offline_access` to refresh the user’s token during execution.
+5. Create a client secret under **Certificates & secrets**. Enter the secret **value**, client ID and tenant ID in the Azure Repos admin card and save.
+
+Collab users choose **Connect Azure Repos** and authorize access with their work account. Microsoft can reuse an existing Entra browser session, including one used to sign into Collab. The connector obtains a separate Azure DevOps token. The user then selects repositories and confirms delegation for the space. Space owners can use that connection to [add Azure Boards](../using-the-platform/git-integration.md#binding-a-tracker-to-a-space) for the Azure DevOps project.
+
+Entra redirects the browser to `/azure-devops/callback`. That page sends the authorization code and signed state to `POST /api/azure-devops/callback` in the request body because Entra codes can exceed the regional WAF's 2 KB query-string limit.
+
+If Microsoft returns `AADSTS650052`, verify the tenant ID in step 1. In that tenant, search **Entra ID → Enterprise applications → All applications** for the Azure DevOps application ID `499b84ac-1321-427f-aa17-267ca6975798`. If it is missing, ask an Entra administrator to [create the Azure DevOps service principal](https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/create-service-principal-cross-tenant) in that tenant. Then choose **Connect Azure Repos** again.
+
+[Microsoft’s Entra OAuth guidance for Azure DevOps](https://learn.microsoft.com/en-us/azure/devops/integrate/get-started/authentication/entra-oauth)
+
 #### Jira Cloud
 
 1. Open the [Atlassian Developer Console](https://developer.atlassian.com/console/myapps) and create an **OAuth 2.0 integration**.
@@ -861,6 +890,8 @@ npm --prefix frontend run dev
 
 This starts the Vite development server on `http://localhost:5173`, calling the deployed API, WebSocket and Yjs endpoints. `http://localhost:5173` is already in the CORS allowlist, alongside the deployment's own hostnames.
 
+`http://localhost:5173` is in the allowlist because `cors_allow_localhost` defaults to `true`. The allowlist covers the responses of the API functions and the artifacts bucket; the API Gateway preflight (`OPTIONS`) responses are not affected by it. On a deployment that does not need local frontend development, which is the recommended setting in production, set `cors_allow_localhost = false` in your `.tfvars` file and apply. Only `http://localhost:5173` is removed from the allowlist.
+
 Two things to expect on a deployment with a custom domain:
 
 - The **Admin** page reports that you are not on the canonical hostname. That is correct and intentional: the OAuth callback URLs it shows are the deployed ones, because those are what the backend actually sends to providers. Paste those, not a `localhost` variant.
@@ -959,6 +990,38 @@ ignored once the file sets the key. Values are up to 64 letters, digits, dots,
 underscores, colons, or hyphens; empty (the default) rebuilds the images only on
 source changes. Pre-built images are not built during apply: refresh them in the
 pipeline that builds them.
+
+### Roll back an update
+
+A rollback is an `update` to the previous code. It runs the same plan, safeguards, apply, baseline reseed and frontend deployment as any other update.
+
+For a release installation, select the previous version. The installer refuses a lower version without `--allow-downgrade`:
+
+```bash
+bash /tmp/aidlc-install.sh update --version <previous-version> --allow-downgrade
+```
+
+`--version` without `--ref` also moves a branch-tracking installation back to release tags.
+
+A branch-tracking installation resolves `--ref` to the branch head in the repository it tracks (`--repo-url`), so push a branch that points at the previous commit to that repository and update to it. The installer records the tracked branch, and later updates follow it, so switch back once the fix is ready:
+
+```bash
+git push origin <previous-commit>:refs/heads/rollback-<previous-commit>
+bash /tmp/aidlc-install.sh update --ref rollback-<previous-commit>
+bash /tmp/aidlc-install.sh update --ref <original-branch>
+```
+
+If the previous commit has a lower root package version, the branch update also needs `--allow-downgrade`.
+
+For an advanced manual installation, check out the previous commit and run `./scripts/deploy-terraform.sh <environment>`, then `./scripts/deploy-frontend.sh <environment>`.
+
+A rollback does not undo everything the newer code did:
+
+- **Data migrations.** Records written or moved by the newer release stay as they are. Read the release notes and the migration guide before going back across a release that migrated data; for 2.4.0, see the [Space membership rollback](../development/membership-migration.md#rollback).
+- **Persistent resources.** The plan is refused when it would destroy a Cognito user pool, a Neptune cluster or instance, an S3 bucket or a DynamoDB table. A rollback across a release that added one of these stops at the plan.
+- **Baseline.** The reseed rewrites the SYSTEM workflow and building blocks from the previous code. Customer forks, release approvals and the versions pinned by existing intents are not changed.
+- **Running intents.** The plan is refused when it switches the agent runtime's engine-data, MCP Gateway or Bedrock gateway path while executions are created, running or waiting. Let them finish first.
+- **Terraform state.** Each managed update writes a copy of the state to `${XDG_DATA_HOME:-~/.local/share}/collaborative-ai-dlc/backups/terraform-<UTC timestamp>.tfstate` before planning. It covers Terraform state only, not application data.
 
 ### One-time tracker-data migration (only relevant for installs with pre-#194 data)
 

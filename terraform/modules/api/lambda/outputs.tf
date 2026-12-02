@@ -354,3 +354,18 @@ output "membership_access_table_name" {
 output "membership_migration_lambda_name" {
   value = module.membership_migration_lambda.lambda_function_name
 }
+
+output "azure_devops_lambda_arn" {
+  description = "ARN of the azure_devops Lambda function"
+  value       = module.azure_devops_lambda.lambda_function_arn
+}
+
+output "azure_devops_lambda_invoke_arn" {
+  description = "Invoke ARN of the azure_devops Lambda function"
+  value       = module.azure_devops_lambda.lambda_function_invoke_arn
+}
+
+output "azure_devops_lambda_name" {
+  description = "Name of the azure_devops Lambda function"
+  value       = module.azure_devops_lambda.lambda_function_name
+}

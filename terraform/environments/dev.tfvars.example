@@ -54,6 +54,9 @@ bedrock_model = "us.anthropic.claude-sonnet-4-6"
 # Claude Code is the only Bedrock agent CLI. See docs/using-the-platform/bedrock-gateway.md.
 # bedrock_gateway_url = "https://gateway.example.com"
 # bedrock_gateway_disable_content_type_guard = true
+# With or without a gateway, bedrock_model_aliases also pins the models of Claude
+# Code's background calls and subagents, except a sonnet or opus subagent in a
+# run on a model of the same family, which keeps the run's model. See docs/using-the-platform/bedrock-gateway.md#model-aliases.
 # bedrock_model_aliases = {
 #   opus   = "eu.anthropic.claude-opus-5-5"
 #   sonnet = "eu.anthropic.claude-sonnet-5-5"
@@ -94,6 +97,15 @@ app_domain          = ""
 app_domain_aliases  = []
 acm_certificate_arn = ""
 route53_zone_id     = ""
+
+# CORS allowlist for the API function responses and the artifacts bucket
+# (API Gateway preflight responses are not affected). The deployment's own
+# hostnames are always allowed. http://localhost:5173 (the frontend dev server,
+# see docs/getting-started/setup.md#local-frontend-development) is allowed by
+# default; set this to false on deployments that do not need it, which is
+# recommended in production.
+#
+#   cors_allow_localhost = false
 
 # Enterprise SSO redirects through a Cognito managed-login domain, by default a
 # generated *.amazoncognito.com hostname. Set auth_domain to provision a custom

@@ -242,21 +242,35 @@ function CompactQuestionRow({
             </span>
           )}
         </button>
-        <DiscussButton
-          entityType="question"
-          entityId={gate.humanTaskId}
-          entityTitle={preview}
-          className="shrink-0"
-        />
+        {questions.length === 1 && (
+          <DiscussButton
+            entityType="question"
+            entityId={gate.humanTaskId}
+            questionIndex={0}
+            entityTitle={preview}
+            className="shrink-0"
+          />
+        )}
       </div>
 
       {expanded && (
         <div className="ml-7 mt-1 space-y-2 rounded-md border bg-card px-3 py-2">
           {questions.map((q, idx) => (
-            <div key={idx} className="text-sm prose prose-sm dark:prose-invert max-w-none">
-              <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                {questions.length > 1 ? `**Q${idx + 1}.** ${q.text || ''}` : q.text || ''}
-              </ReactMarkdown>
+            <div key={idx} className="flex items-start gap-2">
+              <div className="min-w-0 flex-1 text-sm prose prose-sm dark:prose-invert max-w-none">
+                <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                  {questions.length > 1 ? `**Q${idx + 1}.** ${q.text || ''}` : q.text || ''}
+                </ReactMarkdown>
+              </div>
+              {questions.length > 1 && (
+                <DiscussButton
+                  entityType="question"
+                  entityId={gate.humanTaskId}
+                  questionIndex={idx}
+                  entityTitle={q.text}
+                  className="shrink-0"
+                />
+              )}
             </div>
           ))}
 

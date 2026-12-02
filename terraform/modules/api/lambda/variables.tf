@@ -530,3 +530,21 @@ variable "sso_token_lambda_arn" {
   type        = string
   default     = ""
 }
+
+variable "azure_devops_oauth_secret_name" {
+  description = "Secrets Manager secret name for Azure Repos OAuth credentials"
+  type        = string
+  default     = ""
+}
+
+variable "azure_devops_oauth_secret_arn" {
+  description = "Secrets Manager secret ARN for Azure Repos OAuth credentials"
+  type        = string
+  default     = ""
+}
+
+variable "azure_devops_redirect_uri" {
+  description = "OAuth redirect URI for Azure Repos callback"
+  type        = string
+  default     = ""
+}

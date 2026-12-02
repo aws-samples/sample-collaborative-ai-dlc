@@ -145,6 +145,43 @@ const edge = (edges, source, target, label) =>
   edges.find((e) => e.source === source && e.target === target && e.label === label);
 
 describe('fetchKnowledgeGraph', () => {
+  it('labels historical question sets by stage and individual discussions by question', async () => {
+    await addV('Intent', { id: INTENT, project_id: PROJECT });
+    await addV('Question', { id: 'q3', questions: JSON.stringify([{ text: 'Which region?' }]) });
+    await addE('Intent', INTENT, 'CONTAINS', 'Question', 'q3');
+    for (const [id, props] of [
+      ['set', { entity_id: 'q1' }],
+      ['individual', { entity_id: 'q1', question_index: 0 }],
+      ['missing-gate', { entity_id: 'q2' }],
+      ['single-legacy', { entity_id: 'q3', created_at: '2026-01-01' }],
+    ]) {
+      await addV('Discussion', {
+        id,
+        entity_type: 'question',
+        entity_title: 'Which region?',
+        ...props,
+      });
+      await addE('Intent', INTENT, 'HAS_DISCUSSION', 'Discussion', id);
+    }
+    await addE('Discussion', 'single-legacy', 'DISCUSSES', 'Question', 'q3');
+    const store = {
+      getHumanTask: (intentId, id) =>
+        intentId === INTENT && id === 'q1' ? { humanTaskId: id, stageInstanceId: 'si-1' } : null,
+      getStage: (intentId, id) =>
+        intentId === INTENT && id === 'si-1'
+          ? { stageInstanceId: id, stageId: 'user-stories' }
+          : null,
+    };
+    const { nodes } = await fetchKnowledgeGraph(g, { projectId: PROJECT, intentId: INTENT, store });
+    expect(byId(nodes, 'set').label).toBe("User Stories' questions");
+    expect(byId(nodes, 'individual').label).toBe('Which region?');
+    expect(byId(nodes, 'missing-gate').label).toBe('Stage questions');
+    expect(byId(nodes, 'single-legacy')).toMatchObject({
+      label: 'Which region?',
+      questionIndex: 0,
+    });
+  });
+
   it('returns an empty graph before init-ws created the Intent anchor', async () => {
     const graph = await fetchKnowledgeGraph(g, { projectId: PROJECT, intentId: INTENT });
     expect(graph).toEqual({ nodes: [], edges: [] });
