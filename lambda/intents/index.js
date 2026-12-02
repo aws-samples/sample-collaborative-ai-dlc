@@ -1572,8 +1572,15 @@ const mapIntent = (meta) => ({
   failure: mapExecutionFailure(meta),
   rewindFromStageId: meta.rewindFromStageId ?? null,
   // Set only while a recorded gate answer still needs its durable callback
-  // completed — the frontend renders the Resume run action off this.
-  resumeRequired: meta.resumeRequired ?? null,
+  // completed — the frontend renders the Resume run action off this. The
+  // callback id is run-control authority (whoever holds it can complete or fail
+  // the parked run), so it stays in META and is never part of the DTO.
+  resumeRequired: meta.resumeRequired
+    ? {
+        humanTaskId: meta.resumeRequired.humanTaskId ?? null,
+        answeredAt: meta.resumeRequired.answeredAt ?? null,
+      }
+    : null,
   agentCli: meta.agentCli ?? null,
   credentialSource: meta.credentialBinding?.source ?? null,
   credentialConnection:
