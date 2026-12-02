@@ -25,7 +25,7 @@ import { nodeTypeTextColor, shortNodeType } from '@/components/graph/nodeStyles'
 import { DerivedItemRow } from '@/components/intent/DerivedItemRow';
 import {
   onWorkProductFocus,
-  scrollAndFlash,
+  useScrollAndFlash,
   type WorkProductFocus,
 } from '@/components/intent/workProductsFocus';
 
@@ -198,6 +198,7 @@ export function ProvenanceTree({
   // and route through a ref so streaming artifact updates never leave a
   // listener-less gap between unsubscribe and resubscribe.
   const focusHandlerRef = useRef<(focus: WorkProductFocus) => void>(() => {});
+  const scrollAndFlash = useScrollAndFlash();
   useEffect(() => {
     focusHandlerRef.current = (focus: WorkProductFocus) => {
       if (focus.kind === 'artifact') {
@@ -216,7 +217,7 @@ export function ProvenanceTree({
       expandToItem(focus.id, focus.filterArtifactId);
       scrollAndFlash(focus.id ? `item-${focus.id}` : 'provenance-other-items');
     };
-  }, [expandToArtifact, expandToItem, openArtifactPreview]);
+  }, [expandToArtifact, expandToItem, openArtifactPreview, scrollAndFlash]);
 
   useEffect(() => onWorkProductFocus((focus) => focusHandlerRef.current(focus)), []);
 

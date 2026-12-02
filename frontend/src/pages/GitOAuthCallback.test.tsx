@@ -1,17 +1,23 @@
 import { StrictMode } from 'react';
 import { render, screen, waitFor } from '@/test/query';
-import { MemoryRouter } from 'react-router';
+import { MemoryRouter, useLocation } from 'react-router';
 import { afterEach, expect, it, vi } from 'vitest';
+
 import { GitOAuthCallback } from './GitOAuthCallback';
 
 afterEach(() => {
   vi.unstubAllGlobals();
   sessionStorage.clear();
 });
+function CurrentLocation() {
+  const { pathname, search } = useLocation();
+  return <span data-testid="current-location">{pathname + search}</span>;
+}
 function show(query: string, provider = 'github-issues') {
   render(
     <StrictMode>
       <MemoryRouter initialEntries={[`/${provider.replace(/-issues$/, '')}/callback?${query}`]}>
+        <CurrentLocation />
         <GitOAuthCallback trackerProviderId={provider} />
       </MemoryRouter>
     </StrictMode>,
@@ -83,5 +89,48 @@ it.each(['github', 'gitlab', 'bitbucket'])('keeps the %s GET callback', async (p
   expect(await screen.findByText('Example exchange error')).toBeInTheDocument();
   expect(fetch).toHaveBeenCalledExactlyOnceWith(
     `${import.meta.env.VITE_API_BASE_URL}/${provider}/callback?code=example%2Bcode&state=signed%2Fstate`,
+  );
+});
+
+it('without a settings page to resume, continues the Create space flow on the Spaces dashboard', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ json: async () => ({ success: true }) }));
+  show('code=sample&state=s');
+  await waitFor(
+    () =>
+      expect(screen.getByTestId('current-location')).toHaveTextContent(
+        '/dashboard?reopenCreateSpace=1&gitProvider=github',
+      ),
+    { timeout: 3000 },
+  );
+});
+
+it('carries the self-managed GitLab instance back to the Create space flow', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn().mockResolvedValue({
+      json: async () => ({ success: true, instance: 'git.example.org' }),
+    }),
+  );
+  render(
+    <MemoryRouter initialEntries={['/gitlab/callback?code=sample&state=s']}>
+      <CurrentLocation />
+      <GitOAuthCallback trackerProviderId="gitlab-issues" />
+    </MemoryRouter>,
+  );
+  await waitFor(
+    () =>
+      expect(screen.getByTestId('current-location')).toHaveTextContent(
+        '/dashboard?reopenCreateSpace=1&gitProvider=gitlab&gitlabInstance=git.example.org',
+      ),
+    { timeout: 3000 },
+  );
+});
+
+it('labels the error return by its destination', () => {
+  vi.stubGlobal('fetch', vi.fn());
+  show('error=access_denied');
+  expect(screen.getByRole('link', { name: 'Back to spaces' })).toHaveAttribute(
+    'href',
+    '/dashboard',
   );
 });
