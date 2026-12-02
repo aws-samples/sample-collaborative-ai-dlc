@@ -170,10 +170,11 @@ export const attachmentPromptManifest = (attachments = []) => {
   const hasDocumentAttachments = attachments.some(({ filename }) =>
     /\.(pdf|docx|xlsx)$/i.test(filename),
   );
-  const manifest = attachments.map(({ filename, mimeType, path: localPath }) => ({
+  const manifest = attachments.map(({ filename, mimeType, path: localPath, artifact }) => ({
     filename,
     mimeType,
     path: localPath,
+    ...(artifact ? { artifact } : {}),
   }));
   return [
     '## Reference attachments',

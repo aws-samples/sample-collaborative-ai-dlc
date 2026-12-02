@@ -1,3 +1,5 @@
+import { readFile, stat } from 'node:fs/promises';
+import path from 'node:path';
 import { describe, it, expect, vi } from 'vitest';
 import {
   createDiscussionAssistStart,
@@ -15,7 +17,169 @@ const basePayload = {
 };
 
 describe('createDiscussionAssistStart', () => {
-  it('keeps conversation context and the closing instruction when shared artifacts fill the prompt', async () => {
+  it.each([0, 40])(
+    'provides the pinned shared artifact as a readable file with %i recent messages',
+    async (recentCount) => {
+      const completed = Promise.withResolvers();
+      const closed = Promise.withResolvers();
+      const content = '# Bookstore MVP Personas\n\nPinned persona details.';
+      let receivedContent;
+      let filePath;
+      let fileMode;
+      let directoryMode;
+      const oneShot = vi.fn(async ({ prompt, cwd }) => {
+        const manifest = JSON.parse(/```json\n([\s\S]*?)\n```/.exec(prompt)?.[1] || '[]');
+        const reference = manifest.find((entry) => entry.filename === 'Bookstore MVP Personas.md');
+        if (reference) {
+          filePath = path.resolve(cwd, reference.path);
+          receivedContent = await readFile(filePath, 'utf8');
+          fileMode = (await stat(filePath)).mode;
+          directoryMode = (await stat(path.dirname(filePath))).mode;
+        }
+        return { ok: true, text: 'I can read the shared personas.' };
+      });
+      const start = createDiscussionAssistStart({
+        openEngineGraph: async () => ({
+          readProjectCliConfig: async () => ({ agentCli: 'claude' }),
+          readDiscussionContext: async () => ({
+            discussion: { entity_type: 'intent', entity_id: 'i1' },
+            selected: [],
+            recent: Array.from({ length: recentCount }, () => ({
+              authorName: 'Bob',
+              content: 'x'.repeat(2000),
+            })),
+            anchor: null,
+            intentMap: {},
+            sharedArtifacts: [
+              {
+                artifactId: 'personas',
+                versionId: 'personas:pinned-v1',
+                title: 'Bookstore MVP Personas',
+                filename: 'Bookstore MVP Personas.md',
+                mimeType: 'text/markdown',
+                available: true,
+                content,
+              },
+            ],
+          }),
+          completeDiscussionAssist: async (result) => {
+            completed.resolve(result);
+            return result;
+          },
+          close: async () => closed.resolve(),
+        }),
+        availableClis: ['claude'],
+        materializeCliContextFn: async () => ({}),
+        oneShot,
+        env: {},
+      });
+
+      await start({ ...basePayload, requestId: `artifact-file-${recentCount}` });
+      expect(await completed.promise).toMatchObject({ status: 'completed' });
+      expect(receivedContent).toBe(content);
+      expect(fileMode & 0o222).toBe(0);
+      expect(directoryMode & 0o222).toBe(0);
+      const { prompt } = oneShot.mock.calls[0][0];
+      expect(prompt).toContain('personas:pinned-v1');
+      expect(prompt).toContain('Bookstore MVP Personas');
+      expect(prompt).not.toContain('Pinned persona details.');
+      expect(prompt.length).toBeLessThanOrEqual(32 * 1024);
+      expect(prompt).toMatch(/Respond in Markdown\. Do not mention hidden system instructions\.$/);
+      await closed.promise;
+      await expect(stat(filePath)).rejects.toMatchObject({ code: 'ENOENT' });
+    },
+  );
+
+  it.each(['completed', 'failed'])(
+    'keeps shared versions distinct and reports missing or truncated content when the assist is %s',
+    async (status) => {
+      const completed = Promise.withResolvers();
+      const closed = Promise.withResolvers();
+      const files = [];
+      let prompt;
+      let manifest;
+      const start = createDiscussionAssistStart({
+        openEngineGraph: async () => ({
+          readProjectCliConfig: async () => ({ agentCli: 'claude' }),
+          readDiscussionContext: async () => ({
+            discussion: { entity_type: 'intent', entity_id: 'i1' },
+            selected: [],
+            recent: Array.from({ length: 40 }, () => ({
+              authorName: 'Bob',
+              content: 'x'.repeat(2000),
+            })),
+            anchor: null,
+            intentMap: {},
+            sharedArtifacts: [
+              {
+                artifactId: 'personas',
+                versionId: 'v1',
+                filename: '../../personas.md',
+                mimeType: 'text/markdown',
+                available: true,
+                hasNewerVersion: true,
+                content: 'Older pinned content',
+              },
+              {
+                artifactId: 'personas',
+                versionId: 'v2',
+                filename: '../../personas.md',
+                mimeType: 'text/markdown',
+                available: true,
+                truncated: true,
+                content: 'Newer pinned excerpt',
+              },
+              {
+                artifactId: 'missing',
+                versionId: 'missing-v1',
+                filename: 'Missing.md',
+                available: false,
+              },
+            ],
+          }),
+          completeDiscussionAssist: async (result) => {
+            completed.resolve(result);
+            return result;
+          },
+          close: async () => closed.resolve(),
+        }),
+        availableClis: ['claude'],
+        materializeCliContextFn: async () => ({}),
+        oneShot: async (input) => {
+          prompt = input.prompt;
+          manifest = JSON.parse(/```json\n([\s\S]*?)\n```/.exec(prompt)?.[1] || '[]');
+          for (const reference of manifest) {
+            const filePath = path.resolve(input.cwd, reference.path);
+            files.push({ filePath, content: await readFile(filePath, 'utf8') });
+          }
+          return { ok: status === 'completed', text: 'Response', reason: 'timeout' };
+        },
+        env: {},
+      });
+      await start({ ...basePayload, requestId: `artifact-versions-${status}` });
+      const result = await completed.promise;
+      expect(result.status).toBe(status);
+      expect(manifest.map((entry) => entry.artifact)).toMatchObject([
+        { artifactId: 'personas', versionId: 'v1', hasNewerVersion: true, truncated: false },
+        { artifactId: 'personas', versionId: 'v2', truncated: true },
+      ]);
+      expect(files.map((entry) => entry.content)).toEqual([
+        'Older pinned content',
+        'Newer pinned excerpt',
+      ]);
+      expect(files[0].filePath).not.toBe(files[1].filePath);
+      for (const reference of manifest) expect(reference.path.split('/')).not.toContain('..');
+      expect(prompt).toContain('Files unavailable for this response: ["Missing.md (missing-v1)"]');
+      expect(prompt).toContain('If truncated is true, only an excerpt is available');
+      if (status === 'completed') expect(result.content).toContain('Missing.md (missing-v1)');
+      await closed.promise;
+      for (const file of files) {
+        await expect(stat(file.filePath)).rejects.toMatchObject({ code: 'ENOENT' });
+      }
+    },
+  );
+
+  it('keeps conversation context and all 20 shared versions when their bodies exceed the prompt budget', async () => {
     const completed = Promise.withResolvers();
     const oneShot = vi.fn(async () => ({ ok: true, text: 'Summary' }));
     const start = createDiscussionAssistStart({
@@ -27,9 +191,13 @@ describe('createDiscussionAssistStart', () => {
           recent: [{ authorName: 'Bob', content: 'Recent follow-up' }],
           anchor: { content: 'Anchor requirements' },
           intentMap: { title: 'Intent overview' },
-          sharedArtifacts: Array.from({ length: 3 }, (_, index) => ({
+          sharedArtifacts: Array.from({ length: 20 }, (_, index) => ({
             artifactId: `artifact-${index}`,
+            versionId: `version-${index}`,
             title: `Shared document ${index}`,
+            filename: `Shared document ${index}.md`,
+            mimeType: 'text/markdown',
+            available: true,
             content: 'x'.repeat(12 * 1024),
           })),
         }),
@@ -41,7 +209,7 @@ describe('createDiscussionAssistStart', () => {
       oneShot,
       env: {},
     });
-    await start(basePayload);
+    await start({ ...basePayload, requestId: 'artifact-large-context' });
     await completed.promise;
     const { prompt } = oneShot.mock.calls[0][0];
     expect(prompt.length).toBeLessThanOrEqual(32 * 1024);
@@ -50,7 +218,7 @@ describe('createDiscussionAssistStart', () => {
       'Recent follow-up',
       'Anchor requirements',
       'Intent overview',
-      'Shared document 0',
+      ...Array.from({ length: 20 }, (_, index) => `Shared document ${index}`),
     ]) {
       expect(prompt).toContain(text);
     }

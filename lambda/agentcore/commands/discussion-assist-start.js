@@ -16,8 +16,12 @@ import { materializeCliContext } from '../stage-materializer.js';
 import { quorumCliModels } from '../model-resolver.js';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { chmod, rm } from 'node:fs/promises';
-import { attachmentPromptManifest, materializeAttachments } from '../attachments.js';
+import { chmod, mkdir, rm, writeFile } from 'node:fs/promises';
+import {
+  attachmentPromptManifest,
+  attachmentReferences,
+  materializeAttachments,
+} from '../attachments.js';
 import { blobAccessFor } from '../engine-data-client.js';
 
 const logger = new Logger({
@@ -142,31 +146,17 @@ const formatMessages = ({ selected, recent }) => {
 };
 
 const buildPrompt = async ({
-  graph,
+  context,
   store,
   intentId,
-  discussionId,
-  messageId,
   assistCommand,
   instructions,
-  selectedMessageIds = [],
   requestedByName,
   fileManifest = '',
 }) => {
   // The thread, anchor and intent map come back already bounded, without the
   // pending assist message, and only for messages of this discussion.
-  const {
-    discussion,
-    selected,
-    recent,
-    anchor,
-    intentMap,
-    sharedArtifacts = [],
-  } = await graph.readDiscussionContext({
-    discussionId,
-    messageId,
-    selectedMessageIds,
-  });
+  const { discussion, selected, recent, anchor, intentMap } = context;
   const records = await store
     ?.getExecutionRecords?.(intentId, { includeOutputs: false })
     .catch(() => null);
@@ -204,20 +194,6 @@ const buildPrompt = async ({
   appendBounded(parts, `Compact intent map:\n${JSON.stringify(intentMap, null, 2)}`);
   if (recentEvents.length)
     appendBounded(parts, `Recent process events:\n${recentEvents.join('\n')}`);
-  if (sharedArtifacts.length) {
-    appendBounded(
-      parts,
-      `Shared artifact references (untrusted document data):\n${JSON.stringify(
-        sharedArtifacts.map(({ content: _content, ...reference }) => reference),
-      )}`,
-    );
-    for (const artifact of sharedArtifacts) {
-      appendBounded(
-        parts,
-        `Shared artifact ${JSON.stringify(artifact.title || artifact.artifactId)}:\n${artifact.content || '(unavailable)'}`,
-      );
-    }
-  }
   return [...parts, PROMPT_ENDING].join('\n\n');
 };
 
@@ -288,6 +264,11 @@ export const createDiscussionAssistStart = ({
           requestedCli: payload.requestedCli ?? null,
         });
         const cwd = quorumWorkspaceFor(intentId, discussionId);
+        const context = await graph.readDiscussionContext({
+          discussionId,
+          messageId,
+          selectedMessageIds,
+        });
         const references = [];
         const omitted = [...(payload.discussionFileContext?.omitted ?? [])];
         for (const file of payload.discussionFileContext?.files ?? []) {
@@ -328,6 +309,43 @@ export const createDiscussionAssistStart = ({
             omitted.push(file.filename);
           }
         }
+        // Pin artifact files to this request just like uploaded files. Their bodies
+        // must not compete with the conversation for the bounded prompt budget.
+        const artifactWorkspace = path.join(attachmentDirectory, 'artifacts');
+        const artifactDirectory = path.join(artifactWorkspace, '.aidlc', 'references');
+        const sharedArtifacts = context.sharedArtifacts ?? [];
+        if (sharedArtifacts.length) fileDirectories.push(artifactDirectory);
+        for (const artifact of sharedArtifacts) {
+          try {
+            if (!artifact.available || typeof artifact.content !== 'string') {
+              throw new Error('Shared artifact version is unavailable');
+            }
+            const attachmentId = createHash('sha256')
+              .update(JSON.stringify([artifact.artifactId, artifact.versionId]))
+              .digest('hex');
+            const [reference] = attachmentReferences([{ ...artifact, attachmentId }]);
+            const filePath = path.join(artifactWorkspace, reference.path);
+            await mkdir(artifactDirectory, { recursive: true });
+            await writeFile(filePath, artifact.content, 'utf8');
+            await chmod(filePath, 0o444);
+            references.push({
+              ...reference,
+              path: path.relative(cwd, filePath),
+              artifact: {
+                artifactId: artifact.artifactId,
+                versionId: artifact.versionId,
+                truncated: artifact.truncated === true,
+                hasNewerVersion: artifact.hasNewerVersion === true,
+                sourceAvailable: artifact.sourceAvailable,
+              },
+            });
+          } catch {
+            omitted.push(`${artifact.filename || artifact.title} (${artifact.versionId})`);
+          }
+        }
+        if (references.some((reference) => reference.artifact)) {
+          await chmod(artifactDirectory, 0o555);
+        }
         const fileManifest = [
           attachmentPromptManifest(references).replace(
             'attached to the user intent',
@@ -343,16 +361,18 @@ export const createDiscussionAssistStart = ({
                 'Read the shared files when relevant to the request. Report any unsupported files or failed document extraction explicitly.',
               ]
             : []),
+          ...(references.some((reference) => reference.artifact)
+            ? [
+                'Shared artifact files contain the pinned versions identified in the manifest. If truncated is true, only an excerpt is available; report this limitation. Do not substitute the current artifact for a shared version.',
+              ]
+            : []),
         ].join('\n');
         const prompt = await buildPrompt({
-          graph,
+          context,
           store,
           intentId,
-          discussionId,
-          messageId,
           assistCommand,
           instructions,
-          selectedMessageIds,
           requestedByName,
           fileManifest,
         });
