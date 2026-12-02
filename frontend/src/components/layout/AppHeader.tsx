@@ -321,9 +321,15 @@ function buildBreadcrumbs(
     return [{ label: 'Account Settings' }];
   }
 
-  // Dashboard - just "Projects"
-  if (pathname === '/dashboard') {
+  if (pathname === '/dashboard' || pathname === '/spaces') {
     return [{ label: 'Spaces' }];
+  }
+  if (pathname === '/browse-spaces') {
+    return [{ label: 'Browse spaces' }];
+  }
+
+  if (pathname === '/my-work') {
+    return [{ label: 'My work' }];
   }
 
   // Observability is a top-level page, not a child of Spaces
