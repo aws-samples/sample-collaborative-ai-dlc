@@ -1469,6 +1469,9 @@ describe('POST /projects/{id}/intents', () => {
     ['a full ref spelling', { branch: 'refs/heads/main' }],
     ['a unit-lane separator', { branch: 'feature--s1-unit-auth' }],
     ['a trailing separator', { branch: 'feature-' }],
+    ['a trailing dot', { branch: 'feature.' }],
+    ['a hash outside the charset', { branch: 'feature/#42' }],
+    ['a plus outside the charset', { branch: 'fix+1' }],
     ['a lock suffix', { branch: 'feature.lock' }],
     ['a leading slash', { branch: '/feature' }],
     ['an empty path component', { branch: 'team//feature' }],
@@ -1483,7 +1486,22 @@ describe('POST /projects/{id}/intents', () => {
     ['a non-string base', { baseBranch: ['main'] }],
     ['an option-shaped per-repo base', { baseBranches: { 'owner/repo': '-f' } }],
     ['revision syntax as per-repo base', { baseBranches: { 'owner/repo': 'main@{1}' } }],
-    ['a non-ASCII per-repo base', { baseBranches: { 'owner/repo': 'feature/ação' } }],
+    ['a range as base', { baseBranch: 'main..dev' }],
+    ['an ancestry suffix as base', { baseBranch: 'main~1' }],
+    ['whitespace in a per-repo base', { baseBranches: { 'owner/repo': 'my base' } }],
+    ['an empty component in a per-repo base', { baseBranches: { 'owner/repo': 'team//x' } }],
+    ['a lock suffix in a per-repo base', { baseBranches: { 'owner/repo': 'x.lock' } }],
+    ['HEAD as per-repo base', { baseBranches: { 'owner/repo': 'HEAD' } }],
+    ['@ alone as base', { baseBranch: '@' }],
+    ['a trailing dot in a base', { baseBranch: 'release.' }],
+    ['a newline in a base', { baseBranch: 'main\nx' }],
+    ['a non-ASCII space in a base', { baseBranch: 'main\u00a0x' }],
+    ['a caret in a per-repo base', { baseBranches: { 'owner/repo': 'a^b' } }],
+    ['a colon in a per-repo base', { baseBranches: { 'owner/repo': 'a:b' } }],
+    ['a question mark in a per-repo base', { baseBranches: { 'owner/repo': 'a?b' } }],
+    ['an asterisk in a per-repo base', { baseBranches: { 'owner/repo': 'a*b' } }],
+    ['a bracket in a per-repo base', { baseBranches: { 'owner/repo': 'a[b' } }],
+    ['a backslash in a per-repo base', { baseBranches: { 'owner/repo': 'a\\b' } }],
   ])('rejects %s before writing the intent', async (_label, override) => {
     const sub = `u-${randomUUID()}`;
     const projectId = await seedV2Project(sub);
@@ -1559,6 +1577,27 @@ describe('POST /projects/{id}/intents', () => {
     const intent = JSON.parse(res.body);
     expect(intent.baseBranches).toEqual({ 'owner/repo': 'develop', 'owner/web': 'release' });
   });
+
+  // The New Intent picker lists the code host's branches, so a base git
+  // accepts must be accepted even outside the working-branch charset.
+  it.each(['feature/#42-login', 'release+1.2', 'user@feature', 'feat/ação'])(
+    'accepts the git-valid base %s',
+    async (base) => {
+      const sub = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(sub);
+      const res = await createIntent(sub, projectId, {
+        title: 'Whatever',
+        prompt: 'Build X',
+        scope: 'feature',
+        baseBranch: base,
+        baseBranches: { 'owner/repo': base },
+      });
+      expect(res.statusCode).toBe(201);
+      const intent = JSON.parse(res.body);
+      expect(intent.baseBranch).toBe(base);
+      expect(intent.baseBranches).toEqual({ 'owner/repo': base });
+    },
+  );
 
   it('honors the legacy single baseBranch alongside a partial baseBranches override', async () => {
     const sub = `u-${randomUUID()}`;
@@ -16252,6 +16291,21 @@ describe('native engine', () => {
         expect(res.statusCode).toBe(400);
         expect(JSON.parse(res.body).error).toMatch(/not a valid branch name/);
         expect([...procStore]).toEqual(before);
+      });
+
+      it('accepts a git-valid base outside the working-branch charset', async () => {
+        const sub = `u-${randomUUID()}`;
+        const projectId = await seedV2Project(sub);
+
+        const res = await createNative(sub, projectId, {
+          baseBranch: 'feature/#42-login',
+          baseBranches: { 'owner/repo': 'release+1.2' },
+        });
+
+        expect(res.statusCode).toBe(201);
+        const intent = JSON.parse(res.body);
+        expect(intent.baseBranch).toBe('feature/#42-login');
+        expect(intent.baseBranches).toEqual({ 'owner/repo': 'release+1.2' });
       });
 
       it('refuses a space without a repository', async () => {
