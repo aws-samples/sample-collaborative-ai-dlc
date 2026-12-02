@@ -330,8 +330,9 @@ const readStagedEntries = async ({ dir, git }) => {
 // changes and unmerged paths). null when it cannot be read.
 export const captureStagedBaseline = ({ dir, git = runGit }) => readStagedEntries({ dir, git });
 
+const unverifiable = (detail) => ({ state: 'unverifiable', paths: [], detail });
+
 export const checkSparseSelection = async ({ dir, git = runGit, baseline, allowed = [] }) => {
-  const unverifiable = (detail) => ({ state: 'unverifiable', paths: [], detail });
   const flag = await git(['config', '--bool', 'core.sparseCheckout'], { cwd: dir });
   const flagValue = (flag.stdout ?? '').trim();
   if ((flag.exitCode === 1 && flagValue === '') || (flag.exitCode === 0 && flagValue === 'false')) {
