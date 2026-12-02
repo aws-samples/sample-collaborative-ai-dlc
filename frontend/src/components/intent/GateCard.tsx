@@ -160,7 +160,7 @@ export function GateCard({ gate, projectId, intentId, userName, onAnswer }: Gate
           {stageArtifacts.length > 0 && (
             <div className="flex flex-wrap gap-1.5">
               {stageArtifacts.map((a) => (
-                <Badge key={a.id} variant="secondary" className="text-[11px]">
+                <Badge key={a.id} variant="outline" className="border-border bg-card text-[11px]">
                   {a.title || a.id}
                 </Badge>
               ))}
