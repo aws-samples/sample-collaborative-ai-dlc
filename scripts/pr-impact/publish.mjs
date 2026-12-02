@@ -3,6 +3,7 @@ import { join } from 'node:path';
 
 import {
   commentMarker,
+  latestProducerJobs,
   qualityArtifactNames,
   validCoverage,
   validateReport,
@@ -253,6 +254,23 @@ function identity(context) {
     'event repository',
   );
   return { owner, repo, repository };
+}
+
+// A rerun of only the publish job keeps the artifact of the attempt that ran analyze.
+// A later analyze attempt that did not succeed never falls back to older signals.
+export async function reviewSignalsArtifactName({ github, repo, runId, attempt }) {
+  const { analyze } = await latestProducerJobs({ github, repo, runId, attempt }, [
+    ['analyze', 'analyze'],
+  ]);
+  if (!analyze || analyze.conclusion === 'skipped')
+    throw new Error('No analyze job in this run produced review signals.');
+  if (analyze.conclusion !== 'success')
+    throw new Error(
+      `The latest analyze job (attempt ${analyze.run_attempt}) ended with ` +
+        `${analyze.conclusion ?? 'no result yet'}, so it has no review signals to publish. ` +
+        'Re-run all jobs to compute them again.',
+    );
+  return `review-signals-${analyze.run_attempt}`;
 }
 
 // The publisher recovers JSON from a legacy bot report under the shared lock.
