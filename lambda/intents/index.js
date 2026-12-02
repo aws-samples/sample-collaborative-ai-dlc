@@ -1973,6 +1973,44 @@ const mayActOnGate = async ({ meta, intentId, gate, userId, role, action }) => {
   return mayActOnStages({ ddb, s3, meta, stageIds, userId, action, membershipRole: role });
 };
 
+// A restart (rewind, recompose) retires the parked run: it supersedes every
+// pending gate and discards the work in flight, besides resetting the stages it
+// names. With stage roles enforced the caller must therefore be allowed to
+// decide every stage it destroys, not only the stage it names: the stages
+// being reset or reshaped (`stageIds`), the stages the run is executing or
+// parked on, and the stage behind each pending gate. Records are read
+// consistently so a gate raised a moment ago is not missed. When none of
+// these names a stage, `fallbackStageIds` (resolved lazily) is checked
+// instead, so the caller still needs a decision on some stage.
+const requireRestartStageDecisions = async ({
+  event,
+  meta,
+  intentId,
+  role,
+  stageIds = [],
+  fallbackStageIds,
+  gatesOnly = false,
+}) => {
+  const records = await store.getExecutionRecords(intentId, {
+    includeOutputs: false,
+    consistentRead: true,
+  });
+  if (!gatesOnly) {
+    const live = (records.stages ?? [])
+      .filter((row) => ['RUNNING', 'WAITING_FOR_HUMAN'].includes(row.state))
+      .map((row) => row.stageId);
+    let ids = [...new Set([...stageIds, ...live, meta.currentStage])].filter(Boolean);
+    if (!ids.length && fallbackStageIds) ids = (await fallbackStageIds()).filter(Boolean);
+    await requireStageIds(event, meta, ids);
+  }
+  const userId = getResponder(event).sub;
+  for (const gate of records.humanTasks ?? []) {
+    if (gate.status !== 'pending') continue;
+    if (!(await mayActOnGate({ meta, intentId, gate, userId, role, action: 'decide' })))
+      throw stageForbidden();
+  }
+};
+
 // Internal Yjs invocation: the service supplies the verified subject, token scope and room name.
 const stageDocumentPermissions = async (g, { sub, scope, docName }) => {
   const denied = { read: false, write: false, manage: false };
@@ -3925,22 +3963,21 @@ const handleCancelIntent = async ({ event, projectId, intentId, response, role }
   if (!CANCELLABLE.has(meta.status)) {
     return response(409, { error: `Intent is ${meta.status}, cannot cancel` });
   }
-  if (role !== 'owner' && (await enforceStageRoles(projectId))) {
-    const records = await store.getExecutionRecords(intentId, {
-      includeOutputs: false,
-      consistentRead: true,
+  // Cancel supersedes every pending gate, like a restart: the same fence
+  // applies. A run that names no stage at all still needs a decision on its
+  // first non-automatic stage.
+  if (role !== 'owner' && (await enforceStageRoles(projectId)))
+    await requireRestartStageDecisions({
+      event,
+      meta,
+      intentId,
+      role,
+      fallbackStageIds: async () => [
+        (await intentMethodology.loadPlan(meta)).plan?.stages.find(
+          (stage) => !stage.permissions?.automatic,
+        )?.stageId,
+      ],
     });
-    const active = records.stages.filter((r) => ['RUNNING', 'WAITING_FOR_HUMAN'].includes(r.state));
-    let ids = active.map((r) => r.stageId);
-    if (!ids.length)
-      ids = [
-        meta.currentStage ??
-          (await intentMethodology.loadPlan(meta)).plan?.stages.find(
-            (stage) => !stage.permissions?.automatic,
-          )?.stageId,
-      ];
-    await requireStageIds(event, meta, ids);
-  }
   const responder = getResponder(event);
   const retirementRefused = await retireExecutionGrantsOrRefuse(intentId, 'cancelled', response, {
     ifOrchestratorRunId: meta.orchestratorRunId ?? null,
@@ -5910,9 +5947,19 @@ const handleRewindIntent = async ({ event, body, projectId, intentId, g, respons
     (
       await store.getExecutionRecords(intentId, { includeOutputs: false, consistentRead: true })
     ).stages.some((stage) => stage.stageId === requestedFromStageId && stage.state === 'FAILED');
-  if (!recoveryRetry && role !== 'owner' && (await enforceStageRoles(projectId)))
-    await requireStageIds(event, meta, [fromStageId]);
   const resetStages = stages.slice(idx);
+  // The recovery retry skips the stage fence but not the pending gates: the
+  // relaunch supersedes them, so another role's open question still needs
+  // its decider.
+  if (role !== 'owner' && (await enforceStageRoles(projectId)))
+    await requireRestartStageDecisions({
+      event,
+      meta,
+      intentId,
+      role,
+      stageIds: resetStages.map((stage) => stage.stageId),
+      gatesOnly: recoveryRetry,
+    });
   // Per-unit instance expansion (docs/v2-parallel.md WP4): a `forEach:
   // unit-of-work` stage has one STAGE row (and one artifact provenance id)
   // PER UNIT — a rewind must reset every lane's instance, and the touched
@@ -6334,8 +6381,29 @@ const handleRecomposeIntent = async ({ event, body, projectId, intentId, g, resp
       error: 'Nothing left to run under the recomposed grid — every remaining stage is done',
     });
   }
+  // The stages whose membership the new grid changes, the relaunch point, and
+  // (inside the helper) everything the run is executing or parked on.
+  const currentPlanResult = await intentMethodology.loadPlan(meta);
+  if (!currentPlanResult.valid || !currentPlanResult.plan) {
+    return response(409, {
+      error: 'Execution plan cannot be resolved',
+      errors: currentPlanResult.errors,
+    });
+  }
+  const newPlanIds = new Set(newPlan.stages.map((stage) => stage.stageId));
+  const currentPlanIds = new Set(currentPlanResult.plan.stages.map((stage) => stage.stageId));
+  const reshapedStageIds = [
+    ...[...currentPlanIds].filter((id) => !newPlanIds.has(id)),
+    ...[...newPlanIds].filter((id) => !currentPlanIds.has(id)),
+  ];
   if (role !== 'owner' && (await enforceStageRoles(projectId)))
-    await requireStageIds(event, meta, [fromStage.stageId]);
+    await requireRestartStageDecisions({
+      event,
+      meta,
+      intentId,
+      role,
+      stageIds: [fromStage.stageId, ...reshapedStageIds],
+    });
   const responder = getResponder(event);
   const sourceControlBlocked = await sourceControlLaunchGuard(meta, response);
   if (sourceControlBlocked) return sourceControlBlocked;
