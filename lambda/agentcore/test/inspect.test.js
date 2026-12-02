@@ -109,7 +109,10 @@ describe('inspect command', () => {
     });
     await w2.createArtifact({ artifactType: 'requirements-analysis', id: 'ra-2', content: 'y' });
 
-    const res = await inspect({ intentId: SCOPE.intentId, drop: true }, { openGraph });
+    const res = await inspect(
+      { intentId: SCOPE.intentId, drop: true },
+      { openGraph, maintenance: true },
+    );
     expect(res).toMatchObject({ ok: true, dropped: true, containedDropped: 1 });
 
     // Named intent gone; the other intent + its artifact survive.
@@ -155,7 +158,7 @@ describe('inspect command', () => {
     expect((await g.V().hasLabel('Section').count().next()).value).toBe(1);
     expect((await g.V().hasLabel('Story').count().next()).value).toBe(1);
 
-    await inspect({ intentId: SCOPE.intentId, drop: true }, { openGraph });
+    await inspect({ intentId: SCOPE.intentId, drop: true }, { openGraph, maintenance: true });
 
     // The derived layer is gone too — not orphaned.
     expect((await g.V().hasLabel('Section').count().next()).value).toBe(0);
@@ -195,13 +198,13 @@ describe('inspect command', () => {
     expect((await g.V().hasLabel('Story').count().next()).value).toBe(1);
 
     // Dry-run counts without dropping.
-    const dry = await inspect({ cleanup: true }, { openGraph });
+    const dry = await inspect({ cleanup: true }, { openGraph, maintenance: true });
     expect(dry).toMatchObject({ ok: true, cleanup: true, applied: false, total: 2 });
     expect(dry.orphans).toMatchObject({ HAS_SECTION: 1, HAS_ITEM: 1 });
     expect((await g.V().hasLabel('Section').count().next()).value).toBe(1);
 
     // apply drops them.
-    const applied = await inspect({ cleanup: true, apply: true }, { openGraph });
+    const applied = await inspect({ cleanup: true, apply: true }, { openGraph, maintenance: true });
     expect(applied).toMatchObject({ ok: true, applied: true, total: 2 });
     expect((await g.V().hasLabel('Section').count().next()).value).toBe(0);
     expect((await g.V().hasLabel('Story').count().next()).value).toBe(0);
@@ -217,7 +220,7 @@ describe('inspect command', () => {
         content,
       }),
     });
-    const clean = await inspect({ cleanup: true, apply: true }, { openGraph });
+    const clean = await inspect({ cleanup: true, apply: true }, { openGraph, maintenance: true });
     expect(clean.total).toBe(0);
     expect((await g.V().hasLabel('Section').count().next()).value).toBe(1);
   });
