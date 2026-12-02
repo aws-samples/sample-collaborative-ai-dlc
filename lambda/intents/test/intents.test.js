@@ -3999,6 +3999,43 @@ describe('POST /recompose — in-flight reshape', () => {
     expect(orchestratorInvokes()).toHaveLength(0);
   });
 
+  describe('edit lock', () => {
+    const grid = { analyze: 'EXECUTE', optional: 'EXECUTE', build: 'EXECUTE' };
+    const park = async () => {
+      const sub = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(sub);
+      seedRecomposeFixtures();
+      const intent = await seedRun(sub, projectId, {
+        rows: [
+          { stageInstanceId: 'si-analyze', stageId: 'analyze', state: 'SUCCEEDED' },
+          { stageInstanceId: 'si-optional', stageId: 'optional', state: 'WAITING_FOR_HUMAN' },
+        ],
+      });
+      return { sub, projectId, intent };
+    };
+
+    it('409s a recompose while a Quorum edit is open, before touching the run', async () => {
+      const { sub, projectId, intent } = await park();
+      seedQuorumEdit(intent.id);
+      const key = keyOf(`EXEC#${intent.id}`, 'META');
+      const before = structuredClone(procStore.get(key));
+      const res = await recomposeReq(sub, projectId, intent.id, { composedGrid: grid });
+      expect(res.statusCode).toBe(409);
+      expect(JSON.parse(res.body).code).toBe('quorum_edit_active');
+      expect(procStore.get(key)).toEqual(before);
+      expect(archiveArtifactsSpy).not.toHaveBeenCalled();
+      expect(orchestratorInvokes()).toHaveLength(0);
+    });
+
+    it('recomposes past a Quorum edit that already ended (older records)', async () => {
+      const { sub, projectId, intent } = await park();
+      seedQuorumEdit(intent.id, { state: 'SUCCEEDED' });
+      expect(
+        (await recomposeReq(sub, projectId, intent.id, { composedGrid: grid })).statusCode,
+      ).toBe(202);
+    });
+  });
+
   describe('stage fences', () => {
     // analyze and build are decided by the product owner, optional by the
     // member's business role.
@@ -7010,6 +7047,23 @@ const setStatus = (intentId, patch) => {
   const k = keyOf(`EXEC#${intentId}`, 'META');
   procStore.set(k, { ...procStore.get(k), ...patch });
 };
+// An open (or finished) Quorum edit session on an intent.
+const seedQuorumEdit = (
+  intentId,
+  { editId = 'qe-open', state = 'AWAITING_APPROVAL', ...rest } = {},
+) =>
+  procStore.set(keyOf(`EXEC#${intentId}`, `QEDIT#${editId}`), {
+    pk: `EXEC#${intentId}`,
+    sk: `QEDIT#${editId}`,
+    type: 'QuorumEdit',
+    executionId: intentId,
+    editId,
+    artifactId: 'mr',
+    state,
+    callbackId: 'cb-decision',
+    plan: { summary: 's', items: [{ artifactId: 'trends', action: 'update', rationale: 'r' }] },
+    ...rest,
+  });
 
 const seedIntentAnchor = (intentId) =>
   g.addV('Intent').property('id', intentId).property('title', 'Intent').next();
@@ -7231,6 +7285,47 @@ describe('POST /cancel', () => {
     expect(cb).toHaveLength(1);
     expect(JSON.parse(Buffer.from(cb[0].args[0].input.Result).toString())).toMatchObject({
       cancelled: true,
+    });
+  });
+
+  describe('with a Quorum edit open', () => {
+    const park = async () => {
+      const owner = `u-${randomUUID()}`;
+      const requester = `u-${randomUUID()}`;
+      const other = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(owner);
+      await seedMembership(projectId, requester, 'member');
+      await seedMembership(projectId, other, 'member');
+      const intent = JSON.parse((await createIntent(owner, projectId)).body);
+      seedGate(intent.id, 'h1', { status: 'pending', callbackId: 'cb-h1' });
+      setStatus(intent.id, { status: 'WAITING', pendingHumanTaskId: 'h1' });
+      seedQuorumEdit(intent.id, { requestedBy: requester });
+      return { owner, requester, other, projectId, intent };
+    };
+
+    it("409s another member's cancel and leaves the run and its question as they were", async () => {
+      const { other, projectId, intent } = await park();
+      const res = await cancel(other, projectId, intent.id);
+      expect(res.statusCode).toBe(409);
+      expect(JSON.parse(res.body).code).toBe('quorum_edit_active');
+      expect(procStore.get(keyOf(`EXEC#${intent.id}`, 'META')).status).toBe('WAITING');
+      expect(procStore.get(keyOf(`EXEC#${intent.id}`, 'HUMAN#h1')).status).toBe('pending');
+      expect(lambdaMock.commandCalls(SendDurableExecutionCallbackSuccessCommand)).toHaveLength(0);
+    });
+
+    it.each(['requester', 'owner'])('lets the edit %s cancel the run', async (who) => {
+      const fixture = await park();
+      const res = await cancel(fixture[who], fixture.projectId, fixture.intent.id);
+      expect(res.statusCode).toBe(200);
+      expect(JSON.parse(res.body).status).toBe('CANCELLED');
+    });
+
+    it('still cancels a CREATED run whose dispatch is stuck (no execution lock on cancel)', async () => {
+      const sub = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(sub);
+      const intent = JSON.parse((await createIntent(sub, projectId)).body);
+      setStatus(intent.id, { status: 'CREATED' });
+      expect((await cancel(sub, projectId, intent.id)).statusCode).toBe(200);
     });
   });
 
@@ -7910,6 +8005,45 @@ describe('POST /rewind', () => {
     expect(archiveArtifactsSpy).not.toHaveBeenCalled();
     expect(orchestratorInvokes()).toHaveLength(0);
     expect((await rewind(owner, projectId, id, { fromStageId: 'implement' })).statusCode).toBe(202);
+  });
+
+  describe('edit lock', () => {
+    const park = async () => {
+      const sub = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(sub);
+      seedPlan();
+      const { id } = JSON.parse((await createIntent(sub, projectId)).body);
+      setStatus(id, { status: 'WAITING' });
+      seedStageRow(id, 'design');
+      seedStageRow(id, 'implement', 'WAITING_FOR_HUMAN');
+      return { sub, projectId, id };
+    };
+
+    it.each(['PLANNING', 'AWAITING_APPROVAL', 'APPLYING'])(
+      '409s a rewind while a Quorum edit is %s, before touching the run',
+      async (state) => {
+        const { sub, projectId, id } = await park();
+        seedQuorumEdit(id, { state });
+        const res = await rewind(sub, projectId, id, { fromStageId: 'implement' });
+        expect(res.statusCode).toBe(409);
+        expect(JSON.parse(res.body).code).toBe('quorum_edit_active');
+        expect(procStore.get(keyOf(`EXEC#${id}`, 'META')).status).toBe('WAITING');
+        expect(procStore.get(keyOf(`EXEC#${id}`, `STAGE#${siOf('implement')}`)).attempt).toBe(0);
+        expect(archiveArtifactsSpy).not.toHaveBeenCalled();
+        expect(orchestratorInvokes()).toHaveLength(0);
+      },
+    );
+
+    it.each(['SUCCEEDED', 'FAILED', 'REJECTED', 'CANCELLED'])(
+      'rewinds past a Quorum edit that already ended %s (older records)',
+      async (state) => {
+        const { sub, projectId, id } = await park();
+        seedQuorumEdit(id, { state });
+        expect((await rewind(sub, projectId, id, { fromStageId: 'implement' })).statusCode).toBe(
+          202,
+        );
+      },
+    );
   });
 
   describe('stage fences on a restart', () => {
@@ -11502,6 +11636,43 @@ describe('POST /quorum-edits/{editId}/decision', () => {
     expect(JSON.parse(res.body).state).toBe('REJECTED');
     // Rejection still wakes the parked orchestrator (it closes the loop).
     expect(lambdaMock.commandCalls(SendDurableExecutionCallbackSuccessCommand)).toHaveLength(1);
+  });
+
+  it.each(['CREATED', 'RUNNING'])(
+    'refuses to approve while the run is %s, and keeps the edit awaiting approval',
+    async (status) => {
+      const sub = `u-${randomUUID()}`;
+      const { projectId, intent } = await seedEditFixture(sub);
+      seedAwaiting(intent.id, 'qe-1');
+      setStatus(intent.id, { status });
+      const res = await decide(sub, projectId, intent.id, 'qe-1', { decision: 'approve' });
+      expect(res.statusCode).toBe(409);
+      expect(JSON.parse(res.body).code).toBe('execution_active');
+      expect(procStore.get(keyOf(`EXEC#${intent.id}`, 'QEDIT#qe-1')).state).toBe(
+        'AWAITING_APPROVAL',
+      );
+      expect(lambdaMock.commandCalls(SendDurableExecutionCallbackSuccessCommand)).toHaveLength(0);
+    },
+  );
+
+  it('still rejects while the run executes, so an edit left open by an older relaunch can be closed', async () => {
+    const sub = `u-${randomUUID()}`;
+    const { projectId, intent } = await seedEditFixture(sub);
+    seedAwaiting(intent.id, 'qe-1');
+    setStatus(intent.id, { status: 'RUNNING' });
+    const res = await decide(sub, projectId, intent.id, 'qe-1', { decision: 'reject' });
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body).state).toBe('REJECTED');
+  });
+
+  it('approves once the run is parked again', async () => {
+    const sub = `u-${randomUUID()}`;
+    const { projectId, intent } = await seedEditFixture(sub);
+    seedAwaiting(intent.id, 'qe-1');
+    setStatus(intent.id, { status: 'WAITING' });
+    const res = await decide(sub, projectId, intent.id, 'qe-1', { decision: 'approve' });
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body).state).toBe('APPLYING');
   });
 
   it('409s when the session is not awaiting approval', async () => {
