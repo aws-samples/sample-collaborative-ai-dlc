@@ -638,9 +638,12 @@ const TRANSITIONS = {
   QUEUED: new Set(['BUILDING', 'FAILED']),
   BUILDING: new Set(['SCANNING', 'FAILED']),
   SCANNING: new Set(['SECURITY_REVIEW', 'VERIFYING', 'FAILED']),
-  SECURITY_REVIEW: new Set(['QUEUED', 'VERIFYING', 'FAILED', 'RETIRED']),
+  // READY: a staged core update (store.stageCoreRevision), already verified on
+  // the core runtime, returns here once its findings are accepted.
+  SECURITY_REVIEW: new Set(['QUEUED', 'VERIFYING', 'READY', 'FAILED', 'RETIRED']),
   VERIFYING: new Set(['READY', 'FAILED']),
-  READY: new Set(['PUBLISHED', 'QUEUED', 'RETIRED']),
+  // SECURITY_REVIEW: the refresh holds such a core update at the scan gate.
+  READY: new Set(['PUBLISHED', 'QUEUED', 'SECURITY_REVIEW', 'RETIRED']),
   PUBLISHED: new Set(['SUPERSEDED', 'RETIRED']),
   SUPERSEDED: new Set(['RETIRED']),
   FAILED: new Set(['QUEUED', 'SECURITY_REVIEW', 'RETIRED']),

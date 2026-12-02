@@ -1530,27 +1530,35 @@ describe('scheduled refresh', () => {
         findingsTruncated: false,
       },
     };
-    const stagedStore = () =>
-      refreshStore({
+    const stagedStore = () => {
+      let current = staged;
+      return refreshStore({
         getRefreshSettings: vi.fn().mockResolvedValue({
           publishMode: 'known-findings',
           updatedAt: '2026-11-29T12:00:00.000Z',
           nextRunAt: null,
         }),
-        listRevisionsByStatus: vi.fn(async (status) => (status === 'READY' ? [staged] : [])),
+        listRevisionsByStatus: vi.fn(async (status) =>
+          current.status === status ? [current] : [],
+        ),
         getEnvironment: vi.fn().mockResolvedValue({
           ...STANDARD_ENVIRONMENT,
           currentRevisionId: staged.revisionId,
           publishedRevisionId: 'core-1',
         }),
         getRevision: vi.fn(async (_id, revisionId) =>
-          revisionId === staged.revisionId ? staged : STANDARD_REVISION,
+          revisionId === staged.revisionId ? current : STANDARD_REVISION,
         ),
         listEnvironments: vi.fn().mockResolvedValue([]),
         publishRevision: vi.fn(),
-        updateRevision: vi.fn(async (_id, _revisionId, patch) => ({ ...staged, ...patch })),
+        updateRevision: vi.fn(async (_id, _revisionId, patch) => {
+          current = { ...current, ...patch };
+          return current;
+        }),
+        updateEnvironment: vi.fn(async (_id, patch) => ({ ...STANDARD_ENVIRONMENT, ...patch })),
         recordRefreshRun: vi.fn(),
       });
+    };
 
     it('is announced by the refresh tick', async () => {
       const store = stagedStore();
@@ -1567,6 +1575,18 @@ describe('scheduled refresh', () => {
         'environment.review_needed',
         expect.objectContaining({ revisionId: staged.revisionId, reason: 'core-update' }),
       );
+      // Held in the check stage, where the acknowledge API accepts it.
+      expect(store.updateRevision).toHaveBeenCalledWith(
+        'standard',
+        staged.revisionId,
+        { status: 'SECURITY_REVIEW' },
+        { fromStatus: 'READY' },
+      );
+      expect(store.updateEnvironment).toHaveBeenCalledWith(
+        'standard',
+        { status: 'SECURITY_REVIEW' },
+        { ifCurrentRevisionId: staged.revisionId, unlessRetired: true },
+      );
       expect(store.publishRevision).not.toHaveBeenCalled();
     });
 
@@ -1579,6 +1599,7 @@ describe('scheduled refresh', () => {
       expect(await handler({ action: 'refresh' })).toEqual({ enabled: false });
       expect(notify).not.toHaveBeenCalled();
       expect(store.updateRevision).not.toHaveBeenCalled();
+      expect(store.updateEnvironment).not.toHaveBeenCalled();
       expect(store.publishRevision).not.toHaveBeenCalled();
       expect(store.recordRefreshRun).not.toHaveBeenCalled();
     });

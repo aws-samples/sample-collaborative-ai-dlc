@@ -988,15 +988,22 @@ While the refresh is enabled, a core update that a deployment stages for
 Standard is one more trigger: after it is staged it is treated as a revision a
 run created. The card shows it as the last run, with the trigger `deployment`.
 It is never built, so the scan gate is applied to the core image's scan: clean,
-it is published as **When clean** allows; with Critical or High findings, or an
-incomplete scan, it waits for review, is accepted under **When no new
-findings** when every one is in Standard's published revision, and is
-otherwise announced as `environment.review_needed`. Once published, Standard's
-dependents are rebuilt as **Rebuild dependents** and their **Auto rebuild**
-allow. Until its scan has finished it waits and the refresh does not patch
-Standard; if a rescan changes the result, a platform acceptance is withdrawn and
-the new scan is judged again. With the refresh disabled, an administrator
-publishes it as before and nothing is announced.
+it is published as **When clean** allows. With Critical or High findings, or an
+incomplete scan, it moves to **Security review**, as a built revision the scan
+gate holds, and Standard shows **Review security findings**. It is accepted
+under **When no new findings** when every finding is in Standard's published
+revision, and is otherwise announced as `environment.review_needed` for an
+administrator to review and accept. Once accepted, by the platform or an
+administrator, it returns to `READY` without a new runtime, since it already
+runs on the core runtime and passed validation when it was staged; it is then
+published as the publish mode allows, or by an administrator. Once published,
+Standard's dependents are rebuilt as **Rebuild dependents** and their **Auto
+rebuild** allow. Until its scan has finished it stays `READY` and unpublished,
+and the refresh does not patch Standard. If a rescan changes the result, a
+platform acceptance is withdrawn and the new scan is judged again: a scan that
+is not clean moves it back to review. An administrator's acceptance stands, as
+for a built revision. With the refresh disabled, it stays `READY`, an
+administrator publishes it as before, and nothing is announced.
 
 Each environment has two settings of its own:
 

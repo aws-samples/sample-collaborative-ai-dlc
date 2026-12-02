@@ -8,8 +8,9 @@
 // tick, in order:
 //
 //   1. records a core update a deployment staged as a run of its own (trigger
-//      `deployment`), reading its image scan again until it has finished; it
-//      then takes the steps below like any revision the refresh created. With
+//      `deployment`), reading its image scan again until it has finished, and
+//      holds it in security review when that scan is not clean; it then takes
+//      the steps below like any revision the refresh created. With
 //      the "no new findings" publish mode, accepts the findings of a refresh
 //      revision in review when every Critical and High finding is already in
 //      the environment's published revision; then publishes READY refresh
@@ -60,8 +61,12 @@ export const DEFAULT_REFRESH_SETTINGS = Object.freeze({
 // same steps as a run's revision (scan gate, known-findings acceptance, the
 // review announcement, the publish mode, dependents' rebuilds and a run record
 // on the Refresh card). It is never built, so the scan gate is applied to its
-// image scan here rather than by a build. With the refresh disabled, publishing
-// it stays an administrator decision.
+// image scan here: once the scan has finished and is not clean, the revision
+// moves to SECURITY_REVIEW, as a built revision the gate holds, and is accepted
+// the same way. The status poll (status.js) then returns it to READY rather
+// than creating a runtime, since it already runs on the core runtime. With the
+// refresh disabled it stays READY and publishing it is an administrator
+// decision.
 const CORE_UPDATE_REASON = 'core-update';
 const REFRESH_REASONS = new Set(['os-patch', 'latest-base', CORE_UPDATE_REASON]);
 const REFRESH_ACTOR = 'platform';
@@ -341,27 +346,57 @@ export const createRefresher = ({
 
   const isCoreUpdate = (revision) => revision.reason === CORE_UPDATE_REASON;
 
-  // The scan gate (status.js) holds a built revision in SECURITY_REVIEW when its
-  // finished scan has a Critical or High finding, or was cut short. A staged
-  // core update is never built, so it stays READY and the same gate is applied
-  // to its image scan.
-  const awaitsReview = (revision) =>
-    revision.status === 'SECURITY_REVIEW' ||
-    (isCoreUpdate(revision) &&
-      finishedScan(revision.scanFindings) &&
-      !cleanScan(revision.scanFindings));
-
   // Refresh revisions held at the scan gate with no decision yet.
   const inReview = async () =>
-    [
-      ...(await store.listRevisionsByStatus('SECURITY_REVIEW')),
-      ...(await store.listRevisionsByStatus('READY')),
-    ].filter(
-      (revision) =>
-        isRefreshRevision(revision) &&
-        awaitsReview(revision) &&
-        !revision.securityFindingsAcceptedAt,
+    (await store.listRevisionsByStatus('SECURITY_REVIEW')).filter(
+      (revision) => isRefreshRevision(revision) && !revision.securityFindingsAcceptedAt,
     );
+
+  // The scan gate (status.js) holds a built revision in SECURITY_REVIEW when its
+  // finished scan has a Critical or High finding, or was cut short. A staged
+  // core update is never built, so the same gate is applied to its image scan:
+  // Standard's current core update with a finished scan that is not clean, and
+  // no acceptance, moves to SECURITY_REVIEW, and Standard with it. That
+  // includes one whose platform acceptance a rescan withdrew.
+  const holdCoreUpdates = async () => {
+    const held = [];
+    for (const revision of await store.listRevisionsByStatus('READY')) {
+      if (!isRefreshRevision(revision) || !isCoreUpdate(revision)) continue;
+      if (revision.securityFindingsAcceptedAt) continue;
+      if (!finishedScan(revision.scanFindings) || cleanScan(revision.scanFindings)) continue;
+      try {
+        const environment = await store.getEnvironment(revision.environmentId);
+        if (!environment || environment.status === 'RETIRED') continue;
+        if (environment.currentRevisionId !== revision.revisionId) continue;
+        await store.updateRevision(
+          environment.environmentId,
+          revision.revisionId,
+          { status: 'SECURITY_REVIEW' },
+          { fromStatus: 'READY' },
+        );
+        try {
+          await store.updateEnvironment(
+            environment.environmentId,
+            { status: 'SECURITY_REVIEW' },
+            { ifCurrentRevisionId: revision.revisionId, unlessRetired: true },
+          );
+        } catch (error) {
+          if (error?.name !== 'ConditionalCheckFailedException') throw error;
+        }
+        held.push({ environmentId: environment.environmentId, revisionId: revision.revisionId });
+      } catch (error) {
+        // Another writer moved it first (an administrator published it).
+        if (error?.name === 'ConditionalCheckFailedException') continue;
+        // Left READY, it is still not published: see publishable.
+        logger.warn('Managed environment refresh could not hold a core update for review', {
+          environmentId: revision.environmentId,
+          revisionId: revision.revisionId,
+          error: error?.message,
+        });
+      }
+    }
+    return held;
+  };
 
   // A staged core update can be staged before its image scan finishes. It is
   // read again on each tick until it has finished, as a build waits in
@@ -412,9 +447,9 @@ export const createRefresher = ({
 
   // A refresh revision in review whose Critical and High findings are all in
   // the environment's published revision: accepted as the platform, recording
-  // the revision it was compared with. The status poll then continues a built
-  // revision to runtime validation, as for an administrator's acceptance; a
-  // staged core update is already READY for the publish step.
+  // the revision it was compared with. The status poll then continues it as for
+  // an administrator's acceptance: a built revision to runtime validation, a
+  // staged core update back to READY for the publish step.
   const acceptIfKnown = async (revision) => {
     const environment = await store.getEnvironment(revision.environmentId);
     if (!environment || environment.status === 'RETIRED') return null;
@@ -532,7 +567,9 @@ export const createRefresher = ({
   // A refresh revision may be published when it passed the scan gate with no
   // security decision, or (known-findings mode) when the platform accepted its
   // findings against the revision still published. A built revision passed the
-  // gate to reach READY; a staged core update passes it on a clean image scan.
+  // gate to reach READY. A staged core update is READY before its image scan
+  // has finished, so it passes the gate only on a clean scan; one that is not
+  // clean is held in review (holdCoreUpdates).
   const publishable = (revision, environment, mode) => {
     if (!revision.securityFindingsAcceptedAt) {
       return !isCoreUpdate(revision) || cleanScan(revision.scanFindings);
@@ -732,6 +769,7 @@ export const createRefresher = ({
     // A deployment's core update is a trigger like a due run: recorded, then
     // taken through the same steps as the revisions a run starts.
     await readPendingCoreScans();
+    const held = await holdCoreUpdates();
     const deployment = await recordDeployment(view.lastRun);
     const accepted = mode === 'known-findings' ? await acceptKnownFindings() : [];
     const published = mode !== 'off' ? await publishClean(mode) : [];
@@ -757,7 +795,7 @@ export const createRefresher = ({
           settings,
         });
     }
-    return { deployment, accepted, reviewNotified, published, followed, run };
+    return { deployment, held, accepted, reviewNotified, published, followed, run };
   };
 
   return { tick, runNow, acceptKnownFindings, publishClean, followBases };

@@ -115,7 +115,7 @@ An open intent discussion was resolved. Resolving one that is already resolved p
 
 ### `environment.review_needed`
 
-A revision built by a [scheduled refresh](managed-environments.md#scheduled-refresh), or a core update a deployment staged while the refresh is enabled, is waiting for an administrator to review its security findings. Sent once per revision, from the refresh check after the revision reaches **Security review** (for a core update, which is not built: once its image scan has Critical or High findings or is incomplete) and the refresh did not accept it. A platform-wide event: it has no `projectId`. `eventId` is `<environmentId>:<revisionId>:review`.
+A revision built by a [scheduled refresh](managed-environments.md#scheduled-refresh), or a core update a deployment staged while the refresh is enabled, is waiting for an administrator to review its security findings. Sent once per revision, from the refresh check after the revision reaches **Security review** (a core update, which is not built, moves there once its image scan has Critical or High findings or is incomplete) and the refresh did not accept it. A platform-wide event: it has no `projectId`. `eventId` is `<environmentId>:<revisionId>:review`.
 
 | Field                | Description                                                                                                                                          |
 | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |

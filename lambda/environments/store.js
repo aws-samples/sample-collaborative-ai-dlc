@@ -782,8 +782,13 @@ export const createEnvironmentStore = ({ ddb, tableName, clock, ids } = {}) => {
       if (coreScanFindings && !sameScanResult(existing.scanFindings, coreScanFindings)) {
         return updateRevision('standard', revisionId, {
           scanFindings: coreScanFindings,
-          // The refresh accepted the earlier scan; it judges this one afresh.
-          ...(existing.securityFindingsAcceptedBy === 'platform' && existing.status === 'READY'
+          // The refresh accepted the earlier scan; it judges this one afresh,
+          // and its next tick holds the revision in review again if the scan is
+          // not clean. This applies before and after the status poll returns an
+          // accepted revision to READY. An administrator's acceptance stands, as
+          // it does for a built revision.
+          ...(existing.securityFindingsAcceptedBy === 'platform' &&
+          ['READY', 'SECURITY_REVIEW'].includes(existing.status)
             ? {
                 securityFindingsAcceptedAt: null,
                 securityFindingsAcceptedBy: null,

@@ -7,8 +7,25 @@ import {
   normalizeRefreshSettings,
   refreshSettingsView,
 } from '../refresh.js';
+import { createStatusHandler } from '../status.js';
 
 const DIGEST = `sha256:${'a'.repeat(64)}`;
+
+// One status poll (status.js) over the fake store: it is what continues a
+// revision whose findings were accepted.
+const pollStatus = (store, controlClient) =>
+  createStatusHandler({
+    store,
+    ecrClient: { send: vi.fn() },
+    controlClient,
+    runtimeClient: { send: vi.fn() },
+    cleanupStore: {
+      enqueue: vi.fn(),
+      listPending: vi.fn().mockResolvedValue([]),
+      recordAttempt: vi.fn(),
+      remove: vi.fn(),
+    },
+  })({ action: 'poll' });
 
 describe('refresh settings', () => {
   it('fills in defaults for omitted fields', () => {
@@ -138,6 +155,20 @@ const createFakeStore = ({ environments = [], revisions = [], settings = null } 
       }
       revs.set(key, { ...current, ...patch });
       return revs.get(key);
+    }),
+    // The store's conditions: the environment still has this revision current,
+    // and is not retired.
+    updateEnvironment: vi.fn(async (environmentId, patch, { ifCurrentRevisionId } = {}) => {
+      const current = envs.get(environmentId);
+      if (
+        !current ||
+        current.status === 'RETIRED' ||
+        (ifCurrentRevisionId && current.currentRevisionId !== ifCurrentRevisionId)
+      ) {
+        throw Object.assign(new Error('stale'), { name: 'ConditionalCheckFailedException' });
+      }
+      envs.set(environmentId, { ...current, ...patch });
+      return envs.get(environmentId);
     }),
     publishRevision: vi.fn(async ({ environment, revision }) => {
       revs.set(`${environment.environmentId}/${revision.revisionId}`, {
@@ -903,33 +934,122 @@ describe('a core update a deployment staged', () => {
     ]);
   });
 
-  it('waits for an administrator when its scan has findings in the clean mode', async () => {
-    const { refresher, store } = setup(registry(PUBLISHED_SCAN));
+  it('is held in security review when its scan has findings in the clean mode', async () => {
+    const { refresher, store, revs, envs } = setup(registry(PUBLISHED_SCAN));
 
     expect((await refresher.tick()).published).toEqual([]);
     expect(store.publishRevision).not.toHaveBeenCalled();
+    // The check stage, as for a built revision the scan gate holds.
+    expect(revs.get('standard/core-2-bbbb').status).toBe('SECURITY_REVIEW');
+    expect(envs.get('standard').status).toBe('SECURITY_REVIEW');
   });
 
-  it('is accepted and published when its findings are all in the published revision', async () => {
-    const { refresher, revs } = setup(registry(PUBLISHED_SCAN, 'known-findings'));
+  it('is accepted, returned to READY by the status poll, and then published', async () => {
+    const fake = setup(registry(PUBLISHED_SCAN, 'known-findings'));
+    const controlClient = { send: vi.fn() };
 
-    const { published } = await refresher.tick();
-
-    expect(published).toEqual([expect.objectContaining({ revisionId: 'core-2-bbbb' })]);
-    expect(revs.get('standard/core-2-bbbb')).toMatchObject({
-      status: 'PUBLISHED',
+    const first = await fake.refresher.tick();
+    expect(first.published).toEqual([]);
+    expect(fake.revs.get('standard/core-2-bbbb')).toMatchObject({
+      status: 'SECURITY_REVIEW',
       securityFindingsAcceptedBy: 'platform',
       securityFindingsAcceptance: { basis: 'known-findings', baselineRevisionId: 'core-1' },
     });
+
+    await pollStatus(fake.store, controlClient);
+    expect(fake.revs.get('standard/core-2-bbbb').status).toBe('READY');
+    expect(fake.envs.get('standard').status).toBe('READY');
+    // It already runs on the core runtime: no second runtime is created.
+    expect(controlClient.send).not.toHaveBeenCalled();
+
+    const { published } = await fake.refresher.tick();
+    expect(published).toEqual([expect.objectContaining({ revisionId: 'core-2-bbbb' })]);
+    expect(fake.revs.get('standard/core-2-bbbb').status).toBe('PUBLISHED');
+  });
+
+  it("returns to READY without a new runtime on an administrator's acceptance", async () => {
+    const fake = setup(registry(PUBLISHED_SCAN));
+    const controlClient = { send: vi.fn() };
+    await fake.refresher.tick();
+    expect(fake.revs.get('standard/core-2-bbbb').status).toBe('SECURITY_REVIEW');
+
+    // What the acknowledge API records.
+    await fake.store.updateRevision(
+      'standard',
+      'core-2-bbbb',
+      {
+        securityFindingsAcceptedAt: '2026-11-30T03:05:00.000Z',
+        securityFindingsAcceptedBy: 'admin@example.com',
+      },
+      { fromStatus: 'SECURITY_REVIEW' },
+    );
+    await pollStatus(fake.store, controlClient);
+
+    expect(fake.revs.get('standard/core-2-bbbb')).toMatchObject({
+      status: 'READY',
+      securityFindingsAcceptedBy: 'admin@example.com',
+    });
+    expect(fake.envs.get('standard').status).toBe('READY');
+    expect(controlClient.send).not.toHaveBeenCalled();
+    // An administrator's acceptance is published by an administrator.
+    await fake.refresher.tick();
+    expect(fake.store.publishRevision).not.toHaveBeenCalled();
+    expect(fake.revs.get('standard/core-2-bbbb').status).toBe('READY');
+  });
+
+  it('is held again when a rescan withdraws the platform acceptance', async () => {
+    // As the store leaves a platform-accepted core update whose scan changed.
+    const rescanned = registry(
+      scan([finding('CVE-1', 'openssl'), finding('CVE-7', 'curl')]),
+      'known-findings',
+    );
+    Object.assign(rescanned.revisions[1], {
+      securityFindingsAcceptedAt: null,
+      securityFindingsAcceptedBy: null,
+      securityFindingsAcceptance: null,
+    });
+    const { refresher, store, revs, envs } = setup(rescanned);
+
+    await refresher.tick();
+
+    expect(revs.get('standard/core-2-bbbb').status).toBe('SECURITY_REVIEW');
+    expect(envs.get('standard').status).toBe('SECURITY_REVIEW');
+    expect(store.publishRevision).not.toHaveBeenCalled();
+  });
+
+  it('keeps an administrator acceptance through later ticks', async () => {
+    const accepted = registry(PUBLISHED_SCAN, 'known-findings');
+    Object.assign(accepted.revisions[1], {
+      securityFindingsAcceptedAt: '2026-11-30T03:05:00.000Z',
+      securityFindingsAcceptedBy: 'admin@example.com',
+    });
+    const { refresher, store, revs } = setup(accepted);
+
+    await refresher.tick();
+
+    expect(revs.get('standard/core-2-bbbb').status).toBe('READY');
+    expect(store.publishRevision).not.toHaveBeenCalled();
+  });
+
+  it('is not held when it is no longer the current revision', async () => {
+    const superseded = registry(PUBLISHED_SCAN);
+    superseded.environments[0] = { ...superseded.environments[0], currentRevisionId: 'core-1' };
+    const { refresher, revs } = setup(superseded);
+
+    await refresher.tick();
+
+    expect(revs.get('standard/core-2-bbbb').status).toBe('READY');
   });
 
   it('waits for an administrator on a new finding', async () => {
-    const { refresher, store } = setup(
+    const { refresher, store, revs } = setup(
       registry(scan([finding('CVE-1', 'openssl'), finding('CVE-7', 'curl')]), 'known-findings'),
     );
 
     expect((await refresher.tick()).published).toEqual([]);
     expect(store.publishRevision).not.toHaveBeenCalled();
+    expect(revs.get('standard/core-2-bbbb')).toMatchObject({ status: 'SECURITY_REVIEW' });
+    expect(revs.get('standard/core-2-bbbb').securityFindingsAcceptedAt).toBeUndefined();
   });
 
   it('reads the scan again while it has none, and publishes once it is clean', async () => {
@@ -937,6 +1057,8 @@ describe('a core update a deployment staged', () => {
     const { refresher, store, revs } = setup(registry(null), undefined, { rescanCoreUpdate });
 
     expect((await refresher.tick()).published).toEqual([]);
+    // Unscanned, it stays READY and is not published.
+    expect(revs.get('standard/core-2-bbbb').status).toBe('READY');
     rescanCoreUpdate.mockImplementationOnce(async () => {
       const updated = { ...revs.get('standard/core-2-bbbb'), scanFindings: scan([]) };
       revs.set('standard/core-2-bbbb', updated);
@@ -985,7 +1107,7 @@ describe('a core update a deployment staged', () => {
         newFindingCount: 1,
       }),
     );
-    expect(revs.get('standard/core-2-bbbb')).toMatchObject({ status: 'READY' });
+    expect(revs.get('standard/core-2-bbbb')).toMatchObject({ status: 'SECURITY_REVIEW' });
     expect(revs.get('standard/core-2-bbbb').reviewNotifiedAt).toBeTruthy();
   });
 

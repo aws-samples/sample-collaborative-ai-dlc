@@ -87,7 +87,14 @@ const environmentTask = (environment: ManagedEnvironment) => {
   if (toolUpdates > 0) {
     return `${toolUpdates} recommended tool update${toolUpdates === 1 ? '' : 's'}`;
   }
-  if (environment.updateAvailable) return 'Rebuild on the latest base';
+  if (environment.updateAvailable) {
+    // Standard's update is a deployment's core update: when the refresh holds
+    // it at the scan gate, reviewing its findings is the next step.
+    if (environment.environmentId === 'standard' && environment.status === 'SECURITY_REVIEW') {
+      return 'Review security findings';
+    }
+    return 'Rebuild on the latest base';
+  }
   const tasks: Record<string, string> = {
     DRAFT: 'Build the first revision',
     QUEUED: 'Waiting for the image build',

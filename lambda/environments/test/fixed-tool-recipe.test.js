@@ -390,6 +390,10 @@ MANAGED_GO`,
     });
     expect(() => assertRevisionTransition('DRAFT', 'QUEUED')).not.toThrow();
     expect(() => assertRevisionTransition('FAILED', 'SECURITY_REVIEW')).not.toThrow();
+    // A staged core update the refresh holds at the scan gate, and its return
+    // once accepted: it is already verified on the core runtime.
+    expect(() => assertRevisionTransition('READY', 'SECURITY_REVIEW')).not.toThrow();
+    expect(() => assertRevisionTransition('SECURITY_REVIEW', 'READY')).not.toThrow();
     expect(() => assertRevisionTransition('BUILDING', 'PUBLISHED')).toThrow(
       'Invalid revision status transition',
     );
