@@ -4304,6 +4304,105 @@ describe('POST /recompose — in-flight reshape', () => {
     expect(orchestratorInvokes()).toHaveLength(0);
   });
 
+  describe('stage fences', () => {
+    // analyze and build are decided by the product owner, optional by the
+    // member's business role.
+    const seedFenced = async () => {
+      const owner = randomUUID();
+      const member = randomUUID();
+      const projectId = await seedV2Project(owner);
+      seedRecomposeFixtures();
+      await seedMembership(projectId, member, 'member');
+      for (const [userId, role] of [
+        [owner, 'product-owner'],
+        [member, 'business-analyst'],
+      ])
+        await membershipStore.changeLocalRoles({
+          spaceId: projectId,
+          userId,
+          actorId: owner,
+          localRoles: [role],
+        });
+      const decidedBy = (role) => ({ decisionMakerRoles: [role], contributorRoles: [] });
+      seedStagePolicies([
+        { stageId: 'analyze', permissions: decidedBy('product-owner') },
+        { stageId: 'optional', permissions: decidedBy('business-analyst') },
+        { stageId: 'build', permissions: decidedBy('product-owner') },
+      ]);
+      return { owner, member, projectId };
+    };
+    const allExecute = { analyze: 'EXECUTE', optional: 'EXECUTE', build: 'EXECUTE' };
+
+    it('denies a member who decides only the relaunch stage while the run is parked elsewhere', async () => {
+      const { member, projectId } = await seedFenced();
+      const intent = await seedRun(member, projectId, {
+        rows: [
+          { stageInstanceId: 'si-analyze', stageId: 'analyze', state: 'SUCCEEDED' },
+          { stageInstanceId: 'si-build', stageId: 'build', state: 'WAITING_FOR_HUMAN' },
+        ],
+      });
+      const key = keyOf(`EXEC#${intent.id}`, 'META');
+      seedGate(intent.id, 'h1', { callbackId: 'cb-h1', stageInstanceId: 'si-build' });
+      setStatus(intent.id, { currentStage: 'build', pendingHumanTaskId: 'h1' });
+      const before = structuredClone(procStore.get(key));
+      expectStageDenied(
+        await recomposeReq(member, projectId, intent.id, { composedGrid: allExecute }),
+      );
+      expect(procStore.get(key)).toEqual(before);
+      expect(procStore.get(keyOf(`EXEC#${intent.id}`, 'HUMAN#h1')).status).toBe('pending');
+      expect(procStore.get(keyOf(`EXEC#${intent.id}`, 'STAGE#si-build')).state).toBe(
+        'WAITING_FOR_HUMAN',
+      );
+      expect(archiveArtifactsSpy).not.toHaveBeenCalled();
+      expect(orchestratorInvokes()).toHaveLength(0);
+    });
+
+    it('denies a member who does not decide a stage the new grid drops', async () => {
+      const { member, projectId } = await seedFenced();
+      const intent = await seedRun(member, projectId, {
+        rows: [
+          { stageInstanceId: 'si-analyze', stageId: 'analyze', state: 'SUCCEEDED' },
+          { stageInstanceId: 'si-optional', stageId: 'optional', state: 'WAITING_FOR_HUMAN' },
+        ],
+        metaOver: { currentStage: 'optional', stageSkipping: 'enabled' },
+      });
+      const key = keyOf(`EXEC#${intent.id}`, 'META');
+      const before = structuredClone(procStore.get(key));
+      expectStageDenied(
+        await recomposeReq(member, projectId, intent.id, {
+          composedGrid: { ...allExecute, build: 'SKIP' },
+        }),
+      );
+      expect(procStore.get(key)).toEqual(before);
+      expect(orchestratorInvokes()).toHaveLength(0);
+    });
+
+    it('lets the member reshape a stage they decide while the run is parked on it', async () => {
+      const { member, projectId } = await seedFenced();
+      const intent = await seedRun(member, projectId, {
+        rows: [
+          { stageInstanceId: 'si-analyze', stageId: 'analyze', state: 'SUCCEEDED' },
+          { stageInstanceId: 'si-optional', stageId: 'optional', state: 'WAITING_FOR_HUMAN' },
+        ],
+        metaOver: { currentStage: 'optional' },
+      });
+      const res = await recomposeReq(member, projectId, intent.id, { composedGrid: allExecute });
+      expect(res.statusCode).toBe(202);
+    });
+
+    it('lets the space owner reshape a run parked on a stage another role decides', async () => {
+      const { owner, projectId } = await seedFenced();
+      const intent = await seedRun(owner, projectId, {
+        rows: [
+          { stageInstanceId: 'si-analyze', stageId: 'analyze', state: 'SUCCEEDED' },
+          { stageInstanceId: 'si-build', stageId: 'build', state: 'WAITING_FOR_HUMAN' },
+        ],
+      });
+      const res = await recomposeReq(owner, projectId, intent.id, { composedGrid: allExecute });
+      expect(res.statusCode).toBe(202);
+    });
+  });
+
   it('replaces the projection, relaunches at the first not-yet-done stage, pins the grid', async () => {
     const sub = `u-${randomUUID()}`;
     const projectId = await seedV2Project(sub);
@@ -8116,6 +8215,160 @@ describe('POST /rewind', () => {
     expect(archiveArtifactsSpy).not.toHaveBeenCalled();
     expect(orchestratorInvokes()).toHaveLength(0);
     expect((await rewind(owner, projectId, id, { fromStageId: 'implement' })).statusCode).toBe(202);
+  });
+
+  describe('stage fences on a restart', () => {
+    // `design` is decided by the member's business role, `implement` by the
+    // product owner (or the other way round when `memberDecides` says so).
+    const seedFencedRun = async ({ memberDecides }) => {
+      const owner = randomUUID();
+      const member = randomUUID();
+      const projectId = await seedV2Project(owner);
+      seedPlan();
+      const { id } = JSON.parse((await createIntent(owner, projectId)).body);
+      await seedMembership(projectId, member, 'member');
+      for (const [userId, role] of [
+        [owner, 'product-owner'],
+        [member, 'business-analyst'],
+      ])
+        await membershipStore.changeLocalRoles({
+          spaceId: projectId,
+          userId,
+          actorId: owner,
+          localRoles: [role],
+        });
+      const permissions = (stageId) => ({
+        decisionMakerRoles: [
+          memberDecides.includes(stageId) ? 'business-analyst' : 'product-owner',
+        ],
+        contributorRoles: [],
+      });
+      seedStagePolicies([
+        { stageId: 'design', permissions: permissions('design') },
+        { stageId: 'implement', permissions: permissions('implement') },
+      ]);
+      return { owner, member, projectId, id };
+    };
+
+    const expectRunUntouched = (id, gateId) => {
+      expect(procStore.get(keyOf(`EXEC#${id}`, `HUMAN#${gateId}`)).status).toBe('pending');
+      expect(procStore.get(keyOf(`EXEC#${id}`, 'META')).status).toBe('WAITING');
+      expect(archiveArtifactsSpy).not.toHaveBeenCalled();
+      expect(orchestratorInvokes()).toHaveLength(0);
+    };
+
+    it('denies restarting at a stage the member decides while the run is parked on another', async () => {
+      const { member, projectId, id } = await seedFencedRun({ memberDecides: ['implement'] });
+      setStatus(id, { status: 'WAITING', currentStage: 'design', pendingHumanTaskId: 'h1' });
+      seedStageRow(id, 'design', 'WAITING_FOR_HUMAN');
+      seedGate(id, 'h1', { callbackId: 'cb-h1', stageInstanceId: siOf('design') });
+      expectStageDenied(await rewind(member, projectId, id, { fromStageId: 'implement' }));
+      expect(procStore.get(keyOf(`EXEC#${id}`, `STAGE#${siOf('design')}`)).state).toBe(
+        'WAITING_FOR_HUMAN',
+      );
+      expectRunUntouched(id, 'h1');
+    });
+
+    it('denies a rewind whose reset reaches a stage the member does not decide', async () => {
+      const { member, projectId, id } = await seedFencedRun({ memberDecides: ['design'] });
+      setStatus(id, { status: 'WAITING', currentStage: 'design', pendingHumanTaskId: 'h1' });
+      seedStageRow(id, 'design', 'WAITING_FOR_HUMAN');
+      seedGate(id, 'h1', { callbackId: 'cb-h1', stageInstanceId: siOf('design') });
+      expectStageDenied(await rewind(member, projectId, id, { fromStageId: 'design' }));
+      expectRunUntouched(id, 'h1');
+    });
+
+    it('denies a rewind while a pending gate belongs to a stage the member does not decide', async () => {
+      const { member, projectId, id } = await seedFencedRun({ memberDecides: ['implement'] });
+      // No stage row is live; only the gate records where the run is parked.
+      setStatus(id, { status: 'WAITING', pendingHumanTaskId: 'h1' });
+      seedStageRow(id, 'design', 'SUCCEEDED');
+      seedGate(id, 'h1', { callbackId: 'cb-h1', stageInstanceId: siOf('design') });
+      expectStageDenied(await rewind(member, projectId, id, { fromStageId: 'implement' }));
+      expectRunUntouched(id, 'h1');
+    });
+
+    it('denies a rewind while a lane waits without a gate on a stage the member does not decide', async () => {
+      const { member, projectId, id } = await seedFencedRun({ memberDecides: ['implement'] });
+      // An orphaned wait: the lane row is parked, no gate, and currentStage
+      // names another stage.
+      setStatus(id, { status: 'WAITING', currentStage: 'implement' });
+      seedStageRow(id, 'design', 'WAITING_FOR_HUMAN');
+      seedStageRow(id, 'implement', 'SUCCEEDED');
+      expectStageDenied(await rewind(member, projectId, id, { fromStageId: 'implement' }));
+      expect(procStore.get(keyOf(`EXEC#${id}`, `STAGE#${siOf('design')}`)).state).toBe(
+        'WAITING_FOR_HUMAN',
+      );
+      expect(procStore.get(keyOf(`EXEC#${id}`, `STAGE#${siOf('implement')}`)).attempt).toBe(0);
+      expect(orchestratorInvokes()).toHaveLength(0);
+    });
+
+    it('denies the recovery retry of a FAILED run while a pending gate belongs to a stage the member does not decide', async () => {
+      const { member, projectId, id } = await seedFencedRun({ memberDecides: [] });
+      setStatus(id, { status: 'FAILED' });
+      seedStageRow(id, 'design', 'SUCCEEDED');
+      seedStageRow(id, 'implement', 'FAILED');
+      seedGate(id, 'h1', { callbackId: 'cb-h1', stageInstanceId: siOf('design') });
+      expectStageDenied(await rewind(member, projectId, id, { fromStageId: 'implement' }));
+      expect(procStore.get(keyOf(`EXEC#${id}`, 'HUMAN#h1')).status).toBe('pending');
+      expect(procStore.get(keyOf(`EXEC#${id}`, 'META')).status).toBe('FAILED');
+      expect(orchestratorInvokes()).toHaveLength(0);
+    });
+
+    const cancelRun = (sub, projectId, intentId) =>
+      handler({
+        httpMethod: 'POST',
+        path: `/projects/${projectId}/intents/${intentId}/cancel`,
+        pathParameters: { projectId, intentId },
+        ...claims(sub),
+      });
+
+    it('denies a cancel while a pending gate belongs to a stage the member does not decide', async () => {
+      const { member, projectId, id } = await seedFencedRun({ memberDecides: ['design'] });
+      // No live row and no currentStage: the fallback names the first stage,
+      // which the member decides; only the gate belongs to another role.
+      setStatus(id, { status: 'WAITING', pendingHumanTaskId: 'h1' });
+      seedStageRow(id, 'design', 'SUCCEEDED');
+      seedStageRow(id, 'implement', 'SUCCEEDED');
+      seedGate(id, 'h1', { callbackId: 'cb-h1', stageInstanceId: siOf('implement') });
+      expectStageDenied(await cancelRun(member, projectId, id));
+      expect(procStore.get(keyOf(`EXEC#${id}`, 'HUMAN#h1')).status).toBe('pending');
+      expect(procStore.get(keyOf(`EXEC#${id}`, 'META')).status).toBe('WAITING');
+      expect(lambdaMock.commandCalls(SendDurableExecutionCallbackSuccessCommand)).toHaveLength(0);
+    });
+
+    it('lets a member who decides the gate and the first stage cancel a run that names no stage', async () => {
+      const { member, projectId, id } = await seedFencedRun({
+        memberDecides: ['design', 'implement'],
+      });
+      setStatus(id, { status: 'WAITING', pendingHumanTaskId: 'h1' });
+      seedStageRow(id, 'implement', 'SUCCEEDED');
+      seedGate(id, 'h1', { callbackId: 'cb-h1', stageInstanceId: siOf('implement') });
+      const res = await cancelRun(member, projectId, id);
+      expect(res.statusCode).toBe(200);
+      expect(procStore.get(keyOf(`EXEC#${id}`, 'HUMAN#h1')).status).toBe('superseded');
+    });
+
+    it('lets a member who decides every affected stage restart the run', async () => {
+      const { member, projectId, id } = await seedFencedRun({
+        memberDecides: ['design', 'implement'],
+      });
+      setStatus(id, { status: 'WAITING', currentStage: 'design', pendingHumanTaskId: 'h1' });
+      seedStageRow(id, 'design', 'WAITING_FOR_HUMAN');
+      seedGate(id, 'h1', { callbackId: 'cb-h1', stageInstanceId: siOf('design') });
+      expect((await rewind(member, projectId, id, { fromStageId: 'design' })).statusCode).toBe(202);
+      expect(procStore.get(keyOf(`EXEC#${id}`, 'HUMAN#h1')).status).toBe('superseded');
+    });
+
+    it('lets the space owner restart a run parked on a stage another role decides', async () => {
+      const { owner, projectId, id } = await seedFencedRun({ memberDecides: ['implement'] });
+      setStatus(id, { status: 'WAITING', currentStage: 'design', pendingHumanTaskId: 'h1' });
+      seedStageRow(id, 'design', 'WAITING_FOR_HUMAN');
+      seedGate(id, 'h1', { callbackId: 'cb-h1', stageInstanceId: siOf('design') });
+      expect((await rewind(owner, projectId, id, { fromStageId: 'implement' })).statusCode).toBe(
+        202,
+      );
+    });
   });
 
   it('rejects HTTP before stopping a parked runtime or resetting work, then accepts corrected settings', async () => {
