@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Bot, Clock, Eye, Maximize2, MessageSquare, X } from 'lucide-react';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import { cn } from '@/lib/utils';
 import { formatTimelineTimestamp } from '@/lib/timeAgo';
 import { Button } from '@/components/ui/button';
@@ -24,6 +26,7 @@ import { DiscussionsTab } from '@/components/discussion/DiscussionsTab';
 import { DiscussionPanel, useDiscussions } from '@/components/discussion';
 import { INTENT_OUTPUT_KEY, useIntent } from '@/contexts/IntentContext';
 import { artifactAccent } from '@/components/intent/artifactAccent';
+import { crossUnitReportForEvent } from '@/components/intent/CrossUnitFindings';
 import { focusWorkProduct } from '@/components/intent/workProductsFocus';
 import { ArtifactEditControls, ArtifactStaleBadge } from '@/components/intent/ArtifactEditControls';
 import { ArtifactContentEditor } from '@/components/intent/ArtifactContentEditor';
@@ -410,7 +413,8 @@ const SENSOR_EVENT_LABELS: Record<string, string> = {
   'v2.review.advisory': 'Advisory review',
   // A lane reviewer's findings for other units or a shared contract: work for
   // the human to route, not counted towards the verdict, so it reads as an
-  // attention item. The full report is on the stage review; this is an excerpt.
+  // attention item. The entry expands to the full report from the sensor run,
+  // which the stage details also show in full.
   'v2.review.cross_unit': 'Findings for other units',
 };
 
@@ -529,7 +533,11 @@ function answerSummary(
 }
 
 function IntentTimelineItem({ event }: { event: IntentActivityEvent }) {
-  const { stageNameOf } = useIntent();
+  const { detail, stageNameOf } = useIntent();
+  // The event carries a bounded excerpt; the reviewer's sensor run holds the
+  // complete cross-unit report, so the entry can expand to it.
+  const fullReport = crossUnitReportForEvent(event, detail?.sensorRuns ?? []);
+  const [expanded, setExpanded] = useState(false);
   const isAnswer = event.type === 'v2.question.answered';
   const questions = isAnswer ? parseQuestions(event.questions) : [];
   const questionTexts = questions.map((q) => String(q.text ?? '')).filter(Boolean);
@@ -549,10 +557,28 @@ function IntentTimelineItem({ event }: { event: IntentActivityEvent }) {
         <p className="text-xs font-medium leading-tight">
           {headlineLabel ?? (event.summary || event.type)}
         </p>
-        {headlineLabel && excerpt && (
+        {headlineLabel && excerpt && !(fullReport && expanded) && (
           <p className="mt-1 line-clamp-3 whitespace-pre-wrap break-words text-[11px] text-muted-foreground">
             {excerpt}
           </p>
+        )}
+        {fullReport && expanded && (
+          <div
+            className="prose prose-sm mt-1 max-w-none text-xs dark:prose-invert"
+            data-testid={`timeline-full-report-${event.eventId}`}
+          >
+            <ReactMarkdown remarkPlugins={[remarkGfm]}>{fullReport}</ReactMarkdown>
+          </div>
+        )}
+        {fullReport && (
+          <button
+            type="button"
+            aria-expanded={expanded}
+            className="mt-1 text-[11px] font-medium text-muted-foreground hover:text-foreground hover:underline"
+            onClick={() => setExpanded((open) => !open)}
+          >
+            {expanded ? 'Show less' : 'Show full report'}
+          </button>
         )}
         {isAnswer && (
           <div className="mt-1 space-y-1 rounded border bg-muted/20 px-2 py-1.5 text-[11px]">

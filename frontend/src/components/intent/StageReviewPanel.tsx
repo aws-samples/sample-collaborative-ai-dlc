@@ -15,6 +15,12 @@ import { CollaborativeTextarea } from '@/components/CollaborativeTextarea';
 import { ArtifactViewer } from '@/components/intent/ArtifactViewer';
 import { DerivedItemRow } from '@/components/intent/DerivedItemRow';
 import { useScrollAndFlash } from '@/components/intent/workProductsFocus';
+import {
+  CROSS_UNIT_FINDINGS_NOTE,
+  CrossUnitFindingsReport,
+  crossUnitFindingEntries,
+  orderReviewerRuns,
+} from '@/components/intent/CrossUnitFindings';
 import { DiscussButton } from '@/components/discussion/DiscussButton';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -92,43 +98,15 @@ function groupReviewItemsByType(items: IntentGraphNode[]): [string, IntentGraphN
 }
 
 // Reviewer-run presentation helpers. Pure and exported so ordering and verdict
-// extraction are unit-testable without rendering the (Yjs-bound) panel.
-
-// Most-recent-first, stable. A run whose timestamp is missing or unparseable
-// (Date.parse → NaN) is treated as older than any parseable run and sinks to
-// the bottom; equal times (or two unparseable runs) keep their input order via
-// an index tie-break. Returns a new array; never mutates the input; never
-// throws. (FR1.1, FR1.2, NFR3 / R-01)
-export function orderReviewerRuns(runs: IntentSensorRun[]): IntentSensorRun[] {
-  return runs
-    .map((run, index) => ({ run, index, parsed: Date.parse(run.timestamp) }))
-    .toSorted((a, b) => {
-      const aNaN = Number.isNaN(a.parsed);
-      const bNaN = Number.isNaN(b.parsed);
-      if (aNaN && bNaN) return a.index - b.index;
-      if (aNaN) return 1;
-      if (bNaN) return -1;
-      if (a.parsed !== b.parsed) return b.parsed - a.parsed;
-      return a.index - b.index;
-    })
-    .map((entry) => entry.run);
-}
+// extraction are unit-testable without rendering the (Yjs-bound) panel. The
+// ordering and cross-unit helpers live in CrossUnitFindings, which the stage
+// details and timeline share; they are re-exported here for existing callers.
+export { orderReviewerRuns, reviewerRunCrossUnitFindings } from './CrossUnitFindings';
 
 // The reviewer verdict: the structured detail.verdict when present
 // (stringified), else the run result — matching the existing fallback.
 export function reviewerRunVerdict(run: IntentSensorRun): string {
   return run.detail?.verdict != null ? String(run.detail.verdict) : run.result;
-}
-
-// A unit-lane reviewer's findings owned by other units or a shared contract,
-// trimmed; null when the run recorded none. The sensor run holds the full report
-// (the timeline event carries only a bounded excerpt), so this is what the
-// review renders.
-export function reviewerRunCrossUnitFindings(run: IntentSensorRun): string | null {
-  const value = run.detail?.crossUnitFindings;
-  if (typeof value !== 'string') return null;
-  const trimmed = value.trim();
-  return trimmed ? trimmed : null;
 }
 
 function ReviewStat({
@@ -240,10 +218,7 @@ export function StageReviewPanel({
   // Findings the lane's reviewer recorded for other units or a shared contract,
   // newest first. Advisory: not part of the verdict and not sent to the author,
   // but work only the human can route, so the section opens by default.
-  const crossUnitRuns = orderedReviewerRuns.flatMap((run) => {
-    const findings = reviewerRunCrossUnitFindings(run);
-    return findings ? [{ run, findings }] : [];
-  });
+  const crossUnitRuns = crossUnitFindingEntries(orderedReviewerRuns);
   // Open "At a glance" always, "Findings for other units" whenever recorded, and
   // "Reviewer Agent findings" too when the latest reviewer run flagged issues —
   // surface the decision-relevant evidence.
@@ -552,36 +527,8 @@ export function StageReviewPanel({
                 </div>
               </AccordionTrigger>
               <AccordionContent className="space-y-3">
-                <p className="text-xs text-muted-foreground">
-                  The reviewer judged this unit only on what its author may change. These findings
-                  belong to other units or a shared contract: they are not counted towards the
-                  verdict and were not sent to the author.
-                </p>
-                <div className="space-y-2 text-sm">
-                  {crossUnitRuns.map(({ run, findings }) => {
-                    const parsedTime = Date.parse(run.timestamp);
-                    const timeLabel = Number.isFinite(parsedTime)
-                      ? formatTimelineTimestamp(run.timestamp)
-                      : null;
-                    return (
-                      <div
-                        key={run.sensorRunId}
-                        className="rounded-md border p-2"
-                        data-testid={`cross-unit-run-${run.sensorRunId}`}
-                      >
-                        <div className="flex flex-wrap items-center gap-2 pb-2">
-                          {timeLabel && (
-                            <span className="text-xs text-muted-foreground">{timeLabel}</span>
-                          )}
-                          <span className="text-xs text-muted-foreground">{run.sensorId}</span>
-                        </div>
-                        <div className="prose prose-sm max-w-none dark:prose-invert">
-                          <ReactMarkdown remarkPlugins={[remarkGfm]}>{findings}</ReactMarkdown>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
+                <p className="text-xs text-muted-foreground">{CROSS_UNIT_FINDINGS_NOTE}</p>
+                <CrossUnitFindingsReport entries={crossUnitRuns} />
               </AccordionContent>
             </AccordionItem>
           )}
