@@ -818,11 +818,17 @@ test('a full rerun downloads the review signals of its own attempt', async () =>
   );
 });
 
-test('a failed analyze rerun never falls back to the previous review signals', async () => {
-  assert.equal(
-    await signalsArtifact([runJob('analyze', 1), runJob('analyze', 2, 'failure')], 2),
-    'review-signals-2',
-  );
+test('an analyze rerun that did not succeed never falls back to the previous review signals', async () => {
+  for (const [conclusion, shown] of [
+    ['failure', 'failure'],
+    ['cancelled', 'cancelled'],
+    [null, 'no result yet'],
+  ]) {
+    await assert.rejects(
+      signalsArtifact([runJob('analyze', 1), runJob('analyze', 2, conclusion)], 2),
+      new RegExp(`latest analyze job \\(attempt 2\\) ended with ${shown}.*Re-run all jobs`),
+    );
+  }
 });
 
 test('publishing fails when no analyze job produced review signals', async () => {

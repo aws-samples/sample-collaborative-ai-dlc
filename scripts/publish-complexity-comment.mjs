@@ -78,18 +78,27 @@ export function validateReport(report) {
 
 // Select the latest attempt of each producer, not the consumer's attempt.
 // A producer that reran and failed must not fall back to its previous artifact.
-export async function producerArtifactNames({ github, repo, runId, attempt }, producers) {
+export async function latestProducerJobs({ github, repo, runId, attempt }, producers) {
   const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, {
     ...repo,
     run_id: runId,
     filter: 'all',
     per_page: 100,
   });
-  const names = {};
-  for (const [role, jobName, prefix] of producers) {
-    const producer = jobs
+  const latest = {};
+  for (const [role, jobName] of producers) {
+    latest[role] = jobs
       .filter((job) => job.name === jobName && job.run_attempt <= attempt)
       .toSorted((a, b) => b.run_attempt - a.run_attempt)[0];
+  }
+  return latest;
+}
+
+export async function producerArtifactNames(run, producers) {
+  const latest = await latestProducerJobs(run, producers);
+  const names = {};
+  for (const [role, , prefix] of producers) {
+    const producer = latest[role];
     names[role] =
       producer && producer.conclusion !== 'skipped' ? `${prefix}-${producer.run_attempt}` : '';
   }
