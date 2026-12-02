@@ -21,8 +21,10 @@ import {
   type StageSkippingOverride,
 } from '@/services/projects';
 import { invalidateProjects } from '@/hooks/useProjectsCache';
+import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
 import { SettingsCard } from '@/components/settings/SettingsCard';
 import { SaveStatusButton, type SaveResult } from '@/components/settings/SaveStatusButton';
+import { AidlcSourceCard } from './AidlcSourceCard';
 
 interface Props {
   project: Project;
@@ -31,6 +33,13 @@ interface Props {
 }
 
 export function GeneralTab({ project, canEdit, onProjectUpdated }: Props) {
+  // The methodology setting belongs to native execution: without the
+  // platform's flag its card is not rendered. Nor is it for a backend that
+  // predates the setting and reports none. The card is the one of the space's
+  // methodology; AI-DLC is the only methodology, and its settings are the
+  // AI-DLC source.
+  const { nativeExecution } = useSpacePermissions();
+
   // --- Name -----------------------------------------------------------------
   const [editName, setEditName] = useState(project.name);
   const [savingName, setSavingName] = useState(false);
@@ -273,6 +282,15 @@ export function GeneralTab({ project, canEdit, onProjectUpdated }: Props) {
           )}
         </div>
       </SettingsCard>
+
+      {nativeExecution && project.nativeMethodology?.id === 'aidlc' && (
+        <AidlcSourceCard
+          project={project}
+          source={project.nativeMethodology.settings}
+          canEdit={canEdit}
+          onProjectUpdated={onProjectUpdated}
+        />
+      )}
     </div>
   );
 }

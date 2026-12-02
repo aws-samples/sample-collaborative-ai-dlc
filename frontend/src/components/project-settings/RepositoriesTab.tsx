@@ -36,7 +36,7 @@ import {
 import { GitRepoSelect } from '@/components/GitRepoSelect';
 import { SettingsCard } from '@/components/settings/SettingsCard';
 import { SourceControlBindingSection } from './SourceControlBindingSection';
-import type { ProjectSourceControlStatus } from '@/services/sourceControl';
+import { repoListSource, type ProjectSourceControlStatus } from '@/services/sourceControl';
 
 const REPO_ROLE_COLORS: Record<string, string> = {
   primary: 'bg-purple-100 text-purple-800 dark:bg-purple-900/40 dark:text-purple-300',
@@ -76,12 +76,9 @@ export function RepositoriesTab({ project, canEdit, reload }: Props) {
   const [settingPrimary, setSettingPrimary] = useState<string | null>(null);
   const [confirmRemoveRepo, setConfirmRemoveRepo] = useState<string | null>(null);
 
-  const boundRepository =
-    sourceControlStatus?.repositories.find((r) => r.provider === provider && r.authType) ?? null;
-  const boundAuthType = boundRepository?.authType ?? null;
   // CodeCommit lists through the generic provider path like every other
   // provider; only the GitHub App has its own installation-scoped list.
-  const repoSource = boundAuthType === 'github-app' ? 'github-app' : 'oauth';
+  const repoSource = repoListSource(sourceControlStatus, provider);
 
   const handleAddRepos = async () => {
     if (selectedNewRepos.length === 0) return;
