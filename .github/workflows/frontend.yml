@@ -4,7 +4,6 @@ on:
   push:
     branches:
       - main
-      - aidlc-v2
     paths:
       - 'frontend/**'
       # Loaded by a frontend registry parity test.
@@ -26,12 +25,16 @@ permissions:
   contents: read
 
 concurrency:
-  group: frontend-${{ github.workflow }}-${{ github.ref }}
+  # A new push to a pull request cancels the run of the previous push.
+  # Pushes to main, schedules and manual runs get a group of their own, so
+  # a later run neither cancels them nor replaces them while pending.
+  group: frontend-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: frontend
