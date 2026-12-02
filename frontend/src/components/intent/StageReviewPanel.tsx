@@ -626,6 +626,33 @@ export function StageReviewPanel({
               entityTitle={reviewTitle}
             />
           </div>
+          {gateFindings.length > 0 && (
+            <div className="space-y-2 rounded-md border border-agent-waiting/40 bg-agent-waiting/5 px-3 py-2">
+              <p className="text-xs font-medium">Findings for your decision</p>
+              <ul className="space-y-1.5">
+                {gateFindings.map((item) => (
+                  <li key={`${item.code}-${item.title}`} className="flex gap-2 text-xs">
+                    {item.severity === 'blocking' ? (
+                      <Ban className="mt-0.5 h-3.5 w-3.5 shrink-0 text-destructive" />
+                    ) : (
+                      <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-agent-waiting" />
+                    )}
+                    <span className="min-w-0">
+                      <span className="font-medium">{item.title}</span>
+                      {item.remediation && (
+                        <span className="text-muted-foreground"> — {item.remediation}</span>
+                      )}
+                      {item.quote && (
+                        <blockquote className="mt-1 whitespace-pre-wrap border-l-2 border-muted-foreground/40 pl-2 italic text-muted-foreground">
+                          {item.quote}
+                        </blockquote>
+                      )}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
           {pending ? (
             <div className="space-y-3">
               <Label htmlFor="review-feedback">Feedback for approval or changes</Label>
@@ -671,40 +698,6 @@ export function StageReviewPanel({
               intentId={intentId}
             />
           )}
-          {pending && skipTargets.length > 0 && (
-            <div>
-              <Label htmlFor="skip-to-select" className="sr-only">
-                After approval
-              </Label>
-              <Select
-                value={skipTo || 'next'}
-                onValueChange={(v) => setSkipTo(v === 'next' ? '' : v)}
-                disabled={readOnly || submitting}
-              >
-                <SelectTrigger id="skip-to-select" className="h-9 w-full text-sm">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {/* Name the COMPUTED next stage verbatim (upstream
-                      2.2.6) — "Complete workflow" when this is the last
-                      stage; the generic label only on legacy gates that
-                      never carried the field. */}
-                  <SelectItem value="next">
-                    {gate.nextStageId !== undefined
-                      ? gate.nextStageId
-                        ? `Continue to ${gate.nextStageId}`
-                        : 'Complete workflow'
-                      : 'Continue to the next stage'}
-                  </SelectItem>
-                  {skipTargets.map((t) => (
-                    <SelectItem key={t} value={t}>
-                      Skip ahead to {t}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          )}
           {pending && learningsRitual && (
             <div className="space-y-2">
               <Label htmlFor="review-learnings">Anything to add for next time? (optional)</Label>
@@ -749,31 +742,38 @@ export function StageReviewPanel({
               </p>
             </div>
           )}
-          {gateFindings.length > 0 && (
-            <div className="space-y-2 rounded-md border border-agent-waiting/40 bg-agent-waiting/5 px-3 py-2">
-              <p className="text-xs font-medium">Findings for your decision</p>
-              <ul className="space-y-1.5">
-                {gateFindings.map((item) => (
-                  <li key={`${item.code}-${item.title}`} className="flex gap-2 text-xs">
-                    {item.severity === 'blocking' ? (
-                      <Ban className="mt-0.5 h-3.5 w-3.5 shrink-0 text-destructive" />
-                    ) : (
-                      <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-agent-waiting" />
-                    )}
-                    <span className="min-w-0">
-                      <span className="font-medium">{item.title}</span>
-                      {item.remediation && (
-                        <span className="text-muted-foreground"> — {item.remediation}</span>
-                      )}
-                      {item.quote && (
-                        <blockquote className="mt-1 whitespace-pre-wrap border-l-2 border-muted-foreground/40 pl-2 italic text-muted-foreground">
-                          {item.quote}
-                        </blockquote>
-                      )}
-                    </span>
-                  </li>
-                ))}
-              </ul>
+          {pending && skipTargets.length > 0 && (
+            <div>
+              <Label htmlFor="skip-to-select" className="sr-only">
+                After approval
+              </Label>
+              <Select
+                value={skipTo || 'next'}
+                onValueChange={(v) => setSkipTo(v === 'next' ? '' : v)}
+                disabled={readOnly || submitting}
+              >
+                <SelectTrigger id="skip-to-select" className="h-9 w-full text-sm">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {/* Name the COMPUTED next stage verbatim (upstream
+                      2.2.6) — "Complete workflow" when this is the last
+                      stage; the generic label only on legacy gates that
+                      never carried the field. */}
+                  <SelectItem value="next">
+                    {gate.nextStageId !== undefined
+                      ? gate.nextStageId
+                        ? `Continue to ${gate.nextStageId}`
+                        : 'Complete workflow'
+                      : 'Continue to the next stage'}
+                  </SelectItem>
+                  {skipTargets.map((t) => (
+                    <SelectItem key={t} value={t}>
+                      Skip ahead to {t}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
           )}
           <div className="flex flex-wrap items-center gap-2 pt-1">
