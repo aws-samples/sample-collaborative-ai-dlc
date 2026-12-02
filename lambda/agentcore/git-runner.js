@@ -68,9 +68,11 @@ const readsNativeCheckout = (scope, cwd, env) =>
 // The one exception to the second shape: a workspace in which no process of
 // the intent has run yet. Its checkouts hold what `git clone` and the remote
 // put there, so Git that reads them runs behind the cover only. It has to: the
-// sandbox keeps a command from writing a checkout's Git configuration and some
-// of its files (the sandbox runtime's built-in protection), and setting up a
-// fresh checkout does both. Only the code that has just cloned may say this.
+// sandbox runtime keeps a command from changing some files near its working
+// directory on its own, shell and tool settings at the top of a checkout among
+// them, and its Git configuration when the checkout lies directly below the
+// workspace. Setting up a fresh checkout can change those. Only the code that
+// has just cloned may say this.
 //
 // The user's configuration is not the workspace's: it belongs to the session,
 // which may be older than the workspace. So outside the sandbox, Git in a
