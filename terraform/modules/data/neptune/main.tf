@@ -31,7 +31,7 @@ resource "aws_security_group" "neptune" {
     from_port   = 0
     to_port     = 0
     protocol    = "-1"
-    cidr_blocks = [var.vpc_cidr]
+    cidr_blocks = local.security_cidr_blocks
   }
 
   tags = var.tags

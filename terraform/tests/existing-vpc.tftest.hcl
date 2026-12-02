@@ -246,6 +246,11 @@ run "neptune_admits_vpc_cidr_by_default" {
     condition     = one([for rule in aws_security_group.neptune.ingress : rule.cidr_blocks if rule.from_port == 8182]) == tolist(["10.0.0.0/16"])
     error_message = "Without vpc_cidr_blocks, Neptune must admit vpc_cidr only."
   }
+
+  assert {
+    condition     = one(aws_security_group.neptune.egress).cidr_blocks == tolist(["10.0.0.0/16"])
+    error_message = "Without vpc_cidr_blocks, Neptune egress must be limited to vpc_cidr."
+  }
 }
 
 run "neptune_admits_secondary_vpc_cidrs" {
@@ -266,6 +271,11 @@ run "neptune_admits_secondary_vpc_cidrs" {
   assert {
     condition     = one([for rule in aws_security_group.neptune.ingress : rule.cidr_blocks if rule.from_port == 8182]) == tolist(["10.20.0.0/22", "100.64.0.0/16"])
     error_message = "Neptune must admit every VPC CIDR, including secondary ones."
+  }
+
+  assert {
+    condition     = one(aws_security_group.neptune.egress).cidr_blocks == tolist(["10.20.0.0/22", "100.64.0.0/16"])
+    error_message = "Neptune egress must use the same VPC CIDRs as its ingress."
   }
 }
 
