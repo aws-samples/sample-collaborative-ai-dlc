@@ -20,13 +20,11 @@ describe('refresh settings', () => {
     });
   });
 
-  it('reads the earlier publishWhenClean flag as a publish mode', () => {
-    expect(normalizeRefreshSettings({ publishWhenClean: true }).publishMode).toBe('clean');
-    expect(refreshSettingsView({ publishWhenClean: true }).publishMode).toBe('clean');
-    expect(refreshSettingsView({ publishWhenClean: false }).publishMode).toBe('off');
+  it('reads the stored publish mode', () => {
     expect(refreshSettingsView({ publishMode: 'known-findings' }).publishMode).toBe(
       'known-findings',
     );
+    expect(refreshSettingsView({}).publishMode).toBe('off');
   });
 
   it.each([
@@ -49,6 +47,8 @@ describe('refresh settings', () => {
       schedule: { frequency: 'off' },
       nextRunAt: null,
       lastRun: null,
+      lastFollow: null,
+      updatedAt: null,
     });
   });
 });
@@ -142,7 +142,15 @@ const createFakeStore = ({ environments = [], revisions = [], settings = null } 
       });
       return { environment: envs.get(environment.environmentId) };
     }),
-    markDependentsUpdateAvailable: vi.fn(async () => []),
+    // Flags the environments built on the base, as the store does.
+    markDependentsUpdateAvailable: vi.fn(async (baseEnvironmentId) => {
+      for (const environment of envs.values()) {
+        if (environment.baseEnvironmentId === baseEnvironmentId) {
+          envs.set(environment.environmentId, { ...environment, updateAvailable: true });
+        }
+      }
+      return [];
+    }),
     getRefreshSettings: vi.fn(async () => stored),
     claimRefreshRun: vi.fn(async ({ expectedNextRunAt, nextRunAt }) => {
       if (stored?.nextRunAt !== expectedNextRunAt) return null;
@@ -152,6 +160,9 @@ const createFakeStore = ({ environments = [], revisions = [], settings = null } 
     }),
     recordRefreshRun: vi.fn(async (run) => {
       stored = { ...stored, lastRun: run };
+    }),
+    recordRefreshFollow: vi.fn(async (follow) => {
+      stored = { ...stored, lastFollow: follow };
     }),
   };
   return { store, envs, revs, settings: () => stored };
@@ -176,8 +187,9 @@ const rev = (environmentId, revisionId, overrides = {}) => ({
   ...overrides,
 });
 
-const setup = (registry, now = new Date('2026-11-30T03:02:00Z')) => {
+const setup = (registry, now = new Date('2026-11-30T03:02:00Z'), deps = {}) => {
   const fake = createFakeStore(registry);
+  const logger = { info: vi.fn(), warn: vi.fn() };
   const startBuild = vi.fn(async ({ revision }) => ({ revision }));
   const cloneOnLatestBase = vi.fn(({ store, environment, actor, reason }) =>
     store.createRevision({ environment, recipe: { base: {} }, createdBy: actor, reason }),
@@ -195,11 +207,19 @@ const setup = (registry, now = new Date('2026-11-30T03:02:00Z')) => {
     startBuild,
     cloneOnLatestBase,
     createStandardPatchRevision,
-    logger: { info: vi.fn(), warn: vi.fn() },
+    logger,
     now: () => now,
     ids: () => 'run-1',
+    ...deps,
   });
-  return { ...fake, refresher, startBuild, cloneOnLatestBase, createStandardPatchRevision };
+  return {
+    ...fake,
+    refresher,
+    startBuild,
+    cloneOnLatestBase,
+    createStandardPatchRevision,
+    logger,
+  };
 };
 
 const STANDARD = env('standard', {
@@ -212,8 +232,10 @@ const DUE = {
   schedule: { frequency: 'weekly', day: 1, time: '03:00', timeZone: 'UTC' },
   patchStandard: true,
   rebuildDependents: true,
-  publishWhenClean: false,
+  publishMode: 'off',
   nextRunAt: '2026-11-30T03:00:00.000Z',
+  // Set by an administrator's save.
+  updatedAt: '2026-11-29T12:00:00.000Z',
 };
 
 describe('scheduled refresh run', () => {
@@ -306,7 +328,7 @@ describe('scheduled refresh run', () => {
     expect(startBuild).not.toHaveBeenCalled();
   });
 
-  it('patches Standard over a staged core update', async () => {
+  it('leaves Standard alone while a staged core update awaits a decision', async () => {
     const { refresher, createStandardPatchRevision } = setup({
       environments: [{ ...STANDARD, currentRevisionId: 'core-1-bbbb', status: 'UPDATE_AVAILABLE' }],
       revisions: [
@@ -320,9 +342,48 @@ describe('scheduled refresh run', () => {
       settings: DUE,
     });
 
-    await refresher.tick();
+    const { run } = await refresher.tick();
 
-    expect(createStandardPatchRevision).toHaveBeenCalledTimes(1);
+    expect(createStandardPatchRevision).not.toHaveBeenCalled();
+    expect(run.skipped).toEqual([{ environmentId: 'standard', reason: 'busy' }]);
+  });
+
+  it('rebuilds OS-update dependents in the run when Rebuild dependents is off', async () => {
+    const { refresher, cloneOnLatestBase } = setup({
+      environments: [STANDARD, env('team-base')],
+      revisions: [STANDARD_REVISION, rev('team-base', 'r-1', { recipe: { osUpdates: true } })],
+      settings: { ...DUE, rebuildDependents: false },
+    });
+
+    const { run, followed } = await refresher.tick();
+
+    expect(run.started).toEqual([
+      { environmentId: 'standard', revisionId: 'r-new-1', reason: 'os-patch' },
+      { environmentId: 'team-base', revisionId: 'r-new-2', reason: 'os-patch' },
+    ]);
+    expect(run.skipped).toEqual([]);
+    expect(cloneOnLatestBase).toHaveBeenCalledTimes(1);
+    expect(followed).toBeNull();
+  });
+
+  it('leaves the dependents of an environment that follows its base to follow it too', async () => {
+    const { refresher, startBuild } = setup({
+      environments: [STANDARD, env('team-base'), env('team', { baseEnvironmentId: 'team-base' })],
+      revisions: [
+        STANDARD_REVISION,
+        rev('team-base', 'r-1', { recipe: { osUpdates: true } }),
+        rev('team', 'r-1', { recipe: { osUpdates: true } }),
+      ],
+      settings: DUE,
+    });
+
+    const { run } = await refresher.tick();
+
+    expect(run.skipped).toEqual([
+      { environmentId: 'team-base', reason: 'follows-base' },
+      { environmentId: 'team', reason: 'follows-base' },
+    ]);
+    expect(startBuild).toHaveBeenCalledTimes(1);
   });
 
   it('starts nothing before the run is due, or when another tick claimed it', async () => {
@@ -417,6 +478,78 @@ describe('following base updates', () => {
   });
 });
 
+describe('following base updates before and after a failure', () => {
+  const registry = (settings = { ...DUE, nextRunAt: null }) => ({
+    environments: [
+      { ...STANDARD, publishedRevisionId: 'r-patched', currentRevisionId: 'r-patched' },
+      env('team-base', { updateAvailable: true }),
+    ],
+    revisions: [rev('team-base', 'r-1')],
+    settings,
+  });
+
+  it.each([
+    ['no settings item', null],
+    ['only a Run now request', { nextRunAt: null, pendingRun: null }],
+  ])('follows no base before the settings are saved (%s)', async (_label, settings) => {
+    const { refresher, cloneOnLatestBase, store } = setup(registry(settings));
+
+    const { followed, run } = await refresher.tick();
+
+    expect(followed).toBeNull();
+    expect(run).toBeNull();
+    expect(cloneOnLatestBase).not.toHaveBeenCalled();
+    expect(store.recordRefreshFollow).not.toHaveBeenCalled();
+  });
+
+  it('tries an environment that cannot be built once per base revision, and records it', async () => {
+    const { refresher, cloneOnLatestBase, envs, logger, settings } = setup(registry());
+    cloneOnLatestBase.mockRejectedValue(
+      Object.assign(new Error('Instances compute is not configured'), {
+        statusCode: 409,
+        code: 'INSTANCES_COMPUTE_NOT_CONFIGURED',
+      }),
+    );
+
+    const first = await refresher.tick();
+    await refresher.tick();
+    await refresher.tick();
+
+    expect(cloneOnLatestBase).toHaveBeenCalledTimes(1);
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    const failure = {
+      environmentId: 'team-base',
+      reason: 'failed',
+      code: 'INSTANCES_COMPUTE_NOT_CONFIGURED',
+      error: 'Instances compute is not configured',
+      baseRevisionId: 'r-patched',
+      failedAt: '2026-11-30T03:02:00.000Z',
+    };
+    expect(first.followed).toEqual({ started: [], skipped: [failure] });
+    // Stored once for the Refresh card, not rewritten while nothing changes.
+    expect(settings().lastFollow).toEqual({
+      completedAt: '2026-11-30T03:02:00.000Z',
+      started: [],
+      skipped: [failure],
+    });
+
+    // A new base revision is tried again, and the stored record follows.
+    envs.set('standard', {
+      ...envs.get('standard'),
+      publishedRevisionId: 'r-patched-2',
+      currentRevisionId: 'r-patched-2',
+    });
+    cloneOnLatestBase.mockImplementation(({ store, environment, actor, reason }) =>
+      store.createRevision({ environment, recipe: { base: {} }, createdBy: actor, reason }),
+    );
+    const retried = await refresher.tick();
+    expect(retried.followed.started).toEqual([
+      { environmentId: 'team-base', revisionId: 'r-new-1', reason: 'latest-base' },
+    ]);
+    expect(settings().lastFollow).toMatchObject({ started: retried.followed.started, skipped: [] });
+  });
+});
+
 describe('publishing refresh revisions', () => {
   const readyRegistry = (revisionOverrides = {}, environmentOverrides = {}) => ({
     environments: [
@@ -431,7 +564,7 @@ describe('publishing refresh revisions', () => {
         ...revisionOverrides,
       }),
     ],
-    settings: { ...DUE, nextRunAt: null, publishWhenClean: true },
+    settings: { ...DUE, nextRunAt: null, publishMode: 'clean' },
   });
 
   it('publishes a clean refresh revision and flags its dependents', async () => {
@@ -448,7 +581,7 @@ describe('publishing refresh revisions', () => {
 
   it.each([
     ['an administrator revision', { createdBy: 'admin@example.com' }, {}],
-    ['a staged core update', { reason: 'core-update' }, {}],
+    ['a core update of another environment', { reason: 'core-update' }, {}],
     ['accepted findings', { securityFindingsAcceptedAt: '2026-11-30T03:10:00Z' }, {}],
     ['a superseded attempt', {}, { currentRevisionId: 'r-3' }],
   ])('does not publish %s', async (_label, revisionOverrides, environmentOverrides) => {
@@ -459,11 +592,39 @@ describe('publishing refresh revisions', () => {
     expect(store.publishRevision).not.toHaveBeenCalled();
   });
 
+  it('skips a revision another change published first and carries on', async () => {
+    const registry = readyRegistry();
+    const { refresher, store } = setup({
+      ...registry,
+      environments: [
+        ...registry.environments,
+        env('other', { currentRevisionId: 'r-2', status: 'READY' }),
+      ],
+      revisions: [
+        ...registry.revisions,
+        rev('other', 'r-1'),
+        rev('other', 'r-2', { status: 'READY', createdBy: 'platform', reason: 'os-patch' }),
+      ],
+    });
+    // The store's error when its publish transaction is cancelled.
+    store.publishRevision.mockRejectedValueOnce(
+      Object.assign(new Error('Environment publish conflicted with another update'), {
+        statusCode: 409,
+        code: 'PUBLISH_CONFLICT',
+      }),
+    );
+
+    const { published } = await refresher.tick();
+
+    expect(store.publishRevision).toHaveBeenCalledTimes(2);
+    expect(published).toEqual([{ environmentId: 'other', revisionId: 'r-2' }]);
+  });
+
   it('publishes nothing when the setting is off', async () => {
     const registry = readyRegistry();
     const { refresher, store } = setup({
       ...registry,
-      settings: { ...registry.settings, publishWhenClean: false },
+      settings: { ...registry.settings, publishMode: 'off' },
     });
 
     await refresher.tick();
@@ -609,5 +770,97 @@ describe('publishing with no new findings', () => {
     const clean = setup(ready('r-1', 'clean'));
     await clean.refresher.tick();
     expect(clean.store.publishRevision).not.toHaveBeenCalled();
+  });
+});
+
+describe('a core update a deployment staged', () => {
+  const PUBLISHED_SCAN = scan([finding('CVE-1', 'openssl')]);
+  const registry = (coreScan, publishMode = 'clean', settings = {}) => ({
+    environments: [
+      { ...STANDARD, currentRevisionId: 'core-2-bbbb', status: 'UPDATE_AVAILABLE' },
+      env('team-base', { autoRebuild: true }),
+    ],
+    revisions: [
+      { ...STANDARD_REVISION, scanFindings: PUBLISHED_SCAN },
+      rev('standard', 'core-2-bbbb', {
+        status: 'READY',
+        createdBy: 'platform',
+        reason: 'core-update',
+        ...(coreScan === undefined ? {} : { scanFindings: coreScan }),
+      }),
+      rev('team-base', 'r-1'),
+    ],
+    settings: { ...DUE, nextRunAt: null, publishMode, ...settings },
+  });
+
+  it('is published when its scan is clean, and its dependents follow in the same tick', async () => {
+    const { refresher, store, envs } = setup(registry(scan([])));
+
+    const { published, followed } = await refresher.tick();
+
+    expect(published).toEqual([
+      { environmentId: 'standard', revisionId: 'core-2-bbbb', reason: 'core-update' },
+    ]);
+    expect(store.publishRevision).toHaveBeenCalledWith(
+      expect.objectContaining({ actor: 'platform' }),
+    );
+    expect(envs.get('standard').publishedRevisionId).toBe('core-2-bbbb');
+    expect(followed.started).toEqual([
+      { environmentId: 'team-base', revisionId: 'r-new-1', reason: 'latest-base' },
+    ]);
+  });
+
+  it('waits for an administrator when its scan has findings in the clean mode', async () => {
+    const { refresher, store } = setup(registry(PUBLISHED_SCAN));
+
+    expect((await refresher.tick()).published).toEqual([]);
+    expect(store.publishRevision).not.toHaveBeenCalled();
+  });
+
+  it('is accepted and published when its findings are all in the published revision', async () => {
+    const { refresher, revs } = setup(registry(PUBLISHED_SCAN, 'known-findings'));
+
+    const { published } = await refresher.tick();
+
+    expect(published).toEqual([expect.objectContaining({ revisionId: 'core-2-bbbb' })]);
+    expect(revs.get('standard/core-2-bbbb')).toMatchObject({
+      status: 'PUBLISHED',
+      securityFindingsAcceptedBy: 'platform',
+      securityFindingsAcceptance: { basis: 'known-findings', baselineRevisionId: 'core-1' },
+    });
+  });
+
+  it('waits for an administrator on a new finding', async () => {
+    const { refresher, store } = setup(
+      registry(scan([finding('CVE-1', 'openssl'), finding('CVE-7', 'curl')]), 'known-findings'),
+    );
+
+    expect((await refresher.tick()).published).toEqual([]);
+    expect(store.publishRevision).not.toHaveBeenCalled();
+  });
+
+  it('reads the scan again while it has none, and publishes once it is clean', async () => {
+    const rescanCoreUpdate = vi.fn().mockResolvedValueOnce(null);
+    const { refresher, store, revs } = setup(registry(null), undefined, { rescanCoreUpdate });
+
+    expect((await refresher.tick()).published).toEqual([]);
+    rescanCoreUpdate.mockImplementationOnce(async () => {
+      const updated = { ...revs.get('standard/core-2-bbbb'), scanFindings: scan([]) };
+      revs.set('standard/core-2-bbbb', updated);
+      return updated;
+    });
+    expect((await refresher.tick()).published).toEqual([
+      expect.objectContaining({ revisionId: 'core-2-bbbb' }),
+    ]);
+    expect(rescanCoreUpdate).toHaveBeenCalledTimes(2);
+    expect(store.publishRevision).toHaveBeenCalledTimes(1);
+  });
+
+  it('stays an administrator decision with the publish mode off', async () => {
+    const { refresher, store } = setup(registry(scan([]), 'off'));
+
+    await refresher.tick();
+
+    expect(store.publishRevision).not.toHaveBeenCalled();
   });
 });

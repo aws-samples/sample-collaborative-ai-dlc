@@ -166,8 +166,9 @@ export const emptyEnvironmentForm = (): EnvironmentForm => ({
   aptPackages: [],
   environmentVariables: [],
   buildCommands: [],
-  // New environments take OS updates; existing ones keep what their recipe says.
-  osUpdates: true,
+  // Off until an administrator turns it on, and only offered when the
+  // deployment enables the scheduled refresh; existing ones keep their recipe.
+  osUpdates: false,
 });
 
 export const isCatalogRecipe = (
@@ -219,7 +220,12 @@ export const formFromRevision = (
   };
 };
 
-export const recipeFromForm = (form: EnvironmentForm): EnvironmentRecipeInput => ({
+// `refresh`: whether the deployment enables the scheduled refresh. Without it
+// the API refuses Apply OS updates, so the recipe leaves it out.
+export const recipeFromForm = (
+  form: EnvironmentForm,
+  { refresh = false }: { refresh?: boolean } = {},
+): EnvironmentRecipeInput => ({
   schemaVersion: 2,
   toolVersionIds: form.toolVersionIds,
   aptPackages: form.aptPackages
@@ -231,7 +237,7 @@ export const recipeFromForm = (form: EnvironmentForm): EnvironmentRecipeInput =>
       .map((entry) => [entry.name.trim(), entry.value]),
   ),
   buildCommands: form.buildCommands.map((command) => command.trim()).filter(Boolean),
-  ...(form.osUpdates ? { osUpdates: true } : {}),
+  ...(refresh && form.osUpdates ? { osUpdates: true } : {}),
 });
 
 const PACKAGE_PATTERN = /^[a-z0-9][a-z0-9+.-]*$/;

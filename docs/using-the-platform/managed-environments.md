@@ -23,7 +23,11 @@ that time, the check shows no scan.
 
 A deployment update that rebuilds the core image, including an
 [OS package refresh](../getting-started/setup.md#refresh-os-packages), stages a
-core update for Standard; new intents use it only after it is published.
+core update for Standard; new intents use it only after it is published. An
+administrator publishes it, unless the
+[scheduled refresh](#scheduled-refresh) is enabled with a publish mode: the
+refresh then publishes it on its next five-minute check by the same rules as
+its own revisions, and rebuilds its dependents if **Rebuild dependents** is on.
 Environments built from an earlier core image keep its OS packages until a new
 revision is built and published.
 
@@ -959,9 +963,12 @@ Turn it on for the deployment once:
 enable_managed_environment_refresh = true
 ```
 
-This adds a **Scheduled Refresh** card under **Admin -> Environments** and a
+This adds a **Scheduled Refresh** card under **Admin -> Environments**, the
+**Apply OS updates** and **Auto rebuild** settings of each environment, and a
 five-minute check that starts a run when one is due. Everything else is set in
-the UI and takes effect without a deployment:
+the UI and takes effect without a deployment. Nothing is rebuilt or published
+automatically until an administrator saves the settings in the card, even
+where they keep the defaults shown:
 
 | Setting                   | Effect                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -973,13 +980,26 @@ the UI and takes effect without a deployment:
 **Run now** asks for a run with the saved settings. The next five-minute check
 starts it, so the request returns at once however many environments it rebuilds.
 
+A core update that a deployment stages for Standard follows the same settings
+while the refresh is enabled. With a publish mode set, the next check publishes
+it when its image scan is clean (**When clean**) or has no Critical or High
+finding that is not in Standard's published revision (**When no new findings**,
+recorded as `platform`), then rebuilds Standard's dependents if **Rebuild
+dependents** is on. Until its scan is available, or while it has findings that
+need a decision, it waits for an administrator and the refresh does not patch
+Standard. With **Publish automatically** set to **Never**, or the refresh
+disabled, an administrator publishes it as before.
+
 Each environment has two settings of its own:
 
 - **Apply OS updates**, in its definition. Builds of the environment install
   the Debian updates released since its base image, before its own packages.
-  New environments have it on. A scheduled run rebuilds every environment with
-  it on, unless its base is being rebuilt in the same run; that environment
-  follows when its base publishes.
+  New environments have it off. A scheduled run rebuilds every environment with
+  it on. With **Rebuild dependents** on, one whose base is being rebuilt in the
+  same run is left to follow when its base publishes, and so are its own
+  dependents; with it off, it is rebuilt in the run on its base as published.
+  Without the refresh the setting is not offered, the API refuses it, and a
+  rebuild leaves it out.
 - **Auto rebuild**, next to its name. On by default. Turn it off to leave the
   environment out of scheduled runs and automatic base-update rebuilds; it then
   behaves as without a refresh.
@@ -987,7 +1007,10 @@ Each environment has two settings of its own:
 A refresh only rebuilds an environment whose current revision is its published
 one, or a failed revision the refresh created. A draft or a revision in review
 is left alone. A failed refresh build is not retried until the next run or base
-update, and the published revision stays in use.
+update, and the published revision stays in use. An environment that cannot be
+rebuilt on its updated base (its compute is no longer configured, for example)
+is tried once per base revision; the card lists it with the error until its
+base publishes again.
 
 A patched Standard revision is built, scanned and verified like any other
 environment revision, with its own runtime. Existing intents stay on the
@@ -995,6 +1018,13 @@ revision they started with. Node.js comes from the base image rather than
 Debian, so Node.js updates still arrive with a new core image. x86_64
 environments based on Standard build from the core's x86_64 image; turn on
 **Apply OS updates** for them to patch it.
+
+Each refresh revision creates its own AgentCore runtime and ECR image, and
+nothing removes them yet (cleanup is tracked in
+[#427](https://github.com/aws-samples/sample-collaborative-ai-dlc/issues/427)).
+A daily schedule with automatic publishing and **Rebuild dependents** adds
+about one runtime per environment per day, so keep the AgentCore runtime quota
+of the account in mind and remove retired runtimes and images as needed.
 
 ### Select an environment for a space
 

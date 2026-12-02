@@ -929,7 +929,7 @@ export const createEnvironmentStore = ({ ddb, tableName, clock, ids } = {}) => {
         TableName: table(),
         Key: REFRESH_SETTINGS_KEY,
         UpdateExpression:
-          'SET schedule = :schedule, patchStandard = :patchStandard, rebuildDependents = :rebuildDependents, publishMode = :publishMode, nextRunAt = :nextRunAt, updatedAt = :updated, updatedBy = :actor REMOVE publishWhenClean',
+          'SET schedule = :schedule, patchStandard = :patchStandard, rebuildDependents = :rebuildDependents, publishMode = :publishMode, nextRunAt = :nextRunAt, updatedAt = :updated, updatedBy = :actor',
         ExpressionAttributeValues: {
           ':schedule': settings.schedule,
           ':patchStandard': settings.patchStandard,
@@ -994,6 +994,18 @@ export const createEnvironmentStore = ({ ddb, tableName, clock, ids } = {}) => {
       }),
     );
 
+  // The last base-update rebuilds of the tick, and the environments it could
+  // not rebuild, which it does not try again until their base publishes.
+  const recordRefreshFollow = (follow) =>
+    ddb.send(
+      new UpdateCommand({
+        TableName: table(),
+        Key: REFRESH_SETTINGS_KEY,
+        UpdateExpression: 'SET lastFollow = :follow',
+        ExpressionAttributeValues: { ':follow': follow },
+      }),
+    );
+
   // Default environment for new spaces (shared/environment-default.js).
   const getDefaultEnvironment = () => readDefaultEnvironment({ ddb, tableName: table() });
   const setDefaultEnvironment = ({ environmentId, actor }) =>
@@ -1037,6 +1049,7 @@ export const createEnvironmentStore = ({ ddb, tableName, clock, ids } = {}) => {
     claimRefreshRun,
     requestRefreshRun,
     recordRefreshRun,
+    recordRefreshFollow,
   };
 };
 

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createHandler } from '../index.js';
+import { cloneOnLatestBase, createHandler } from '../index.js';
 
 vi.mock('@aws-sdk/client-ecr', async (importOriginal) => ({
   ...(await importOriginal()),
@@ -1395,6 +1395,108 @@ describe('scheduled refresh', () => {
     });
 
     expect(store.saveRefreshSettings.mock.calls[0][0].nextRunAt).toBe(pendingRun.requestedAt);
+  });
+
+  describe('Apply OS updates', () => {
+    const standard = {
+      environmentId: 'standard',
+      status: 'PUBLISHED',
+      publishedRevisionId: 'core-1',
+      currentRevisionId: 'core-1',
+    };
+    const standardRevision = {
+      ...BASE,
+      environmentId: 'standard',
+      status: 'PUBLISHED',
+      recipe: CATALOG_RECIPE,
+      flattenedRecipe: CATALOG_RECIPE,
+    };
+    const team = {
+      environmentId: 'team',
+      status: 'PUBLISHED',
+      baseEnvironmentId: 'standard',
+      publishedRevisionId: 'r-1',
+      currentRevisionId: 'r-1',
+    };
+    const teamRevision = {
+      environmentId: 'team',
+      revisionId: 'r-1',
+      status: 'PUBLISHED',
+      recipe: { ...CATALOG_RECIPE, osUpdates: true },
+    };
+    const rebuildStore = () => ({
+      ...storeBase(),
+      getEnvironment: vi.fn(async (id) => (id === 'standard' ? standard : team)),
+      getRevision: vi.fn(async (id) => (id === 'standard' ? standardRevision : teamRevision)),
+      createRevision: vi.fn(async (input) => input),
+      createEnvironment: vi.fn(),
+    });
+
+    it('is refused on a new environment when the refresh is off', async () => {
+      vi.stubEnv('MANAGED_ENVIRONMENT_REFRESH_ENABLED', 'false');
+      const store = rebuildStore();
+      const handler = createHandler({ store });
+
+      const response = await handler({
+        httpMethod: 'POST',
+        path: '/environments',
+        body: JSON.stringify({ name: 'Team', recipe: { ...CATALOG_RECIPE, osUpdates: true } }),
+        ...claims('platform-admin'),
+      });
+
+      expect(response.statusCode).toBe(400);
+      expect(JSON.parse(response.body).code).toBe('OS_UPDATES_REQUIRE_REFRESH');
+      expect(store.createEnvironment).not.toHaveBeenCalled();
+    });
+
+    it('is left out of a rebuild when the refresh is off, and kept when it is on', async () => {
+      vi.stubEnv('MANAGED_ENVIRONMENT_REFRESH_ENABLED', 'false');
+      const off = rebuildStore();
+      await cloneOnLatestBase({ store: off, environment: team, actor: 'platform' });
+      const offInput = off.createRevision.mock.calls[0][0];
+      expect(offInput.recipe).not.toHaveProperty('osUpdates');
+      expect(offInput.flattenedRecipe).not.toHaveProperty('osUpdates');
+
+      vi.stubEnv('MANAGED_ENVIRONMENT_REFRESH_ENABLED', 'true');
+      const on = rebuildStore();
+      await cloneOnLatestBase({ store: on, environment: team, actor: 'platform' });
+      expect(on.createRevision.mock.calls[0][0].recipe.osUpdates).toBe(true);
+    });
+  });
+
+  it('reads the core scan again for a staged core update that has none', async () => {
+    const staged = {
+      environmentId: 'standard',
+      revisionId: 'core-1-cccccccccccc',
+      status: 'READY',
+      createdBy: 'platform',
+      reason: 'core-update',
+      scanFindings: null,
+    };
+    const store = refreshStore({
+      getRefreshSettings: vi.fn().mockResolvedValue({
+        publishMode: 'clean',
+        updatedAt: '2026-11-29T12:00:00.000Z',
+        nextRunAt: null,
+      }),
+      listRevisionsByStatus: vi.fn().mockResolvedValue([staged]),
+      getEnvironment: vi.fn().mockResolvedValue({
+        ...STANDARD_ENVIRONMENT,
+        currentRevisionId: staged.revisionId,
+      }),
+      listEnvironments: vi.fn().mockResolvedValue([]),
+      publishRevision: vi.fn(),
+    });
+    store.stageCoreRevision.mockResolvedValue(staged);
+    const ecrClient = { send: vi.fn().mockRejectedValue(new Error('scan not ready')) };
+    const handler = createHandler({ store, ecrClient });
+
+    const result = await handler({ action: 'refresh' });
+
+    expect(result.published).toEqual([]);
+    // Once when the service starts, once more for the pending scan.
+    expect(store.stageCoreRevision).toHaveBeenCalledTimes(2);
+    expect(store.publishRevision).not.toHaveBeenCalled();
   });
 
   it('runs the refresh tick when the deployment enables it', async () => {

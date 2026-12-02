@@ -10,10 +10,13 @@
 //   1. with the "no new findings" publish mode, accepts the findings of a
 //      refresh revision in review when every Critical and High finding is
 //      already in the environment's published revision; then publishes READY
-//      refresh revisions, when a publish mode is set (an administrator's
-//      acceptance is never published here);
+//      refresh revisions, and a core update a deployment staged for Standard,
+//      when a publish mode is set (an administrator's acceptance is never
+//      published here);
 //   2. rebuilds environments whose base published a newer revision, when
-//      "rebuild dependents" is on and the environment has Auto rebuild on;
+//      "rebuild dependents" is on and saved, and the environment has Auto
+//      rebuild on; an environment that cannot be built is tried once per base
+//      revision, and the outcome is stored for the Refresh card;
 //   3. starts the scheduled run when it is due: a patched Standard revision
 //      (OS updates on the deployed core image) and a rebuild of every
 //      environment whose recipe has OS updates on.
@@ -21,7 +24,9 @@
 // A refresh never replaces an administrator's work in progress: it acts only on
 // an environment whose current revision is its published one, or a failed
 // revision the refresh itself created. A failed build is not retried until the
-// next scheduled run or base update.
+// next scheduled run or base update. Nothing follows bases until an
+// administrator has saved the settings, so enabling the deployment flag starts
+// no rebuild by itself.
 import { randomUUID } from 'node:crypto';
 import { orderRebuilds } from './fixed-tool-recipe.js';
 
@@ -43,13 +48,14 @@ export const DEFAULT_REFRESH_SETTINGS = Object.freeze({
   publishMode: 'off',
 });
 
-// Settings saved before publish modes stored a publishWhenClean flag.
-const legacyPublishMode = (item) =>
-  item?.publishWhenClean === true ? 'clean' : item?.publishWhenClean === false ? 'off' : null;
-
-// Revisions the refresh creates. `core-update` (a deployment's new core image)
-// is not one: publishing it stays an administrator decision.
+// Revisions the refresh creates.
 const REFRESH_REASONS = new Set(['os-patch', 'latest-base']);
+// A deployment's new core image, staged as a READY Standard revision
+// (store.stageCoreRevision). While the refresh is enabled it follows the same
+// publish mode as a refresh revision, judged on its image scan, and its
+// dependents are then rebuilt as for any Standard publish. With the refresh
+// disabled, publishing it stays an administrator decision.
+const CORE_UPDATE_REASON = 'core-update';
 const REFRESH_ACTOR = 'platform';
 const TIME_PATTERN = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
@@ -79,8 +85,7 @@ export const normalizeRefreshSettings = (input = {}) => {
     },
     patchStandard: input.patchStandard ?? DEFAULT_REFRESH_SETTINGS.patchStandard,
     rebuildDependents: input.rebuildDependents ?? DEFAULT_REFRESH_SETTINGS.rebuildDependents,
-    publishMode:
-      input.publishMode ?? legacyPublishMode(input) ?? DEFAULT_REFRESH_SETTINGS.publishMode,
+    publishMode: input.publishMode ?? DEFAULT_REFRESH_SETTINGS.publishMode,
   };
   const issues = [];
   if (!REFRESH_FREQUENCIES.includes(settings.schedule.frequency)) {
@@ -131,11 +136,14 @@ export const refreshSettingsView = (item) => ({
   schedule: { ...DEFAULT_REFRESH_SETTINGS.schedule, ...item?.schedule },
   patchStandard: item?.patchStandard ?? DEFAULT_REFRESH_SETTINGS.patchStandard,
   rebuildDependents: item?.rebuildDependents ?? DEFAULT_REFRESH_SETTINGS.rebuildDependents,
-  publishMode: item?.publishMode ?? legacyPublishMode(item) ?? DEFAULT_REFRESH_SETTINGS.publishMode,
+  publishMode: item?.publishMode ?? DEFAULT_REFRESH_SETTINGS.publishMode,
   nextRunAt: item?.nextRunAt ?? null,
   // A Run now request the next tick has not started yet.
   pendingRun: item?.pendingRun ?? null,
   lastRun: item?.lastRun ?? null,
+  // The last base-update rebuilds the tick started, and the environments it
+  // could not rebuild on their base's current revision.
+  lastFollow: item?.lastFollow ?? null,
   updatedAt: item?.updatedAt ?? null,
   updatedBy: item?.updatedBy ?? null,
 });
@@ -222,6 +230,25 @@ export const newGatedFindings = (scan, baseline) => {
   return gatedFindings(scan).filter((finding) => !known.has(findingKey(finding)));
 };
 
+// A finished scan with no Critical or High finding: what a built revision
+// needs to reach READY without a security decision.
+const cleanScan = (scan) => {
+  if (!scan || !['COMPLETE', 'ACTIVE'].includes(scan.status) || scan.incomplete) return false;
+  const counts = scan.severityCounts ?? {};
+  return Number(counts.CRITICAL ?? 0) + Number(counts.HIGH ?? 0) === 0;
+};
+
+// The store's error when the environment or revision moved between the read
+// and the publish: another writer won, so this revision is skipped.
+const isPublishConflict = (error) =>
+  error?.code === 'PUBLISH_CONFLICT' ||
+  error?.statusCode === 409 ||
+  error?.name === 'TransactionCanceledException' ||
+  error?.name === 'ConditionalCheckFailedException';
+
+// A base-follow failure, keyed by the base revision it was tried on.
+const failureKey = (environmentId, baseRevisionId) => `${environmentId}|${baseRevisionId}`;
+
 const isDue = (settings, nowMs) =>
   Boolean(settings.nextRunAt) && Date.parse(settings.nextRunAt) <= nowMs;
 
@@ -230,13 +257,17 @@ export const createRefresher = ({
   startBuild,
   cloneOnLatestBase,
   createStandardPatchRevision,
+  // Reads the core image scan again for a staged core update that has none
+  // yet; the service otherwise reads it only when it starts.
+  rescanCoreUpdate = async () => null,
   logger,
   now = () => new Date(),
   ids = randomUUID,
 }) => {
   // Whether the refresh may replace the environment's current revision: its
-  // published one, a failed revision of the refresh's own, or (Standard) a
-  // staged core update, which a patched revision is built from anyway.
+  // published one, or a failed revision of the refresh's own. A staged core
+  // update is not replaced: the publish step decides it as it does a refresh
+  // revision, and until then Standard is busy.
   const idle = async (environment) => {
     if (!environment?.currentRevisionId || environment.status === 'RETIRED') return false;
     if (environment.currentRevisionId === environment.publishedRevisionId) return true;
@@ -245,7 +276,7 @@ export const createRefresher = ({
       environment.currentRevisionId,
     );
     if (current?.createdBy !== REFRESH_ACTOR) return false;
-    return current.status === 'FAILED' || current.reason === 'core-update';
+    return current.status === 'FAILED';
   };
 
   const build = async (environment, createRevision, run) => {
@@ -292,6 +323,11 @@ export const createRefresher = ({
 
   const isRefreshRevision = (revision) =>
     revision.createdBy === REFRESH_ACTOR && REFRESH_REASONS.has(revision.reason);
+
+  const isStagedCoreUpdate = (revision) =>
+    revision.environmentId === 'standard' &&
+    revision.createdBy === REFRESH_ACTOR &&
+    revision.reason === CORE_UPDATE_REASON;
 
   // A refresh revision in review whose Critical and High findings are all in
   // the environment's published revision: accepted as the platform, recording
@@ -365,35 +401,97 @@ export const createRefresher = ({
     );
   };
 
+  // A staged core update has no build, so no security gate: its image scan
+  // decides it here instead. Clean, or (known-findings) no Critical or High
+  // finding that is not in Standard's published revision, recorded as the
+  // platform's acceptance. Returns the revision to publish, or null while the
+  // scan is missing, partial or has a new finding: it then waits, for a later
+  // tick or an administrator.
+  const publishableCoreUpdate = async (revision, environment, mode) => {
+    let current = revision;
+    if (!current.scanFindings) {
+      try {
+        const rescanned = await rescanCoreUpdate();
+        if (rescanned?.revisionId === revision.revisionId) current = rescanned;
+      } catch (error) {
+        logger.warn('Managed environment refresh could not read the core image scan', {
+          revisionId: revision.revisionId,
+          error: error?.message,
+        });
+      }
+    }
+    if (cleanScan(current.scanFindings)) return current;
+    if (mode !== 'known-findings' || !environment.publishedRevisionId) return null;
+    const baseline = await store.getRevision(
+      environment.environmentId,
+      environment.publishedRevisionId,
+    );
+    const added = newGatedFindings(current.scanFindings, baseline?.scanFindings);
+    if (added === null || added.length > 0) return null;
+    return store.updateRevision(
+      environment.environmentId,
+      revision.revisionId,
+      {
+        securityFindingsAcceptedAt: now().toISOString(),
+        securityFindingsAcceptedBy: REFRESH_ACTOR,
+        securityFindingsAcceptance: {
+          basis: 'known-findings',
+          baselineRevisionId: environment.publishedRevisionId,
+        },
+      },
+      { fromStatus: 'READY' },
+    );
+  };
+
   const publishClean = async (mode = 'clean') => {
     const published = [];
     for (const revision of await store.listRevisionsByStatus('READY')) {
-      if (!isRefreshRevision(revision)) continue;
+      const coreUpdate = isStagedCoreUpdate(revision);
+      if (!coreUpdate && !isRefreshRevision(revision)) continue;
       const environment = await store.getEnvironment(revision.environmentId);
       if (!environment || environment.status === 'RETIRED') continue;
       if (environment.currentRevisionId !== revision.revisionId) continue;
-      if (!publishable(revision, environment, mode)) continue;
       try {
+        const target = coreUpdate
+          ? await publishableCoreUpdate(revision, environment, mode)
+          : publishable(revision, environment, mode) && revision;
+        if (!target) continue;
         await store.publishRevision({
           environment,
-          revision,
+          revision: target,
           actor: REFRESH_ACTOR,
         });
-        await store.markDependentsUpdateAvailable(environment.environmentId, revision.revisionId);
-        published.push({
+      } catch (error) {
+        if (!isPublishConflict(error)) throw error;
+        logger.info('Managed environment refresh skipped a revision another change published', {
           environmentId: environment.environmentId,
           revisionId: revision.revisionId,
+          code: error?.code ?? error?.name,
         });
-      } catch (error) {
-        if (error?.name !== 'TransactionCanceledException') throw error;
+        continue;
       }
+      await store.markDependentsUpdateAvailable(environment.environmentId, revision.revisionId);
+      published.push({
+        environmentId: environment.environmentId,
+        revisionId: revision.revisionId,
+        ...(coreUpdate ? { reason: CORE_UPDATE_REASON } : {}),
+      });
     }
     return published;
   };
 
   // Environments whose base published a revision newer than the one their
-  // published revision is built on.
-  const followBases = async () => {
+  // published revision is built on. A rebuild that fails is remembered against
+  // the base revision it was tried on (`previous`, the stored lastFollow), so an
+  // environment that cannot be built is tried again only when its base
+  // publishes another revision, not on every tick.
+  const followBases = async (previous = null) => {
+    const remembered = new Map(
+      (previous?.skipped ?? []).map((entry) => [
+        failureKey(entry.environmentId, entry.baseRevisionId),
+        entry,
+      ]),
+    );
     const run = { started: [], skipped: [] };
     for (const environment of orderRebuilds(await candidates())) {
       if (!environment.updateAvailable) continue;
@@ -406,7 +504,15 @@ export const createRefresher = ({
       // base would not apply it.
       if (published?.recipe?.base?.revisionId === base.publishedRevisionId) continue;
       if (!(await idle(environment))) continue;
-      await attempt(environment, run, () =>
+      const earlier = remembered.get(
+        failureKey(environment.environmentId, base.publishedRevisionId),
+      );
+      if (earlier) {
+        run.skipped.push(earlier);
+        continue;
+      }
+      const outcome = { started: run.started, skipped: [] };
+      await attempt(environment, outcome, () =>
         build(
           environment,
           () =>
@@ -416,11 +522,30 @@ export const createRefresher = ({
               actor: REFRESH_ACTOR,
               reason: 'latest-base',
             }),
-          run,
+          outcome,
         ),
       );
+      for (const failure of outcome.skipped) {
+        run.skipped.push({
+          ...failure,
+          baseRevisionId: base.publishedRevisionId,
+          failedAt: now().toISOString(),
+        });
+      }
     }
     return run;
+  };
+
+  // Stores the base-follow outcome for the Refresh card when it changed: a
+  // rebuild started, or the set of environments that could not be rebuilt.
+  const recordFollow = async (followed, previous) => {
+    const keys = (entries) =>
+      (entries ?? [])
+        .map((entry) => failureKey(entry.environmentId, entry.baseRevisionId))
+        .toSorted()
+        .join(',');
+    if (!followed.started.length && keys(followed.skipped) === keys(previous?.skipped)) return;
+    await store.recordRefreshFollow({ completedAt: now().toISOString(), ...followed });
   };
 
   // A scheduled or manual run.
@@ -454,12 +579,15 @@ export const createRefresher = ({
         ? await store.getRevision(environment.environmentId, environment.publishedRevisionId)
         : null;
       if (!published?.recipe?.osUpdates) continue;
-      // Rebuilt when its base publishes the revision this run started.
-      if (rebuilding.has(environment.baseEnvironmentId)) {
+      // Rebuilt when its base publishes the revision this run started, which
+      // only happens with Rebuild dependents on; otherwise rebuilt now, on the
+      // base as published. Its own dependents then follow it in turn.
+      if (settings.rebuildDependents && rebuilding.has(environment.baseEnvironmentId)) {
         run.skipped.push({
           environmentId: environment.environmentId,
           reason: 'follows-base',
         });
+        rebuilding.add(environment.environmentId);
         continue;
       }
       if (!(await idle(environment))) {
@@ -496,11 +624,24 @@ export const createRefresher = ({
   };
 
   const tick = async () => {
-    const settings = refreshSettingsView(await store.getRefreshSettings());
+    const item = await store.getRefreshSettings();
+    const view = refreshSettingsView(item);
+    // Bases are followed only once an administrator has saved the settings
+    // (updatedAt is set only by a save, not by Run now), so enabling the
+    // deployment flag does not rebuild every environment with a pending base
+    // update. A run before then rebuilds its environments in place.
+    const settings = {
+      ...view,
+      rebuildDependents: Boolean(item?.updatedAt) && view.rebuildDependents,
+    };
     const mode = settings.publishMode;
     const accepted = mode === 'known-findings' ? await acceptKnownFindings() : [];
     const published = mode !== 'off' ? await publishClean(mode) : [];
-    const followed = settings.rebuildDependents ? await followBases() : null;
+    let followed = null;
+    if (settings.rebuildDependents) {
+      followed = await followBases(view.lastFollow);
+      await recordFollow(followed, view.lastFollow);
+    }
     const current = now();
     let run = null;
     if (isDue(settings, current.getTime())) {

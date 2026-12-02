@@ -33,8 +33,9 @@ const SETTINGS = {
     started: [{ environmentId: 'standard', revisionId: 'r-1', reason: 'os-patch' }],
     skipped: [],
   },
-  updatedAt: null,
-  updatedBy: null,
+  lastFollow: null,
+  updatedAt: '2026-11-26T09:00:00.000Z',
+  updatedBy: 'admin@example.com',
 };
 
 describe('EnvironmentRefreshCard', () => {
@@ -85,6 +86,40 @@ describe('EnvironmentRefreshCard', () => {
         publishMode: 'off',
       }),
     );
+  });
+
+  it('offers to save settings that were never saved', async () => {
+    getRefresh.mockResolvedValue({ ...SETTINGS, updatedAt: null, updatedBy: null });
+    render(<EnvironmentRefreshCard />);
+
+    expect(await screen.findByText(/Not saved yet/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save schedule' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Run now' })).toBeDisabled();
+  });
+
+  it('shows the environments a base update could not rebuild', async () => {
+    getRefresh.mockResolvedValue({
+      ...SETTINGS,
+      lastFollow: {
+        completedAt: '2026-11-27T11:00:00.000Z',
+        started: [],
+        skipped: [
+          {
+            environmentId: 'team-instances',
+            reason: 'failed',
+            code: 'INSTANCES_COMPUTE_NOT_CONFIGURED',
+            error: 'Instances compute is not configured',
+            baseRevisionId: 'r-std-2',
+          },
+        ],
+      },
+    });
+    render(<EnvironmentRefreshCard />);
+
+    expect(await screen.findByText(/0 rebuilds started/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/team-instances could not be rebuilt on its base: Instances compute/),
+    ).toBeInTheDocument();
   });
 
   it('explains the selected publish mode', async () => {

@@ -115,8 +115,13 @@ export function EnvironmentRefreshCard() {
 
   if (enabled === false) return null;
 
+  // Settings never saved can be saved as shown: until then nothing follows
+  // base updates.
+  const unsaved = saved !== null && !saved.updatedAt;
   const dirty =
-    saved !== null && draft !== null && JSON.stringify(inputFrom(saved)) !== JSON.stringify(draft);
+    saved !== null &&
+    draft !== null &&
+    (unsaved || JSON.stringify(inputFrom(saved)) !== JSON.stringify(draft));
   const setSchedule = (patch: Partial<RefreshSettingsInput['schedule']>) =>
     setDraft((current) =>
       current ? { ...current, schedule: { ...current.schedule, ...patch } } : current,
@@ -182,6 +187,12 @@ export function EnvironmentRefreshCard() {
       ) : (
         <div className="space-y-4">
           {error && <p className="text-xs text-destructive">{error}</p>}
+          {unsaved && (
+            <p className="text-xs text-muted-foreground">
+              Not saved yet. Nothing is rebuilt or published automatically until these settings are
+              saved.
+            </p>
+          )}
           <div className="grid gap-3 sm:grid-cols-4">
             <div className="space-y-1">
               <Label htmlFor="refresh-frequency" className="text-xs">
@@ -319,6 +330,19 @@ export function EnvironmentRefreshCard() {
                 ? `${formatTime(saved.lastRun.startedAt)} (${saved.lastRun.trigger}), ${runSummary(saved.lastRun)}`
                 : 'none yet'}
             </p>
+            {saved.lastFollow && (
+              <p>
+                Base updates: {formatTime(saved.lastFollow.completedAt)},{' '}
+                {saved.lastFollow.started.length} rebuild
+                {saved.lastFollow.started.length === 1 ? '' : 's'} started
+              </p>
+            )}
+            {saved.lastFollow?.skipped.map((entry) => (
+              <p key={entry.environmentId} className="text-destructive">
+                {entry.environmentId} could not be rebuilt on its base: {entry.error ?? entry.code}.
+                It is tried again when its base publishes a new revision.
+              </p>
+            ))}
           </div>
 
           <SaveStatusButton

@@ -375,7 +375,7 @@ export function EnvironmentRegistry() {
         description: form.description.trim(),
         baseEnvironmentId: form.baseEnvironmentId,
         ...(isDefaultCompute(form.compute) ? {} : { compute: form.compute }),
-        recipe: recipeFromForm(form),
+        recipe: recipeFromForm(form, { refresh: capabilities?.refresh === true }),
       });
       setCreating(false);
       setSelectedId(result.environment.environmentId);
@@ -684,6 +684,7 @@ export function EnvironmentRegistry() {
                     disabled={Boolean(busy)}
                     showId
                     computeOptions={capabilities?.combinations ?? []}
+                    refresh={capabilities?.refresh === true}
                     actionLabel="Create draft"
                     actionBusy={busy === 'create'}
                     actionDisabled={Boolean(busy) || baseLoading || !baseRevision}
@@ -863,6 +864,7 @@ export function EnvironmentRegistry() {
                           disabled={Boolean(busy)}
                           showId={false}
                           computeOptions={capabilities?.combinations ?? []}
+                          refresh={capabilities?.refresh === true}
                           actionLabel="Save as new revision"
                           actionBusy={busy === 'save'}
                           actionDisabled={Boolean(busy) || baseLoading || !baseRevision || !isDirty}
@@ -874,7 +876,9 @@ export function EnvironmentRegistry() {
                                   name: form.name.trim(),
                                   description: form.description.trim(),
                                   baseEnvironmentId: form.baseEnvironmentId,
-                                  recipe: recipeFromForm(form),
+                                  recipe: recipeFromForm(form, {
+                                    refresh: capabilities?.refresh === true,
+                                  }),
                                 }),
                               environment.environmentId,
                               true,

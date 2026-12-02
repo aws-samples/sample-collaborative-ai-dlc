@@ -80,6 +80,26 @@ const configuredCore = () => ({
 // Scheduled refresh (refresh.js), switched on per deployment.
 const refreshEnabled = () => process.env.MANAGED_ENVIRONMENT_REFRESH_ENABLED === 'true';
 
+// Apply OS updates belongs to the scheduled refresh. With the refresh off, a
+// request for it is refused and a rebuild leaves it out, so every build is as
+// without the refresh: its image depends only on its base and recipe.
+const assertOsUpdatesAllowed = (recipeInput) => {
+  if (recipeInput?.osUpdates === true && !refreshEnabled()) {
+    throw Object.assign(
+      new Error(
+        'Apply OS updates needs the scheduled refresh, which this deployment does not enable',
+      ),
+      { statusCode: 400, code: 'OS_UPDATES_REQUIRE_REFRESH' },
+    );
+  }
+};
+
+const withoutOsUpdates = (recipe) => {
+  if (refreshEnabled() || !recipe?.osUpdates) return recipe;
+  const { osUpdates: _osUpdates, ...rest } = recipe;
+  return rest;
+};
+
 // The Standard revision reuses the core image, so its image check is that
 // image's ECR scan. A missing or pending scan must not block the API.
 const coreScanFindings = async (ecrClient, core) => {
@@ -382,7 +402,7 @@ const cloneOnLatestBase = async ({ store, environment, actor, reason = 'latest-b
     environment.baseEnvironmentId,
   );
   const rebuilt = rebuildCatalogEnvironmentRecipe({
-    sourceRecipe: sourceRevision.recipe,
+    sourceRecipe: withoutOsUpdates(sourceRevision.recipe),
     baseEnvironmentId: environment.baseEnvironmentId,
     baseRevision: latestBase,
   });
@@ -470,6 +490,15 @@ export const createHandler = ({
     startBuild: (args) => startBuild({ ...args, deps }),
     cloneOnLatestBase,
     createStandardPatchRevision,
+    // The staged core update's revision with the scan read again, or null when
+    // none is staged.
+    rescanCoreUpdate: async () => {
+      const core = configuredCore();
+      return store.stageCoreRevision({
+        ...core,
+        coreScanFindings: await coreScanFindings(ecrClient, core),
+      });
+    },
     logger,
   });
   return async (event, context) => {
@@ -603,6 +632,7 @@ export const createHandler = ({
           });
         const data = parseBody(event);
         if (!data.name?.trim()) return response(400, { error: 'name is required' });
+        assertOsUpdatesAllowed(data.recipe);
         const id = normalizeEnvironmentId(data.environmentId || data.name);
         if (id === 'rebuild' || id === 'capabilities' || id === 'settings') {
           return response(400, { error: 'environmentId is reserved by the platform' });
@@ -731,6 +761,7 @@ export const createHandler = ({
           await store.getRevision(environmentId, environment.currentRevisionId),
         );
         const data = parseBody(event);
+        assertOsUpdatesAllowed(data.recipe);
         const baseEnvironmentId =
           data.baseEnvironmentId || environment.baseEnvironmentId || 'standard';
         await assertAcyclicBase(store, environmentId, baseEnvironmentId);

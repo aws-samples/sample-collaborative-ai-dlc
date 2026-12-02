@@ -372,6 +372,15 @@ export interface RefreshRun {
   skipped: RefreshRunEntry[];
 }
 
+// The base-update rebuilds of the last tick that changed anything, and the
+// environments that could not be rebuilt on their base's current revision
+// (tried again only when the base publishes another one).
+export interface RefreshFollow {
+  completedAt: string;
+  started: RefreshRunEntry[];
+  skipped: (RefreshRunEntry & { baseRevisionId?: string; failedAt?: string })[];
+}
+
 export interface RefreshSettingsInput {
   schedule: RefreshSchedule;
   patchStandard: boolean;
@@ -384,6 +393,9 @@ export interface RefreshSettings extends RefreshSettingsInput {
   // A Run now request that has not started yet.
   pendingRun: { requestedBy: string | null; requestedAt: string } | null;
   lastRun: RefreshRun | null;
+  lastFollow: RefreshFollow | null;
+  // Null until an administrator saves the settings; nothing follows bases
+  // before then.
   updatedAt: string | null;
   updatedBy: string | null;
 }
