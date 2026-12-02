@@ -11,6 +11,7 @@ import {
   legacyQualityArtifact,
   publishReviewSignals,
   reviewMetadata,
+  reviewSignalsArtifactName,
   validateQualitySnapshot,
   validateReportArtifacts,
 } from '../pr-impact/publish.mjs';
@@ -767,5 +768,65 @@ test('legacy recovery rejects mismatched, failed, expired, foreign and non-targe
     change(f, state);
     assert.equal(await legacyQualityArtifact(f), null);
     assert.deepEqual(f.writes, []);
+  }
+});
+
+async function signalsArtifact(jobs, attempt) {
+  return reviewSignalsArtifactName({
+    repo: { owner: 'example', repo: 'project' },
+    runId: 456,
+    attempt,
+    github: {
+      rest: { actions: { listJobsForWorkflowRun: 'jobs' } },
+      paginate: async (method, params) => {
+        assert.equal(method, 'jobs');
+        assert.equal(params.run_id, 456);
+        assert.equal(params.filter, 'all');
+        return jobs;
+      },
+    },
+  });
+}
+const runJob = (name, run_attempt, conclusion = 'success') => ({ name, run_attempt, conclusion });
+
+test('a rerun of only the publish job downloads the review signals of the first attempt', async () => {
+  assert.equal(
+    await signalsArtifact(
+      [runJob('analyze', 1), runJob('publish', 1, 'failure'), runJob('publish', 2, null)],
+      2,
+    ),
+    'review-signals-1',
+  );
+});
+
+test('a full rerun downloads the review signals of its own attempt', async () => {
+  assert.equal(
+    await signalsArtifact(
+      [
+        runJob('analyze', 1),
+        runJob('publish', 1),
+        runJob('analyze', 2),
+        runJob('publish', 2, null),
+      ],
+      2,
+    ),
+    'review-signals-2',
+  );
+  assert.equal(
+    await signalsArtifact([runJob('analyze', 1), runJob('analyze', 2, null)], 1),
+    'review-signals-1',
+  );
+});
+
+test('a failed analyze rerun never falls back to the previous review signals', async () => {
+  assert.equal(
+    await signalsArtifact([runJob('analyze', 1), runJob('analyze', 2, 'failure')], 2),
+    'review-signals-2',
+  );
+});
+
+test('publishing fails when no analyze job produced review signals', async () => {
+  for (const jobs of [[runJob('publish', 1, null)], [runJob('analyze', 1, 'skipped')]]) {
+    await assert.rejects(signalsArtifact(jobs, 1), /No analyze job in this run produced/);
   }
 });
