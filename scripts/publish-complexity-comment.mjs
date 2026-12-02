@@ -78,7 +78,7 @@ export function validateReport(report) {
 
 // Select the latest attempt of each producer, not the consumer's attempt.
 // A producer that reran and failed must not fall back to its previous artifact.
-export async function qualityArtifactNames({ github, repo, runId, attempt }) {
+export async function producerArtifactNames({ github, repo, runId, attempt }, producers) {
   const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, {
     ...repo,
     run_id: runId,
@@ -86,11 +86,7 @@ export async function qualityArtifactNames({ github, repo, runId, attempt }) {
     per_page: 100,
   });
   const names = {};
-  for (const [role, jobName, prefix] of [
-    ['base', 'coverage-base', 'coverage-base'],
-    ['pr', 'coverage-pr', 'coverage-pr'],
-    ['report', 'report', 'pr-quality'],
-  ]) {
+  for (const [role, jobName, prefix] of producers) {
     const producer = jobs
       .filter((job) => job.name === jobName && job.run_attempt <= attempt)
       .toSorted((a, b) => b.run_attempt - a.run_attempt)[0];
@@ -98,6 +94,14 @@ export async function qualityArtifactNames({ github, repo, runId, attempt }) {
       producer && producer.conclusion !== 'skipped' ? `${prefix}-${producer.run_attempt}` : '';
   }
   return names;
+}
+
+export function qualityArtifactNames(run) {
+  return producerArtifactNames(run, [
+    ['base', 'coverage-base', 'coverage-base'],
+    ['pr', 'coverage-pr', 'coverage-pr'],
+    ['report', 'report', 'pr-quality'],
+  ]);
 }
 
 // Same-repository PRs use their pinned scripts; workflow_run uses default-branch code.
