@@ -288,6 +288,8 @@ function IntentsView({
     queryFn: ({ signal }) => intentsService.list(projectId, 'WAITING', { signal }),
     enabled: capped,
   });
+  const waitingLoading = capped && (waiting.isPending || waiting.isFetching);
+  const waitingFailed = capped && waiting.isError;
   // Keep the supplement as fresh as the main list: whenever the main list is
   // re-read (portfolio poll, invalidation), re-read WAITING too. The first
   // version seen is covered by the query's own mount fetch.
@@ -453,6 +455,25 @@ function IntentsView({
             Showing the last loaded list. {errorMessage}
           </Alert>
         )}
+        {waitingLoading ? (
+          <p role="status" className="text-sm text-muted-foreground">
+            Loading waiting intents…
+          </p>
+        ) : waitingFailed && !errorMessage ? (
+          <Alert
+            tone="danger"
+            live
+            title="Couldn't load waiting intents"
+            action={
+              <Button size="sm" variant="outline" onClick={() => void refetchWaiting()}>
+                <RotateCw aria-hidden="true" />
+                Retry
+              </Button>
+            }
+          >
+            The intent list may be incomplete.
+          </Alert>
+        ) : null}
         {allIntents === undefined && loading ? (
           <LoadingState label="Loading intents" lines={4} />
         ) : allIntents === undefined ? (
@@ -482,6 +503,7 @@ function IntentsView({
               rowActions={rowActions}
               deletingId={deletingIntent}
               action={newIntentButton}
+              resultsIncomplete={Boolean(errorMessage) || waitingLoading || waitingFailed}
             />
             {capped && (
               <p

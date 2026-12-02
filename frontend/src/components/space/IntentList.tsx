@@ -76,6 +76,7 @@ export interface IntentListProps {
   deletingId?: string | null;
   /** The list's own action ("New intent"), at the end of the filter row. */
   action?: React.ReactNode;
+  resultsIncomplete?: boolean;
   now?: number;
 }
 
@@ -87,6 +88,7 @@ export function IntentList({
   rowActions,
   deletingId,
   action,
+  resultsIncomplete = false,
   now = Date.now(),
 }: IntentListProps) {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -156,13 +158,13 @@ export function IntentList({
     [intents, statusOf, filter, query, now],
   );
 
-  // A shrinking list never leaves the reader on an empty page, and the clamp
-  // is written back so the list does not jump to the old page when it grows.
+  // Keep the requested page while more rows can still arrive. Once results
+  // are complete, write the clamped page back so the list won't jump later.
   const pageCount = Math.max(1, Math.ceil(matching.length / INTENTS_PER_PAGE));
   const current = Math.min(page, pageCount - 1);
   useEffect(() => {
-    if (current !== page) setPage(current);
-  }, [current, page, setPage]);
+    if (!resultsIncomplete && current !== page) setPage(current);
+  }, [current, page, resultsIncomplete, setPage]);
   const start = current * INTENTS_PER_PAGE;
   const visible = matching.slice(start, start + INTENTS_PER_PAGE);
 
@@ -214,7 +216,7 @@ export function IntentList({
         {action ? <div className="ml-auto">{action}</div> : null}
       </div>
 
-      {matching.length === 0 ? (
+      {matching.length === 0 && !resultsIncomplete && (
         <EmptyState
           size="section"
           title="No intents match these filters"
@@ -239,7 +241,8 @@ export function IntentList({
             ) : undefined
           }
         />
-      ) : (
+      )}
+      {matching.length > 0 && (
         <>
           <ul
             ref={listRef}
