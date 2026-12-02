@@ -310,10 +310,133 @@ const {
   retirePendingGrantsOrRefuse,
 } = createGrantRetirement({ ddb, store, logger, issueGatewayGrant: gatewayGrantIssuer });
 
-// Finalizes a browser upload after S3 emits Object Created: verify it against
-// its DynamoDB reservation, copy the exact object version from staging to the
-// committed prefix, then atomically attach it to the intent. Revision conflicts
-// roll back the losing copy and retry with fresh intent metadata.
+const loadAttachmentPromotion = async (intentId, attachmentId, key) => {
+  const meta = await store.getExecution(intentId, { consistentRead: true });
+  if (!meta) return null;
+
+  // Delayed S3 events must still be able to consume their reservation. Expiry
+  // limits allocation and Start, not the backend's durable upload record.
+  const pending = Array.isArray(meta.pendingAttachmentUploads) ? meta.pendingAttachmentUploads : [];
+  const allocation = pending.find(
+    (attachment) => attachment.attachmentId === attachmentId && attachment.s3Key === key,
+  );
+  if (!allocation) return null;
+  const gate = allocation.humanTaskId
+    ? await store.getHumanTask(intentId, allocation.humanTaskId, { consistentRead: true })
+    : null;
+  if (allocation.humanTaskId) {
+    if (
+      gate?.status !== 'pending' ||
+      (gate.orchestratorRunId ?? null) !== allocation.orchestratorRunId
+    )
+      return null;
+  } else if (meta.status !== 'DRAFT') {
+    throw new Error(`Attachment upload arrived after intent ${intentId} left DRAFT`);
+  }
+  const descriptor = validateAttachmentDescriptor(allocation);
+  if (!descriptor.value) return null;
+  const current = Array.isArray(meta.attachments) ? meta.attachments : [];
+  return { meta, pending, allocation, gate, descriptor: descriptor.value, current };
+};
+
+const verifyAttachmentUpload = async (allocation, eventVersionId) => {
+  const head = await s3.send(
+    new HeadObjectCommand({
+      Bucket: ARTIFACTS_BUCKET(),
+      Key: allocation.s3Key,
+      ...(eventVersionId ? { VersionId: eventVersionId } : {}),
+    }),
+  );
+  if (
+    head.ContentType?.toLowerCase().split(';')[0] !== allocation.mimeType ||
+    head.ContentLength !== allocation.size ||
+    !head.VersionId
+  ) {
+    throw new Error(`Attachment upload did not match reservation: ${allocation.s3Key}`);
+  }
+  return { versionId: head.VersionId };
+};
+
+const validateAttachmentPromotionCapacity = ({ meta, pending, allocation, gate }) => {
+  if (!gate) return;
+  // A delayed event can outlive its reservation and the user can have
+  // allocated more files meanwhile. Recheck before committing its bytes.
+  const capacityError = attachmentCapacityError(
+    {
+      ...meta,
+      pendingAttachmentUploads: pending.filter(
+        (entry) => entry.attachmentId !== allocation.attachmentId,
+      ),
+    },
+    [allocation],
+  );
+  if (capacityError) throw new Error(capacityError);
+};
+
+const copyAttachmentUpload = async (intentId, { allocation, descriptor, gate }, source) => {
+  const committedKey = attachmentCommittedKey(
+    intentId,
+    allocation.attachmentId,
+    descriptor.extension,
+  );
+  const copy = await s3.send(
+    new CopyObjectCommand({
+      Bucket: ARTIFACTS_BUCKET(),
+      Key: committedKey,
+      CopySource: `${ARTIFACTS_BUCKET()}/${allocation.s3Key}?versionId=${encodeURIComponent(source.versionId)}`,
+    }),
+  );
+  if (!copy.VersionId)
+    throw new Error(`Attachment promotion was not versioned: ${allocation.s3Key}`);
+  return {
+    attachmentId: allocation.attachmentId,
+    filename: allocation.filename,
+    mimeType: allocation.mimeType,
+    size: allocation.size,
+    s3Key: committedKey,
+    s3VersionId: copy.VersionId,
+    uploadedBy: allocation.uploadedBy ?? null,
+    uploadedByName: allocation.uploadedByName ?? null,
+    uploadedAt: new Date().toISOString(),
+    ...(allocation.source ? { source: allocation.source } : {}),
+    ...(gate ? { humanTaskId: gate.humanTaskId } : {}),
+  };
+};
+
+const saveAttachmentPromotion = (
+  intentId,
+  { meta, allocation, gate, current, pending },
+  committed,
+) =>
+  store.updateExecution({
+    executionId: intentId,
+    ...(gate
+      ? {
+          ifOrchestratorRunId: allocation.orchestratorRunId,
+          pendingGateAttachments: [...(meta.pendingGateAttachments ?? []), committed],
+          additionalWrites: [pendingGateCheck(intentId, gate.humanTaskId)],
+        }
+      : { fromStatus: 'DRAFT', attachments: [...current, committed] }),
+    ifAttachmentRevision: Number(meta.attachmentRevision ?? 0),
+    pendingAttachmentUploads: pending.filter(
+      (attachment) => attachment.attachmentId !== allocation.attachmentId,
+    ),
+  });
+
+const deleteAttachmentStagingVersion = (key, versionId) =>
+  s3
+    .send(
+      new DeleteObjectCommand({
+        Bucket: ARTIFACTS_BUCKET(),
+        Key: key,
+        VersionId: versionId,
+      }),
+    )
+    .catch((error) => logger.error('Attachment staging cleanup failed', error, { key }));
+
+// Finalizes a browser upload after S3 emits Object Created. Each retry reloads
+// the reservation and gate; every copy uses the same verified staging version.
+// A revision conflict rolls back only the losing copy before retrying.
 const ingestAttachmentUpload = async (event) => {
   const key = event.detail.object.key;
   const match = attachmentEventKey.exec(key);
@@ -323,120 +446,25 @@ const ingestAttachmentUpload = async (event) => {
   let source;
 
   for (let attempt = 0; attempt < ATTACHMENT_PROMOTION_CAS_ATTEMPTS; attempt += 1) {
-    const meta = await store.getExecution(intentId, { consistentRead: true });
-    if (!meta) return;
-
-    // Delayed S3 events must still be able to consume their reservation. Expiry
-    // limits allocation and Start, not the backend's durable upload record.
-    const pending = Array.isArray(meta.pendingAttachmentUploads)
-      ? meta.pendingAttachmentUploads
-      : [];
-    const allocation = pending.find(
-      (attachment) => attachment.attachmentId === attachmentId && attachment.s3Key === key,
-    );
-    if (!allocation) return;
-    const gate = allocation.humanTaskId
-      ? await store.getHumanTask(intentId, allocation.humanTaskId, { consistentRead: true })
-      : null;
-    if (allocation.humanTaskId) {
-      if (
-        gate?.status !== 'pending' ||
-        (gate.orchestratorRunId ?? null) !== allocation.orchestratorRunId
-      )
-        return;
-    } else if (meta.status !== 'DRAFT') {
-      throw new Error(`Attachment upload arrived after intent ${intentId} left DRAFT`);
-    }
-    const descriptor = validateAttachmentDescriptor(allocation);
-    if (!descriptor.value) return;
-    if (!source) {
-      const head = await s3.send(
-        new HeadObjectCommand({
-          Bucket: ARTIFACTS_BUCKET(),
-          Key: key,
-          ...(eventVersionId ? { VersionId: eventVersionId } : {}),
-        }),
-      );
-      if (
-        head.ContentType?.toLowerCase().split(';')[0] !== allocation.mimeType ||
-        head.ContentLength !== allocation.size ||
-        !head.VersionId
-      ) {
-        throw new Error(`Attachment upload did not match reservation: ${key}`);
-      }
-      source = { versionId: head.VersionId };
-    }
-
-    const current = Array.isArray(meta.attachments) ? meta.attachments : [];
-    if (gate) {
-      // A delayed event can outlive its reservation and the user can have
-      // allocated more files meanwhile. Recheck before committing its bytes.
-      const capacityError = attachmentCapacityError(
-        {
-          ...meta,
-          pendingAttachmentUploads: pending.filter((entry) => entry.attachmentId !== attachmentId),
-        },
-        [allocation],
-      );
-      if (capacityError) throw new Error(capacityError);
-    }
-    if (current.some((attachment) => attachment.attachmentId === attachmentId)) {
-      await s3
-        .send(
-          new DeleteObjectCommand({
-            Bucket: ARTIFACTS_BUCKET(),
-            Key: key,
-            VersionId: source.versionId,
-          }),
-        )
-        .catch((error) => logger.error('Attachment staging cleanup failed', error, { key }));
+    const promotion = await loadAttachmentPromotion(intentId, attachmentId, key);
+    if (!promotion) return;
+    source ??= await verifyAttachmentUpload(promotion.allocation, eventVersionId);
+    validateAttachmentPromotionCapacity(promotion);
+    if (promotion.current.some((attachment) => attachment.attachmentId === attachmentId)) {
+      await deleteAttachmentStagingVersion(key, source.versionId);
       return;
     }
 
-    const committedKey = attachmentCommittedKey(intentId, attachmentId, descriptor.value.extension);
-    const copy = await s3.send(
-      new CopyObjectCommand({
-        Bucket: ARTIFACTS_BUCKET(),
-        Key: committedKey,
-        CopySource: `${ARTIFACTS_BUCKET()}/${key}?versionId=${encodeURIComponent(source.versionId)}`,
-      }),
-    );
-    if (!copy.VersionId) throw new Error(`Attachment promotion was not versioned: ${key}`);
-    const committed = {
-      attachmentId,
-      filename: allocation.filename,
-      mimeType: allocation.mimeType,
-      size: allocation.size,
-      s3Key: committedKey,
-      s3VersionId: copy.VersionId,
-      uploadedBy: allocation.uploadedBy ?? null,
-      uploadedByName: allocation.uploadedByName ?? null,
-      uploadedAt: new Date().toISOString(),
-      ...(allocation.source ? { source: allocation.source } : {}),
-      ...(gate ? { humanTaskId: gate.humanTaskId } : {}),
-    };
+    const committed = await copyAttachmentUpload(intentId, promotion, source);
     try {
-      await store.updateExecution({
-        executionId: intentId,
-        ...(gate
-          ? {
-              ifOrchestratorRunId: allocation.orchestratorRunId,
-              pendingGateAttachments: [...(meta.pendingGateAttachments ?? []), committed],
-              additionalWrites: [pendingGateCheck(intentId, gate.humanTaskId)],
-            }
-          : { fromStatus: 'DRAFT', attachments: [...current, committed] }),
-        ifAttachmentRevision: Number(meta.attachmentRevision ?? 0),
-        pendingAttachmentUploads: pending.filter(
-          (attachment) => attachment.attachmentId !== attachmentId,
-        ),
-      });
+      await saveAttachmentPromotion(intentId, promotion, committed);
     } catch (error) {
       if (error?.name !== 'ConditionalCheckFailedException') throw error;
       await s3.send(
         new DeleteObjectCommand({
           Bucket: ARTIFACTS_BUCKET(),
-          Key: committedKey,
-          VersionId: copy.VersionId,
+          Key: committed.s3Key,
+          VersionId: committed.s3VersionId,
         }),
       );
       if (attempt + 1 === ATTACHMENT_PROMOTION_CAS_ATTEMPTS) throw error;
@@ -445,17 +473,9 @@ const ingestAttachmentUpload = async (event) => {
     await broadcastToIntentChannel(intentId, {
       action: 'intent.attachments',
       intentId,
-      projectId: meta.projectId,
+      projectId: promotion.meta.projectId,
     }).catch(() => {});
-    await s3
-      .send(
-        new DeleteObjectCommand({
-          Bucket: ARTIFACTS_BUCKET(),
-          Key: key,
-          VersionId: source.versionId,
-        }),
-      )
-      .catch((error) => logger.error('Attachment staging cleanup failed', error, { key }));
+    await deleteAttachmentStagingVersion(key, source.versionId);
     return;
   }
 };
@@ -4187,6 +4207,23 @@ const pendingGateCheck = (intentId, humanTaskId) => ({
   },
 });
 
+const attachmentMutationAccess = async ({ meta, intentId, humanTaskId, sub, role, response }) => {
+  if (humanTaskId === undefined) {
+    if (meta.status !== 'DRAFT')
+      return { error: response(409, { error: 'Attachments can only be changed while DRAFT' }) };
+    return { gate: null };
+  }
+  const gate =
+    typeof humanTaskId === 'string'
+      ? await store.getHumanTask(intentId, humanTaskId, { consistentRead: true })
+      : null;
+  if (gate?.status !== 'pending')
+    return { error: response(409, { error: 'Gate is no longer pending' }) };
+  if (!(await mayActOnGate({ meta, intentId, gate, userId: sub, role, action: 'decide' })))
+    throw stageForbidden();
+  return { gate };
+};
+
 const handleAttachmentUpload = async ({
   event,
   body,
@@ -4199,18 +4236,16 @@ const handleAttachmentUpload = async ({
   let meta = await store.getExecution(intentId, { consistentRead: true });
   if (!meta || meta.projectId !== projectId) return response(404, { error: 'Intent not found' });
   const data = body ? JSON.parse(body) : {};
-  const gate =
-    typeof data.humanTaskId === 'string'
-      ? await store.getHumanTask(intentId, data.humanTaskId, { consistentRead: true })
-      : null;
-  if (data.humanTaskId !== undefined) {
-    if (gate?.status !== 'pending') return response(409, { error: 'Gate is no longer pending' });
-    if (!(await mayActOnGate({ meta, intentId, gate, userId: sub, role, action: 'decide' })))
-      throw stageForbidden();
-    if (!supportsGateAttachments(meta)) return response(409, GATE_ATTACHMENTS_UNSUPPORTED);
-  } else if (meta.status !== 'DRAFT') {
-    return response(409, { error: 'Attachments can only be changed while DRAFT' });
-  }
+  const { gate, error: accessError } = await attachmentMutationAccess({
+    meta,
+    intentId,
+    humanTaskId: data.humanTaskId,
+    sub,
+    role,
+    response,
+  });
+  if (accessError) return accessError;
+  if (gate && !supportsGateAttachments(meta)) return response(409, GATE_ATTACHMENTS_UNSUPPORTED);
   if (!ARTIFACTS_BUCKET()) return response(503, { error: 'Attachment uploads are not configured' });
   meta = await attachmentCleanup.retryPendingDeletions(meta);
   const descriptors = Array.isArray(data.attachments) ? data.attachments : [];
@@ -4349,6 +4384,28 @@ const releaseAttachmentUpload = async (intentId, meta, attachmentId) => {
   }
   return null;
 };
+
+const retryAttachmentDeletion = async (intentId, meta, attachmentId, humanTaskId, response) => {
+  const retry = pendingAttachmentDeletions(meta).find(
+    (entry) =>
+      entry.attachmentId === attachmentId && (!humanTaskId || entry.humanTaskId === humanTaskId),
+  );
+  if (!retry) {
+    const released = !humanTaskId && (await releaseAttachmentUpload(intentId, meta, attachmentId));
+    if (!released) return response(404, { error: 'Attachment not found' });
+    return response(200, {
+      attachments: mapIntent(released).attachments,
+      attachmentRevision: released.attachmentRevision,
+    });
+  }
+  const cleaned = await attachmentCleanup.retryPendingDeletions(meta);
+  return response(200, {
+    attachments: mapIntent(cleaned).attachments,
+    attachmentRevision: cleaned.attachmentRevision,
+  });
+};
+
+
 const handleDeleteAttachment = async ({
   event,
   path,
@@ -4361,16 +4418,15 @@ const handleDeleteAttachment = async ({
   const meta = await store.getExecution(intentId, { consistentRead: true });
   if (!meta || meta.projectId !== projectId) return response(404, { error: 'Intent not found' });
   const humanTaskId = event.queryStringParameters?.humanTaskId;
-  const gate = humanTaskId
-    ? await store.getHumanTask(intentId, humanTaskId, { consistentRead: true })
-    : null;
-  if (humanTaskId) {
-    if (gate?.status !== 'pending') return response(409, { error: 'Gate is no longer pending' });
-    if (!(await mayActOnGate({ meta, intentId, gate, userId: sub, role, action: 'decide' })))
-      throw stageForbidden();
-  }
-  if (!humanTaskId && meta.status !== 'DRAFT')
-    return response(409, { error: 'Attachments can only be changed while DRAFT' });
+  const { gate, error: accessError } = await attachmentMutationAccess({
+    meta,
+    intentId,
+    humanTaskId: humanTaskId || undefined,
+    sub,
+    role,
+    response,
+  });
+  if (accessError) return accessError;
   const attachmentId = path.split('/').at(-1);
   const attachmentRevision = Number(event.queryStringParameters?.attachmentRevision);
   if (!Number.isInteger(attachmentRevision) || attachmentRevision < 0) {
@@ -4388,25 +4444,7 @@ const handleDeleteAttachment = async ({
   const pending = activePendingAttachments(meta);
   const pendingDeletions = pendingAttachmentDeletions(meta);
   const attachment = current.find((entry) => entry.attachmentId === attachmentId);
-  if (!attachment) {
-    const retry = pendingDeletions.find(
-      (entry) =>
-        entry.attachmentId === attachmentId && (!humanTaskId || entry.humanTaskId === humanTaskId),
-    );
-    if (!retry) {
-      const released = !humanTaskId && (await releaseAttachmentUpload(intentId, meta, attachmentId));
-      if (!released) return response(404, { error: 'Attachment not found' });
-      return response(200, {
-        attachments: mapIntent(released).attachments,
-        attachmentRevision: released.attachmentRevision,
-      });
-    }
-    const cleaned = await attachmentCleanup.retryPendingDeletions(meta);
-    return response(200, {
-      attachments: mapIntent(cleaned).attachments,
-      attachmentRevision: cleaned.attachmentRevision,
-    });
-  }
+  if (!attachment) return retryAttachmentDeletion(intentId, meta, attachmentId, humanTaskId, response);
   let updated;
   try {
     updated = await store.updateExecution({

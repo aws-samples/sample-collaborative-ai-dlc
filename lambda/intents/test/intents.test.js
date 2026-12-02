@@ -1145,6 +1145,154 @@ describe('S3 attachment ingestion', () => {
         s3VersionId: 'committed-version',
       }),
     ]);
+    expect(s3Mock.commandCalls(HeadObjectCommand)).toHaveLength(1);
+    expect(
+      s3Mock.commandCalls(CopyObjectCommand).map((call) => call.args[0].input.CopySource),
+    ).toEqual(Array(2).fill(`artifacts-test/${key}?versionId=staging-version`));
+  });
+
+  const stagedUpload = ({ gate = false } = {}) => {
+    const intentId = `intent-${randomUUID()}`;
+    const key = `intent-attachments/staging/${intentId}/file.md`;
+    const metaKey = keyOf(`EXEC#${intentId}`, 'META');
+    const allocation = {
+      attachmentId: 'file',
+      filename: 'notes.md',
+      mimeType: 'text/markdown',
+      size: 42,
+      s3Key: key,
+      expiresAt: '2000-01-01T00:00:00Z',
+      ...(gate ? { humanTaskId: 'h1', orchestratorRunId: 'run-1' } : {}),
+    };
+    procStore.set(metaKey, {
+      executionId: intentId,
+      pk: `EXEC#${intentId}`,
+      sk: 'META',
+      projectId: 'p1',
+      status: gate ? 'WAITING' : 'DRAFT',
+      orchestratorRunId: 'run-1',
+      attachmentRevision: 0,
+      attachments: [],
+      pendingAttachmentUploads: [allocation],
+    });
+    if (gate) {
+      seedGate(intentId, 'h1');
+      procStore.get(keyOf(`EXEC#${intentId}`, 'HUMAN#h1')).orchestratorRunId = 'run-1';
+    }
+    s3Mock.on(HeadObjectCommand).resolves({
+      ContentType: 'text/markdown',
+      ContentLength: 42,
+      VersionId: 'staged/+version',
+    });
+    s3Mock.on(CopyObjectCommand).resolves({ VersionId: 'copied-version' });
+    s3Mock.on(DeleteObjectCommand).resolves({});
+    const ingest = () =>
+      handler({
+        source: 'aws.s3',
+        detail: {
+          bucket: { name: 'artifacts-test' },
+          object: { key, 'version-id': 'staged/+version' },
+        },
+      });
+    return { intentId, key, metaKey, allocation, ingest };
+  };
+
+  it.each([
+    { status: 'answered', orchestratorRunId: 'run-1' },
+    { status: 'superseded', orchestratorRunId: 'run-1' },
+    { status: 'pending', orchestratorRunId: 'run-2' },
+  ])('ignores an upload for a stale gate: %j', async (gate) => {
+    const { intentId, metaKey, ingest } = stagedUpload({ gate: true });
+    Object.assign(procStore.get(keyOf(`EXEC#${intentId}`, 'HUMAN#h1')), gate);
+    const before = structuredClone(procStore.get(metaKey));
+
+    await expect(ingest()).resolves.toEqual({ ok: true });
+
+    expect(procStore.get(metaKey)).toEqual(before);
+    expect(s3Mock.commandCalls(HeadObjectCommand)).toHaveLength(0);
+    expect(s3Mock.commandCalls(CopyObjectCommand)).toHaveLength(0);
+  });
+
+  it.each([
+    { ContentType: 'text/html', ContentLength: 42, VersionId: 'staged/+version' },
+    { ContentType: 'text/markdown', ContentLength: 43, VersionId: 'staged/+version' },
+    { ContentType: 'text/markdown', ContentLength: 42 },
+  ])('refuses bytes that do not match a versioned reservation: %j', async (head) => {
+    const { key, metaKey, allocation, ingest } = stagedUpload();
+    s3Mock.on(HeadObjectCommand).resolves(head);
+
+    await expect(ingest()).rejects.toThrow('Attachment upload did not match reservation');
+
+    expect(s3Mock.commandCalls(HeadObjectCommand)[0].args[0].input).toEqual({
+      Bucket: 'artifacts-test',
+      Key: key,
+      VersionId: 'staged/+version',
+    });
+    expect(s3Mock.commandCalls(CopyObjectCommand)).toHaveLength(0);
+    expect(procStore.get(metaKey).pendingAttachmentUploads).toEqual([allocation]);
+  });
+
+  it('rolls back the copy and stops retrying when the gate closes during promotion', async () => {
+    const { intentId, key, metaKey, allocation, ingest } = stagedUpload({ gate: true });
+    // Simulate DynamoDB rejecting the pending-gate condition atomically. The
+    // general process-store fake above does not evaluate ConditionCheck items.
+    ddbMock.on(TransactWriteCommand).callsFake((input) => {
+      const update = input.TransactItems.find((item) => item.Update).Update;
+      expect(update.ConditionExpression).toContain(':ifOrid');
+      expect(update.ExpressionAttributeValues[':ifOrid']).toBe('run-1');
+      expect(update.ExpressionAttributeValues[':ifAttachmentRevision']).toBe(0);
+      expect(input.TransactItems).toContainEqual({
+        ConditionCheck: {
+          TableName: 'v2-proc-test',
+          Key: { pk: `EXEC#${intentId}`, sk: 'HUMAN#h1' },
+          ConditionExpression: '#status = :pending',
+          ExpressionAttributeNames: { '#status': 'status' },
+          ExpressionAttributeValues: { ':pending': 'pending' },
+        },
+      });
+      procStore.get(keyOf(`EXEC#${intentId}`, 'HUMAN#h1')).status = 'answered';
+      throw Object.assign(new Error('Gate closed'), { name: 'ConditionalCheckFailedException' });
+    });
+
+    await expect(ingest()).resolves.toEqual({ ok: true });
+
+    expect(s3Mock.commandCalls(CopyObjectCommand)).toHaveLength(1);
+    expect(s3Mock.commandCalls(CopyObjectCommand)[0].args[0].input.CopySource).toBe(
+      `artifacts-test/${key}?versionId=staged%2F%2Bversion`,
+    );
+    expect(s3Mock.commandCalls(DeleteObjectCommand).map((call) => call.args[0].input)).toEqual([
+      {
+        Bucket: 'artifacts-test',
+        Key: `intent-attachments/committed/${intentId}/file.md`,
+        VersionId: 'copied-version',
+      },
+    ]);
+    expect(procStore.get(metaKey).pendingAttachmentUploads).toEqual([allocation]);
+    expect(procStore.get(metaKey).attachments).toEqual([]);
+    expect(procStore.get(metaKey).pendingGateAttachments).toBeUndefined();
+  });
+
+  it('cleans every losing copy and preserves the staging version when retries are exhausted', async () => {
+    const { intentId, metaKey, allocation, ingest } = stagedUpload();
+    let copies = 0;
+    s3Mock.on(CopyObjectCommand).callsFake(() => ({ VersionId: `copy-${++copies}` }));
+    beforeMetaUpdate = () => {
+      procStore.get(metaKey).attachmentRevision++;
+    };
+
+    await expect(ingest()).rejects.toMatchObject({ name: 'ConditionalCheckFailedException' });
+
+    expect(s3Mock.commandCalls(HeadObjectCommand)).toHaveLength(1);
+    expect(copies).toBe(4);
+    expect(s3Mock.commandCalls(DeleteObjectCommand).map((call) => call.args[0].input)).toEqual(
+      [1, 2, 3, 4].map((attempt) => ({
+        Bucket: 'artifacts-test',
+        Key: `intent-attachments/committed/${intentId}/file.md`,
+        VersionId: `copy-${attempt}`,
+      })),
+    );
+    expect(procStore.get(metaKey).pendingAttachmentUploads).toEqual([allocation]);
+    expect(procStore.get(metaKey).attachments).toEqual([]);
   });
 });
 
@@ -16996,6 +17144,22 @@ describe('files supplied with a human answer', () => {
       queryStringParameters,
       ...claims(sub),
     });
+  it.each([null, false, ''])(
+    'refuses an invalid gate ID instead of allocating draft uploads (%j)',
+    async (humanTaskId) => {
+      const sub = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(sub);
+      const { id } = JSON.parse((await createIntent(sub, projectId)).body);
+      const metaKey = keyOf(`EXEC#${id}`, 'META');
+      const before = structuredClone(procStore.get(metaKey));
+
+      const result = await reserve(sub, projectId, id, humanTaskId);
+
+      expect(result.statusCode).toBe(409);
+      expect(JSON.parse(result.body).error).toBe('Gate is no longer pending');
+      expect(procStore.get(metaKey)).toEqual(before);
+    },
+  );
   it.each([undefined, null, 'retired-run'])(
     'rejects unsupported uploads and file answers before saving (%s)',
     async (confirmation) => {
@@ -17131,6 +17295,72 @@ describe('files supplied with a human answer', () => {
     expect(procStore.get(keyOf(`EXEC#${id}`, 'META')).pendingGateAttachments).toEqual([]);
     procStore.get(keyOf(`EXEC#${id}`, 'HUMAN#h1')).status = 'answered';
     expect((await remove(b)).statusCode).toBe(409);
+  });
+  it.each(['pendingGateAttachments', 'pendingAttachmentDeletions'])(
+    'cannot remove another gate’s file from %s',
+    async (field) => {
+      const sub = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(sub);
+      const { id } = JSON.parse((await createIntent(sub, projectId)).body);
+      seedGate(id, 'h1');
+      const metaKey = keyOf(`EXEC#${id}`, 'META');
+      Object.assign(procStore.get(metaKey), {
+        status: 'WAITING',
+        [field]: [
+          {
+            attachmentId: 'other-file',
+            humanTaskId: 'h2',
+            s3Key: `intent-attachments/committed/${id}/other-file.pdf`,
+            s3VersionId: 'v1',
+            uploadedAt: new Date().toISOString(),
+          },
+        ],
+      });
+      const before = structuredClone(procStore.get(metaKey));
+
+      const result = await handler({
+        httpMethod: 'DELETE',
+        path: `/projects/${projectId}/intents/${id}/attachments/other-file`,
+        pathParameters: { projectId, intentId: id },
+        queryStringParameters: { humanTaskId: 'h1', attachmentRevision: '0' },
+        ...claims(sub),
+      });
+
+      expect(result.statusCode).toBe(404);
+      expect(procStore.get(metaKey)).toEqual(before);
+      expect(s3Mock.commandCalls(ListObjectVersionsCommand)).toHaveLength(0);
+    },
+  );
+  it('retries the gate file purge after its metadata was already removed', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const { id } = JSON.parse((await createIntent(sub, projectId)).body);
+    seedGate(id, 'h1');
+    const metaKey = keyOf(`EXEC#${id}`, 'META');
+    const s3Key = `intent-attachments/committed/${id}/removed-file.pdf`;
+    Object.assign(procStore.get(metaKey), {
+      status: 'WAITING',
+      attachmentRevision: 1,
+      pendingGateAttachments: [],
+      pendingAttachmentDeletions: [
+        { attachmentId: 'removed-file', humanTaskId: 'h1', s3Key, s3VersionId: 'v1' },
+      ],
+    });
+
+    const result = await handler({
+      httpMethod: 'DELETE',
+      path: `/projects/${projectId}/intents/${id}/attachments/removed-file`,
+      pathParameters: { projectId, intentId: id },
+      queryStringParameters: { humanTaskId: 'h1', attachmentRevision: '0' },
+      ...claims(sub),
+    });
+
+    expect(result.statusCode).toBe(200);
+    expect(JSON.parse(result.body)).toEqual({ attachments: [], attachmentRevision: 1 });
+    expect(procStore.get(metaKey).pendingAttachmentDeletions).toEqual([]);
+    expect(s3Mock.commandCalls(ListObjectVersionsCommand)[0].args[0].input).toMatchObject({
+      Prefix: s3Key,
+    });
   });
   it('keeps the attachment list available when expiry cleanup loses a revision race', async () => {
     const sub = `u-${randomUUID()}`;
