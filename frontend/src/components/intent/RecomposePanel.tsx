@@ -67,6 +67,7 @@ export function RecomposePanel({
   const latestInflight = latest?.mode === 'inflight' ? latest : null;
   const pending = latestInflight?.state === 'PENDING';
 
+  const hasPinnedRelease = !!intent.methodologyRelease;
   useEffect(() => {
     if (!open || compiled) return;
     let cancelled = false;
@@ -81,11 +82,11 @@ export function RecomposePanel({
       .then((c) => {
         if (!cancelled) {
           setCompiled(c);
-          if (intent.methodologyRelease) setPhases(c.phases ?? []);
+          if (hasPinnedRelease) setPhases(c.phases ?? []);
         }
       })
       .catch((e) => setError(e instanceof Error ? e.message : 'Failed to load the workflow'));
-    if (!intent.methodologyRelease) {
+    if (!hasPinnedRelease) {
       workflowsService
         .get(intent.workflowId, workflowVersion)
         .then((wf) => {
@@ -102,7 +103,10 @@ export function RecomposePanel({
     intent.workflowId,
     intent.methodologyRelease?.releaseId,
     intent.methodologyRelease?.importerRevision,
+    hasPinnedRelease,
     workflowVersion,
+    projectId,
+    intentId,
   ]);
 
   useEffect(() => {
