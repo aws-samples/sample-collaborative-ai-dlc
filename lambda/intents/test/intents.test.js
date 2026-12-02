@@ -15780,7 +15780,7 @@ describe('native engine', () => {
       }
     });
 
-    it('still reads, lists and refuses to start a native draft created before', async () => {
+    it('still reads, lists, and refuses to start or compose a native draft created before', async () => {
       const sub = `u-${randomUUID()}`;
       const projectId = await seedV2Project(sub);
       setNativeFlag('enabled');
@@ -15802,6 +15802,11 @@ describe('native engine', () => {
       });
       expect(started.statusCode).toBe(409);
       expect(JSON.parse(started.body).code).toBe('native_start_unavailable');
+      const composed = await request(sub, projectId, id, 'POST', '/compose', {
+        body: JSON.stringify({ agentCli: 'kiro' }),
+      });
+      expect(composed.statusCode).toBe(409);
+      expect(JSON.parse(composed.body).code).toBe('not_supported_for_native');
     });
   });
 
@@ -16377,6 +16382,50 @@ describe('native engine', () => {
         expect(metaOf(id)).toEqual(before);
         expect(orchestratorInvokes()).toHaveLength(0);
         expect(agentcoreMock.calls()).toHaveLength(0);
+      });
+
+      it('refuses to compose a native draft, in every mode, before the composer runs', async () => {
+        process.env.AGENTCORE_RUNTIME_ARN = 'arn:aws:bedrock-agentcore:eu:1:runtime/x';
+        try {
+          agentcoreMock.on(InvokeAgentRuntimeCommand).resolves({
+            response: { transformToString: async () => JSON.stringify({ ok: true }) },
+          });
+          const sub = `u-${randomUUID()}`;
+          const projectId = await seedV2Project(sub);
+          const compose = (intentId, body = {}) =>
+            request(sub, projectId, intentId, 'POST', '/compose', {
+              body: JSON.stringify({ agentCli: 'kiro', ...body }),
+            });
+          const composeRows = (intentId) =>
+            [...procStore.values()].filter(
+              (row) => row.pk === `EXEC#${intentId}` && String(row.sk).startsWith('COMPOSE#'),
+            );
+          const composerCalls = () => agentcoreMock.commandCalls(InvokeAgentRuntimeCommand);
+
+          // The same request on a platform draft reaches the composer.
+          const platform = JSON.parse((await createIntent(sub, projectId)).body);
+          expect((await compose(platform.id)).statusCode).toBe(202);
+          expect(composeRows(platform.id)).toHaveLength(1);
+          expect(composerCalls()).toHaveLength(1);
+
+          const { id } = JSON.parse((await createNative(sub, projectId)).body);
+          const before = structuredClone(metaOf(id));
+          for (const body of [
+            {},
+            { instructions: 'Skip the design stages' },
+            { reportKey: `compose-reports/${id}/report.json` },
+            { mode: 'inflight' },
+          ]) {
+            const res = await compose(id, body);
+            expect(res.statusCode).toBe(409);
+            expect(JSON.parse(res.body).code).toBe('not_supported_for_native');
+          }
+          expect(metaOf(id)).toEqual(before);
+          expect(composeRows(id)).toHaveLength(0);
+          expect(composerCalls()).toHaveLength(1);
+        } finally {
+          delete process.env.AGENTCORE_RUNTIME_ARN;
+        }
       });
     });
 

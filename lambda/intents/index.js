@@ -4265,6 +4265,16 @@ const handleComposeIntent = async ({ event, body, projectId, intentId, sub, resp
   if (!meta || meta.projectId !== projectId) {
     return response(404, { error: 'Intent not found' });
   }
+  // A native intent has no stage plan, and a proposal could not be applied to
+  // it: `scope` and `composedGrid` are refused on a native draft. Refused here,
+  // whatever the flag says, so that no mode of this route reaches the composer
+  // and spends a model call (docs/development/native-execution-plan.md).
+  if (isNativeExecution(meta)) {
+    return response(409, {
+      error: 'Composing a workflow is not supported for a native intent',
+      code: 'not_supported_for_native',
+    });
+  }
   const data = body ? JSON.parse(body) : {};
   const reportKey = typeof data.reportKey === 'string' && data.reportKey ? data.reportKey : null;
   const mode = data.mode === 'inflight' ? 'inflight' : reportKey ? 'report' : 'front';
