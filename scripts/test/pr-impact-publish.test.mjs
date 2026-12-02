@@ -771,11 +771,12 @@ test('legacy recovery rejects mismatched, failed, expired, foreign and non-targe
   }
 });
 
-async function signalsArtifact(artifacts, attempt) {
+async function signalsArtifact(artifacts, attempt, warn = () => {}) {
   return reviewSignalsArtifact({
     repo: { owner: 'example', repo: 'project' },
     runId: 123,
     attempt,
+    warn,
     github: {
       rest: { actions: { listWorkflowRunArtifacts: 'artifacts' } },
       paginate: async (method, params) => {
@@ -842,6 +843,38 @@ test('expired and unrelated artifacts never select the review signals', async ()
     ),
     { name: 'review-signals-1', attempt: 1 },
   );
+});
+
+test('an expired newer artifact is reported before the older signals are published', async () => {
+  const warnings = [];
+  assert.deepEqual(
+    await signalsArtifact(
+      [artifact('review-signals-1'), artifact('review-signals-2', true)],
+      3,
+      (message) => warnings.push(message),
+    ),
+    { name: 'review-signals-1', attempt: 1 },
+  );
+  assert.deepEqual(warnings, [
+    'review-signals-2 has expired; publishing the review signals of attempt 1.',
+  ]);
+  warnings.length = 0;
+  await signalsArtifact([artifact('review-signals-1')], 2, (message) => warnings.push(message));
+  assert.deepEqual(warnings, []);
+});
+
+test('an older attempt of the same run cannot replace a newer published comment', async (t) => {
+  const f = await fixture(t);
+  f.metadata.runAttempt = 2;
+  await f.writeContext();
+  assert.equal((await publishReviewSignals({ ...f, attempt: 2 })).published, true);
+  const body = f.comments[0].body;
+  f.writes.length = 0;
+  f.metadata.runAttempt = 1;
+  await f.writeContext();
+  assert.equal((await publishReviewSignals({ ...f, attempt: 1 })).reason, 'older run');
+  assert.deepEqual(f.writes, []);
+  assert.equal(f.comments[0].body, body);
 });
 
 test('publishing fails when no review signals artifact is available', async () => {
