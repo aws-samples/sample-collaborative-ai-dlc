@@ -324,6 +324,9 @@ function buildBreadcrumbs(
   if (pathname === '/dashboard' || pathname === '/spaces') {
     return [{ label: 'Spaces' }];
   }
+  if (pathname === '/browse-spaces') {
+    return [{ label: 'Browse spaces' }];
+  }
 
   if (pathname === '/my-work') {
     return [{ label: 'My work' }];

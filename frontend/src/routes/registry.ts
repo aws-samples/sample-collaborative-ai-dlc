@@ -90,6 +90,10 @@ export const APP_ROUTES: readonly RouteEntry[] = [
     idleNext: () => idleCandidates('page').slice(0, 2),
   },
   {
+    path: '/browse-spaces',
+    page: pages.BrowseSpaces,
+  },
+  {
     path: '/account/settings',
     page: pages.AccountSettings,
     critical: () => [personalCredentialsQuery()],

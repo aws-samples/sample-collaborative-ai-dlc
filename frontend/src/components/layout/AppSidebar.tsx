@@ -5,6 +5,7 @@ import {
   ArrowUpDown,
   Blocks,
   ChevronDown,
+  Compass,
   Eye,
   Inbox,
   LayoutDashboard,
@@ -194,6 +195,7 @@ export function AppSidebar({ onCreateSpace, variant = 'inline' }: AppSidebarProp
     Boolean(error) || projects.some((entry) => entry.project.kind === 'v2' && entry.activityError);
 
   const isOnMyWork = location.pathname === '/my-work';
+  const isOnBrowseSpaces = location.pathname === '/browse-spaces';
   const isOnSpaces = location.pathname === '/dashboard' || location.pathname === '/spaces';
   // The space page itself (not an intent under it): its row's title then
   // folds the space instead of reloading the page the reader is on.
@@ -424,6 +426,12 @@ export function AppSidebar({ onCreateSpace, variant = 'inline' }: AppSidebarProp
       <div className="flex h-full w-full flex-col bg-sidebar text-sidebar-foreground">
         <nav aria-label="Primary" className="flex flex-col gap-0.5 px-3 pt-3 pb-0.5">
           <PrimaryLink to="/my-work" icon={Inbox} label="My work" current={isOnMyWork} />
+          <PrimaryLink
+            to="/browse-spaces"
+            icon={Compass}
+            label="Browse spaces"
+            current={isOnBrowseSpaces}
+          />
           {variant === 'drawer' && (
             <PrimaryLink
               to="/dashboard"

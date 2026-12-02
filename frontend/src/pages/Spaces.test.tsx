@@ -175,6 +175,13 @@ describe('Spaces — states', () => {
     expect(screen.queryByRole('button', { name: 'New space' })).not.toBeInTheDocument();
   });
 
+  it('offers Browse spaces from the empty state', () => {
+    renderSpaces();
+    expect(
+      screen.getByRole('link', { name: 'Or browse spaces you can ask to join' }),
+    ).toHaveAttribute('href', '/browse-spaces');
+  });
+
   it('shows skeleton rows while loading instead of flashing the empty state', () => {
     fixtures.loading = true;
     renderSpaces();

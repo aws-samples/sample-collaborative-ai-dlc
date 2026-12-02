@@ -27,7 +27,7 @@ On narrow screens the drawer offers **My work**, **Spaces**, and the intents tha
 
 ## Creating a space
 
-Choose **New space** on the Spaces dashboard or at the end of the sidebar's **Spaces** row. Enter a name, pick the code host (**GitHub**, **GitLab**, **Bitbucket**, **Azure Repos** or **AWS CodeCommit**), connect your account if prompted, and select the repository. CodeCommit needs no connection step: once a platform admin has set the CodeCommit connection, you pick repositories from the usual list; if it is not configured yet, you can still select it, but a note asks you to contact a platform admin and **Next** stays disabled. You can optionally enable the provider's issue tracker in the same step. See [Git and Tracker Integration](git-integration.md) for details on connections and auth modes.
+Choose **New space** on the Spaces dashboard or at the end of the sidebar's **Spaces** row. Enter a name and, optionally, a description of what the space is for (up to 500 characters), pick the code host (**GitHub**, **GitLab**, **Bitbucket**, **Azure Repos** or **AWS CodeCommit**), connect your account if prompted, and select the repository. CodeCommit needs no connection step: once a platform admin has set the CodeCommit connection, you pick repositories from the usual list; if it is not configured yet, you can still select it, but a note asks you to contact a platform admin and **Next** stays disabled. You can optionally enable the provider's issue tracker in the same step. See [Git and Tracker Integration](git-integration.md) for details on connections and auth modes.
 
 ## Roles and permissions
 
@@ -46,6 +46,9 @@ Every space has members with one of three roles, managed in **Space Settings →
 Non-members have no access to a space's intents, discussions, or real-time channels.
 Viewers see “You have view-only access to this space.” Editing and execution
 controls are disabled.
+
+An Owner can make a space [discoverable](#browse-spaces-and-access-requests) so
+other people can find it and ask to join.
 
 Existing space Admins become Owners during update. Space Owner and Platform Admin
 remain separate roles. Several Owners are allowed; removing or demoting an Owner
@@ -66,7 +69,8 @@ The first platform admin is bootstrapped via the CLI during [setup](../getting-s
 
 ### General
 
-- **Space Name** — rename the space.
+- **Space Name** and **Description** — rename the space and say what it is for (up to 500 characters). Spaces created before descriptions existed start with none.
+- **Discovery** — **Discoverable** lists the space, with its description, in [Browse spaces](#browse-spaces-and-access-requests). Off by default. Turning it off cancels any pending access requests.
 - **Runtime** — the space's execution profile. A badge shows the pinned workflow (default `aidlc-v2`). Settings:
   - **Park release (seconds)** — how long an agent session stays warm after parking on a human question before it is stopped (0–900, default 300). Lower values save compute; higher values make near-instant answers resume faster.
   - **Max parallel units** — concurrency cap for parallel construction lanes (0 = unbounded, limited only by the unit dependency graph).
@@ -84,6 +88,10 @@ edits for up to 30 more seconds. Reconnecting checks access again, including
 before syncing offline edits. Existing notification sessions expire within ten
 minutes. Re-adding someone does not restore their locally assigned roles or
 delegated integration access.
+
+Owners see an **Access requests** card above the member list while anyone is
+waiting. Pick the role (Member by default) and choose **Approve** to add the
+person, or **Decline**. Adding someone directly also settles their request.
 
 #### Business roles
 
@@ -169,6 +177,21 @@ for publication, selection, and snapshot behavior.
 ### Trackers
 
 - **Tracker bindings** — connect GitHub Issues, GitLab Issues, Azure Boards, or Jira Cloud to start intents from issues and work items. Azure Boards uses the delegated connection of a repository attached to the space. See [Binding a tracker to a space](git-integration.md#binding-a-tracker-to-a-space).
+
+## Browse spaces and access requests
+
+**Browse spaces** in the sidebar lists every discoverable space, for anyone
+signed in. Each entry shows the space's name, description and Owners' email
+addresses, and nothing else: its intents, workflows, knowledge and discussions
+stay members-only. Spaces you belong to are marked **Joined**.
+
+Choose **Request access** to ask the Owners to add you, with an optional
+message of up to 500 characters. They see your email address and message in
+**Space Settings → Members**. You can have one open request per space, and you
+can withdraw it while it is pending. If it is declined, you can ask again.
+
+With [notification events](notification-events.md) on, a request publishes
+`space.access.requested` and a decision publishes `space.access.decided`.
 
 ## Settings snapshots
 

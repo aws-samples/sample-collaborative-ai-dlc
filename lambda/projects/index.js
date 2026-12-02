@@ -60,6 +60,11 @@ import { getVal, projectTrackersFoldStep, mapBinding } from '../shared/trackers.
 import { normalizeCliModels, parseCliModels } from '../shared/cli-models.js';
 import { normalizeTierModels, parseTierModels } from '../shared/tier-models.js';
 import { createProcessStore } from '../shared/v2-process-store.js';
+import {
+  listDiscoverableSpaces,
+  normalizeDirectoryInput,
+  readDirectorySettings,
+} from './space-directory.js';
 import { deleteIntentCascade } from '../shared/intent-deletion.js';
 import {
   GatewayGrantRetirementError,
@@ -1572,6 +1577,7 @@ export const handler = async (event, context) => {
                   ),
                 }
               : {}),
+            ...readDirectorySettings(v),
           };
           return response(200, withLegacyTracker(project));
         }
@@ -1580,6 +1586,25 @@ export const handler = async (event, context) => {
         // Trackers fold into the same traversal so we don't fan out into N+1
         // per-project fetches.
         if (!userId) return response(401, { error: 'Unauthorized' });
+
+        // The space directory: discoverable spaces for any signed-in user.
+        if (event.queryStringParameters?.discoverable === '1') {
+          const spaces = await listDiscoverableSpaces({
+            g,
+            store: membershipStore,
+            userId,
+            onError: (failures) =>
+              logger.error('Discoverable spaces failed to load and were omitted', {
+                count: failures.length,
+                spaces: failures.map(({ spaceId, error }) => ({
+                  spaceId,
+                  error: error?.name,
+                  message: error?.message,
+                })),
+              }),
+          });
+          return response(200, spaces);
+        }
 
         const paged = event.queryStringParameters?.paged === '1';
         const projects = [];
@@ -1627,6 +1652,7 @@ export const handler = async (event, context) => {
                 trackers: trackerMaps.map(mapBinding),
                 repos,
                 ...readV2Settings(v),
+                ...readDirectorySettings(v),
               });
             }),
           );
@@ -1699,6 +1725,10 @@ export const handler = async (event, context) => {
 
         const primaryUrl = derivePrimaryRepo(inputRepos, '');
 
+        // Only the description is accepted at creation; spaces start private.
+        const createDirectory = normalizeDirectoryInput({ description: data.description });
+        if (!createDirectory.valid) return response(400, { error: createDirectory.error });
+        const description = createDirectory.value.description ?? '';
         const issueIntegrationEnabled = data.issueIntegrationEnabled === true;
         const cliModelsValidation = normalizeCliModels(data.cliModels);
         if (!cliModelsValidation.valid) {
@@ -1791,6 +1821,7 @@ export const handler = async (event, context) => {
           .property('tier_models', JSON.stringify(tierModels))
           .property('issue_integration_enabled', issueIntegrationEnabled ? 'true' : 'false')
           .property('kind', kind)
+          .property('description', description)
           .property('created_by', userId)
           .property('created_at', createdAt)
           .property('updated_at', createdAt)
@@ -1874,6 +1905,7 @@ export const handler = async (event, context) => {
         return response(201, {
           id,
           name: data.name,
+          description,
           gitProvider: data.gitProvider || 'github',
           gitRepo: primaryUrl,
           agentCli,
@@ -1931,6 +1963,9 @@ export const handler = async (event, context) => {
           }
           normalizedNativeMethodology = validation.value;
         }
+        // Validated before any write, so a bad value changes nothing.
+        const directory = normalizeDirectoryInput(data);
+        if (!directory.valid) return response(400, { error: directory.error });
         if (data.name) {
           await g
             .V()
@@ -2152,6 +2187,26 @@ export const handler = async (event, context) => {
             )
             .next();
         }
+        if (directory.value.description !== undefined) {
+          await g
+            .V()
+            .has('Project', 'id', projectId)
+            .property(cardinality.single, 'description', directory.value.description)
+            .next();
+        }
+        if (directory.value.discoverable !== undefined) {
+          await g
+            .V()
+            .has('Project', 'id', projectId)
+            .property(
+              cardinality.single,
+              'discoverable',
+              directory.value.discoverable ? 'true' : 'false',
+            )
+            .next();
+          // Hidden again: nobody can be waiting on a space they can no longer find.
+          if (!directory.value.discoverable) await membershipStore.deleteSpaceRequests(projectId);
+        }
         // Stamp updated_at on every successful settings change so lists can
         // sort by recency.
         const updatedAt = new Date().toISOString();
@@ -2163,6 +2218,7 @@ export const handler = async (event, context) => {
         return response(200, {
           id: projectId,
           ...data,
+          ...directory.value,
           updatedAt,
           ...(normalizedCliModels !== undefined ? { cliModels: normalizedCliModels } : {}),
           ...(normalizedTierModels !== undefined ? { tierModels: normalizedTierModels } : {}),

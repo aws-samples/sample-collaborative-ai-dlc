@@ -612,10 +612,15 @@ export default function Spaces() {
             title="No spaces yet"
             description="A space connects a repository to a workflow so your team can run intents on it."
             action={
-              <Button onClick={openCreate} className="gap-2">
-                <Plus className="h-4 w-4" />
-                Create your first space
-              </Button>
+              <>
+                <Button onClick={openCreate} className="gap-2">
+                  <Plus className="h-4 w-4" />
+                  Create your first space
+                </Button>
+                <Button variant="link" asChild>
+                  <Link to="/browse-spaces">Or browse spaces you can ask to join</Link>
+                </Button>
+              </>
             }
           />
         ) : filteredProjects.length === 0 ? (
