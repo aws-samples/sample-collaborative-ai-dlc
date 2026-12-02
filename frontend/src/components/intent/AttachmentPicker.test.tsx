@@ -31,7 +31,11 @@ it('keeps existing files removable at the upload limit and blocks changes while 
   expect(screen.getByRole('button', { name: 'Attach files' })).toBeDisabled();
   await userEvent.click(screen.getByRole('button', { name: 'Remove file-0.pdf' }));
   expect(onRemove).toHaveBeenCalledWith('0');
+  rerender(<AttachmentPicker {...props} busy />);
+  expect(screen.getByRole('progressbar')).not.toHaveAttribute('aria-valuenow');
   rerender(<AttachmentPicker {...props} busy progress={25} />);
   expect(screen.getByRole('button', { name: 'Remove file-0.pdf' })).toBeDisabled();
   expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '25');
+  rerender(<AttachmentPicker {...props} />);
+  expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
 });

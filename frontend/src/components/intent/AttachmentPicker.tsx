@@ -2,6 +2,7 @@ import { useRef, type ReactNode } from 'react';
 import { Paperclip, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
+import { AttachmentUploadProgress } from '@/components/AttachmentUploadProgress';
 import { ATTACHMENT_ACCEPT, MAX_ATTACHMENTS, formatAttachmentBytes } from '@/lib/attachment-policy';
 
 interface AttachmentItem {
@@ -73,22 +74,7 @@ export function AttachmentPicker({
           Attach files
         </Button>
       </div>
-      {(busy || progress !== null) && (
-        <div
-          className="h-1.5 overflow-hidden rounded bg-muted"
-          data-testid="attachment-progress"
-          role="progressbar"
-          aria-label="Attachment upload progress"
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={progress ?? undefined}
-        >
-          <div
-            className={`h-full bg-primary ${progress === null ? 'animate-pulse' : 'transition-all'}`}
-            style={{ width: `${progress ?? 100}%` }}
-          />
-        </div>
-      )}
+      {(busy || progress !== null) && <AttachmentUploadProgress value={progress} />}
       {error && (
         <p role="alert" className="text-xs text-destructive">
           {error}
