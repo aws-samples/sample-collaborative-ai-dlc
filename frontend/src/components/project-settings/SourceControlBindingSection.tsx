@@ -20,17 +20,13 @@ import {
 import { SettingsCard } from '@/components/settings/SettingsCard';
 import { GitConnectButton } from '@/components/GitConnectButton';
 import { useGitProviderStatus } from '@/hooks/useGitProviderStatus';
-import {
-  gitlabInstanceForRepo,
-  isOAuthGitProvider,
-  repoDisplayName,
-  type GitProvider,
-} from '@/services/gitProvider';
+import { isOAuthGitProvider, repoDisplayName, type GitProvider } from '@/services/gitProvider';
 import type { Project } from '@/services/projects';
 import {
   sourceControlService,
   SOURCE_CONTROL_AUTH_OPTIONS,
   defaultAuthTypeFor,
+  sourceControlConnections,
   type ProjectSourceControlStatus,
   type SourceControlAuthType,
   type SourceControlProviderSelection,
@@ -160,19 +156,13 @@ export function SourceControlBindingSection({ project, canEdit, onStatusChange }
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const connections = useMemo(() => {
-    const distinct = new Map<string, { provider: GitProvider; instance?: string; key: string }>();
-    for (const repo of project.repos ?? []) {
-      const provider = (repo.provider || project.gitProvider) as GitProvider;
-      const instance = provider === 'gitlab' ? gitlabInstanceForRepo(repo.url) : undefined;
-      const key = instance ? `${provider}:${instance}` : provider;
-      distinct.set(key, { provider, instance, key });
-    }
-    return [...distinct.values()];
-  }, [project.gitProvider, project.repos]);
+  const connections = useMemo(
+    () => sourceControlConnections(project.repos, project.gitProvider),
+    [project.gitProvider, project.repos],
+  );
   const repositoryKey = (project.repos ?? [])
     .map((repo) => `${repo.provider}:${repo.url}`)
-    .sort()
+    .toSorted()
     .join('|');
 
   const load = async () => {

@@ -16,6 +16,8 @@ locals {
     projects        = aws_iam_role.neptune_artifacts.id
     discussions     = aws_iam_role.discussions.id
     v2_orchestrator = aws_iam_role.v2_orchestrator.id
+    # Space access requests (space.access.requested, space.access.decided).
+    users = aws_iam_role.users.id
   } : {}
 
   partition            = data.aws_partition.current.partition
@@ -796,6 +798,14 @@ resource "aws_iam_role_policy" "neptune_artifacts" {
         Effect   = "Allow"
         Action   = ["ssm:GetParameter"]
         Resource = ["arn:${local.partition}:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:parameter/${var.project_name}/${var.environment}/disabled-clis"]
+      },
+      # Native-execution flag (shared/native-execution.js): reported on the
+      # space detail response so the browser can offer the native engine. The
+      # parameter is not managed here; unset means the feature is off.
+      {
+        Effect   = "Allow"
+        Action   = ["ssm:GetParameter"]
+        Resource = ["arn:${local.partition}:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:parameter/${var.project_name}/${var.environment}/native-execution"]
       },
       # Project teardown deletes the two Space credential SecureStrings. Keep
       # this delete-only so the Projects Lambda cannot read or rotate values.
@@ -1701,7 +1711,9 @@ module "projects_lambda" {
 }
 
 locals {
-  users_environment = {
+  # The notification settings count toward the 4 KB environment check in
+  # membership.tf.
+  users_environment = merge({
     AWS_SDK_UA_APP_ID             = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME       = local.powertools_service_name
     POWERTOOLS_LOG_LEVEL          = var.powertools_log_level
@@ -1716,7 +1728,7 @@ locals {
     ENVIRONMENT                   = var.environment
     CORS_ALLOWED_ORIGINS          = var.cors_allowed_origins
     SSO_ROLE_CONFIG               = var.sso_role_config
-  }
+  }, local.notification_event_env)
 }
 
 # Users Lambda
@@ -3373,6 +3385,10 @@ resource "aws_iam_role_policy" "intents" {
           # Platform stage-skipping toggle (effective value — project override
           # over this — snapshotted onto the execution META at intent create).
           "arn:${local.partition}:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:parameter/${var.project_name}/${var.environment}/stage-skipping",
+          # Native-execution flag (shared/native-execution.js): read when an
+          # intent is created with engine "native". The parameter is not
+          # managed here; a deployment that never set it has the feature off.
+          "arn:${local.partition}:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:parameter/${var.project_name}/${var.environment}/native-execution",
           # Platform default for project PR delivery inheritance.
           "arn:${local.partition}:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:parameter/${var.project_name}/${var.environment}/pr-strategy",
           # Platform default for project lane sync inheritance.

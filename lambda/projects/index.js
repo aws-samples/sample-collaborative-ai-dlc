@@ -20,6 +20,12 @@ import {
   defaultAgentCli,
   readDisabledClis,
 } from '../shared/agent-cli-availability.js';
+import { readNativeExecution } from '../shared/native-execution.js';
+import {
+  describeNativeMethodology,
+  normalizeNativeMethodology,
+  parseStoredNativeMethodology,
+} from '../shared/native-methodology.js';
 import { SecretsManagerClient } from '@aws-sdk/client-secrets-manager';
 import { LambdaClient } from '@aws-sdk/client-lambda';
 import { BedrockAgentCoreClient } from '@aws-sdk/client-bedrock-agentcore';
@@ -54,6 +60,11 @@ import { getVal, projectTrackersFoldStep, mapBinding } from '../shared/trackers.
 import { normalizeCliModels, parseCliModels } from '../shared/cli-models.js';
 import { normalizeTierModels, parseTierModels } from '../shared/tier-models.js';
 import { createProcessStore } from '../shared/v2-process-store.js';
+import {
+  listDiscoverableSpaces,
+  normalizeDirectoryInput,
+  readDirectorySettings,
+} from './space-directory.js';
 import { deleteIntentCascade } from '../shared/intent-deletion.js';
 import {
   GatewayGrantRetirementError,
@@ -844,6 +855,44 @@ const handleProjectCustomMcpServers = async (
 // project mcp-secrets bag is derived. Empty string when unconfigured.
 const mcpSecretsPrefix = () => process.env.MCP_SECRETS_SSM_PREFIX || '';
 
+// The methodology setting a space stored (shared/native-methodology.js), or
+// null when it set nothing. A stored value that no longer passes the rules is
+// shown as the default and logged; what is logged is the fact, never the value.
+const storedNativeMethodology = (v, projectId) => {
+  const { value, invalid } = parseStoredNativeMethodology(getVal(v, 'native_methodology'));
+  if (invalid) {
+    logger.warn('stored native methodology does not pass the rules; reporting the default', {
+      projectId,
+      code: 'native_methodology_setting_invalid',
+    });
+  }
+  return value;
+};
+
+// The platform's native-execution flag, for the space detail response. Every
+// open space page polls that response to refresh its permissions, so the flag
+// is read from SSM at most once per minute per warm container; a switch of the
+// flag reaches the browser within that minute. The value only tells the browser
+// what to offer. The gate is the intents Lambda, which reads the flag uncached
+// whenever a native intent is created.
+const NATIVE_EXECUTION_TTL_MS = 60_000;
+let cachedNativeExecution = null; // { value, expiresAt }
+const fetchNativeExecution = async () => {
+  if (cachedNativeExecution && Date.now() < cachedNativeExecution.expiresAt) {
+    return cachedNativeExecution.value;
+  }
+  const value = await readNativeExecution(ssm, process.env.AGENT_SETTINGS_SSM_PREFIX || '', {
+    onError: (error) =>
+      logger.warn('native-execution flag could not be read; reporting it as disabled', {
+        error: error?.name,
+      }),
+  });
+  // A failed read is cached as well, so a persistent failure costs one read and
+  // one warning per minute instead of one per poll.
+  cachedNativeExecution = { value, expiresAt: Date.now() + NATIVE_EXECUTION_TTL_MS };
+  return value;
+};
+
 // Read the Admin GLOBAL custom MCP config from SSM as a parsed object (refs-only).
 // The global config is written by the agents lambda under AGENT_SETTINGS_SSM_PREFIX.
 // Best-effort: any failure yields {}.
@@ -1504,6 +1553,7 @@ export const handler = async (event, context) => {
           if (spacePermissions(role).write)
             await ensureLegacyRepoMigrated(g, projectId, legacyGitRepo);
           const repos = await fetchRepos(g, projectId);
+          const v2Settings = readV2Settings(v);
           const project = {
             id: getVal(v, 'id') || projectId,
             name: getVal(v, 'name'),
@@ -1520,7 +1570,24 @@ export const handler = async (event, context) => {
             permissions: spacePermissions(role),
             trackers: trackerMaps.map(mapBinding),
             repos,
-            ...readV2Settings(v),
+            ...v2Settings,
+            // The platform's native-execution flag ('enabled' | 'disabled'), so
+            // the browser can offer the native engine. A platform setting, not
+            // a space setting: reported on this single-space response only, and
+            // only for a v2 space, the kind that holds intents.
+            // `nativeMethodology` is the space setting that names the
+            // methodology of the space's native intents and holds its settings
+            // (shared/native-methodology.js). It is reported whatever the flag
+            // says, with the default filled in when the space set nothing.
+            ...(v2Settings.kind === 'v2'
+              ? {
+                  nativeExecution: await fetchNativeExecution(),
+                  nativeMethodology: describeNativeMethodology(
+                    storedNativeMethodology(v, projectId),
+                  ),
+                }
+              : {}),
+            ...readDirectorySettings(v),
           };
           return response(200, withLegacyTracker(project));
         }
@@ -1529,6 +1596,25 @@ export const handler = async (event, context) => {
         // Trackers fold into the same traversal so we don't fan out into N+1
         // per-project fetches.
         if (!userId) return response(401, { error: 'Unauthorized' });
+
+        // The space directory: discoverable spaces for any signed-in user.
+        if (event.queryStringParameters?.discoverable === '1') {
+          const spaces = await listDiscoverableSpaces({
+            g,
+            store: membershipStore,
+            userId,
+            onError: (failures) =>
+              logger.error('Discoverable spaces failed to load and were omitted', {
+                count: failures.length,
+                spaces: failures.map(({ spaceId, error }) => ({
+                  spaceId,
+                  error: error?.name,
+                  message: error?.message,
+                })),
+              }),
+          });
+          return response(200, spaces);
+        }
 
         const paged = event.queryStringParameters?.paged === '1';
         const projects = [];
@@ -1576,6 +1662,7 @@ export const handler = async (event, context) => {
                 trackers: trackerMaps.map(mapBinding),
                 repos,
                 ...readV2Settings(v),
+                ...readDirectorySettings(v),
               });
             }),
           );
@@ -1649,6 +1736,10 @@ export const handler = async (event, context) => {
 
         const primaryUrl = derivePrimaryRepo(inputRepos, '');
 
+        // Only the description is accepted at creation; spaces start private.
+        const createDirectory = normalizeDirectoryInput({ description: data.description });
+        if (!createDirectory.valid) return response(400, { error: createDirectory.error });
+        const description = createDirectory.value.description ?? '';
         const issueIntegrationEnabled = data.issueIntegrationEnabled === true;
         const cliModelsValidation = normalizeCliModels(data.cliModels);
         if (!cliModelsValidation.valid) {
@@ -1741,6 +1832,7 @@ export const handler = async (event, context) => {
           .property('tier_models', JSON.stringify(tierModels))
           .property('issue_integration_enabled', issueIntegrationEnabled ? 'true' : 'false')
           .property('kind', kind)
+          .property('description', description)
           .property('created_by', userId)
           .property('created_at', createdAt)
           .property('updated_at', createdAt)
@@ -1824,6 +1916,7 @@ export const handler = async (event, context) => {
         return response(201, {
           id,
           name: data.name,
+          description,
           gitProvider: data.gitProvider || 'github',
           gitRepo: primaryUrl,
           agentCli,
@@ -1864,6 +1957,26 @@ export const handler = async (event, context) => {
         }
 
         const data = JSON.parse(body);
+        // The methodology of the space's native intents and its settings
+        // (shared/native-methodology.js). Checked before the first write
+        // below, so a refused setting changes nothing. Saving contacts no
+        // repository.
+        let normalizedNativeMethodology;
+        const nativeMethodologySet = data.nativeMethodology !== undefined;
+        if (nativeMethodologySet) {
+          const validation = normalizeNativeMethodology(data.nativeMethodology);
+          if (!validation.valid) {
+            return response(400, {
+              error: 'Invalid nativeMethodology configuration',
+              code: 'native_methodology_setting_invalid',
+              issues: validation.issues,
+            });
+          }
+          normalizedNativeMethodology = validation.value;
+        }
+        // Validated before any write, so a bad value changes nothing.
+        const directory = normalizeDirectoryInput(data);
+        if (!directory.valid) return response(400, { error: directory.error });
         // A gitRepo that is not yet attached becomes a new Repository vertex
         // (ensureLegacyRepoMigrated, here and on the next read), so it counts
         // against the space limit. Check before any write; setting an attached
@@ -2088,6 +2201,38 @@ export const handler = async (event, context) => {
             )
             .next();
         }
+        // Stored as JSON; '' when the space is back on the default.
+        if (nativeMethodologySet) {
+          await g
+            .V()
+            .has('Project', 'id', projectId)
+            .property(
+              cardinality.single,
+              'native_methodology',
+              normalizedNativeMethodology ? JSON.stringify(normalizedNativeMethodology) : '',
+            )
+            .next();
+        }
+        if (directory.value.description !== undefined) {
+          await g
+            .V()
+            .has('Project', 'id', projectId)
+            .property(cardinality.single, 'description', directory.value.description)
+            .next();
+        }
+        if (directory.value.discoverable !== undefined) {
+          await g
+            .V()
+            .has('Project', 'id', projectId)
+            .property(
+              cardinality.single,
+              'discoverable',
+              directory.value.discoverable ? 'true' : 'false',
+            )
+            .next();
+          // Hidden again: nobody can be waiting on a space they can no longer find.
+          if (!directory.value.discoverable) await membershipStore.deleteSpaceRequests(projectId);
+        }
         // Stamp updated_at on every successful settings change so lists can
         // sort by recency.
         const updatedAt = new Date().toISOString();
@@ -2099,6 +2244,7 @@ export const handler = async (event, context) => {
         return response(200, {
           id: projectId,
           ...data,
+          ...directory.value,
           updatedAt,
           ...(normalizedCliModels !== undefined ? { cliModels: normalizedCliModels } : {}),
           ...(normalizedTierModels !== undefined ? { tierModels: normalizedTierModels } : {}),
@@ -2117,6 +2263,9 @@ export const handler = async (event, context) => {
             : {}),
           ...(normalizedLaneSyncPolicy !== undefined
             ? { laneSyncPolicy: normalizedLaneSyncPolicy }
+            : {}),
+          ...(nativeMethodologySet
+            ? { nativeMethodology: describeNativeMethodology(normalizedNativeMethodology) }
             : {}),
         });
       }

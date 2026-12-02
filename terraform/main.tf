@@ -117,11 +117,12 @@ locals {
   # already-loaded bundles, and leaves operators a working entry point when
   # custom DNS is misconfigured. The canonical origin is first because
   # lambda/shared/response.js falls back to the first entry for unknown origins.
+  # The Vite dev origin is listed only while cors_allow_localhost is true.
   cors_origin_list = distinct(concat(
     ["https://${local.app_domain}"],
     [for a in local.app_aliases : "https://${a}"],
     ["https://${module.frontend.cloudfront_domain_name}"],
-    ["http://localhost:5173"],
+    var.cors_allow_localhost ? ["http://localhost:5173"] : [],
   ))
   cors_allowed_origins = join(",", local.cors_origin_list)
 
@@ -883,6 +884,8 @@ module "agentcore" {
   enable_engine_data  = var.enable_engine_data
   # With enable_engine_data, also strips the runtime role's direct data access.
   enforce_runtime_grants = var.enforce_runtime_grants
+
+  enable_native_workspace_storage = var.enable_native_workspace_storage
 
   mcp_gateway_custom_targets = var.mcp_gateway_custom_targets
   runtime_mcp_credentials    = var.runtime_mcp_credentials
