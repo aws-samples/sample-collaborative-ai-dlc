@@ -530,6 +530,26 @@ test('a rerun that failed again names its own attempt, not an earlier one', asyn
   );
 });
 
+test('only a record with the same start and end times counts as a copy', async () => {
+  const original = job('report', 1);
+  for (const [name, latest, expected] of [
+    [
+      'never started',
+      { ...job('report', 2, null), started_at: null, completed_at: null },
+      'pr-quality-2',
+    ],
+    ['real rerun', job('report', 2), 'pr-quality-2'],
+    [
+      'same start, other end',
+      { ...copy(original, 2), completed_at: '2026-12-02T10:09:00Z' },
+      'pr-quality-2',
+    ],
+    ['copy', copy(original, 2), 'pr-quality-1'],
+  ]) {
+    assert.equal((await selectArtifacts([original, latest], 2)).report, expected, name);
+  }
+});
+
 test('failed producer rerun never falls back to an older artifact', async () => {
   assert.deepEqual(
     await selectArtifacts([
