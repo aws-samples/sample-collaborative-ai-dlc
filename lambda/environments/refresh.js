@@ -7,14 +7,17 @@
 // (`SETTINGS#ENVIRONMENTS / REFRESH`), so changing it needs no deployment. Each
 // tick, in order:
 //
-//   1. with the "no new findings" publish mode, accepts the findings of a
-//      refresh revision in review when every Critical and High finding is
-//      already in the environment's published revision; then publishes READY
-//      refresh revisions, and a core update a deployment staged for Standard,
-//      when a publish mode is set (an administrator's acceptance is never
-//      published here); then announces, once, each refresh revision still
-//      waiting for review as an `environment.review_needed` notification
-//      event, with the findings its published revision does not have;
+//   1. records a core update a deployment staged as a run of its own (trigger
+//      `deployment`), reading its image scan again until it has finished; it
+//      then takes the steps below like any revision the refresh created. With
+//      the "no new findings" publish mode, accepts the findings of a refresh
+//      revision in review when every Critical and High finding is already in
+//      the environment's published revision; then publishes READY refresh
+//      revisions when a publish mode is set (an administrator's acceptance is
+//      never published here); then announces, once, each refresh revision
+//      still waiting for review as an `environment.review_needed`
+//      notification event, with the findings its published revision does not
+//      have;
 //   2. rebuilds environments whose base published a newer revision, when
 //      "rebuild dependents" is on and saved, and the environment has Auto
 //      rebuild on; an environment that cannot be built is tried once per base
@@ -50,14 +53,17 @@ export const DEFAULT_REFRESH_SETTINGS = Object.freeze({
   publishMode: 'off',
 });
 
-// Revisions the refresh creates.
-const REFRESH_REASONS = new Set(['os-patch', 'latest-base']);
-// A deployment's new core image, staged as a READY Standard revision
-// (store.stageCoreRevision). While the refresh is enabled it follows the same
-// publish mode as a refresh revision, judged on its image scan, and its
-// dependents are then rebuilt as for any Standard publish. With the refresh
-// disabled, publishing it stays an administrator decision.
+// Revisions the refresh acts on: the ones its runs create (os-patch,
+// latest-base), and a deployment's new core image, which store.stageCoreRevision
+// stages as a READY Standard revision (core-update). While the refresh is
+// enabled a core update is one more trigger: from the revision on it takes the
+// same steps as a run's revision (scan gate, known-findings acceptance, the
+// review announcement, the publish mode, dependents' rebuilds and a run record
+// on the Refresh card). It is never built, so the scan gate is applied to its
+// image scan here rather than by a build. With the refresh disabled, publishing
+// it stays an administrator decision.
 const CORE_UPDATE_REASON = 'core-update';
+const REFRESH_REASONS = new Set(['os-patch', 'latest-base', CORE_UPDATE_REASON]);
 const REFRESH_ACTOR = 'platform';
 const TIME_PATTERN = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
@@ -238,8 +244,9 @@ export const newGatedFindings = (scan, baseline) => {
 
 // A finished scan with no Critical or High finding: what a built revision
 // needs to reach READY without a security decision.
+const finishedScan = (scan) => Boolean(scan) && ['COMPLETE', 'ACTIVE'].includes(scan.status);
 const cleanScan = (scan) => {
-  if (!scan || !['COMPLETE', 'ACTIVE'].includes(scan.status) || scan.incomplete) return false;
+  if (!finishedScan(scan) || scan.incomplete) return false;
   const counts = scan.severityCounts ?? {};
   return Number(counts.CRITICAL ?? 0) + Number(counts.HIGH ?? 0) === 0;
 };
@@ -273,9 +280,9 @@ export const createRefresher = ({
   ids = randomUUID,
 }) => {
   // Whether the refresh may replace the environment's current revision: its
-  // published one, or a failed revision of the refresh's own. A staged core
-  // update is not replaced: the publish step decides it as it does a refresh
-  // revision, and until then Standard is busy.
+  // published one, or a failed revision of the refresh's own. A refresh
+  // revision waiting for review or a publish (a staged core update included)
+  // is not replaced: Standard, or the environment, is busy until it is decided.
   const idle = async (environment) => {
     if (!environment?.currentRevisionId || environment.status === 'RETIRED') return false;
     if (environment.currentRevisionId === environment.publishedRevisionId) return true;
@@ -332,15 +339,82 @@ export const createRefresher = ({
   const isRefreshRevision = (revision) =>
     revision.createdBy === REFRESH_ACTOR && REFRESH_REASONS.has(revision.reason);
 
-  const isStagedCoreUpdate = (revision) =>
-    revision.environmentId === 'standard' &&
-    revision.createdBy === REFRESH_ACTOR &&
-    revision.reason === CORE_UPDATE_REASON;
+  const isCoreUpdate = (revision) => revision.reason === CORE_UPDATE_REASON;
+
+  // The scan gate (status.js) holds a built revision in SECURITY_REVIEW when its
+  // finished scan has a Critical or High finding, or was cut short. A staged
+  // core update is never built, so it stays READY and the same gate is applied
+  // to its image scan.
+  const awaitsReview = (revision) =>
+    revision.status === 'SECURITY_REVIEW' ||
+    (isCoreUpdate(revision) &&
+      finishedScan(revision.scanFindings) &&
+      !cleanScan(revision.scanFindings));
+
+  // Refresh revisions held at the scan gate with no decision yet.
+  const inReview = async () =>
+    [
+      ...(await store.listRevisionsByStatus('SECURITY_REVIEW')),
+      ...(await store.listRevisionsByStatus('READY')),
+    ].filter(
+      (revision) =>
+        isRefreshRevision(revision) &&
+        awaitsReview(revision) &&
+        !revision.securityFindingsAcceptedAt,
+    );
+
+  // A staged core update can be staged before its image scan finishes. It is
+  // read again on each tick until it has finished, as a build waits in
+  // SCANNING; the service otherwise reads it only when it starts.
+  const readPendingCoreScans = async () => {
+    for (const revision of await store.listRevisionsByStatus('READY')) {
+      if (!isRefreshRevision(revision) || !isCoreUpdate(revision)) continue;
+      if (finishedScan(revision.scanFindings)) continue;
+      try {
+        await rescanCoreUpdate();
+      } catch (error) {
+        logger.warn('Managed environment refresh could not read the core image scan', {
+          revisionId: revision.revisionId,
+          error: error?.message,
+        });
+      }
+    }
+  };
+
+  // A run record for a core update a deployment staged, as a scheduled run or
+  // Run now records the revisions it started. Recorded once, while it is
+  // Standard's unpublished current revision, and only when no later run was.
+  const recordDeployment = async (lastRun) => {
+    const standard = await store.getEnvironment('standard');
+    if (!standard?.currentRevisionId) return null;
+    if (standard.currentRevisionId === standard.publishedRevisionId) return null;
+    const revision = await store.getRevision('standard', standard.currentRevisionId);
+    if (!revision || !isRefreshRevision(revision) || !isCoreUpdate(revision)) return null;
+    if (lastRun) {
+      if (lastRun.started?.some((entry) => entry.revisionId === revision.revisionId)) return null;
+      if (!revision.createdAt || !(revision.createdAt > lastRun.startedAt)) return null;
+    }
+    const stagedAt = revision.createdAt ?? now().toISOString();
+    const run = {
+      runId: ids(),
+      trigger: 'deployment',
+      requestedBy: REFRESH_ACTOR,
+      startedAt: stagedAt,
+      completedAt: stagedAt,
+      started: [
+        { environmentId: 'standard', revisionId: revision.revisionId, reason: revision.reason },
+      ],
+      skipped: [],
+    };
+    await store.recordRefreshRun(run);
+    return run;
+  };
 
   // A refresh revision in review whose Critical and High findings are all in
   // the environment's published revision: accepted as the platform, recording
-  // the revision it was compared with. The status poll then continues it to
-  // runtime validation, as for an administrator's acceptance.
+  // the revision it was compared with. The status poll then continues a built
+  // revision to runtime validation, as for an administrator's acceptance; a
+  // staged core update is already READY for the publish step.
   const acceptIfKnown = async (revision) => {
     const environment = await store.getEnvironment(revision.environmentId);
     if (!environment || environment.status === 'RETIRED') return null;
@@ -364,7 +438,7 @@ export const createRefresher = ({
             baselineRevisionId: environment.publishedRevisionId,
           },
         },
-        { fromStatus: 'SECURITY_REVIEW' },
+        { fromStatus: revision.status },
       );
     } catch (error) {
       if (error?.name === 'ConditionalCheckFailedException') return null;
@@ -379,8 +453,7 @@ export const createRefresher = ({
 
   const acceptKnownFindings = async () => {
     const accepted = [];
-    for (const revision of await store.listRevisionsByStatus('SECURITY_REVIEW')) {
-      if (!isRefreshRevision(revision) || revision.securityFindingsAcceptedAt) continue;
+    for (const revision of await inReview()) {
       try {
         const result = await acceptIfKnown(revision);
         if (result) accepted.push(result);
@@ -402,8 +475,7 @@ export const createRefresher = ({
   const NOTIFIED_FINDINGS = 20;
   const notifyReviewNeeded = async (mode) => {
     const notified = [];
-    for (const revision of await store.listRevisionsByStatus('SECURITY_REVIEW')) {
-      if (!isRefreshRevision(revision) || revision.securityFindingsAcceptedAt) continue;
+    for (const revision of await inReview()) {
       if (revision.reviewNotifiedAt) continue;
       try {
         const environment = await store.getEnvironment(revision.environmentId);
@@ -439,7 +511,7 @@ export const createRefresher = ({
           environment.environmentId,
           revision.revisionId,
           { reviewNotifiedAt: now().toISOString() },
-          { fromStatus: 'SECURITY_REVIEW' },
+          { fromStatus: revision.status },
         );
         notified.push({
           environmentId: environment.environmentId,
@@ -457,11 +529,14 @@ export const createRefresher = ({
     return notified;
   };
 
-  // A refresh revision may be published when it needed no security decision,
-  // or (known-findings mode) when the platform accepted its findings against
-  // the revision still published.
+  // A refresh revision may be published when it passed the scan gate with no
+  // security decision, or (known-findings mode) when the platform accepted its
+  // findings against the revision still published. A built revision passed the
+  // gate to reach READY; a staged core update passes it on a clean image scan.
   const publishable = (revision, environment, mode) => {
-    if (!revision.securityFindingsAcceptedAt) return true;
+    if (!revision.securityFindingsAcceptedAt) {
+      return !isCoreUpdate(revision) || cleanScan(revision.scanFindings);
+    }
     return (
       mode === 'known-findings' &&
       revision.securityFindingsAcceptedBy === REFRESH_ACTOR &&
@@ -470,66 +545,16 @@ export const createRefresher = ({
     );
   };
 
-  // A staged core update has no build, so no security gate: its image scan
-  // decides it here instead. Clean, or (known-findings) no Critical or High
-  // finding that is not in Standard's published revision, recorded as the
-  // platform's acceptance. Returns the revision to publish, or null while the
-  // scan is missing, partial or has a new finding: it then waits, for a later
-  // tick or an administrator.
-  const publishableCoreUpdate = async (revision, environment, mode) => {
-    let current = revision;
-    if (!current.scanFindings) {
-      try {
-        const rescanned = await rescanCoreUpdate();
-        if (rescanned?.revisionId === revision.revisionId) current = rescanned;
-      } catch (error) {
-        logger.warn('Managed environment refresh could not read the core image scan', {
-          revisionId: revision.revisionId,
-          error: error?.message,
-        });
-      }
-    }
-    if (cleanScan(current.scanFindings)) return current;
-    if (mode !== 'known-findings' || !environment.publishedRevisionId) return null;
-    const baseline = await store.getRevision(
-      environment.environmentId,
-      environment.publishedRevisionId,
-    );
-    const added = newGatedFindings(current.scanFindings, baseline?.scanFindings);
-    if (added === null || added.length > 0) return null;
-    return store.updateRevision(
-      environment.environmentId,
-      revision.revisionId,
-      {
-        securityFindingsAcceptedAt: now().toISOString(),
-        securityFindingsAcceptedBy: REFRESH_ACTOR,
-        securityFindingsAcceptance: {
-          basis: 'known-findings',
-          baselineRevisionId: environment.publishedRevisionId,
-        },
-      },
-      { fromStatus: 'READY' },
-    );
-  };
-
   const publishClean = async (mode = 'clean') => {
     const published = [];
     for (const revision of await store.listRevisionsByStatus('READY')) {
-      const coreUpdate = isStagedCoreUpdate(revision);
-      if (!coreUpdate && !isRefreshRevision(revision)) continue;
+      if (!isRefreshRevision(revision)) continue;
       const environment = await store.getEnvironment(revision.environmentId);
       if (!environment || environment.status === 'RETIRED') continue;
       if (environment.currentRevisionId !== revision.revisionId) continue;
+      if (!publishable(revision, environment, mode)) continue;
       try {
-        const target = coreUpdate
-          ? await publishableCoreUpdate(revision, environment, mode)
-          : publishable(revision, environment, mode) && revision;
-        if (!target) continue;
-        await store.publishRevision({
-          environment,
-          revision: target,
-          actor: REFRESH_ACTOR,
-        });
+        await store.publishRevision({ environment, revision, actor: REFRESH_ACTOR });
       } catch (error) {
         if (!isPublishConflict(error)) throw error;
         logger.info('Managed environment refresh skipped a revision another change published', {
@@ -543,7 +568,7 @@ export const createRefresher = ({
       published.push({
         environmentId: environment.environmentId,
         revisionId: revision.revisionId,
-        ...(coreUpdate ? { reason: CORE_UPDATE_REASON } : {}),
+        reason: revision.reason,
       });
     }
     return published;
@@ -704,6 +729,10 @@ export const createRefresher = ({
       rebuildDependents: Boolean(item?.updatedAt) && view.rebuildDependents,
     };
     const mode = settings.publishMode;
+    // A deployment's core update is a trigger like a due run: recorded, then
+    // taken through the same steps as the revisions a run starts.
+    await readPendingCoreScans();
+    const deployment = await recordDeployment(view.lastRun);
     const accepted = mode === 'known-findings' ? await acceptKnownFindings() : [];
     const published = mode !== 'off' ? await publishClean(mode) : [];
     const reviewNotified = await notifyReviewNeeded(mode);
@@ -728,7 +757,7 @@ export const createRefresher = ({
           settings,
         });
     }
-    return { accepted, reviewNotified, published, followed, run };
+    return { deployment, accepted, reviewNotified, published, followed, run };
   };
 
   return { tick, runNow, acceptKnownFindings, publishClean, followBases };

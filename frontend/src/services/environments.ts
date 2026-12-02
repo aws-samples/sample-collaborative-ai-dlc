@@ -364,7 +364,8 @@ export interface RefreshRunEntry {
 
 export interface RefreshRun {
   runId: string;
-  trigger: 'schedule' | 'manual';
+  // deployment: a core update a deployment staged for Standard.
+  trigger: 'schedule' | 'manual' | 'deployment';
   requestedBy: string;
   startedAt: string;
   completedAt?: string;

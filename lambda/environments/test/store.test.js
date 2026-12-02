@@ -199,6 +199,70 @@ describe('environment registry store', () => {
     expect(staged.recipe).not.toHaveProperty('osUpdates');
   });
 
+  it('withdraws the platform acceptance of a staged core update when its scan changes', async () => {
+    const digest = `sha256:${'b'.repeat(64)}`;
+    const revisionId = `core-1-${'b'.repeat(12)}`;
+    const acceptance = {
+      securityFindingsAcceptedAt: '2026-11-20T00:00:00.000Z',
+      securityFindingsAcceptedBy: 'platform',
+      securityFindingsAcceptance: { basis: 'known-findings', baselineRevisionId: 'core-0' },
+    };
+    const items = new Map([
+      [
+        'ENV#standard|META',
+        {
+          pk: 'ENV#standard',
+          sk: 'META',
+          environmentId: 'standard',
+          currentRevisionId: revisionId,
+          publishedRevisionId: 'core-0',
+          status: 'UPDATE_AVAILABLE',
+        },
+      ],
+      [
+        'ENV#standard|REV#core-0',
+        {
+          pk: 'ENV#standard',
+          sk: 'REV#core-0',
+          environmentId: 'standard',
+          revisionId: 'core-0',
+          status: 'PUBLISHED',
+          imageDigest: `sha256:${'a'.repeat(64)}`,
+        },
+      ],
+      [
+        `ENV#standard|REV#${revisionId}`,
+        {
+          pk: 'ENV#standard',
+          sk: `REV#${revisionId}`,
+          environmentId: 'standard',
+          revisionId,
+          status: 'READY',
+          reason: 'core-update',
+          createdBy: 'platform',
+          scanFindings: { status: 'ACTIVE', severityCounts: { HIGH: 1 }, findings: [] },
+          ...acceptance,
+        },
+      ],
+    ]);
+    const store = createEnvironmentStore({ ddb: createDdb(items), tableName: 'registry' });
+
+    const rescanned = await store.stageCoreRevision({
+      coreImageUri: 'core-repository',
+      coreImageDigest: digest,
+      coreRuntimeArn: 'arn:aws:bedrock-agentcore:eu-west-1:123:runtime/core',
+      coreScanFindings: { status: 'ACTIVE', severityCounts: { HIGH: 2 }, findings: [] },
+    });
+
+    // The refresh judges the new scan again before it publishes.
+    expect(rescanned).toMatchObject({
+      scanFindings: { severityCounts: { HIGH: 2 } },
+      securityFindingsAcceptedAt: null,
+      securityFindingsAcceptedBy: null,
+      securityFindingsAcceptance: null,
+    });
+  });
+
   it('records the core image scan on Standard revisions and follows rescans', async () => {
     const digest = `sha256:${'a'.repeat(64)}`;
     const newDigest = `sha256:${'b'.repeat(64)}`;

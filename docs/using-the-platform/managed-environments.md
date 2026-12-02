@@ -984,15 +984,19 @@ With [notification events](notification-events.md) on, a refresh revision that
 waits for review is announced once as `environment.review_needed`, with the
 findings its published revision does not have.
 
-A core update that a deployment stages for Standard follows the same settings
-while the refresh is enabled. With a publish mode set, the next check publishes
-it when its image scan is clean (**When clean**) or has no Critical or High
-finding that is not in Standard's published revision (**When no new findings**,
-recorded as `platform`), then rebuilds Standard's dependents if **Rebuild
-dependents** is on. Until its scan is available, or while it has findings that
-need a decision, it waits for an administrator and the refresh does not patch
-Standard. With **Publish automatically** set to **Never**, or the refresh
-disabled, an administrator publishes it as before.
+While the refresh is enabled, a core update that a deployment stages for
+Standard is one more trigger: after it is staged it is treated as a revision a
+run created. The card shows it as the last run, with the trigger `deployment`.
+It is never built, so the scan gate is applied to the core image's scan: clean,
+it is published as **When clean** allows; with Critical or High findings, or an
+incomplete scan, it waits for review, is accepted under **When no new
+findings** when every one is in Standard's published revision, and is
+otherwise announced as `environment.review_needed`. Once published, Standard's
+dependents are rebuilt as **Rebuild dependents** and their **Auto rebuild**
+allow. Until its scan has finished it waits and the refresh does not patch
+Standard; if a rescan changes the result, a platform acceptance is withdrawn and
+the new scan is judged again. With the refresh disabled, an administrator
+publishes it as before and nothing is announced.
 
 Each environment has two settings of its own:
 

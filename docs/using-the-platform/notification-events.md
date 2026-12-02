@@ -115,14 +115,14 @@ An open intent discussion was resolved. Resolving one that is already resolved p
 
 ### `environment.review_needed`
 
-A revision built by a [scheduled refresh](managed-environments.md#scheduled-refresh) is waiting for an administrator to review its security findings. Sent once per revision, from the refresh check after the revision reaches **Security review** and the refresh did not accept it. A platform-wide event: it has no `projectId`. `eventId` is `<environmentId>:<revisionId>:review`.
+A revision built by a [scheduled refresh](managed-environments.md#scheduled-refresh), or a core update a deployment staged while the refresh is enabled, is waiting for an administrator to review its security findings. Sent once per revision, from the refresh check after the revision reaches **Security review** (for a core update, which is not built: once its image scan has Critical or High findings or is incomplete) and the refresh did not accept it. A platform-wide event: it has no `projectId`. `eventId` is `<environmentId>:<revisionId>:review`.
 
 | Field                | Description                                                                                                                                          |
 | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `environmentId`      | the environment                                                                                                                                      |
 | `environmentName`    | its name, or null                                                                                                                                    |
 | `revisionId`         | the revision waiting for review                                                                                                                      |
-| `reason`             | why the refresh built it: `os-patch` or `latest-base`                                                                                                |
+| `reason`             | what started it: `os-patch` or `latest-base` (a refresh build), or `core-update` (a deployment)                                                      |
 | `baselineRevisionId` | the environment's published revision, which the findings were compared with, or null                                                                 |
 | `publishMode`        | the refresh's publish mode: `off`, `clean` or `known-findings`                                                                                       |
 | `severityCounts`     | the revision's findings by severity                                                                                                                  |

@@ -780,7 +780,17 @@ export const createEnvironmentStore = ({ ddb, tableName, clock, ids } = {}) => {
       // A staged update can be created before its image scan finishes; the
       // admin reviewing it should see the scan once it is there.
       if (coreScanFindings && !sameScanResult(existing.scanFindings, coreScanFindings)) {
-        return updateRevision('standard', revisionId, { scanFindings: coreScanFindings });
+        return updateRevision('standard', revisionId, {
+          scanFindings: coreScanFindings,
+          // The refresh accepted the earlier scan; it judges this one afresh.
+          ...(existing.securityFindingsAcceptedBy === 'platform' && existing.status === 'READY'
+            ? {
+                securityFindingsAcceptedAt: null,
+                securityFindingsAcceptedBy: null,
+                securityFindingsAcceptance: null,
+              }
+            : {}),
+        });
       }
       return existing;
     }

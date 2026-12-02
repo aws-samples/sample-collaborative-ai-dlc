@@ -68,6 +68,25 @@ describe('EnvironmentRefreshCard', () => {
     expect(screen.getByText(/1 build started/)).toBeInTheDocument();
   });
 
+  it('shows a core update a deployment staged as the last run', async () => {
+    getRefresh.mockResolvedValue({
+      ...SETTINGS,
+      lastRun: {
+        runId: 'run-2',
+        trigger: 'deployment',
+        requestedBy: 'platform',
+        startedAt: '2026-11-28T10:00:00.000Z',
+        started: [{ environmentId: 'standard', revisionId: 'core-2-bbbb', reason: 'core-update' }],
+        skipped: [],
+      },
+    });
+    render(<EnvironmentRefreshCard />);
+
+    expect(
+      await screen.findByText(/\(deployment\), core update core-2-bbbb staged/),
+    ).toBeInTheDocument();
+  });
+
   it('saves a changed setting', async () => {
     const user = userEvent.setup();
     render(<EnvironmentRefreshCard />);

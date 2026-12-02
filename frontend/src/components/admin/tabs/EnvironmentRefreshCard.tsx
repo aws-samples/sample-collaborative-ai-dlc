@@ -81,6 +81,11 @@ const formatTime = (value: string | null | undefined) =>
   value ? new Date(value).toLocaleString() : null;
 
 const runSummary = (run: RefreshRun) => {
+  // A deployment builds nothing: it stages its core image as a Standard revision.
+  if (run.trigger === 'deployment') {
+    const staged = run.started[0]?.revisionId;
+    return staged ? `core update ${staged} staged` : 'core update staged';
+  }
   const started = run.started.length;
   const skipped = run.skipped.length;
   return `${started} build${started === 1 ? '' : 's'} started${

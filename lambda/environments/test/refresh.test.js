@@ -581,7 +581,9 @@ describe('publishing refresh revisions', () => {
 
     const { published } = await refresher.tick();
 
-    expect(published).toEqual([{ environmentId: 'team-base', revisionId: 'r-2' }]);
+    expect(published).toEqual([
+      { environmentId: 'team-base', revisionId: 'r-2', reason: 'os-patch' },
+    ]);
     expect(store.publishRevision).toHaveBeenCalledWith(
       expect.objectContaining({ actor: 'platform' }),
     );
@@ -626,7 +628,7 @@ describe('publishing refresh revisions', () => {
     const { published } = await refresher.tick();
 
     expect(store.publishRevision).toHaveBeenCalledTimes(2);
-    expect(published).toEqual([{ environmentId: 'other', revisionId: 'r-2' }]);
+    expect(published).toEqual([{ environmentId: 'other', revisionId: 'r-2', reason: 'os-patch' }]);
   });
 
   it('publishes nothing when the setting is off', async () => {
@@ -769,7 +771,7 @@ describe('publishing with no new findings', () => {
 
     const same = setup(ready('r-1'));
     expect((await same.refresher.tick()).published).toEqual([
-      { environmentId: 'team-base', revisionId: 'r-2' },
+      { environmentId: 'team-base', revisionId: 'r-2', reason: 'os-patch' },
     ]);
 
     const moved = setup(ready('r-0'));
@@ -953,5 +955,118 @@ describe('a core update a deployment staged', () => {
     await refresher.tick();
 
     expect(store.publishRevision).not.toHaveBeenCalled();
+  });
+
+  it('is announced once while it waits for review, as a refresh revision is', async () => {
+    const notify = vi.fn(async () => true);
+    const { refresher, revs } = setup(
+      registry(scan([finding('CVE-1', 'openssl'), finding('CVE-7', 'curl')]), 'known-findings'),
+      undefined,
+      { notify },
+    );
+
+    const first = await refresher.tick();
+    await refresher.tick();
+
+    expect(first.reviewNotified).toEqual([
+      { environmentId: 'standard', revisionId: 'core-2-bbbb' },
+    ]);
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(notify).toHaveBeenCalledWith(
+      'environment.review_needed',
+      expect.objectContaining({
+        eventId: 'standard:core-2-bbbb:review',
+        environmentId: 'standard',
+        revisionId: 'core-2-bbbb',
+        reason: 'core-update',
+        baselineRevisionId: 'core-1',
+        publishMode: 'known-findings',
+        newFindings: [{ id: 'CVE-7', packageName: 'curl', severity: 'HIGH' }],
+        newFindingCount: 1,
+      }),
+    );
+    expect(revs.get('standard/core-2-bbbb')).toMatchObject({ status: 'READY' });
+    expect(revs.get('standard/core-2-bbbb').reviewNotifiedAt).toBeTruthy();
+  });
+
+  it.each(['off', 'clean'])(
+    'is announced with findings in the %s publish mode, and not when clean',
+    async (publishMode) => {
+      const notify = vi.fn(async () => true);
+      const gated = setup(registry(PUBLISHED_SCAN, publishMode), undefined, { notify });
+      await gated.refresher.tick();
+      expect(notify).toHaveBeenCalledTimes(1);
+
+      notify.mockClear();
+      const clean = setup(registry(scan([]), publishMode), undefined, { notify });
+      await clean.refresher.tick();
+      expect(notify).not.toHaveBeenCalled();
+    },
+  );
+
+  it('is accepted as the platform when its findings are known, and not announced', async () => {
+    const notify = vi.fn(async () => true);
+    const { refresher } = setup(registry(PUBLISHED_SCAN, 'known-findings'), undefined, {
+      notify,
+    });
+
+    const { accepted } = await refresher.tick();
+
+    expect(accepted).toEqual([
+      { environmentId: 'standard', revisionId: 'core-2-bbbb', baselineRevisionId: 'core-1' },
+    ]);
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it('rebuilds its dependents only as the refresh settings allow', async () => {
+    const off = setup(registry(scan([]), 'clean', { rebuildDependents: false }));
+    expect((await off.refresher.tick()).followed).toBeNull();
+    expect(off.cloneOnLatestBase).not.toHaveBeenCalled();
+    expect(off.envs.get('team-base').updateAvailable).toBe(true);
+
+    const unsaved = setup(registry(scan([]), 'clean', { updatedAt: undefined }));
+    expect((await unsaved.refresher.tick()).followed).toBeNull();
+    expect(unsaved.cloneOnLatestBase).not.toHaveBeenCalled();
+
+    const optedOut = setup(registry(scan([])));
+    optedOut.envs.set('team-base', { ...optedOut.envs.get('team-base'), autoRebuild: false });
+    expect((await optedOut.refresher.tick()).followed.started).toEqual([]);
+    expect(optedOut.cloneOnLatestBase).not.toHaveBeenCalled();
+  });
+
+  it('is recorded once as a run the deployment started', async () => {
+    const staged = registry(null, 'off');
+    staged.revisions[1].createdAt = '2026-11-30T02:55:00.000Z';
+    const { refresher, store, settings } = setup(staged);
+
+    const { deployment } = await refresher.tick();
+    await refresher.tick();
+
+    expect(deployment).toMatchObject({ trigger: 'deployment', requestedBy: 'platform' });
+    expect(settings().lastRun).toEqual({
+      runId: 'run-1',
+      trigger: 'deployment',
+      requestedBy: 'platform',
+      startedAt: '2026-11-30T02:55:00.000Z',
+      completedAt: '2026-11-30T02:55:00.000Z',
+      started: [{ environmentId: 'standard', revisionId: 'core-2-bbbb', reason: 'core-update' }],
+      skipped: [],
+    });
+    expect(store.recordRefreshRun).toHaveBeenCalledTimes(1);
+  });
+
+  it('is not recorded again after a later run, or once published', async () => {
+    const staged = registry(null, 'off', {
+      lastRun: { runId: 'run-0', trigger: 'schedule', startedAt: '2026-11-30T03:00:00.000Z' },
+    });
+    staged.revisions[1].createdAt = '2026-11-29T02:55:00.000Z';
+    const later = setup(staged);
+    expect((await later.refresher.tick()).deployment).toBeNull();
+
+    const published = registry(null, 'off');
+    published.environments[0] = { ...STANDARD, currentRevisionId: 'core-1' };
+    const done = setup(published);
+    expect((await done.refresher.tick()).deployment).toBeNull();
+    expect(done.store.recordRefreshRun).not.toHaveBeenCalled();
   });
 });
