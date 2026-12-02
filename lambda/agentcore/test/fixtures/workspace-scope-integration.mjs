@@ -359,14 +359,16 @@ const gitCase = async ({ native }) => {
 // relies on this where it checks a path in a workspace and then uses it.
 const lifetimeCase = async (helper) => {
   const beat = join(own, `beat-${helper}.txt`);
-  const survivor = `setInterval(() => require('fs').appendFileSync(${JSON.stringify(beat)}, '.'), 50)`;
+  // Both scripts get the path, and the first the second, as arguments.
+  const survivor = `setInterval(() => require('fs').appendFileSync(process.argv[1], '.'), 50)`;
   const launcher =
-    `const child = require('child_process').spawn(process.execPath, ['-e', ${JSON.stringify(survivor)}], { detached: true, stdio: 'ignore' });` +
+    `const [, beat, survivor] = process.argv;` +
+    `const child = require('child_process').spawn(process.execPath, ['-e', survivor, beat], { detached: true, stdio: 'ignore' });` +
     `child.unref(); setTimeout(() => process.exit(0), 600)`;
   const result = await withWorkspaceScope(ids, () =>
     (helper === 'capture' ? captureChild : runChild)({
       command: process.execPath,
-      args: ['-e', launcher],
+      args: ['-e', launcher, beat, survivor],
       cwd: own,
       env: {},
       captureStderr: true,
