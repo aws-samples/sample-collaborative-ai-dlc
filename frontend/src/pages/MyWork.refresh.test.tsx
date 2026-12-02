@@ -93,4 +93,41 @@ describe('My work — refreshing the space list', () => {
     expect(screen.queryByText("Couldn't check every space")).not.toBeInTheDocument();
     expect(screen.queryByText(/may be incomplete/i)).not.toBeInTheDocument();
   });
+
+  it('does not say there are no spaces when a refresh of an empty space list fails, and Retry reveals the new space and its question', async () => {
+    let spaces: () => Promise<unknown> = async () => ({ items: [], nextToken: null });
+    http.get.mockImplementation(async (path) => {
+      if (path.startsWith('/projects?')) return spaces();
+      if (path === '/projects/p1/intents') return [QUESTION];
+      throw new Error(`unexpected request ${path}`);
+    });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    render(
+      <MemoryRouter>
+        <MyWork />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByRole('heading', { level: 2, name: 'No spaces yet' })).toBeVisible();
+
+    // The reader is added to a space with a question while the next refresh of the space list fails.
+    spaces = async () => {
+      throw new ApiError(503, 'Service unavailable');
+    };
+    await act(() => vi.advanceTimersByTimeAsync(35_000));
+
+    expect(
+      await screen.findByRole('heading', { level: 2, name: "Couldn't check every space" }),
+    ).toBeVisible();
+    expect(screen.getByText(/couldn't refresh your spaces/i)).toBeVisible();
+    expect(screen.queryByText('No spaces yet')).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Create your first space' })).not.toBeInTheDocument();
+
+    spaces = async () => ({ items: [SPACE], nextToken: null });
+    await user.click(screen.getByRole('button', { name: 'Retry' }));
+
+    expect(await screen.findByRole('link', { name: 'Pick the payment provider' })).toBeVisible();
+    expect(screen.queryByText("Couldn't check every space")).not.toBeInTheDocument();
+    expect(screen.queryByText(/may be incomplete/i)).not.toBeInTheDocument();
+  });
 });

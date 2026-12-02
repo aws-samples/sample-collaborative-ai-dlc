@@ -383,6 +383,22 @@ export default function MyWork() {
           description={error}
           onRetry={() => refresh()}
         />
+      ) : inbox.length === 0 && unchecked.failed.length ? (
+        <ErrorState
+          headingLevel={2}
+          title="Couldn't check every space"
+          description={`Couldn't load the intents of ${spaceNames(unchecked.failed)}, so some work may be missing here.`}
+          onRetry={() => refresh()}
+        />
+      ) : inbox.length === 0 && refreshError ? (
+        // The known spaces are from an earlier load (possibly none, hence before
+        // "No spaces yet"): spaces and work added since may be missing.
+        <ErrorState
+          headingLevel={2}
+          title="Couldn't check every space"
+          description="Couldn't refresh your spaces, so some work may be missing here."
+          onRetry={() => refresh()}
+        />
       ) : portfolio.length === 0 ? (
         <EmptyState
           headingLevel={2}
@@ -394,21 +410,6 @@ export default function MyWork() {
               <Link to="/dashboard?reopenCreateSpace=1">Create your first space</Link>
             </Button>
           }
-        />
-      ) : inbox.length === 0 && unchecked.failed.length ? (
-        <ErrorState
-          headingLevel={2}
-          title="Couldn't check every space"
-          description={`Couldn't load the intents of ${spaceNames(unchecked.failed)}, so some work may be missing here.`}
-          onRetry={() => refresh()}
-        />
-      ) : inbox.length === 0 && refreshError ? (
-        // The spaces shown are from an earlier load: work added since may be missing.
-        <ErrorState
-          headingLevel={2}
-          title="Couldn't check every space"
-          description="Couldn't refresh your spaces, so some work may be missing here."
-          onRetry={() => refresh()}
         />
       ) : inbox.length === 0 && !complete ? (
         <InboxSkeleton />

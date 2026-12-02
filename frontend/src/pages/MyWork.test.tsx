@@ -229,6 +229,22 @@ describe('My work — branding and states', () => {
       expect(fixtures.refresh).toHaveBeenCalledTimes(1);
     });
 
+    it('says the spaces could not be refreshed, not that there are none, when the last known list was empty', async () => {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      fixtures.refreshError = 'Service unavailable';
+      renderDashboard();
+      expect(screen.queryByText('No spaces yet')).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole('link', { name: 'Create your first space' }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.getByRole('heading', { level: 2, name: "Couldn't check every space" }),
+      ).toBeVisible();
+      expect(screen.getByText(/Couldn't refresh your spaces/)).toBeVisible();
+      await user.click(screen.getByRole('button', { name: 'Retry' }));
+      expect(fixtures.refresh).toHaveBeenCalledTimes(1);
+    });
+
     it('does not wait on or warn about a Viewer space, whose intents it never lists', () => {
       fixtures.projects = [
         quiet(),
