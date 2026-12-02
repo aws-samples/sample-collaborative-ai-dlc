@@ -27,10 +27,25 @@ locals {
     for id in var.existing_private_subnet_ids : data.aws_route_table.existing_private[id].id
   ])
 
-  existing_nat_gateway_ids = local.create_vpc ? [] : sort(data.aws_nat_gateways.existing[0].ids)
-  nat_gateway_ids          = local.create_vpc ? aws_nat_gateway.main[*].id : local.existing_nat_gateway_ids
+  # The NAT gateways the given subnets egress through: the targets of their
+  # route tables' default routes. Other NAT gateways in the VPC may serve other
+  # workloads, so they are not listed. A default route to anything else (for
+  # example a Transit Gateway to a central egress VPC) contributes nothing.
+  existing_nat_gateway_ids = local.create_vpc ? [] : sort(distinct(flatten([
+    for id in var.existing_private_subnet_ids : [
+      for route in data.aws_route_table.existing_private[id].routes : route.nat_gateway_id
+      if route.cidr_block == "0.0.0.0/0" && route.nat_gateway_id != null && route.nat_gateway_id != ""
+    ]
+  ])))
+  # Only available NAT gateways with a public IP give a static egress address;
+  # a private NAT gateway has none.
+  existing_public_nat_gateway_ids = [
+    for id in local.existing_nat_gateway_ids : id
+    if data.aws_nat_gateway.existing[id].state == "available" && data.aws_nat_gateway.existing[id].public_ip != null && data.aws_nat_gateway.existing[id].public_ip != ""
+  ]
+  nat_gateway_ids = local.create_vpc ? aws_nat_gateway.main[*].id : local.existing_nat_gateway_ids
   nat_public_ips = local.create_vpc ? aws_eip.nat[*].public_ip : [
-    for id in local.existing_nat_gateway_ids : data.aws_nat_gateway.existing[id].public_ip
+    for id in local.existing_public_nat_gateway_ids : data.aws_nat_gateway.existing[id].public_ip
   ]
 }
 
@@ -46,17 +61,6 @@ data "aws_route_table" "existing_private" {
   for_each = local.create_vpc ? toset([]) : toset(var.existing_private_subnet_ids)
 
   subnet_id = each.value
-}
-
-data "aws_nat_gateways" "existing" {
-  count = local.create_vpc ? 0 : 1
-
-  vpc_id = var.existing_vpc_id
-
-  filter {
-    name   = "state"
-    values = ["available"]
-  }
 }
 
 data "aws_nat_gateway" "existing" {

@@ -21,13 +21,10 @@ mock_provider "aws" {
     defaults = { cidr_block = "10.20.0.0/22" }
   }
   mock_data "aws_route_table" {
-    defaults = { id = "rtb-0f0f0f0f0f0f0f0f0" }
-  }
-  mock_data "aws_nat_gateways" {
-    defaults = { ids = ["nat-01010101010101010"] }
+    defaults = { id = "rtb-0f0f0f0f0f0f0f0f0", routes = [{ cidr_block = "0.0.0.0/0", nat_gateway_id = "nat-01010101010101010", transit_gateway_id = "" }] }
   }
   mock_data "aws_nat_gateway" {
-    defaults = { public_ip = "203.0.113.10" }
+    defaults = { public_ip = "203.0.113.10", state = "available" }
   }
   mock_data "aws_internet_gateway" {
     defaults = { internet_gateway_id = "igw-0d0d0d0d0d0d0d0d0", attachments = [{ vpc_id = "vpc-0e0e0e0e0e0e0e0e0", state = "available" }] }
@@ -91,7 +88,7 @@ run "networking_creates_vpc_by_default" {
   }
 
   assert {
-    condition     = length(data.aws_vpc.existing) == 0 && length(data.aws_nat_gateways.existing) == 0 && length(data.aws_internet_gateway.existing) == 0
+    condition     = length(data.aws_vpc.existing) == 0 && length(data.aws_route_table.existing_private) == 0 && length(data.aws_nat_gateway.existing) == 0 && length(data.aws_internet_gateway.existing) == 0
     error_message = "Without existing_vpc_id the module must not look up an existing VPC or its internet gateway."
   }
 
@@ -151,12 +148,12 @@ run "networking_uses_existing_vpc" {
 
   assert {
     condition     = output.nat_gateway_ids == tolist(["nat-01010101010101010"])
-    error_message = "NAT gateway IDs must be the existing VPC's."
+    error_message = "NAT gateway IDs must be those on the given subnets' default routes."
   }
 
   assert {
     condition     = output.nat_public_ips == tolist(["203.0.113.10"])
-    error_message = "NAT public IPs must be those of the existing VPC's NAT gateways."
+    error_message = "NAT public IPs must be those of the NAT gateways on the given subnets' default routes."
   }
 
   assert {
@@ -191,6 +188,111 @@ run "networking_existing_vpc_requires_internet_gateway" {
   }
 
   expect_failures = [data.aws_internet_gateway.existing]
+}
+
+# The VPC has two NAT gateways: nat-0101... on the given subnets' default route,
+# and nat-0202..., which serves other workloads and appears on these route
+# tables only for a more specific route. Only the first is the platform's
+# egress.
+run "networking_existing_vpc_nat_egress_follows_subnet_routes" {
+  command = plan
+
+  module {
+    source = "./modules/networking"
+  }
+
+  variables {
+    existing_vpc_id             = "vpc-0e0e0e0e0e0e0e0e0"
+    existing_private_subnet_ids = ["subnet-0a0a0a0a0a0a0a0a0", "subnet-0b0b0b0b0b0b0b0b0"]
+  }
+
+  override_data {
+    target = data.aws_route_table.existing_private["subnet-0a0a0a0a0a0a0a0a0"]
+    values = {
+      id = "rtb-0a0a0a0a0a0a0a0a0"
+      routes = [
+        { cidr_block = "0.0.0.0/0", nat_gateway_id = "nat-01010101010101010", transit_gateway_id = "" },
+        { cidr_block = "198.51.100.0/24", nat_gateway_id = "nat-02020202020202020", transit_gateway_id = "" },
+      ]
+    }
+  }
+
+  override_data {
+    target = data.aws_route_table.existing_private["subnet-0b0b0b0b0b0b0b0b0"]
+    values = {
+      id     = "rtb-0b0b0b0b0b0b0b0b0"
+      routes = [{ cidr_block = "0.0.0.0/0", nat_gateway_id = "nat-01010101010101010", transit_gateway_id = "" }]
+    }
+  }
+
+  assert {
+    condition     = output.nat_gateway_ids == tolist(["nat-01010101010101010"])
+    error_message = "Only the NAT gateway on the given subnets' default route is the platform's, listed once."
+  }
+
+  assert {
+    condition     = keys(data.aws_nat_gateway.existing) == ["nat-01010101010101010"]
+    error_message = "NAT gateways not on the given subnets' default route must not be looked up."
+  }
+
+  assert {
+    condition     = output.nat_public_ips == tolist(["203.0.113.10"])
+    error_message = "NAT public IPs must be those of the NAT gateway on the given subnets' default route."
+  }
+}
+
+# Centralised egress: the default route goes to a Transit Gateway, so there is
+# no NAT gateway in this VPC whose address could be allowlisted.
+run "networking_existing_vpc_nat_egress_through_transit_gateway" {
+  command = plan
+
+  module {
+    source = "./modules/networking"
+  }
+
+  variables {
+    existing_vpc_id             = "vpc-0e0e0e0e0e0e0e0e0"
+    existing_private_subnet_ids = ["subnet-0a0a0a0a0a0a0a0a0", "subnet-0b0b0b0b0b0b0b0b0"]
+  }
+
+  override_data {
+    target = data.aws_route_table.existing_private["subnet-0a0a0a0a0a0a0a0a0"]
+    values = { routes = [{ cidr_block = "0.0.0.0/0", nat_gateway_id = "", transit_gateway_id = "tgw-0c0c0c0c0c0c0c0c0" }] }
+  }
+
+  override_data {
+    target = data.aws_route_table.existing_private["subnet-0b0b0b0b0b0b0b0b0"]
+    values = { routes = [{ cidr_block = "0.0.0.0/0", nat_gateway_id = "", transit_gateway_id = "tgw-0c0c0c0c0c0c0c0c0" }] }
+  }
+
+  assert {
+    condition     = length(output.nat_gateway_ids) == 0 && length(output.nat_public_ips) == 0
+    error_message = "With a Transit Gateway default route there are no NAT gateways or addresses to list."
+  }
+}
+
+# A private NAT gateway has no public IP, so it gives no allowlist address.
+run "networking_existing_vpc_private_nat_gateway_has_no_address" {
+  command = plan
+
+  module {
+    source = "./modules/networking"
+  }
+
+  variables {
+    existing_vpc_id             = "vpc-0e0e0e0e0e0e0e0e0"
+    existing_private_subnet_ids = ["subnet-0a0a0a0a0a0a0a0a0", "subnet-0b0b0b0b0b0b0b0b0"]
+  }
+
+  override_data {
+    target = data.aws_nat_gateway.existing["nat-01010101010101010"]
+    values = { connectivity_type = "private", public_ip = "", state = "available" }
+  }
+
+  assert {
+    condition     = output.nat_gateway_ids == tolist(["nat-01010101010101010"]) && length(output.nat_public_ips) == 0
+    error_message = "A NAT gateway without a public IP must not add an entry to nat_public_ips."
+  }
 }
 
 run "networking_existing_vpc_secondary_cidrs" {

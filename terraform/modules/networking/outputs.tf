@@ -38,7 +38,7 @@ output "internet_gateway_id" {
 }
 
 output "nat_gateway_ids" {
-  description = "IDs of the NAT Gateways"
+  description = "IDs of the NAT Gateways: those created, or with existing_vpc_id those on the given private subnets' default routes"
   value       = local.nat_gateway_ids
 }
 
