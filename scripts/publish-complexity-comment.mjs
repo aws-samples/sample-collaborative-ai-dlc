@@ -78,6 +78,19 @@ export function validateReport(report) {
 
 // Select the latest attempt of each producer, not the consumer's attempt.
 // A producer that reran and failed must not fall back to its previous artifact.
+// "Re-run failed jobs" lists the jobs it did not rerun again under the new attempt,
+// with the start and end times of the run that produced their artifacts.
+const attemptThatRan = (jobs, producer) =>
+  jobs
+    .filter(
+      (job) =>
+        job.name === producer.name &&
+        job.started_at &&
+        job.started_at === producer.started_at &&
+        job.completed_at === producer.completed_at,
+    )
+    .reduce((first, job) => Math.min(first, job.run_attempt), producer.run_attempt);
+
 export async function qualityArtifactNames({ github, repo, runId, attempt }) {
   const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, {
     ...repo,
@@ -95,7 +108,9 @@ export async function qualityArtifactNames({ github, repo, runId, attempt }) {
       .filter((job) => job.name === jobName && job.run_attempt <= attempt)
       .toSorted((a, b) => b.run_attempt - a.run_attempt)[0];
     names[role] =
-      producer && producer.conclusion !== 'skipped' ? `${prefix}-${producer.run_attempt}` : '';
+      producer && producer.conclusion !== 'skipped'
+        ? `${prefix}-${attemptThatRan(jobs, producer)}`
+        : '';
   }
   return names;
 }

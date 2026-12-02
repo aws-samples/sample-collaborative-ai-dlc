@@ -581,8 +581,8 @@ function legacyRun(f, runId = 120) {
     head_sha: headSha,
   };
   const jobs = [
-    { name: 'report', run_attempt: 1, conclusion: 'success' },
-    { name: 'report', run_attempt: 2, conclusion: 'success' },
+    { name: 'report', run_attempt: 1, conclusion: 'success', started_at: 'a1', completed_at: 'b1' },
+    { name: 'report', run_attempt: 2, conclusion: 'success', started_at: 'a2', completed_at: 'b2' },
   ];
   const artifacts = [
     { name: 'pr-quality-1', expired: false },
@@ -689,6 +689,21 @@ test('a later comment-only attempt recovers the latest successful coverage produ
   };
   assert.equal((await publishReviewSignals(f)).published, true);
   assert.match(f.comments[0].body, /100.0% → 50.0%/);
+  assert.deepEqual(reviewMetadata(f.comments[0]).qualityRun, { id: 124, attempt: 2 });
+});
+
+test('a comment-only rerun recovers the report that ran in an earlier attempt', async (t) => {
+  const f = await fixture(t);
+  const state = legacyRun(f, 124);
+  state.run.run_attempt = 3;
+  // "Re-run failed jobs" lists the report of attempt 2 again under attempt 3.
+  state.jobs.push({ ...state.jobs[1], run_attempt: 3 });
+  f.comments[0].body = `${COMMENT_MARKER}\n<!-- quality-run:124:3 -->\nExisting quality table`;
+  f.loadLegacyQuality = async (selected) => {
+    assert.equal(selected.artifactName, 'pr-quality-2');
+    return quality(true);
+  };
+  assert.equal((await publishReviewSignals(f)).published, true);
   assert.deepEqual(reviewMetadata(f.comments[0]).qualityRun, { id: 124, attempt: 2 });
 });
 
