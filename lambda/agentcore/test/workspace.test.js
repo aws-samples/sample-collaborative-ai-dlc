@@ -252,6 +252,70 @@ describe('checkoutRepo Git isolation', () => {
   );
 });
 
+describe('option-shaped stored refs', () => {
+  // Intents created before branch names were validated can still carry such a
+  // value; branch setup must fail instead of reporting success on another HEAD.
+  const seedCheckout = async () => {
+    vi.stubEnv('GIT_CONFIG_GLOBAL', path.join(root, 'global.gitconfig'));
+    vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
+    const git = async (args, cwd = root) => {
+      const result = await runGit(args, { cwd });
+      expect(result.exitCode, result.stderr).toBe(0);
+      return result.stdout.trim();
+    };
+    const remote = path.join(root, 'remote');
+    await git(['init', '-b', 'main', remote]);
+    await writeFile(path.join(remote, 'README.md'), 'seed\n');
+    await git(['add', '-A'], remote);
+    await git(['-c', 'user.name=T', '-c', 'user.email=t@test', 'commit', '-m', 'seed'], remote);
+    await git(['branch', 'release'], remote);
+    const cleanUrl = 'https://github.com/acme/api.git';
+    await git(['config', '--global', `url.${pathToFileURL(remote).href}.insteadOf`, cleanUrl]);
+    await git(['clone', cleanUrl, ws]);
+    return git;
+  };
+
+  it.each(['--detach', '-f', '--quiet', '--pathspec-from-file=/dev/null'])(
+    'fails branch setup for the working branch %s',
+    async (branch) => {
+      const git = await seedCheckout();
+      const result = await checkoutRepo({ repo: 'acme/api', targetDir: ws, branch });
+      expect(result).toMatchObject({ reused: true, branchOk: false });
+      expect(await git(['branch', '--show-current'], ws)).toBe('main');
+    },
+    30_000,
+  );
+
+  it.each(['-f', '--detach'])(
+    'fails branch setup for a new working branch on the base %s',
+    async (baseBranch) => {
+      const git = await seedCheckout();
+      const result = await checkoutRepo({
+        repo: 'acme/api',
+        targetDir: ws,
+        branch: 'aidlc/new',
+        baseBranch,
+      });
+      expect(result).toMatchObject({ reused: true, branchOk: false });
+      expect(await git(['branch', '--show-current'], ws)).toBe('main');
+      expect(await git(['branch', '--list', 'aidlc/new'], ws)).toBe('');
+    },
+    30_000,
+  );
+
+  it('still checks out an ordinary stored branch and base', async () => {
+    const git = await seedCheckout();
+    const result = await checkoutRepo({
+      repo: 'acme/api',
+      targetDir: ws,
+      branch: 'aidlc/legacy',
+      baseBranch: 'release',
+    });
+    expect(result).toMatchObject({ reused: true, branchOk: true });
+    expect(await git(['branch', '--show-current'], ws)).toBe('aidlc/legacy');
+  }, 30_000);
+});
+
 describe('redirectHeavyDirs', () => {
   it('symlinks node_modules for every package.json dir (root + nested) to the off-mount root', async () => {
     await pkg(ws);

@@ -199,9 +199,16 @@ export const checkoutRepo = async ({
   //       of silently orphaning a repo that actually has history.
   // Returns true when one rung landed on <branch>; false is a REAL failure the
   // caller must surface (the run would otherwise commit to the wrong branch).
+  // `--end-of-options` keeps a stored ref that looks like an option (an
+  // intent created before branch names were validated) from being parsed as
+  // one: git then fails to find it instead of reporting success on another
+  // HEAD. A plain `--` would not work here: checkout reads what follows it as
+  // paths.
   const ensureBranch = async () => {
     if (!branch) return true;
-    const checkout = await runner('git', ['checkout', branch], { cwd: targetDir });
+    const checkout = await runner('git', ['checkout', '--end-of-options', branch], {
+      cwd: targetDir,
+    });
     if (checkout.code === 0) return true;
 
     if (!baseBranch) {
@@ -216,9 +223,11 @@ export const checkoutRepo = async ({
         { cwd: targetDir },
       );
       if (createFromOrigin.code === 0) return true;
-      const createFromLocal = await runner('git', ['checkout', '-b', branch, baseBranch], {
-        cwd: targetDir,
-      });
+      const createFromLocal = await runner(
+        'git',
+        ['checkout', '-b', branch, '--end-of-options', baseBranch],
+        { cwd: targetDir },
+      );
       if (createFromLocal.code === 0) return true;
     }
 
