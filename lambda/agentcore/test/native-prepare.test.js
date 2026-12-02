@@ -340,7 +340,7 @@ describe('nativePrepare', () => {
       };
       const git = (command, args, options) => runGitCommand(command, args, { ...options, spawnFn });
       const { enterScope: _, ...deps } = depsFor(nativeMeta({ repos: ['acme/api'] }), {
-        checkoutRepos: (args) => checkoutRepos({ ...args, runner: git }),
+        checkoutRepos,
         git,
       });
       expect(await nativePrepare(ids, deps)).toMatchObject({
@@ -370,6 +370,12 @@ describe('nativePrepare', () => {
       ]);
       expect(launches[0].options.cwd).toBeUndefined();
       expect(launches.slice(1).every(({ options }) => options.cwd === checkout)).toBe(true);
+      // What writes a work tree is told to write it with several workers.
+      const writers = launches.filter(({ git: [subcommand] }) =>
+        ['clone', 'checkout'].includes(subcommand),
+      );
+      expect(writers).toHaveLength(3);
+      for (const { args } of writers) expect(args).toContain('checkout.workers=8');
     });
 
     it('records the commit each repository starts on, once', async () => {

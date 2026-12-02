@@ -47,6 +47,15 @@ const logger = new Logger({ persistentKeys: { component: 'agentcore', module: 'n
 // How long the storage may take to answer before prepare gives up on it.
 const STORAGE_CHECK_TIMEOUT_MS = 5000;
 
+// Git writes the files of a work tree one after the other, and the workspace
+// storage answers each of them in several round trips. A repository of 2,458
+// files took 37 seconds that way in dev, and 12 seconds with eight workers
+// (T50 of the native execution plan). The workers wait for the storage, so
+// their number does not follow the two processors of the runtime.
+const PARALLEL_CHECKOUT_ARGS = Object.freeze(['-c', 'checkout.workers=8']);
+const withParallelCheckout = (runner) => (command, args, options) =>
+  runner(command, [...PARALLEL_CHECKOUT_ARGS, ...args], options);
+
 const failure = (reason, detail) => ({ ok: false, reason, ...(detail ? { detail } : {}) });
 const named = (rows) => rows.map((row) => row.repo).join(', ');
 
@@ -107,6 +116,7 @@ const freshCheckouts = async ({
       executionId,
       workspaceDir: workspace,
       nested: true,
+      runner: withParallelCheckout(git),
       // The storage hands every file to the runtime's own user, so Git needs no
       // entry in the user's configuration to trust the checkout.
       trustDirectory: async () => true,

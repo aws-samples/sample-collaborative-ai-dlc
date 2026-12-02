@@ -389,6 +389,7 @@ const lifetimeCase = async (helper) => {
 // credential path, and all of its Git behind the cover of the intent. Two
 // things stand in: the credential broker, and the provider's URL of a
 // repository, which here is a Git server in this container.
+const MANY_FILES = 150;
 const prepareCase = async ({ intentId }) => {
   const token = ['scope', 'fixture', 'token'].join('-');
   const served = await mkdtemp(join(tmpdir(), 'scope-served-'));
@@ -406,6 +407,12 @@ const prepareCase = async ({ intentId }) => {
     git(['init', '-q', '--bare', '-b', 'main', bare]);
     git(['init', '-q', '-b', 'main', work]);
     await writeFile(join(work, 'README.md'), `${repo}\n`);
+    // Enough files for Git to write the work tree with its workers, as prepare
+    // asks (checkout.thresholdForParallelism is 100).
+    await mkdir(join(work, 'many'));
+    for (let n = 0; n < MANY_FILES; n += 1) {
+      await writeFile(join(work, 'many', `${n}.txt`), `${repo} ${n}\n`);
+    }
     git(['add', '-A'], work);
     git(
       ['-c', 'user.email=t@example.com', '-c', 'user.name=t', 'commit', '-q', '-m', 'first'],
@@ -437,8 +444,9 @@ const prepareCase = async ({ intentId }) => {
     checkoutRepos: (args) =>
       checkoutRepos({
         ...args,
+        // The runner of prepare, with the provider's URL replaced.
         runner: (command, gitArgs, options) =>
-          runGitCommand(
+          args.runner(
             command,
             gitArgs.map((arg) =>
               arg.startsWith('https://github.com/')
@@ -489,6 +497,8 @@ const prepareCase = async ({ intentId }) => {
         'ref: refs/heads/aidlc/prepare',
       );
       assert.equal(await readFile(join(checkout, 'README.md'), 'utf8'), `${repo}\n`);
+      assert.equal((await readdir(join(checkout, 'many'))).length, MANY_FILES);
+      assert.equal(await readFile(join(checkout, 'many', '7.txt'), 'utf8'), `${repo} 7\n`);
       // The credential is in no file of the checkout.
       for (const entry of await readdir(checkout, { withFileTypes: true, recursive: true })) {
         if (!entry.isFile()) continue;

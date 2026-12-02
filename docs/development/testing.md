@@ -511,7 +511,9 @@ the starter configuration. The fixture also checks:
 - a process of a native intent that leaves its process group: it ends with its
   launch;
 - `native-prepare` against a Git server in the container. The clone runs through
-  the engine's credential path behind the cover. Afterwards the checkouts lie
+  the engine's credential path behind the cover. Each repository holds more than
+  the 100 files from which Git uses its parallel checkout, so the workers that
+  prepare asks for start there as well. Afterwards the checkouts lie
   below `<owner>/<repo>/` on the intent branch, the start commits are recorded,
   the attachments are in place, and no file of the workspace holds the credential.
   Engine Git on the prepared checkout runs in the sandbox and sees the work tree
