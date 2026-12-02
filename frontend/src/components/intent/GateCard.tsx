@@ -16,7 +16,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
-import { ClipboardCheck, Compass } from 'lucide-react';
+import { ClipboardCheck } from 'lucide-react';
 import { buildUnitBranchItems, type UnitBranchItem } from '@/components/intent/CodeSection';
 import { UnitBranchEntry } from '@/components/intent/UnitBranchEntry';
 
@@ -351,9 +351,6 @@ export function GateCard({ gate, projectId, intentId, userName, onAnswer: answer
     <div>
       <div className="pb-2">{notice}</div>
       <QuestionEditor
-        attachments={
-          supportsAttachments ? <GateAttachments upload={upload} disabled={readOnly} /> : undefined
-        }
         attachmentsBusy={supportsAttachments && upload.busy}
         hasAttachments={supportsAttachments && upload.files.length > 0}
         canEdit={!cannotEdit}
@@ -368,23 +365,28 @@ export function GateCard({ gate, projectId, intentId, userName, onAnswer: answer
             ...(steering.trim() ? { steering: steering.trim() } : {}),
           })
         }
-      />
-      {/* Optional course correction delivered WITH the answer — collapsed so
-          the primary path (answer → submit) stays unambiguous. */}
-      <details open className="mt-1.5 rounded-md border border-dashed px-3 py-2">
-        <summary className="flex cursor-pointer list-none items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
-          <Compass className="h-3 w-3" />
-          Add a note to the agent (optional)
-        </summary>
-        <Textarea
-          disabled={readOnly}
-          value={steering}
-          onChange={(e) => setSteering(e.target.value)}
-          placeholder="Redirect the agent if it is heading the wrong way — e.g. 'Stop building the REST layer; integrate with the existing event bus instead.' Sent with your answer and overrides the agent's current plan."
-          rows={2}
-          className="mt-1.5 text-xs"
-        />
-      </details>
+      >
+        <div className="space-y-3 rounded-md border bg-background/60 p-3">
+          <div className="space-y-2">
+            <Label
+              htmlFor={`gate-note-${gate.humanTaskId}`}
+              className="text-sm font-normal text-foreground"
+            >
+              Add a note to the agent (optional)
+            </Label>
+            <Textarea
+              id={`gate-note-${gate.humanTaskId}`}
+              disabled={readOnly}
+              value={steering}
+              onChange={(e) => setSteering(e.target.value)}
+              placeholder="Redirect the agent if it is heading the wrong way — e.g. 'Stop building the REST layer; integrate with the existing event bus instead.' Sent with your answer and overrides the agent's current plan."
+              rows={2}
+              className="text-sm"
+            />
+          </div>
+          {supportsAttachments && <GateAttachments upload={upload} disabled={readOnly} />}
+        </div>
+      </QuestionEditor>
     </div>
   );
 }

@@ -37,7 +37,7 @@ export interface QuestionReferences {
 }
 
 interface Props {
-  attachments?: React.ReactNode;
+  children?: React.ReactNode;
   attachmentsBusy?: boolean;
   hasAttachments?: boolean;
   canEdit?: boolean;
@@ -54,7 +54,7 @@ interface Props {
 
 export default function QuestionEditor({
   question,
-  attachments,
+  children,
   attachmentsBusy = false,
   hasAttachments = false,
   references,
@@ -182,9 +182,9 @@ export default function QuestionEditor({
             }
           />
         ))}
+        {children}
       </div>
 
-      {attachments && <div className="mt-3">{attachments}</div>}
       <Button
         onClick={handleSubmit}
         disabled={

@@ -2,7 +2,6 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
-import type { ReactNode } from 'react';
 import type { GateAnswer, IntentGate } from '@/services/intents';
 import { GateCard } from './GateCard';
 
@@ -43,22 +42,19 @@ vi.mock('@/hooks/useCollaborativeReviewFeedback', () => ({
   }),
 }));
 vi.mock('./StagePermissionNotice', () => ({ StagePermissionNotice: () => null }));
-vi.mock('@/components/QuestionEditor', () => ({
-  default: ({
-    attachments,
-    onAnswer,
-  }: {
-    attachments: ReactNode;
-    onAnswer: (answer: unknown) => void;
-  }) => (
-    <>
-      {attachments}
-      <button onClick={() => onAnswer({ answers: [{ freeText: 'Use the design' }] })}>
-        Submit answer
-      </button>
-    </>
-  ),
+vi.mock('@/hooks/useCollaborativeStructuredAnswer', () => ({
+  useCollaborativeStructuredAnswer: () => ({
+    doc: {},
+    selections: new Map([[0, [0]]]),
+    freeTexts: new Map(),
+    getFreeText: () => null,
+    synced: true,
+    remoteUsers: new Map(),
+    documentReadOnly: false,
+    toStructuredAnswer: () => ({ answers: [{ selectedOptions: [0], freeText: '' }] }),
+  }),
 }));
+vi.mock('@/components/discussion', () => ({ DiscussButton: () => null }));
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -73,7 +69,12 @@ const renderGate = (kind: IntentGate['kind']) => {
     kind,
     status: 'pending',
     options: ['approve'],
-    questions: kind === 'question' ? JSON.stringify([{ text: 'Which design?' }]) : null,
+    questions:
+      kind === 'question'
+        ? JSON.stringify([
+            { text: 'Which design?', type: 'single', options: [{ label: 'Use the design' }] },
+          ])
+        : null,
   } as IntentGate;
   render(
     <MemoryRouter>
@@ -92,7 +93,7 @@ it.each(['question', 'approval', 'review-verdict'] as const)(
     expect(screen.queryByRole('button', { name: 'Attach files' })).not.toBeInTheDocument();
     expect(useUploads).toHaveBeenCalledWith('p1', 'i1', 'h1', false, 0);
     await userEvent.click(
-      screen.getByRole('button', { name: kind === 'question' ? 'Submit answer' : 'approve' }),
+      screen.getByRole('button', { name: kind === 'question' ? 'Submit Answer' : 'approve' }),
     );
     expect(onAnswer).toHaveBeenCalledOnce();
     expect(onAnswer.mock.calls[0][1]).not.toHaveProperty('attachmentIds');
@@ -104,6 +105,35 @@ it('shows the shared attachment picker when this execution supports it', () => {
   expect(screen.getByRole('button', { name: 'Attach files' })).toBeEnabled();
   expect(screen.getByText('Uploaded by Ada')).toBeInTheDocument();
   expect(useUploads).toHaveBeenCalledWith('p1', 'i1', 'h1', true, 0);
+});
+
+it('keeps the optional note and attachments inside the question block before submission', async () => {
+  const onAnswer = renderGate('question');
+  const title = screen.getByText('Which design?');
+  const note = screen.getByRole('textbox', { name: 'Add a note to the agent (optional)' });
+  const attach = screen.getByRole('button', { name: 'Attach files' });
+  const submit = screen.getByRole('button', { name: 'Submit Answer' });
+  const questionBlock = submit.parentElement!;
+  expect(questionBlock).toContainElement(title);
+  expect(questionBlock).toContainElement(note);
+  expect(questionBlock).toContainElement(attach);
+  expect(title.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(note.compareDocumentPosition(attach) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(attach.compareDocumentPosition(submit) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(note).toHaveAttribute(
+    'placeholder',
+    "Redirect the agent if it is heading the wrong way — e.g. 'Stop building the REST layer; integrate with the existing event bus instead.' Sent with your answer and overrides the agent's current plan.",
+  );
+  await userEvent.type(note, '  Keep the existing event bus.  ');
+  await userEvent.click(submit);
+  expect(onAnswer).toHaveBeenCalledWith(
+    expect.objectContaining({ humanTaskId: 'h1' }),
+    expect.objectContaining({
+      answer: { answers: [{ selectedOptions: [0], freeText: '' }] },
+      steering: 'Keep the existing event bus.',
+      attachmentIds: ['a1'],
+    }),
+  );
 });
 
 it('blocks supported gate decisions while files are processing', () => {
