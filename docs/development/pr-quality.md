@@ -65,8 +65,8 @@ Artifacts are retained for seven days: `complexity-*` lists every function in ch
 base/PR scores and coverage; `dependencies-*` lists their direct production importers.
 Both include Markdown and JSON. `pr-quality-*` holds the data used to publish the comment.
 `review-signals-*` contains the map PNG, static evidence and quality JSON. A rerun of only the
-`PR Review Signals` publish job downloads the `review-signals-*` artifact of the latest analyze attempt.
-If that attempt did not succeed, the job fails and asks for a rerun of all jobs instead of publishing older signals.
+`PR Review Signals` publish job downloads the newest `review-signals-*` artifact of the run and
+binds it to the attempt that uploaded it; without one, the job fails and asks for a rerun of all jobs.
 
 The fixed atlas and file positions live in `.isobar/map.json` and `.isobar/anchors.json`.
 The `pr-impact-assets` branch stores images and validated snapshots; comments link to an immutable asset commit.
