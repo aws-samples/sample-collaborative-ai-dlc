@@ -489,6 +489,10 @@ export function EnvironmentRegistry() {
         onSelectRevision={setSelectedRevisionId}
         busy={busy}
         onRefresh={() => {
+          // loadDetail drops every read but the latest. A refresh here would
+          // drop the action's follow-up read, which is the one that resets the
+          // form and selects the new revision.
+          if (actionPending.current) return Promise.resolve();
           setError(null);
           return loadDetail(environment.environmentId, {
             preserveForm: () => isDirtyRef.current,
@@ -656,6 +660,7 @@ export function EnvironmentRegistry() {
                     <Button
                       variant="ghost"
                       size="sm"
+                      disabled={Boolean(busy)}
                       onClick={() =>
                         requestDiscard(() => {
                           setCreating(false);

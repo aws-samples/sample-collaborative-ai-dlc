@@ -16,8 +16,7 @@ import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { buildResponse } from '../shared/response.js';
 import { logSafeEventIfEnabled } from '../shared/safe-event-logger.js';
-import { invalidateTrackerBindingsByDelegator } from '../shared/tracker-binding-delegation.js';
-import { invalidateProjectBindingsByDelegator } from '../shared/source-control-bindings.js';
+import { removeSpaceMember } from '../shared/remove-space-member.js';
 import { Logger } from '@aws-lambda-powertools/logger';
 
 const DriverRemoteConnection = gremlin.driver.DriverRemoteConnection;
@@ -191,11 +190,11 @@ export const handler = async (event, context) => {
     if (httpMethod === 'POST' && before)
       return response(409, { error: 'User is already a member of this space' });
     if (httpMethod !== 'POST' && !before) return response(404, { error: 'Member not found' });
-    if (
-      before?.membershipRole === 'owner' &&
-      role !== 'owner' &&
-      !(await membershipStore.hasOtherOwner(projectId, userId))
-    ) {
+    const removingOwner = before?.membershipRole === 'owner' && role !== 'owner';
+    const remainingOwner = removingOwner
+      ? await membershipStore.findOtherOwner(projectId, userId)
+      : null;
+    if (removingOwner && !remainingOwner) {
       return response(400, {
         error: 'Cannot remove or demote the last owner. Transfer ownership first.',
       });
@@ -210,10 +209,17 @@ export const handler = async (event, context) => {
           .next();
     }
     if (httpMethod === 'DELETE') {
-      await invalidateTrackerBindingsByDelegator(g, userId, 'delegator_removed', projectId);
-      await invalidateProjectBindingsByDelegator(ddb, projectId, userId, 'delegator_removed', {
-        actor: actorId,
+      await removeSpaceMember({
+        g,
+        ddb,
+        store: membershipStore,
+        spaceId: projectId,
+        userId,
+        actorId,
+        before,
+        remainingOwner,
       });
+      return response(204, null);
     }
     await membershipStore.change({
       spaceId: projectId,
@@ -221,11 +227,10 @@ export const handler = async (event, context) => {
       actorId,
       role,
       before,
-      action: { POST: 'member-added', PUT: 'role-changed', DELETE: 'member-removed' }[httpMethod],
+      remainingOwner,
+      action: httpMethod === 'POST' ? 'member-added' : 'role-changed',
     });
-    return httpMethod === 'DELETE'
-      ? response(204, null)
-      : response(httpMethod === 'POST' ? 201 : 200, { projectId, userId, role });
+    return response(httpMethod === 'POST' ? 201 : 200, { projectId, userId, role });
   } catch (err) {
     logger.error('Unhandled error', err);
     return response(err.statusCode || 500, {

@@ -221,9 +221,9 @@ describe('space member API', () => {
       400,
     );
     vi.spyOn(membershipStore, 'listMembers').mockRejectedValue(new Error('Unavailable'));
-    // hasOtherOwner closes over the store query; spy on the public guard for the
+    // findOtherOwner closes over the store query; spy on the public guard for the
     // handler failure, with the actual query failure covered in shared tests.
-    vi.spyOn(membershipStore, 'hasOtherOwner').mockRejectedValue(new Error('Unavailable'));
+    vi.spyOn(membershipStore, 'findOtherOwner').mockRejectedValue(new Error('Unavailable'));
     expect((await request('DELETE', { userId: 'owner' })).statusCode).toBe(500);
     expect((await membershipStore.get(projectId, 'owner')).membershipRole).toBe('owner');
   });
@@ -587,7 +587,7 @@ describe('Viewer membership', () => {
     expect((await request('PUT', { userId: 'owner', data: { role: 'viewer' } })).statusCode).toBe(
       400,
     );
-    vi.spyOn(membershipStore, 'hasOtherOwner').mockRejectedValueOnce(new Error('Read failed'));
+    vi.spyOn(membershipStore, 'findOtherOwner').mockRejectedValueOnce(new Error('Read failed'));
     expect((await request('PUT', { userId: 'owner', data: { role: 'viewer' } })).statusCode).toBe(
       500,
     );

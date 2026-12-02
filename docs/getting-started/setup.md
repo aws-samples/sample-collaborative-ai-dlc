@@ -40,9 +40,22 @@ bash /tmp/aidlc-install.sh install \
 
 Terraform providers are kept in `terraform-plugin-cache` under the XDG data
 directory, so a new checkout does not download them again. Set
-`TF_PLUGIN_CACHE_DIR` to use another cache directory. Old provider versions
-are not pruned; the directory is safe to delete, and should not be shared by
-Terraform runs that happen at the same time.
+`TF_PLUGIN_CACHE_DIR` to use another cache directory. The directory should
+not be shared by Terraform runs that happen at the same time. Old provider
+versions are not pruned, and the deployed checkout links its providers from
+the cache: after deleting it, the installer cannot read that checkout's
+Terraform outputs. Initialize the deployed checkout again, with the AWS
+credentials of the installation, before the next installer command (drop
+`AWS_PROFILE` when it uses the default credentials):
+
+```bash
+data="${XDG_DATA_HOME:-$HOME/.local/share}/collaborative-ai-dlc"
+mkdir -p "$data/terraform-plugin-cache"
+AWS_PROFILE=<aws-profile> TF_PLUGIN_CACHE_DIR="$data/terraform-plugin-cache" \
+  terraform -chdir="$(readlink "$data/current")/terraform" init
+```
+
+With a custom `TF_PLUGIN_CACHE_DIR`, use that directory instead.
 
 The installer passes non-empty standard proxy variables, including lowercase
 variants, to both Docker Buildx builds. It adds no proxy build arguments in a
@@ -515,9 +528,9 @@ Codes are sent with Cognito's default email sender (`email_sending_account = "CO
 
 ### Configure provider OAuth apps
 
-The platform integrates with external providers as code hosts (GitHub, GitLab, Bitbucket, AWS CodeCommit) and issue trackers (GitHub Issues, GitLab Issues, Jira Cloud) so an intent can be started from a tracker issue. For each OAuth provider you want to enable, register an OAuth app and paste the credentials into **Admin → Trackers** (GitHub Issues, GitLab, Jira) or **Admin → Source Control** (Bitbucket, GitHub App) in the deployed app. CodeCommit needs no OAuth app and no secret: a platform admin sets one shared connection to an IAM role in the repository account, and every space uses it (see [CodeCommit](#codecommit-code-host) below).
+The platform integrates with external providers as code hosts (GitHub, GitLab, Bitbucket, Azure Repos, AWS CodeCommit) and issue trackers (GitHub Issues, GitLab Issues, Azure Boards, Jira Cloud) so an intent can be started from a tracker issue or work item. For each OAuth provider you want to enable, register an OAuth app and paste the credentials into **Admin → Trackers** (GitHub Issues, GitLab, Jira) or **Admin → Source Control** (Bitbucket, Azure Repos, GitHub App) in the deployed app. CodeCommit needs no OAuth app and no secret: a platform admin sets one shared connection to an IAM role in the repository account, and every space uses it (see [CodeCommit](#codecommit-code-host) below).
 
-For GitHub and GitLab a single OAuth app serves both the code host and that provider's issue tracker. Bitbucket registers a single OAuth app for repository access (code host only). Jira Cloud is a tracker only. All providers are optional — skip a section if you don't need that provider; the corresponding **Connect** buttons in the UI stay disabled with a hint pointing to this admin panel.
+For GitHub and GitLab a single OAuth app serves both the code host and that provider's issue tracker. Azure Boards uses the space's delegated Azure Repos connection. Bitbucket registers a single OAuth app for repository access (code host only). Jira Cloud is a tracker only. All providers are optional — skip a section if you don't need that provider; the corresponding **Connect** buttons in the UI stay disabled with a hint pointing to this admin panel.
 
 `<your-app-domain>` below is the deployment's canonical hostname: the custom domain when one is configured, otherwise the CloudFront domain. The Admin page shows it at the top and each provider's setup guide shows the exact callback URL to paste, so copying from there is safer than assembling it by hand. Retrieve it directly with:
 
@@ -700,6 +713,22 @@ This uses the same code path. Do not use `NotResource`: it would open every repo
 
 Bitbucket OAuth scopes are the singular scope names (`account`, `email`, `repository`, `repository:write`, `pullrequest`, `pullrequest:write`), requested automatically by the platform. The `email` scope is required for commit attribution — enable the **Email** permission on the consumer, otherwise the connection is reported as needing reauthorization. Bitbucket access tokens are short-lived (~2h); the engine refreshes them just-in-time from the stored refresh token, so long-running construction jobs keep a valid token and users don't need to reconnect periodically.
 
+#### Azure Repos (code host)
+
+1. Open the [Microsoft Entra admin center](https://entra.microsoft.com/) and select the tenant your Azure DevOps organization uses. If you need to check which tenant that is, open **Organization settings → Microsoft Entra ID** in Azure DevOps.
+2. Go to **Entra ID → App registrations** and open your existing Collab app, or select **New registration** to create one. On the app’s **Overview** page, copy its **Application (client) ID** and **Directory (tenant) ID**.
+3. Under **Authentication**, add the URL shown in **Admin → Source Control → Azure Repos** as a **Web** redirect URI. It ends in `/azure-devops/callback`. If you reuse the Collab app, keep its existing sign-in redirect URI as well.
+4. Under **API permissions**, select **Azure DevOps** and add the delegated permissions `vso.code_write`, `vso.work_write` and `vso.profile`. Grant consent according to your tenant’s policy. The connector also requests `offline_access` to refresh the user’s token during execution.
+5. Create a client secret under **Certificates & secrets**. Enter the secret **value**, client ID and tenant ID in the Azure Repos admin card and save.
+
+Collab users choose **Connect Azure Repos** and authorize access with their work account. Microsoft can reuse an existing Entra browser session, including one used to sign into Collab. The connector obtains a separate Azure DevOps token. The user then selects repositories and confirms delegation for the space. Space owners can use that connection to [add Azure Boards](../using-the-platform/git-integration.md#binding-a-tracker-to-a-space) for the Azure DevOps project.
+
+Entra redirects the browser to `/azure-devops/callback`. That page sends the authorization code and signed state to `POST /api/azure-devops/callback` in the request body because Entra codes can exceed the regional WAF's 2 KB query-string limit.
+
+If Microsoft returns `AADSTS650052`, verify the tenant ID in step 1. In that tenant, search **Entra ID → Enterprise applications → All applications** for the Azure DevOps application ID `499b84ac-1321-427f-aa17-267ca6975798`. If it is missing, ask an Entra administrator to [create the Azure DevOps service principal](https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/create-service-principal-cross-tenant) in that tenant. Then choose **Connect Azure Repos** again.
+
+[Microsoft’s Entra OAuth guidance for Azure DevOps](https://learn.microsoft.com/en-us/azure/devops/integrate/get-started/authentication/entra-oauth)
+
 #### Jira Cloud
 
 1. Open the [Atlassian Developer Console](https://developer.atlassian.com/console/myapps) and create an **OAuth 2.0 integration**.
@@ -860,6 +889,8 @@ npm --prefix frontend run dev
 ```
 
 This starts the Vite development server on `http://localhost:5173`, calling the deployed API, WebSocket and Yjs endpoints. `http://localhost:5173` is already in the CORS allowlist, alongside the deployment's own hostnames.
+
+`http://localhost:5173` is in the allowlist because `cors_allow_localhost` defaults to `true`. The allowlist covers the responses of the API functions and the artifacts bucket; the API Gateway preflight (`OPTIONS`) responses are not affected by it. On a deployment that does not need local frontend development, which is the recommended setting in production, set `cors_allow_localhost = false` in your `.tfvars` file and apply. Only `http://localhost:5173` is removed from the allowlist.
 
 Two things to expect on a deployment with a custom domain:
 
@@ -1065,6 +1096,12 @@ Make sure the bootstrap script completed successfully and that `terraform/enviro
 **Yjs (ECS) tasks fail to start**
 
 Check CloudWatch Logs for the Yjs collaboration server's ECS service. Common issues: missing IAM permissions, ECR image not found, resource limits exceeded.
+
+**AgentCore amd64 image build fails on an arm64 host (`claude --version` aborts)**
+
+With `enable_instances_compute = true`, Terraform also builds the AgentCore image for `linux/amd64`. On an arm64 host such as a Mac with Apple silicon, that build can run under emulation, and `apply` can stop at the `claude --version` step of `lambda/agentcore/Dockerfile` (reported in issue #932 with Podman; the Claude Code binary aborts with `ASSERTION FAILED: MemoryExhaustion` under QEMU). With Podman, the provider's default buildx builder falls back to the `docker-container` driver, whose BuildKit runs amd64 steps with its built-in QEMU, so enabling Rosetta in the Podman machine does not help. Runtimes whose engine serves BuildKit directly (such as Docker Desktop) use the `docker` driver and were not tested.
+
+Build the amd64 image on an amd64 host or in CI and use [pre-built container images](#pre-built-container-images), or leave `enable_instances_compute` off if you only need microVM environments. When `apply` stops at this step, the Lambda updates in the same apply have already been applied and the frontend deploy has not run yet.
 
 **CloudFront VPC Origin fails with `Block Public Access enabled`**
 

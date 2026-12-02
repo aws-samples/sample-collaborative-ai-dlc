@@ -1403,6 +1403,75 @@ describe('EnvironmentsTab', () => {
       await expectSavedRevision(user);
     });
 
+    it('ignores Refresh while the save follow-up read is pending', async () => {
+      const user = userEvent.setup();
+      await capturePoll(Promise.resolve(customDetail('Custom', 'BUILDING')));
+      update.mockResolvedValue({});
+      const saveRefresh = deferred<typeof savedDetail>();
+      readCustomAs(saveRefresh.promise as Read);
+
+      await saveRename(user);
+      await waitFor(() => expect(customReads().length).toBeGreaterThan(1));
+      const readsBeforeRefresh = customReads().length;
+      await user.click(screen.getByRole('tab', { name: /Revisions/ }));
+      await user.click(screen.getByRole('button', { name: 'Refresh revisions' }));
+      expect(customReads()).toHaveLength(readsBeforeRefresh);
+      await act(async () => saveRefresh.resolve(savedDetail));
+      await user.click(screen.getByRole('tab', { name: /Definition/ }));
+
+      await expectSavedRevision(user);
+    });
+
+    it('ignores Refresh while the rebuild follow-up read is pending', async () => {
+      const user = userEvent.setup();
+      const outdated = { ...custom, status: 'FAILED', updateAvailable: true };
+      const failedRevision = { ...revision, status: 'FAILED' };
+      const outdatedDetail = {
+        environment: outdated,
+        revisions: [failedRevision],
+        publishedRevision: null,
+      };
+      list.mockResolvedValue([outdated, standard]);
+      const followUp = deferred<typeof outdatedDetail>();
+      get.mockImplementation((environmentId: string) =>
+        environmentId === 'standard'
+          ? Promise.resolve(standardDetail)
+          : customReads().length <= 1
+            ? Promise.resolve(outdatedDetail)
+            : followUp.promise,
+      );
+      rebuild.mockResolvedValue({});
+
+      render(<EnvironmentsTab />);
+      await user.click(await screen.findByRole('button', { name: 'Rebuild on latest base' }));
+      await waitFor(() => expect(customReads().length).toBeGreaterThan(1));
+      const readsBeforeRefresh = customReads().length;
+      await user.click(screen.getByRole('button', { name: 'Refresh revisions' }));
+      expect(customReads()).toHaveLength(readsBeforeRefresh);
+      await act(async () => followUp.resolve(outdatedDetail));
+
+      await user.click(screen.getByRole('button', { name: 'Refresh revisions' }));
+      await waitFor(() => expect(customReads()).toHaveLength(readsBeforeRefresh + 1));
+    });
+
+    it('disables Cancel while the new environment is being created', async () => {
+      const user = userEvent.setup();
+      const creating = deferred<object>();
+      create.mockReturnValue(creating.promise);
+      readCustomAs(Promise.resolve(customDetail('Custom')) as Read);
+
+      render(<EnvironmentsTab />);
+      await screen.findByText('Environment details');
+      await user.click(screen.getByRole('button', { name: 'New environment' }));
+      await user.type(screen.getByLabelText('Name'), 'Generated Name');
+      await user.click(screen.getByRole('button', { name: 'Create draft' }));
+      await waitFor(() => expect(create).toHaveBeenCalled());
+
+      expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+      await act(async () => creating.reject(new Error('stop')));
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Cancel' })).toBeEnabled());
+    });
+
     it('does not start a poll while the save itself is in flight', async () => {
       const user = userEvent.setup();
       const poll = await capturePoll(Promise.resolve(customDetail('Custom', 'BUILDING')));

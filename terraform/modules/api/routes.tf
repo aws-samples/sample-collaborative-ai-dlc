@@ -117,10 +117,62 @@ resource "aws_api_gateway_resource" "admin_users_username" {
   path_part   = "{username}"
 }
 
+resource "aws_api_gateway_method" "admin_users_delete" {
+  rest_api_id   = aws_api_gateway_rest_api.main.id
+  resource_id   = aws_api_gateway_resource.admin_users_username.id
+  http_method   = "DELETE"
+  authorization = "COGNITO_USER_POOLS"
+  authorizer_id = aws_api_gateway_authorizer.cognito.id
+}
+
+resource "aws_api_gateway_integration" "admin_users_delete" {
+  rest_api_id             = aws_api_gateway_rest_api.main.id
+  resource_id             = aws_api_gateway_resource.admin_users_username.id
+  http_method             = aws_api_gateway_method.admin_users_delete.http_method
+  integration_http_method = "POST"
+  type                    = "AWS_PROXY"
+  uri                     = var.cognito_users_lambda_invoke_arn
+}
+
+module "cors_admin_users_delete" {
+  source      = "./cors"
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  resource_id = aws_api_gateway_resource.admin_users_username.id
+}
+
 resource "aws_api_gateway_resource" "admin_users_platform_admin" {
   rest_api_id = aws_api_gateway_rest_api.main.id
   parent_id   = aws_api_gateway_resource.admin_users_username.id
   path_part   = "platform-admin"
+}
+
+resource "aws_api_gateway_resource" "admin_users_spaces" {
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  parent_id   = aws_api_gateway_resource.admin_users_username.id
+  path_part   = "spaces"
+}
+
+resource "aws_api_gateway_method" "admin_users_spaces_get" {
+  rest_api_id   = aws_api_gateway_rest_api.main.id
+  resource_id   = aws_api_gateway_resource.admin_users_spaces.id
+  http_method   = "GET"
+  authorization = "COGNITO_USER_POOLS"
+  authorizer_id = aws_api_gateway_authorizer.cognito.id
+}
+
+resource "aws_api_gateway_integration" "admin_users_spaces_get" {
+  rest_api_id             = aws_api_gateway_rest_api.main.id
+  resource_id             = aws_api_gateway_resource.admin_users_spaces.id
+  http_method             = aws_api_gateway_method.admin_users_spaces_get.http_method
+  integration_http_method = "POST"
+  type                    = "AWS_PROXY"
+  uri                     = var.cognito_users_lambda_invoke_arn
+}
+
+module "cors_admin_users_spaces" {
+  source      = "./cors"
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  resource_id = aws_api_gateway_resource.admin_users_spaces.id
 }
 
 # -----------------------------------------------------------------------------
@@ -4676,5 +4728,89 @@ resource "aws_lambda_permission" "source_control_api_gateway" {
   action        = "lambda:InvokeFunction"
   function_name = var.source_control_lambda_name
   principal     = "apigateway.amazonaws.com"
+  source_arn    = "${aws_api_gateway_rest_api.main.execution_arn}/*/*"
+}
+
+# The signed OAuth callback is public. Personal connection and repository
+# routes share the authenticated handler, including query-based repository IDs.
+resource "aws_api_gateway_resource" "azure_devops" {
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  parent_id   = aws_api_gateway_resource.api.id
+  path_part   = "azure-devops"
+}
+
+resource "aws_api_gateway_resource" "azure_devops_callback" {
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  parent_id   = aws_api_gateway_resource.azure_devops.id
+  path_part   = "callback"
+}
+resource "aws_api_gateway_method" "azure_devops_callback" {
+  rest_api_id   = aws_api_gateway_rest_api.main.id
+  resource_id   = aws_api_gateway_resource.azure_devops_callback.id
+  http_method   = "GET"
+  authorization = "NONE"
+
+}
+resource "aws_api_gateway_integration" "azure_devops_callback" {
+  rest_api_id             = aws_api_gateway_rest_api.main.id
+  resource_id             = aws_api_gateway_resource.azure_devops_callback.id
+  http_method             = aws_api_gateway_method.azure_devops_callback.http_method
+  integration_http_method = "POST"
+  type                    = "AWS_PROXY"
+  uri                     = var.azure_devops_lambda_invoke_arn
+}
+
+resource "aws_api_gateway_method" "azure_devops_callback_post" {
+  rest_api_id   = aws_api_gateway_rest_api.main.id
+  resource_id   = aws_api_gateway_resource.azure_devops_callback.id
+  http_method   = "POST"
+  authorization = "NONE"
+}
+resource "aws_api_gateway_integration" "azure_devops_callback_post" {
+  rest_api_id             = aws_api_gateway_rest_api.main.id
+  resource_id             = aws_api_gateway_resource.azure_devops_callback.id
+  http_method             = aws_api_gateway_method.azure_devops_callback_post.http_method
+  integration_http_method = "POST"
+  type                    = "AWS_PROXY"
+  uri                     = var.azure_devops_lambda_invoke_arn
+}
+
+module "cors_azure_devops_callback" {
+  source      = "./cors"
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  resource_id = aws_api_gateway_resource.azure_devops_callback.id
+}
+
+resource "aws_api_gateway_resource" "azure_devops_personal" {
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  parent_id   = aws_api_gateway_resource.azure_devops.id
+  path_part   = "{proxy+}"
+}
+resource "aws_api_gateway_method" "azure_devops_personal" {
+  rest_api_id   = aws_api_gateway_rest_api.main.id
+  resource_id   = aws_api_gateway_resource.azure_devops_personal.id
+  http_method   = "ANY"
+  authorization = "COGNITO_USER_POOLS"
+  authorizer_id = aws_api_gateway_authorizer.cognito.id
+}
+resource "aws_api_gateway_integration" "azure_devops_personal" {
+  rest_api_id             = aws_api_gateway_rest_api.main.id
+  resource_id             = aws_api_gateway_resource.azure_devops_personal.id
+  http_method             = aws_api_gateway_method.azure_devops_personal.http_method
+  integration_http_method = "POST"
+  type                    = "AWS_PROXY"
+  uri                     = var.azure_devops_lambda_invoke_arn
+}
+module "cors_azure_devops_personal" {
+  source      = "./cors"
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  resource_id = aws_api_gateway_resource.azure_devops_personal.id
+}
+
+resource "aws_lambda_permission" "azure_devops" {
+  statement_id  = "AllowAPIGatewayInvoke"
+  action        = "lambda:InvokeFunction"
+  function_name = var.azure_devops_lambda_name
+  principal     = "apigateway.${local.dns_suffix}"
   source_arn    = "${aws_api_gateway_rest_api.main.execution_arn}/*/*"
 }

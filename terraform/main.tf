@@ -117,11 +117,12 @@ locals {
   # already-loaded bundles, and leaves operators a working entry point when
   # custom DNS is misconfigured. The canonical origin is first because
   # lambda/shared/response.js falls back to the first entry for unknown origins.
+  # The Vite dev origin is listed only while cors_allow_localhost is true.
   cors_origin_list = distinct(concat(
     ["https://${local.app_domain}"],
     [for a in local.app_aliases : "https://${a}"],
     ["https://${module.frontend.cloudfront_domain_name}"],
-    ["http://localhost:5173"],
+    var.cors_allow_localhost ? ["http://localhost:5173"] : [],
   ))
   cors_allowed_origins = join(",", local.cors_origin_list)
 
@@ -430,6 +431,7 @@ module "frontend" {
   yjs_alb_dns_name               = module.yjs_server.alb_dns_name
   yjs_alb_arn                    = module.yjs_server.alb_arn
   access_logs_bucket_domain_name = module.s3.access_logs_bucket_domain_name
+  access_logs_bucket_name        = module.s3.access_logs_bucket_name
   api_gateway_domain_name        = module.api.api_gateway_domain_name
   api_gateway_stage_path         = "/${var.environment}"
   websocket_domain_name          = regex("wss://([^/]+)", module.realtime.websocket_api_endpoint)[0]
@@ -640,7 +642,9 @@ module "lambda" {
   gitlab_oauth_secret_name                 = module.git.gitlab_oauth_secret_name
   gitlab_oauth_secret_arn                  = module.git.gitlab_oauth_secret_arn
   bitbucket_oauth_secret_name              = module.git.bitbucket_oauth_secret_name
+  azure_devops_oauth_secret_name           = module.git.azure_devops_oauth_secret_name
   bitbucket_oauth_secret_arn               = module.git.bitbucket_oauth_secret_arn
+  azure_devops_oauth_secret_arn            = module.git.azure_devops_oauth_secret_arn
   git_connections_table_name               = module.git.git_connections_table_name
   git_connections_table_arn                = module.git.git_connections_table_arn
   git_provider_connections_table_name      = module.git.git_provider_connections_table_name
@@ -652,6 +656,7 @@ module "lambda" {
   github_redirect_uri                      = "${local.app_url}/github/callback"
   gitlab_redirect_uri                      = "${local.app_url}/gitlab/callback"
   bitbucket_redirect_uri                   = "${local.app_url}/bitbucket/callback"
+  azure_devops_redirect_uri                = "${local.app_url}/azure-devops/callback"
   jira_oauth_secret_name                   = module.git.jira_oauth_secret_name
   jira_oauth_secret_arn                    = module.git.jira_oauth_secret_arn
   jira_redirect_uri                        = "${local.app_url}/trackers/callback/jira-cloud"
@@ -733,7 +738,9 @@ module "api" {
   gitlab_lambda_invoke_arn                 = module.lambda.gitlab_lambda_invoke_arn
   gitlab_lambda_name                       = module.lambda.gitlab_lambda_name
   bitbucket_lambda_invoke_arn              = module.lambda.bitbucket_lambda_invoke_arn
+  azure_devops_lambda_invoke_arn           = module.lambda.azure_devops_lambda_invoke_arn
   bitbucket_lambda_name                    = module.lambda.bitbucket_lambda_name
+  azure_devops_lambda_name                 = module.lambda.azure_devops_lambda_name
   codecommit_lambda_invoke_arn             = module.lambda.codecommit_lambda_invoke_arn
   codecommit_lambda_name                   = module.lambda.codecommit_lambda_name
   source_control_lambda_invoke_arn         = module.lambda.source_control_lambda_invoke_arn
@@ -938,6 +945,7 @@ module "managed_environments" {
   instances_allowed_instance_types       = var.instances_allowed_instance_types
   instances_allowed_instance_types_arm64 = var.instances_allowed_instance_types_arm64
   instances_workspace_gib                = var.instances_workspace_gib
+  access_logs_bucket_name                = module.s3.access_logs_bucket_name
 
   tags = {
     Environment = var.environment

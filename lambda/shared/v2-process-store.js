@@ -154,6 +154,41 @@ const retryTransactionConflicts = (client) => ({
   },
 });
 
+// A write whose execution id is missing builds the partition `EXEC#undefined`
+// (or `EXEC#`, `EXEC#null`). An UpdateItem or PutItem on that key creates a real
+// row, and the row is picked up by the ACTIVE_EXECUTIONS index like any other, so
+// a single bad caller leaves an orphan execution that blocks deployments until it
+// is deleted by hand. Every command this store sends goes through the client
+// below, and the store builds those commands from its own imports, so the checks
+// can use `instanceof`. Covered: Put, Update and the Put/Update items of a
+// TransactWrite (the store has no BatchWrite Put). Deletes and condition checks
+// stay allowed so an orphan can still be cleaned up.
+const PHANTOM_EXECUTION_PK = /^EXEC#(undefined|null)?$/;
+const phantomExecutionPk = (key) =>
+  typeof key?.pk === 'string' && PHANTOM_EXECUTION_PK.test(key.pk.trim());
+const writesPhantomExecution = (command) => {
+  const input = command?.input ?? {};
+  if (command instanceof PutCommand) return phantomExecutionPk(input.Item);
+  if (command instanceof UpdateCommand) return phantomExecutionPk(input.Key);
+  if (command instanceof TransactWriteCommand) {
+    return (input.TransactItems ?? []).some(
+      (item) => phantomExecutionPk(item.Put?.Item) || phantomExecutionPk(item.Update?.Key),
+    );
+  }
+  return false;
+};
+const rejectPhantomExecutionWrites = (client) => ({
+  send: async (command, ...rest) => {
+    if (writesPhantomExecution(command)) {
+      throw Object.assign(new Error('executionId is required to write execution state'), {
+        name: 'InvalidExecutionIdError',
+        statusCode: 400,
+      });
+    }
+    return client.send(command, ...rest);
+  },
+});
+
 const snapshotCondition = (row, fields) => {
   if (!row) return { ConditionExpression: 'attribute_not_exists(pk)' };
   const names = {};
@@ -205,7 +240,7 @@ const invalidListCursor = () =>
 
 const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
   if (!client) throw new Error('createProcessStore requires a DynamoDB DocumentClient');
-  const ddb = retryTransactionConflicts(client);
+  const ddb = rejectPhantomExecutionWrites(retryTransactionConflicts(client));
   const table = () => tableName ?? process.env.V2_PROCESS_TABLE;
   const now = () => (clock ? clock() : new Date().toISOString());
   const nextId = () => (ids ? ids() : randomUUID());
@@ -1620,6 +1655,7 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     ownership = null,
     orchestratorRunId = null,
     ifOrchestratorRunId = null,
+    laneGate = false,
   }) => {
     const id = humanTaskId ?? nextId();
     const item = buildHumanTaskRow({
@@ -1642,6 +1678,7 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
       loopBackReason,
       loopBackStatus,
       loopBackNote,
+      ...(laneGate ? { laneGate: true } : {}),
       now: now(),
     });
     if (ownership) {
@@ -1712,10 +1749,11 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     }
     if (orchestratorRunId) {
       item.orchestratorRunId = orchestratorRunId;
+      // A lane gate parks only its unit: sibling lanes keep running on META's
+      // RUNNING status, so it checks run ownership without parking META.
       await updateExecution({
         executionId,
-        status: 'WAITING',
-        pendingHumanTaskId: id,
+        ...(laneGate ? {} : { status: 'WAITING', pendingHumanTaskId: id }),
         ifOrchestratorRunId: orchestratorRunId,
         additionalWrites: [
           {

@@ -46,6 +46,14 @@ const PROVIDER_META = {
       'px-4 py-2 bg-[#0052CC] text-white rounded opacity-50 cursor-not-allowed self-start',
     connectedClass: 'text-green-600 text-sm',
   },
+  'azure-devops': {
+    label: 'Azure Repos',
+    connectClass:
+      'px-4 py-2 bg-[#0078d4] text-white rounded hover:bg-[#106ebe] disabled:opacity-50 self-start',
+    disabledClass:
+      'px-4 py-2 bg-[#0078d4] text-white rounded opacity-50 cursor-not-allowed self-start',
+    connectedClass: 'text-green-600 text-sm',
+  },
 };
 
 export function GitConnectButton({

@@ -94,11 +94,28 @@ For additional file restrictions, add paths to `denyRead` and `denyWrite`.
 `allowWrite: ["/"]` keeps other paths writable; reads are allowed unless denied.
 The API rejects nonempty file rules while `disabled` is `true`, since SRT
 would ignore them. Paths depend on the image and harness. The runtime adds its temporary
-invocation directory to writable paths and, when file restrictions are enabled,
-protects the command handoff file.
+invocation directory to writable paths and protects the command handoff file.
 Do not assume `/mnt/workspace` alone is sufficient for every harness.
 Write denies take precedence over nested write allows. Avoid denying all of
 `/tmp`, which also makes the runtime's temporary invocation directory read-only.
+
+The runtime also denies reads and writes of the directory where the engine keeps
+the files it uses while it holds a Git credential (`aidlc-engine` in the
+runtime's temporary directory). No policy opens that directory:
+
+- With `filesystem.disabled: true`, SRT applies no file rule at all. The runtime
+  therefore starts the command with file rules switched on: every path stays
+  readable and writable except the runtime's own paths, and SRT's built-in write
+  protections apply as they do with the starter, for example for `.git/config`
+  and `.mcp.json` in the working directory.
+- A read exception (`allowRead`) takes precedence over a read deny in SRT. The
+  runtime does not start a command whose policy has an exception for that
+  directory, for a path in it, or for a pattern that can match there. The runtime
+  log names the read exception as the cause. An exception for a directory above
+  it, such as `/tmp`, is accepted and does not open it.
+
+Both apply each time a command starts, also in an intent that captured its
+policy before this behavior existed.
 
 See the [SRT configuration reference](https://github.com/anthropics/sandbox-runtime#configuration)
 for option syntax. Validation rejects unknown keys, invalid field values, weaker

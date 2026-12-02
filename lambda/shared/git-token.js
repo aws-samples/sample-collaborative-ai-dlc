@@ -1,3 +1,5 @@
+import { getOAuthCredentials } from './git-oauth.js';
+import { oauth as azureOAuth } from './git-providers/azure-devops-oauth.js';
 import { gitlabFetch, gitlabSecretName } from './git-providers/gitlab-instance.js';
 import crypto from 'crypto';
 import { Logger } from '@aws-lambda-powertools/logger';
@@ -190,12 +192,40 @@ const refreshBitbucketToken = async ({ ssm, secrets, ddb, item, tokens }) => {
     userId: item?.userId,
     expiresIn: data.expires_in,
   });
-  const expiresAt = data.expires_in ? Date.now() + Number(data.expires_in) * 1000 : undefined;
+  return persistRefresh(
+    { ssm, ddb, item, tokens },
+    {
+      accessToken: data.access_token,
+      refreshToken: data.refresh_token,
+      expiresIn: data.expires_in,
+      tokenType: data.token_type,
+      scope: data.scopes ?? data.scope,
+    },
+  );
+};
+
+const refreshAzureToken = async ({ ssm, secrets, ddb, item, tokens }) => {
+  const { client_id, client_secret, tenant } = await getOAuthCredentials(
+    secrets,
+    process.env[azureOAuth.secretEnvName],
+    'Azure Repos',
+  );
+  const refreshed = await azureOAuth.refreshAccessToken({
+    clientId: client_id,
+    clientSecret: client_secret,
+    tenant,
+    refreshToken: tokens.refreshToken,
+  });
+  return persistRefresh({ ssm, ddb, item, tokens }, refreshed);
+};
+
+const persistRefresh = async ({ ssm, ddb, item, tokens }, data) => {
+  const expiresAt = data.expiresIn ? Date.now() + Number(data.expiresIn) * 1000 : undefined;
   const newValue = {
-    accessToken: data.access_token,
+    accessToken: data.accessToken,
     // Bitbucket may not return a new refresh token — keep the current one.
-    refreshToken: data.refresh_token || tokens.refreshToken,
-    tokenType: data.token_type,
+    refreshToken: data.refreshToken || tokens.refreshToken,
+    tokenType: data.tokenType,
     ...(expiresAt ? { expiresAt } : {}),
   };
   await ssm.send(
@@ -212,14 +242,14 @@ const refreshBitbucketToken = async ({ ssm, secrets, ddb, item, tokens }) => {
     try {
       await putGitConnection(ddb, {
         ...item,
-        scope: data.scopes ?? data.scope ?? item.scope,
+        scope: data.scope ?? item.scope,
         updatedAt: new Date().toISOString(),
       });
     } catch (e) {
       logger.error('Failed to persist refreshed git connection metadata', e);
     }
   }
-  return data.access_token;
+  return data.accessToken;
 };
 
 // Single-flight refresh guard, keyed by SSM parameter name (one entry per
@@ -247,8 +277,12 @@ const ensureFreshGitToken = async ({ ssm, secrets, ddb, item, gitProvider, stale
   // Only GitLab and Bitbucket issue expiring OAuth tokens with refresh tokens.
   // GitHub OAuth-App tokens never expire (passthrough); a provider without a
   // stored refresh token can't be refreshed either.
-  const refreshable = gitProvider === 'gitlab' || gitProvider === 'bitbucket';
-  if (!refreshable || !tokens.refreshToken) {
+  const refresh = {
+    gitlab: refreshGitlabToken,
+    bitbucket: refreshBitbucketToken,
+    'azure-devops': refreshAzureToken,
+  }[gitProvider];
+  if (!refresh || !tokens.refreshToken) {
     return tokens.accessToken;
   }
   if (staleToken && tokens.accessToken !== staleToken) {
@@ -264,15 +298,11 @@ const ensureFreshGitToken = async ({ ssm, secrets, ddb, item, gitProvider, stale
   const key = item.parameterName;
   const inFlight = _refreshInFlight.get(key);
   if (inFlight) return inFlight;
-  const refresh = (
-    gitProvider === 'bitbucket'
-      ? refreshBitbucketToken({ ssm, secrets, ddb, item, tokens })
-      : refreshGitlabToken({ ssm, secrets, ddb, item, tokens })
-  ).finally(() => {
+  const refreshing = refresh({ ssm, secrets, ddb, item, tokens }).finally(() => {
     _refreshInFlight.delete(key);
   });
-  _refreshInFlight.set(key, refresh);
-  return refresh;
+  _refreshInFlight.set(key, refreshing);
+  return refreshing;
 };
 
 // GitHub App installation tokens (GitHub-only): used platform-wide when the

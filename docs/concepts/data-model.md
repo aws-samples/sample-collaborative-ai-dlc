@@ -76,6 +76,7 @@ graph TD
   STEERING -.->|REVISES| QUESTION
   STEERING -.->|INFLUENCES| ARTIFACT
   DISCUSSION -.->|DISCUSSES| ARTIFACT
+  DISCUSSION -.->|DISCUSSES| QUESTION
   DISCUSSION -->|HAS_MESSAGE| MESSAGE
 ```
 
@@ -151,6 +152,18 @@ revision.
 A checkpoint gate (summary confirmation, plan approval) is a `Question` too:
 the gate is mirrored when it is raised, and Discuss rebuilds a missing vertex
 from the gate row, so a graph write that never landed does not hide a decision.
+
+For a question discussion, `Discussion --DISCUSSES--> Question` identifies the
+gate and `Discussion.question_index` selects the zero-based entry in its original
+`questions` array. This is the same order used for submitting answers. The
+discussion API accepts the gate ID as `entityId` and the position as `questionIndex`.
+It derives `entityTitle` from the stored question text. On a single-question
+gate without an indexed thread, the API exposes the oldest unindexed discussion
+as `questionIndex: 0`. Other unindexed discussions refer to the whole set.
+Existing thread IDs and read cursors stay valid without a data migration.
+When deploying the API and frontend separately, deploy the discussions API
+first. Older clients can reopen a set discussion. Starting an individual
+discussion requires the updated frontend.
 
 #### Derived structure
 
@@ -493,6 +506,22 @@ the installation's encryption/deletion protection, and no TTL. Space deletion
 removes access records while retaining audit history.
 Business-role and SSO-mapping changes also use revision-checked transactions with
 audit entries; platform changes use the `PLATFORM` partition.
+
+`USER#<sub>` / `DELETION` blocks membership and SSO-claim writes during account
+deletion. Its `checking` state can be cancelled before removal; `removing` persists
+across retries and after deletion to prevent old requests from restoring access.
+Deletion uses a consistent base-table scan and removes access before Cognito,
+retaining audit history. Admin removal of an Owner transactionally requires
+another Owner who is not being deleted.
+
+`USER#<sub>` / `CLEANUP_CHECK` tracks absence from Cognito across scheduled hourly
+checks. Cleanup requires two consecutive confirmations; returning users, failed
+reads, or missed checks reset the sequence. Retrying the same scheduled slot
+does not count twice. Neither this row nor the deletion marker enters the
+membership index.
+
+Terraform updates membership and SSO writers before enabling deletion. Deploy
+the matching Admin UI afterward; no membership backfill is needed.
 
 See [Space membership migration](../development/membership-migration.md) for
 installation ordering, legacy Admin conversion, pagination, and recovery.

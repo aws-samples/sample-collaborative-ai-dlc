@@ -400,6 +400,39 @@ test('optional WAF protects CloudFront, API Gateway, and Cognito', () => {
   assert.match(example, /^enable_waf\s+= false$/m);
 });
 
+test('Azure Repos connection requests reach the Lambda under the frontend /api prefix', () => {
+  const routes = read('terraform/modules/api/routes.tf');
+  const provider = resourceBlocks(routes, 'aws_api_gateway_resource').find(
+    ({ name }) => name === 'azure_devops',
+  );
+  assert.match(provider.body, /parent_id\s+= aws_api_gateway_resource\.api\.id/);
+  assert.match(provider.body, /path_part\s+= "azure-devops"/);
+
+  const callbackPost = resourceBlocks(routes, 'aws_api_gateway_method').find(
+    ({ name }) => name === 'azure_devops_callback_post',
+  );
+  assert.ok(callbackPost, 'the frontend posts long Entra codes to the public callback');
+  assert.match(
+    callbackPost.body,
+    /resource_id\s+= aws_api_gateway_resource\.azure_devops_callback\.id/,
+  );
+  assert.match(callbackPost.body, /http_method\s+= "POST"/);
+  assert.match(callbackPost.body, /authorization\s+= "NONE"/);
+
+  const deployment = read('terraform/modules/api/main.tf');
+  assert.match(deployment, /aws_api_gateway_integration\.azure_devops_callback_post\.id,/);
+  assert.match(deployment, /aws_api_gateway_resource\.azure_devops\.parent_id,/);
+  assert.doesNotMatch(deployment, /aws_api_gateway_resource\.azure_devops\.path\b/);
+
+  const permission = resourceBlocks(routes, 'aws_lambda_permission').find(
+    ({ name }) => name === 'azure_devops',
+  );
+  assert.equal(
+    permission.body.match(/source_arn\s+= "([^"]+)"/)?.[1],
+    '${aws_api_gateway_rest_api.main.execution_arn}/*/*',
+  );
+});
+
 test('the frontend distribution sends security headers with the application shell', () => {
   const frontend = read('terraform/modules/frontend/main.tf');
   assert.match(
@@ -444,7 +477,9 @@ test('DynamoDB CMK access covers deployment and every runtime caller', () => {
             .join('\n')
             .replaceAll('[0]', '')
         : path === 'terraform/modules/api/lambda/main.tf'
-          ? `${read(path)}\n${read('terraform/modules/api/lambda/membership.tf')}`
+          ? ['main.tf', 'membership.tf', 'user-access-cleanup.tf']
+              .map((file) => read(`terraform/modules/api/lambda/${file}`))
+              .join('\n')
           : read(path);
     assert.deepEqual(
       kmsAuthorizedRoles(source),

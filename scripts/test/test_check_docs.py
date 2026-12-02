@@ -134,7 +134,7 @@ class TermsTests(Project):
             with self.subTest(text=text):
                 self.assertEqual(self.terms(text), [])
 
-    def test_migration_note_and_projects_page_are_exempt(self):
+    def test_only_the_migration_note_is_exempt(self):
         self.project(
             '["index.md"]',
             {
@@ -143,7 +143,8 @@ class TermsTests(Project):
                 "using-the-platform/projects.md": "An owner or admin.\n",
             },
         )
-        self.assertEqual(check_docs.check_terms(self.root / "docs"), [])
+        (error,) = check_docs.check_terms(self.root / "docs")
+        self.assertIn("docs/using-the-platform/projects.md:1", error)
 
     def test_message_names_file_line_and_replacement(self):
         (error,) = self.terms("ok\nspace admin here\n")
@@ -163,6 +164,10 @@ class AppLinkTests(Project):
                 "site/index.html": "<h1 id='home'>x</h1>",
                 "site/guide/page/index.html": self.PAGE,
                 "site/guide/index.html": "<h1 id='guide'>g</h1>",
+                "site/assets/logo.png": "png",
+                "site/assets/a b.png": "png",
+                "site/guide/v1.2/index.html": "<h1 id='v'>v</h1>",
+                "outside/index.html": "<h1>outside the site</h1>",
             },
         )
 
@@ -205,6 +210,32 @@ class AppLinkTests(Project):
         )
         self.assertEqual(self.links(source), [])
 
+    def test_explicit_html_pages_and_their_anchors_are_checked(self):
+        source = (
+            f'const a = "{SITE_URL}guide/page/index.html#domains";\n'
+            f"const b = '{SITE_URL}assets/logo.png#x';\n"
+            f"const c = '{SITE_URL}assets/a%20b.png';\n"
+            f"const d = '{SITE_URL}guide/v1.2';\n"
+        )
+        self.assertEqual(self.links(source), [])
+        (error,) = self.links(f'const a = "{SITE_URL}guide/page/index.html#gone";\n')
+        self.assertIn("guide/page/index.html#gone", error)
+        (error,) = self.links(f'const a = "{SITE_URL}using-the-platform/deleted.html";\n')
+        self.assertIn("using-the-platform/deleted.html", error)
+
+    def test_files_named_in_a_url_must_exist_in_the_site(self):
+        # Zensical builds page.md as page/index.html: page.html and page.md are 404s.
+        source = (
+            f"const a = '{SITE_URL}assets/gone.png';\n"
+            f"const b = '{SITE_URL}guide/page.html';\n"
+            f"const c = '{SITE_URL}guide/page.md';\n"
+            f"const d = '{SITE_URL}../outside/index.html';\n"
+        )
+        errors = self.links(source)
+        self.assertEqual(len(errors), 4, errors)
+        for line in range(1, 5):
+            self.assertTrue(any(f"Card.tsx:{line}:" in e for e in errors), (line, errors))
+
     def test_unrelated_paths_are_not_docs_links_when_urls_are_unset(self):
         write(self.root, {"zensical.toml": 'site_name = "t"\nnav = ["index.md"]\n'})
         errors = self.links("fetch('/api/x'); const h = '/health';\n")
@@ -220,6 +251,66 @@ class AppLinkTests(Project):
         source = (
             f'const ok = "{SITE_URL}guide/page/";\n'
             f"const slug = (s: string) => `{SITE_URL}guide/${{s}}/`;\n"
+        )
+        (error,) = self.links(source)
+        self.assertIn("recognised 1 docs link(s)", error)
+        self.assertIn("mentions the docs 2 time(s)", error)
+
+    def test_docs_url_calls_are_checked_like_links(self):
+        source = (
+            "const a = docsUrl('guide/page', 'domains');\n"
+            "const b = docsUrl(\n  'guide/page.md',\n  '#legacy',\n);\n"
+            'const c = docsUrl("guide/", undefined, version);\n'
+            "const d = docsUrl('index');\n"
+        )
+        self.assertEqual(self.links(source), [])
+
+    def test_docs_url_with_missing_anchor_or_page_fails(self):
+        source = (
+            "x\nconst a = docsUrl('guide/page', 'gone');\n"
+            "const b = docsUrl(\n  'guide/renamed',\n  'domains',\n);\n"
+        )
+        errors = self.links(source)
+        self.assertEqual(len(errors), 2, errors)
+        self.assertIn("Card.tsx:2:", errors[0])
+        self.assertIn("guide/page#gone", errors[0])
+        self.assertIn("Card.tsx:3:", errors[1])
+        self.assertIn("guide/renamed", errors[1])
+
+    def test_docs_url_with_a_non_literal_argument_fails(self):
+        source = (
+            "const PAGE = 'guide/page';\n"
+            "export function docsUrl(path: string) {}\n"
+            "const a = docsUrl('guide/page');\n"
+            "const b = docsUrl(PAGE);\n"
+            "const c = docsUrl(`guide/${slug}`);\n"
+        )
+        (error,) = self.links(source)
+        self.assertIn("recognised 1 docs link(s)", error)
+        self.assertIn("mentions the docs 3 time(s)", error)
+
+    def test_docs_url_with_a_non_literal_anchor_fails(self):
+        source = (
+            "const a = docsUrl('guide/page', ANCHOR);\n"
+            "const b = docsUrl('guide/page', `${anchor}`);\n"
+            "const c = docsUrl('guide/page', undefined, version);\n"
+            "const d = docsUrl('guide/page',\n);\n"
+        )
+        (error,) = self.links(source)
+        self.assertIn("recognised 2 docs link(s)", error)
+        self.assertIn("mentions the docs 4 time(s)", error)
+
+    def test_visible_docs_path_next_to_a_docs_url_link_is_unchecked(self):
+        source = "const a = <a href={docsUrl('guide/page')}>docs/guide/page.md</a>;\n"
+        (error,) = self.links(source)
+        self.assertIn("recognised 1 docs link(s)", error)
+        self.assertIn("mentions the docs 2 time(s)", error)
+        self.assertEqual(self.links("const a = <a href={docsUrl('guide/page')}>guide/page.md</a>;\n"), [])
+
+    def test_docs_url_with_the_parenthesis_on_the_next_line_is_counted(self):
+        source = (
+            "const a = docsUrl('guide/page');\n"
+            "const b = docsUrl\n  (PAGE);\n"
         )
         (error,) = self.links(source)
         self.assertIn("recognised 1 docs link(s)", error)

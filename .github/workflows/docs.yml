@@ -36,6 +36,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -85,6 +86,9 @@ jobs:
   deploy:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    # Above the 30-minute wait of deploy-pages below (#385): a job timeout
+    # cancels the deployment mid-flight and can leave the Pages queue stuck.
+    timeout-minutes: 35
     needs: build
     permissions:
       pages: write

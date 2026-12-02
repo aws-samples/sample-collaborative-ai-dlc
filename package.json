@@ -1,6 +1,6 @@
 {
   "name": "sample-collaborative-ai-dlc",
-  "version": "2.4.1",
+  "version": "2.4.2",
   "private": true,
   "workspaces": [
     "lambda/agentcore",
@@ -19,6 +19,7 @@
     "lambda/intents",
     "lambda/gitlab",
     "lambda/bitbucket",
+    "lambda/azure-devops",
     "lambda/codecommit",
     "lambda/mcp-interceptor",
     "lambda/mcp-tools",
@@ -39,6 +40,7 @@
     "lambda/timeline-events",
     "lambda/trackers",
     "lambda/user-stories",
+    "lambda/user-access-cleanup",
     "lambda/users",
     "lambda/workflows",
     "lambda/ws-authorizer",
