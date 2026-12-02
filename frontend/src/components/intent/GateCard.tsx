@@ -405,7 +405,7 @@ export function GateCard({ gate, projectId, intentId, userName, onAnswer: answer
               value={steering}
               onChange={(e) => setSteering(e.target.value)}
               placeholder="Redirect the agent if it is heading the wrong way — e.g. 'Stop building the REST layer; integrate with the existing event bus instead.' Sent with your answer and overrides the agent's current plan."
-              rows={2}
+              rows={4}
               className="text-sm"
             />
           </div>
