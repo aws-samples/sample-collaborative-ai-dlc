@@ -197,9 +197,9 @@ Workflow blocks can name a model by the alias `opus`, `sonnet` or `haiku`, and C
 | `sonnet` | `anthropic.claude-sonnet-4-6`         |
 | `haiku`  | `anthropic.claude-haiku-4-5-20251001` |
 
-Claude Code's own targets depend on its version. On Amazon Bedrock, the [Claude Code model configuration](https://code.claude.com/docs/en/model-config) lists `opus` as Opus 5.5, `sonnet` as Sonnet 4.5 and `haiku` as Haiku 4.5. Without `bedrock_model_aliases`, a subagent that asks for `sonnet` therefore runs on Sonnet 4.5, whatever the platform's default models are. Claude Code also calls the `haiku` target in the background even when a run uses another model.
+Claude Code's own targets depend on its version. On Amazon Bedrock, the [Claude Code model configuration](https://code.claude.com/docs/en/model-config) lists `opus` as Opus 5.5, `sonnet` as Sonnet 4.5 and `haiku` as Haiku 4.5. A subagent that names the family of the run's own model keeps the run's model: in a run on a Sonnet model, a `sonnet` subagent runs on that same Sonnet model. A subagent that names another family gets Claude Code's target, so without `bedrock_model_aliases` a `sonnet` subagent in a run on an Opus or Haiku model runs on Sonnet 4.5, whatever the platform's default models are. Claude Code also calls the `haiku` target in the background even when a run uses another model.
 
-`bedrock_model_aliases` sets the target of each alias you list. Blocks that name the alias resolve to it, and Claude Code is pinned to the same model. An alias you leave out keeps its built-in target. An ID that starts with `anthropic.` gets the geo prefix of the inference region (`us.`, `eu.` or `apac.`). Any other ID, for example one that starts with `eu.` or `global.`, is used as written. The variable works with and without a gateway.
+`bedrock_model_aliases` sets the target of each alias you list. Blocks that name the alias resolve to it, and Claude Code is pinned to the same model, except for a subagent that names the family of the run's model, which keeps the run's model. An alias you leave out keeps its built-in target. An ID that starts with `anthropic.` gets the geo prefix of the inference region (`us.`, `eu.` or `apac.`). Any other ID, for example one that starts with `eu.` or `global.`, is used as written. The variable works with and without a gateway.
 
 ## What changes for users
 
