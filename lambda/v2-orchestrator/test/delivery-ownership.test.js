@@ -18,7 +18,7 @@ import {
 } from '../../shared/final-delivery.js';
 import { createFakeHost, hostOperation } from './fixtures/fake-pr-hosts.js';
 
-const PROVIDERS = ['github', 'gitlab', 'bitbucket', 'codecommit'];
+const PROVIDERS = ['github', 'gitlab', 'bitbucket', 'azure-devops', 'codecommit'];
 const MINUTE = 60_000;
 const tableName = `delivery-ownership-${randomUUID()}`;
 let db;

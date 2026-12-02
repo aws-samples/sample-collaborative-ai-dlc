@@ -117,11 +117,12 @@ locals {
   # already-loaded bundles, and leaves operators a working entry point when
   # custom DNS is misconfigured. The canonical origin is first because
   # lambda/shared/response.js falls back to the first entry for unknown origins.
+  # The Vite dev origin is listed only while cors_allow_localhost is true.
   cors_origin_list = distinct(concat(
     ["https://${local.app_domain}"],
     [for a in local.app_aliases : "https://${a}"],
     ["https://${module.frontend.cloudfront_domain_name}"],
-    ["http://localhost:5173"],
+    var.cors_allow_localhost ? ["http://localhost:5173"] : [],
   ))
   cors_allowed_origins = join(",", local.cors_origin_list)
 
@@ -365,6 +366,9 @@ module "networking" {
   project_name                      = var.project_name
   environment                       = var.environment
   vpc_block_public_access_exclusion = var.vpc_block_public_access_exclusion
+  enable_vpc_flow_logs              = var.enable_vpc_flow_logs
+  iam_role_path                     = var.iam_role_path
+  iam_permissions_boundary_arn      = var.iam_permissions_boundary_arn
 }
 
 # Optional AWS WAF web ACLs
@@ -637,7 +641,9 @@ module "lambda" {
   gitlab_oauth_secret_name                 = module.git.gitlab_oauth_secret_name
   gitlab_oauth_secret_arn                  = module.git.gitlab_oauth_secret_arn
   bitbucket_oauth_secret_name              = module.git.bitbucket_oauth_secret_name
+  azure_devops_oauth_secret_name           = module.git.azure_devops_oauth_secret_name
   bitbucket_oauth_secret_arn               = module.git.bitbucket_oauth_secret_arn
+  azure_devops_oauth_secret_arn            = module.git.azure_devops_oauth_secret_arn
   git_connections_table_name               = module.git.git_connections_table_name
   git_connections_table_arn                = module.git.git_connections_table_arn
   git_provider_connections_table_name      = module.git.git_provider_connections_table_name
@@ -649,6 +655,7 @@ module "lambda" {
   github_redirect_uri                      = "${local.app_url}/github/callback"
   gitlab_redirect_uri                      = "${local.app_url}/gitlab/callback"
   bitbucket_redirect_uri                   = "${local.app_url}/bitbucket/callback"
+  azure_devops_redirect_uri                = "${local.app_url}/azure-devops/callback"
   jira_oauth_secret_name                   = module.git.jira_oauth_secret_name
   jira_oauth_secret_arn                    = module.git.jira_oauth_secret_arn
   jira_redirect_uri                        = "${local.app_url}/trackers/callback/jira-cloud"
@@ -729,7 +736,9 @@ module "api" {
   gitlab_lambda_invoke_arn                 = module.lambda.gitlab_lambda_invoke_arn
   gitlab_lambda_name                       = module.lambda.gitlab_lambda_name
   bitbucket_lambda_invoke_arn              = module.lambda.bitbucket_lambda_invoke_arn
+  azure_devops_lambda_invoke_arn           = module.lambda.azure_devops_lambda_invoke_arn
   bitbucket_lambda_name                    = module.lambda.bitbucket_lambda_name
+  azure_devops_lambda_name                 = module.lambda.azure_devops_lambda_name
   codecommit_lambda_invoke_arn             = module.lambda.codecommit_lambda_invoke_arn
   codecommit_lambda_name                   = module.lambda.codecommit_lambda_name
   source_control_lambda_invoke_arn         = module.lambda.source_control_lambda_invoke_arn
@@ -806,6 +815,7 @@ module "yjs_server" {
   powertools_log_level          = var.powertools_log_level
   aws_region                    = var.aws_region
   docker_build_args             = var.docker_build_args
+  os_packages_epoch             = var.os_packages_epoch
   image_tag                     = var.yjs_image_tag
   vpc_id                        = module.networking.vpc_id
   private_subnet_ids            = module.networking.vpc_origin_subnet_ids
@@ -841,6 +851,7 @@ module "agentcore" {
   powertools_log_level                       = var.powertools_log_level
   aws_region                                 = var.aws_region
   docker_build_args                          = var.docker_build_args
+  os_packages_epoch                          = var.os_packages_epoch
   image_tag                                  = var.agentcore_image_tag
   build_amd64_image                          = var.enable_instances_compute
   neptune_endpoint                           = module.neptune.cluster_endpoint
@@ -854,6 +865,7 @@ module "agentcore" {
   websocket_endpoint                         = replace(module.realtime.websocket_api_endpoint, "wss://", "https://")
   websocket_execution_arn                    = module.realtime.websocket_execution_arn
   aidlc_repo_ref                             = var.aidlc_repo_ref
+  lane_sync_policy                           = var.lane_sync_policy
   bedrock_model                              = var.bedrock_model
   bedrock_region                             = local.bedrock_region
   bedrock_gateway_url                        = var.bedrock_gateway_url
@@ -872,6 +884,8 @@ module "agentcore" {
   enable_engine_data  = var.enable_engine_data
   # With enable_engine_data, also strips the runtime role's direct data access.
   enforce_runtime_grants = var.enforce_runtime_grants
+
+  enable_native_workspace_storage = var.enable_native_workspace_storage
 
   mcp_gateway_custom_targets = var.mcp_gateway_custom_targets
   runtime_mcp_credentials    = var.runtime_mcp_credentials

@@ -154,6 +154,41 @@ const retryTransactionConflicts = (client) => ({
   },
 });
 
+// A write whose execution id is missing builds the partition `EXEC#undefined`
+// (or `EXEC#`, `EXEC#null`). An UpdateItem or PutItem on that key creates a real
+// row, and the row is picked up by the ACTIVE_EXECUTIONS index like any other, so
+// a single bad caller leaves an orphan execution that blocks deployments until it
+// is deleted by hand. Every command this store sends goes through the client
+// below, and the store builds those commands from its own imports, so the checks
+// can use `instanceof`. Covered: Put, Update and the Put/Update items of a
+// TransactWrite (the store has no BatchWrite Put). Deletes and condition checks
+// stay allowed so an orphan can still be cleaned up.
+const PHANTOM_EXECUTION_PK = /^EXEC#(undefined|null)?$/;
+const phantomExecutionPk = (key) =>
+  typeof key?.pk === 'string' && PHANTOM_EXECUTION_PK.test(key.pk.trim());
+const writesPhantomExecution = (command) => {
+  const input = command?.input ?? {};
+  if (command instanceof PutCommand) return phantomExecutionPk(input.Item);
+  if (command instanceof UpdateCommand) return phantomExecutionPk(input.Key);
+  if (command instanceof TransactWriteCommand) {
+    return (input.TransactItems ?? []).some(
+      (item) => phantomExecutionPk(item.Put?.Item) || phantomExecutionPk(item.Update?.Key),
+    );
+  }
+  return false;
+};
+const rejectPhantomExecutionWrites = (client) => ({
+  send: async (command, ...rest) => {
+    if (writesPhantomExecution(command)) {
+      throw Object.assign(new Error('executionId is required to write execution state'), {
+        name: 'InvalidExecutionIdError',
+        statusCode: 400,
+      });
+    }
+    return client.send(command, ...rest);
+  },
+});
+
 const snapshotCondition = (row, fields) => {
   if (!row) return { ConditionExpression: 'attribute_not_exists(pk)' };
   const names = {};
@@ -205,7 +240,7 @@ const invalidListCursor = () =>
 
 const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
   if (!client) throw new Error('createProcessStore requires a DynamoDB DocumentClient');
-  const ddb = retryTransactionConflicts(client);
+  const ddb = rejectPhantomExecutionWrites(retryTransactionConflicts(client));
   const table = () => tableName ?? process.env.V2_PROCESS_TABLE;
   const now = () => (clock ? clock() : new Date().toISOString());
   const nextId = () => (ids ? ids() : randomUUID());
@@ -734,6 +769,10 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     // nativeName }. DRAFT-only, routed by the intents API, which normalises
     // the value; the store validates shape. null REMOVEs it.
     conversationLanguage,
+    // The per-CLI model snapshot (shared/cli-models.js). DRAFT-only, routed by
+    // the intents API for a native draft, which validates the values; the store
+    // validates shape. An empty map is stored as null, as create stores it.
+    cliModels,
     // DRAFT-phase editable header fields (the collaborative draft page's
     // auto-save writes these). The intents API only routes them while the
     // intent is DRAFT; the store validates shape, not lifecycle.
@@ -1030,6 +1069,13 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
         removes.push('conversationLanguage');
       }
     }
+    if (cliModels !== undefined) {
+      if (cliModels !== null && (typeof cliModels !== 'object' || Array.isArray(cliModels))) {
+        throw new Error('cliModels must be a {cli: model} object or null');
+      }
+      sets.push('cliModels = :clm');
+      values[':clm'] = cliModels && Object.keys(cliModels).length ? cliModels : null;
+    }
     if (title !== undefined) {
       if (title !== null && typeof title !== 'string') {
         throw new Error('title must be a string or null');
@@ -1097,6 +1143,7 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
         skipStageIds,
         aidlcSettings,
         conversationLanguage,
+        cliModels,
       ].some((value) => value !== undefined)
     ) {
       // Composer/orchestrator changes invalidate a browser's preflight too.
@@ -1620,6 +1667,7 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     ownership = null,
     orchestratorRunId = null,
     ifOrchestratorRunId = null,
+    laneGate = false,
   }) => {
     const id = humanTaskId ?? nextId();
     const item = buildHumanTaskRow({
@@ -1642,6 +1690,7 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
       loopBackReason,
       loopBackStatus,
       loopBackNote,
+      ...(laneGate ? { laneGate: true } : {}),
       now: now(),
     });
     if (ownership) {
@@ -1712,10 +1761,11 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     }
     if (orchestratorRunId) {
       item.orchestratorRunId = orchestratorRunId;
+      // A lane gate parks only its unit: sibling lanes keep running on META's
+      // RUNNING status, so it checks run ownership without parking META.
       await updateExecution({
         executionId,
-        status: 'WAITING',
-        pendingHumanTaskId: id,
+        ...(laneGate ? {} : { status: 'WAITING', pendingHumanTaskId: id }),
         ifOrchestratorRunId: orchestratorRunId,
         additionalWrites: [
           {

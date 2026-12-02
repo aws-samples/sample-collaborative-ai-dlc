@@ -379,3 +379,15 @@ variable "v2_executions_table_name" {
 variable "access_table_name" {
   type = string
 }
+
+variable "azure_devops_lambda_invoke_arn" {
+  description = "Invoke ARN of the azure_devops Lambda"
+  type        = string
+  default     = ""
+}
+
+variable "azure_devops_lambda_name" {
+  description = "Name of the azure_devops Lambda function"
+  type        = string
+  default     = ""
+}

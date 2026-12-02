@@ -239,6 +239,133 @@ describe('ToolsRegistry', () => {
     expect(build).toHaveBeenCalledWith('java', 'tv-java-corretto');
   });
 
+  it.each([
+    { toolId: 'maven', name: 'Apache Maven', command: ['mvn', '--version'] },
+    { toolId: 'gradle', name: 'Gradle', command: ['gradle', '--version'] },
+  ] as const)(
+    'keeps the Java dependency on a new $name version',
+    async ({ toolId, name, command }) => {
+      const user = userEvent.setup();
+      const current = {
+        ...publishedVersion,
+        toolId,
+        versionId: `tv-${toolId}-current`,
+        definition: {
+          ...publishedVersion.definition,
+          version: '3.9.11',
+          executables: [{ name: command[0], path: `bin/${command[0]}` }],
+          dependencies: ['java'],
+          environmentVariables: {},
+          verification: {
+            preset: toolId,
+            versionCommand: { argv: [...command], expected: '3.9.11' },
+            script: '',
+            files: [],
+          },
+        },
+      };
+      const tool = {
+        ...goTool,
+        toolId,
+        name,
+        publisher: name,
+        recommendedVersionId: current.versionId,
+        versions: [current],
+      };
+      list.mockResolvedValue([tool]);
+      createVersion.mockResolvedValue({
+        tool,
+        version: { ...current, versionId: `tv-${toolId}-next`, status: 'DRAFT' },
+      });
+
+      render(<ToolsRegistry />);
+
+      await user.click(await screen.findByRole('button', { name: 'Add distribution or version' }));
+      await user.type(screen.getByLabelText('Publisher'), name);
+      await user.type(screen.getByLabelText('Exact version'), '3.9.16');
+      await user.type(
+        screen.getByLabelText('Linux ARM64 download URL'),
+        `https://example.com/${toolId}-3.9.16-bin.tar.gz`,
+      );
+      await user.click(screen.getByRole('button', { name: 'Create and start build' }));
+
+      expect(createVersion).toHaveBeenCalledWith(
+        toolId,
+        expect.objectContaining({
+          version: '3.9.16',
+          dependencies: ['java'],
+          verification: expect.objectContaining({ preset: toolId }),
+        }),
+      );
+    },
+  );
+
+  it.each([
+    { scenario: 'a family without versions', referenceDependencies: null },
+    { scenario: 'a reference version stored without Java', referenceDependencies: [] },
+  ])(
+    'starts a new Apache Maven version with Java from $scenario',
+    async ({ referenceDependencies }) => {
+      const user = userEvent.setup();
+      const reference = referenceDependencies && {
+        ...publishedVersion,
+        toolId: 'maven',
+        versionId: 'tv-maven-old',
+        definition: {
+          ...publishedVersion.definition,
+          version: '3.9.16',
+          executables: [{ name: 'mvn', path: 'bin/mvn' }],
+          dependencies: referenceDependencies,
+          environmentVariables: {},
+          verification: {
+            preset: 'maven' as const,
+            versionCommand: { argv: ['mvn', '--version'], expected: '3.9.16' },
+            script: '',
+            files: [],
+          },
+        },
+      };
+      const tool = {
+        ...goTool,
+        toolId: 'maven',
+        name: 'Apache Maven',
+        publisher: 'Apache Software Foundation',
+        recommendedVersionId: reference ? reference.versionId : undefined,
+        versions: reference ? [reference] : [],
+      };
+      list.mockResolvedValue([tool]);
+      createVersion.mockResolvedValue({
+        tool,
+        version: {
+          ...publishedVersion,
+          toolId: 'maven',
+          versionId: 'tv-maven-next',
+          status: 'DRAFT',
+        },
+      });
+
+      render(<ToolsRegistry />);
+
+      await user.click(await screen.findByRole('button', { name: 'Add distribution or version' }));
+      await user.type(screen.getByLabelText('Publisher'), 'Apache Software Foundation');
+      await user.type(screen.getByLabelText('Exact version'), '3.9.17');
+      await user.type(
+        screen.getByLabelText('Linux ARM64 download URL'),
+        'https://example.com/maven-3.9.17-bin.tar.gz',
+      );
+      await user.click(screen.getByRole('button', { name: 'Create and start build' }));
+
+      expect(createVersion).toHaveBeenCalledWith(
+        'maven',
+        expect.objectContaining({
+          version: '3.9.17',
+          dependencies: ['java'],
+          verification: expect.objectContaining({ preset: 'maven' }),
+        }),
+      );
+    },
+  );
+
   it('requires a publisher for an added distribution instead of inheriting the family publisher', async () => {
     const user = userEvent.setup();
     list.mockResolvedValue([
@@ -934,6 +1061,106 @@ describe('ToolsRegistry', () => {
       await screen.findByText('Publish and recommend Java JDK before building this version.'),
     ).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Build' })).toBeDisabled();
+  });
+
+  describe('cloning a version as a new tool', () => {
+    const goWithChecksum = {
+      ...goTool,
+      versions: [
+        {
+          ...publishedVersion,
+          definition: {
+            ...publishedVersion.definition,
+            distribution: 'Go',
+            publisher: 'Google',
+            source: {
+              type: 'https' as const,
+              url: 'https://go.dev/dl/go1.24.6.linux-arm64.tar.gz',
+              expectedChecksum: {
+                algorithm: 'sha256' as const,
+                value: 'c'.repeat(64),
+                evidenceUrl: 'https://go.dev/dl/?mode=json',
+              },
+            },
+            aptPackages: [{ name: 'git', version: '1:2.47.3-0+deb13u1' }],
+          },
+        },
+      ],
+    };
+
+    it('opens a new tool family prefilled from the selected version, without its identity', async () => {
+      const user = userEvent.setup();
+      list.mockResolvedValue([goWithChecksum]);
+
+      render(<ToolsRegistry />);
+      await user.click(await screen.findByRole('button', { name: 'Clone as new tool' }));
+
+      expect(
+        screen.getByRole('heading', { name: 'New tool family from Go SDK 1.24.6' }),
+      ).toBeInTheDocument();
+      expect(screen.getByLabelText('Name')).toHaveValue('Go SDK copy');
+      expect(screen.getByLabelText('Publisher')).toHaveValue('The Go project');
+      expect(screen.getByLabelText('ID')).toHaveValue('');
+      expect(screen.getByLabelText('Description')).toHaveValue('Go toolchain');
+      expect(screen.getByLabelText('Exact version')).toHaveValue('');
+      expect(screen.getByLabelText('Linux ARM64 download URL')).toHaveValue(
+        'https://go.dev/dl/go1.24.6.linux-arm64.tar.gz',
+      );
+      // The copied definition is open to read.
+      expect(screen.getByLabelText('Environment variables')).toHaveValue('GOROOT=${TOOL_ROOT}');
+      expect(screen.getByLabelText('Required apt packages')).toHaveValue('git=1:2.47.3-0+deb13u1');
+      expect(screen.getByLabelText('Version command')).toHaveValue('go version');
+      expect(screen.getByLabelText('Expected output')).toHaveValue('');
+      expect(screen.getByLabelText('Publisher checksum')).toHaveValue('');
+      expect(screen.getByLabelText('Checksum evidence URL')).toHaveValue('');
+    });
+
+    it('creates the clone as a separate tool family with its first version', async () => {
+      const user = userEvent.setup();
+      list.mockResolvedValue([goWithChecksum]);
+      create.mockResolvedValueOnce({
+        ...goTool,
+        toolId: 'go-1-23',
+        name: 'Go SDK 1.23',
+        versions: [],
+      });
+
+      render(<ToolsRegistry />);
+      await user.click(await screen.findByRole('button', { name: 'Clone as new tool' }));
+      const name = screen.getByLabelText('Name');
+      await user.clear(name);
+      await user.type(name, 'Go SDK 1.23');
+      await user.type(screen.getByLabelText('ID'), 'go-1-23');
+      await user.type(screen.getByLabelText('Exact version'), '1.23.12');
+      const url = screen.getByLabelText('Linux ARM64 download URL');
+      await user.clear(url);
+      await user.type(url, 'https://go.dev/dl/go1.23.12.linux-arm64.tar.gz');
+      // The Go preset derives the expected output from the new version.
+      expect(screen.getByLabelText('Expected output')).toHaveValue('go1.23.12');
+      await user.click(screen.getByRole('button', { name: 'Create and start build' }));
+
+      expect(create).toHaveBeenCalledWith({
+        toolId: 'go-1-23',
+        name: 'Go SDK 1.23',
+        description: 'Go toolchain',
+        category: 'language-sdk',
+        publisher: 'The Go project',
+      });
+      expect(createVersion).toHaveBeenCalledWith(
+        'go-1-23',
+        expect.objectContaining({
+          version: '1.23.12',
+          distribution: 'Go',
+          source: { type: 'https', url: 'https://go.dev/dl/go1.23.12.linux-arm64.tar.gz' },
+          environmentVariables: { GOROOT: '${TOOL_ROOT}' },
+          aptPackages: [{ name: 'git', version: '1:2.47.3-0+deb13u1' }],
+          verification: expect.objectContaining({
+            versionCommand: { argv: ['go', 'version'], expected: 'go1.23.12' },
+          }),
+        }),
+      );
+      expect(createVersion).not.toHaveBeenCalledWith('go', expect.anything());
+    });
   });
 
   describe('x86_64 builds', () => {

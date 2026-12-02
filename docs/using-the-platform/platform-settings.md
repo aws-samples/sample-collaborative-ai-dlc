@@ -19,6 +19,23 @@ their role control is read-only because the external IdP is authoritative. See
 
 Day-to-day space access is _not_ managed here — it lives in each space's [Members tab](projects.md#members).
 
+### Delete a user
+
+Platform Admins can select the **trash icon** beside a local or SSO account and
+confirm the deletion. The dialog shows the user's spaces when available.
+You cannot delete yourself or a space's last Owner; assign another Owner first.
+
+Deletion removes the account, all space memberships and any pending access
+requests. Existing work and audit history remain. For SSO users, also revoke
+access at the identity provider to prevent them from signing in again as a new
+account.
+
+Accounts deleted directly in Cognito have their space memberships and pending
+access requests cleaned up after two consecutive hourly checks, normally within
+one to two hours.
+
+### Business roles
+
 **Business roles → Enforce business roles** sets the default for stage edits and decisions, with or without SSO. New installations start with enforcement on. On the first upgrade that introduces this setting, existing installations start with it off so Owners and Members can continue their work. A Space Owner can turn enforcement on or off for their own space in **Space Settings → Members → Stage responsibilities**. Later changes to the platform default apply only to spaces that follow it. The effective setting applies to the next action, including on questions already open. Connected read-only stage editors and stage action controls refresh access every 30 seconds, so granting a role or disabling enforcement does not require a reload. Active editors recheck access on the next sync or save after the 30-second permission cache expires.
 
 Space Owners can assign business roles in **Space Settings → Members**. When an enterprise SSO connection is configured, the **SSO mappings** section also lets platform admins map company groups or roles to business roles.
@@ -85,6 +102,7 @@ Platform-wide code-host configuration:
 - **GitLab** — the GitLab OAuth app credentials.
 - **AWS CodeCommit** — one shared connection for the whole deployment: the IAM role ARN and region every space uses. The card shows the platform principals, the deployment external ID, and the trust and permissions policies to hand to the AWS admin who owns the repositories; paste the role ARN and region and click **Test & save** to verify the trust and store the connection. Spaces then pick CodeCommit repositories from the usual list, with no ARN or IAM to supply. There is no per-user external ID. See [Git integration → CodeCommit](git-integration.md#codecommit) and [Setup → CodeCommit](../getting-started/setup.md#codecommit-code-host).
 - **Default PR strategy** — **Intent PR** opens only the final intent-to-base review; **PR per unit** also opens draft unit-to-intent reviews and integrates them in dependency order. Spaces may inherit or override this default. The default is **Intent PR**.
+- **Lane sync** — **At merge-back only** keeps each unit lane on the intent head it was cut from; **Before each stage** merges the intent branch into the lane before each fresh stage. Spaces may inherit or override this default. Its initial value comes from the Terraform variable `lane_sync_policy` (default `none`, shown as **At merge-back only**).
 
 ## Trackers
 

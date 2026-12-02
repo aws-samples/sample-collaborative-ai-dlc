@@ -4,7 +4,7 @@ A space is the workspace where intents run. It represents a product, service, or
 
 - One or more **git repositories** (the code host backing the agents' workspace)
 - **Members** with space-level roles
-- **Tracker bindings** (GitHub Issues, GitLab Issues, Jira Cloud)
+- **Tracker bindings** (GitHub Issues, GitLab Issues, Azure Boards, Jira Cloud)
 - A published **managed environment** for new intents
 - **Runtime settings** — which agent CLI runs, which models, how parallel construction behaves
 - The space's **intents** and their history
@@ -13,9 +13,21 @@ A space is the workspace where intents run. It represents a product, service, or
 
     Spaces were called projects in earlier releases. API routes and stored identifiers keep that name, for example `/projects/{projectId}/…` and the `projectId` field, so you will still see it in API calls, logs, and the [data model](../concepts/data-model.md). Old `/project/…` links in the application redirect to the matching `/space/…` page.
 
+## Finding your way
+
+You land on the **Spaces** dashboard after signing in. It shows your spaces as cards (switch to a table from the view buttons; the choice is remembered): each card names the repository, what needs someone, and folds its active intents behind one line. Space owners delete a space from the card's menu.
+
+On large screens the sidebar has a **My work** entry and two sections:
+
+- **My work** lists every intent that needs you, across your spaces: questions and resumes first, then failed runs, then runs that have stalled. Each row says what it waits on and in which space, and opens the intent where you are needed. Spaces where you are a Viewer are not listed.
+- **Pinned** appears once you **Pin** a space from its row; the pin is remembered for your account in this browser.
+- **Spaces** lists the rest of your spaces. Its label opens the Spaces dashboard; click it again there to fold or unfold the list. The chevron next to the label folds or unfolds the list without leaving the page you are on. The right end of the row holds the sort menu and **New space**. Expand a space to see its active intents, most recent first, five at a time with **Show more**; finished intents stay on the space page. Hover a space for its work status counts.
+
+On narrow screens the drawer offers **My work**, **Spaces**, and the intents that need you or are running.
+
 ## Creating a space
 
-From the dashboard, choose **New Space**. Enter a name, pick the code host (**GitHub**, **GitLab**, **Bitbucket** or **AWS CodeCommit**), connect your account if prompted, and select the repository. CodeCommit needs no connection step: once a platform admin has set the CodeCommit connection, you pick repositories from the usual list; if it is not configured yet, you can still select it, but a note asks you to contact a platform admin and **Next** stays disabled. You can optionally enable the provider's issue tracker in the same step. See [Git and Tracker Integration](git-integration.md) for details on connections and auth modes.
+Choose **New space** on the Spaces dashboard or at the end of the sidebar's **Spaces** row. Enter a name and, optionally, a description of what the space is for (up to 500 characters), pick the code host (**GitHub**, **GitLab**, **Bitbucket**, **Azure Repos** or **AWS CodeCommit**), connect your account if prompted, and select the repository. CodeCommit needs no connection step: once a platform admin has set the CodeCommit connection, you pick repositories from the usual list; if it is not configured yet, you can still select it, but a note asks you to contact a platform admin and **Next** stays disabled. You can optionally enable the provider's issue tracker in the same step. See [Git and Tracker Integration](git-integration.md) for details on connections and auth modes.
 
 ## Roles and permissions
 
@@ -34,6 +46,9 @@ Every space has members with one of three roles, managed in **Space Settings →
 Non-members have no access to a space's intents, discussions, or real-time channels.
 Viewers see “You have view-only access to this space.” Editing and execution
 controls are disabled.
+
+An Owner can make a space [discoverable](#browse-spaces-and-access-requests) so
+other people can find it and ask to join.
 
 Existing space Admins become Owners during update. Space Owner and Platform Admin
 remain separate roles. Several Owners are allowed; removing or demoting an Owner
@@ -54,11 +69,13 @@ The first platform admin is bootstrapped via the CLI during [setup](../getting-s
 
 ### General
 
-- **Space Name** — rename the space.
+- **Space Name** and **Description** — rename the space and say what it is for (up to 500 characters). Spaces created before descriptions existed start with none.
+- **Discovery** — **Discoverable** lists the space, with its description, in [Browse spaces](#browse-spaces-and-access-requests). Off by default. Turning it off cancels any pending access requests.
 - **Runtime** — the space's execution profile. A badge shows the pinned workflow (default `aidlc-v2`). Settings:
   - **Park release (seconds)** — how long an agent session stays warm after parking on a human question before it is stopped (0–900, default 300). Lower values save compute; higher values make near-instant answers resume faster.
   - **Max parallel units** — concurrency cap for parallel construction lanes (0 = unbounded, limited only by the unit dependency graph).
   - **PR strategy** — **Platform default**, **Intent PR**, or **PR per unit**. Existing spaces remain on explicit Intent PR until changed; new spaces inherit the platform default.
+  - **Lane sync** — **Platform default**, **At merge-back only**, or **Before each stage**. With **Before each stage**, the engine merges the intent branch into a unit lane before each fresh stage, so the lane sees work that reached the intent branch after it started. See [Execution → Engine-owned git](../concepts/execution.md).
 
 ### Members
 
@@ -71,6 +88,10 @@ edits for up to 30 more seconds. Reconnecting checks access again, including
 before syncing offline edits. Existing notification sessions expire within ten
 minutes. Re-adding someone does not restore their locally assigned roles or
 delegated integration access.
+
+Owners see an **Access requests** card above the member list while anyone is
+waiting. Pick the role (Member by default) and choose **Approve** to add the
+person, or **Decline**. Adding someone directly also settles their request.
 
 #### Business roles
 
@@ -120,12 +141,18 @@ to retry, skip, or stop the section, an Owner or someone who can decide for
 all affected stages can answer. A question from a single stage uses that
 stage’s own responsibilities.
 
+Owners and Members can also recover failed work without a business role:
+**Resume run** for an answer that was saved, **Retry** or **Restart workflow**
+on a failed run, **Retry** when Collab asks about failed units, **Repair
+execution**, and retrying or checking pull requests. Retrying with guidance,
+Skip, Abort, approvals and other decisions keep their stage permissions.
+
 ### Agent
 
 - **Space Agent Credentials** — optional shared Bedrock and Kiro credentials for members without personal credentials. Personal credentials take precedence; platform credentials remain the fallback.
 - **Recommended CLI** — marks **Kiro**, **Claude Code**, **OpenCode**, or **Codex** as the space recommendation on the intent compose page. Each user still explicitly selects an available CLI for every new intent. CLIs a platform admin disabled in [Admin → Agents → Agent CLIs](platform-settings.md#agents) cannot be chosen. A new space recommends Kiro, or the first enabled CLI when Kiro is disabled.
 - **Model Override** — pin a specific model per CLI for this space. When unset, the platform-wide default model from **Admin → Agents → Default Models** applies. Space overrides take precedence over the stage/agent-level model hints in the workflow.
-- **Output Language** — the natural language agents use for prose: artifact content, gate questions and answer options, summaries and review findings. Set as a BCP 47 tag (for example `ko`, `ja`, `pt-BR`); the field previews the resolved name (`Korean (한국어)`). Code, identifiers, file paths, branch names, commit messages, keys and ids in structured YAML/JSON blocks, and upstream's preserved literals (answer tags and options, sentinels, the headings sensors and templates match, register tags, reviewer verdicts) stay in English so machine-parsed structure is unchanged. Unset (the default) keeps the current behaviour — no language instruction, so agents infer the language from the intent text (releases from v2.6.18 also consult project memory first). The value is snapshotted onto each intent at create and can be overridden per intent on the compose page while the intent is a draft; it locks when the run starts. Release-authored script sensors that match English prose may need checking before adopting a non-English language for a space.
+- **Output Language** — the natural language agents use for prose: artifact content, gate questions and answer options, summaries and review findings. Pick a language from the list (each is shown in English and in itself, for example `Korean — 한국어`), or choose **Other** to enter any other BCP 47 tag (for example `ca` or `pt-AO`); the field previews the resolved name (`Korean (한국어)`). Code, identifiers, file paths, branch names, commit messages, keys and ids in structured YAML/JSON blocks, and upstream's preserved literals (answer tags and options, sentinels, the headings sensors and templates match, register tags, reviewer verdicts) stay in English so machine-parsed structure is unchanged. Unset (the default) keeps the current behaviour — no language instruction, so agents infer the language from the intent text (releases from v2.6.18 also consult project memory first). The value is snapshotted onto each intent at create and can be overridden per intent on the compose page while the intent is a draft; it locks when the run starts. Release-authored script sensors that match English prose may need checking before adopting a non-English language for a space.
 
 ### Environment
 
@@ -149,14 +176,29 @@ for publication, selection, and snapshot behavior.
 
 ### Trackers
 
-- **Tracker bindings** — bind GitHub Issues, GitLab Issues, or one or more Jira Cloud projects so intents can be started from issues. See [Binding a tracker to a space](git-integration.md#binding-a-tracker-to-a-space).
+- **Tracker bindings** — connect GitHub Issues, GitLab Issues, Azure Boards, or Jira Cloud to start intents from issues and work items. Azure Boards uses the delegated connection of a repository attached to the space. See [Binding a tracker to a space](git-integration.md#binding-a-tracker-to-a-space).
+
+## Browse spaces and access requests
+
+**Browse spaces** in the sidebar lists every discoverable space, for anyone
+signed in. Each entry shows the space's name, description and Owners' email
+addresses, and nothing else: its intents, workflows, knowledge and discussions
+stay members-only. Spaces you belong to are marked **Joined**.
+
+Choose **Request access** to ask the Owners to add you, with an optional
+message of up to 500 characters. They see your email address and message in
+**Space Settings → Members**. You can have one open request per space, and you
+can withdraw it while it is pending. If it is declined, you can ask again.
+
+With [notification events](notification-events.md) on, a request publishes
+`space.access.requested` and a decision publishes `space.access.decided`.
 
 ## Settings snapshots
 
 Runtime-relevant settings (CLI, models, environment revision, park release,
-max parallel units, PR strategy, and output language) are **snapshotted onto
-each intent when it is created**. Changing a setting affects the next intent,
-never a run already in flight.
+max parallel units, PR strategy, lane sync, and output language) are
+**snapshotted onto each intent when it is created**. Changing a setting affects
+the next intent, never a run already in flight.
 
 ## Deleting
 

@@ -304,6 +304,16 @@ output "yjs_image_tag" {
   value       = module.yjs_server.yjs_image_tag
 }
 
+output "os_packages_epoch" {
+  description = "OS package epoch of the images built during apply; empty when they are rebuilt only on source changes"
+  value       = var.os_packages_epoch
+}
+
+output "prebuilt_images" {
+  description = "Images deployed from a pre-built tag (agentcore_image_tag, yjs_image_tag); the OS package epoch does not rebuild them"
+  value       = compact([var.agentcore_image_tag == null ? "" : "agentcore", var.yjs_image_tag == null ? "" : "yjs"])
+}
+
 output "yjs_scaling" {
   description = "Effective worker sizing, scaling bounds, and metrics"
   value       = module.yjs_server.scaling
@@ -437,4 +447,9 @@ output "notification_event_bus_name" {
 output "notification_event_bus_arn" {
   description = "Notification event bus ARN, or empty when notification_events_enabled is false"
   value       = module.lambda.notification_event_bus_arn
+}
+
+output "azure_devops_oauth_secret_name" {
+  description = "Name of the Secrets Manager secret holding the Azure Repos OAuth client_id/client_secret"
+  value       = module.git.azure_devops_oauth_secret_name
 }

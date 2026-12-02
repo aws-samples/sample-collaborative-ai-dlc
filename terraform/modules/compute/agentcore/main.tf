@@ -68,9 +68,14 @@ locals {
   agentcore_files_exclude = setunion([for f in local.path_exclude : fileset(local.agentcore_source_path, f)]...)
   agentcore_files         = sort(setsubtract(local.agentcore_files_include, local.agentcore_files_exclude))
   agentcore_files_sha     = sha1(join("", [for f in local.agentcore_files : filesha1("${local.agentcore_source_path}/${f}")]))
+  # The OS package epoch is part of the image identity: a new epoch gives the
+  # image a new tag and rebuilds it, and the Dockerfile ARG makes the build
+  # skip the cached OS package layer. An empty epoch keeps the source hash.
+  agentcore_build_sha  = var.os_packages_epoch == "" ? local.agentcore_files_sha : sha1("${local.agentcore_files_sha}:${var.os_packages_epoch}")
+  agentcore_build_args = var.os_packages_epoch == "" ? var.docker_build_args : merge(var.docker_build_args, { OS_PACKAGES_EPOCH = var.os_packages_epoch })
   # A pre-built image (var.image_tag) replaces the build below.
   build_image         = var.image_tag == null
-  agentcore_image_tag = local.build_image ? substr(local.agentcore_files_sha, 0, 16) : var.image_tag
+  agentcore_image_tag = local.build_image ? substr(local.agentcore_build_sha, 0, 16) : var.image_tag
 
   credential_broker_function_arn = "arn:${local.partition}:lambda:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:function:${var.project_name}-credential-broker-${var.environment}"
   source_control_function_arn    = "arn:${local.partition}:lambda:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:function:${var.project_name}-source-control-${var.environment}"
@@ -234,10 +239,10 @@ module "agentcore_docker_build" {
   # AgentCore Runtime runs arm64 only.
   platform   = "linux/arm64"
   builder    = "default"
-  build_args = var.docker_build_args
+  build_args = local.agentcore_build_args
 
   triggers = {
-    dir_sha = local.agentcore_files_sha
+    dir_sha = local.agentcore_build_sha
   }
 }
 
@@ -272,10 +277,10 @@ module "agentcore_docker_build_amd64" {
   docker_file_path = "${local.agentcore_source_path}/agentcore/Dockerfile"
   platform         = "linux/amd64"
   builder          = "default"
-  build_args       = var.docker_build_args
+  build_args       = local.agentcore_build_args
 
   triggers = {
-    dir_sha = local.agentcore_files_sha
+    dir_sha = local.agentcore_build_sha
   }
 }
 
@@ -684,6 +689,23 @@ resource "aws_ssm_parameter" "pr_strategy" {
   tags = var.tags
 }
 
+# Platform-wide lane sync policy (none | before-stage). Projects store either
+# an explicit override or `default`; the effective value is snapshotted onto
+# each new intent. var.lane_sync_policy seeds the value when the parameter is
+# created; the Admin UI manages it afterwards.
+resource "aws_ssm_parameter" "lane_sync_policy" {
+  name        = "/${var.project_name}/${var.environment}/lane-sync-policy"
+  description = "Unit lane sync with the intent branch: none | before-stage (Admin UI managed)"
+  type        = "String"
+  value       = var.lane_sync_policy
+
+  lifecycle {
+    ignore_changes = [value]
+  }
+
+  tags = var.tags
+}
+
 # Composer LLM bypass — when enabled (the default) a clean deterministic
 # keyword match answers a front compose without any LLM call; disabling it
 # forces every compose through the composer agent. Managed by the Admin UI.
@@ -833,7 +855,16 @@ locals {
 }
 
 resource "awscc_bedrockagentcore_runtime" "stage_executor" {
-  depends_on = [aws_iam_role_policy.agentcore, aws_iam_role_policy.agentcore_invoke_mcp_gateway, aws_iam_role_policy.agentcore_invoke_engine_data]
+  depends_on = [
+    aws_iam_role_policy.agentcore,
+    aws_iam_role_policy.agentcore_invoke_mcp_gateway,
+    aws_iam_role_policy.agentcore_invoke_engine_data,
+    # The native workspace storage has to be mountable before the runtime
+    # carries its entry: a mount that fails makes every invocation fail.
+    aws_iam_role_policy.agentcore_native_workspace,
+    aws_efs_file_system_policy.native_workspace,
+    aws_efs_mount_target.native_workspace,
+  ]
 
   agent_runtime_name = replace("${var.project_name}_agentcore_${var.environment}", "-", "_")
   role_arn           = aws_iam_role.agentcore.arn
@@ -872,7 +903,19 @@ resource "awscc_bedrockagentcore_runtime" "stage_executor" {
   # image + mount) until stopped/idle-reaped, and the mount is re-attached by
   # session id afterwards. Rewind/cancel therefore stop the session explicitly
   # (lambda/intents) so relaunches pick up the current image.
-  filesystem_configurations = [{ session_storage = { mount_path = "/mnt/workspace" } }]
+  #
+  # With enable_native_workspace_storage, the runtime also mounts the native
+  # workspace file system (native-workspace-storage.tf). Unlike the session
+  # storage, that mount is the same for every session of the runtime.
+  filesystem_configurations = concat(
+    [{ session_storage = { mount_path = "/mnt/workspace" } }],
+    local.native_workspace_storage_enabled ? [{
+      efs_access_point = {
+        access_point_arn = aws_efs_access_point.native_workspace[0].arn
+        mount_path       = local.native_workspace_mount_path
+      }
+    }] : [],
+  )
 
   # idle 900s: with park/resume a parked question lets the session idle and free
   # compute after 15 min (the resume lambda may also StopRuntimeSession sooner).

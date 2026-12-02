@@ -44,6 +44,21 @@ asset: the commit stays the identity, and the export refuses a release whose
 name its runtime release too: the profile tests fail for a profile from 2.8.2
 without one, and for an earlier profile with one.
 
+Each such profile also pins the SHA-256 of that runtime asset
+(`runtimeSha256`). A release asset can be replaced after publication, and
+`checksums.txt` comes from the same release, so a replaced asset can arrive
+with a matching checksum; the pin is reviewed with the profile, like the
+commit. The export refuses an asset whose digest, or whose `checksums.txt`
+entry, differs from the pin, and a distribution it cached from another asset
+or before the pin existed is fetched and checked again. A pin changes only
+through a reviewed change to the profile. To add one, confirm the digest
+independently of the release page: hash a separate download locally
+(`shasum -a 256 aidlc-runtime-<version>.tar.gz`), or check the release
+attestation when one exists, and compare it with `checksums.txt`. A custom
+fork's own releases are not pinned: an export uses the distribution captured
+when the release was imported, or the pinned official distribution of its
+base profile.
+
 A custom fork names the official profile whose frontmatter dialect it uses (for
 example `v2.9.0`); that base grants no trust. It is recorded `T0` and
 import-only, and it may author its own stages, scopes, agents and sensors. It
@@ -385,7 +400,7 @@ human plan review. Administrators can inspect these differences before approval:
 
 | 2.11.3 behaviour             | Disposition | What the platform does                                                                                                                                                                                                                     |
 | ---------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `engine intent add-repo`     | refused     | Repository membership and credentials are fixed on the intent snapshot. Ask a human to add the repository to the project and start a new intent.                                                                                           |
+| `engine intent add-repo`     | refused     | Repository membership and credentials are fixed on the intent snapshot. Ask a human to add the repository to the space and start a new intent.                                                                                             |
 | `engine intent add-checkout` | refused     | The agent cannot add an arbitrary local checkout to the reviewed source manifest. Only repositories already bound to the intent are in scope.                                                                                              |
 | `engine plan first`          | adapted     | Use `request_plan_approval` when available, otherwise a recorded `ask_question` containing the plan and test instructions. The lead waits for the answer. This does not change the configured policy or reproduce the native one-off flag. |
 
@@ -432,10 +447,10 @@ going back to Code Generation, as in the other linear scopes.
 The compatibility check reads frontmatter and engine commands, not every
 instruction. Two 2.11.4 changes need their own handling:
 
-| 2.11.4 behaviour                                                                                                     | Disposition    | What the platform does                                                                                                                                                                                                                                                                                                                                             |
-| -------------------------------------------------------------------------------------------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Before asking questions, a stage checks the team's catalogued documents and presents the answers they already give   | adapted        | The source is the project's team knowledge in the knowledge graph, not a document reading list. A stage checks its questions against it and does not ask the ones it answers: it lists them for confirmation at the start of its first remaining question, or, when no question remains, names them in its output. This applies to every version, not only 2.11.4. |
-| Functional Design lets a UI Unit trace to `functional-spec.md` or `frontend-components.md` instead of business rules | not reproduced | The traceability sensor reads the upstream stage graph, which is not published with the release, so it still expects business-rule ids for every Unit, as in 2.11.3.                                                                                                                                                                                               |
+| 2.11.4 behaviour                                                                                                     | Disposition    | What the platform does                                                                                                                                                                                                                                                                                                                                           |
+| -------------------------------------------------------------------------------------------------------------------- | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Before asking questions, a stage checks the team's catalogued documents and presents the answers they already give   | adapted        | The source is the space's team knowledge in the knowledge graph, not a document reading list. A stage checks its questions against it and does not ask the ones it answers: it lists them for confirmation at the start of its first remaining question, or, when no question remains, names them in its output. This applies to every version, not only 2.11.4. |
+| Functional Design lets a UI Unit trace to `functional-spec.md` or `frontend-components.md` instead of business rules | not reproduced | The traceability sensor reads the upstream stage graph, which is not published with the release, so it still expects business-rule ids for every Unit, as in 2.11.3.                                                                                                                                                                                             |
 
 ### AI-DLC 2.11.5
 

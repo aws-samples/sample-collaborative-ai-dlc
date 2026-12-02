@@ -21,6 +21,12 @@ the scan result. A larger result, or one whose later pages are not read within
 about ten seconds, is shown as partial counts; if the first page is not read in
 that time, the check shows no scan.
 
+A deployment update that rebuilds the core image, including an
+[OS package refresh](../getting-started/setup.md#refresh-os-packages), stages a
+core update for Standard; new intents use it only after it is published.
+Environments built from an earlier core image keep its OS packages until a new
+revision is built and published.
+
 Java, Go, Rust, Maven, and Gradle are shipped as tool definitions, not as
 predefined JVM, Go, Rust, or Polyglot environments. Administrators can add other
 tools, such as a .NET SDK, without changing the application source.
@@ -99,8 +105,8 @@ definitions:
 | Java JDK       | `21.0.8`        | None             |
 | Go SDK         | `1.27.4`        | None             |
 | Rust Toolchain | `1.100.0`       | None             |
-| Apache Maven   | `3.9.11`        | Recommended Java |
-| Gradle         | `9.0.0`         | Recommended Java |
+| Apache Maven   | `3.9.16`        | Recommended Java |
+| Gradle         | `9.9.3`         | Recommended Java |
 
 The scheduled bootstrap queues independent initial versions for import. Maven
 and Gradle remain drafts until Java has a published recommended version because
@@ -312,7 +318,11 @@ a published recommended version of that architecture
 (`TOOL_RECOMMENDED_DEPENDENCY_MISSING`), and a dependency of the other
 architecture is rejected (`TOOL_ARCHITECTURE_MISMATCH`). The platform rejects missing families, self-dependencies,
 dependency cycles, executable collisions, package-version conflicts, and
-environment-variable conflicts.
+environment-variable conflicts. Versions that use the Maven or Gradle
+verification preset must depend on the `java` family. A version without it is
+rejected when it is created, edited, built, or retried: edit a draft or failed
+version to add the dependency, or add a new version. Add other JDK
+distributions as versions of that family rather than as a separate family.
 
 #### Custom verification
 
@@ -517,6 +527,29 @@ become the default. Both distributions remain selectable.
 
 To correct an unpublished version, use **Edit** while its status is `DRAFT` or
 `FAILED`. Published versions cannot be edited; create another version instead.
+
+### Clone a version as a new tool family
+
+A family has one recommended version per architecture, and recommending a
+version flags every environment using the family to move to it. To keep two
+major lines up to date side by side, for example the current and previous Java
+major, give each line its own family.
+
+1. Select a version in the tool family to copy.
+2. Choose **Clone as new tool**. The **New tool family** form opens with the
+   version's family details, download URL, installer, executables,
+   dependencies, apt packages, environment variables, and verification. The
+   name is set to `<name> copy`, and the family ID, exact version, expected
+   version output, and publisher checksum and evidence URL are cleared.
+3. Enter the new name, ID (optional), exact version, and download URL, and
+   review the copied definition.
+4. Choose **Create and start build**, then review, publish, and recommend the
+   version as usual.
+
+The original family is unchanged. A cloned family has its own tool ID, so it
+does not satisfy another tool's dependency on the original family, such as
+Maven's on Java, and one environment cannot select two families that provide
+the same executable.
 
 ### x86_64 tool versions
 

@@ -145,6 +145,65 @@ test('the Neptune instance class is configurable without changing existing insta
   assert.match(neptune, /apply_immediately\s+= var\.neptune_apply_immediately/);
 });
 
+test('the OS package epoch reaches every image build and refreshes only the last layer', () => {
+  for (const path of [
+    'terraform/variables.tf',
+    'terraform/modules/compute/agentcore/variables.tf',
+    'terraform/modules/realtime/yjs-server/variables.tf',
+  ]) {
+    const variable = read(path).match(/variable "os_packages_epoch" \{[\s\S]*?\n\}/)?.[0];
+    assert.ok(variable, `${path} must declare os_packages_epoch`);
+    assert.match(variable, /default\s+= ""\s+nullable\s+= false/);
+    assert.ok(variable.includes('regex("^[A-Za-z0-9._:-]{0,64}$", var.os_packages_epoch)'), path);
+  }
+  const main = read('terraform/main.tf');
+  for (const name of ['agentcore', 'yjs_server']) {
+    assert.match(moduleBlock(main, name), /os_packages_epoch\s+= var\.os_packages_epoch/);
+  }
+  assert.match(
+    read('terraform/outputs.tf'),
+    /output "os_packages_epoch" \{[^}]*value\s+= var\.os_packages_epoch/,
+  );
+  assert.match(
+    read('terraform/outputs.tf'),
+    /output "prebuilt_images" \{[^}]*var\.agentcore_image_tag == null[^}]*var\.yjs_image_tag == null/,
+  );
+  // The module tests override the builds, so only this guards their inputs.
+  for (const [path, name, prefix] of [
+    ['terraform/modules/compute/agentcore/main.tf', 'agentcore_docker_build', 'agentcore'],
+    ['terraform/modules/compute/agentcore/main.tf', 'agentcore_docker_build_amd64', 'agentcore'],
+    ['terraform/modules/realtime/yjs-server/main.tf', 'yjs_docker_build', 'yjs'],
+  ]) {
+    const block = moduleBlock(read(path), name);
+    assert.match(block, new RegExp(`build_args\\s+= local\\.${prefix}_build_args\\n`), name);
+    assert.match(block, new RegExp(`dir_sha = local\\.${prefix}_build_sha\\n`), name);
+  }
+  for (const [path, upgrade] of [
+    ['lambda/agentcore/Dockerfile', 'apt-get upgrade'],
+    ['lambda/yjs-server/Dockerfile', 'apk upgrade'],
+  ]) {
+    const dockerfile = read(path);
+    const runs = dockerfile.split(/^RUN /m).slice(1);
+    const refresh = runs.at(-1);
+    // Last RUN, so a new epoch leaves the tool and dependency layers cached.
+    assert.ok(refresh.includes('${OS_PACKAGES_EPOCH}') && refresh.includes(upgrade), path);
+    // Without an epoch (CI, pre-built images) the layer must not change anything.
+    assert.ok(
+      refresh.startsWith('if [ -n "${OS_PACKAGES_EPOCH}" ]; then'),
+      `${path} must skip the refresh without an epoch`,
+    );
+    assert.ok(
+      dockerfile.search(/^ARG OS_PACKAGES_EPOCH=""$/m) < dockerfile.lastIndexOf('\nRUN '),
+      path,
+    );
+    assert.ok(
+      dockerfile.lastIndexOf('\nRUN ') < dockerfile.search(/^USER /m),
+      `${path} must refresh as root`,
+    );
+    assert.match(dockerfile, /^LABEL aidlc\.os-packages-epoch="\$\{OS_PACKAGES_EPOCH\}"$/m);
+  }
+});
+
 test('root KMS configuration accepts existing keys without owning their lifecycle', () => {
   const rootVariables = read('terraform/variables.tf');
   assert.doesNotMatch(rootVariables, /variable "kms_mode"/);
@@ -259,6 +318,24 @@ test('every Lambda module log group expires its events', () => {
   assert.deepEqual(missing, [], 'Lambda modules without a log retention period');
 });
 
+test('VPC flow logs are opt-in and wired to the networking module', () => {
+  const variables = read('terraform/variables.tf');
+  assert.match(variables, /variable "enable_vpc_flow_logs" \{[^}]*\bdefault\s+= false\n/);
+  assert.match(
+    read('terraform/modules/networking/variables.tf'),
+    /variable "enable_vpc_flow_logs" \{[^}]*\bdefault\s+= false\n/,
+  );
+  assert.match(
+    moduleBlock(read('terraform/main.tf'), 'networking'),
+    /enable_vpc_flow_logs\s+= var\.enable_vpc_flow_logs/,
+  );
+  // New managed installations start from the example tfvars.
+  assert.match(
+    read('terraform/environments/dev.tfvars.example'),
+    /^enable_vpc_flow_logs\s+= false$/m,
+  );
+});
+
 test('optional WAF protects CloudFront, API Gateway, and Cognito', () => {
   const variables = read('terraform/variables.tf');
   assert.match(variables, /variable "enable_waf"[\s\S]*?default\s+= false/);
@@ -323,6 +400,39 @@ test('optional WAF protects CloudFront, API Gateway, and Cognito', () => {
   assert.match(example, /^enable_waf\s+= false$/m);
 });
 
+test('Azure Repos connection requests reach the Lambda under the frontend /api prefix', () => {
+  const routes = read('terraform/modules/api/routes.tf');
+  const provider = resourceBlocks(routes, 'aws_api_gateway_resource').find(
+    ({ name }) => name === 'azure_devops',
+  );
+  assert.match(provider.body, /parent_id\s+= aws_api_gateway_resource\.api\.id/);
+  assert.match(provider.body, /path_part\s+= "azure-devops"/);
+
+  const callbackPost = resourceBlocks(routes, 'aws_api_gateway_method').find(
+    ({ name }) => name === 'azure_devops_callback_post',
+  );
+  assert.ok(callbackPost, 'the frontend posts long Entra codes to the public callback');
+  assert.match(
+    callbackPost.body,
+    /resource_id\s+= aws_api_gateway_resource\.azure_devops_callback\.id/,
+  );
+  assert.match(callbackPost.body, /http_method\s+= "POST"/);
+  assert.match(callbackPost.body, /authorization\s+= "NONE"/);
+
+  const deployment = read('terraform/modules/api/main.tf');
+  assert.match(deployment, /aws_api_gateway_integration\.azure_devops_callback_post\.id,/);
+  assert.match(deployment, /aws_api_gateway_resource\.azure_devops\.parent_id,/);
+  assert.doesNotMatch(deployment, /aws_api_gateway_resource\.azure_devops\.path\b/);
+
+  const permission = resourceBlocks(routes, 'aws_lambda_permission').find(
+    ({ name }) => name === 'azure_devops',
+  );
+  assert.equal(
+    permission.body.match(/source_arn\s+= "([^"]+)"/)?.[1],
+    '${aws_api_gateway_rest_api.main.execution_arn}/*/*',
+  );
+});
+
 test('the frontend distribution sends security headers with the application shell', () => {
   const frontend = read('terraform/modules/frontend/main.tf');
   assert.match(
@@ -367,7 +477,9 @@ test('DynamoDB CMK access covers deployment and every runtime caller', () => {
             .join('\n')
             .replaceAll('[0]', '')
         : path === 'terraform/modules/api/lambda/main.tf'
-          ? `${read(path)}\n${read('terraform/modules/api/lambda/membership.tf')}`
+          ? ['main.tf', 'membership.tf', 'user-access-cleanup.tf']
+              .map((file) => read(`terraform/modules/api/lambda/${file}`))
+              .join('\n')
           : read(path);
     assert.deepEqual(
       kmsAuthorizedRoles(source),

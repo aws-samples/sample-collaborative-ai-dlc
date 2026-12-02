@@ -65,7 +65,9 @@ Git is deterministic and owned by the engine — **the agent never runs git and 
 - Engine commits are [Conventional Commits](https://www.conventionalcommits.org/), so repositories that lint commit messages accept them and release tooling can version and changelog from them. The stage's agent gets a `describe_changes` tool and is asked to declare the type, an optional scope, a one-line imperative summary and any breaking change of what it changed, because only it can judge whether the work is a feature, a fix or documentation. The first commit holding that work uses the description (`fix(billing): round totals [ABC-12]`, with `!` and a `BREAKING CHANGE:` footer for a breaking change, wrapped to 100 columns with URLs kept whole): the stage commit, or the lead draft of an ensemble stage. Each repository takes it once: a repository whose tree was clean or whose commit failed gets it on the stage's next commit, while one that already committed it gets a checkpoint. Every other engine commit is a checkpoint that release tooling ignores by default: `docs(aidlc): checkpoint <stage> stage` before construction, where stages only write AI-DLC artifacts, and `chore(aidlc): checkpoint <stage> stage` (or `… lead draft`, `… repair`) otherwise, plus `chore(aidlc): merge <unit> lane` and the other lane commits. When the intent was started from a Jira Cloud issue, its key is appended to the header (`[ABC-12]`); otherwise the header has no key. Issue keys the agent writes in its summary are removed, so the key appears once. The intent title goes in the body, and the stage, unit and execution in `AIDLC-Stage`, `AIDLC-Unit` and `AIDLC-Execution` trailers.
 - Set `pr_title_tracker_key = true` to prefix the intent pull/merge request title with the same Jira key (`[ABC-12] Fix invoice rounding`), for teams whose merge request checks or Jira integration expect it. Unit draft pull requests and intents without a Jira issue keep their titles.
 - Credentials are injected only inside the engine's push/fetch windows and scrubbed from the checkout otherwise. In GitHub App mode, pushes use installation tokens instead of user tokens.
+- The engine does not trust Git configuration that a process of the intent can write. A push, a fetch or a query of the remote in a checkout does not run in the checkout's own Git directory. The engine makes a Git directory for that command, with a configuration it wrote and `origin` set to the repository's URL, and points it at the checkout's objects and refs. What the checkout's `.git/config`, a file it includes or the user-level configuration (`~/.gitconfig`) says therefore does not apply while a credential is in use: no other URL for `origin`, no proxy or certificate setting, no extra header and no program to start. The one value the engine takes from the checkout is the format of its object names. The credential is also released only to the host of the repository's URL. The first clone has no checkout yet; it runs with the same credential rule and without the user-level configuration. A runtime image that needs a proxy or a certificate bundle for Git sets it through environment variables or the system configuration (`/etc/gitconfig`). The engine keeps the files of such a command in a directory of its own, which [agent sandboxing](../using-the-platform/agent-sandboxing.md) hides from agent commands. Keeping a running agent command away from the engine process itself is what sandboxing is for, and it is off by default.
 - Parallel lanes work on section-specific per-unit branches (`aidlc/<intent-slug>--s<k>-unit-<slug>`).
+- By default a lane keeps the intent head it was cut from until merge-back or reconciliation. Set the lane sync policy to **Before each stage** (Admin → Source Control for the platform default, or per space in Space Settings → General) so a lane sees work that reached the intent branch after it started: units merged since, or a change merged into the intent branch directly. Before each fresh stage of a lane (not a resumed conversation), the engine merges the intent branch into the unit branch with `--no-ff` and pushes it, the same merge reconciliation uses. The timeline records `v2.lane.synced`. A conflict is aborted and recorded as `v2.lane.sync_conflict`; the stage runs on the lane's current branch and the conflict is resolved at merge-back as before. A checkout with uncommitted or unpushed work isn't synced (`v2.lane.sync_failed`). The effective policy is snapshotted when the intent is created.
 - With **Intent PR**, the engine merges completed lanes into the intent branch with serialized `--no-ff` merges in dependency-safe order.
 - With **PR per unit**, every changed repository gets a draft pull/merge request from the unit branch to the intent branch. Reviews can proceed in parallel, but only the next dependency-ready unit becomes mergeable. Before readiness, the engine reconciles it with the latest intent head. Unchanged repositories are neutral.
 - After all units integrate and shared stages pass, both strategies open the final intent-to-base pull/merge request.
@@ -89,6 +91,25 @@ integrated or explicitly omitted by a recorded human skip. Blocked-only work
 still enters halt-and-ask. Retry preserves integration; skip also omits the
 unintegrated dependent closure; abort fails the run. Partial delivery is presented
 separately from complete delivery.
+
+When a stage fails in a lane, the lane asks straight away, on a gate for that
+unit, whether to retry the failed stage, rather than waiting for every other
+lane to finish before the section's halt-and-ask gate. A retry runs
+the stage again on the same unit branch, keeping the stages already completed;
+units that depend on it wait rather than being blocked. While the gate is open
+the lane gives up its concurrency slot and its runtime session, and the gate
+parks only that unit: the intent stays running, so the other lanes carry on. `retry`
+runs the stage again, telling the agent why the last attempt failed (with git's
+output when a push was rejected) so it can fix the cause; `request-changes` does
+the same and passes on the human's feedback as guidance. When the failure was a
+rejected push, both first undo the unit branch's unpushed commits with
+`git reset --mixed` onto the remote branch: their changes stay in the working
+tree, the agent removes what the remote rejected (for example a secret flagged by
+push protection), and the stage's commit replaces them, so the rejected content
+never reaches the branch's history. Answering
+`leave-failed` ends the lane as before, so halt-and-ask still offers retry, skip
+and abort. A run started before this gate existed keeps ending the lane at the
+first failure; a repair starts a new run, which asks.
 
 Provider comments never launch agents by themselves. A space member selects comments in the intent's review drawer; the API refetches those comments with fresh credentials, rejects bot/system comments, and queues a bounded, audited feedback batch. The lane revisits its last successful stage, runs its normal sensors, commits and pushes the revision, and posts a summary without resolving provider threads.
 

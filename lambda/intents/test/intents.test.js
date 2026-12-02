@@ -1325,6 +1325,57 @@ describe('POST /projects/{id}/intents', () => {
     }
   });
 
+  it('resolves lane sync precedence and snapshots it on the intent', async () => {
+    vi.stubEnv('AGENT_SETTINGS_SSM_PREFIX', '/collab/dev');
+    ssmMock
+      .on(GetParameterCommand, { Name: '/collab/dev/lane-sync-policy' })
+      .resolves({ Parameter: { Value: 'before-stage' } });
+    try {
+      const sub = `u-${randomUUID()}`;
+      const setPolicy = (projectId, value) =>
+        g
+          .V()
+          .has('Project', 'id', projectId)
+          .property(gremlin.process.cardinality.single, 'lane_sync_policy', value)
+          .next();
+      // A project without the property inherits the platform value.
+      const legacyProject = await seedV2Project(sub);
+      const legacy = JSON.parse((await createIntent(sub, legacyProject)).body);
+      expect(legacy.laneSyncPolicy).toBe('before-stage');
+      expect(procStore.get(keyOf(`EXEC#${legacy.id}`, 'META')).laneSyncPolicy).toBe('before-stage');
+
+      const explicitProject = await seedV2Project(sub);
+      await setPolicy(explicitProject, 'none');
+      const explicit = JSON.parse((await createIntent(sub, explicitProject)).body);
+      expect(explicit.laneSyncPolicy).toBe('none');
+    } finally {
+      vi.stubEnv('AGENT_SETTINGS_SSM_PREFIX', undefined);
+    }
+  });
+
+  it('snapshots no lane sync when the platform setting is unavailable', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const intent = JSON.parse((await createIntent(sub, projectId)).body);
+    expect(intent.laneSyncPolicy).toBe('none');
+  });
+
+  it('snapshots no lane sync when the platform setting cannot be read', async () => {
+    vi.stubEnv('AGENT_SETTINGS_SSM_PREFIX', '/collab/dev');
+    ssmMock
+      .on(GetParameterCommand, { Name: '/collab/dev/lane-sync-policy' })
+      .rejects(Object.assign(new Error('denied'), { name: 'AccessDeniedException' }));
+    try {
+      const sub = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(sub);
+      const res = await createIntent(sub, projectId);
+      expect(res.statusCode).toBe(201);
+      expect(JSON.parse(res.body).laneSyncPolicy).toBe('none');
+    } finally {
+      vi.stubEnv('AGENT_SETTINGS_SSM_PREFIX', undefined);
+    }
+  });
+
   it('refuses PR per unit for a CodeCommit space before creating the intent', async () => {
     vi.stubEnv('AGENT_SETTINGS_SSM_PREFIX', '/collab/dev');
     ssmMock
@@ -7681,6 +7732,87 @@ describe('POST /rewind', () => {
     expect(orchestratorInvokes()).toHaveLength(0);
   });
 
+  it('lets a member retry a FAILED run but keeps guidance a stage decision', async () => {
+    const owner = randomUUID();
+    const projectId = await seedV2Project(owner);
+    seedPlan();
+    const { id } = JSON.parse((await createIntent(owner, projectId)).body);
+    const contributor = await seedStageContributor(projectId, owner, 'implement');
+    setStatus(id, { status: 'FAILED' });
+    seedStageRow(id, 'design');
+    seedStageRow(id, 'implement', 'FAILED');
+    expectStageDenied(
+      await rewind(contributor, projectId, id, { fromStageId: 'implement', guidance: 'Use X' }),
+    );
+    expect(orchestratorInvokes()).toHaveLength(0);
+    expect(
+      (await rewind(contributor, projectId, id, { fromStageId: 'implement' })).statusCode,
+    ).toBe(202);
+    expect(orchestratorInvokes()).toHaveLength(1);
+  });
+
+  it.each([
+    ['eg-halt-s1-r0-run-1', ['retry', 'skip', 'abort']],
+    ['eg-lane-retry-s1-api-build-run-1', ['retry', 'request-changes', 'leave-failed']],
+  ])(
+    'lets a member choose only Retry on engine failure question %s',
+    async (humanTaskId, options) => {
+      const owner = randomUUID();
+      const projectId = await seedV2Project(owner);
+      seedPlan();
+      const { id } = JSON.parse((await createIntent(owner, projectId)).body);
+      const contributor = await seedStageContributor(projectId, owner, 'design');
+      setStatus(id, { status: 'WAITING', pendingHumanTaskId: humanTaskId });
+      seedGate(id, humanTaskId, { callbackId: 'cb-engine', stageInstanceId: null });
+      Object.assign(procStore.get(keyOf(`EXEC#${id}`, `HUMAN#${humanTaskId}`)), {
+        kind: 'approval',
+        options,
+        sectionIndex: 1,
+      });
+      expectStageDenied(
+        await answerGate(contributor, projectId, id, humanTaskId, { answer: options[1] }),
+      );
+      expectStageDenied(
+        await answerGate(contributor, projectId, id, humanTaskId, {
+          answer: 'retry',
+          steering: 'change scope',
+        }),
+      );
+      const result = await answerGate(contributor, projectId, id, humanTaskId, { answer: 'retry' });
+      expect(result.statusCode).toBe(200);
+      expect(procStore.get(keyOf(`EXEC#${id}`, `HUMAN#${humanTaskId}`)).status).toBe('answered');
+    },
+  );
+
+  it('keeps an earlier stage and an aborted run a stage decision for members', async () => {
+    const owner = randomUUID();
+    const projectId = await seedV2Project(owner);
+    seedPlan();
+    const { id } = JSON.parse((await createIntent(owner, projectId)).body);
+    const contributor = await seedStageContributor(projectId, owner, 'implement');
+    const decidedByProductOwner = {
+      decisionMakerRoles: ['product-owner'],
+      contributorRoles: ['business-analyst'],
+    };
+    seedStagePolicies([
+      { stageId: 'design', permissions: decidedByProductOwner },
+      { stageId: 'implement', permissions: decidedByProductOwner },
+    ]);
+    setStatus(id, { status: 'FAILED' });
+    seedStageRow(id, 'design', 'SUCCEEDED');
+    seedStageRow(id, 'implement', 'FAILED');
+    expectStageDenied(await rewind(contributor, projectId, id, { fromStageId: 'design' }));
+    expect(procStore.get(keyOf(`EXEC#${id}`, `STAGE#${siOf('design')}`)).state).toBe('SUCCEEDED');
+    setStatus(id, {
+      status: 'FAILED',
+      failure: { code: 'section_aborted', message: 'human aborted' },
+    });
+    expectStageDenied(await rewind(contributor, projectId, id, { fromStageId: 'implement' }));
+    expect(archiveArtifactsSpy).not.toHaveBeenCalled();
+    expect(orchestratorInvokes()).toHaveLength(0);
+    expect((await rewind(owner, projectId, id, { fromStageId: 'implement' })).statusCode).toBe(202);
+  });
+
   it('rejects HTTP before stopping a parked runtime or resetting work, then accepts corrected settings', async () => {
     const sub = `u-${randomUUID()}`;
     const projectId = await seedV2Project(sub);
@@ -9721,6 +9853,11 @@ describe('WP4 — rewind expands per-unit stage instances', () => {
             targetSha: 'intent-after-comparison',
           };
     };
+    // A healthy PR review is not a failure: Members cannot repair it.
+    const member = `u-${randomUUID()}`;
+    await addProjectMember(projectId, member, 'member');
+    expect((await repair(member, projectId, intent.id)).statusCode).toBe(403);
+    expect(orchestratorInvokes()).toHaveLength(0);
     vi.stubEnv('V2_ORCHESTRATOR_FUNCTION', 'orchestrator-test:live');
     try {
       const res = await repair(sub, projectId, intent.id);
@@ -9809,21 +9946,21 @@ describe('WP4 — rewind expands per-unit stage instances', () => {
     });
   });
 
-  it('restricts lane repair to owners/admins and refuses healthy runs', async () => {
+  it('lets members repair, denies viewers, and still refuses healthy runs', async () => {
     const owner = `u-${randomUUID()}`;
     const projectId = await seedV2Project(owner);
     seedSectionPlan();
     const intent = JSON.parse((await createIntent(owner, projectId)).body);
     setStatus(intent.id, { status: 'RUNNING' });
     const member = `u-${randomUUID()}`;
-    const admin = `u-${randomUUID()}`;
+    const viewer = `u-${randomUUID()}`;
     await addProjectMember(projectId, member, 'member');
-    await addProjectMember(projectId, admin, 'admin');
+    await addProjectMember(projectId, viewer, 'viewer');
 
-    expect((await repair(member, projectId, intent.id)).statusCode).toBe(403);
-    const adminResult = await repair(admin, projectId, intent.id);
-    expect(adminResult.statusCode).toBe(409);
-    expect(JSON.parse(adminResult.body)).toMatchObject({ code: 'repair_not_needed' });
+    expect((await repair(viewer, projectId, intent.id)).statusCode).toBe(403);
+    const memberResult = await repair(member, projectId, intent.id);
+    expect(memberResult.statusCode).toBe(409);
+    expect(JSON.parse(memberResult.body)).toMatchObject({ code: 'repair_not_needed' });
   });
 
   const seedResumingLane = (intentId, callbackConsumedAt) => {
@@ -11359,16 +11496,31 @@ describe('stage skipping — start-time override (DRAFT screen)', () => {
     expect(orchestratorInvokes()).toHaveLength(1);
   });
 
-  it('requires decision rights to restart a run that failed on a stage', async () => {
+  it('lets a member without decision rights restart a run that failed on a stage', async () => {
     const owner = randomUUID();
     const projectId = await seedV2Project(owner);
     seedSkippablePlan();
     const { id } = JSON.parse((await createIntent(owner, projectId)).body);
     const contributor = await seedStageContributor(projectId, owner, 'main');
     setStatus(id, { status: 'FAILED', currentStage: 'main' });
+    expect((await startIntent(contributor, projectId, id, {})).statusCode).toBe(202);
+    expect(orchestratorInvokes()).toHaveLength(1);
+  });
+
+  it('keeps restarting an aborted run a stage decision for members', async () => {
+    const owner = randomUUID();
+    const projectId = await seedV2Project(owner);
+    seedSkippablePlan();
+    const { id } = JSON.parse((await createIntent(owner, projectId)).body);
+    const contributor = await seedStageContributor(projectId, owner, 'main');
+    setStatus(id, {
+      status: 'FAILED',
+      currentStage: 'main',
+      failure: { code: 'section_aborted', message: 'human aborted' },
+    });
     expectStageDenied(await startIntent(contributor, projectId, id, {}));
-    expect(procStore.get(keyOf(`EXEC#${id}`, 'META')).status).toBe('FAILED');
     expect(orchestratorInvokes()).toHaveLength(0);
+    expect((await startIntent(owner, projectId, id, {})).statusCode).toBe(202);
   });
 
   it('a DRAFT start may replace the skip overlay (validated + persisted on META)', async () => {
@@ -13370,7 +13522,7 @@ describe('gate resume recovery — POST /projects/{p}/intents/{i}/resume', () =>
     return { intent, metaKey };
   };
 
-  it('denies resume with no decision rights and retries only the authorized stage after a role grant', async () => {
+  it('resends every saved answer for a member without decision rights', async () => {
     const owner = randomUUID();
     const member = randomUUID();
     const projectId = await seedV2Project(owner);
@@ -13399,22 +13551,14 @@ describe('gate resume recovery — POST /projects/{p}/intents/{i}/resume', () =>
         pendingHumanTaskId: stageId,
       });
     }
-    expectStageDenied(await resume(member, projectId, id));
-    expect(lambdaMock.commandCalls(SendDurableExecutionCallbackSuccessCommand)).toHaveLength(0);
-    await membershipStore.changeLocalRoles({
-      spaceId: projectId,
-      userId: member,
-      actorId: owner,
-      localRoles: ['developer'],
-    });
     const result = await resume(member, projectId, id);
     expect(result.statusCode).toBe(200);
     expect(JSON.parse(result.body).resumed).toBe(true);
     const sent = lambdaMock.commandCalls(SendDurableExecutionCallbackSuccessCommand);
-    expect(sent.map((call) => call.args[0].input.CallbackId)).toEqual(['cb-code']);
-    expect(procStore.get(keyOf(pk, 'HUMAN#code')).callbackConsumedAt).toBeTruthy();
-    expect(procStore.get(keyOf(pk, 'HUMAN#design')).callbackConsumedAt).toBeUndefined();
-    expect(procStore.get(keyOf(pk, 'META')).resumeRequired).toEqual(marker);
+    expect(sent.map((call) => call.args[0].input.CallbackId).toSorted()).toEqual([
+      'cb-code',
+      'cb-design',
+    ]);
   });
 
   it('records resumeRequired on a non-timeout resume failure and recovers on resume', async () => {
@@ -13881,6 +14025,54 @@ describe('gate resume recovery — POST /projects/{p}/intents/{i}/resume', () =>
 
     const gate = JSON.parse(res.body).gates.find((row) => row.humanTaskId === 'h-lane');
     expect(gate.resumeAvailable).toBe(false);
+  });
+
+  // An engine gate owned by one lane: META keeps running with no pointer, and
+  // no stage row is parked on it.
+  it.each([
+    ['the current run', 'run-old', true],
+    ['a retired run', 'run-retired', false],
+  ])('owes the resume of a lane engine gate of %s: %s', async (_label, runId, owed) => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const intent = JSON.parse((await createIntent(sub, projectId)).body);
+    const metaKey = keyOf(`EXEC#${intent.id}`, 'META');
+    procStore.set(metaKey, {
+      ...procStore.get(metaKey),
+      status: 'RUNNING',
+      pendingHumanTaskId: null,
+      orchestratorRunId: 'run-old',
+    });
+    procStore.set(keyOf(`EXEC#${intent.id}`, 'HUMAN#eg-lane'), {
+      pk: `EXEC#${intent.id}`,
+      sk: 'HUMAN#eg-lane',
+      type: 'HumanTask',
+      executionId: intent.id,
+      humanTaskId: 'eg-lane',
+      stageInstanceId: null,
+      unitSlug: 'billing',
+      sectionIndex: 1,
+      kind: 'approval',
+      status: 'answered',
+      answer: { decision: 'retry' },
+      callbackId: 'cb-eg-lane',
+      orchestratorRunId: runId,
+      laneGate: true,
+    });
+
+    const res = await handler({
+      httpMethod: 'GET',
+      path: `/projects/${projectId}/intents/${intent.id}`,
+      pathParameters: { projectId, intentId: intent.id },
+      ...claims(sub),
+    });
+    const gate = JSON.parse(res.body).gates.find((row) => row.humanTaskId === 'eg-lane');
+    expect(gate.resumeAvailable).toBe(owed);
+
+    const sentBefore = sentCallbackIds().length;
+    const resumed = await resume(sub, projectId, intent.id);
+    expect(JSON.parse(resumed.body)).toMatchObject({ resumed: owed });
+    expect(sentCallbackIds().slice(sentBefore)).toEqual(owed ? ['cb-eg-lane'] : []);
   });
 });
 
@@ -15511,5 +15703,926 @@ describe('Viewer intent access', () => {
     }
     expect([...procStore]).toEqual(before);
     expect((await createIntent(sub, projectId)).statusCode).toBe(403);
+  });
+});
+
+// ── Native execution (docs/development/native-execution-plan.md) ──
+
+describe('native engine', () => {
+  const FLAG = '/collab/dev/native-execution';
+  // The platform flag is one SSM parameter. The suite default answers every
+  // read with ParameterNotFound, which is a deployment that never set it.
+  const setNativeFlag = (value) =>
+    ssmMock.on(GetParameterCommand, { Name: FLAG }).resolves({ Parameter: { Value: value } });
+  const flagReads = () =>
+    ssmMock.commandCalls(GetParameterCommand).filter((call) => call.args[0].input.Name === FLAG);
+  const createNative = (sub, projectId, over = {}) =>
+    createIntent(sub, projectId, { engine: 'native', title: 'Native', prompt: 'Build X', ...over });
+  const metaOf = (intentId) => procStore.get(keyOf(`EXEC#${intentId}`, 'META'));
+  const request = (sub, projectId, intentId, method, suffix = '', over = {}) =>
+    handler({
+      httpMethod: method,
+      path: `/projects/${projectId}/intents/${intentId}${suffix}`,
+      pathParameters: { projectId, intentId },
+      ...claims(sub),
+      ...over,
+    });
+  const patchDraft = (sub, projectId, intentId, body) =>
+    request(sub, projectId, intentId, 'PATCH', '', {
+      body: JSON.stringify({ ifDraftRevision: metaOf(intentId)?.draftRevision ?? 0, ...body }),
+    });
+  // One value per plan input a platform create accepts.
+  const PLAN_INPUTS = [
+    ['scope', 'feature'],
+    ['composedGrid', { build: 'EXECUTE' }],
+    ['policyScope', 'feature'],
+    ['skipStageIds', ['build']],
+    ['aidlcSettings', { depth: 'standard' }],
+    ['methodologyReleaseId', 'aidlc-2.11.1'],
+    ['methodologyReleaseTest', true],
+    ['constructionGateAutonomy', 'autonomous'],
+    ['sparseCheckout', { 'owner/repo': ['src'] }],
+  ];
+
+  describe('with the flag disabled', () => {
+    it.each([
+      ['the parameter does not exist', () => {}],
+      [
+        'the parameter cannot be read',
+        () =>
+          ssmMock
+            .on(GetParameterCommand, { Name: FLAG })
+            .rejects(Object.assign(new Error('denied'), { name: 'AccessDeniedException' })),
+      ],
+      ['the value is "disabled"', () => setNativeFlag('disabled')],
+      ['the value is not exactly "enabled"', () => setNativeFlag('Enabled')],
+    ])('refuses a native create and writes nothing when %s', async (_label, arrange) => {
+      const sub = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(sub);
+      arrange();
+      const before = structuredClone([...procStore]);
+
+      const res = await createNative(sub, projectId);
+
+      expect(res.statusCode).toBe(409);
+      expect(JSON.parse(res.body).code).toBe('native_execution_disabled');
+      expect([...procStore]).toEqual(before);
+    });
+
+    it('answers the same way whatever else the request carries', async () => {
+      const sub = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(sub);
+
+      for (const over of [{ scope: 'feature' }, { primaryRepo: 'not/there' }, { title: '' }]) {
+        const res = await createNative(sub, projectId, { prompt: '', ...over });
+        expect(res.statusCode).toBe(409);
+        expect(JSON.parse(res.body).code).toBe('native_execution_disabled');
+      }
+    });
+
+    it('still reads, lists, and refuses to start or compose a native draft created before', async () => {
+      const sub = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(sub);
+      setNativeFlag('enabled');
+      const { id } = JSON.parse((await createNative(sub, projectId)).body);
+      setNativeFlag('disabled');
+
+      const detail = await request(sub, projectId, id, 'GET');
+      expect(detail.statusCode).toBe(200);
+      expect(JSON.parse(detail.body).intent.engine).toBe('native');
+      const list = await handler({
+        httpMethod: 'GET',
+        path: `/projects/${projectId}/intents`,
+        pathParameters: { projectId },
+        ...claims(sub),
+      });
+      expect(JSON.parse(list.body).map((intent) => intent.engine)).toEqual(['native']);
+      const started = await request(sub, projectId, id, 'POST', '/start', {
+        body: JSON.stringify({ agentCli: 'claude' }),
+      });
+      expect(started.statusCode).toBe(409);
+      expect(JSON.parse(started.body).code).toBe('native_start_unavailable');
+      const composed = await request(sub, projectId, id, 'POST', '/compose', {
+        body: JSON.stringify({ agentCli: 'kiro' }),
+      });
+      expect(composed.statusCode).toBe(409);
+      expect(JSON.parse(composed.body).code).toBe('not_supported_for_native');
+    });
+  });
+
+  describe('with the flag enabled', () => {
+    beforeEach(() => setNativeFlag('enabled'));
+
+    it('stores a native draft and reports the engine on every intent response', async () => {
+      const sub = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(sub);
+
+      const res = await createNative(sub, projectId, { baseBranch: 'develop' });
+
+      expect(res.statusCode).toBe(201);
+      const intent = JSON.parse(res.body);
+      expect(intent).toMatchObject({
+        engine: 'native',
+        status: 'DRAFT',
+        title: 'Native',
+        prompt: 'Build X',
+        repos: ['owner/repo'],
+        primaryRepo: 'owner/repo',
+        baseBranch: 'develop',
+        baseBranches: null,
+        branch: 'aidlc/native',
+        workflowId: null,
+        workflowVersion: null,
+        scope: null,
+        aidlcRepoRef: null,
+        methodologyRelease: null,
+        stageSkipping: null,
+        skipStageIds: null,
+        composedGrid: null,
+        planWarnings: null,
+        agentCli: null,
+        attachments: [],
+      });
+      expect(metaOf(intent.id)).toMatchObject({
+        engine: 'native',
+        status: 'DRAFT',
+        projectId,
+        startedBy: sub,
+        title: 'Native',
+        prompt: 'Build X',
+        repos: ['owner/repo'],
+        primaryRepo: 'owner/repo',
+        baseBranch: 'develop',
+        workflowId: null,
+        workflowVersion: null,
+        methodologyPins: null,
+      });
+
+      const detail = await request(sub, projectId, intent.id, 'GET');
+      expect(detail.statusCode).toBe(200);
+      expect(JSON.parse(detail.body).intent).toMatchObject({ engine: 'native', id: intent.id });
+      expect(JSON.parse(detail.body).stages).toEqual([]);
+      const list = await handler({
+        httpMethod: 'GET',
+        path: `/projects/${projectId}/intents`,
+        pathParameters: { projectId },
+        ...claims(sub),
+      });
+      expect(JSON.parse(list.body)).toEqual([expect.objectContaining({ engine: 'native' })]);
+    });
+
+    it('snapshots every space setting a platform draft snapshots, and no plan', async () => {
+      const sub = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(sub);
+      const language = { tag: 'ko', englishName: 'Korean', nativeName: '한국어' };
+      await g
+        .V()
+        .has('Project', 'id', projectId)
+        .property(
+          gremlin.process.cardinality.single,
+          'conversation_language',
+          JSON.stringify(language),
+        )
+        .property(
+          gremlin.process.cardinality.single,
+          'custom_mcp_servers',
+          JSON.stringify({ docs: { type: 'http', url: 'https://docs.example/mcp' } }),
+        )
+        .next();
+      const body = { title: 'Same', prompt: 'Build X', branch: 'aidlc/same' };
+
+      const platform = metaOf(
+        JSON.parse((await createIntent(sub, projectId, { ...body, scope: 'feature' })).body).id,
+      );
+      const native = metaOf(JSON.parse((await createNative(sub, projectId, body)).body).id);
+
+      // What a native draft does not take over: the plan of the stage engine.
+      // Every other attribute of the platform row must equal the native row's,
+      // so a setting added to the platform snapshot cannot miss the native one
+      // unnoticed.
+      const planOnly = {
+        workflowId: null,
+        workflowVersion: null,
+        aidlcRepoRef: null,
+        methodologyPins: null,
+        scope: null,
+        stageSkipping: null,
+      };
+      // Differ per intent by construction: keys, ids and timestamps.
+      const perIntent = /^(pk|sk|GSI\d(PK|SK)|executionId|intentId|startedAt|updatedAt)$/;
+      const nativeOnly = ['engine', 'primaryRepo'];
+      for (const [field, value] of Object.entries(platform)) {
+        if (perIntent.test(field) || field in planOnly) continue;
+        expect(native[field], field).toEqual(value);
+      }
+      expect(native).toMatchObject(planOnly);
+      expect(
+        Object.keys(native)
+          .filter((field) => !(field in platform))
+          .toSorted(),
+      ).toEqual(nativeOnly);
+      expect(native.conversationLanguage).toEqual(language);
+      expect(native.mcpServersByTier.project).toHaveProperty('docs');
+      expect(native.cliModels).toEqual({ claude: 'us.anthropic.claude-opus-4-8' });
+      expect(native.environment).toBeTruthy();
+    });
+
+    it('snapshots the PR strategy the space resolves', async () => {
+      ssmMock
+        .on(GetParameterCommand, { Name: '/collab/dev/pr-strategy' })
+        .resolves({ Parameter: { Value: 'pr-per-unit' } });
+      const sub = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(sub);
+      // Inherit the platform strategy.
+      await g
+        .V()
+        .has('Project', 'id', projectId)
+        .property(gremlin.process.cardinality.single, 'pr_strategy', 'default')
+        .next();
+
+      const res = await createNative(sub, projectId);
+
+      expect(res.statusCode).toBe(201);
+      const intent = JSON.parse(res.body);
+      expect(intent).toMatchObject({ engine: 'native', prStrategy: 'pr-per-unit' });
+      expect(metaOf(intent.id).prStrategy).toBe('pr-per-unit');
+    });
+
+    it('snapshots the lane sync policy the space resolves', async () => {
+      ssmMock
+        .on(GetParameterCommand, { Name: '/collab/dev/lane-sync-policy' })
+        .resolves({ Parameter: { Value: 'before-stage' } });
+      const sub = `u-${randomUUID()}`;
+      // A space without the property inherits the platform value.
+      const inheriting = await seedV2Project(sub);
+      // A space with a value of its own keeps it.
+      const explicit = await seedV2Project(sub);
+      await g
+        .V()
+        .has('Project', 'id', explicit)
+        .property(gremlin.process.cardinality.single, 'lane_sync_policy', 'none')
+        .next();
+
+      const inherited = JSON.parse((await createNative(sub, inheriting)).body);
+      const own = JSON.parse((await createNative(sub, explicit)).body);
+
+      expect(inherited).toMatchObject({ engine: 'native', laneSyncPolicy: 'before-stage' });
+      expect(metaOf(inherited.id).laneSyncPolicy).toBe('before-stage');
+      expect(metaOf(own.id).laneSyncPolicy).toBe('none');
+    });
+
+    it('refuses a PR strategy the space cannot honour, as a platform create does', async () => {
+      ssmMock
+        .on(GetParameterCommand, { Name: '/collab/dev/pr-strategy' })
+        .resolves({ Parameter: { Value: 'pr-per-unit' } });
+      const sub = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(sub);
+      // Inherit the platform strategy, with a CodeCommit repository: PR per
+      // unit needs draft pull requests, which CodeCommit does not have.
+      await g
+        .V()
+        .has('Project', 'id', projectId)
+        .property(gremlin.process.cardinality.single, 'pr_strategy', 'default')
+        .out('HAS_REPO')
+        .property(gremlin.process.cardinality.single, 'provider', 'codecommit')
+        .next();
+      const platform = await createIntent(sub, projectId);
+      const before = structuredClone([...procStore]);
+
+      const res = await createNative(sub, projectId);
+
+      expect(res.statusCode).toBe(409);
+      expect(JSON.parse(res.body)).toEqual(JSON.parse(platform.body));
+      expect(JSON.parse(res.body).code).toBe('PR_STRATEGY_UNSUPPORTED');
+      expect([...procStore]).toEqual(before);
+    });
+
+    it('refuses a native create in a space whose environment is not published', async () => {
+      vi.stubEnv('ENVIRONMENT_REGISTRY_TABLE', 'environment-registry-test');
+      try {
+        const sub = `u-${randomUUID()}`;
+        const projectId = await seedV2Project(sub);
+        await g
+          .V()
+          .has('Project', 'id', projectId)
+          .property(gremlin.process.cardinality.single, 'environment_id', 'polyglot')
+          .next();
+        const before = structuredClone([...procStore]);
+
+        const res = await createNative(sub, projectId);
+
+        expect(res.statusCode).toBe(409);
+        expect(JSON.parse(res.body).code).toBe('ENVIRONMENT_NOT_PUBLISHED');
+        expect([...procStore]).toEqual(before);
+      } finally {
+        vi.stubEnv('ENVIRONMENT_REGISTRY_TABLE', undefined);
+      }
+    });
+
+    it('creates a platform draft exactly as before when the request names no engine', async () => {
+      const sub = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(sub);
+
+      const res = await createIntent(sub, projectId);
+
+      expect(res.statusCode).toBe(201);
+      const intent = JSON.parse(res.body);
+      expect(intent).toMatchObject({
+        workflowId: 'aidlc-v2',
+        workflowVersion: 4,
+        scope: 'feature',
+      });
+      expect(intent).not.toHaveProperty('engine');
+      expect(intent).not.toHaveProperty('primaryRepo');
+      expect(metaOf(intent.id)).not.toHaveProperty('engine');
+      expect(metaOf(intent.id)).not.toHaveProperty('primaryRepo');
+      // A platform create does not even read the flag.
+      expect(flagReads()).toHaveLength(0);
+    });
+
+    it('treats an explicit null engine as a platform intent', async () => {
+      const sub = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(sub);
+
+      const res = await createIntent(sub, projectId, {
+        title: 'I',
+        prompt: 'Build X',
+        scope: 'feature',
+        engine: null,
+      });
+
+      expect(res.statusCode).toBe(201);
+      expect(JSON.parse(res.body)).not.toHaveProperty('engine');
+    });
+
+    it.each(['platform', 'Native', '', 7, true, ['native']])(
+      'refuses the unknown engine %j and writes nothing',
+      async (engine) => {
+        const sub = `u-${randomUUID()}`;
+        const projectId = await seedV2Project(sub);
+        const before = structuredClone([...procStore]);
+
+        const res = await createIntent(sub, projectId, { title: 'I', prompt: 'Build X', engine });
+
+        expect(res.statusCode).toBe(400);
+        expect(JSON.parse(res.body).code).toBe('engine_invalid');
+        expect([...procStore]).toEqual(before);
+      },
+    );
+
+    it.each(PLAN_INPUTS)('refuses the plan input %s and writes nothing', async (field, value) => {
+      const sub = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(sub);
+      const before = structuredClone([...procStore]);
+
+      const res = await createNative(sub, projectId, { [field]: value });
+
+      expect(res.statusCode).toBe(400);
+      expect(JSON.parse(res.body)).toMatchObject({
+        code: 'native_input_not_supported',
+        fields: [field],
+      });
+      expect([...procStore]).toEqual(before);
+    });
+
+    it('refuses a plan input that is null, on create and on save', async () => {
+      const sub = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(sub);
+
+      const created = await createNative(sub, projectId, { methodologyReleaseId: null });
+      expect(created.statusCode).toBe(400);
+      expect(JSON.parse(created.body).fields).toEqual(['methodologyReleaseId']);
+
+      const { id } = JSON.parse((await createNative(sub, projectId)).body);
+      const before = structuredClone(metaOf(id));
+      const saved = await patchDraft(sub, projectId, id, { title: 'Renamed', skipStageIds: null });
+      expect(saved.statusCode).toBe(400);
+      expect(JSON.parse(saved.body).fields).toEqual(['skipStageIds']);
+      expect(metaOf(id)).toEqual(before);
+    });
+
+    it('needs a title or a prompt, like a platform draft', async () => {
+      const sub = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(sub);
+
+      const res = await createIntent(sub, projectId, { engine: 'native' });
+
+      expect(res.statusCode).toBe(400);
+      expect(JSON.parse(res.body).error).toBe('title or prompt is required');
+    });
+
+    it('records the tracker issue a native draft was created from', async () => {
+      const sub = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(sub);
+      const bindingId = await seedTrackerBinding(projectId);
+
+      const res = await createNative(sub, projectId, {
+        source: { bindingId, resourceType: 'issue', resourceId: '42' },
+      });
+
+      expect(res.statusCode).toBe(201);
+      expect(JSON.parse(res.body).source).toMatchObject({
+        bindingId,
+        provider: 'github-issues',
+        resourceId: '42',
+      });
+    });
+
+    describe('repositories', () => {
+      it('takes every repository of the space, with the chosen primary first', async () => {
+        const sub = `u-${randomUUID()}`;
+        const projectId = await seedV2Project(sub);
+        await addRepo(projectId, 'owner/lib');
+        await addRepo(projectId, 'owner/docs');
+
+        const res = await createNative(sub, projectId, {
+          primaryRepo: 'owner/lib',
+          baseBranches: { 'owner/lib': 'develop', 'owner/docs': 'main' },
+        });
+
+        expect(res.statusCode).toBe(201);
+        const intent = JSON.parse(res.body);
+        expect(intent.primaryRepo).toBe('owner/lib');
+        expect(intent.repos).toEqual(['owner/lib', 'owner/repo', 'owner/docs']);
+        expect(intent.baseBranches).toEqual({ 'owner/lib': 'develop', 'owner/docs': 'main' });
+        expect(metaOf(intent.id)).toMatchObject({
+          primaryRepo: 'owner/lib',
+          repos: ['owner/lib', 'owner/repo', 'owner/docs'],
+        });
+      });
+
+      it('requires primaryRepo when the space has several repositories', async () => {
+        const sub = `u-${randomUUID()}`;
+        const projectId = await seedV2Project(sub);
+        await addRepo(projectId, 'owner/lib');
+        const before = structuredClone([...procStore]);
+
+        const res = await createNative(sub, projectId);
+
+        expect(res.statusCode).toBe(400);
+        expect(JSON.parse(res.body)).toMatchObject({
+          code: 'primary_repo_required',
+          repos: ['owner/repo', 'owner/lib'],
+        });
+        expect([...procStore]).toEqual(before);
+      });
+
+      it.each(['owner/elsewhere', '', 7, ['owner/repo'], { url: 'owner/repo' }])(
+        'refuses the primaryRepo %j, which is not a repository of the space',
+        async (primaryRepo) => {
+          const sub = `u-${randomUUID()}`;
+          const projectId = await seedV2Project(sub);
+          const before = structuredClone([...procStore]);
+
+          const res = await createNative(sub, projectId, { primaryRepo });
+
+          expect(res.statusCode).toBe(400);
+          expect(JSON.parse(res.body).code).toBe('primary_repo_invalid');
+          expect([...procStore]).toEqual(before);
+        },
+      );
+
+      it('refuses a base branch for a repository that is not on the space', async () => {
+        const sub = `u-${randomUUID()}`;
+        const projectId = await seedV2Project(sub);
+
+        const res = await createNative(sub, projectId, {
+          baseBranches: { 'owner/elsewhere': 'main' },
+        });
+
+        expect(res.statusCode).toBe(400);
+        expect(JSON.parse(res.body).error).toContain('owner/elsewhere');
+      });
+
+      it('refuses a space without a repository', async () => {
+        const sub = `u-${randomUUID()}`;
+        const projectId = await seedV2Project(sub);
+        await g.V().has('Project', 'id', projectId).outE('HAS_REPO').drop().next();
+
+        const res = await createNative(sub, projectId);
+
+        expect(res.statusCode).toBe(400);
+        expect(JSON.parse(res.body).code).toBe('native_repository_required');
+      });
+    });
+
+    describe('draft routes', () => {
+      it.each(['platform', 'native'])(
+        'uploads, lists and deletes an attachment on a %s draft',
+        async (kind) => {
+          const sub = `u-${randomUUID()}`;
+          const projectId = await seedV2Project(sub);
+          const created =
+            kind === 'native'
+              ? await createNative(sub, projectId)
+              : await createIntent(sub, projectId);
+          const { id: intentId } = JSON.parse(created.body);
+
+          const uploaded = await request(sub, projectId, intentId, 'POST', '/attachments/upload', {
+            body: JSON.stringify({
+              attachments: [{ filename: 'notes.md', mimeType: 'text/markdown', size: 42 }],
+            }),
+          });
+          expect(uploaded.statusCode).toBe(200);
+          const [upload] = JSON.parse(uploaded.body).uploads;
+          expect(upload.s3Key).toBe(
+            `intent-attachments/staging/${intentId}/${upload.attachmentId}.md`,
+          );
+
+          // S3 reports the browser's upload; the reservation becomes an attachment.
+          s3Mock.on(HeadObjectCommand).resolves({
+            ContentType: 'text/markdown',
+            ContentLength: 42,
+            VersionId: 'staged',
+          });
+          s3Mock.on(CopyObjectCommand).resolves({ VersionId: 'committed' });
+          s3Mock.on(DeleteObjectCommand).resolves({});
+          await expect(
+            handler({
+              source: 'aws.s3',
+              detail: {
+                bucket: { name: 'artifacts-test' },
+                object: { key: upload.s3Key, 'version-id': 'staged' },
+              },
+            }),
+          ).resolves.toEqual({ ok: true });
+
+          const listed = await request(sub, projectId, intentId, 'GET', '/attachments');
+          expect(listed.statusCode).toBe(200);
+          const { attachments, attachmentRevision } = JSON.parse(listed.body);
+          expect(attachments).toEqual([
+            expect.objectContaining({ attachmentId: upload.attachmentId, filename: 'notes.md' }),
+          ]);
+
+          const removed = await request(
+            sub,
+            projectId,
+            intentId,
+            'DELETE',
+            `/attachments/${upload.attachmentId}`,
+            { queryStringParameters: { attachmentRevision: String(attachmentRevision) } },
+          );
+          expect(removed.statusCode).toBe(200);
+          expect(JSON.parse(removed.body).attachments).toEqual([]);
+          expect(metaOf(intentId).attachments).toEqual([]);
+        },
+      );
+
+      it('lists the tracker attachments of a native draft created from an issue', async () => {
+        vi.stubEnv('TRACKERS_FUNCTION', 'trackers-test');
+        const sub = `u-${randomUUID()}`;
+        const projectId = await seedV2Project(sub);
+        const bindingId = await seedTrackerBinding(projectId);
+        const { id } = JSON.parse(
+          (await createNative(sub, projectId, { source: { bindingId, resourceId: '42' } })).body,
+        );
+        lambdaMock.on(InvokeCommand, { FunctionName: 'trackers-test' }).resolves({
+          Payload: Buffer.from(JSON.stringify({ attachments: [] })),
+        });
+
+        const res = await request(sub, projectId, id, 'GET', '/attachments/import');
+
+        expect(res.statusCode).toBe(200);
+        const [call] = lambdaMock
+          .commandCalls(InvokeCommand)
+          .filter((entry) => entry.args[0].input.FunctionName === 'trackers-test');
+        expect(JSON.parse(Buffer.from(call.args[0].input.Payload).toString())).toMatchObject({
+          action: 'issue-attachments',
+          projectId,
+          bindingId,
+          resourceId: '42',
+        });
+      });
+
+      it('saves the title, the prompt and the conversation language of a native draft', async () => {
+        const sub = `u-${randomUUID()}`;
+        const projectId = await seedV2Project(sub);
+        const { id } = JSON.parse((await createNative(sub, projectId)).body);
+
+        const res = await patchDraft(sub, projectId, id, {
+          title: 'Renamed',
+          prompt: 'Build Y',
+          conversationLanguage: 'ko',
+        });
+
+        expect(res.statusCode).toBe(200);
+        expect(JSON.parse(res.body)).toMatchObject({
+          engine: 'native',
+          title: 'Renamed',
+          prompt: 'Build Y',
+          conversationLanguage: { tag: 'ko' },
+        });
+        expect(metaOf(id)).toMatchObject({ engine: 'native', title: 'Renamed', prompt: 'Build Y' });
+      });
+
+      it('saves the model of a native draft, CLI by CLI, and records who changed it', async () => {
+        const sub = `u-${randomUUID()}`;
+        const projectId = await seedV2Project(sub);
+        const created = JSON.parse((await createNative(sub, projectId)).body);
+        const { id } = created;
+        // The draft starts with the models it snapshotted from the space.
+        expect(created.cliModels).toEqual({ claude: 'us.anthropic.claude-opus-4-8' });
+
+        const set = await patchDraft(sub, projectId, id, {
+          cliModels: { claude: ' us.anthropic.claude-sonnet-4-6 ' },
+        });
+        expect(set.statusCode).toBe(200);
+        expect(JSON.parse(set.body).cliModels).toEqual({
+          claude: 'us.anthropic.claude-sonnet-4-6',
+        });
+
+        // A CLI the body does not name keeps its model.
+        const other = await patchDraft(sub, projectId, id, {
+          cliModels: { codex: 'openai.gpt-5.5' },
+        });
+        expect(other.statusCode).toBe(200);
+        expect(metaOf(id).cliModels).toEqual({
+          claude: 'us.anthropic.claude-sonnet-4-6',
+          codex: 'openai.gpt-5.5',
+        });
+
+        // The value the draft already has is no change: nothing to write.
+        const same = await patchDraft(sub, projectId, id, {
+          cliModels: { claude: 'us.anthropic.claude-sonnet-4-6' },
+        });
+        expect(same.statusCode).toBe(400);
+        expect(JSON.parse(same.body).error).toBe('Nothing to update');
+
+        // null and '' remove a model. A draft left without any stores null,
+        // as a create in a space without models does.
+        const cleared = await patchDraft(sub, projectId, id, {
+          title: 'Renamed',
+          cliModels: { claude: null, codex: '' },
+        });
+        expect(cleared.statusCode).toBe(200);
+        expect(JSON.parse(cleared.body)).toMatchObject({ title: 'Renamed', cliModels: null });
+        expect(metaOf(id).cliModels).toBeNull();
+
+        const events = [...procStore.values()].filter(
+          (row) => row.pk === `EXEC#${id}` && row.eventType === 'v2.intent.settings.changed',
+        );
+        expect(events.map((row) => row.summary)).toEqual([
+          'Model for claude set to us.anthropic.claude-sonnet-4-6 for this intent',
+          'Model for codex set to openai.gpt-5.5 for this intent',
+          'Model for claude removed for this intent (was us.anthropic.claude-sonnet-4-6)',
+          'Model for codex removed for this intent (was openai.gpt-5.5)',
+        ]);
+        // The actor is the member's display name, which the test claims derive
+        // from the email.
+        expect(new Set(events.map((row) => row.actor))).toEqual(new Set([`${sub}@x`]));
+      });
+
+      // A replica that has not seen the last save must not be what a model
+      // change is merged into, or compared with: the draft revision the save
+      // is checked against is read consistently, so it would not catch the
+      // stale models.
+      it('merges a model change into the current models, not into a lagging read', async () => {
+        const sub = `u-${randomUUID()}`;
+        const projectId = await seedV2Project(sub);
+        const { id } = JSON.parse((await createNative(sub, projectId)).body);
+        const metaKey = keyOf(`EXEC#${id}`, 'META');
+        const lagging = structuredClone(metaOf(id));
+        const saved = await patchDraft(sub, projectId, id, {
+          cliModels: { claude: 'us.anthropic.claude-sonnet-4-6', codex: 'openai.gpt-5.5' },
+        });
+        expect(saved.statusCode).toBe(200);
+        ddbMock.on(GetCommand, { Key: { pk: `EXEC#${id}`, sk: 'META' } }).callsFake((input) => {
+          const current = procStore.get(metaKey);
+          if (input.ConsistentRead) return { Item: { ...current } };
+          // The replica still shows the first Claude Code model and no Codex one.
+          return { Item: { ...lagging, draftRevision: current.draftRevision } };
+        });
+
+        const res = await patchDraft(sub, projectId, id, {
+          cliModels: { claude: 'us.anthropic.claude-opus-4-8' },
+        });
+
+        // Not "nothing to update", and the Codex model is still there.
+        expect(res.statusCode).toBe(200);
+        expect(metaOf(id).cliModels).toEqual({
+          claude: 'us.anthropic.claude-opus-4-8',
+          codex: 'openai.gpt-5.5',
+        });
+      });
+
+      it.each([
+        ["a model id in another CLI's format", { claude: 'amazon-bedrock/us.anthropic.claude' }],
+        ['a CLI that does not exist', { cursor: 'gpt' }],
+        ['a model that is not a string', { claude: 7 }],
+        ['a list', ['us.anthropic.claude-sonnet-4-6']],
+        ['null', null],
+        ['a string', '{"claude":"us.anthropic.claude-sonnet-4-6"}'],
+      ])('refuses %s as the model of a native draft and writes nothing', async (_label, value) => {
+        const sub = `u-${randomUUID()}`;
+        const projectId = await seedV2Project(sub);
+        const { id } = JSON.parse((await createNative(sub, projectId)).body);
+        const before = structuredClone(metaOf(id));
+
+        const res = await patchDraft(sub, projectId, id, { title: 'Renamed', cliModels: value });
+
+        expect(res.statusCode).toBe(400);
+        expect(JSON.parse(res.body)).toMatchObject({
+          error: 'Invalid cliModels configuration',
+          issues: [expect.objectContaining({ message: expect.any(String) })],
+        });
+        expect(metaOf(id)).toEqual(before);
+      });
+
+      it('leaves the models of a platform draft alone, as before', async () => {
+        const sub = `u-${randomUUID()}`;
+        const projectId = await seedV2Project(sub);
+        const { id } = JSON.parse((await createIntent(sub, projectId)).body);
+        const models = structuredClone(metaOf(id).cliModels);
+
+        const res = await patchDraft(sub, projectId, id, {
+          title: 'Renamed',
+          cliModels: { claude: 'us.anthropic.claude-sonnet-4-6' },
+        });
+
+        expect(res.statusCode).toBe(200);
+        expect(metaOf(id)).toMatchObject({ title: 'Renamed', cliModels: models });
+        // The field alone is still an empty request for a platform draft.
+        const alone = await patchDraft(sub, projectId, id, { cliModels: { claude: null } });
+        expect(alone.statusCode).toBe(400);
+        expect(JSON.parse(alone.body).error).toBe('Nothing to update');
+        expect(metaOf(id).cliModels).toEqual(models);
+      });
+
+      it.each(PLAN_INPUTS)(
+        'refuses to save the plan input %s on a native draft',
+        async (field, value) => {
+          const sub = `u-${randomUUID()}`;
+          const projectId = await seedV2Project(sub);
+          const { id } = JSON.parse((await createNative(sub, projectId)).body);
+          const before = structuredClone(metaOf(id));
+
+          const res = await patchDraft(sub, projectId, id, { title: 'Renamed', [field]: value });
+
+          expect(res.statusCode).toBe(400);
+          expect(JSON.parse(res.body)).toMatchObject({
+            code: 'native_input_not_supported',
+            fields: [field],
+          });
+          expect(metaOf(id)).toEqual(before);
+        },
+      );
+
+      it.each(['platform', 'native'])(
+        'refuses to change the engine of a %s draft',
+        async (kind) => {
+          const sub = `u-${randomUUID()}`;
+          const projectId = await seedV2Project(sub);
+          const created =
+            kind === 'native'
+              ? await createNative(sub, projectId)
+              : await createIntent(sub, projectId);
+          const { id } = JSON.parse(created.body);
+          const before = structuredClone(metaOf(id));
+
+          for (const engine of ['native', 'platform', null]) {
+            const res = await patchDraft(sub, projectId, id, { title: 'Renamed', engine });
+            expect(res.statusCode).toBe(400);
+            expect(JSON.parse(res.body).code).toBe('engine_immutable');
+          }
+          expect(metaOf(id)).toEqual(before);
+        },
+      );
+
+      it('deletes a native draft', async () => {
+        const sub = `u-${randomUUID()}`;
+        const projectId = await seedV2Project(sub);
+        const { id } = JSON.parse((await createNative(sub, projectId)).body);
+
+        const res = await request(sub, projectId, id, 'DELETE');
+
+        expect(res.statusCode).toBe(204);
+        expect(metaOf(id)).toBeUndefined();
+        expect((await request(sub, projectId, id, 'GET')).statusCode).toBe(404);
+      });
+
+      it('refuses to start a native draft and hands nothing to the orchestrator', async () => {
+        const sub = `u-${randomUUID()}`;
+        const projectId = await seedV2Project(sub);
+        const { id } = JSON.parse((await createNative(sub, projectId)).body);
+        const before = structuredClone(metaOf(id));
+
+        const res = await request(sub, projectId, id, 'POST', '/start', {
+          body: JSON.stringify({ agentCli: 'claude' }),
+        });
+
+        expect(res.statusCode).toBe(409);
+        expect(JSON.parse(res.body).code).toBe('native_start_unavailable');
+        expect(metaOf(id)).toEqual(before);
+        expect(orchestratorInvokes()).toHaveLength(0);
+        expect(agentcoreMock.calls()).toHaveLength(0);
+      });
+
+      it('refuses to compose a native draft, in every mode, before the composer runs', async () => {
+        process.env.AGENTCORE_RUNTIME_ARN = 'arn:aws:bedrock-agentcore:eu:1:runtime/x';
+        try {
+          agentcoreMock.on(InvokeAgentRuntimeCommand).resolves({
+            response: { transformToString: async () => JSON.stringify({ ok: true }) },
+          });
+          const sub = `u-${randomUUID()}`;
+          const projectId = await seedV2Project(sub);
+          const compose = (intentId, body = {}) =>
+            request(sub, projectId, intentId, 'POST', '/compose', {
+              body: JSON.stringify({ agentCli: 'kiro', ...body }),
+            });
+          const composeRows = (intentId) =>
+            [...procStore.values()].filter(
+              (row) => row.pk === `EXEC#${intentId}` && String(row.sk).startsWith('COMPOSE#'),
+            );
+          const composerCalls = () => agentcoreMock.commandCalls(InvokeAgentRuntimeCommand);
+
+          // The same request on a platform draft reaches the composer.
+          const platform = JSON.parse((await createIntent(sub, projectId)).body);
+          expect((await compose(platform.id)).statusCode).toBe(202);
+          expect(composeRows(platform.id)).toHaveLength(1);
+          expect(composerCalls()).toHaveLength(1);
+
+          const { id } = JSON.parse((await createNative(sub, projectId)).body);
+          const before = structuredClone(metaOf(id));
+          for (const body of [
+            {},
+            { instructions: 'Skip the design stages' },
+            { reportKey: `compose-reports/${id}/report.json` },
+            { mode: 'inflight' },
+          ]) {
+            const res = await compose(id, body);
+            expect(res.statusCode).toBe(409);
+            expect(JSON.parse(res.body).code).toBe('not_supported_for_native');
+          }
+          expect(metaOf(id)).toEqual(before);
+          expect(composeRows(id)).toHaveLength(0);
+          expect(composerCalls()).toHaveLength(1);
+        } finally {
+          delete process.env.AGENTCORE_RUNTIME_ARN;
+        }
+      });
+    });
+
+    describe('authorization', () => {
+      it('refuses a native create from someone who is not a member', async () => {
+        const sub = `u-${randomUUID()}`;
+        const projectId = await seedV2Project(sub);
+        const before = structuredClone([...procStore]);
+
+        const res = await createNative(`stranger-${randomUUID()}`, projectId);
+
+        expect(res.statusCode).toBe(403);
+        expect([...procStore]).toEqual(before);
+        expect(flagReads()).toHaveLength(0);
+      });
+
+      it('refuses a native create from a viewer', async () => {
+        const sub = `u-${randomUUID()}`;
+        const projectId = await seedV2Project(sub);
+        const viewer = `viewer-${randomUUID()}`;
+        await seedMembership(projectId, viewer, 'viewer');
+
+        const res = await createNative(viewer, projectId);
+
+        expect(res.statusCode).toBe(403);
+        expect(JSON.parse(res.body).code).toBe('SPACE_WRITE_FORBIDDEN');
+      });
+
+      it('refuses a viewer who changes the model of a native draft', async () => {
+        const sub = `u-${randomUUID()}`;
+        const projectId = await seedV2Project(sub);
+        const { id } = JSON.parse((await createNative(sub, projectId)).body);
+        const viewer = `viewer-${randomUUID()}`;
+        await seedMembership(projectId, viewer, 'viewer');
+        const before = structuredClone(metaOf(id));
+
+        const res = await patchDraft(viewer, projectId, id, {
+          cliModels: { claude: 'us.anthropic.claude-sonnet-4-6' },
+        });
+
+        expect(res.statusCode).toBe(403);
+        expect(JSON.parse(res.body).code).toBe('SPACE_WRITE_FORBIDDEN');
+        expect(metaOf(id)).toEqual(before);
+      });
+
+      it('hides a native draft from a non-member and from another space', async () => {
+        const sub = `u-${randomUUID()}`;
+        const projectId = await seedV2Project(sub);
+        const otherProjectId = await seedV2Project(sub);
+        const { id } = JSON.parse((await createNative(sub, projectId)).body);
+        const stranger = `stranger-${randomUUID()}`;
+        const before = structuredClone(metaOf(id));
+
+        expect((await request(stranger, projectId, id, 'GET')).statusCode).toBe(403);
+        expect((await patchDraft(stranger, projectId, id, { title: 'X' })).statusCode).toBe(403);
+        expect(
+          (await patchDraft(stranger, projectId, id, { cliModels: { claude: null } })).statusCode,
+        ).toBe(403);
+        expect((await request(stranger, projectId, id, 'POST', '/start')).statusCode).toBe(403);
+        expect((await request(sub, otherProjectId, id, 'GET')).statusCode).toBe(404);
+        expect((await patchDraft(sub, otherProjectId, id, { title: 'X' })).statusCode).toBe(404);
+        expect((await request(sub, otherProjectId, id, 'POST', '/start')).statusCode).toBe(404);
+        expect(metaOf(id)).toEqual(before);
+      });
+    });
   });
 });

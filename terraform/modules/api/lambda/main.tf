@@ -16,6 +16,8 @@ locals {
     projects        = aws_iam_role.neptune_artifacts.id
     discussions     = aws_iam_role.discussions.id
     v2_orchestrator = aws_iam_role.v2_orchestrator.id
+    # Space access requests (space.access.requested, space.access.decided).
+    users = aws_iam_role.users.id
   } : {}
 
   partition            = data.aws_partition.current.partition
@@ -38,11 +40,14 @@ locals {
   # is silently NOT redeployed. To fix this, we fold a hash of the entire shared
   # tree into each affected module's `hash_extra`, so any shared-file edit forces
   # a rebuild. Covers nested dirs (e.g. git-providers/) via the "**" glob.
-  shared_dir = "${path.module}/../../../../lambda/shared"
+  # The bundles also embed dependencies resolved from the root lockfile, so its
+  # hash is folded in too: a dependency-only change must rebuild every package.
+  shared_dir         = "${path.module}/../../../../lambda/shared"
+  root_lockfile_hash = filesha256("${path.module}/../../../../package-lock.json")
   shared_sources_hash = sha256(join("", concat([
     for f in sort(fileset(local.shared_dir, "**/*.{js,mjs,cjs,json,cedar}")) :
     filesha256("${local.shared_dir}/${f}")
-  ], [filesha256("${path.module}/../../../../scripts/package-cedar.mjs")])))
+  ], [filesha256("${path.module}/../../../../scripts/package-cedar.mjs"), local.root_lockfile_hash])))
 
   # Neptune IAM resource ARN (scoped to the specific cluster only)
   neptune_resource_arn = "arn:${local.partition}:neptune-db:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:${var.neptune_cluster_resource_id}/*"
@@ -87,27 +92,29 @@ module "dynamodb_kms_runtime_access" {
   kms_key_arn = var.kms_key_arn
   dns_suffix  = local.dns_suffix
   role_names = {
-    agents_orchestrator  = aws_iam_role.agents_orchestrator.name
-    bitbucket_connector  = aws_iam_role.bitbucket_connector.name
-    blocks               = aws_iam_role.blocks.name
-    cognito_reader       = aws_iam_role.cognito_reader.name
-    credential_broker    = aws_iam_role.credential_broker.name
-    discussions          = aws_iam_role.discussions.name
-    github_connector     = aws_iam_role.github_connector.name
-    gitlab_connector     = aws_iam_role.gitlab_connector.name
-    intent_pin_lookup    = aws_iam_role.intent_pin_lookup.name
-    intents              = aws_iam_role.intents.name
-    neptune_artifacts    = aws_iam_role.neptune_artifacts.name
-    neptune_questions    = aws_iam_role.neptune_questions.name
-    neptune_tasks        = aws_iam_role.neptune_tasks.name
-    neptune_reader       = aws_iam_role.neptune_reader.name
-    membership_migration = aws_iam_role.membership_migration.name
-    seed_blocks          = aws_iam_role.seed_blocks.name
-    source_control       = aws_iam_role.source_control.name
-    trackers             = aws_iam_role.trackers.name
-    users                = aws_iam_role.users.name
-    v2_orchestrator      = aws_iam_role.v2_orchestrator.name
-    workflows            = aws_iam_role.workflows.name
+    agents_orchestrator    = aws_iam_role.agents_orchestrator.name
+    bitbucket_connector    = aws_iam_role.bitbucket_connector.name
+    azure_devops_connector = aws_iam_role.azure_devops_connector.name
+    blocks                 = aws_iam_role.blocks.name
+    cognito_reader         = aws_iam_role.cognito_reader.name
+    credential_broker      = aws_iam_role.credential_broker.name
+    discussions            = aws_iam_role.discussions.name
+    github_connector       = aws_iam_role.github_connector.name
+    gitlab_connector       = aws_iam_role.gitlab_connector.name
+    intent_pin_lookup      = aws_iam_role.intent_pin_lookup.name
+    intents                = aws_iam_role.intents.name
+    neptune_artifacts      = aws_iam_role.neptune_artifacts.name
+    neptune_questions      = aws_iam_role.neptune_questions.name
+    neptune_tasks          = aws_iam_role.neptune_tasks.name
+    neptune_reader         = aws_iam_role.neptune_reader.name
+    membership_migration   = aws_iam_role.membership_migration.name
+    seed_blocks            = aws_iam_role.seed_blocks.name
+    source_control         = aws_iam_role.source_control.name
+    trackers               = aws_iam_role.trackers.name
+    users                  = aws_iam_role.users.name
+    user_access_cleanup    = aws_iam_role.user_access_cleanup.name
+    v2_orchestrator        = aws_iam_role.v2_orchestrator.name
+    workflows              = aws_iam_role.workflows.name
   }
 }
 
@@ -406,6 +413,13 @@ resource "aws_iam_role_policy" "trackers" {
           Resource = [var.bitbucket_oauth_secret_arn]
         }
       ] : [],
+      var.azure_devops_oauth_secret_arn != "" ? [
+        {
+          Effect   = "Allow"
+          Action   = ["secretsmanager:GetSecretValue", "secretsmanager:PutSecretValue"]
+          Resource = [var.azure_devops_oauth_secret_arn]
+        }
+      ] : [],
     )
   })
 }
@@ -429,7 +443,7 @@ resource "aws_iam_role_policy_attachment" "cognito_reader_basic" {
 }
 
 resource "aws_iam_role_policy_attachment" "cognito_reader_vpc" {
-  count = local.all_lambdas_in_vpc ? 1 : 0
+  count = 1
 
   role       = aws_iam_role.cognito_reader.name
   policy_arn = "arn:${local.partition}:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
@@ -449,6 +463,7 @@ resource "aws_iam_role_policy" "cognito_reader" {
           "cognito-idp:AdminGetUser",
           "cognito-idp:AdminAddUserToGroup",
           "cognito-idp:AdminRemoveUserFromGroup",
+          "cognito-idp:AdminDeleteUser",
         ]
         Resource = var.cognito_user_pool_arn
       },
@@ -541,6 +556,8 @@ resource "aws_iam_role_policy" "agents_orchestrator" {
           "arn:${local.partition}:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:parameter/${var.project_name}/${var.environment}/stage-skipping",
           # Platform default for project PR delivery inheritance.
           "arn:${local.partition}:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:parameter/${var.project_name}/${var.environment}/pr-strategy",
+          # Platform default for project lane sync inheritance.
+          "arn:${local.partition}:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:parameter/${var.project_name}/${var.environment}/lane-sync-policy",
           # Composer LLM-bypass toggle (deterministic keyword match vs always-LLM).
           "arn:${local.partition}:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:parameter/${var.project_name}/${var.environment}/compose-llm-bypass",
           # Agent CLIs disabled platform-wide (Admin UI toggle).
@@ -781,6 +798,14 @@ resource "aws_iam_role_policy" "neptune_artifacts" {
         Effect   = "Allow"
         Action   = ["ssm:GetParameter"]
         Resource = ["arn:${local.partition}:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:parameter/${var.project_name}/${var.environment}/disabled-clis"]
+      },
+      # Native-execution flag (shared/native-execution.js): reported on the
+      # space detail response so the browser can offer the native engine. The
+      # parameter is not managed here; unset means the feature is off.
+      {
+        Effect   = "Allow"
+        Action   = ["ssm:GetParameter"]
+        Resource = ["arn:${local.partition}:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:parameter/${var.project_name}/${var.environment}/native-execution"]
       },
       # Project teardown deletes the two Space credential SecureStrings. Keep
       # this delete-only so the Projects Lambda cannot read or rotate values.
@@ -1245,6 +1270,7 @@ resource "aws_iam_role_policy" "source_control" {
           var.github_app_private_key_secret_arn,
           var.gitlab_oauth_secret_arn,
           var.bitbucket_oauth_secret_arn,
+          var.azure_devops_oauth_secret_arn,
         ]), values(var.gitlab_instance_secrets))
       },
       {
@@ -1314,6 +1340,7 @@ module "source_control_lambda" {
     GITLAB_OAUTH_SECRET_NAME           = var.gitlab_oauth_secret_name
     GITLAB_REDIRECT_URI                = var.gitlab_redirect_uri
     BITBUCKET_OAUTH_SECRET_NAME        = var.bitbucket_oauth_secret_name
+    AZURE_DEVOPS_OAUTH_SECRET_NAME     = var.azure_devops_oauth_secret_name
     CODECOMMIT_EXTERNAL_ID             = var.codecommit_external_id
     CODECOMMIT_CONNECTION_PARAM        = var.codecommit_connection_param_name
     ENVIRONMENT                        = var.environment
@@ -1454,6 +1481,7 @@ resource "aws_iam_role_policy" "credential_broker" {
           var.github_app_private_key_secret_arn,
           var.gitlab_oauth_secret_arn,
           var.bitbucket_oauth_secret_arn,
+          var.azure_devops_oauth_secret_arn,
         ]), values(var.gitlab_instance_secrets))
       },
       {
@@ -1517,6 +1545,7 @@ module "credential_broker_lambda" {
     GITLAB_OAUTH_SECRET_NAME           = var.gitlab_oauth_secret_name
     GITLAB_REDIRECT_URI                = var.gitlab_redirect_uri
     BITBUCKET_OAUTH_SECRET_NAME        = var.bitbucket_oauth_secret_name
+    AZURE_DEVOPS_OAUTH_SECRET_NAME     = var.azure_devops_oauth_secret_name
     # Recognises a platform binding (binding.externalId === this) so a refused
     # platform role does not invalidate it (#531). No SSM read needed here.
     CODECOMMIT_EXTERNAL_ID              = var.codecommit_external_id
@@ -1682,7 +1711,9 @@ module "projects_lambda" {
 }
 
 locals {
-  users_environment = {
+  # The notification settings count toward the 4 KB environment check in
+  # membership.tf.
+  users_environment = merge({
     AWS_SDK_UA_APP_ID             = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME       = local.powertools_service_name
     POWERTOOLS_LOG_LEVEL          = var.powertools_log_level
@@ -1697,7 +1728,7 @@ locals {
     ENVIRONMENT                   = var.environment
     CORS_ALLOWED_ORIGINS          = var.cors_allowed_origins
     SSO_ROLE_CONFIG               = var.sso_role_config
-  }
+  }, local.notification_event_env)
 }
 
 # Users Lambda
@@ -2418,6 +2449,110 @@ module "bitbucket_lambda" {
   cloudwatch_logs_retention_in_days = var.environment == "prod" ? 30 : 7
 }
 
+resource "aws_iam_role" "azure_devops_connector" {
+  path                 = var.iam_role_path
+  permissions_boundary = var.iam_permissions_boundary_arn == "" ? null : var.iam_permissions_boundary_arn
+  name                 = "${var.project_name}-azure-devops-connector-${var.environment}"
+  assume_role_policy   = local.lambda_assume_role_policy
+}
+
+resource "aws_iam_role_policy_attachment" "azure_devops_connector_basic" {
+  role       = aws_iam_role.azure_devops_connector.name
+  policy_arn = "arn:${local.partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+resource "aws_iam_role_policy_attachment" "azure_devops_connector_vpc" {
+  count = local.enable_public_egress ? 1 : 0
+
+  role       = aws_iam_role.azure_devops_connector.name
+  policy_arn = "arn:${local.partition}:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
+}
+
+resource "aws_iam_role_policy" "azure_devops_connector" {
+  name = "azure_devops-oauth-and-token-storage"
+  role = aws_iam_role.azure_devops_connector.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect = "Allow"
+        Action = [
+          "dynamodb:GetItem",
+          "dynamodb:PutItem",
+          "dynamodb:DeleteItem",
+          "dynamodb:UpdateItem",
+          "dynamodb:Query",
+        ]
+        Resource = compact([
+          var.git_connections_table_arn,
+          var.git_provider_connections_table_arn,
+          var.source_control_bindings_table_arn,
+          "${var.source_control_bindings_table_arn}/index/*",
+        ])
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["secretsmanager:GetSecretValue"]
+        Resource = [var.azure_devops_oauth_secret_arn]
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["ssm:PutParameter", "ssm:GetParameter", "ssm:DeleteParameter"]
+        Resource = "arn:${local.partition}:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:parameter/${var.project_name}/${var.environment}/git-token/*"
+      }
+    ]
+  })
+}
+
+# Azure Repos Lambda
+module "azure_devops_lambda" {
+  source  = "terraform-aws-modules/lambda/aws"
+  version = "~> 8.0"
+
+  function_name = "${var.project_name}-azure-devops-${var.environment}"
+  handler       = "index.handler"
+  runtime       = "nodejs24.x"
+  timeout       = 30
+
+  source_path = [
+    {
+      path = "${path.module}/../../../../lambda/azure-devops"
+      commands = [
+        "cd ../.. && npm run build -w azure-devops-lambda",
+        ":zip lambda/azure-devops/.build",
+      ]
+    }
+  ]
+
+  # Force a rebuild when bundled lambda/shared/** changes (see local above).
+  hash_extra = local.shared_sources_hash
+
+  create_role = false
+  lambda_role = aws_iam_role.azure_devops_connector.arn
+
+  vpc_subnet_ids         = local.enable_public_egress ? var.private_subnet_ids : null
+  vpc_security_group_ids = local.enable_public_egress ? [aws_security_group.lambda.id] : null
+
+  environment_variables = {
+    AWS_SDK_UA_APP_ID               = var.aws_sdk_ua_app_id
+    POWERTOOLS_SERVICE_NAME         = local.powertools_service_name
+    POWERTOOLS_LOG_LEVEL            = var.powertools_log_level
+    POWERTOOLS_LOGGER_LOG_EVENT     = tostring(var.powertools_log_event)
+    AZURE_DEVOPS_OAUTH_SECRET_NAME  = var.azure_devops_oauth_secret_name
+    GIT_CONNECTIONS_TABLE           = var.git_connections_table_name
+    GIT_PROVIDER_CONNECTIONS_TABLE  = var.git_provider_connections_table_name
+    SOURCE_CONTROL_BINDINGS_TABLE   = var.source_control_bindings_table_name
+    GIT_TOKEN_SSM_PREFIX            = "${var.project_name}/${var.environment}/git-token"
+    AZURE_DEVOPS_OAUTH_REDIRECT_URI = var.azure_devops_redirect_uri
+    ENVIRONMENT                     = var.environment
+    CORS_ALLOWED_ORIGINS            = var.cors_allowed_origins
+  }
+
+  depends_on = [aws_iam_role_policy_attachment.azure_devops_connector_vpc]
+
+  cloudwatch_logs_retention_in_days = var.environment == "prod" ? 30 : 7
+}
+
 # -----------------------------------------------------------------------------
 # Role 3e: codecommit-connector (1 Lambda — codecommit)
 # No OAuth, no token storage, no tables: the only thing this function does with
@@ -2584,6 +2719,7 @@ module "trackers_lambda" {
     CONNECTIONS_TABLE              = var.connections_table_name
     WEBSOCKET_ENDPOINT             = var.websocket_api_endpoint_https
     BITBUCKET_OAUTH_SECRET_NAME    = var.bitbucket_oauth_secret_name
+    AZURE_DEVOPS_OAUTH_SECRET_NAME = var.azure_devops_oauth_secret_name
     BITBUCKET_REDIRECT_URI         = var.bitbucket_redirect_uri
     ENVIRONMENT                    = var.environment
     CORS_ALLOWED_ORIGINS           = var.cors_allowed_origins
@@ -2805,16 +2941,18 @@ module "discussions_lambda" {
 
 locals {
   cognito_users_environment = {
-    AWS_SDK_UA_APP_ID           = var.aws_sdk_ua_app_id
-    POWERTOOLS_SERVICE_NAME     = local.powertools_service_name
-    POWERTOOLS_LOG_LEVEL        = var.powertools_log_level
-    POWERTOOLS_LOGGER_LOG_EVENT = tostring(var.powertools_log_event)
-    COGNITO_USER_POOL_ID        = var.cognito_user_pool_id
-    ENVIRONMENT                 = var.environment
-    CORS_ALLOWED_ORIGINS        = var.cors_allowed_origins
-    SSO_ROLE_CONFIG             = var.sso_role_config
-    ACCESS_TABLE                = var.access_table_name
-    AUDIT_TABLE                 = var.audit_table_name
+    NEPTUNE_ENDPOINT              = var.neptune_endpoint
+    SOURCE_CONTROL_BINDINGS_TABLE = var.source_control_bindings_table_name
+    AWS_SDK_UA_APP_ID             = var.aws_sdk_ua_app_id
+    POWERTOOLS_SERVICE_NAME       = local.powertools_service_name
+    POWERTOOLS_LOG_LEVEL          = var.powertools_log_level
+    POWERTOOLS_LOGGER_LOG_EVENT   = tostring(var.powertools_log_event)
+    COGNITO_USER_POOL_ID          = var.cognito_user_pool_id
+    ENVIRONMENT                   = var.environment
+    CORS_ALLOWED_ORIGINS          = var.cors_allowed_origins
+    SSO_ROLE_CONFIG               = var.sso_role_config
+    ACCESS_TABLE                  = var.access_table_name
+    AUDIT_TABLE                   = var.audit_table_name
   }
 }
 
@@ -2824,10 +2962,10 @@ module "cognito_users_lambda" {
   version = "~> 8.0"
 
   function_name = "${var.project_name}-cognito-users-${var.environment}"
-  description   = "Cognito user directory + platform-admin role management"
+  description   = "Cognito user directory, platform-admin roles and account deletion"
   handler       = "index.handler"
   runtime       = "nodejs24.x"
-  timeout       = 15
+  timeout       = 25
 
   source_path = [
     {
@@ -2845,12 +2983,20 @@ module "cognito_users_lambda" {
   create_role = false
   lambda_role = aws_iam_role.cognito_reader.arn
 
-  vpc_subnet_ids         = local.all_lambdas_in_vpc ? var.private_subnet_ids : null
-  vpc_security_group_ids = local.all_lambdas_in_vpc ? [aws_security_group.lambda.id] : null
+  vpc_subnet_ids         = var.private_subnet_ids
+  vpc_security_group_ids = [aws_security_group.lambda.id]
 
   environment_variables = local.cognito_users_environment
 
-  depends_on = [aws_iam_role_policy_attachment.cognito_reader_vpc]
+  depends_on = [
+    aws_iam_role_policy_attachment.cognito_reader_vpc,
+    aws_iam_role_policy.user_deletion,
+    module.dynamodb_kms_runtime_access,
+    # Membership writers must honor the deletion marker before deletion is enabled.
+    module.users_lambda,
+    module.projects_lambda,
+    terraform_data.sso_claims_recorder,
+  ]
 
   cloudwatch_logs_retention_in_days = var.environment == "prod" ? 30 : 7
 }
@@ -2874,6 +3020,8 @@ module "purge_neptune_lambda" {
       ]
     }
   ]
+  # Bundles npm dependencies only; rebuild when the root lockfile changes.
+  hash_extra = local.root_lockfile_hash
 
   create_role = false
   lambda_role = aws_iam_role.neptune_reader.arn
@@ -3237,8 +3385,14 @@ resource "aws_iam_role_policy" "intents" {
           # Platform stage-skipping toggle (effective value — project override
           # over this — snapshotted onto the execution META at intent create).
           "arn:${local.partition}:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:parameter/${var.project_name}/${var.environment}/stage-skipping",
+          # Native-execution flag (shared/native-execution.js): read when an
+          # intent is created with engine "native". The parameter is not
+          # managed here; a deployment that never set it has the feature off.
+          "arn:${local.partition}:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:parameter/${var.project_name}/${var.environment}/native-execution",
           # Platform default for project PR delivery inheritance.
           "arn:${local.partition}:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:parameter/${var.project_name}/${var.environment}/pr-strategy",
+          # Platform default for project lane sync inheritance.
+          "arn:${local.partition}:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:parameter/${var.project_name}/${var.environment}/lane-sync-policy",
           # Composer LLM-bypass toggle (deterministic keyword match vs always-LLM).
           "arn:${local.partition}:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:parameter/${var.project_name}/${var.environment}/compose-llm-bypass",
           # Agent CLIs disabled platform-wide — enforced when an intent selects

@@ -3,6 +3,7 @@ import {
   GitHubIcon,
   GitLabIcon,
   BitbucketIcon,
+  AzureReposIcon,
   CodeCommitIcon,
 } from '@/components/icons/git-providers';
 import { projectsService, type CreateProjectInput } from '../services/projects';
@@ -41,8 +42,12 @@ interface Props {
 
 // Short name for space naming: the last path segment for owner/repo ids, the
 // repository name for a CodeCommit ARN (whose last ':' segment is the name).
-const repoShortName = (fullName: string) =>
-  (fullName.startsWith('arn:') ? fullName.split(':').pop() : fullName.split('/').pop()) || '';
+const repoShortName = (id: string) => {
+  const fullName = id.startsWith('azure-devops:') ? repoDisplayName('azure-devops', id) : id;
+  return (
+    (fullName.startsWith('arn:') ? fullName.split(':').pop() : fullName.split('/').pop()) || ''
+  );
+};
 
 // Local form shape: gitProvider may be '' before the user selects one.
 type ProjectForm = Omit<CreateProjectInput, 'gitProvider'> & { gitProvider: GitProvider | '' };
@@ -58,6 +63,11 @@ export function CreateProjectModal({
     initialProvider === 'gitlab' ? initialInstance : undefined,
   );
   const [selectedRepos, setSelectedRepos] = useState<string[]>([]);
+  const [boardsAvailability, setBoardsAvailability] = useState<{
+    repos: string[];
+    projectKeys: string[];
+  } | null>(null);
+  const [enableAzureBoards, setEnableAzureBoards] = useState(false);
   const [primaryRepo, setPrimaryRepo] = useState<string>('');
   const [formData, setFormData] = useState<ProjectForm>({
     name: '',
@@ -86,6 +96,33 @@ export function CreateProjectModal({
   const [delegationConfirmed, setDelegationConfirmed] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (step !== 3 || formData.gitProvider !== 'azure-devops') return;
+    const byProject = new Map(
+      selectedRepos.map((repo) => [repo.slice(0, repo.lastIndexOf('/')).toLowerCase(), repo]),
+    );
+    let cancelled = false;
+    Promise.allSettled(
+      [...byProject.values()].map((repo) => trackersService.getAzureBoardsProjectForRepo(repo)),
+    ).then((results) => {
+      if (cancelled) return;
+      const projectKeys = new Set(
+        results.flatMap((result) =>
+          result.status === 'fulfilled' && result.value.boards ? [result.value.boards.key] : [],
+        ),
+      );
+      setBoardsAvailability({ repos: selectedRepos, projectKeys: [...projectKeys] });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [formData.gitProvider, selectedRepos, step]);
+  const boardsProjectKeys =
+    formData.gitProvider === 'azure-devops' && boardsAvailability?.repos === selectedRepos
+      ? boardsAvailability.projectKeys
+      : [];
+  const canEnableBoards = boardsProjectKeys.length > 0;
 
   useEffect(() => {
     if (formData.gitProvider !== 'github') return;
@@ -231,10 +268,12 @@ export function CreateProjectModal({
       }));
       const input: CreateProjectInput = {
         ...formData,
+        description: formData.description?.trim() || undefined,
         gitProvider,
         repos,
         kind: 'v2',
         workflowId,
+        ...(gitProvider === 'azure-devops' && { issueIntegrationEnabled: false }),
       };
       const project = await projectsService.create(input);
       // A failed bind leaves the project unbound rather than deleting it — the
@@ -253,10 +292,27 @@ export function CreateProjectModal({
         onClose();
         return;
       }
-      // GitHub and GitLab issues both reuse the project's git connection; code-
-      // host-only providers (Bitbucket, CodeCommit) have no tracker to add.
+      // Source-control trackers use the space's newly delegated connection.
       const trackerProvider = trackerIdForGitProvider(gitProvider);
-      if (formData.issueIntegrationEnabled && formData.gitRepo && trackerProvider) {
+      if (enableAzureBoards && canEnableBoards) {
+        const results = await Promise.allSettled(
+          boardsProjectKeys.map((key) =>
+            trackersService.addToProject(project.id, {
+              provider: 'azure-boards',
+              instance: 'public',
+              externalProjectKey: key,
+            }),
+          ),
+        );
+        for (const result of results) {
+          if (result.status === 'rejected')
+            console.error('Failed to add Azure Boards tracker:', result.reason);
+        }
+      } else if (
+        formData.issueIntegrationEnabled &&
+        formData.gitRepo &&
+        (trackerProvider === 'github-issues' || trackerProvider === 'gitlab-issues')
+      ) {
         try {
           await trackersService.addToProject(project.id, {
             provider: trackerProvider,
@@ -364,6 +420,12 @@ export function CreateProjectModal({
                   <span className="flex items-center gap-2">
                     <BitbucketIcon className="h-4 w-4" />
                     Bitbucket
+                  </span>
+                </SelectItem>
+                <SelectItem value="azure-devops">
+                  <span className="flex items-center gap-2">
+                    <AzureReposIcon className="h-4 w-4" />
+                    Azure Repos
                   </span>
                 </SelectItem>
                 <SelectItem value="codecommit">
@@ -601,6 +663,24 @@ export function CreateProjectModal({
               />
             </div>
             <div className="mb-4">
+              <label
+                htmlFor="create-space-description"
+                className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
+              >
+                Description <span className="font-normal text-gray-500">(optional)</span>
+              </label>
+              <textarea
+                id="create-space-description"
+                value={formData.description ?? ''}
+                onChange={(e) => setFormData({ ...formData, description: e.target.value })}
+                maxLength={500}
+                rows={2}
+                placeholder="What this space is for."
+                className="w-full border dark:border-gray-600 rounded px-3 py-2 bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
+                disabled={submitting}
+              />
+            </div>
+            <div className="mb-4">
               <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
                 {repoCount > 1 ? 'Primary Repository' : 'Repository'}
               </label>
@@ -652,26 +732,38 @@ export function CreateProjectModal({
                 Every repository is verified before the space is available.
               </p>
             </div>
-            {(formData.gitProvider === 'github' || formData.gitProvider === 'gitlab') && (
+            {(formData.gitProvider === 'github' ||
+              formData.gitProvider === 'gitlab' ||
+              canEnableBoards) && (
               <div className="mb-4">
                 <label className="flex items-start gap-2 cursor-pointer">
                   <input
                     type="checkbox"
-                    checked={formData.issueIntegrationEnabled ?? false}
-                    onChange={(e) =>
-                      setFormData({ ...formData, issueIntegrationEnabled: e.target.checked })
+                    checked={
+                      canEnableBoards
+                        ? enableAzureBoards
+                        : (formData.issueIntegrationEnabled ?? false)
                     }
+                    onChange={(e) => {
+                      if (canEnableBoards) setEnableAzureBoards(e.target.checked);
+                      else setFormData({ ...formData, issueIntegrationEnabled: e.target.checked });
+                    }}
                     className="mt-0.5"
                     disabled={submitting}
                   />
                   <span className="text-sm text-gray-700 dark:text-gray-300">
                     <span className="font-medium">
-                      Enable {formData.gitProvider === 'gitlab' ? 'GitLab' : 'GitHub'} issue
-                      integration
+                      {canEnableBoards
+                        ? 'Enable Azure Boards issues'
+                        : `Enable ${formData.gitProvider === 'gitlab' ? 'GitLab' : 'GitHub'} issue integration`}
                     </span>
                     <span className="block text-xs text-gray-500 dark:text-gray-400">
-                      Browse issues on the space page and start intents from them.
-                      {repoCount > 1 ? ' Applies to the primary repository only.' : ''}
+                      {canEnableBoards
+                        ? 'Start intents from work items in the selected repositories’ Azure Boards projects.'
+                        : 'Browse issues on the space page and start intents from them.'}
+                      {!canEnableBoards && repoCount > 1
+                        ? ' Applies to the primary repository only.'
+                        : ''}
                     </span>
                   </span>
                 </label>

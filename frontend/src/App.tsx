@@ -1,10 +1,11 @@
 import { Suspense } from 'react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import {
-  BrowserRouter as Router,
+  createBrowserRouter,
   Routes,
   Route,
   Navigate,
+  RouterProvider,
   useLocation,
   useParams,
 } from 'react-router';
@@ -12,9 +13,12 @@ import { AuthProvider } from './contexts/AuthContext';
 import { ThemeProvider } from './components/theme/ThemeProvider';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import { TRACKER_PROVIDERS } from './lib/trackerProviders';
+import { UnsavedChangesGuard } from './components/UnsavedChangesGuard';
 import { RouteFallback } from './components/RouteFallback';
 import { APP_ROUTES, type RouteEntry } from './routes/registry';
 import { AppShell, GitOAuthCallback, JiraCallback, NotFound } from './routes/pages';
+// Side effect: starts the bounded prefetch scheduler.
+import './lib/prefetch';
 
 // Login stays static so the auth entry point renders without a second fetch;
 // every other page is a lazy chunk declared in routes/pages.ts.
@@ -56,13 +60,15 @@ function AppRouteTree() {
           {/* Git provider OAuth callbacks (GitHub, GitLab) — same shape,
                   driven from the tracker registry. Jira differs (auth-gated +
                   its own component) so it stays a separate route below. */}
-          {(['github-issues', 'gitlab-issues', 'bitbucket-issues'] as const).map((id) => (
-            <Route
-              key={id}
-              path={TRACKER_PROVIDERS[id].callbackPath}
-              element={<GitOAuthCallback trackerProviderId={id} />}
-            />
-          ))}
+          {(['github-issues', 'gitlab-issues', 'bitbucket-issues', 'azure-devops'] as const).map(
+            (id) => (
+              <Route
+                key={id}
+                path={TRACKER_PROVIDERS[id].callbackPath}
+                element={<GitOAuthCallback trackerProviderId={id} />}
+              />
+            ),
+          )}
           <Route
             path={TRACKER_PROVIDERS['jira-cloud'].callbackPath}
             element={
@@ -76,7 +82,9 @@ function AppRouteTree() {
           <Route
             element={
               <ProtectedRoute>
-                <AppShell />
+                <UnsavedChangesGuard>
+                  <AppShell />
+                </UnsavedChangesGuard>
               </ProtectedRoute>
             }
           >
@@ -106,13 +114,16 @@ function AppRouteTree() {
   );
 }
 
+// A data router enables useBlocker so authoring pages can protect SPA links,
+// sidebar actions, and browser Back with the same in-product discard dialog.
+// The nested Routes tree preserves the existing path table and lazy page split.
+const router = createBrowserRouter([{ path: '*', element: <AppRouteTree /> }]);
+
 function App() {
   return (
     <ThemeProvider>
       <AuthProvider>
-        <Router>
-          <AppRouteTree />
-        </Router>
+        <RouterProvider router={router} />
       </AuthProvider>
     </ThemeProvider>
   );

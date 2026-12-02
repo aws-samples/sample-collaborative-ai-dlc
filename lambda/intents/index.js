@@ -85,7 +85,12 @@ import { logSafeEventIfEnabled } from '../shared/safe-event-logger.js';
 import { projectTrackersFoldStep, mapBinding } from '../shared/trackers.js';
 import { fetchMembershipRole } from '../shared/space-membership.js';
 import { parseStageDocument, signRealtimeToken } from '../shared/realtime-token.js';
-import { parseCliModels, mergeCliModels } from '../shared/cli-models.js';
+import {
+  parseCliModels,
+  mergeCliModels,
+  patchCliModels,
+  describeCliModelsChange,
+} from '../shared/cli-models.js';
 import { parseTierModels, mergeTierModels } from '../shared/tier-models.js';
 import { validateMcpServers, validateMcpServersJson } from '../shared/mcp-validator.js';
 import {
@@ -109,6 +114,13 @@ import { mayActOnStages } from '../shared/intent-stage-permissions.js';
 import { createIntentMethodologyLoader } from '../shared/intent-methodology.js';
 import { effectiveStageSkipping, normalizeSkipStageIds } from '../shared/stage-skip.js';
 import {
+  NATIVE_ENGINE,
+  isNativeExecution,
+  nativeUnsupportedInputError,
+  normalizeEngine,
+  readNativeExecution,
+} from '../shared/native-execution.js';
+import {
   describeAidlcSettingsChange,
   normalizeAidlcSettings,
 } from '../shared/intent-aidlc-settings.js';
@@ -123,6 +135,10 @@ import {
   effectivePrStrategy,
   normalizePlatformPrStrategy,
 } from '../shared/pr-strategy.js';
+import {
+  effectiveLaneSyncPolicy,
+  normalizePlatformLaneSyncPolicy,
+} from '../shared/lane-sync-policy.js';
 import { repoProvider as sharedRepoProvider } from '../shared/repo-provider.js';
 import { normalizeComposedGrid, pruneSkipsForGrid } from '../shared/composed-grid.js';
 import { matchScopeByKeywords } from '../shared/compose-match.js';
@@ -921,6 +937,20 @@ const fetchPlatformPrStrategy = async () => {
   }
 };
 
+// Read the platform lane sync policy (shared/lane-sync-policy.js). Fail-safe
+// to none: an unavailable setting leaves lanes as they are until merge-back.
+const fetchPlatformLaneSyncPolicy = async () => {
+  const prefix = AGENT_SETTINGS_SSM_PREFIX();
+  if (!prefix) return 'none';
+  try {
+    const res = await ssm.send(new GetParameterCommand({ Name: `${prefix}/lane-sync-policy` }));
+    return normalizePlatformLaneSyncPolicy(res.Parameter?.Value);
+  } catch (error) {
+    logger.warn('lane sync policy unreadable; snapshotting none', { error: error?.message });
+    return 'none';
+  }
+};
+
 // Read the Admin compose-LLM-bypass toggle. When 'enabled' (the default), a
 // CLEAN deterministic keyword match answers a front compose without any LLM
 // call; 'disabled' forces every compose through the composer agent. Fail-open
@@ -1054,6 +1084,8 @@ const fetchProjectConfig = async (g, projectId) => {
     // Per-project stage-skipping override ('default'|'enabled'|'disabled');
     // 'default' inherits the platform SSM setting (shared/stage-skip.js).
     stageSkipping: getVal(v, 'stage_skipping') || 'default',
+    // Per-project lane sync override ('default'|'none'|'before-stage').
+    laneSyncPolicy: getVal(v, 'lane_sync_policy') || 'default',
     cliModels: Object.keys(cliModels).length ? cliModels : null,
     tierModels: Object.keys(tierModels).length ? tierModels : null,
     mcpServersByTier: hasMcpServers ? mcpServersByTier : null,
@@ -1510,6 +1542,10 @@ const mapIntent = (meta) => ({
   prompt: meta.prompt ?? null,
   draftRevision: meta.draftRevision ?? 0,
   status: meta.status,
+  // Only a native intent carries `engine` and `primaryRepo`. OMITTED, not
+  // nulled, for a platform intent, so its DTO stays byte-identical.
+  ...(meta.engine ? { engine: meta.engine } : {}),
+  ...(meta.primaryRepo ? { primaryRepo: meta.primaryRepo } : {}),
   branch: meta.branch ?? null,
   baseBranch: meta.baseBranch ?? null,
   baseBranches: meta.baseBranches ?? null,
@@ -1553,6 +1589,7 @@ const mapIntent = (meta) => ({
   constructionGateAutonomy: meta.constructionGateAutonomy ?? null,
   prStrategy: meta.prStrategy ?? null,
   stageSkipping: meta.stageSkipping ?? null,
+  laneSyncPolicy: meta.laneSyncPolicy ?? null,
   skipStageIds: meta.skipStageIds ?? null,
   composedGrid: meta.composedGrid ?? null,
   // The stock scope a composed grid runs on, so a reopened draft resolves the
@@ -3264,7 +3301,16 @@ const handleGateAnswer = async ({
   )
     return response(400, { error: 'This gate did not offer that option' });
   if (ownerDecision && role !== 'owner') throw stageForbidden();
-  if (!ownerDecision || steeringMessage) {
+  // Recovery: any writer may choose plain Retry on the engine's failed-unit
+  // questions (section halt, unit lane retry). Every other choice keeps its
+  // decision permission.
+  const recoveryRetry =
+    !steeringMessage &&
+    gate.humanTaskId?.startsWith('eg-') &&
+    Array.isArray(gate.options) &&
+    gate.options.includes('retry') &&
+    parseChoice(data.answer, gate.options) === 'retry';
+  if ((!ownerDecision || steeringMessage) && !recoveryRetry) {
     if (
       !(await mayActOnGate({
         meta,
@@ -3441,7 +3487,7 @@ const handleGateAnswer = async ({
 // a retried request is harmless. An expired callback runs the same repair the
 // answer path runs, which lands the intent in FAILED — recoverable by the
 // existing rewind API — instead of leaving it parked forever.
-const handleResumeIntent = async ({ event, projectId, intentId, response, role }) => {
+const handleResumeIntent = async ({ event, projectId, intentId, response }) => {
   const meta = await store.getExecution(intentId);
   if (!meta || meta.projectId !== projectId) {
     return response(404, { error: 'Intent not found' });
@@ -3473,18 +3519,10 @@ const handleResumeIntent = async ({ event, projectId, intentId, response, role }
         callbackId: gate.callbackId,
       }) ?? Promise.resolve()
     ).catch((markErr) => logger.error('Gate callback consumption marker write failed', markErr));
-  const allowed = [];
-  for (const gate of owed) {
-    if (
-      role === 'owner' ||
-      (await mayActOnGate({ meta, intentId, gate, userId: responder.sub, role, action: 'decide' }))
-    )
-      allowed.push(gate);
-  }
-  if (owed.length && !allowed.length) throw stageForbidden();
+  // Recovery: re-sending an already saved answer needs no decision permission.
   let resumed = 0;
   let retryable = null;
-  for (const gate of allowed) {
+  for (const gate of owed) {
     try {
       await resumeDurableCallback(gate.callbackId, gate.answer ?? null);
     } catch (err) {
@@ -3535,9 +3573,7 @@ const handleResumeIntent = async ({ event, projectId, intentId, response, role }
   // The marker is cleared once nothing it could stand for is still owed;
   // the conditional write keeps a marker a concurrent answer just set.
   const current =
-    marker &&
-    !retryable &&
-    !owed.some((gate) => gate.humanTaskId === marker.humanTaskId && !allowed.includes(gate))
+    marker && !retryable
       ? await store
           .updateExecution({
             executionId: intentId,
@@ -3647,6 +3683,9 @@ const validationIntentDenied = (event, meta, response) => {
   return denied ? response(denied.statusCode, { error: denied.error, code: denied.code }) : null;
 };
 
+// A human Abort fails the run on purpose; undoing it is a decision, not recovery.
+const explicitlyAborted = (meta) => meta?.failure?.code === 'section_aborted';
+
 const handleStartIntent = async ({ event, body, projectId, intentId, sub, g, response, role }) => {
   const meta = await store.getExecution(intentId, { consistentRead: true });
   if (!meta || meta.projectId !== projectId) {
@@ -3654,6 +3693,15 @@ const handleStartIntent = async ({ event, body, projectId, intentId, sub, g, res
   }
   const validationDenied = validationIntentDenied(event, meta, response);
   if (validationDenied) return validationDenied;
+  // A native intent has no run loop yet, and the launch below would hand it to
+  // the platform's stage engine. Refused whatever the flag says, until the
+  // native orchestrator loop exists (docs/development/native-execution-plan.md).
+  if (isNativeExecution(meta)) {
+    return response(409, {
+      error: 'Starting a native intent is not available yet',
+      code: 'native_start_unavailable',
+    });
+  }
   // Startable states: a fresh DRAFT, a FAILED run the user wants to retry, or
   // a CREATED run whose hand-off never reached a live orchestrator (stranded —
   // see the rollback below). init-ws is idempotent in the runtime, so a restart
@@ -3742,8 +3790,9 @@ const handleStartIntent = async ({ event, body, projectId, intentId, sub, g, res
     }
     skipOverride = normalized; // null clears, array replaces
   }
+  // Recovery: any writer may restart a FAILED run, except one a human aborted.
   if (
-    meta.status === 'FAILED' &&
+    explicitlyAborted(meta) &&
     meta.currentStage &&
     role !== 'owner' &&
     (await enforceStageRoles(projectId))
@@ -4221,6 +4270,16 @@ const handleComposeIntent = async ({ event, body, projectId, intentId, sub, resp
   if (!meta || meta.projectId !== projectId) {
     return response(404, { error: 'Intent not found' });
   }
+  // A native intent has no stage plan, and a proposal could not be applied to
+  // it: `scope` and `composedGrid` are refused on a native draft. Refused here,
+  // whatever the flag says, so that no mode of this route reaches the composer
+  // and spends a model call (docs/development/native-execution-plan.md).
+  if (isNativeExecution(meta)) {
+    return response(409, {
+      error: 'Composing a workflow is not supported for a native intent',
+      code: 'not_supported_for_native',
+    });
+  }
   const data = body ? JSON.parse(body) : {};
   const reportKey = typeof data.reportKey === 'string' && data.reportKey ? data.reportKey : null;
   const mode = data.mode === 'inflight' ? 'inflight' : reportKey ? 'report' : 'front';
@@ -4544,6 +4603,20 @@ const handleUpdateIntent = async ({ event, body, projectId, intentId, response }
     return response(404, { error: 'Intent not found' });
   }
   const data = body ? JSON.parse(body) : {};
+  // The engine is fixed when the intent is created. Refused by name rather
+  // than ignored, so a caller never believes it switched engines.
+  if (data.engine !== undefined) {
+    return response(400, {
+      error: 'engine cannot be changed after creation',
+      code: 'engine_immutable',
+    });
+  }
+  // A native draft has no stage plan to select, so the plan inputs are refused
+  // before any of them reaches the plan resolution below.
+  if (isNativeExecution(meta)) {
+    const unsupported = nativeUnsupportedInputError(data);
+    if (unsupported) return response(400, unsupported);
+  }
   // The body's conversation language as a raw tag (#784). The object form is a
   // reopened draft echoing a stored value; it is accepted ONLY with a string
   // tag, so a malformed object cannot masquerade as an explicit clear — it
@@ -4570,10 +4643,15 @@ const handleUpdateIntent = async ({ event, body, projectId, intentId, response }
   // language. A stale row that already shows the requested tag would otherwise
   // drop a real change: the draft revision is read consistently elsewhere, so
   // the CAS below does not catch a stale language value.
+  //
+  // A native draft's model change is merged into the stored per-CLI map and
+  // diffed against it, so it needs that pre-image for the same reason.
+  const cliModelsRequested = isNativeExecution(meta) && data.cliModels !== undefined;
   if (
     data.aidlcSettings !== undefined ||
     meta.aidlcSettings ||
-    data.conversationLanguage !== undefined
+    data.conversationLanguage !== undefined ||
+    cliModelsRequested
   ) {
     meta = (await store.getExecution(intentId, { consistentRead: true })) ?? meta;
   }
@@ -4676,6 +4754,21 @@ const handleUpdateIntent = async ({ event, body, projectId, intentId, response }
         (meta.conversationLanguage?.tag ?? null) !== (normalized.value?.tag ?? null);
       if (conversationLanguageChanged) patch.conversationLanguage = normalized.value; // null clears
     }
+  }
+  // The model a native draft runs a CLI with. A native intent has no stage plan
+  // whose agents could name a model, so the member picks it on the draft. The
+  // change lands on the per-CLI snapshot the draft took from the space, which
+  // is where a run reads its model from: a model id sets that CLI's model, null
+  // removes it, and a CLI the body does not name keeps its value. A platform
+  // draft does not read the field, as before.
+  let cliModelsChanged = false;
+  if (cliModelsRequested) {
+    const next = patchCliModels(meta.cliModels, data.cliModels);
+    if (!next.valid) {
+      return response(400, { error: 'Invalid cliModels configuration', issues: next.issues });
+    }
+    cliModelsChanged = next.changed;
+    if (cliModelsChanged) patch.cliModels = next.value;
   }
   // Per-intent AI-DLC settings travel with the selection they belong to, in
   // this one body, under this one CAS — which is what makes them
@@ -4901,6 +4994,22 @@ const handleUpdateIntent = async ({ event, body, projectId, intentId, response }
         .catch((err) => logger.error('Conversation language event append failed', err));
     }
   }
+  if (cliModelsChanged) {
+    const editor = getResponder(event);
+    for (const summary of describeCliModelsChange({
+      previous: meta.cliModels ?? null,
+      next: patch.cliModels,
+    })) {
+      await store
+        .appendEvent({
+          executionId: intentId,
+          type: 'v2.intent.settings.changed',
+          actor: editor.displayName || editor.sub,
+          summary,
+        })
+        .catch((err) => logger.error('CLI model event append failed', err));
+    }
+  }
   return response(200, {
     ...mapIntent(updated),
     // The settings this selection does not author, so the page can say
@@ -5098,9 +5207,7 @@ const handleDeriveIntent = async ({ event, projectId, intentId, response }) => {
 // POST /projects/{projectId}/intents/{intentId}/delivery
 // Publication recovery is independent of stage recovery and always scoped
 // to the current run. Preview performs reads only, including old executions.
-const handleRetryDelivery = async ({ g, body, projectId, intentId, sub, auth, response }) => {
-  if (auth.role !== 'owner')
-    return response(403, { error: 'Only project owners can retry opening pull requests' });
+const handleRetryDelivery = async ({ g, body, projectId, intentId, sub, response }) => {
   const records = await store.getExecutionRecords(intentId, {
     includeOutputs: false,
     consistentRead: true,
@@ -5181,10 +5288,7 @@ const handleRetryDelivery = async ({ g, body, projectId, intentId, sub, auth, re
 // dependents remain pending, and every active lane in the affected section
 // is replayed from the section start so a sibling that consumed the wrong
 // gate answer cannot be integrated.
-const handleRepairIntent = async ({ event, projectId, intentId, auth, g, response }) => {
-  if (auth.role !== 'owner') {
-    return response(403, { error: 'Only project owners can repair intents' });
-  }
+const handleRepairIntent = async ({ event, projectId, intentId, g, response, role }) => {
   const meta = await store.getExecution(intentId, { consistentRead: true });
   if (!meta || meta.projectId !== projectId) {
     return response(404, { error: 'Intent not found' });
@@ -5375,6 +5479,15 @@ const handleRepairIntent = async ({ event, projectId, intentId, auth, g, respons
       code: 'repair_not_needed',
     });
   }
+  // Recovery: Members repair a failed run or an orphaned wait. Repairing a
+  // healthy PR review, or a run a human aborted, stays an Owner decision.
+  if (
+    role !== 'owner' &&
+    (explicitlyAborted(meta) || (!recorded && orphaned.length === 0 && meta.status !== 'FAILED'))
+  )
+    return response(403, {
+      error: 'Only project owners can repair a healthy or aborted run',
+    });
   const sectionIndexes = [
     ...new Set(
       [
@@ -5871,7 +5984,18 @@ const handleRewindIntent = async ({ event, body, projectId, intentId, g, respons
       }
     }
   }
-  if (role !== 'owner' && (await enforceStageRoles(projectId)))
+  // Recovery: any writer may retry the failed stage of a FAILED run without
+  // guidance. An Abort, guidance, un-skipping, or rewinding an earlier (or any
+  // non-failed) stage keeps decision permission.
+  const recoveryRetry =
+    meta.status === 'FAILED' &&
+    !explicitlyAborted(meta) &&
+    !guidance &&
+    !unskipping &&
+    (
+      await store.getExecutionRecords(intentId, { includeOutputs: false, consistentRead: true })
+    ).stages.some((stage) => stage.stageId === requestedFromStageId && stage.state === 'FAILED');
+  if (!recoveryRetry && role !== 'owner' && (await enforceStageRoles(projectId)))
     await requireStageIds(event, meta, [fromStageId]);
   const resetStages = stages.slice(idx);
   // Per-unit instance expansion (docs/v2-parallel.md WP4): a `forEach:
@@ -6469,7 +6593,7 @@ const handleIntentGraph = async ({ projectId, intentId, g, response }) => {
   if (!meta || meta.projectId !== projectId) {
     return response(404, { error: 'Intent not found' });
   }
-  return response(200, await fetchKnowledgeGraph(g, { projectId, intentId }));
+  return response(200, await fetchKnowledgeGraph(g, { projectId, intentId, store }));
 };
 
 // GET /projects/{projectId}/intents/{intentId}/audit — aggregated process
@@ -6958,9 +7082,198 @@ const resolveIntentRelease = async ({ requestedReleaseId, forAdminTest }) => {
   }
 };
 
+// Branch of a new intent: the caller's override wins; otherwise a readable
+// slug from the title/prompt, de-duplicated against the project's existing
+// intents (best-effort — the listing is capped, and a stale duplicate only
+// means two intents share a branch name candidate, not data corruption).
+const resolveNewIntentBranch = async ({ data, projectId, intentId }) => {
+  if (data.branch) return data.branch;
+  const existing = await store.listProjectExecutions({ projectId, limit: 1000 });
+  const taken = new Set(existing.map((m) => m.branch).filter(Boolean));
+  return branchForIntent({ title: data.title, prompt: data.prompt, intentId, taken });
+};
+
+// The environment snapshot a new intent keeps for its whole lifetime. Returns
+// `{ environment }`, or `{ error }` (a 409 body) when the space's environment
+// cannot be resolved.
+const resolveNewIntentEnvironment = async (cfg) => {
+  try {
+    return {
+      environment: await resolveEnvironmentSnapshot({
+        ddb,
+        tableName: process.env.ENVIRONMENT_REGISTRY_TABLE,
+        environmentId: cfg.environmentId,
+        fallback: {
+          revisionId: `core-${process.env.CORE_RUNTIME_VERSION || '1'}`,
+          runtimeArn: AGENTCORE_RUNTIME_ARN(),
+          runtimeVersion: process.env.CORE_RUNTIME_VERSION || '1',
+          imageDigest: process.env.CORE_IMAGE_DIGEST || null,
+          compatibilityVersion: process.env.RUNTIME_COMPATIBILITY_VERSION || '1',
+          verification: { status: 'PASSED', source: 'core-runtime' },
+        },
+      }),
+    };
+  } catch (error) {
+    if (isEnvironmentResolutionError(error)) {
+      return { error: { error: error.message, code: error.code } };
+    }
+    throw error;
+  }
+};
+
+// The PR strategy a new intent keeps: the space's override over the platform
+// default. Returns `{ prStrategy }`, or `{ error }` (a 409 body) when one of the
+// space's providers cannot honour it, so the refusal comes before the execution
+// exists rather than at its first unit delivery.
+const resolveNewIntentPrStrategy = async (cfg) => {
+  const prStrategy = effectivePrStrategy(await fetchPlatformPrStrategy(), cfg.prStrategy);
+  try {
+    assertPrStrategySupported(
+      prStrategy,
+      (cfg.repos ?? []).map((repo) => sharedRepoProvider(repo, cfg.gitProvider, cfg.repoProviders)),
+    );
+  } catch (error) {
+    if (error.code !== 'PR_STRATEGY_UNSUPPORTED') throw error;
+    return { error: { error: error.message, code: error.code } };
+  }
+  return { prStrategy };
+};
+
+// The repositories of a native draft: every repository of the space, with the
+// member's primary one first. The primary repository holds AI-DLC's framework
+// files and records, so a space without a repository cannot hold a native
+// intent, and a space with several needs the member's pick.
+const resolveNativeRepositories = (requestedPrimary, spaceRepos) => {
+  const repos = spaceRepos ?? [];
+  if (repos.length === 0) {
+    return {
+      error: {
+        error: 'A native intent needs a repository — add one to the space first',
+        code: 'native_repository_required',
+      },
+    };
+  }
+  if (requestedPrimary === undefined || requestedPrimary === null) {
+    if (repos.length > 1) {
+      return {
+        error: {
+          error: 'primaryRepo is required when the space has several repositories',
+          code: 'primary_repo_required',
+          repos,
+        },
+      };
+    }
+    return { primaryRepo: repos[0], repos };
+  }
+  if (!repos.includes(requestedPrimary)) {
+    return {
+      error: {
+        error: 'primaryRepo must be one of the repositories of this space',
+        code: 'primary_repo_invalid',
+        repos,
+      },
+    };
+  }
+  return {
+    primaryRepo: requestedPrimary,
+    repos: [requestedPrimary, ...repos.filter((repo) => repo !== requestedPrimary)],
+  };
+};
+
+// Create a native DRAFT (`engine: "native"`, shared/native-execution.js). It
+// has no workflow, scope, release or stage plan: AI-DLC itself decides what
+// runs. Everything else a platform draft snapshots from the space is
+// snapshotted here too, so later space edits do not retarget the intent.
+const handleCreateNativeIntent = async ({ data, projectId, sub, g, response }) => {
+  // The flag is checked before the request is looked at any further, so a
+  // deployment with native execution off answers every native create the same
+  // way and writes nothing.
+  const nativeExecution = await readNativeExecution(ssm, AGENT_SETTINGS_SSM_PREFIX(), {
+    onError: (error) =>
+      logger.warn('native-execution flag could not be read; treating it as disabled', {
+        error: error?.name,
+      }),
+  });
+  if (nativeExecution !== 'enabled') {
+    return response(409, {
+      error: 'Native execution is disabled',
+      code: 'native_execution_disabled',
+    });
+  }
+  const unsupported = nativeUnsupportedInputError(data);
+  if (unsupported) return response(400, unsupported);
+  if (!data.title && !data.prompt) {
+    return response(400, { error: 'title or prompt is required' });
+  }
+  const cfg = await fetchProjectConfig(g, projectId);
+  if (!cfg) {
+    return response(400, { error: 'Project is not a v2 project' });
+  }
+  const repositories = resolveNativeRepositories(data.primaryRepo, cfg.repos);
+  if (repositories.error) return response(400, repositories.error);
+  const { value: baseBranches, error: baseBranchesError } = validateBaseBranches(
+    data.baseBranches,
+    repositories.repos,
+  );
+  if (baseBranchesError) {
+    return response(400, { error: baseBranchesError });
+  }
+  const source = normalizeSource(data.source, cfg.trackers);
+  const newIntentId = randomUUID();
+  const branch = await resolveNewIntentBranch({ data, projectId, intentId: newIntentId });
+  const resolvedEnvironment = await resolveNewIntentEnvironment(cfg);
+  if (resolvedEnvironment.error) return response(409, resolvedEnvironment.error);
+  // A native intent delivers by this strategy as a platform intent does, so
+  // it is refused here on the same terms.
+  const resolvedPrStrategy = await resolveNewIntentPrStrategy(cfg);
+  if (resolvedPrStrategy.error) return response(409, resolvedPrStrategy.error);
+  const meta = await store.createExecution({
+    executionId: newIntentId,
+    projectId,
+    intentId: newIntentId,
+    status: 'DRAFT',
+    engine: NATIVE_ENGINE,
+    workflowId: null,
+    workflowVersion: null,
+    startedBy: sub,
+    title: data.title || null,
+    prompt: data.prompt || null,
+    branch,
+    baseBranch: data.baseBranch || cfg.baseBranch,
+    baseBranches,
+    repos: repositories.repos,
+    repoProviders: cfg.repoProviders,
+    primaryRepo: repositories.primaryRepo,
+    gitProvider: cfg.gitProvider,
+    cliModels: cfg.cliModels,
+    tierModels: cfg.tierModels,
+    mcpServersByTier: cfg.mcpServersByTier,
+    customRules: cfg.customRules,
+    conversationLanguage: cfg.conversationLanguage,
+    environment: resolvedEnvironment.environment,
+    deriveEnrichment: await fetchDeriveEnrichment(),
+    parkReleaseSeconds: cfg.parkReleaseSeconds,
+    maxParallelUnits: cfg.maxParallelUnits,
+    prStrategy: resolvedPrStrategy.prStrategy,
+    laneSyncPolicy: effectiveLaneSyncPolicy(
+      await fetchPlatformLaneSyncPolicy(),
+      cfg.laneSyncPolicy,
+    ),
+    source,
+  });
+  return response(201, mapIntent(meta));
+};
+
 const handleCreateIntent = async ({ event, body, projectId, sub, g, response, role }) => {
   // Create a DRAFT intent (no Neptune anchor yet — init-ws makes it at Start).
   const data = body ? JSON.parse(body) : {};
+  // A request without `engine` is a platform intent and runs the code below
+  // exactly as before native execution existed.
+  const engine = normalizeEngine(data.engine);
+  if (engine.error) return response(400, engine.error);
+  if (engine.value === NATIVE_ENGINE) {
+    return handleCreateNativeIntent({ data, projectId, sub, g, response });
+  }
   const releaseTest = validateAdminReleaseTest(event, data);
   if (releaseTest.error) return response(releaseTest.error.status, releaseTest.error.body);
   const methodologyReleaseTest = releaseTest.enabled;
@@ -7544,54 +7857,13 @@ const handleCreateIntent = async ({ event, body, projectId, sub, g, response, ro
   // issue, record which one. The imported text rides in `prompt`; this is
   // only the back-link. Validated against the project's actual bindings.
   const source = normalizeSource(data.source, cfg.trackers);
-  // Branch: caller override wins; otherwise derive a readable slug from
-  // the title/prompt, de-duplicated against the project's existing intents
-  // (best-effort — the listing is capped, and a stale duplicate only means
-  // two intents share a branch name candidate, not data corruption).
-  let branch = data.branch || null;
-  if (!branch) {
-    const existing = await store.listProjectExecutions({ projectId, limit: 1000 });
-    const taken = new Set(existing.map((m) => m.branch).filter(Boolean));
-    branch = branchForIntent({
-      title: data.title,
-      prompt: data.prompt,
-      intentId: newIntentId,
-      taken,
-    });
-  }
-  let environment;
-  try {
-    environment = await resolveEnvironmentSnapshot({
-      ddb,
-      tableName: process.env.ENVIRONMENT_REGISTRY_TABLE,
-      environmentId: cfg.environmentId,
-      fallback: {
-        revisionId: `core-${process.env.CORE_RUNTIME_VERSION || '1'}`,
-        runtimeArn: AGENTCORE_RUNTIME_ARN(),
-        runtimeVersion: process.env.CORE_RUNTIME_VERSION || '1',
-        imageDigest: process.env.CORE_IMAGE_DIGEST || null,
-        compatibilityVersion: process.env.RUNTIME_COMPATIBILITY_VERSION || '1',
-        verification: { status: 'PASSED', source: 'core-runtime' },
-      },
-    });
-  } catch (error) {
-    if (isEnvironmentResolutionError(error)) {
-      return response(409, { error: error.message, code: error.code });
-    }
-    throw error;
-  }
-  // Refuse a strategy the space's providers cannot honour now, before the
-  // execution exists, rather than failing its first unit lane later.
-  const prStrategy = effectivePrStrategy(await fetchPlatformPrStrategy(), cfg.prStrategy);
-  try {
-    assertPrStrategySupported(
-      prStrategy,
-      (cfg.repos ?? []).map((repo) => sharedRepoProvider(repo, cfg.gitProvider, cfg.repoProviders)),
-    );
-  } catch (error) {
-    if (error.code !== 'PR_STRATEGY_UNSUPPORTED') throw error;
-    return response(409, { error: error.message, code: error.code });
-  }
+  const branch = await resolveNewIntentBranch({ data, projectId, intentId: newIntentId });
+  const resolvedEnvironment = await resolveNewIntentEnvironment(cfg);
+  if (resolvedEnvironment.error) return response(409, resolvedEnvironment.error);
+  const { environment } = resolvedEnvironment;
+  const resolvedPrStrategy = await resolveNewIntentPrStrategy(cfg);
+  if (resolvedPrStrategy.error) return response(409, resolvedPrStrategy.error);
+  const { prStrategy } = resolvedPrStrategy;
   // Refuse the grant the resolved methodology cannot honour, before the
   // execution exists. An unpinned intent, or a release whose closure ships no
   // construction protocol, has no authored autonomy to reproduce — accepting
@@ -7639,6 +7911,10 @@ const handleCreateIntent = async ({ event, body, projectId, sub, g, response, ro
     parkReleaseSeconds: cfg.parkReleaseSeconds,
     maxParallelUnits: cfg.maxParallelUnits,
     prStrategy,
+    laneSyncPolicy: effectiveLaneSyncPolicy(
+      await fetchPlatformLaneSyncPolicy(),
+      cfg.laneSyncPolicy,
+    ),
     constructionGateAutonomy: requestedAutonomyMode,
     constructionGateAutonomyGrant: requestedAutonomyMode
       ? {
@@ -7889,7 +8165,7 @@ export const handler = async (event, context) => {
     }
 
     if (intentId && !humanTaskId && httpMethod === 'POST' && path?.endsWith('/resume')) {
-      return await handleResumeIntent({ event, projectId, intentId, response, role: auth.role });
+      return await handleResumeIntent({ event, projectId, intentId, response });
     }
 
     if (intentId && humanTaskId && httpMethod === 'POST' && path?.endsWith('/revise')) {
@@ -7978,11 +8254,11 @@ export const handler = async (event, context) => {
     }
 
     if (intentId && httpMethod === 'POST' && path?.endsWith('/delivery')) {
-      return await handleRetryDelivery({ g, body, projectId, intentId, sub, auth, response });
+      return await handleRetryDelivery({ g, body, projectId, intentId, sub, response });
     }
 
     if (intentId && httpMethod === 'POST' && path?.endsWith('/repair')) {
-      return await handleRepairIntent({ event, projectId, intentId, auth, g, response });
+      return await handleRepairIntent({ event, projectId, intentId, g, response, role: auth.role });
     }
 
     if (intentId && httpMethod === 'POST' && path?.endsWith('/rewind')) {
@@ -8921,7 +9197,8 @@ const summarizeExecutionMetrics = (metrics = [], stages = [], priceFor) => {
 // rewind), and the run must still be parked on that gate: either META points
 // at it (an engine gate or a once-per-workflow question) or the stage that
 // asked it is WAITING_FOR_HUMAN on it (a unit-lane question parks only its own
-// stage, while META stays RUNNING for the sibling lanes).
+// stage, while META stays RUNNING for the sibling lanes), or it is a lane gate
+// of the current run (it parks only its unit).
 const resumeOwed = ({ meta, gate, stageRow = null }) =>
   Boolean(
     gate &&
@@ -8930,6 +9207,7 @@ const resumeOwed = ({ meta, gate, stageRow = null }) =>
     !gate.callbackConsumedAt &&
     ['RUNNING', 'WAITING'].includes(meta?.status) &&
     (meta.pendingHumanTaskId === gate.humanTaskId ||
+      (gate.laneGate === true && gate.orchestratorRunId === meta.orchestratorRunId) ||
       (stageRow?.state === 'WAITING_FOR_HUMAN' &&
         stageRow.pendingHumanTaskId === gate.humanTaskId)),
   );

@@ -117,6 +117,12 @@ variable "vpc_block_public_access_exclusion" {
   default     = false
 }
 
+variable "enable_vpc_flow_logs" {
+  description = "Publish flow logs for all VPC traffic to a CloudWatch Logs group (7-day retention, 30 in prod). Off by default: log ingestion adds cost proportional to the traffic, and some accounts already collect flow logs centrally."
+  type        = bool
+  default     = false
+}
+
 variable "bedrock_model" {
   description = "Bedrock inference profile ID for the primary model. E.g. us.anthropic.claude-sonnet-4-6"
   type        = string
@@ -224,6 +230,15 @@ variable "aidlc_release_pinning" {
   }
 }
 
+variable "lane_sync_policy" {
+  description = "Initial platform default for when the engine brings the intent branch's latest head into a unit lane: \"none\" (only at merge-back or reconciliation) or \"before-stage\" (merged into the unit branch before each fresh stage of the lane; a conflict leaves the lane as it was). Applied when the setting is first created; afterwards it is managed in Admin settings, and each space may override it."
+  type        = string
+  default     = "none"
+  validation {
+    condition     = contains(["none", "before-stage"], var.lane_sync_policy)
+    error_message = "lane_sync_policy must be \"none\" or \"before-stage\"."
+  }
+}
 variable "pr_title_tracker_key" {
   description = "Prefix the title of each intent's pull request with the Jira issue key of the tracker issue the intent was started from, for example \"[ABC-12] Fix invoice rounding\". Intents started without a Jira issue keep their title."
   type        = bool
@@ -235,6 +250,18 @@ variable "docker_build_args" {
   type        = map(string)
   default     = {}
   sensitive   = true
+}
+
+variable "os_packages_epoch" {
+  description = "Set to a new value to rebuild the AgentCore and Yjs images built during apply with the distribution's current OS packages, which a local build cache would otherwise keep from the first build. Empty (the default) rebuilds them only when their sources change. The installer's update --refresh-os-packages writes the current UTC ISO week, for example 2026-W48."
+  type        = string
+  default     = ""
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9._:-]{0,64}$", var.os_packages_epoch))
+    error_message = "os_packages_epoch must be at most 64 letters, digits, dots, underscores, colons or hyphens."
+  }
 }
 
 variable "agentcore_image_tag" {
@@ -370,6 +397,12 @@ variable "app_domain_aliases" {
   }
 }
 
+variable "cors_allow_localhost" {
+  description = "Include http://localhost:5173 in the CORS allowlist of the API function responses and the artifacts bucket so the frontend dev server (npm run dev) can call a deployed stack. Defaults to true to keep existing deployments unchanged; false is recommended in production, where nothing needs local frontend development."
+  type        = bool
+  default     = true
+}
+
 variable "acm_certificate_arn" {
   description = "ARN of an existing ACM certificate in us-east-1 covering app_domain and app_domain_aliases. Use this when certificates are managed centrally, imported, or issued from a private CA. Leave empty to have Terraform request and DNS-validate one, which requires route53_zone_id."
   type        = string
@@ -440,6 +473,12 @@ variable "auth_certificate_arn" {
     condition     = var.auth_certificate_arn == "" || can(regex("^arn:aws[a-z-]*:acm:us-east-1:[0-9]{12}:certificate/", var.auth_certificate_arn))
     error_message = "auth_certificate_arn must be an ACM certificate ARN in us-east-1 — Cognito custom domains only accept certificates from that region."
   }
+}
+
+variable "enable_native_workspace_storage" {
+  description = "Create the encrypted EFS file system for native intent workspaces and mount it on the core AgentCore runtime at /mnt/aidlc. Every session of that runtime sees the mount, and a mount that fails makes every invocation of the runtime fail. Setting it back to false deletes the file system with every workspace on it, and new sessions of that runtime fail while that apply runs"
+  type        = bool
+  default     = false
 }
 
 variable "enable_instances_compute" {

@@ -1,3 +1,4 @@
+import { validTenant } from '../shared/git-providers/azure-devops-oauth.js';
 import { spacePermissions, VIEWER_DENIED } from '../shared/space-permissions.js';
 import { parseGitlabRepo } from '../shared/gitlab-instance.js';
 import { gitlabInstanceSecrets } from '../shared/git-providers/gitlab-instance.js';
@@ -44,10 +45,11 @@ import {
   persistConnection,
 } from './providers/jira-cloud.js';
 import { INVALID_PAGE_ERROR, parsePageParam } from '../shared/list-page.js';
+import { parseAzureBoardsProject } from '../shared/git-providers/azure-boards-project.js';
 
 const DriverRemoteConnection = gremlin.driver.DriverRemoteConnection;
 const traversal = gremlin.process.AnonymousTraversalSource.traversal;
-const { cardinality } = gremlin.process;
+const { cardinality, merge, statics: __, t } = gremlin.process;
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const ssm = new SSMClient({});
@@ -59,8 +61,26 @@ const processStore = createProcessStore({ ddb });
 // overridden by POWERTOOLS_SERVICE_NAME; level via POWERTOOLS_LOG_LEVEL.
 const logger = new Logger({ persistentKeys: { component: 'trackers' } });
 
-const trackerGitProvider = (provider) =>
-  provider === 'github-issues' ? 'github' : provider === 'gitlab-issues' ? 'gitlab' : null;
+const TRACKER_GIT_PROVIDERS = new Map([
+  ['github-issues', 'github'],
+  ['gitlab-issues', 'gitlab'],
+  ['azure-boards', 'azure-devops'],
+]);
+
+const BOARDS_ERRORS = new Map([
+  ['INVALID_BOARDS_PROJECT', [400, 'Invalid Azure Boards project']],
+  ['INVALID_BOARDS_QUERY', [400, 'Invalid Azure Boards work item query']],
+  [
+    'BOARDS_PROJECT_MISMATCH',
+    [
+      403,
+      'The Azure Boards project must belong to an attached repository with an active connection',
+    ],
+  ],
+  ['BOARDS_ACCESS_DENIED', [403, 'The delegated connection does not have access to Azure Boards']],
+  ['BOARDS_WORK_ITEM_NOT_FOUND', [404, 'Work item was not found in the bound project']],
+  ['BOARDS_DISABLED', [409, 'Azure Boards is disabled for this project']],
+]);
 
 const invokeSourceControl = async ({ projectId, provider, repository, operation, args = {} }) => {
   const functionName = process.env.SOURCE_CONTROL_FUNCTION;
@@ -86,6 +106,10 @@ const invokeSourceControl = async ({ projectId, provider, repository, operation,
   }
   const payload = JSON.parse(Buffer.from(result.Payload || []).toString() || '{}');
   if (!payload.ok) {
+    if (provider === 'azure-devops' && BOARDS_ERRORS.has(payload.code)) {
+      const [status, message] = BOARDS_ERRORS.get(payload.code);
+      throw new ProviderError(status, message, { code: payload.code });
+    }
     const status =
       payload.code === 'SOURCE_CONTROL_NOT_READY'
         ? 409
@@ -106,7 +130,7 @@ const invokeProjectSourceControl = ({
   operation,
   args = {},
 }) => {
-  const provider = trackerGitProvider(trackerProvider);
+  const provider = TRACKER_GIT_PROVIDERS.get(trackerProvider);
   if (!provider) throw new ProviderError(400, 'Tracker is not backed by source control');
   return invokeSourceControl({ projectId, provider, repository, operation, args });
 };
@@ -167,6 +191,12 @@ const PROVIDER_OAUTH_CONFIG = {
     secretEnvVar: 'GITLAB_OAUTH_SECRET_NAME',
     callbackPath: '/gitlab/callback',
   },
+  'azure-devops': {
+    label: 'Azure Repos',
+    instances: ['public'],
+    secretEnvVar: 'AZURE_DEVOPS_OAUTH_SECRET_NAME',
+    callbackPath: '/azure-devops/callback',
+  },
   'bitbucket-issues': {
     label: 'Bitbucket Issues',
     instances: ['public'],
@@ -203,7 +233,11 @@ const readOAuthSecret = async (envVarName) => {
   } catch {
     return { configured: false, reason: 'invalid-json' };
   }
-  if (!parsed?.client_id || !parsed?.client_secret) {
+  if (
+    !parsed?.client_id ||
+    !parsed?.client_secret ||
+    (envVarName === 'AZURE_DEVOPS_OAUTH_SECRET_NAME' && !validTenant(parsed.tenant))
+  ) {
     return { configured: false, reason: 'missing-fields' };
   }
   return { configured: true, clientId: parsed.client_id, clientSecret: parsed.client_secret };
@@ -220,7 +254,7 @@ const getJiraOAuthCredentials = async () => {
 // Writes a {client_id, client_secret} OAuth pair to the provider's
 // Secrets-Manager slot. Operator-facing — invoked from the Admin panel.
 // Caller validates input shape; this helper just persists.
-const writeOAuthSecret = async (envVarName, clientId, clientSecret) => {
+const writeOAuthSecret = async (envVarName, clientId, clientSecret, tenant) => {
   const secretId = process.env[envVarName];
   if (!secretId) {
     throw new ProviderError(
@@ -231,7 +265,11 @@ const writeOAuthSecret = async (envVarName, clientId, clientSecret) => {
   await secrets.send(
     new PutSecretValueCommand({
       SecretId: secretId,
-      SecretString: JSON.stringify({ client_id: clientId, client_secret: clientSecret }),
+      SecretString: JSON.stringify({
+        client_id: clientId,
+        client_secret: clientSecret,
+        ...(tenant && { tenant }),
+      }),
     }),
   );
 };
@@ -336,6 +374,52 @@ const listBindingsForProject = async (g, projectId) => {
   if (legacy && bindings.length === 0) bindings.push(legacy);
   return bindings;
 };
+
+const findAzureBoardsBinding = async (g, projectId, projectKey) =>
+  (await listBindingsForProject(g, projectId)).find(
+    (binding) => binding.provider === 'azure-boards' && binding.externalProjectKey === projectKey,
+  );
+
+async function writeAzureBoardsBinding(g, projectId, projectKey, displayName, userId) {
+  // Allocate the public binding UUID when this space first binds the project.
+  // Deleting and re-adding a tracker gives it a new binding ID.
+  const id = randomUUID();
+  const identity = new Map([
+    [t.label, 'TrackerBinding'],
+    ['provider', 'azure-boards'],
+    ['space_id', projectId],
+    ['external_project_key', projectKey],
+  ]);
+  const properties = new Map([
+    ['id', id],
+    ['instance', 'public'],
+    ['display_name', displayName],
+    ['created_at', new Date().toISOString()],
+    ['created_by', userId],
+  ]);
+  try {
+    const row = await g
+      .V()
+      .has('Project', 'id', projectId)
+      .as('space')
+      .mergeV(identity)
+      .option(merge.onCreate, properties)
+      .as('tracker')
+      .coalesce(
+        __.inE('HAS_TRACKER').where(__.outV().has('Project', 'id', projectId)),
+        __.addE('HAS_TRACKER').from_('space'),
+      )
+      .select('tracker')
+      .flatMap(trackerBindingProjectionStep())
+      .next();
+    const binding = mapBinding(row.value);
+    return { binding, created: binding.id === id };
+  } catch (err) {
+    const binding = await findAzureBoardsBinding(g, projectId, projectKey);
+    if (binding) return { binding, created: false };
+    throw err;
+  }
+}
 
 const graphTraversal = (conn) => {
   let g = traversal().withRemote(conn);
@@ -813,7 +897,8 @@ export const handler = async (event, context) => {
         return { id, label: cfg.label, instances, configured };
       }),
     );
-    return response(200, out);
+    const azureRepos = out.find(({ id }) => id === 'azure-devops');
+    return response(200, [...out, { ...azureRepos, id: 'azure-boards', label: 'Azure Boards' }]);
   }
 
   // PUT /trackers/providers/{provider}/oauth-config — admin-facing
@@ -848,7 +933,10 @@ export const handler = async (event, context) => {
       return response(400, { error: 'clientId / clientSecret too long' });
     }
     try {
-      await writeOAuthSecret(cfg.secretEnvVar, clientId, clientSecret);
+      const tenant = pathParameters.provider === 'azure-devops' ? data.tenant?.trim?.() : undefined;
+      if (pathParameters.provider === 'azure-devops' && !validTenant(tenant))
+        return response(400, { error: 'A valid directory (tenant) ID is required' });
+      await writeOAuthSecret(cfg.secretEnvVar, clientId, clientSecret, tenant);
     } catch (err) {
       if (err instanceof ProviderError) {
         return response(err.status, { error: err.message });
@@ -902,6 +990,23 @@ export const handler = async (event, context) => {
 
     // GET /projects/{id}/trackers
     if (httpMethod === 'GET' && !bindingId) {
+      if (queryStringParameters?.available === 'azure-boards') {
+        if (role !== 'owner') {
+          return response(403, { error: 'Only project owners can add trackers' });
+        }
+        try {
+          return response(
+            200,
+            await invokeProjectSourceControl({
+              projectId,
+              trackerProvider: 'azure-boards',
+              operation: 'list-azure-boards-projects',
+            }),
+          );
+        } catch (err) {
+          return handleProviderError(response, err);
+        }
+      }
       const bindings = await listBindingsForProject(g, projectId);
       return response(200, bindings);
     }
@@ -970,18 +1075,30 @@ export const handler = async (event, context) => {
 
       // Git-backed trackers use the project binding, not the caller's personal
       // connection. The read probe also rejects repositories not on the project.
-      if (provider === 'github-issues') {
+      if (provider === 'azure-boards') {
         try {
-          await invokeProjectSourceControl({
+          const projectKey = parseAzureBoardsProject(externalProjectKey).join('/');
+          const verified = await invokeProjectSourceControl({
             projectId,
             trackerProvider: provider,
-            repository: externalProjectKey,
-            operation: 'default-branch',
+            operation: 'azure-boards-project',
+            args: { projectKey },
           });
+          const { binding, created } = await writeAzureBoardsBinding(
+            g,
+            projectId,
+            projectKey,
+            verified.name,
+            userId,
+          );
+          return response(created ? 201 : 200, binding);
         } catch (err) {
+          if (err.code === 'INVALID_BOARDS_PROJECT') {
+            return response(400, { error: err.message });
+          }
           return handleProviderError(response, err);
         }
-      } else if (provider === 'gitlab-issues') {
+      } else if (provider === 'github-issues' || provider === 'gitlab-issues') {
         try {
           await invokeProjectSourceControl({
             projectId,
@@ -1084,6 +1201,7 @@ export const handler = async (event, context) => {
               binding.externalProjectKey,
               resourceId,
               page,
+              ...(binding.provider === 'azure-boards' ? [queryStringParameters?.pageToken] : []),
             ),
           );
         }
@@ -1139,9 +1257,9 @@ export const handler = async (event, context) => {
           // Cursor for providers (Jira Cloud since CHANGE-2046) that require
           // it; ignored by GitHub which uses page-number pagination.
           pageToken: queryStringParameters?.pageToken,
-          // Issue-type filter (Jira Cloud only: Epic, Story, Idea, ...).
+          // Issue-type filter for providers that expose issue types.
           type: queryStringParameters?.type,
-          // Children of this issue (Jira Cloud only).
+          // Children of this issue, or linked ideas in Jira Product Discovery.
           parent: queryStringParameters?.parent,
           // Ask for the project's issue types alongside the first page.
           withTypes: queryStringParameters?.withTypes,

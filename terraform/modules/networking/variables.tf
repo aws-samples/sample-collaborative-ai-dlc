@@ -19,3 +19,21 @@ variable "vpc_block_public_access_exclusion" {
   type        = bool
   default     = false
 }
+
+variable "enable_vpc_flow_logs" {
+  description = "Publish flow logs for all VPC traffic to a CloudWatch Logs group"
+  type        = bool
+  default     = false
+}
+
+variable "iam_role_path" {
+  description = "Path for the IAM roles this module creates"
+  type        = string
+  default     = "/"
+}
+
+variable "iam_permissions_boundary_arn" {
+  description = "Permissions boundary for the IAM roles this module creates. Empty sets none."
+  type        = string
+  default     = ""
+}
