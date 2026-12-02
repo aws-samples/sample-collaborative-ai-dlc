@@ -997,6 +997,46 @@ describe('a core update a deployment staged', () => {
     expect(fake.revs.get('standard/core-2-bbbb').status).toBe('READY');
   });
 
+  it("brings Standard's status in line on the next tick when it could not be set", async () => {
+    const { refresher, store, revs, envs } = setup(registry(PUBLISHED_SCAN));
+    store.updateEnvironment.mockRejectedValueOnce(new Error('throttled'));
+
+    const first = await refresher.tick();
+    expect(first.held).toEqual([{ environmentId: 'standard', revisionId: 'core-2-bbbb' }]);
+    expect(revs.get('standard/core-2-bbbb').status).toBe('SECURITY_REVIEW');
+    expect(envs.get('standard').status).toBe('UPDATE_AVAILABLE');
+
+    const second = await refresher.tick();
+    expect(second.held).toEqual([]);
+    expect(envs.get('standard').status).toBe('SECURITY_REVIEW');
+  });
+
+  it('returns Standard to READY with its accepted core update if the poll could not', async () => {
+    const accepted = registry(PUBLISHED_SCAN);
+    accepted.environments[0] = { ...accepted.environments[0], status: 'SECURITY_REVIEW' };
+    Object.assign(accepted.revisions[1], {
+      securityFindingsAcceptedAt: '2026-11-30T03:05:00.000Z',
+      securityFindingsAcceptedBy: 'admin@example.com',
+    });
+    const { refresher, envs } = setup(accepted);
+
+    await refresher.tick();
+
+    expect(envs.get('standard').status).toBe('READY');
+  });
+
+  it('does not report a core update another writer moved first as held', async () => {
+    const { refresher, store, envs } = setup(registry(PUBLISHED_SCAN));
+    store.updateRevision.mockRejectedValueOnce(
+      Object.assign(new Error('stale'), { name: 'ConditionalCheckFailedException' }),
+    );
+
+    const { held } = await refresher.tick();
+
+    expect(held).toEqual([]);
+    expect(envs.get('standard').status).toBe('UPDATE_AVAILABLE');
+  });
+
   it('is held again when a rescan withdraws the platform acceptance', async () => {
     // As the store leaves a platform-accepted core update whose scan changed.
     const rescanned = registry(

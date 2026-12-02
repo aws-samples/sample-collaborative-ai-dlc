@@ -356,8 +356,9 @@ export const createRefresher = ({
   // finished scan has a Critical or High finding, or was cut short. A staged
   // core update is never built, so the same gate is applied to its image scan:
   // Standard's current core update with a finished scan that is not clean, and
-  // no acceptance, moves to SECURITY_REVIEW, and Standard with it. That
-  // includes one whose platform acceptance a rescan withdrew.
+  // no acceptance, moves to SECURITY_REVIEW. That includes one whose platform
+  // acceptance a rescan withdrew. Standard's own status follows in
+  // syncCoreUpdateStatus.
   const holdCoreUpdates = async () => {
     const held = [];
     for (const revision of await store.listRevisionsByStatus('READY')) {
@@ -374,20 +375,12 @@ export const createRefresher = ({
           { status: 'SECURITY_REVIEW' },
           { fromStatus: 'READY' },
         );
-        try {
-          await store.updateEnvironment(
-            environment.environmentId,
-            { status: 'SECURITY_REVIEW' },
-            { ifCurrentRevisionId: revision.revisionId, unlessRetired: true },
-          );
-        } catch (error) {
-          if (error?.name !== 'ConditionalCheckFailedException') throw error;
-        }
         held.push({ environmentId: environment.environmentId, revisionId: revision.revisionId });
       } catch (error) {
         // Another writer moved it first (an administrator published it).
         if (error?.name === 'ConditionalCheckFailedException') continue;
-        // Left READY, it is still not published: see publishable.
+        // Still READY and unclean, it is not published (see publishable) and is
+        // tried again on the next tick.
         logger.warn('Managed environment refresh could not hold a core update for review', {
           environmentId: revision.environmentId,
           revisionId: revision.revisionId,
@@ -396,6 +389,38 @@ export const createRefresher = ({
       }
     }
     return held;
+  };
+
+  // Standard's status follows its current core update: SECURITY_REVIEW while
+  // the update is held, and READY once its acceptance returned it to READY.
+  // Checked on every tick, so a status write that failed after the revision
+  // moved (here, or in the status poll) is made on the next one.
+  const syncCoreUpdateStatus = async () => {
+    try {
+      const environment = await store.getEnvironment('standard');
+      if (!environment?.currentRevisionId || environment.status === 'RETIRED') return;
+      if (environment.currentRevisionId === environment.publishedRevisionId) return;
+      const revision = await store.getRevision('standard', environment.currentRevisionId);
+      if (!revision || !isRefreshRevision(revision) || !isCoreUpdate(revision)) return;
+      const status =
+        revision.status === 'SECURITY_REVIEW'
+          ? 'SECURITY_REVIEW'
+          : revision.status === 'READY' && environment.status === 'SECURITY_REVIEW'
+            ? 'READY'
+            : null;
+      if (!status || environment.status === status) return;
+      await store.updateEnvironment(
+        'standard',
+        { status },
+        { ifCurrentRevisionId: revision.revisionId, unlessRetired: true },
+      );
+    } catch (error) {
+      // Standard moved on to another revision first: nothing to follow.
+      if (error?.name === 'ConditionalCheckFailedException') return;
+      logger.warn('Managed environment refresh could not set Standard status', {
+        error: error?.message,
+      });
+    }
   };
 
   // A staged core update can be staged before its image scan finishes. It is
@@ -770,6 +795,7 @@ export const createRefresher = ({
     // taken through the same steps as the revisions a run starts.
     await readPendingCoreScans();
     const held = await holdCoreUpdates();
+    await syncCoreUpdateStatus();
     const deployment = await recordDeployment(view.lastRun);
     const accepted = mode === 'known-findings' ? await acceptKnownFindings() : [];
     const published = mode !== 'off' ? await publishClean(mode) : [];
