@@ -38,8 +38,14 @@ export function AttachmentPicker({
   const cannotPick = disabled || busy || files.length >= MAX_ATTACHMENTS;
   return (
     <div className="space-y-2">
-      <div className="flex items-center justify-between gap-3">
-        <Label className="text-sm font-medium">Attachments</Label>
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0 flex-1 space-y-1">
+          <Label className="block text-sm font-medium">Attachments</Label>
+          <p className="text-xs text-muted-foreground">
+            PDF, DOCX, XLSX, text, Markdown, CSV, HTML, or images (PNG, JPEG, WebP, SVG). Up to 50
+            files, 5 MB each, 25 MB total.
+          </p>
+        </div>
         <input
           ref={input}
           type="file"
@@ -59,6 +65,7 @@ export function AttachmentPicker({
           type="button"
           variant="outline"
           size="sm"
+          className="shrink-0"
           disabled={cannotPick}
           onClick={() => input.current?.click()}
         >
@@ -66,10 +73,6 @@ export function AttachmentPicker({
           Attach files
         </Button>
       </div>
-      <p className="text-xs text-muted-foreground">
-        PDF, DOCX, XLSX, text, Markdown, CSV, HTML, or images (PNG, JPEG, WebP, SVG). Up to 50
-        files, 5 MB each, 25 MB total.
-      </p>
       {(busy || progress !== null) && (
         <div
           className="h-1.5 overflow-hidden rounded bg-muted"
