@@ -13671,11 +13671,14 @@ describe('gate resume recovery — POST /projects/{p}/intents/{i}/resume', () =>
       pathParameters: { projectId, intentId: intent.id },
       ...claims(sub),
     });
-    expect(JSON.parse(detail.body).intent.resumeRequired).toMatchObject({
+    // The callback id is run-control authority: it stays in META and never
+    // reaches a reader of the DTO.
+    expect(JSON.parse(detail.body).intent.resumeRequired).toEqual({
       humanTaskId: 'h1',
-      callbackId: 'cb-h1',
+      answeredAt: expect.any(String),
     });
-    expect(procStore.get(metaKey).resumeRequired).not.toBeNull();
+    expect(detail.body).not.toContain('cb-h1');
+    expect(procStore.get(metaKey).resumeRequired).toMatchObject({ callbackId: 'cb-h1' });
   });
 
   it('is idempotent: nothing to resume is a 200, and a second resume is harmless', async () => {
