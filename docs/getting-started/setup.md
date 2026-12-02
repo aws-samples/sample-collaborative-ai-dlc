@@ -991,6 +991,38 @@ underscores, colons, or hyphens; empty (the default) rebuilds the images only on
 source changes. Pre-built images are not built during apply: refresh them in the
 pipeline that builds them.
 
+### Roll back an update
+
+A rollback is an `update` to the previous code. It runs the same plan, safeguards, apply, baseline reseed and frontend deployment as any other update.
+
+For a release installation, select the previous version. The installer refuses a lower version without `--allow-downgrade`:
+
+```bash
+bash /tmp/aidlc-install.sh update --version <previous-version> --allow-downgrade
+```
+
+`--version` without `--ref` also moves a branch-tracking installation back to release tags.
+
+A branch-tracking installation resolves `--ref` to the branch head in the repository it tracks (`--repo-url`), so push a branch that points at the previous commit to that repository and update to it. The installer records the tracked branch, and later updates follow it, so switch back once the fix is ready:
+
+```bash
+git push origin <previous-commit>:refs/heads/rollback-<previous-commit>
+bash /tmp/aidlc-install.sh update --ref rollback-<previous-commit>
+bash /tmp/aidlc-install.sh update --ref <original-branch>
+```
+
+If the previous commit has a lower root package version, the branch update also needs `--allow-downgrade`.
+
+For an advanced manual installation, check out the previous commit and run `./scripts/deploy-terraform.sh <environment>`, then `./scripts/deploy-frontend.sh <environment>`.
+
+A rollback does not undo everything the newer code did:
+
+- **Data migrations.** Records written or moved by the newer release stay as they are. Read the release notes and the migration guide before going back across a release that migrated data; for 2.4.0, see the [Space membership rollback](../development/membership-migration.md#rollback).
+- **Persistent resources.** The plan is refused when it would destroy a Cognito user pool, a Neptune cluster or instance, an S3 bucket or a DynamoDB table. A rollback across a release that added one of these stops at the plan.
+- **Baseline.** The reseed rewrites the SYSTEM workflow and building blocks from the previous code. Customer forks, release approvals and the versions pinned by existing intents are not changed.
+- **Running intents.** The plan is refused when it switches the agent runtime's engine-data, MCP Gateway or Bedrock gateway path while executions are created, running or waiting. Let them finish first.
+- **Terraform state.** Each managed update writes a copy of the state to `${XDG_DATA_HOME:-~/.local/share}/collaborative-ai-dlc/backups/terraform-<UTC timestamp>.tfstate` before planning. It covers Terraform state only, not application data.
+
 ### One-time tracker-data migration (only relevant for installs with pre-#194 data)
 
 If you're upgrading an install that ran before issue #194 (tracker provider abstraction) landed, existing spaces keep working without intervention — but to bind Jira (or any future tracker) to them, their sprint and space records need a one-time backfill onto the new polymorphic shape.
