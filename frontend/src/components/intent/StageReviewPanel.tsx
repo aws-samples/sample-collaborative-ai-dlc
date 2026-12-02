@@ -14,7 +14,7 @@ import { useIntentGraph } from '@/hooks/useIntentGraph';
 import { CollaborativeTextarea } from '@/components/CollaborativeTextarea';
 import { ArtifactViewer } from '@/components/intent/ArtifactViewer';
 import { DerivedItemRow } from '@/components/intent/DerivedItemRow';
-import { scrollAndFlash } from '@/components/intent/workProductsFocus';
+import { useScrollAndFlash } from '@/components/intent/workProductsFocus';
 import { DiscussButton } from '@/components/discussion/DiscussButton';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -219,6 +219,7 @@ export function StageReviewPanel({
   const [openSections, setOpenSections] = useState<string[]>(() =>
     latestReviewerNeedsAttention ? ['summary', 'reviewer-findings'] : ['summary'],
   );
+  const scrollAndFlash = useScrollAndFlash();
   const revealSection = (value: string) => {
     setOpenSections((prev) => (prev.includes(value) ? prev : [...prev, value]));
     scrollAndFlash(`review-section-${value}`);
