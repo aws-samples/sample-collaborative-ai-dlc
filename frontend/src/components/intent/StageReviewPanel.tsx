@@ -171,6 +171,18 @@ export interface StageReviewPanelProps {
 const OVERRIDE_REASON_MAX_LENGTH = 300;
 const LEARNINGS_MAX_LENGTH = 4000;
 
+// Asked before the autonomy escalation is sent: it changes how the rest of the
+// intent runs, so the owner confirms what they are giving up.
+const confirmGrantAutonomy = () =>
+  window.confirm(
+    [
+      'Approve this stage and run the remaining construction stages without stopping?',
+      'Later construction stages will be approved automatically while their checks are clean.',
+      'A failure, a plan approval, a blocking finding, or a reviewer that is not ready still stops and asks you.',
+      'This applies for the rest of the intent, rewinds included, until the intent is cancelled.',
+    ].join('\n'),
+  );
+
 export function StageReviewPanel({
   gate,
   detail,
@@ -282,15 +294,6 @@ export function StageReviewPanel({
   // gate that always stays human, and only while the intent is still gated — so,
   // like every other button here, it is driven by the option list, never assumed.
   const canGrantAutonomy = role === 'owner' && gateOptions.includes('grant-autonomy');
-  const confirmGrantAutonomy = () =>
-    window.confirm(
-      [
-        'Approve this stage and run the remaining construction stages without stopping?',
-        'Later construction stages will be approved automatically while their checks are clean.',
-        'A failure, a plan approval, a blocking finding, or a reviewer that is not ready still stops and asks you.',
-        'This applies for the rest of the intent, rewinds included, until the intent is cancelled.',
-      ].join('\n'),
-    );
   const submit = async (
     decision:
       | 'approve'
