@@ -258,21 +258,30 @@ function identity(context) {
 // On a rerun of only the publish job, the jobs API lists analyze again under the new
 // attempt, so only the artifact name says which attempt produced the signals. Take the
 // newest one up to this attempt and bind the publication to the attempt that uploaded it.
-export async function reviewSignalsArtifact({ github, repo, runId, attempt }) {
+export async function reviewSignalsArtifact({ github, repo, runId, attempt, warn = console.warn }) {
   const artifacts = await github.paginate(github.rest.actions.listWorkflowRunArtifacts, {
     ...repo,
     run_id: runId,
     per_page: 100,
   });
-  const producers = artifacts
-    .filter((artifact) => artifact.expired === false)
-    .map((artifact) => Number(/^review-signals-([1-9]\d*)$/.exec(artifact.name)?.[1]))
-    .filter((producer) => Number.isSafeInteger(producer) && producer <= attempt);
+  const signals = artifacts
+    .map((artifact) => ({
+      producer: Number(/^review-signals-([1-9]\d*)$/.exec(artifact.name)?.[1]),
+      expired: artifact.expired !== false,
+    }))
+    .filter(({ producer }) => Number.isSafeInteger(producer) && producer <= attempt);
+  const producers = signals.filter(({ expired }) => !expired).map(({ producer }) => producer);
   if (producers.length === 0)
     throw new Error(
       'No review signals artifact in this run. Re-run all jobs to compute them again.',
     );
   const producer = Math.max(...producers);
+  const expired = signals.filter((signal) => signal.expired && signal.producer > producer);
+  if (expired.length > 0)
+    warn(
+      `review-signals-${Math.max(...expired.map((signal) => signal.producer))} has expired; ` +
+        `publishing the review signals of attempt ${producer}.`,
+    );
   return { name: `review-signals-${producer}`, attempt: producer };
 }
 

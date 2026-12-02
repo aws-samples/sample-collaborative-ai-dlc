@@ -93,7 +93,7 @@ jobs:
             );
             const signals = await reviewSignalsArtifact({
               github, repo: context.repo, runId: context.runId,
-              attempt: Number(process.env.GITHUB_RUN_ATTEMPT),
+              attempt: Number(process.env.GITHUB_RUN_ATTEMPT), warn: core.warning,
             });
             core.setOutput('artifact', signals.name);
             core.setOutput('attempt', signals.attempt);
