@@ -112,7 +112,11 @@ import {
 } from '../shared/stage-responsibilities.js';
 import { mayActOnStages } from '../shared/intent-stage-permissions.js';
 import { createIntentMethodologyLoader } from '../shared/intent-methodology.js';
-import { effectiveStageSkipping, normalizeSkipStageIds } from '../shared/stage-skip.js';
+import {
+  effectiveStageSkipping,
+  normalizeSkipStageIds,
+  stageSkipBlockReason,
+} from '../shared/stage-skip.js';
 import {
   NATIVE_ENGINE,
   isNativeExecution,
@@ -6481,6 +6485,21 @@ const handleRecomposeIntent = async ({ event, body, projectId, intentId, g, resp
     ...[...currentPlanIds].filter((id) => !newPlanIds.has(id)),
     ...[...newPlanIds].filter((id) => !currentPlanIds.has(id)),
   ];
+  // Mid-run stage skipping is the run's snapshotted policy (shared/stage-skip.js):
+  // with it off, the grid may not drop a stage the methodology requires. A run
+  // without the snapshot (created before the setting) counts as off, like the
+  // other skip routes.
+  if (meta.stageSkipping !== 'enabled') {
+    const dropped = currentPlanResult.plan.stages.filter(
+      (stage) => !newPlanIds.has(stage.stageId) && stageSkipBlockReason(stage) !== null,
+    );
+    if (dropped.length > 0) {
+      return response(400, {
+        error: `Stage skipping is disabled for this intent — required stages cannot be skipped: ${dropped.map((stage) => stage.stageId).join(', ')}`,
+        code: 'stage_skipping_disabled',
+      });
+    }
+  }
   if (role !== 'owner' && (await enforceStageRoles(projectId)))
     await requireRestartStageDecisions({
       event,
