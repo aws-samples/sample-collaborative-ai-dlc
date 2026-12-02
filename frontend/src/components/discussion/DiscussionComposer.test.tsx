@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { DiscussionComposer } from './DiscussionComposer';
 import { discussionsService, type DiscussionFile } from '@/services/discussions';
@@ -123,8 +123,13 @@ describe('discussion composer files', () => {
       new File(['spec'], 'spec.pdf', { type: 'application/pdf' }),
     );
     expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled();
+    const progress = screen.getByRole('progressbar', { name: 'Uploading spec.pdf' });
+    expect(progress).toHaveAttribute('aria-valuenow', '0');
+    act(() => vi.mocked(uploadDiscussionFile).mock.calls[0][5](37));
+    expect(progress).toHaveAttribute('aria-valuenow', '37');
     finishUpload(attachment);
     await waitFor(() => expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled());
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Send message' }));
     expect(input.onSend).toHaveBeenCalledWith('', [], [attachment]);
     expect(screen.queryByLabelText('Attachment spec.pdf')).not.toBeInTheDocument();

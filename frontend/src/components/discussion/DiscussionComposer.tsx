@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Paperclip, RotateCcw, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { AttachmentUploadProgress } from '@/components/AttachmentUploadProgress';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -296,11 +297,9 @@ export function DiscussionComposer({ scope, discussionId, onSend, ...inputProps 
                           {entry.status === 'ready' && ' · Ready'}
                         </p>
                         {entry.status === 'uploading' && (
-                          <progress
+                          <AttachmentUploadProgress
                             value={entry.progress}
-                            max={100}
-                            className="w-full"
-                            aria-label={`Uploading ${entry.filename}`}
+                            label={`Uploading ${entry.filename}`}
                           />
                         )}
                         {entry.error && (
