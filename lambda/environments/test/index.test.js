@@ -1219,6 +1219,7 @@ describe('scheduled refresh', () => {
 
   const refreshStore = (overrides = {}) => ({
     ...storeBase(),
+    listRevisionsByStatus: vi.fn().mockResolvedValue([]),
     getRefreshSettings: vi.fn().mockResolvedValue(null),
     saveRefreshSettings: vi.fn(async ({ settings, nextRunAt, actor }) => ({
       ...settings,

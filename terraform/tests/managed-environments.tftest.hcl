@@ -229,3 +229,39 @@ run "refresh_tick_invokes_the_control_lambda" {
     error_message = "EventBridge must be allowed to invoke the control lambda."
   }
 }
+
+# With notification events on, the control lambda may put events on the bus
+# (the refresh announces revisions waiting for review); off, it gets neither.
+run "control_publishes_notification_events_only_when_enabled" {
+  command = plan
+  module {
+    source = "./modules/compute/managed-environments"
+  }
+
+  assert {
+    condition     = length(aws_iam_role_policy.control_notification_events) == 0 && !contains(keys(local.notification_event_env), "NOTIFICATION_EVENT_BUS")
+    error_message = "No notification events unless notification_events_enabled is set."
+  }
+}
+
+run "control_puts_events_on_the_notification_bus" {
+  command = plan
+  module {
+    source = "./modules/compute/managed-environments"
+  }
+  variables {
+    notification_events_enabled = true
+    notification_event_bus_name = "test-events"
+    notification_event_bus_arn  = "arn:aws:events:us-east-1:123456789012:event-bus/test-events"
+    notification_event_source   = "test.aidlc"
+  }
+
+  assert {
+    condition     = jsondecode(aws_iam_role_policy.control_notification_events[0].policy).Statement[0].Resource == "arn:aws:events:us-east-1:123456789012:event-bus/test-events"
+    error_message = "The grant must name the notification bus."
+  }
+  assert {
+    condition     = local.notification_event_env.NOTIFICATION_EVENT_BUS == "test-events" && local.notification_event_env.NOTIFICATION_EVENT_SOURCE == "test.aidlc"
+    error_message = "The control lambda must get the bus and source."
+  }
+}

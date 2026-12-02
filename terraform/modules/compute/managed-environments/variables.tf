@@ -175,6 +175,30 @@ variable "refresh_enabled" {
   default     = false
 }
 
+variable "notification_events_enabled" {
+  description = "Publish notification events from the control lambda (a refresh revision waiting for review); needs the bus below"
+  type        = bool
+  default     = false
+}
+
+variable "notification_event_bus_name" {
+  description = "With notification_events_enabled: the notification event bus name"
+  type        = string
+  default     = ""
+}
+
+variable "notification_event_bus_arn" {
+  description = "With notification_events_enabled: the notification event bus ARN, for the control lambda's events:PutEvents grant"
+  type        = string
+  default     = ""
+}
+
+variable "notification_event_source" {
+  description = "With notification_events_enabled: the EventBridge source the events carry"
+  type        = string
+  default     = ""
+}
+
 variable "core_image_uri_amd64" {
   description = "ECR repository URI of the amd64 core image (required for x86_64 environments)"
   type        = string

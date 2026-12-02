@@ -27,11 +27,20 @@ describe('refresh settings', () => {
     expect(refreshSettingsView({}).publishMode).toBe('off');
   });
 
+  it.each(['UTC', 'Europe/London', 'America/Argentina/Buenos_Aires', 'Etc/GMT+1'])(
+    'accepts the time zone %s',
+    (timeZone) => {
+      expect(normalizeRefreshSettings({ schedule: { timeZone } }).schedule.timeZone).toBe(timeZone);
+    },
+  );
+
   it.each([
     [{ schedule: { frequency: 'hourly' } }, 'schedule.frequency'],
     [{ schedule: { day: 7 } }, 'schedule.day'],
     [{ schedule: { time: '25:00' } }, 'schedule.time'],
     [{ schedule: { timeZone: 'Mars/Olympus' } }, 'schedule.timeZone'],
+    [{ schedule: { timeZone: 'BST' } }, 'schedule.timeZone'],
+    [{ schedule: { timeZone: 'GMT' } }, 'schedule.timeZone'],
     [{ publishMode: 'sometimes' }, 'publishMode'],
   ])('rejects %j', (input, path) => {
     expect(() => normalizeRefreshSettings(input)).toThrow(
@@ -770,6 +779,88 @@ describe('publishing with no new findings', () => {
     const clean = setup(ready('r-1', 'clean'));
     await clean.refresher.tick();
     expect(clean.store.publishRevision).not.toHaveBeenCalled();
+  });
+});
+
+describe('announcing a revision that needs review', () => {
+  const registry = (revisionOverrides = {}, settings = {}) => ({
+    environments: [
+      env('team-base', { name: 'Team Base', currentRevisionId: 'r-2', status: 'SECURITY_REVIEW' }),
+    ],
+    revisions: [
+      rev('team-base', 'r-1', { scanFindings: scan([finding('CVE-1', 'openssl')]) }),
+      rev('team-base', 'r-2', {
+        status: 'SECURITY_REVIEW',
+        createdBy: 'platform',
+        reason: 'os-patch',
+        scanFindings: scan([finding('CVE-1', 'openssl'), finding('CVE-3', 'expat')]),
+        ...revisionOverrides,
+      }),
+    ],
+    settings: { ...DUE, nextRunAt: null, publishMode: 'known-findings', ...settings },
+  });
+
+  it('sends the new findings once, and records that it did', async () => {
+    const notify = vi.fn(async () => true);
+    const { refresher, revs } = setup(registry(), undefined, { notify });
+
+    const first = await refresher.tick();
+
+    expect(first.reviewNotified).toEqual([{ environmentId: 'team-base', revisionId: 'r-2' }]);
+    expect(notify).toHaveBeenCalledWith(
+      'environment.review_needed',
+      expect.objectContaining({
+        eventId: 'team-base:r-2:review',
+        environmentName: 'Team Base',
+        baselineRevisionId: 'r-1',
+        publishMode: 'known-findings',
+        newFindings: [{ id: 'CVE-3', packageName: 'expat', severity: 'HIGH' }],
+        newFindingCount: 1,
+      }),
+    );
+    expect(revs.get('team-base/r-2').reviewNotifiedAt).toBeTruthy();
+
+    await refresher.tick();
+    expect(notify).toHaveBeenCalledTimes(1);
+  });
+
+  it('tries again on the next tick when the event was not sent', async () => {
+    const notify = vi.fn(async () => false);
+    const { refresher, revs } = setup(registry(), undefined, { notify });
+
+    await refresher.tick();
+    await refresher.tick();
+
+    expect(notify).toHaveBeenCalledTimes(2);
+    expect(revs.get('team-base/r-2').reviewNotifiedAt).toBeUndefined();
+  });
+
+  it('sends null findings when the scans cannot be compared', async () => {
+    const notify = vi.fn(async () => true);
+    const { refresher } = setup(
+      registry({ scanFindings: scan([finding('CVE-3', 'expat')], { findingsTruncated: true }) }),
+      undefined,
+      { notify },
+    );
+
+    await refresher.tick();
+
+    expect(notify.mock.calls[0][1]).toMatchObject({ newFindings: null, newFindingCount: null });
+  });
+
+  it('does not announce a revision it accepted, or an administrator revision', async () => {
+    const notify = vi.fn(async () => true);
+    const accepted = setup(
+      registry({ scanFindings: scan([finding('CVE-1', 'openssl')]) }),
+      undefined,
+      { notify },
+    );
+    await accepted.refresher.tick();
+
+    const manual = setup(registry({ createdBy: 'admin@example.com' }), undefined, { notify });
+    await manual.refresher.tick();
+
+    expect(notify).not.toHaveBeenCalled();
   });
 });
 

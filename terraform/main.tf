@@ -941,6 +941,10 @@ module "managed_environments" {
 
   instances_compute_enabled              = var.enable_instances_compute
   refresh_enabled                        = var.enable_managed_environment_refresh
+  notification_events_enabled            = var.notification_events_enabled
+  notification_event_bus_name            = module.lambda.notification_event_bus_name
+  notification_event_bus_arn             = module.lambda.notification_event_bus_arn
+  notification_event_source              = var.notification_event_source
   core_image_uri_amd64                   = var.enable_instances_compute ? module.agentcore.ecr_repository_url : ""
   core_image_digest_amd64                = module.agentcore.image_digest_amd64
   instances_allowed_instance_types       = var.instances_allowed_instance_types

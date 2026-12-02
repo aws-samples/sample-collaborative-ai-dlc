@@ -25,6 +25,7 @@ import {
   readImageScanFindings,
   uploadBuildContext,
 } from './build-lifecycle.js';
+import { publishNotificationEvent } from '../shared/notification-events.js';
 import {
   actorFrom,
   createRetryableInitializer,
@@ -482,6 +483,7 @@ export const createHandler = ({
   codebuildClient = codebuild,
   ecrClient = ecr,
   eventLogger = logger,
+  notify = publishNotificationEvent,
 } = {}) => {
   const deps = { s3: s3Client, codebuild: codebuildClient };
   const initialize = createRetryableInitializer(() => ensureSeeded(store, { ecrClient }));
@@ -499,6 +501,7 @@ export const createHandler = ({
         coreScanFindings: await coreScanFindings(ecrClient, core),
       });
     },
+    notify,
     logger,
   });
   return async (event, context) => {

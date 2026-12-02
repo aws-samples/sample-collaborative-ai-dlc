@@ -144,4 +144,40 @@ describe('EnvironmentRefreshCard', () => {
     await user.click(screen.getByRole('switch', { name: 'Patch Standard' }));
     expect(screen.getByRole('button', { name: 'Run now' })).toBeDisabled();
   });
+
+  it('offers IANA time zone names', async () => {
+    const { container } = render(<EnvironmentRefreshCard />);
+
+    const input = await screen.findByLabelText('Time zone');
+    const list = container.querySelector(`datalist#${input.getAttribute('list')}`);
+    const zones = [...(list?.querySelectorAll('option') ?? [])].map((option) => option.value);
+    expect(zones[0]).toBe('UTC');
+    expect(zones).toContain('Europe/London');
+    expect(zones).not.toContain('BST');
+  });
+
+  it('starts a first schedule in the browser time zone', async () => {
+    window.HTMLElement.prototype.hasPointerCapture = vi.fn().mockReturnValue(false);
+    window.HTMLElement.prototype.setPointerCapture = vi.fn();
+    window.HTMLElement.prototype.releasePointerCapture = vi.fn();
+    window.HTMLElement.prototype.scrollIntoView = vi.fn();
+    const zone = vi
+      .spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions')
+      .mockReturnValue({ timeZone: 'Asia/Tokyo' } as Intl.ResolvedDateTimeFormatOptions);
+    getRefresh.mockResolvedValue({
+      ...SETTINGS,
+      schedule: { frequency: 'off', day: 1, time: '03:00', timeZone: 'UTC' },
+    });
+    const user = userEvent.setup();
+    try {
+      render(<EnvironmentRefreshCard />);
+
+      await user.click(await screen.findByRole('combobox', { name: 'Schedule' }));
+      await user.click(screen.getByRole('option', { name: 'Daily' }));
+
+      expect(screen.getByLabelText('Time zone')).toHaveValue('Asia/Tokyo');
+    } finally {
+      zone.mockRestore();
+    }
+  });
 });

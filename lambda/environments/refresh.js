@@ -12,7 +12,9 @@
 //      already in the environment's published revision; then publishes READY
 //      refresh revisions, and a core update a deployment staged for Standard,
 //      when a publish mode is set (an administrator's acceptance is never
-//      published here);
+//      published here); then announces, once, each refresh revision still
+//      waiting for review as an `environment.review_needed` notification
+//      event, with the findings its published revision does not have;
 //   2. rebuilds environments whose base published a newer revision, when
 //      "rebuild dependents" is on and saved, and the environment has Auto
 //      rebuild on; an environment that cannot be built is tried once per base
@@ -65,7 +67,11 @@ const badRequest = (message, issues) =>
     ...(issues ? { issues } : {}),
   });
 
+// An IANA name (Region/City) or UTC. Intl also accepts abbreviations such as
+// BST, which it resolves to unrelated zones, so those are refused.
+const IANA_TIME_ZONE = /^[A-Za-z_]+(?:\/[A-Za-z0-9_+-]+)+$/;
 const validTimeZone = (timeZone) => {
+  if (timeZone !== 'UTC' && !IANA_TIME_ZONE.test(timeZone)) return false;
   try {
     return Boolean(new Intl.DateTimeFormat('en-GB', { timeZone }).resolvedOptions().timeZone);
   } catch {
@@ -260,6 +266,8 @@ export const createRefresher = ({
   // Reads the core image scan again for a staged core update that has none
   // yet; the service otherwise reads it only when it starts.
   rescanCoreUpdate = async () => null,
+  // Publishes a notification event; resolves true when it was accepted.
+  notify = async () => false,
   logger,
   now = () => new Date(),
   ids = randomUUID,
@@ -386,6 +394,67 @@ export const createRefresher = ({
       }
     }
     return accepted;
+  };
+
+  // Announces each refresh revision that waits for an administrator's review,
+  // once: `reviewNotifiedAt` is set only after the event was accepted, so an
+  // unavailable bus is retried on the next tick.
+  const NOTIFIED_FINDINGS = 20;
+  const notifyReviewNeeded = async (mode) => {
+    const notified = [];
+    for (const revision of await store.listRevisionsByStatus('SECURITY_REVIEW')) {
+      if (!isRefreshRevision(revision) || revision.securityFindingsAcceptedAt) continue;
+      if (revision.reviewNotifiedAt) continue;
+      try {
+        const environment = await store.getEnvironment(revision.environmentId);
+        if (!environment || environment.status === 'RETIRED') continue;
+        if (environment.currentRevisionId !== revision.revisionId) continue;
+        const baseline = environment.publishedRevisionId
+          ? await store.getRevision(environment.environmentId, environment.publishedRevisionId)
+          : null;
+        const added = newGatedFindings(revision.scanFindings, baseline?.scanFindings);
+        const sent = await notify('environment.review_needed', {
+          eventId: `${environment.environmentId}:${revision.revisionId}:review`,
+          environmentId: environment.environmentId,
+          environmentName: environment.name ?? null,
+          revisionId: revision.revisionId,
+          reason: revision.reason,
+          baselineRevisionId: environment.publishedRevisionId ?? null,
+          publishMode: mode,
+          severityCounts: revision.scanFindings?.severityCounts ?? {},
+          // Null when the scans could not be compared (for example truncated).
+          newFindings:
+            added === null
+              ? null
+              : added.slice(0, NOTIFIED_FINDINGS).map((finding) => ({
+                  id: finding.id ?? finding.name,
+                  packageName: finding.packageName ?? null,
+                  severity: finding.severity,
+                })),
+          newFindingCount: added === null ? null : added.length,
+          createdAt: now().toISOString(),
+        });
+        if (!sent) continue;
+        await store.updateRevision(
+          environment.environmentId,
+          revision.revisionId,
+          { reviewNotifiedAt: now().toISOString() },
+          { fromStatus: 'SECURITY_REVIEW' },
+        );
+        notified.push({
+          environmentId: environment.environmentId,
+          revisionId: revision.revisionId,
+        });
+      } catch (error) {
+        if (error?.name === 'ConditionalCheckFailedException') continue;
+        logger.warn('Managed environment refresh could not announce a review', {
+          environmentId: revision.environmentId,
+          revisionId: revision.revisionId,
+          error: error?.message,
+        });
+      }
+    }
+    return notified;
   };
 
   // A refresh revision may be published when it needed no security decision,
@@ -637,6 +706,7 @@ export const createRefresher = ({
     const mode = settings.publishMode;
     const accepted = mode === 'known-findings' ? await acceptKnownFindings() : [];
     const published = mode !== 'off' ? await publishClean(mode) : [];
+    const reviewNotified = await notifyReviewNeeded(mode);
     let followed = null;
     if (settings.rebuildDependents) {
       followed = await followBases(view.lastFollow);
@@ -658,7 +728,7 @@ export const createRefresher = ({
           settings,
         });
     }
-    return { accepted, published, followed, run };
+    return { accepted, reviewNotified, published, followed, run };
   };
 
   return { tick, runNow, acceptKnownFindings, publishClean, followBases };

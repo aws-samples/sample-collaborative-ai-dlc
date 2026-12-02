@@ -14,7 +14,7 @@ notification_event_bus_name = ""                     # empty: <project_name>-<en
 notification_event_source   = "collaborative-ai-dlc" # the events' source, for rule patterns
 ```
 
-The deployment creates the bus and lets the publishing Lambdas (projects, users, discussions and the v2 orchestrator) put events on it. It creates no rules or targets. Add your own, in this deployment or another, matching on the source and detail types below. The bus name and ARN are in the `notification_event_bus_name` and `notification_event_bus_arn` outputs.
+The deployment creates the bus and lets the publishing Lambdas (projects, users, discussions, the v2 orchestrator and the managed environments control Lambda) put events on it. It creates no rules or targets. Add your own, in this deployment or another, matching on the source and detail types below. The bus name and ARN are in the `notification_event_bus_name` and `notification_event_bus_arn` outputs.
 
 ## Delivery
 
@@ -112,6 +112,23 @@ An open intent discussion was resolved. Resolving one that is already resolved p
 | `resolvedById`, `resolvedByName`        | who resolved it                    |
 | `resolutionSummary`                     | the resolution text                |
 | `resolvedAt`                            | ISO 8601 timestamp                 |
+
+### `environment.review_needed`
+
+A revision built by a [scheduled refresh](managed-environments.md#scheduled-refresh) is waiting for an administrator to review its security findings. Sent once per revision, from the refresh check after the revision reaches **Security review** and the refresh did not accept it. A platform-wide event: it has no `projectId`. `eventId` is `<environmentId>:<revisionId>:review`.
+
+| Field                | Description                                                                                                                                          |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `environmentId`      | the environment                                                                                                                                      |
+| `environmentName`    | its name, or null                                                                                                                                    |
+| `revisionId`         | the revision waiting for review                                                                                                                      |
+| `reason`             | why the refresh built it: `os-patch` or `latest-base`                                                                                                |
+| `baselineRevisionId` | the environment's published revision, which the findings were compared with, or null                                                                 |
+| `publishMode`        | the refresh's publish mode: `off`, `clean` or `known-findings`                                                                                       |
+| `severityCounts`     | the revision's findings by severity                                                                                                                  |
+| `newFindings`        | up to 20 Critical and High findings the published revision does not have (`id`, `packageName`, `severity`), or null when the scans can't be compared |
+| `newFindingCount`    | how many there are in all, or null                                                                                                                   |
+| `createdAt`          | ISO 8601 timestamp                                                                                                                                   |
 
 ## Example rule
 

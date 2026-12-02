@@ -28,6 +28,11 @@ import {
   type RefreshSettingsInput,
 } from '@/services/environments';
 
+// IANA names for the time zone list; the API refuses abbreviations such as
+// BST, which do not name the zone people mean.
+const TIME_ZONES = ['UTC', ...Intl.supportedValuesOf('timeZone').filter((zone) => zone !== 'UTC')];
+const browserTimeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
 const FLAGS: {
@@ -201,7 +206,16 @@ export function EnvironmentRefreshCard() {
               <Select
                 value={draft.schedule.frequency}
                 onValueChange={(frequency) =>
-                  setSchedule({ frequency: frequency as RefreshFrequency })
+                  setSchedule({
+                    frequency: frequency as RefreshFrequency,
+                    // A first schedule starts in the administrator's own zone
+                    // rather than the stored UTC default.
+                    ...(draft.schedule.frequency === 'off' &&
+                    saved.schedule.frequency === 'off' &&
+                    draft.schedule.timeZone === 'UTC'
+                      ? { timeZone: browserTimeZone() }
+                      : {}),
+                  })
                 }
               >
                 <SelectTrigger id="refresh-frequency" className="h-8 text-xs">
@@ -256,11 +270,18 @@ export function EnvironmentRefreshCard() {
                   </Label>
                   <Input
                     id="refresh-time-zone"
+                    list="refresh-time-zones"
                     value={draft.schedule.timeZone}
                     onChange={(event) => setSchedule({ timeZone: event.target.value })}
-                    placeholder="Europe/London"
+                    placeholder={browserTimeZone()}
+                    autoComplete="off"
                     className="h-8 text-xs"
                   />
+                  <datalist id="refresh-time-zones">
+                    {TIME_ZONES.map((zone) => (
+                      <option key={zone} value={zone} />
+                    ))}
+                  </datalist>
                 </div>
               </>
             )}

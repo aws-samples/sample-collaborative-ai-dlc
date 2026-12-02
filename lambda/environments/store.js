@@ -381,6 +381,7 @@ export const createEnvironmentStore = ({ ddb, tableName, clock, ids } = {}) => {
       'securityFindingsAcceptedAt',
       'securityFindingsAcceptedBy',
       'securityFindingsAcceptance',
+      'reviewNotifiedAt',
       'runtimeArn',
       'runtimeId',
       'runtimeVersion',
