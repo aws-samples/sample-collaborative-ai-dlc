@@ -3,6 +3,7 @@ import { join } from 'node:path';
 
 import {
   commentMarker,
+  producerArtifactNames,
   qualityArtifactNames,
   validCoverage,
   validateReport,
@@ -253,6 +254,15 @@ function identity(context) {
     'event repository',
   );
   return { owner, repo, repository };
+}
+
+// A rerun of only the publish job keeps the artifact of the attempt that ran analyze.
+export async function reviewSignalsArtifactName({ github, repo, runId, attempt }) {
+  const { report } = await producerArtifactNames({ github, repo, runId, attempt }, [
+    ['report', 'analyze', 'review-signals'],
+  ]);
+  if (!report) throw new Error('No analyze job in this run produced review signals.');
+  return report;
 }
 
 // The publisher recovers JSON from a legacy bot report under the shared lock.

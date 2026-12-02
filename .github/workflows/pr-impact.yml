@@ -83,9 +83,21 @@ jobs:
             /scripts/publish-complexity-comment.mjs
             /scripts/pr-impact/comment.mjs
             /scripts/pr-impact/publish.mjs
+      - name: Find the review signals of the latest analyze attempt
+        id: signals
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        with:
+          script: |
+            const { reviewSignalsArtifactName } = await import(
+              `${process.env.GITHUB_WORKSPACE}/scripts/pr-impact/publish.mjs`
+            );
+            core.setOutput('artifact', await reviewSignalsArtifactName({
+              github, repo: context.repo, runId: context.runId,
+              attempt: Number(process.env.GITHUB_RUN_ATTEMPT),
+            }));
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: review-signals-${{ github.run_attempt }}
+          name: ${{ steps.signals.outputs.artifact }}
           path: review-report
       - name: Find latest legacy quality under the publication lock
         id: latest
