@@ -13681,6 +13681,39 @@ describe('gate resume recovery — POST /projects/{p}/intents/{i}/resume', () =>
     expect(procStore.get(metaKey).resumeRequired).toMatchObject({ callbackId: 'cb-h1' });
   });
 
+  it('keeps the callback id out of the plain and the paged intent lists', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const { intent, metaKey } = await parkedOnGate(sub, projectId);
+    lambdaMock
+      .on(SendDurableExecutionCallbackSuccessCommand)
+      .rejectsOnce(Object.assign(new Error('throttled'), { name: 'TooManyRequestsException' }));
+    await answerGate(sub, projectId, intent.id, 'h1');
+    expect(procStore.get(metaKey).resumeRequired).toMatchObject({ callbackId: 'cb-h1' });
+
+    const list = (queryStringParameters) =>
+      handler({
+        httpMethod: 'GET',
+        path: `/projects/${projectId}/intents`,
+        pathParameters: { projectId },
+        queryStringParameters,
+        ...claims(sub),
+      });
+    const plain = await list({});
+    const paged = await list({ paged: '1' });
+    for (const res of [plain, paged]) {
+      expect(res.statusCode).toBe(200);
+      expect(res.body).not.toContain('cb-h1');
+    }
+    const rows = [JSON.parse(plain.body), JSON.parse(paged.body).items];
+    for (const items of rows) {
+      expect(items.find((row) => row.id === intent.id).resumeRequired).toEqual({
+        humanTaskId: 'h1',
+        answeredAt: expect.any(String),
+      });
+    }
+  });
+
   it('is idempotent: nothing to resume is a 200, and a second resume is harmless', async () => {
     const sub = `u-${randomUUID()}`;
     const projectId = await seedV2Project(sub);
