@@ -1194,7 +1194,7 @@ describe('AppSidebar intent entry and prefetch', () => {
   // The intent section targets were 22.5 px tall
   // with a 1 px gap, failing WCAG 2.5.8 without the spacing exemption.
   it.each(['inline', 'drawer'] as const)(
-    'orders intent sections with accessible targets (%s)',
+    'orders intent sections with accessible targets and highlights only the open section (%s)',
     (variant) => {
       setupRows();
       renderSidebar('/space/p1/intent/int-r', { variant });
@@ -1214,6 +1214,30 @@ describe('AppSidebar intent entry and prefetch', () => {
         'aria-current',
         'page',
       );
+      for (const label of ['Workspace', 'Execution', 'Graph']) {
+        fireEvent.click(screen.getByRole('link', { name: label }));
+        const sectionLinks = within(
+          screen.getByRole('navigation', { name: 'Intent sections' }),
+        ).getAllByRole('link');
+        expect(
+          sectionLinks.filter((link) => link.classList.contains('bg-sidebar-foreground/6')),
+        ).toEqual([screen.getByRole('link', { name: label })]);
+        expect(screen.getByRole('link', { name: /running fine/i })).not.toHaveClass(
+          'bg-sidebar-accent',
+        );
+        if (variant === 'inline') {
+          expect(
+            screen.getByRole('link', { name: /^SpaceAgent running$/ }).parentElement,
+          ).not.toHaveClass('bg-sidebar-foreground/6');
+        }
+      }
+      if (variant === 'inline') {
+        fireEvent.click(screen.getByRole('button', { name: 'Collapse Space' }));
+        expect(
+          screen.getByRole('link', { name: /^SpaceAgent running$/ }).parentElement,
+        ).toHaveClass('bg-sidebar-foreground/6', 'dark:bg-sidebar-accent');
+        expect(screen.queryByRole('navigation', { name: 'Intent sections' })).toBeNull();
+      }
     },
   );
 

@@ -264,7 +264,7 @@ export function AppSidebar({ onCreateSpace, variant = 'inline' }: AppSidebarProp
     [sortedProjects, openIntentGone, projectId, intentId],
   );
 
-  // The open intent is listed first in its space (highlighted as current) even
+  // The open intent is listed first in its space even
   // when finished or beyond the visible rows, so its section tabs stay
   // reachable. Before the detail answers, the row shows what the shared list
   // cache knows (title and status) or a loading placeholder — never a made-up
@@ -386,7 +386,7 @@ export function AppSidebar({ onCreateSpace, variant = 'inline' }: AppSidebarProp
         key={id}
         entry={entry}
         now={now}
-        selected={projectId === id}
+        selected={projectId === id && (!isExpanded || !currentItem)}
         onSpacePage={onSpacePage(id)}
         expanded={isExpanded}
         onToggle={() => toggleSpace(id)}
@@ -797,14 +797,14 @@ function SpaceRow({
       <div
         className={cn(
           'group/space flex items-center rounded-md transition-colors',
-          selected ? 'bg-sidebar-accent' : 'hover:bg-muted',
+          selected ? 'bg-sidebar-foreground/6 dark:bg-sidebar-accent' : 'hover:bg-muted',
         )}
       >
         <Tooltip>
           <TooltipTrigger asChild>
             <Link
               to={`/space/${project.id}`}
-              aria-current={selected ? 'page' : undefined}
+              aria-current={onSpacePage ? 'page' : selected ? 'true' : undefined}
               onClick={(event) => {
                 if (!onSpacePage) return;
                 event.preventDefault();
@@ -885,7 +885,7 @@ function IntentRowWithTabs({
         item.key.startsWith('current-intent-') ? 'current-intent-outside-filter' : undefined
       }
     >
-      <SidebarIntentRow item={item} current={current} />
+      <SidebarIntentRow item={item} current={current} highlighted={current && !currentSection} />
       {current && (
         <IntentSectionTabs
           projectId={item.intentMeta.projectId}
@@ -901,9 +901,10 @@ interface SidebarIntentRowProps {
   item: IterationItem;
   /** The intent open in the main view. */
   current?: boolean;
+  highlighted?: boolean;
 }
 
-function SidebarIntentRow({ item, current = false }: SidebarIntentRowProps) {
+function SidebarIntentRow({ item, current = false, highlighted = false }: SidebarIntentRowProps) {
   const { projectId } = item.intentMeta;
   const titleRef = useRef<HTMLSpanElement>(null);
   const [fullTitle, setFullTitle] = useState<string | undefined>(undefined);
@@ -924,7 +925,7 @@ function SidebarIntentRow({ item, current = false }: SidebarIntentRowProps) {
       aria-current={current ? 'true' : undefined}
       className={cn(
         'flex items-start gap-2 px-3 py-1.5 rounded-md text-left w-full min-w-0 transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-sidebar-ring',
-        current ? 'bg-sidebar-accent' : 'hover:bg-sidebar-accent/50',
+        highlighted ? 'bg-sidebar-accent' : 'hover:bg-sidebar-accent/50',
       )}
     >
       <span className="flex-1 min-w-0">
@@ -1012,7 +1013,7 @@ function IntentSectionTabs({
           className={cn(
             'flex min-h-6 w-full items-center gap-2 rounded-md px-2.5 py-1 text-left text-2xs font-medium transition-colors',
             currentSection === key
-              ? 'bg-sidebar-accent/70 text-sidebar-foreground'
+              ? 'bg-sidebar-foreground/6 text-sidebar-foreground dark:bg-sidebar-accent'
               : 'text-sidebar-foreground/60 hover:bg-sidebar-accent/40 hover:text-sidebar-foreground/80',
           )}
         >
