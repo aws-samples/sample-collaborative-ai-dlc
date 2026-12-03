@@ -102,19 +102,25 @@ const withoutOsUpdates = (recipe) => {
 };
 
 // The Standard revision reuses the core image, so its image check is that
-// image's ECR scan. A missing or pending scan must not block the API.
-const coreScanFindings = async (ecrClient, core) => {
+// image's ECR scan. A missing or pending scan must not block the API. A scan
+// that cannot run is reported (`unavailable`) for the refresh, not stored:
+// a stored scan with no findings reads as passed.
+const readCoreScan = async (ecrClient, core) => {
   try {
     return await readImageScanFindings({
       ecrClient,
       imageUri: core.coreImageUri,
       imageDigest: core.coreImageDigest,
+      withUnavailable: true,
     });
   } catch (error) {
     logger.warn('Core image scan unavailable', { error });
     return null;
   }
 };
+const storedCoreScan = (scan) => (scan?.unavailable ? null : scan);
+const coreScanFindings = async (ecrClient, core) =>
+  storedCoreScan(await readCoreScan(ecrClient, core));
 
 const ensureSeeded = async (store, { ecrClient = ecr } = {}) => {
   const core = configuredCore();
@@ -493,13 +499,18 @@ export const createHandler = ({
     cloneOnLatestBase,
     createStandardPatchRevision,
     // The staged core update's revision with the scan read again, or null when
-    // none is staged.
+    // none is staged. `scanUnavailable` names the scan status when the core
+    // image scan cannot run, so the refresh can replace the update.
     rescanCoreUpdate: async () => {
       const core = configuredCore();
-      return store.stageCoreRevision({
+      const scan = await readCoreScan(ecrClient, core);
+      const revision = await store.stageCoreRevision({
         ...core,
-        coreScanFindings: await coreScanFindings(ecrClient, core),
+        coreScanFindings: storedCoreScan(scan),
       });
+      return revision
+        ? { revision, scanUnavailable: scan?.unavailable ? scan.status : null }
+        : null;
     },
     notify,
     logger,

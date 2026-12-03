@@ -248,8 +248,13 @@ export const newGatedFindings = (scan, baseline) => {
 };
 
 // A finished scan with no Critical or High finding: what a built revision
-// needs to reach READY without a security decision.
-const finishedScan = (scan) => Boolean(scan) && ['COMPLETE', 'ACTIVE'].includes(scan.status);
+// needs to reach READY without a security decision. An enhanced (ACTIVE)
+// scan is finished only once it has settled: until then ECR may hold none or
+// only some of its findings, which the scan gate (readGateScan) treats as
+// pending too.
+const finishedScan = (scan) =>
+  Boolean(scan) &&
+  (scan.status === 'COMPLETE' || (scan.status === 'ACTIVE' && scan.settled === true));
 const cleanScan = (scan) => {
   if (!finishedScan(scan) || scan.incomplete) return false;
   const counts = scan.severityCounts ?? {};
@@ -276,7 +281,9 @@ export const createRefresher = ({
   cloneOnLatestBase,
   createStandardPatchRevision,
   // Reads the core image scan again for a staged core update that has none
-  // yet; the service otherwise reads it only when it starts.
+  // yet; the service otherwise reads it only when it starts. Resolves to
+  // { revision, scanUnavailable } (the scan status when the scan cannot run),
+  // or null.
   rescanCoreUpdate = async () => null,
   // Publishes a notification event; resolves true when it was accepted.
   notify = async () => false,
@@ -284,10 +291,17 @@ export const createRefresher = ({
   now = () => new Date(),
   ids = randomUUID,
 }) => {
+  // Staged core updates whose image scan cannot run, as this tick's
+  // readPendingCoreScans read them. Such an update has no stored scan, so it
+  // is read again on every tick and this set follows the latest read.
+  let unscannableCoreUpdates = new Set();
   // Whether the refresh may replace the environment's current revision: its
   // published one, or a failed revision of the refresh's own. A refresh
   // revision waiting for review or a publish (a staged core update included)
   // is not replaced: Standard, or the environment, is busy until it is decided.
+  // The exception is a staged core update whose image scan cannot run, which
+  // is never decided: the patch run replaces it, as the scan gate fails a
+  // built revision in that state (image_scan_failed).
   const idle = async (environment) => {
     if (!environment?.currentRevisionId || environment.status === 'RETIRED') return false;
     if (environment.currentRevisionId === environment.publishedRevisionId) return true;
@@ -296,7 +310,12 @@ export const createRefresher = ({
       environment.currentRevisionId,
     );
     if (current?.createdBy !== REFRESH_ACTOR) return false;
-    return current.status === 'FAILED';
+    if (current.status === 'FAILED') return true;
+    return (
+      current.status === 'READY' &&
+      isCoreUpdate(current) &&
+      unscannableCoreUpdates.has(current.revisionId)
+    );
   };
 
   const build = async (environment, createRevision, run) => {
@@ -424,14 +443,19 @@ export const createRefresher = ({
   };
 
   // A staged core update can be staged before its image scan finishes. It is
-  // read again on each tick until it has finished, as a build waits in
-  // SCANNING; the service otherwise reads it only when it starts.
+  // read again on each tick until it has finished (an enhanced scan until it
+  // has settled), as a build waits in SCANNING; the service otherwise reads it
+  // only when it starts.
   const readPendingCoreScans = async () => {
+    const unscannable = new Set();
     for (const revision of await store.listRevisionsByStatus('READY')) {
       if (!isRefreshRevision(revision) || !isCoreUpdate(revision)) continue;
       if (finishedScan(revision.scanFindings)) continue;
       try {
-        await rescanCoreUpdate();
+        const result = await rescanCoreUpdate();
+        if (result?.scanUnavailable) {
+          unscannable.add(result.revision?.revisionId ?? revision.revisionId);
+        }
       } catch (error) {
         logger.warn('Managed environment refresh could not read the core image scan', {
           revisionId: revision.revisionId,
@@ -439,6 +463,7 @@ export const createRefresher = ({
         });
       }
     }
+    unscannableCoreUpdates = unscannable;
   };
 
   // A run record for a core update a deployment staged, as a scheduled run or

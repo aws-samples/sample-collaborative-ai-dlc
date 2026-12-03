@@ -1102,13 +1102,91 @@ describe('a core update a deployment staged', () => {
     rescanCoreUpdate.mockImplementationOnce(async () => {
       const updated = { ...revs.get('standard/core-2-bbbb'), scanFindings: scan([]) };
       revs.set('standard/core-2-bbbb', updated);
-      return updated;
+      return { revision: updated, scanUnavailable: null };
     });
     expect((await refresher.tick()).published).toEqual([
       expect.objectContaining({ revisionId: 'core-2-bbbb' }),
     ]);
     expect(rescanCoreUpdate).toHaveBeenCalledTimes(2);
     expect(store.publishRevision).toHaveBeenCalledTimes(1);
+  });
+
+  // An enhanced scan reports ACTIVE before all its findings reach ECR.
+  const unsettled = (findings) => ({
+    ...scan(findings),
+    status: 'ACTIVE',
+    incomplete: false,
+    settled: false,
+  });
+
+  it.each([
+    ['clean', []],
+    ['known-findings', [finding('CVE-1', 'openssl')]],
+  ])(
+    'is neither published nor accepted in the %s mode on an enhanced scan that has not settled',
+    async (publishMode, findings) => {
+      const rescanCoreUpdate = vi.fn(async () => null);
+      const { refresher, store, revs } = setup(
+        registry(unsettled(findings), publishMode),
+        undefined,
+        { rescanCoreUpdate },
+      );
+
+      const { published, held, accepted } = await refresher.tick();
+
+      expect(published).toEqual([]);
+      expect(held).toEqual([]);
+      expect(accepted).toEqual([]);
+      expect(store.publishRevision).not.toHaveBeenCalled();
+      expect(revs.get('standard/core-2-bbbb').status).toBe('READY');
+      // Read again until it has settled.
+      expect(rescanCoreUpdate).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('is published once its enhanced scan has settled clean', async () => {
+    const rescanCoreUpdate = vi.fn(async () => null);
+    const { refresher } = setup(registry({ ...unsettled([]), settled: true }), undefined, {
+      rescanCoreUpdate,
+    });
+
+    const { published } = await refresher.tick();
+
+    expect(published).toEqual([expect.objectContaining({ revisionId: 'core-2-bbbb' })]);
+    expect(rescanCoreUpdate).not.toHaveBeenCalled();
+  });
+
+  it('is replaced by the patch run when its image scan cannot run', async () => {
+    const rescanCoreUpdate = vi.fn(async () => ({ revision: null, scanUnavailable: 'FAILED' }));
+    const { refresher, store, createStandardPatchRevision } = setup(
+      registry(null, 'clean', { nextRunAt: DUE.nextRunAt }),
+      undefined,
+      { rescanCoreUpdate },
+    );
+
+    const { run, published, held } = await refresher.tick();
+
+    expect(published).toEqual([]);
+    expect(held).toEqual([]);
+    expect(store.publishRevision).not.toHaveBeenCalled();
+    expect(createStandardPatchRevision).toHaveBeenCalledTimes(1);
+    expect(run.started).toEqual([
+      expect.objectContaining({ environmentId: 'standard', reason: 'os-patch' }),
+    ]);
+  });
+
+  it('keeps Standard busy while its core update scan is only pending', async () => {
+    const rescanCoreUpdate = vi.fn(async () => ({ revision: null, scanUnavailable: null }));
+    const { refresher, createStandardPatchRevision } = setup(
+      registry(null, 'clean', { nextRunAt: DUE.nextRunAt }),
+      undefined,
+      { rescanCoreUpdate },
+    );
+
+    const { run } = await refresher.tick();
+
+    expect(createStandardPatchRevision).not.toHaveBeenCalled();
+    expect(run.skipped).toEqual([{ environmentId: 'standard', reason: 'busy' }]);
   });
 
   it('stays an administrator decision with the publish mode off', async () => {

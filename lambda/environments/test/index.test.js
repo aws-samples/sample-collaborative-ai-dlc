@@ -1465,6 +1465,68 @@ describe('scheduled refresh', () => {
     });
   });
 
+  it('patches Standard over a staged core update whose image scan cannot run', async () => {
+    const staged = {
+      environmentId: 'standard',
+      revisionId: 'core-1-cccccccccccc',
+      status: 'READY',
+      createdBy: 'platform',
+      reason: 'core-update',
+      scanFindings: null,
+    };
+    const patched = {
+      environmentId: 'standard',
+      revisionId: 'r-patch',
+      status: 'DRAFT',
+      reason: 'os-patch',
+      createdBy: 'platform',
+    };
+    const environment = { ...STANDARD_ENVIRONMENT, currentRevisionId: staged.revisionId };
+    const store = refreshStore({
+      getRefreshSettings: vi.fn().mockResolvedValue({
+        publishMode: 'clean',
+        patchStandard: true,
+        updatedAt: '2026-11-29T12:00:00.000Z',
+        nextRunAt: '2026-11-30T03:00:00.000Z',
+      }),
+      claimRefreshRun: vi.fn().mockResolvedValue({ pendingRun: null }),
+      recordRefreshRun: vi.fn(),
+      listRevisionsByStatus: vi.fn(async (status) => (status === 'READY' ? [staged] : [])),
+      getEnvironment: vi.fn().mockResolvedValue(environment),
+      getRevision: vi.fn(async (_id, revisionId) =>
+        revisionId === staged.revisionId ? staged : STANDARD_REVISION,
+      ),
+      listEnvironments: vi.fn().mockResolvedValue([environment]),
+      publishRevision: vi.fn(),
+      createRevision: vi.fn(async ({ recipe, flattenedRecipe }) => ({
+        ...patched,
+        recipe,
+        flattenedRecipe,
+      })),
+      updateRevision: vi.fn(async (_id, _revisionId, patch) => ({ ...patched, ...patch })),
+      updateEnvironment: vi.fn(async (_id, patch) => ({ ...environment, ...patch })),
+    });
+    store.stageCoreRevision.mockResolvedValue(staged);
+    const ecrClient = {
+      send: vi.fn().mockResolvedValue({
+        imageScanStatus: { status: 'UNSUPPORTED_IMAGE', description: 'unsupported' },
+      }),
+    };
+    const s3Client = { send: vi.fn().mockResolvedValue({}) };
+    const codebuildClient = { send: vi.fn().mockResolvedValue({ build: { id: 'b-1' } }) };
+    const handler = createHandler({ store, ecrClient, s3Client, codebuildClient });
+
+    const { run, published } = await handler({ action: 'refresh' });
+
+    expect(published).toEqual([]);
+    expect(store.publishRevision).not.toHaveBeenCalled();
+    expect(run.started).toEqual([expect.objectContaining({ environmentId: 'standard' })]);
+    // A scan that cannot run is not stored: the UI would show it as passed.
+    for (const [input] of store.stageCoreRevision.mock.calls) {
+      expect(input.coreScanFindings).toBeNull();
+    }
+  });
+
   it('reads the core scan again for a staged core update that has none', async () => {
     const staged = {
       environmentId: 'standard',
@@ -1525,6 +1587,7 @@ describe('scheduled refresh', () => {
       reason: 'core-update',
       scanFindings: {
         status: 'ACTIVE',
+        settled: true,
         severityCounts: { HIGH: 1 },
         findings: [{ id: 'CVE-7', packageName: 'curl', severity: 'HIGH' }],
         findingsTruncated: false,

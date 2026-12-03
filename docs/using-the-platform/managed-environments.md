@@ -999,7 +999,13 @@ runs on the core runtime and passed validation when it was staged; it is then
 published as the publish mode allows, or by an administrator. Once published,
 Standard's dependents are rebuilt as **Rebuild dependents** and their **Auto
 rebuild** allow. Until its scan has finished it stays `READY` and unpublished,
-and the refresh does not patch Standard. If a rescan changes the result, a
+and the refresh does not patch Standard; an enhanced scan counts as finished
+only five minutes after it completes, as for the scan gate, since its findings
+reach ECR some time after the scan reports `ACTIVE`. If its image scan cannot
+run (for example `FAILED` or `UNSUPPORTED_IMAGE`), it is never published by
+the refresh, and the next run with **Patch Standard** on replaces it with a
+patched revision built on the same core image, which has its own scan. If a
+rescan changes the result, a
 platform acceptance is withdrawn and the new scan is judged again: a scan that
 is not clean moves it back to review. An administrator's acceptance stands, as
 for a built revision. With the refresh disabled, it stays `READY`, an
