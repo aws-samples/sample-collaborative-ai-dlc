@@ -360,7 +360,8 @@ describe('nativePrepare', () => {
           if (subcommand === 'symbolic-ref')
             child.stdout.emit('data', 'refs/heads/aidlc/add-search\n');
           if (subcommand === 'for-each-ref') child.stdout.emit('data', `${COMMIT_A}\n`);
-          child.emit('close', subcommand === 'checkout' && rest.length === 1 ? 1 : 0);
+          // Switching to the branch fails until `checkout -b` makes it.
+          child.emit('close', subcommand === 'checkout' && !rest.includes('-b') ? 1 : 0);
         });
         return child;
       };
@@ -377,7 +378,7 @@ describe('nativePrepare', () => {
       expect(launches.map(({ git: command }) => command)).toEqual([
         ['clone', 'https://git.example.invalid/acme/api.git', checkout],
         ['remote', 'set-url', 'origin', 'https://git.example.invalid/acme/api.git'],
-        ['checkout', 'aidlc/add-search'],
+        ['checkout', '--end-of-options', 'aidlc/add-search'],
         ['checkout', '-b', 'aidlc/add-search', 'origin/develop'],
         ['symbolic-ref', '--quiet', 'HEAD'],
         ['for-each-ref', '--format=%(objectname)', 'refs/heads/aidlc/add-search'],
