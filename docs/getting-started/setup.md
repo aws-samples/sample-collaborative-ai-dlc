@@ -728,10 +728,22 @@ By default, the installer stores these files in your home directory (`~`):
 
 - **Downloaded releases:** `~/.local/share/collaborative-ai-dlc/releases/`, with a separate folder for each fixed release version.
 - **Terraform settings:** `~/.config/collaborative-ai-dlc/terraform/environments/`, reused across updates.
+- **Terraform providers:** `~/.local/share/collaborative-ai-dlc/terraform-plugin-cache/`, shared by the release folders so an update does not download them again.
 
 The installer keeps a `current` shortcut to the last successfully installed release. It changes that shortcut only after the AWS infrastructure, administrator setup, and frontend deployment all succeed. If an update fails, the shortcut still points to the previous release; AWS changes already applied are not automatically rolled back.
 
 If you have set the environment variables `XDG_DATA_HOME` or `XDG_CONFIG_HOME`, they replace `~/.local/share` or `~/.config`, respectively, in these paths. Otherwise, use the default paths shown here.
+
+Set `TF_PLUGIN_CACHE_DIR` to keep the Terraform providers in another directory. Do not share that directory with Terraform runs that happen at the same time. The installer does not remove old provider versions from it.
+
+The deployed release folder links its providers from this cache. After you delete the cache, the installer cannot read that folder's Terraform outputs. Before the next installer command, initialize the folder again with the AWS credentials of the installation (leave out `AWS_PROFILE` when the installation uses the default credentials, and use your own directory if you set `TF_PLUGIN_CACHE_DIR`):
+
+```bash
+data="${XDG_DATA_HOME:-$HOME/.local/share}/collaborative-ai-dlc"
+mkdir -p "$data/terraform-plugin-cache"
+AWS_PROFILE=<aws-profile> TF_PLUGIN_CACHE_DIR="$data/terraform-plugin-cache" \
+  terraform -chdir="$(readlink "$data/current")/terraform" init
+```
 
 ### Update a manual installation
 
