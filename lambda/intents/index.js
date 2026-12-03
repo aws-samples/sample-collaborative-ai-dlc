@@ -35,7 +35,7 @@ import {
   BedrockAgentCoreClient,
   InvokeAgentRuntimeCommand,
 } from '@aws-sdk/client-bedrock-agentcore';
-import { requirePlatformAdmin } from '../shared/authz.js';
+import { isPlatformAdmin, requirePlatformAdmin } from '../shared/authz.js';
 import { COMPOSE_GRANT_TTL_SECONDS } from '../shared/gateway-grant.js';
 import { gatewayGrantIssuerFromEnv } from '../shared/gateway-grant-issuer.js';
 import { GatewayGrantRetirementError } from '../shared/gateway-grant-retirement.js';
@@ -86,7 +86,12 @@ import { logSafeEventIfEnabled } from '../shared/safe-event-logger.js';
 import { projectTrackersFoldStep, mapBinding } from '../shared/trackers.js';
 import { fetchMembershipRole } from '../shared/space-membership.js';
 import { parseStageDocument, signRealtimeToken } from '../shared/realtime-token.js';
-import { parseCliModels, mergeCliModels } from '../shared/cli-models.js';
+import {
+  parseCliModels,
+  mergeCliModels,
+  patchCliModels,
+  describeCliModelsChange,
+} from '../shared/cli-models.js';
 import { parseTierModels, mergeTierModels } from '../shared/tier-models.js';
 import { validateMcpServers, validateMcpServersJson } from '../shared/mcp-validator.js';
 import {
@@ -109,6 +114,13 @@ import {
 import { mayActOnStages } from '../shared/intent-stage-permissions.js';
 import { createIntentMethodologyLoader } from '../shared/intent-methodology.js';
 import { effectiveStageSkipping, normalizeSkipStageIds } from '../shared/stage-skip.js';
+import {
+  NATIVE_ENGINE,
+  isNativeExecution,
+  nativeUnsupportedInputError,
+  normalizeEngine,
+  readNativeExecution,
+} from '../shared/native-execution.js';
 import {
   describeAidlcSettingsChange,
   normalizeAidlcSettings,
@@ -197,7 +209,12 @@ import { captureSandboxSettings, readSandboxSettings } from '../shared/sandbox-s
 import { SYSTEM_TENANT } from '../shared/tenant.js';
 import { fetchKnowledgeGraph } from './knowledge-graph.js';
 import { buildIntentAudit } from './audit.js';
-import { buildArtifactImpact, editBlockReason, activeQuorumEdit } from './impact.js';
+import {
+  buildArtifactImpact,
+  editBlockReason,
+  activeQuorumEdit,
+  isExecutionActive,
+} from './impact.js';
 import {
   createNativeExport,
   EXPORT_MISCONFIGURED,
@@ -1580,6 +1597,10 @@ const mapIntent = (meta) => ({
   prompt: meta.prompt ?? null,
   draftRevision: meta.draftRevision ?? 0,
   status: meta.status,
+  // Only a native intent carries `engine` and `primaryRepo`. OMITTED, not
+  // nulled, for a platform intent, so its DTO stays byte-identical.
+  ...(meta.engine ? { engine: meta.engine } : {}),
+  ...(meta.primaryRepo ? { primaryRepo: meta.primaryRepo } : {}),
   branch: meta.branch ?? null,
   baseBranch: meta.baseBranch ?? null,
   baseBranches: meta.baseBranches ?? null,
@@ -1606,8 +1627,15 @@ const mapIntent = (meta) => ({
   failure: mapExecutionFailure(meta),
   rewindFromStageId: meta.rewindFromStageId ?? null,
   // Set only while a recorded gate answer still needs its durable callback
-  // completed — the frontend renders the Resume run action off this.
-  resumeRequired: meta.resumeRequired ?? null,
+  // completed — the frontend renders the Resume run action off this. The
+  // callback id is run-control authority (whoever holds it can complete or fail
+  // the parked run), so it stays in META and is never part of the DTO.
+  resumeRequired: meta.resumeRequired
+    ? {
+        humanTaskId: meta.resumeRequired.humanTaskId ?? null,
+        answeredAt: meta.resumeRequired.answeredAt ?? null,
+      }
+    : null,
   agentCli: meta.agentCli ?? null,
   credentialSource: meta.credentialBinding?.source ?? null,
   credentialConnection:
@@ -2021,6 +2049,60 @@ const mayActOnGate = async ({ meta, intentId, gate, userId, role, action }) => {
     stageIds = [stage?.stageId];
   }
   return mayActOnStages({ ddb, s3, meta, stageIds, userId, action, membershipRole: role });
+};
+
+// A restart retires the run and resets its stages: it must not happen under an
+// open Quorum edit session (the session would stay attached to a run that no
+// longer exists) nor while a stage is executing. Same answer, same codes, as
+// the document edit routes.
+const restartEditBlocked = async (intentId, meta, response) => {
+  const reason = editBlockReason({ meta, quorumEdits: await store.listQuorumEdits(intentId) });
+  if (!reason) return null;
+  return response(409, {
+    error:
+      reason === 'execution_active'
+        ? `Intent is ${meta.status} — wait for the stage to park or finish`
+        : 'A Quorum edit is in progress for this intent — wait for it to finish (or reject its plan) first',
+    code: reason,
+  });
+};
+
+// A restart (rewind, recompose) retires the parked run: it supersedes every
+// pending gate and discards the work in flight, besides resetting the stages it
+// names. With stage roles enforced the caller must therefore be allowed to
+// decide every stage it destroys, not only the stage it names: the stages
+// being reset or reshaped (`stageIds`), the stages the run is executing or
+// parked on, and the stage behind each pending gate. Records are read
+// consistently so a gate raised a moment ago is not missed. When none of
+// these names a stage, `fallbackStageIds` (resolved lazily) is checked
+// instead, so the caller still needs a decision on some stage.
+const requireRestartStageDecisions = async ({
+  event,
+  meta,
+  intentId,
+  role,
+  stageIds = [],
+  fallbackStageIds,
+  gatesOnly = false,
+}) => {
+  const records = await store.getExecutionRecords(intentId, {
+    includeOutputs: false,
+    consistentRead: true,
+  });
+  if (!gatesOnly) {
+    const live = (records.stages ?? [])
+      .filter((row) => ['RUNNING', 'WAITING_FOR_HUMAN'].includes(row.state))
+      .map((row) => row.stageId);
+    let ids = [...new Set([...stageIds, ...live, meta.currentStage])].filter(Boolean);
+    if (!ids.length && fallbackStageIds) ids = (await fallbackStageIds()).filter(Boolean);
+    await requireStageIds(event, meta, ids);
+  }
+  const userId = getResponder(event).sub;
+  for (const gate of records.humanTasks ?? []) {
+    if (gate.status !== 'pending') continue;
+    if (!(await mayActOnGate({ meta, intentId, gate, userId, role, action: 'decide' })))
+      throw stageForbidden();
+  }
 };
 
 // Internal Yjs invocation: the service supplies the verified subject, token scope and room name.
@@ -3142,7 +3224,7 @@ const handleQuorumEditDecision = async ({
   if (!decision) {
     return response(400, { error: 'decision must be "approve" or "reject"' });
   }
-  const meta = await store.getExecution(intentId);
+  const meta = await store.getExecution(intentId, { consistentRead: true });
   if (!meta || meta.projectId !== projectId) {
     return response(404, { error: 'Intent not found' });
   }
@@ -3150,6 +3232,15 @@ const handleQuorumEditDecision = async ({
   if (!edit) return response(404, { error: 'Quorum edit not found' });
   if (edit.state !== 'AWAITING_APPROVAL' || !edit.callbackId) {
     return response(409, { error: `Quorum edit is ${edit.state}, not awaiting approval` });
+  }
+  // Applying the plan rewrites documents: never underneath a stage that is
+  // executing (the document PUT is refused then too). Rejecting stays allowed
+  // so an edit left open by an older relaunch can always be closed.
+  if (decision === 'approve' && isExecutionActive(meta)) {
+    return response(409, {
+      error: `Intent is ${meta.status} — wait for the stage to park before approving the edit`,
+      code: 'execution_active',
+    });
   }
   const responder = getResponder(event);
   // Only plan items can be approved — a fabricated id is dropped, never
@@ -3727,6 +3818,15 @@ const handleStartIntent = async ({ event, body, projectId, intentId, sub, g, res
   }
   const validationDenied = validationIntentDenied(event, meta, response);
   if (validationDenied) return validationDenied;
+  // A native intent has no run loop yet, and the launch below would hand it to
+  // the platform's stage engine. Refused whatever the flag says, until the
+  // native orchestrator loop exists (docs/development/native-execution-plan.md).
+  if (isNativeExecution(meta)) {
+    return response(409, {
+      error: 'Starting a native intent is not available yet',
+      code: 'native_start_unavailable',
+    });
+  }
   // Startable states: a fresh DRAFT, a FAILED run the user wants to retry, or
   // a CREATED run whose hand-off never reached a live orchestrator (stranded —
   // see the rollback below). init-ws is idempotent in the runtime, so a restart
@@ -3975,22 +4075,37 @@ const handleCancelIntent = async ({ event, projectId, intentId, response, role }
   if (!CANCELLABLE.has(meta.status)) {
     return response(409, { error: `Intent is ${meta.status}, cannot cancel` });
   }
-  if (role !== 'owner' && (await enforceStageRoles(projectId))) {
-    const records = await store.getExecutionRecords(intentId, {
-      includeOutputs: false,
-      consistentRead: true,
+  // An open Quorum edit belongs to the member who asked for it. Others wait
+  // for it to finish; its owner, a space owner and a platform admin can still
+  // stop the run (a CREATED run must stay cancellable, so only the edit lock
+  // applies, not the execution lock).
+  const cancelBlockingEdit = activeQuorumEdit(await store.listQuorumEdits(intentId));
+  if (
+    cancelBlockingEdit &&
+    cancelBlockingEdit.requestedBy !== getResponder(event).sub &&
+    role !== 'owner' &&
+    !isPlatformAdmin(event)
+  ) {
+    return response(409, {
+      error: 'A Quorum edit is in progress for this intent — wait for it to finish first',
+      code: 'quorum_edit_active',
     });
-    const active = records.stages.filter((r) => ['RUNNING', 'WAITING_FOR_HUMAN'].includes(r.state));
-    let ids = active.map((r) => r.stageId);
-    if (!ids.length)
-      ids = [
-        meta.currentStage ??
-          (await intentMethodology.loadPlan(meta)).plan?.stages.find(
-            (stage) => !stage.permissions?.automatic,
-          )?.stageId,
-      ];
-    await requireStageIds(event, meta, ids);
   }
+  // Cancel supersedes every pending gate, like a restart: the same fence
+  // applies. A run that names no stage at all still needs a decision on its
+  // first non-automatic stage.
+  if (role !== 'owner' && (await enforceStageRoles(projectId)))
+    await requireRestartStageDecisions({
+      event,
+      meta,
+      intentId,
+      role,
+      fallbackStageIds: async () => [
+        (await intentMethodology.loadPlan(meta)).plan?.stages.find(
+          (stage) => !stage.permissions?.automatic,
+        )?.stageId,
+      ],
+    });
   const responder = getResponder(event);
   const retirementRefused = await retireExecutionGrantsOrRefuse(intentId, 'cancelled', response, {
     ifOrchestratorRunId: meta.orchestratorRunId ?? null,
@@ -4294,6 +4409,16 @@ const handleComposeIntent = async ({ event, body, projectId, intentId, sub, resp
   const meta = await store.getExecution(intentId);
   if (!meta || meta.projectId !== projectId) {
     return response(404, { error: 'Intent not found' });
+  }
+  // A native intent has no stage plan, and a proposal could not be applied to
+  // it: `scope` and `composedGrid` are refused on a native draft. Refused here,
+  // whatever the flag says, so that no mode of this route reaches the composer
+  // and spends a model call (docs/development/native-execution-plan.md).
+  if (isNativeExecution(meta)) {
+    return response(409, {
+      error: 'Composing a workflow is not supported for a native intent',
+      code: 'not_supported_for_native',
+    });
   }
   const data = body ? JSON.parse(body) : {};
   const reportKey = typeof data.reportKey === 'string' && data.reportKey ? data.reportKey : null;
@@ -4618,6 +4743,20 @@ const handleUpdateIntent = async ({ event, body, projectId, intentId, response }
     return response(404, { error: 'Intent not found' });
   }
   const data = body ? JSON.parse(body) : {};
+  // The engine is fixed when the intent is created. Refused by name rather
+  // than ignored, so a caller never believes it switched engines.
+  if (data.engine !== undefined) {
+    return response(400, {
+      error: 'engine cannot be changed after creation',
+      code: 'engine_immutable',
+    });
+  }
+  // A native draft has no stage plan to select, so the plan inputs are refused
+  // before any of them reaches the plan resolution below.
+  if (isNativeExecution(meta)) {
+    const unsupported = nativeUnsupportedInputError(data);
+    if (unsupported) return response(400, unsupported);
+  }
   // The body's conversation language as a raw tag (#784). The object form is a
   // reopened draft echoing a stored value; it is accepted ONLY with a string
   // tag, so a malformed object cannot masquerade as an explicit clear — it
@@ -4644,10 +4783,15 @@ const handleUpdateIntent = async ({ event, body, projectId, intentId, response }
   // language. A stale row that already shows the requested tag would otherwise
   // drop a real change: the draft revision is read consistently elsewhere, so
   // the CAS below does not catch a stale language value.
+  //
+  // A native draft's model change is merged into the stored per-CLI map and
+  // diffed against it, so it needs that pre-image for the same reason.
+  const cliModelsRequested = isNativeExecution(meta) && data.cliModels !== undefined;
   if (
     data.aidlcSettings !== undefined ||
     meta.aidlcSettings ||
-    data.conversationLanguage !== undefined
+    data.conversationLanguage !== undefined ||
+    cliModelsRequested
   ) {
     meta = (await store.getExecution(intentId, { consistentRead: true })) ?? meta;
   }
@@ -4750,6 +4894,21 @@ const handleUpdateIntent = async ({ event, body, projectId, intentId, response }
         (meta.conversationLanguage?.tag ?? null) !== (normalized.value?.tag ?? null);
       if (conversationLanguageChanged) patch.conversationLanguage = normalized.value; // null clears
     }
+  }
+  // The model a native draft runs a CLI with. A native intent has no stage plan
+  // whose agents could name a model, so the member picks it on the draft. The
+  // change lands on the per-CLI snapshot the draft took from the space, which
+  // is where a run reads its model from: a model id sets that CLI's model, null
+  // removes it, and a CLI the body does not name keeps its value. A platform
+  // draft does not read the field, as before.
+  let cliModelsChanged = false;
+  if (cliModelsRequested) {
+    const next = patchCliModels(meta.cliModels, data.cliModels);
+    if (!next.valid) {
+      return response(400, { error: 'Invalid cliModels configuration', issues: next.issues });
+    }
+    cliModelsChanged = next.changed;
+    if (cliModelsChanged) patch.cliModels = next.value;
   }
   // Per-intent AI-DLC settings travel with the selection they belong to, in
   // this one body, under this one CAS — which is what makes them
@@ -4973,6 +5132,22 @@ const handleUpdateIntent = async ({ event, body, projectId, intentId, response }
           summary,
         })
         .catch((err) => logger.error('Conversation language event append failed', err));
+    }
+  }
+  if (cliModelsChanged) {
+    const editor = getResponder(event);
+    for (const summary of describeCliModelsChange({
+      previous: meta.cliModels ?? null,
+      next: patch.cliModels,
+    })) {
+      await store
+        .appendEvent({
+          executionId: intentId,
+          type: 'v2.intent.settings.changed',
+          actor: editor.displayName || editor.sub,
+          summary,
+        })
+        .catch((err) => logger.error('CLI model event append failed', err));
     }
   }
   return response(200, {
@@ -5873,6 +6048,8 @@ const handleRewindIntent = async ({ event, body, projectId, intentId, g, respons
       error: `Intent is ${meta.status}, cannot rewind — wait for the stage to park or finish`,
     });
   }
+  const rewindBlocked = await restartEditBlocked(intentId, meta, response);
+  if (rewindBlocked) return rewindBlocked;
   // Resolve the pinned plan to find the rewind point + the downstream set.
   // The intent's skip overlay rides along — EXCEPT the rewind target
   // itself: rewinding TO a stage that was deselected at create UN-skips it
@@ -5960,9 +6137,19 @@ const handleRewindIntent = async ({ event, body, projectId, intentId, g, respons
     (
       await store.getExecutionRecords(intentId, { includeOutputs: false, consistentRead: true })
     ).stages.some((stage) => stage.stageId === requestedFromStageId && stage.state === 'FAILED');
-  if (!recoveryRetry && role !== 'owner' && (await enforceStageRoles(projectId)))
-    await requireStageIds(event, meta, [fromStageId]);
   const resetStages = stages.slice(idx);
+  // The recovery retry skips the stage fence but not the pending gates: the
+  // relaunch supersedes them, so another role's open question still needs
+  // its decider.
+  if (role !== 'owner' && (await enforceStageRoles(projectId)))
+    await requireRestartStageDecisions({
+      event,
+      meta,
+      intentId,
+      role,
+      stageIds: resetStages.map((stage) => stage.stageId),
+      gatesOnly: recoveryRetry,
+    });
   // Per-unit instance expansion (docs/v2-parallel.md WP4): a `forEach:
   // unit-of-work` stage has one STAGE row (and one artifact provenance id)
   // PER UNIT — a rewind must reset every lane's instance, and the touched
@@ -6278,6 +6465,8 @@ const handleRecomposeIntent = async ({ event, body, projectId, intentId, g, resp
       error: `Intent is ${meta.status}, cannot recompose — wait for the run to park or fail`,
     });
   }
+  const recomposeBlocked = await restartEditBlocked(intentId, meta, response);
+  if (recomposeBlocked) return recomposeBlocked;
   if (meta.constructionAutonomyMode === 'autonomous') {
     return response(409, {
       error:
@@ -6384,8 +6573,29 @@ const handleRecomposeIntent = async ({ event, body, projectId, intentId, g, resp
       error: 'Nothing left to run under the recomposed grid — every remaining stage is done',
     });
   }
+  // The stages whose membership the new grid changes, the relaunch point, and
+  // (inside the helper) everything the run is executing or parked on.
+  const currentPlanResult = await intentMethodology.loadPlan(meta);
+  if (!currentPlanResult.valid || !currentPlanResult.plan) {
+    return response(409, {
+      error: 'Execution plan cannot be resolved',
+      errors: currentPlanResult.errors,
+    });
+  }
+  const newPlanIds = new Set(newPlan.stages.map((stage) => stage.stageId));
+  const currentPlanIds = new Set(currentPlanResult.plan.stages.map((stage) => stage.stageId));
+  const reshapedStageIds = [
+    ...[...currentPlanIds].filter((id) => !newPlanIds.has(id)),
+    ...[...newPlanIds].filter((id) => !currentPlanIds.has(id)),
+  ];
   if (role !== 'owner' && (await enforceStageRoles(projectId)))
-    await requireStageIds(event, meta, [fromStage.stageId]);
+    await requireRestartStageDecisions({
+      event,
+      meta,
+      intentId,
+      role,
+      stageIds: [fromStage.stageId, ...reshapedStageIds],
+    });
   const responder = getResponder(event);
   const sourceControlBlocked = await sourceControlLaunchGuard(meta, response);
   if (sourceControlBlocked) return sourceControlBlocked;
@@ -7047,9 +7257,198 @@ const resolveIntentRelease = async ({ requestedReleaseId, forAdminTest }) => {
   }
 };
 
+// Branch of a new intent: the caller's override wins; otherwise a readable
+// slug from the title/prompt, de-duplicated against the project's existing
+// intents (best-effort — the listing is capped, and a stale duplicate only
+// means two intents share a branch name candidate, not data corruption).
+const resolveNewIntentBranch = async ({ data, projectId, intentId }) => {
+  if (data.branch) return data.branch;
+  const existing = await store.listProjectExecutions({ projectId, limit: 1000 });
+  const taken = new Set(existing.map((m) => m.branch).filter(Boolean));
+  return branchForIntent({ title: data.title, prompt: data.prompt, intentId, taken });
+};
+
+// The environment snapshot a new intent keeps for its whole lifetime. Returns
+// `{ environment }`, or `{ error }` (a 409 body) when the space's environment
+// cannot be resolved.
+const resolveNewIntentEnvironment = async (cfg) => {
+  try {
+    return {
+      environment: await resolveEnvironmentSnapshot({
+        ddb,
+        tableName: process.env.ENVIRONMENT_REGISTRY_TABLE,
+        environmentId: cfg.environmentId,
+        fallback: {
+          revisionId: `core-${process.env.CORE_RUNTIME_VERSION || '1'}`,
+          runtimeArn: AGENTCORE_RUNTIME_ARN(),
+          runtimeVersion: process.env.CORE_RUNTIME_VERSION || '1',
+          imageDigest: process.env.CORE_IMAGE_DIGEST || null,
+          compatibilityVersion: process.env.RUNTIME_COMPATIBILITY_VERSION || '1',
+          verification: { status: 'PASSED', source: 'core-runtime' },
+        },
+      }),
+    };
+  } catch (error) {
+    if (isEnvironmentResolutionError(error)) {
+      return { error: { error: error.message, code: error.code } };
+    }
+    throw error;
+  }
+};
+
+// The PR strategy a new intent keeps: the space's override over the platform
+// default. Returns `{ prStrategy }`, or `{ error }` (a 409 body) when one of the
+// space's providers cannot honour it, so the refusal comes before the execution
+// exists rather than at its first unit delivery.
+const resolveNewIntentPrStrategy = async (cfg) => {
+  const prStrategy = effectivePrStrategy(await fetchPlatformPrStrategy(), cfg.prStrategy);
+  try {
+    assertPrStrategySupported(
+      prStrategy,
+      (cfg.repos ?? []).map((repo) => sharedRepoProvider(repo, cfg.gitProvider, cfg.repoProviders)),
+    );
+  } catch (error) {
+    if (error.code !== 'PR_STRATEGY_UNSUPPORTED') throw error;
+    return { error: { error: error.message, code: error.code } };
+  }
+  return { prStrategy };
+};
+
+// The repositories of a native draft: every repository of the space, with the
+// member's primary one first. The primary repository holds AI-DLC's framework
+// files and records, so a space without a repository cannot hold a native
+// intent, and a space with several needs the member's pick.
+const resolveNativeRepositories = (requestedPrimary, spaceRepos) => {
+  const repos = spaceRepos ?? [];
+  if (repos.length === 0) {
+    return {
+      error: {
+        error: 'A native intent needs a repository — add one to the space first',
+        code: 'native_repository_required',
+      },
+    };
+  }
+  if (requestedPrimary === undefined || requestedPrimary === null) {
+    if (repos.length > 1) {
+      return {
+        error: {
+          error: 'primaryRepo is required when the space has several repositories',
+          code: 'primary_repo_required',
+          repos,
+        },
+      };
+    }
+    return { primaryRepo: repos[0], repos };
+  }
+  if (!repos.includes(requestedPrimary)) {
+    return {
+      error: {
+        error: 'primaryRepo must be one of the repositories of this space',
+        code: 'primary_repo_invalid',
+        repos,
+      },
+    };
+  }
+  return {
+    primaryRepo: requestedPrimary,
+    repos: [requestedPrimary, ...repos.filter((repo) => repo !== requestedPrimary)],
+  };
+};
+
+// Create a native DRAFT (`engine: "native"`, shared/native-execution.js). It
+// has no workflow, scope, release or stage plan: AI-DLC itself decides what
+// runs. Everything else a platform draft snapshots from the space is
+// snapshotted here too, so later space edits do not retarget the intent.
+const handleCreateNativeIntent = async ({ data, projectId, sub, g, response }) => {
+  // The flag is checked before the request is looked at any further, so a
+  // deployment with native execution off answers every native create the same
+  // way and writes nothing.
+  const nativeExecution = await readNativeExecution(ssm, AGENT_SETTINGS_SSM_PREFIX(), {
+    onError: (error) =>
+      logger.warn('native-execution flag could not be read; treating it as disabled', {
+        error: error?.name,
+      }),
+  });
+  if (nativeExecution !== 'enabled') {
+    return response(409, {
+      error: 'Native execution is disabled',
+      code: 'native_execution_disabled',
+    });
+  }
+  const unsupported = nativeUnsupportedInputError(data);
+  if (unsupported) return response(400, unsupported);
+  if (!data.title && !data.prompt) {
+    return response(400, { error: 'title or prompt is required' });
+  }
+  const cfg = await fetchProjectConfig(g, projectId);
+  if (!cfg) {
+    return response(400, { error: 'Project is not a v2 project' });
+  }
+  const repositories = resolveNativeRepositories(data.primaryRepo, cfg.repos);
+  if (repositories.error) return response(400, repositories.error);
+  const { value: baseBranches, error: baseBranchesError } = validateBaseBranches(
+    data.baseBranches,
+    repositories.repos,
+  );
+  if (baseBranchesError) {
+    return response(400, { error: baseBranchesError });
+  }
+  const source = normalizeSource(data.source, cfg.trackers);
+  const newIntentId = randomUUID();
+  const branch = await resolveNewIntentBranch({ data, projectId, intentId: newIntentId });
+  const resolvedEnvironment = await resolveNewIntentEnvironment(cfg);
+  if (resolvedEnvironment.error) return response(409, resolvedEnvironment.error);
+  // A native intent delivers by this strategy as a platform intent does, so
+  // it is refused here on the same terms.
+  const resolvedPrStrategy = await resolveNewIntentPrStrategy(cfg);
+  if (resolvedPrStrategy.error) return response(409, resolvedPrStrategy.error);
+  const meta = await store.createExecution({
+    executionId: newIntentId,
+    projectId,
+    intentId: newIntentId,
+    status: 'DRAFT',
+    engine: NATIVE_ENGINE,
+    workflowId: null,
+    workflowVersion: null,
+    startedBy: sub,
+    title: data.title || null,
+    prompt: data.prompt || null,
+    branch,
+    baseBranch: data.baseBranch || cfg.baseBranch,
+    baseBranches,
+    repos: repositories.repos,
+    repoProviders: cfg.repoProviders,
+    primaryRepo: repositories.primaryRepo,
+    gitProvider: cfg.gitProvider,
+    cliModels: cfg.cliModels,
+    tierModels: cfg.tierModels,
+    mcpServersByTier: cfg.mcpServersByTier,
+    customRules: cfg.customRules,
+    conversationLanguage: cfg.conversationLanguage,
+    environment: resolvedEnvironment.environment,
+    deriveEnrichment: await fetchDeriveEnrichment(),
+    parkReleaseSeconds: cfg.parkReleaseSeconds,
+    maxParallelUnits: cfg.maxParallelUnits,
+    prStrategy: resolvedPrStrategy.prStrategy,
+    laneSyncPolicy: effectiveLaneSyncPolicy(
+      await fetchPlatformLaneSyncPolicy(),
+      cfg.laneSyncPolicy,
+    ),
+    source,
+  });
+  return response(201, mapIntent(meta));
+};
+
 const handleCreateIntent = async ({ event, body, projectId, sub, g, response, role }) => {
   // Create a DRAFT intent (no Neptune anchor yet — init-ws makes it at Start).
   const data = body ? JSON.parse(body) : {};
+  // A request without `engine` is a platform intent and runs the code below
+  // exactly as before native execution existed.
+  const engine = normalizeEngine(data.engine);
+  if (engine.error) return response(400, engine.error);
+  if (engine.value === NATIVE_ENGINE) {
+    return handleCreateNativeIntent({ data, projectId, sub, g, response });
+  }
   const releaseTest = validateAdminReleaseTest(event, data);
   if (releaseTest.error) return response(releaseTest.error.status, releaseTest.error.body);
   const methodologyReleaseTest = releaseTest.enabled;
@@ -7635,54 +8034,13 @@ const handleCreateIntent = async ({ event, body, projectId, sub, g, response, ro
   // issue, record which one. The imported text rides in `prompt`; this is
   // only the back-link. Validated against the project's actual bindings.
   const source = normalizeSource(data.source, cfg.trackers);
-  // Branch: caller override wins; otherwise derive a readable slug from
-  // the title/prompt, de-duplicated against the project's existing intents
-  // (best-effort — the listing is capped, and a stale duplicate only means
-  // two intents share a branch name candidate, not data corruption).
-  let branch = data.branch || null;
-  if (!branch) {
-    const existing = await store.listProjectExecutions({ projectId, limit: 1000 });
-    const taken = new Set(existing.map((m) => m.branch).filter(Boolean));
-    branch = branchForIntent({
-      title: data.title,
-      prompt: data.prompt,
-      intentId: newIntentId,
-      taken,
-    });
-  }
-  let environment;
-  try {
-    environment = await resolveEnvironmentSnapshot({
-      ddb,
-      tableName: process.env.ENVIRONMENT_REGISTRY_TABLE,
-      environmentId: cfg.environmentId,
-      fallback: {
-        revisionId: `core-${process.env.CORE_RUNTIME_VERSION || '1'}`,
-        runtimeArn: AGENTCORE_RUNTIME_ARN(),
-        runtimeVersion: process.env.CORE_RUNTIME_VERSION || '1',
-        imageDigest: process.env.CORE_IMAGE_DIGEST || null,
-        compatibilityVersion: process.env.RUNTIME_COMPATIBILITY_VERSION || '1',
-        verification: { status: 'PASSED', source: 'core-runtime' },
-      },
-    });
-  } catch (error) {
-    if (isEnvironmentResolutionError(error)) {
-      return response(409, { error: error.message, code: error.code });
-    }
-    throw error;
-  }
-  // Refuse a strategy the space's providers cannot honour now, before the
-  // execution exists, rather than failing its first unit lane later.
-  const prStrategy = effectivePrStrategy(await fetchPlatformPrStrategy(), cfg.prStrategy);
-  try {
-    assertPrStrategySupported(
-      prStrategy,
-      (cfg.repos ?? []).map((repo) => sharedRepoProvider(repo, cfg.gitProvider, cfg.repoProviders)),
-    );
-  } catch (error) {
-    if (error.code !== 'PR_STRATEGY_UNSUPPORTED') throw error;
-    return response(409, { error: error.message, code: error.code });
-  }
+  const branch = await resolveNewIntentBranch({ data, projectId, intentId: newIntentId });
+  const resolvedEnvironment = await resolveNewIntentEnvironment(cfg);
+  if (resolvedEnvironment.error) return response(409, resolvedEnvironment.error);
+  const { environment } = resolvedEnvironment;
+  const resolvedPrStrategy = await resolveNewIntentPrStrategy(cfg);
+  if (resolvedPrStrategy.error) return response(409, resolvedPrStrategy.error);
+  const { prStrategy } = resolvedPrStrategy;
   // Refuse the grant the resolved methodology cannot honour, before the
   // execution exists. An unpinned intent, or a release whose closure ships no
   // construction protocol, has no authored autonomy to reproduce — accepting

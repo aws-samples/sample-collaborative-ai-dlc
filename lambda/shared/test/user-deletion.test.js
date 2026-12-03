@@ -221,7 +221,7 @@ describe('admin account deletion', () => {
       claimValues: ['Developers'],
     });
     mock.on(AdminDeleteUserCommand).callsFake(async () => {
-      expect(await store.scanUserAccess('target')).toEqual([]);
+      expect(await store.scanUserAccess('target', { includeRequests: true })).toEqual([]);
       expect(invalidation.trackers).toHaveBeenCalledTimes(2);
       expect(invalidation.sourceControl).toHaveBeenCalledTimes(2);
       return {};
@@ -245,6 +245,46 @@ describe('admin account deletion', () => {
     expect(
       await store.backfillSsoClaims({ subject: 'target', providerName: 'Entra', claimValues: [] }),
     ).toBe(false);
+  });
+
+  it('removes pending access requests with the account, and refuses new ones', async () => {
+    await add('a', 'target', 'member');
+    await add('b', 'owner-b');
+    await add('c', 'owner-c');
+    const ask = (spaceId, requesterId) =>
+      store.createRequest({ spaceId, requesterId, email: `${requesterId}@x`, message: 'Hi' });
+    await ask('b', 'target');
+    await ask('c', 'target');
+    await ask('b', 'other');
+    mock.on(AdminDeleteUserCommand).callsFake(async () => {
+      expect(await store.getRequest('b', 'target')).toBeNull();
+      return {};
+    });
+    expect(await deleteUser()).toEqual({ membershipsRemoved: 1, ownerlessSpaces: [] });
+    expect(await store.getRequest('c', 'target')).toBeNull();
+    expect(await store.getRequest('b', 'other')).not.toBeNull();
+    expect(logger.info).toHaveBeenCalledWith('User access requests removed', {
+      userId: 'target',
+      requestsRemoved: 2,
+    });
+    // A request written after deletion began would escape its scan.
+    await expect(ask('c', 'target')).rejects.toMatchObject({
+      statusCode: 409,
+      message: 'This account is being deleted',
+    });
+    await expect(deleteUser()).resolves.toEqual({ membershipsRemoved: 0, ownerlessSpaces: [] });
+  });
+
+  it('keeps pending access requests when deletion is refused', async () => {
+    await add('a', 'target');
+    await add('b', 'owner-b');
+    await store.createRequest({ spaceId: 'b', requesterId: 'target' });
+    await expect(deleteUser()).rejects.toMatchObject({ code: 'LAST_SPACE_OWNER' });
+    expect(await store.getRequest('b', 'target')).not.toBeNull();
+    await store.withdrawRequest('b', 'target');
+    await expect(
+      store.createRequest({ spaceId: 'b', requesterId: 'target' }),
+    ).resolves.toBeDefined();
   });
 
   it('makes one Cognito deletion attempt plus two retries, preserving removed access on failure', async () => {
@@ -598,6 +638,22 @@ describe('directory cleanup', () => {
     invalidation.sourceControl.mockRejectedValueOnce(new Error('Unavailable'));
     expect(await cleanup(1)).toMatchObject({ failures: 1, usersRemoved: 0 });
     expect(await cleanup(1)).toMatchObject({ failures: 0, usersRemoved: 1 });
+  });
+
+  it('cleans up a deleted account whose only access is a pending request', async () => {
+    await add('b', 'owner-b');
+    await store.createRequest({ spaceId: 'b', requesterId: 'target', email: 'target@x' });
+    // The space's Owner is still in the directory; only the requester is gone.
+    mock
+      .on(ListUsersCommand)
+      .resolves({ Users: [user('owner-b', 'owner-b')] })
+      .on(ListUsersCommand, { Filter: 'sub = "target"' })
+      .resolves({ Users: [] });
+    expect(await cleanup(0)).toMatchObject({ usersRemoved: 0, usersDeferred: 1 });
+    expect(await store.getRequest('b', 'target')).not.toBeNull();
+    expect(await cleanup(1)).toMatchObject({ usersRemoved: 1, membershipsRemoved: 0 });
+    expect(await store.getRequest('b', 'target')).toBeNull();
+    expect(await store.get('b', 'owner-b')).not.toBeNull();
   });
 
   it('does not remove access when the observation cannot be persisted', async () => {

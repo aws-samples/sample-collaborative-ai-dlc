@@ -1,5 +1,7 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { generateKeyPairSync, sign as cryptoSign } from 'node:crypto';
+import gremlin from 'gremlin';
+import { PartitionStrategy } from 'gremlin/lib/process/traversal-strategy.js';
 import { mockClient } from 'aws-sdk-client-mock';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient, QueryCommand, ScanCommand } from '@aws-sdk/lib-dynamodb';
@@ -44,6 +46,7 @@ let edits;
 let composes;
 let anchor;
 let messages;
+let stored;
 let graphCalls;
 
 const gatewayWith = (overrides = {}) =>
@@ -60,8 +63,8 @@ const gatewayWith = (overrides = {}) =>
       return fn({});
     },
     readAnchor: async () => anchor,
-    messageInIntent: async (_g, { intentId, discussionId, messageId }) =>
-      messages.has(`${intentId}/${discussionId}/${messageId}`),
+    readMessage: async (_g, { intentId, discussionId, messageId }) =>
+      stored.get(`${intentId}/${discussionId}/${messageId}`) ?? null,
     ddb,
     api,
     connectionsTable: TABLE,
@@ -97,6 +100,26 @@ beforeEach(() => {
   graphCalls = 0;
   ddbMock.on(QueryCommand).resolves({ Items: [{ connectionId: 'c-a' }] });
   apiMock.on(PostToConnectionCommand).resolves({});
+  // The stored body of each message in `messages`, as the graph returns it.
+  stored = new Map(
+    [...messages].map((key) => {
+      const [sprintId, discussionId, id] = key.split('/');
+      return [
+        key,
+        {
+          id,
+          content: 'stored answer',
+          authorId: 'quorum',
+          authorName: 'Quorum',
+          authorType: 'agent',
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-01-01T00:00:01.000Z',
+          discussionId,
+          sprintId,
+        },
+      ];
+    }),
+  );
 });
 
 // One representative producer payload per action (shapes from run-stage,
@@ -417,6 +440,40 @@ describe('realtime gateway — discussion grants', () => {
     );
   });
 
+  it('delivers the stored message, whatever author and content the event claims', async () => {
+    const handler = gatewayWith();
+    await expect(
+      call(
+        handler,
+        message({
+          message: {
+            ...message().message,
+            content: 'forged content',
+            authorId: 'someone-else',
+            authorName: 'Someone Else',
+            authorType: 'user',
+            updatedAt: '2999-01-01T00:00:00.000Z',
+          },
+        }),
+        DISCUSSION,
+      ),
+    ).resolves.toMatchObject({ ok: true });
+    const sent = JSON.parse(
+      Buffer.from(apiMock.commandCalls(PostToConnectionCommand)[0].args[0].input.Data).toString(),
+    );
+    expect(sent.message).toEqual(stored.get([...messages][0]));
+    expect(sent).toMatchObject({ action: 'discussion.message', discussionId: 'd-1' });
+  });
+
+  it('fails a stored message too large to broadcast, without trimming it', async () => {
+    const key = [...messages][0];
+    stored.set(key, { ...stored.get(key), content: 'x'.repeat(32 * 1024) });
+    await expect(call(gatewayWith(), message(), DISCUSSION)).resolves.toEqual({
+      error: expect.objectContaining({ name: 'EngineRealtimeError', code: 'event_too_large' }),
+    });
+    expect(posted()).toEqual([]);
+  });
+
   it('uses the intent anchor without META and denies a contradictory META', async () => {
     const handler = gatewayWith();
     delete metas['i-1'];
@@ -426,6 +483,108 @@ describe('realtime gateway — discussion grants', () => {
     metas['i-1'] = { projectId: 'p-1', intentId: 'i-9' };
     anchor = { exists: true, projectIds: ['p-1'] };
     await expect(call(handler, message(), DISCUSSION)).resolves.toEqual(denial('scope_mismatch'));
+  });
+});
+
+// The same rule against the real graph, with the gateway's own message read:
+// a forged body must not reach the channel even though the message id exists.
+describe('realtime gateway — discussion message from the graph', () => {
+  let connection;
+  let g;
+
+  beforeAll(async () => {
+    connection = new gremlin.driver.DriverRemoteConnection(
+      `ws://${process.env.NEPTUNE_ENDPOINT}:${process.env.GREMLIN_PORT}/gremlin`,
+    );
+    g = gremlin.process.AnonymousTraversalSource.traversal()
+      .withRemote(connection)
+      .withStrategies(
+        new PartitionStrategy({
+          partitionKey: '_partition',
+          writePartition: 'realtime-gateway-messages',
+          readPartitions: ['realtime-gateway-messages'],
+        }),
+      );
+    await g.V().drop().next();
+    for (const [discussionId, intentId] of [
+      ['d-1', 'i-1'],
+      ['d-9', 'i-9'],
+    ]) {
+      await g
+        .addV('Discussion')
+        .property('id', discussionId)
+        .property('intent_id', intentId)
+        .next();
+    }
+    for (const [id, discussionId, intentId] of [
+      ['msg-1', 'd-1', 'i-1'],
+      ['msg-9', 'd-9', 'i-9'],
+    ]) {
+      await g
+        .addV('DiscussionMessage')
+        .property('id', id)
+        .property('intent_id', intentId)
+        .property('discussion_id', discussionId)
+        .property('author_id', 'quorum')
+        .property('author_name', 'Quorum')
+        .property('author_type', 'agent')
+        .property('content', `stored ${id}`)
+        .property('created_at', '2026-01-01T00:00:00.000Z')
+        .property('updated_at', '2026-01-01T00:00:01.000Z')
+        .next();
+    }
+  });
+
+  afterAll(async () => {
+    await g?.V().drop().next();
+    await connection?.close();
+  });
+
+  // No readMessage override: the gateway reads the message itself.
+  const fromGraph = () => gatewayWith({ withGraph: async (fn) => fn(g), readMessage: undefined });
+  const forged = (id, discussionId = 'd-1') => ({
+    action: 'discussion.message',
+    intentId: 'i-1',
+    sprintId: 'i-1',
+    discussionId,
+    message: {
+      id,
+      discussionId,
+      sprintId: 'i-1',
+      content: 'forged content',
+      authorId: 'someone-else',
+      authorName: 'Someone Else',
+      authorType: 'user',
+    },
+  });
+
+  it('delivers the stored body, not the one the event carries', async () => {
+    await expect(call(fromGraph(), forged('msg-1'), DISCUSSION)).resolves.toMatchObject({
+      ok: true,
+    });
+    const sent = JSON.parse(
+      Buffer.from(apiMock.commandCalls(PostToConnectionCommand)[0].args[0].input.Data).toString(),
+    );
+    expect(sent.message).toMatchObject({
+      id: 'msg-1',
+      content: 'stored msg-1',
+      authorId: 'quorum',
+      authorName: 'Quorum',
+      authorType: 'agent',
+      discussionId: 'd-1',
+    });
+    expect(JSON.stringify(sent)).not.toContain('forged content');
+  });
+
+  it('denies a message that is missing or stored under another intent', async () => {
+    const handler = fromGraph();
+    await expect(call(handler, forged('msg-2'), DISCUSSION)).resolves.toEqual(
+      denial('discussion_not_in_scope'),
+    );
+    await expect(call(handler, forged('msg-9', 'd-9'), DISCUSSION)).resolves.toEqual(
+      denial('discussion_not_in_scope'),
+    );
+    expect(posted()).toEqual([]);
   });
 });
 

@@ -5,6 +5,8 @@
 // event bus (not context) because emitters and the listener live in sibling
 // trees and no render state is shared.
 
+import { useCallback, useEffect, useRef } from 'react';
+
 export interface WorkProductFocus {
   kind: 'artifact' | 'item';
   /** Node/artifact id — anchors are `artifact-<id>` / `item-<id>`. */
@@ -33,10 +35,15 @@ export function focusWorkProduct(focus: WorkProductFocus): void {
 // expand animation) later — retry briefly until the anchor exists. Best-effort:
 // still missing after the retries → no-op. Scrolls programmatically (no hash
 // mutation) so in-page navigation never pollutes browser history.
-export function scrollAndFlash(elementId: string, attempt = 0): void {
+// `wanted` is asked before every lookup: a retry outlives the click that
+// started it, so it must stop once the component that asked is gone.
+function scrollAndFlash(elementId: string, wanted: () => boolean, attempt = 0): void {
+  if (!wanted()) return;
   const el = document.getElementById(elementId);
   if (!el) {
-    if (attempt < 10) window.setTimeout(() => scrollAndFlash(elementId, attempt + 1), 80);
+    if (attempt < 10) {
+      window.setTimeout(() => scrollAndFlash(elementId, wanted, attempt + 1), 80);
+    }
     return;
   }
   el.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
@@ -44,4 +51,17 @@ export function scrollAndFlash(elementId: string, attempt = 0): void {
   window.setTimeout(() => {
     el.classList.remove('ring-2', 'ring-primary/60');
   }, 1600);
+}
+
+// The scroll for a component. Its retries end when the component unmounts, so
+// none of them looks for the anchor in a page the member has already left.
+export function useScrollAndFlash(): (elementId: string) => void {
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  return useCallback((elementId: string) => scrollAndFlash(elementId, () => mounted.current), []);
 }
