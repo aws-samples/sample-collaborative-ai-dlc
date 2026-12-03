@@ -1,3 +1,4 @@
+import { INTENT_LIST_CAP } from '@/lib/intentListLimit';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { StrictMode } from 'react';
 import { act, render, screen, within } from '@/test/query';
@@ -214,13 +215,22 @@ describe('SpaceActivityCost', () => {
   });
 
   it('says what the count is based on when the list is capped by the API', () => {
-    const capped = Array.from({ length: 100 }, (_, index) =>
+    const capped = Array.from({ length: INTENT_LIST_CAP }, (_, index) =>
       intent(`i${index}`, 'SUCCEEDED', daysAgo(1)),
     );
     render(<SpaceActivityCost projectId="p1" intents={capped} canSeeCost now={NOW} />);
     const count = screen.getByText('Intents').parentElement!;
-    expect(count).toHaveTextContent('100');
-    expect(count).toHaveTextContent('The first 100 returned by the space.');
+    expect(count).toHaveTextContent(`The first ${INTENT_LIST_CAP} returned by the space.`);
+  });
+
+  it('gives no cap hint for a complete list past 100 intents', () => {
+    const complete = Array.from({ length: 120 }, (_, index) =>
+      intent(`i${index}`, 'SUCCEEDED', daysAgo(1)),
+    );
+    render(<SpaceActivityCost projectId="p1" intents={complete} canSeeCost now={NOW} />);
+    const count = screen.getByText('Intents').parentElement!;
+    expect(count).toHaveTextContent('120');
+    expect(count).not.toHaveTextContent('returned by the space');
   });
 
   it('states when no usage has been recorded instead of showing zeros', async () => {

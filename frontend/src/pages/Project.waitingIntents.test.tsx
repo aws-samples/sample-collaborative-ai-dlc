@@ -1,3 +1,4 @@
+import { INTENT_LIST_CAP } from '@/lib/intentListLimit';
 import { expect, it, vi } from 'vitest';
 import { render, screen } from '@/test/query';
 import userEvent from '@testing-library/user-event';
@@ -14,7 +15,7 @@ vi.mock('@/App', () => ({ preloadRoute: vi.fn() }));
 
 const SPACE = { id: 'p1', name: 'Checkout', kind: 'v2', userRole: 'owner', trackers: [] };
 const timestamp = '2026-11-21T11:00:00Z';
-const completed = Array.from({ length: 100 }, (_, index) => ({
+const completed = Array.from({ length: INTENT_LIST_CAP }, (_, index) => ({
   id: `done-${index + 1}`,
   title: `Completed intent ${index + 1}`,
   status: 'SUCCEEDED',

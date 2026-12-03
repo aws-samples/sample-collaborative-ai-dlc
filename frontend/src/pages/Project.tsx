@@ -36,6 +36,7 @@ import {
 import { GitRepoLink } from '@/components/GitRepoLink';
 import { effectiveSprintStatus } from '@/lib/sprintStatus';
 import { intentsService, type Intent } from '@/services/intents';
+import { INTENT_LIST_CAP } from '@/lib/intentListLimit';
 import { displayPhase, humanizeSlug } from '@/lib/displayNames';
 import { queryClient } from '@/lib/queryClient';
 import { qk } from '@/lib/queryKeys';
@@ -250,7 +251,9 @@ function SprintRow({ sprint, projectId }: { sprint: Sprint; projectId: string })
 
 // ── v2 projects: intents list + create ──
 
-const API_INTENT_CAP = 100;
+// The fork reads every page of the list, so it is cut only at the listAll
+// limit; below it the WAITING supplement and the cap notice are not needed.
+const API_INTENT_CAP = INTENT_LIST_CAP;
 
 function IntentsView({
   project,
@@ -279,7 +282,7 @@ function IntentsView({
     [setSearchParams],
   );
 
-  // The list endpoint caps at 100 rows grouped by status, so a busy space may
+  // A list as long as the listAll limit may have been cut, so a busy space may
   // omit older pending decisions: fetch WAITING separately only in that case.
   const capped = (intents?.length ?? 0) >= API_INTENT_CAP;
   const waiting = useQuery<Intent[]>({

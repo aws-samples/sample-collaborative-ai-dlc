@@ -1,3 +1,4 @@
+import { INTENT_LIST_MAX_PAGES } from '@/lib/intentListLimit';
 import type { AidlcSettingValue } from '../lib/aidlcSettings';
 import { api, type ApiGetOptions } from './api';
 import { refreshAfterWrite } from '../lib/afterWrite';
@@ -1240,7 +1241,7 @@ export interface IntentPage {
 }
 
 /** Pages read before listAll stops (50 intents each). */
-export const INTENT_LIST_MAX_PAGES = 20;
+export { INTENT_LIST_MAX_PAGES };
 
 export interface IntentListResult {
   intents: Intent[];

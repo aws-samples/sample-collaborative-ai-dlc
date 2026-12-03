@@ -10,9 +10,10 @@ import { qk } from '@/lib/queryKeys';
 import { formatCost, formatTokens } from '@/lib/metricAggregation';
 import { formatCount } from '@/lib/format';
 import { formatAge } from '@/lib/timeAgo';
+import { INTENT_LIST_CAP } from '@/lib/intentListLimit';
 
 const USAGE_STALE_MS = 5 * 60_000;
-const API_INTENT_CAP = 100;
+const API_INTENT_CAP = INTENT_LIST_CAP;
 const SLOW_LOAD_AFTER_S = 8;
 
 // The per-run usage read is slow (one PRISM read per intent), so it only runs

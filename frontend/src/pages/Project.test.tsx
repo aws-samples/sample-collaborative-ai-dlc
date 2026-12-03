@@ -1,3 +1,4 @@
+import { INTENT_LIST_CAP } from '@/lib/intentListLimit';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor, within } from '@/test/query';
 import userEvent from '@testing-library/user-event';
@@ -461,27 +462,35 @@ describe('Project page — ordering, filters and scale', () => {
         pendingHumanTaskId: 'gate',
       }),
     ]);
-    setIntents(makeIntents(100));
+    setIntents(makeIntents(INTENT_LIST_CAP));
     renderProject();
     expect(await screen.findByRole('link', { name: 'Older decision' })).toBeVisible();
     expect(list).toHaveBeenCalledWith('p1', 'WAITING', expect.anything());
     expect(screen.getByTestId('intent-api-cap-notice')).toHaveTextContent(
-      'Showing the first 100 intents returned by the space',
+      `Showing the first ${INTENT_LIST_CAP} intents returned by the space`,
     );
   });
+  it('treats a complete list past 100 intents as complete: no cap notice, no WAITING read', async () => {
+    useProjectCache.mockReturnValue({ project: V2_PROJECT, loading: false });
+    setIntents(makeIntents(120));
+    renderProject();
+    expect(list).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('intent-api-cap-notice')).not.toBeInTheDocument();
+  });
+
   it('re-reads the WAITING supplement whenever the capped main list refreshes, and on Retry', async () => {
     useProjectCache.mockReturnValue({ project: V2_PROJECT, loading: false });
     const waitingIntent = (title: string) =>
       intent('older', 'WAITING', hoursAgo(24 * 100), { title, pendingHumanTaskId: 'gate' });
     list.mockResolvedValue([waitingIntent('Older decision')]);
-    setIntents(makeIntents(100), { updatedAt: Date.now() });
+    setIntents(makeIntents(INTENT_LIST_CAP), { updatedAt: Date.now() });
     const view = renderProject();
     expect(await screen.findByRole('link', { name: 'Older decision' })).toBeVisible();
     const before = list.mock.calls.length;
 
     // The portfolio poll re-reads the main list: the supplement follows.
     list.mockResolvedValue([waitingIntent('Renamed decision')]);
-    setIntents(makeIntents(100), { updatedAt: Date.now() + 60_000 });
+    setIntents(makeIntents(INTENT_LIST_CAP), { updatedAt: Date.now() + 60_000 });
     view.rerender(
       <MemoryRouter initialEntries={['/space/p1']}>
         <Routes>
@@ -494,7 +503,7 @@ describe('Project page — ordering, filters and scale', () => {
 
     // Retry after a failed main refresh re-reads the supplement as well.
     const afterPoll = list.mock.calls.length;
-    setIntents(makeIntents(100), {
+    setIntents(makeIntents(INTENT_LIST_CAP), {
       updatedAt: Date.now() + 60_000,
       error: new Error('Network down'),
     });
