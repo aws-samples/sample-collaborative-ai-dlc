@@ -646,6 +646,49 @@ describe('EnvironmentsTab', () => {
     );
   });
 
+  it('keeps Apply OS updates when saving a revision while the capabilities are unknown', async () => {
+    const user = userEvent.setup();
+    capabilities.mockRejectedValue(new Error('capabilities unavailable'));
+    const patchedRecipe = { ...recipe, osUpdates: true };
+    const patched = {
+      ...custom,
+      status: 'PUBLISHED',
+      publishedRevisionId: 'r-1',
+    };
+    const patchedRevision = {
+      ...revision,
+      status: 'PUBLISHED',
+      recipe: patchedRecipe,
+      flattenedRecipe: patchedRecipe,
+    };
+    list.mockResolvedValue([patched, standard]);
+    get.mockImplementation(async (environmentId: string) =>
+      environmentId === 'standard'
+        ? standardDetail
+        : {
+            environment: patched,
+            revisions: [patchedRevision],
+            publishedRevision: patchedRevision,
+          },
+    );
+    update.mockResolvedValue({});
+
+    render(<EnvironmentsTab />);
+    await user.click(await screen.findByRole('tab', { name: /Definition/ }));
+    const name = await screen.findByLabelText('Name');
+    await waitFor(() => expect(capabilities).toHaveBeenCalled());
+    await user.clear(name);
+    await user.type(name, 'Custom patched');
+    await user.click(screen.getByRole('button', { name: 'Save as new revision' }));
+
+    expect(update).toHaveBeenCalledWith(
+      'custom',
+      expect.objectContaining({
+        recipe: expect.objectContaining({ osUpdates: true }),
+      }),
+    );
+  });
+
   it('shows a successful image build and lets an admin accept security findings', async () => {
     const user = userEvent.setup();
     const securityEnvironment = {

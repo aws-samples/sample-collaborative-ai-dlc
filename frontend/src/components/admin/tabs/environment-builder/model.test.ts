@@ -92,9 +92,15 @@ describe('OS updates in the environment form', () => {
 
   it('leaves OS updates out when the deployment does not enable the refresh', () => {
     const form = { ...emptyEnvironmentForm(), osUpdates: true };
-    expect(recipeFromForm(form)).not.toHaveProperty('osUpdates');
     expect(recipeFromForm(form, { refresh: false })).not.toHaveProperty('osUpdates');
     expect(recipeFromForm(form, { refresh: true }).osUpdates).toBe(true);
+  });
+
+  it('keeps OS updates while the deployment capabilities are unknown', () => {
+    // The API decides: it refuses OS updates when the refresh is off.
+    const form = { ...emptyEnvironmentForm(), osUpdates: true };
+    expect(recipeFromForm(form).osUpdates).toBe(true);
+    expect(recipeFromForm(form, { refresh: undefined }).osUpdates).toBe(true);
   });
 
   it('keeps an existing recipe as it is', () => {

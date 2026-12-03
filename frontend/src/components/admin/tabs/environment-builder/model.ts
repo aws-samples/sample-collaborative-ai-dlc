@@ -221,10 +221,12 @@ export const formFromRevision = (
 };
 
 // `refresh`: whether the deployment enables the scheduled refresh. Without it
-// the API refuses Apply OS updates, so the recipe leaves it out.
+// the API refuses Apply OS updates, so the recipe leaves it out. Unknown
+// (undefined, the capabilities could not be read) keeps the form value and
+// lets the API decide, so a save does not silently drop it.
 export const recipeFromForm = (
   form: EnvironmentForm,
-  { refresh = false }: { refresh?: boolean } = {},
+  { refresh }: { refresh?: boolean } = {},
 ): EnvironmentRecipeInput => ({
   schemaVersion: 2,
   toolVersionIds: form.toolVersionIds,
@@ -237,7 +239,7 @@ export const recipeFromForm = (
       .map((entry) => [entry.name.trim(), entry.value]),
   ),
   buildCommands: form.buildCommands.map((command) => command.trim()).filter(Boolean),
-  ...(refresh && form.osUpdates ? { osUpdates: true } : {}),
+  ...(refresh !== false && form.osUpdates ? { osUpdates: true } : {}),
 });
 
 const PACKAGE_PATTERN = /^[a-z0-9][a-z0-9+.-]*$/;

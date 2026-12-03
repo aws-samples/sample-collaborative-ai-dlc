@@ -382,7 +382,7 @@ export function EnvironmentRegistry() {
         description: form.description.trim(),
         baseEnvironmentId: form.baseEnvironmentId,
         ...(isDefaultCompute(form.compute) ? {} : { compute: form.compute }),
-        recipe: recipeFromForm(form, { refresh: capabilities?.refresh === true }),
+        recipe: recipeFromForm(form, { refresh: capabilities?.refresh }),
       });
       setCreating(false);
       setSelectedId(result.environment.environmentId);
@@ -884,7 +884,7 @@ export function EnvironmentRegistry() {
                                   description: form.description.trim(),
                                   baseEnvironmentId: form.baseEnvironmentId,
                                   recipe: recipeFromForm(form, {
-                                    refresh: capabilities?.refresh === true,
+                                    refresh: capabilities?.refresh,
                                   }),
                                 }),
                               environment.environmentId,
