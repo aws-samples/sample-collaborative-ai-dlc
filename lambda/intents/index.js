@@ -2,6 +2,7 @@ import { readSpaceStageRoleEnforcement } from '../shared/stage-role-enforcement.
 import { spacePermissions, VIEWER_DENIED } from '../shared/space-permissions.js';
 import { reconcileYjsDeletion } from '../shared/yjs-revocation.js';
 import { validateSparseCheckout } from '../shared/sparse-checkout.js';
+import { GIT_REF_PATTERN } from '../shared/repo-validation.js';
 import { mergedUnitPrDelivered } from '../shared/unit-pr-delivery.js';
 import gremlin from 'gremlin';
 import { PartitionStrategy } from 'gremlin/lib/process/traversal-strategy.js';
@@ -645,9 +646,58 @@ const validateBaseBranches = (input, repos) => {
     if (typeof branchName !== 'string' || !branchName.trim()) {
       return { error: `baseBranches.${repoUrl} must be a non-empty branch name` };
     }
+    if (!isGitBranchName(branchName.trim())) {
+      return { error: `baseBranches.${repoUrl} is not a valid branch name` };
+    }
     out[repoUrl] = branchName.trim();
   }
   return { value: Object.keys(out).length ? out : null };
+};
+
+// A name `git check-ref-format --branch` accepts, capped at 200 characters.
+// Base branches come from the code host's branch list, so any name git allows
+// must pass (`feature/#42`, `release+1.2`, non-ASCII); what git refuses is
+// also what would reach it as an option or revision: a leading `-`, `..`,
+// `@{`, whitespace, control characters and `~^:?*[\`, plus the path rules
+// (no empty component, no component that starts with `.` or ends with
+// `.lock`, no trailing `.`). Stricter than git only for `@` alone (read as
+// HEAD) and non-ASCII whitespace.
+const isGitBranchName = (value) =>
+  typeof value === 'string' &&
+  value.length > 0 &&
+  value.length <= 200 &&
+  value !== '@' &&
+  value !== 'HEAD' &&
+  !value.startsWith('-') &&
+  !value.includes('..') &&
+  !value.includes('@{') &&
+  !/[\p{Cc}\s~^:?*[\\]/u.test(value) &&
+  !value.endsWith('.') &&
+  value.split('/').every((part) => part !== '' && !part.startsWith('.') && !part.endsWith('.lock'));
+
+// A caller-chosen working branch is also pushed and used as the prefix of the
+// unit-lane branches `<branch>--s<k>-unit-<slug>`, so it is held to a plain
+// charset (`[A-Za-z0-9._/-]`), no `refs/` spelling, and no `--` or trailing
+// `-`, which would collide with those lane branches.
+const isSafeIntentBranch = (value) =>
+  isGitBranchName(value) &&
+  GIT_REF_PATTERN.test(value) &&
+  !value.startsWith('refs/') &&
+  !value.includes('--') &&
+  !value.endsWith('-');
+
+// The 400 body for a create request whose working branch or single base
+// branch is not usable, or null. The create path calls it before anything is
+// written; per-repository bases are checked by
+// validateBaseBranches.
+const newIntentBranchError = (data) => {
+  if (data.baseBranch && !isGitBranchName(data.baseBranch)) {
+    return { error: 'baseBranch is not a valid branch name' };
+  }
+  if (data.branch && !isSafeIntentBranch(data.branch)) {
+    return { error: 'branch is not a valid branch name' };
+  }
+  return null;
 };
 
 const getConnection = async () => {
@@ -8029,6 +8079,8 @@ const handleCreateIntent = async ({ event, body, projectId, sub, g, response, ro
   if (baseBranchesError) {
     return response(400, { error: baseBranchesError });
   }
+  const branchError = newIntentBranchError(data);
+  if (branchError) return response(400, branchError);
   const { value: sparseCheckout, error: sparseCheckoutError } = validateSparseCheckout(
     data.sparseCheckout,
     cfg.repos,
