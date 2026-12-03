@@ -107,6 +107,8 @@ delegated integration access.
 Owners see an **Access requests** card above the member list while anyone is
 waiting. Pick the role (Member by default) and choose **Approve** to add the
 person, or **Decline**. Adding someone directly also settles their request.
+The space page also shows Owners how many requests are waiting, for example
+**2 access requests waiting**, next to the space name. It links to this tab.
 
 #### Business roles
 
@@ -210,8 +212,9 @@ stay members-only. Spaces you belong to are marked **Joined**.
 
 Choose **Request access** to ask the Owners to add you, with an optional
 message of up to 500 characters. They see your email address and message in
-**Space Settings → Members**. You can have one open request per space, and you
-can withdraw it while it is pending. If it is declined, you can ask again.
+**Space Settings → Members**, and the space page shows them how many requests
+are waiting. You can have one open request per space, and you can withdraw it
+while it is pending. If it is declined, you can ask again.
 
 With [notification events](notification-events.md) on, a request publishes
 `space.access.requested` and a decision publishes `space.access.decided`.

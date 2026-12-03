@@ -3,10 +3,10 @@ import { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { Link, useParams, useNavigate, useSearchParams } from 'react-router';
 import { formatAbsolute } from '@/lib/timeAgo';
 import { useProjectCache, useProjectSprintsCache, useSpaceIntents } from '@/hooks/useProjectsCache';
-import { type Project as ProjectType } from '@/services/projects';
+import { projectsService, type Project as ProjectType } from '@/services/projects';
 import { type Sprint } from '@/services/sprints';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Badge } from '@/components/ui/badge';
+import { Badge, badgeVariants } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { StatusPill } from '@/components/ui/status-pill';
 import { RelativeTime } from '@/components/ui/relative-time';
@@ -32,6 +32,7 @@ import {
   Archive,
   RotateCw,
   Sparkles,
+  UserPlus,
 } from 'lucide-react';
 import { GitRepoLink } from '@/components/GitRepoLink';
 import { effectiveSprintStatus } from '@/lib/sprintStatus';
@@ -327,6 +328,16 @@ function IntentsView({
   const [cancellingIntent, setCancellingIntent] = useState<string | null>(null);
   const { readOnly, canManage } = useSpacePermissions();
   const isOwner = canManage ?? project.userRole === 'owner';
+  // Requests to join from Browse spaces. Owners only: the endpoint answers 403
+  // to anyone else. Read again on every visit; the Access requests card in
+  // Settings keeps the cached list current when an Owner decides one there.
+  const accessRequests = useQuery({
+    queryKey: qk.accessRequests(projectId),
+    queryFn: () => projectsService.listAccessRequests(projectId),
+    enabled: isOwner,
+    staleTime: 0,
+  });
+  const pendingRequests = isOwner ? (accessRequests.data?.length ?? 0) : 0;
   const errorMessage = error instanceof Error ? error.message : error ? String(error) : null;
 
   const handleDeleteIntent = async () => {
@@ -420,6 +431,17 @@ function IntentsView({
               {project.workflowVersion != null && ` v${project.workflowVersion}`}
             </span>
           </span>
+        }
+        meta={
+          pendingRequests > 0 && (
+            <Link
+              to={`${settingsPath}?tab=members`}
+              className={badgeVariants({ variant: 'warning', className: 'hover:bg-warning/25' })}
+            >
+              <UserPlus aria-hidden="true" />
+              {pendingRequests} access {pendingRequests === 1 ? 'request' : 'requests'} waiting
+            </Link>
+          )
         }
         primaryAction={
           <Button asChild variant="outline" className="gap-1.5">
