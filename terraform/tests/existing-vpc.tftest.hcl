@@ -108,6 +108,23 @@ run "networking_creates_vpc_by_default" {
   }
 }
 
+run "networking_treats_empty_existing_vpc_id_as_unset" {
+  command = plan
+
+  module {
+    source = "./modules/networking"
+  }
+
+  variables {
+    existing_vpc_id = ""
+  }
+
+  assert {
+    condition     = length(aws_vpc.main) == 1 && length(data.aws_vpc.existing) == 0 && length(data.aws_internet_gateway.existing) == 0
+    error_message = "An empty existing_vpc_id must create a VPC, not look one up without an id."
+  }
+}
+
 run "networking_uses_existing_vpc" {
   command = plan
 

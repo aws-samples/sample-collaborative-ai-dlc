@@ -5,8 +5,9 @@ data "aws_availability_zones" "available" {
 locals {
   # Set existing_vpc_id to deploy into a VPC managed outside this module. No
   # VPC, subnets, gateways or route tables are created then; only the default
-  # security group is, inside the given VPC.
-  create_vpc = var.existing_vpc_id == null
+  # security group is, inside the given VPC. An empty string counts as unset,
+  # so a blank tfvars line creates a VPC rather than an unfiltered VPC lookup.
+  create_vpc = var.existing_vpc_id == null || var.existing_vpc_id == ""
   nat_count  = local.create_vpc ? (var.environment == "prod" ? 2 : 1) : 0
 
   # Flow logs are only created for a VPC this module creates. The owner of an
