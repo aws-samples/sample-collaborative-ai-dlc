@@ -1786,6 +1786,20 @@ API Gateway's CloudWatch logging role is a single setting per account and Region
 
 Example: `manage_api_gateway_account = false`. The account must already have a CloudWatch logging role set for API Gateway in the deployment Region, or creating the stages with access logging fails.
 
+On an existing deployment, switching from `true` to `false` makes Terraform destroy `aws_api_gateway_account.main`, and that destroy clears the account's CloudWatch logging role for the Region, including a value the baseline set. Remove it from state before the first apply with `false`, so Terraform forgets it without changing the account:
+
+```bash
+terraform -chdir=terraform state rm aws_api_gateway_account.main
+```
+
+The same apply still deletes the deployment's `apigw-cw` IAM role. Afterwards, check which role the account uses:
+
+```bash
+aws apigateway get-account --query cloudwatchRoleArn
+```
+
+If it still points at the deleted `<project_name>-apigw-cw-<environment>` role, re-apply the baseline that owns the setting.
+
 ### Gateway and runtime access
 
 The following settings change where agent operations run and how their access is checked. On an existing deployment, follow the rollout steps below; enabling every flag in a single apply can break sessions using older runtime versions.

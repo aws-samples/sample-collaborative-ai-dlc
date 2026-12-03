@@ -112,7 +112,7 @@ variable "lambda_vpc_scope" {
 }
 
 variable "manage_api_gateway_account" {
-  description = "Manage the account-level API Gateway CloudWatch logging role (aws_api_gateway_account) and its IAM role. Set to false where the account owner already sets it, for example through an account baseline, so the deployment doesn't overwrite it. The REST and WebSocket stages' access logging needs the account-level role either way"
+  description = "Manage the account-level API Gateway CloudWatch logging role (aws_api_gateway_account) and its IAM role. Set to false where the account owner already sets it, for example through an account baseline. On an existing deployment, remove aws_api_gateway_account.main from state before the first apply with false: otherwise Terraform destroys it, which clears the account's setting. The REST and WebSocket stages' access logging needs the account-level role either way"
   type        = bool
   default     = true
 }
