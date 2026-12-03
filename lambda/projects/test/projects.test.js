@@ -954,6 +954,84 @@ describe('PUT /projects/:id', () => {
     expect(JSON.parse(fetched.body).cliModels).toEqual({ kiro: 'next-model' });
   });
 
+  // The fields of a save whose checks come before its first write
+  // (checkSpaceSave): what a save stores of them, and that a value that does
+  // not pass writes nothing of the request.
+  it('persists the run settings a save changes', async () => {
+    const sub = `u-${randomUUID()}`;
+    const { id } = await createProject(sub, { name: 'Run settings', kind: 'v2' });
+    const changed = {
+      parkReleaseSeconds: 120,
+      maxParallelUnits: 3,
+      prStrategy: 'pr-per-unit',
+      stageSkipping: 'enabled',
+    };
+
+    const res = await handler({
+      httpMethod: 'PUT',
+      pathParameters: { projectId: id },
+      body: JSON.stringify({
+        ...changed,
+        tierModels: {
+          tiers: { judgment: { kiro: '  strong-model  ' } },
+          quorum: { kiro: 'quick' },
+        },
+      }),
+      ...claims(sub),
+    });
+
+    const stored = {
+      ...changed,
+      tierModels: { judgment: { kiro: 'strong-model' }, quorum: { kiro: 'quick' } },
+    };
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body)).toMatchObject(stored);
+    const fetched = await handler({
+      httpMethod: 'GET',
+      pathParameters: { projectId: id },
+      ...claims(sub),
+    });
+    expect(JSON.parse(fetched.body)).toMatchObject(stored);
+  });
+
+  it.each([
+    ['tier models of an unknown row', { tierModels: { premium: { kiro: 'model' } } }],
+    ['a park time that is out of range', { parkReleaseSeconds: -1 }],
+    ['a number of parallel units that is out of range', { maxParallelUnits: -1 }],
+    ['a PR strategy that is not known', { prStrategy: 'sometimes' }],
+    ['a stage skipping that is not known', { stageSkipping: 'sometimes' }],
+  ])('refuses %s and writes no field of the save', async (_name, refused) => {
+    const sub = `u-${randomUUID()}`;
+    const { id } = await createProject(sub, { name: 'Before', kind: 'v2' });
+    const before = await handler({
+      httpMethod: 'GET',
+      pathParameters: { projectId: id },
+      ...claims(sub),
+    });
+
+    const res = await handler({
+      httpMethod: 'PUT',
+      pathParameters: { projectId: id },
+      body: JSON.stringify({
+        name: 'After',
+        cliModels: { kiro: 'next-model' },
+        maxParallelUnits: 5,
+        ...refused,
+      }),
+      ...claims(sub),
+    });
+
+    expect(res.statusCode).toBe(400);
+    const after = await handler({
+      httpMethod: 'GET',
+      pathParameters: { projectId: id },
+      ...claims(sub),
+    });
+    const { updatedAt: _then, ...was } = JSON.parse(before.body);
+    const { updatedAt: _now, ...is } = JSON.parse(after.body);
+    expect(is).toEqual(was);
+  });
+
   it('returns 400 for invalid cliModels keys', async () => {
     const sub = `u-${randomUUID()}`;
     const { id } = await createProject(sub);
