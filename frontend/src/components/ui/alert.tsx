@@ -43,13 +43,17 @@ const Alert = React.forwardRef<HTMLDivElement, AlertProps>(
         role={role ?? (interrupting ? 'alert' : 'status')}
         data-tone={tone}
         className={cn(
-          'relative flex w-full items-start gap-3 rounded-lg border px-4 py-3 text-sm text-foreground',
+          'relative flex w-full gap-3 rounded-lg border px-4 py-3 text-sm text-foreground',
+          children ? 'items-start' : 'items-center',
           box,
           className,
         )}
         {...props}
       >
-        <span aria-hidden="true" className={cn('mt-0.5 shrink-0 [&_svg]:size-4', iconClass)}>
+        <span
+          aria-hidden="true"
+          className={cn('shrink-0 [&_svg]:size-4', children && 'mt-0.5', iconClass)}
+        >
           {icon === undefined ? <Icon /> : icon}
         </span>
         <div className="min-w-0 flex-1 space-y-1">

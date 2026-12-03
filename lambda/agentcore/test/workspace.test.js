@@ -21,6 +21,7 @@ import {
 } from '../workspace.js';
 import { repoTargetDir, runGit } from '../git-engine.js';
 import { HOOKS_DISABLED_ARGS } from '../git-runner.js';
+import { repoTargetDirs } from '../repo-paths.js';
 
 // redirectHeavyDirs (2026-07 ENOSPC incident #2): node_modules must live on
 // container-local disk, never on the session mount — the mount's write/backup
@@ -183,7 +184,8 @@ describe('checkoutRepo Git isolation', () => {
     });
 
     expect(result).toMatchObject({ cloned: true, reused: true, branchOk: true });
-    expect(runner).toHaveBeenCalledTimes(3);
+    // trust + the HEAD completeness probe + scrub + checkout.
+    expect(runner).toHaveBeenCalledTimes(4);
     for (const [, args] of runner.mock.calls) {
       expect(args.slice(0, HOOKS_DISABLED_ARGS.length)).toEqual(HOOKS_DISABLED_ARGS);
       expect(args.filter((arg) => arg === 'core.hooksPath=/dev/null')).toHaveLength(1);
@@ -745,5 +747,64 @@ describe('redirectHeavyDirs — pnpm install roots', () => {
 
     expect(res.links).toEqual([{ dir: ws, action: 'failed', detail: 'EACCES boom' }]);
     expect(res.env).toEqual({ npm_config_store_dir: store() });
+  });
+});
+
+// Where the checkouts of a batch go. One repository is the workspace itself,
+// several lie below it; `nested` puts a single one below it as well, which the
+// workspace of a native intent asks for.
+describe('repoTargetDirs', () => {
+  const targets = (repos, nested) =>
+    repoTargetDirs({ repos, workspaceDir: '/ws', nested }).map(({ url, targetDir }) => [
+      url,
+      targetDir,
+    ]);
+
+  it('keeps the layout of a platform workspace when `nested` is not given', () => {
+    expect(targets([])).toEqual([]);
+    expect(targets(['acme/api'])).toEqual([['acme/api', '/ws']]);
+    expect(targets([{ url: 'acme/api', provider: 'gitlab' }])).toEqual([['acme/api', '/ws']]);
+    expect(targets(['acme/api', 'acme/web'])).toEqual([
+      ['acme/api', '/ws/acme/api'],
+      ['acme/web', '/ws/acme/web'],
+    ]);
+    // An explicit `undefined` is "not given", as a caller that passes it on does.
+    expect(targets(['acme/api'], undefined)).toEqual([['acme/api', '/ws']]);
+  });
+
+  it('puts a single repository below the workspace when `nested` is asked for', () => {
+    expect(targets(['acme/api'], true)).toEqual([['acme/api', '/ws/acme/api']]);
+    expect(targets(['gitlab:gitlab.example.com/group/sub/api'], true)).toEqual([
+      ['gitlab:gitlab.example.com/group/sub/api', '/ws/gitlab/gitlab.example.com/group/sub/api'],
+    ]);
+  });
+
+  it('refuses two repositories in one directory, nested or not', () => {
+    for (const nested of [undefined, true]) {
+      expect(() => targets(['acme/api', 'acme/api/sub'], nested)).toThrow(
+        expect.objectContaining({ code: 'REPOSITORY_PATH_COLLISION' }),
+      );
+    }
+    expect(() => targets(['../outside'], true)).toThrow('Invalid repository path');
+  });
+
+  it('is what checkoutRepos clones into', async () => {
+    const cloned = [];
+    const runner = vi.fn(async (_command, args) => {
+      if (args.includes('clone')) cloned.push(args.at(-1));
+      return { code: 0, stdout: '', stderr: '' };
+    });
+    const checkout = (nested) =>
+      checkoutRepos({
+        repos: ['acme/api'],
+        workspaceDir: path.join(root, 'ws'),
+        nested,
+        runner,
+        withGitCredential: (_context, operation) => operation({ env: {} }),
+        trustDirectory: async () => true,
+      });
+    await checkout();
+    await checkout(true);
+    expect(cloned).toEqual([path.join(root, 'ws'), path.join(root, 'ws', 'acme', 'api')]);
   });
 });

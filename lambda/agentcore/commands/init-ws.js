@@ -13,6 +13,7 @@ import { closeEngineGraph, engineGraphOpener } from '../engine-graph.js';
 import {
   pushBranch as defaultPushBranch,
   remoteBranchExists as defaultRemoteBranchExists,
+  remoteHasBranches as defaultRemoteHasBranches,
   seedInitialCommit as defaultSeedInitialCommit,
 } from '../git-engine.js';
 import { resolveGitCommitter as defaultResolveGitCommitter } from '../git-auth.js';
@@ -73,6 +74,7 @@ export const initWs = async (
     clock = () => new Date().toISOString(),
     pushBranch = defaultPushBranch,
     remoteBranchExists = defaultRemoteBranchExists,
+    remoteHasBranches = defaultRemoteHasBranches,
     seedInitialCommit = defaultSeedInitialCommit,
     resolveDefaultBranch = providerDefaultBranch,
     resolveGitCommitter = defaultResolveGitCommitter,
@@ -138,6 +140,9 @@ export const initWs = async (
   // this makes BASE (not the intent branch) the default, mirroring a normal
   // repo. Field incident (jeromevdl/chess-analyzer): seeding on the intent
   // branch made IT the default branch. No-op for a repo that already has history.
+  // An unborn HEAD alone is not proof of an empty remote — a clone killed
+  // during its fetch leaves one too — so seeding is gated on `ls-remote
+  // --heads` reporting no branch at all.
   //
   // Skip when the branch ALREADY exists remotely: a rewind/retry re-init may run
   // after lanes advanced the branch, and re-pushing the base-HEAD local ref over
@@ -182,6 +187,23 @@ export const initWs = async (
         baseBranch: base,
         author: gitAuthor,
         committer,
+        // Consulted only when the checkout has no commit. An unborn HEAD is a
+        // genuinely empty repository only when the remote has no branch: a
+        // clone interrupted during its fetch also leaves one, and seeding
+        // there would push a history unrelated to the repository.
+        remoteIsEmpty: async () => {
+          const remote = await remoteHasBranches({
+            dir: r.targetDir,
+            repo: r.repo,
+            gitProvider: provider,
+            projectId,
+            executionId,
+          }).catch((e) => ({ exists: null, detail: e?.message }));
+          return {
+            empty: remote.exists === null ? null : !remote.exists,
+            ...(remote.detail ? { detail: remote.detail } : {}),
+          };
+        },
       }).catch((e) => ({ seeded: false, reason: 'seed_crashed', detail: e?.message }));
       if (seed.seeded === false && seed.reason !== 'not_empty') {
         pushFailures.push(

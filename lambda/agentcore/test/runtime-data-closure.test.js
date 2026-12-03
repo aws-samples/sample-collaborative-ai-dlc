@@ -7,7 +7,7 @@
 // permissions cannot pass.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { generateKeyPairSync, sign as cryptoSign } from 'node:crypto';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import gremlin from 'gremlin';
@@ -31,6 +31,8 @@ import { runStage, verifyReviewTargets } from '../commands/run-stage.js';
 import { deriveArtifacts } from '../commands/derive-artifacts.js';
 import { recordPr } from '../commands/record-pr.js';
 import { initLane } from '../commands/lane.js';
+import { nativePrepare } from '../commands/native-prepare.js';
+import { installMethodology } from '../native-install.js';
 import { verifyMcp } from '../commands/verify-mcp.js';
 import { resolveStageMcpSecrets } from '../mcp-secret-broker.js';
 import { fetchCustomRules } from '../custom-rules.js';
@@ -633,5 +635,196 @@ describe('run-stage under a stage grant', () => {
     );
     expect(denials.length).toBeGreaterThan(0);
     expect(denials[0]).toMatchObject({ reason: expect.stringMatching(/mismatch/) });
+  });
+});
+
+// native-prepare works from the execution row, and reads and writes it through
+// engine-data under the invocation's grant. So the grant decides whether the
+// command does anything: the runtime itself verifies no grant.
+describe('native-prepare under the grant of its invocation', () => {
+  const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const forged = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey;
+  const COMMIT = 'c'.repeat(40);
+  const grant = (scope = {}, key = privateKey) =>
+    issueGatewayGrant(
+      { mode: 'execution', ...IDS, ...scope },
+      { keyId: 'kid', sign: async (m) => cryptoSign('sha256', m, key), now: () => Date.now() },
+    );
+  let meta;
+  let denials;
+  let checkoutRepos;
+
+  // The real store gateway in front of the one execution row.
+  beforeEach(() => {
+    meta = {
+      ...IDS,
+      engine: 'native',
+      status: 'RUNNING',
+      repos: ['acme/api'],
+      branch: 'aidlc/i-1',
+      gitProvider: 'github',
+      nativeMethodology: { id: 'aidlc', settings: null },
+    };
+    denials = [];
+    const store = {
+      getExecution: async (executionId) => (executionId === meta.executionId ? meta : null),
+      getStage: async () => null,
+      recordNativeWorkspace: async ({ repos }) => {
+        meta = { ...meta, nativeWorkspace: { repos, preparedAt: 'T' } };
+        return meta;
+      },
+      recordNativeInstall: async ({ install }) => {
+        meta = { ...meta, nativeInstall: { ...install, installedAt: 'T' } };
+        return meta;
+      },
+    };
+    const storeGateway = createStoreGateway({
+      verifyGrant: (token) => verifyGatewayGrant(token, { publicKeyFor: async () => publicKey }),
+      createStore: () => store,
+      audit: (record) => record.decision === 'deny' && denials.push(record),
+    });
+    engineDataGateway = { handles: (op) => op.startsWith('store.'), handle: storeGateway };
+    checkoutRepos = vi.fn(async ({ repos, workspaceDir }) => {
+      const out = [];
+      for (const repo of repos) {
+        const targetDir = path.join(workspaceDir, repo);
+        await mkdir(path.join(targetDir, '.git'), { recursive: true });
+        out.push({ repo, targetDir, cloned: true, branchOk: true });
+      }
+      return out;
+    });
+  });
+
+  // The host's install with an adapter that fetches and runs nothing: what is
+  // looked at here is the record, which goes through engine-data as well.
+  const SOURCE = { repository: 'https://example.com/acme/method', ref: COMMIT };
+  const adapter = async (_context, host) => ({
+    version: '1.0.0',
+    sources: [await host.resolve(SOURCE)],
+  });
+  const prepare = () =>
+    nativePrepare(IDS, {
+      store: containerDeps().store,
+      install: (context) =>
+        installMethodology(context, {
+          store: containerDeps().store,
+          adapter: () => adapter,
+          root: workspace,
+        }),
+      checkoutRepos,
+      // A fresh checkout: on the intent branch, at one commit.
+      git: async (_command, [subcommand]) => ({
+        code: 0,
+        stdout: subcommand === 'symbolic-ref' ? `refs/heads/${meta.branch}\n` : `${COMMIT}\n`,
+        stderr: '',
+      }),
+      // The storage of this test is the temporary directory of the suite.
+      root: workspace,
+      storageAvailable: async () => true,
+      enterScope: (_ids, operation) => operation(),
+    });
+  const untouched = async () => {
+    expect(checkoutRepos).not.toHaveBeenCalled();
+    expect(meta.nativeWorkspace).toBeUndefined();
+    expect(await readdir(workspace)).toEqual([]);
+  };
+
+  it('reads the execution and records the start commits and the install through engine-data alone', async () => {
+    const result = await runWithGatewayGrant(await grant(), prepare);
+    const installed = {
+      id: 'aidlc',
+      version: '1.0.0',
+      sources: [{ repository: SOURCE.repository, ref: null, commit: COMMIT }],
+    };
+    expect(result).toMatchObject({
+      ok: true,
+      repos: [{ repo: 'acme/api', startCommit: COMMIT }],
+      reused: false,
+      methodology: { ...installed, reused: false },
+    });
+    expect(opsCalled()).toEqual([
+      'store.getExecution',
+      'store.recordNativeWorkspace',
+      'store.recordNativeInstall',
+    ]);
+    expect(meta.nativeWorkspace.repos).toEqual([{ repo: 'acme/api', startCommit: COMMIT }]);
+    expect(meta.nativeInstall).toEqual({ ...installed, installedAt: 'T' });
+    expect(denials).toEqual([]);
+    expect(directCallCount()).toBe(0);
+  });
+
+  it('is refused without a grant, before engine-data is asked', async () => {
+    expect(await prepare()).toEqual({
+      ok: false,
+      reason: 'execution_unavailable',
+      detail: 'ENGINE_DATA_GRANT_MISSING',
+    });
+    expect(invocations).toEqual([]);
+    await untouched();
+  });
+
+  it.each([
+    ['a grant of another execution', () => grant({ intentId: 'i-2', executionId: 'i-2' })],
+    ['a grant of another space', () => grant({ projectId: 'p-2' })],
+    ['a grant that this deployment did not sign', () => grant({}, forged)],
+    ['a token that is no grant', async () => 'not-a-grant'],
+  ])('is refused with %s', async (_name, issue) => {
+    const result = await runWithGatewayGrant(await issue(), prepare);
+    expect(result).toMatchObject({ ok: false, reason: 'execution_unavailable' });
+    expect(denials).toHaveLength(1);
+    expect(opsCalled()).toEqual(['store.getExecution']);
+    await untouched();
+    expect(directCallCount()).toBe(0);
+  });
+
+  it('is refused for a platform execution, although the grant is its own', async () => {
+    delete meta.engine;
+    expect(await runWithGatewayGrant(await grant(), prepare)).toEqual({
+      ok: false,
+      reason: 'native_execution_required',
+    });
+    await untouched();
+  });
+
+  // A stage grant may read the execution, so the command gets as far as the
+  // record. engine-data takes that from an execution grant only.
+  it('cannot record under a stage grant', async () => {
+    const token = await grant({
+      mode: 'stage',
+      stageId: 'requirements-analysis',
+      orchestratorRunId: 'run-1',
+      stageCallbackId: 'cb-1',
+    });
+    expect(await runWithGatewayGrant(token, prepare)).toMatchObject({
+      ok: false,
+      reason: 'native_record_failed',
+    });
+    expect(meta.nativeWorkspace).toBeUndefined();
+    expect(denials).toEqual([expect.objectContaining({ reason: 'op_not_allowed' })]);
+  });
+
+  // The same for the record of the install, on a workspace whose checkouts an
+  // execution grant recorded before.
+  it('cannot record an install under a stage grant', async () => {
+    meta = {
+      ...meta,
+      nativeWorkspace: { repos: [{ repo: 'acme/api', startCommit: COMMIT }], preparedAt: 'T' },
+    };
+    await mkdir(
+      path.join(workspace, 'spaces', IDS.projectId, 'intents', IDS.intentId, 'acme/api/.git'),
+      { recursive: true },
+    );
+    const token = await grant({
+      mode: 'stage',
+      stageId: 'requirements-analysis',
+      orchestratorRunId: 'run-1',
+      stageCallbackId: 'cb-1',
+    });
+    expect(await runWithGatewayGrant(token, prepare)).toMatchObject({
+      ok: false,
+      reason: 'native_methodology_record_failed',
+    });
+    expect(meta.nativeInstall).toBeUndefined();
+    expect(denials).toEqual([expect.objectContaining({ reason: 'op_not_allowed' })]);
   });
 });

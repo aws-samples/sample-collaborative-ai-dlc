@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { FileQuestion, MoreHorizontal } from 'lucide-react';
+import { FileCheck, FileQuestion, MoreHorizontal } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import type { IntentGate } from '@/services/intents';
 import {
@@ -89,10 +89,8 @@ export function PendingQuestionsTabs({
   if (!selectedGate) return null;
 
   const headerLabel = selectedGate.kind === 'validation' ? 'Review required' : 'Questions for you';
-  const headerClass =
-    selectedGate.kind === 'validation'
-      ? 'text-sm font-semibold text-foreground'
-      : 'text-sm font-medium text-muted-foreground';
+  const HeaderIcon = selectedGate.kind === 'validation' ? FileCheck : FileQuestion;
+  const headerClass = 'text-sm font-semibold text-foreground';
 
   if (gates.length === 1) {
     return (
@@ -103,7 +101,7 @@ export function PendingQuestionsTabs({
         className="space-y-2"
       >
         <div className="flex items-center gap-2">
-          <FileQuestion className="h-4 w-4 text-muted-foreground" />
+          <HeaderIcon className="h-4 w-4 text-muted-foreground" />
           <span className={headerClass}>{headerLabel}</span>
           <Badge variant="secondary" className="h-4 px-1 text-[9px]">
             1
@@ -126,7 +124,7 @@ export function PendingQuestionsTabs({
       className="space-y-2"
     >
       <div className="flex items-center gap-2">
-        <FileQuestion className="h-4 w-4 text-muted-foreground" />
+        <HeaderIcon className="h-4 w-4 text-muted-foreground" />
         <span className={headerClass}>{headerLabel}</span>
         <Badge variant="secondary" className="h-4 px-1 text-[9px]">
           {gates.length}

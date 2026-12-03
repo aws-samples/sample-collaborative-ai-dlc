@@ -195,30 +195,127 @@ function openIntentsOf(
     });
 }
 
-function OpenIntentsPreview({
-  projectId,
-  intents,
+// The grid shares one track for the card headers and another for the intent lists.
+// Drop shadow follows both painted sections, excluding unused space below shorter lists.
+const spaceCardLayout =
+  'group/space-card row-span-2 grid min-w-0 grid-rows-subgrid pb-4 drop-shadow-sm transition-[filter]';
+
+function SpaceCard({
+  project,
+  sortBy,
   now,
+  isDeleting,
+  onDelete,
 }: {
-  projectId: string;
-  intents: readonly OpenIntent[];
+  project: DashboardProject;
+  sortBy: ProjectSort;
   now: number;
+  isDeleting: boolean;
+  onDelete: () => void;
 }) {
-  if (intents.length === 0) return null;
+  const intents = project.openIntents;
+  const layout = cn(
+    spaceCardLayout,
+    isDeleting ? 'pointer-events-none opacity-50' : 'has-[>div:hover]:drop-shadow-md',
+  );
+  const hoverBorder = !isDeleting && 'group-has-[>div:hover]/space-card:border-foreground/20';
+  const date = (
+    <RelativeTime
+      value={projectDate(project, sortBy)}
+      prefix={sortBy === 'created' ? 'Created' : 'Last activity'}
+      now={now}
+      focusable={intents.length === 0}
+      className="relative z-10"
+    />
+  );
+
+  function renderCard(activity: React.ReactNode) {
+    return (
+      <Card
+        aria-busy={isDeleting}
+        className={cn(
+          'relative flex flex-col shadow-none transition-[border-color]',
+          'group-has-[[data-slot=disclosure-content]:not([hidden])]/disclosure:rounded-b-none group-has-[[data-slot=disclosure-content]:not([hidden])]/disclosure:border-b-0',
+          hoverBorder,
+        )}
+      >
+        <CardContent className="flex flex-1 flex-col gap-2 p-3 pb-1 sm:p-4 sm:pb-1">
+          <div className="space-y-2">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary/10">
+                  <FolderGit2 className="h-4.5 w-4.5 text-primary" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="truncate text-sm font-semibold">
+                    {isDeleting ? (
+                      project.name
+                    ) : (
+                      <Link
+                        to={`/space/${project.id}`}
+                        className="after:absolute after:inset-0 after:rounded-lg focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-ring"
+                      >
+                        {project.name}
+                      </Link>
+                    )}
+                  </h3>
+                  {(project.kind !== 'v2' || (project.userRole ?? 'owner') !== 'owner') && (
+                    <div className="relative z-10 mt-1 flex items-center gap-1">
+                      <RoleBadge role={project.userRole} />
+                      {project.kind !== 'v2' && <LegacyBadge />}
+                    </div>
+                  )}
+                </div>
+              </div>
+              {isDeleting ? (
+                <Loader2
+                  aria-label="Deleting space"
+                  className="h-4 w-4 shrink-0 animate-spin text-destructive"
+                />
+              ) : (
+                project.userRole === 'owner' && (
+                  <SpaceActions project={project} onDelete={onDelete} />
+                )
+              )}
+            </div>
+            {hasOpenWork(project.signals) && (
+              <div>
+                <SpaceSignalPills signals={project.signals} />
+              </div>
+            )}
+          </div>
+          <div className="mt-auto">{activity}</div>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  if (intents.length === 0) {
+    return (
+      <div className={layout}>
+        {renderCard(<div className="text-right text-xs text-muted-foreground">{date}</div>)}
+      </div>
+    );
+  }
   const shown = intents.slice(0, PREVIEW_INTENTS);
   return (
     <Disclosure
       variant="inline"
       title={plural(intents.length, 'active intent')}
-      className="relative z-10 mb-2.5 block"
-      contentClassName="pt-1.5"
+      summary={date}
+      className={cn(layout, '[&>[data-slot=disclosure-content]]:self-start')}
+      wrapHeader={(header) => renderCard(<div className="relative z-10">{header}</div>)}
+      contentClassName={cn(
+        'rounded-b-lg border border-t-0 bg-card px-3 pb-3 pt-0 transition-[border-color] sm:px-4 sm:pb-4',
+        hoverBorder,
+      )}
     >
-      <ul className="flex flex-col gap-1">
+      <ul role="list" className="list-disc space-y-1 pl-5 marker:text-muted-foreground">
         {shown.map(({ id, title, path, status, resume }) => (
           <li key={id}>
             <Link
               to={path}
-              className="flex min-w-0 items-center gap-2 rounded-sm text-xs hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              className="flex min-w-0 items-center gap-2 rounded-sm text-xs hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
             >
               <span className="min-w-0 flex-1 truncate">{title}</span>
               {resume ? (
@@ -244,17 +341,15 @@ function OpenIntentsPreview({
             </Link>
           </li>
         ))}
-        {intents.length > shown.length && (
-          <li>
-            <Link
-              to={`/space/${projectId}`}
-              className="text-xs text-muted-foreground underline-offset-4 hover:underline"
-            >
-              {intents.length - shown.length} more in the space
-            </Link>
-          </li>
-        )}
       </ul>
+      {intents.length > shown.length && (
+        <Link
+          to={`/space/${project.id}`}
+          className="mt-1 inline-flex min-h-6 items-center text-xs text-muted-foreground underline-offset-4 hover:underline"
+        >
+          {intents.length - shown.length} more in the space
+        </Link>
+      )}
     </Disclosure>
   );
 }
@@ -521,7 +616,6 @@ export default function Spaces() {
     setConfirmDelete(projectId);
   };
 
-  const dateColumn = sortBy === 'created' ? 'Created' : 'Last activity';
   const columns = useMemo(() => spaceColumns(sortBy, now), [sortBy, now]);
   const renderRowActions = (p: DashboardProject) =>
     createElement(SpaceRowActions, {
@@ -531,7 +625,7 @@ export default function Spaces() {
     });
 
   return (
-    <div className="h-full">
+    <div className="@container h-full">
       <div>
         <PageHeader
           title="Spaces"
@@ -636,96 +730,17 @@ export default function Spaces() {
           />
         ) : viewMode === 'grid' ? (
           /* Grid view */
-          <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-            {filteredProjects.map((project) => {
-              const isDeleting = deleting === project.id;
-              return (
-                <Card
-                  key={project.id}
-                  aria-busy={isDeleting}
-                  className={cn(
-                    'group relative transition-all',
-                    isDeleting
-                      ? 'pointer-events-none opacity-50'
-                      : 'hover:border-foreground/20 hover:shadow-md',
-                  )}
-                >
-                  <CardContent className="p-5">
-                    <div className="mb-3 flex items-start justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-2.5">
-                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary/10">
-                          <FolderGit2 className="h-4.5 w-4.5 text-primary" />
-                        </div>
-                        <div className="min-w-0">
-                          <h3 className="truncate text-sm font-semibold">
-                            {isDeleting ? (
-                              project.name
-                            ) : (
-                              <Link
-                                to={`/space/${project.id}`}
-                                className="after:absolute after:inset-0 after:rounded-lg focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-ring"
-                              >
-                                {project.name}
-                              </Link>
-                            )}
-                          </h3>
-                          {(project.kind !== 'v2' || (project.userRole ?? 'owner') !== 'owner') && (
-                            <div className="relative z-10 mt-1 flex items-center gap-1">
-                              <RoleBadge role={project.userRole} />
-                              {project.kind !== 'v2' && <LegacyBadge />}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                      {isDeleting ? (
-                        <Loader2
-                          aria-label="Deleting space"
-                          className="h-4 w-4 shrink-0 animate-spin text-destructive"
-                        />
-                      ) : (
-                        project.userRole === 'owner' && (
-                          <SpaceActions
-                            project={project}
-                            onDelete={() => requestDelete(project.id)}
-                          />
-                        )
-                      )}
-                    </div>
-
-                    {project.gitRepo && (
-                      <div className="mb-2 text-xs text-muted-foreground">
-                        <GitRepoLink
-                          gitRepo={project.gitRepo}
-                          gitProvider={project.gitProvider}
-                          noLink
-                        />
-                      </div>
-                    )}
-
-                    {hasOpenWork(project.signals) && (
-                      <div className="mb-2.5">
-                        <SpaceSignalPills signals={project.signals} />
-                      </div>
-                    )}
-
-                    <OpenIntentsPreview
-                      projectId={project.id}
-                      intents={project.openIntents}
-                      now={now}
-                    />
-
-                    <div className="text-xs text-muted-foreground">
-                      <RelativeTime
-                        value={projectDate(project, sortBy)}
-                        prefix={dateColumn}
-                        now={now}
-                        className="relative z-10"
-                      />
-                    </div>
-                  </CardContent>
-                </Card>
-              );
-            })}
+          <div className="grid gap-x-4 @min-[37rem]:grid-cols-2 @min-[56rem]:grid-cols-3">
+            {filteredProjects.map((project) => (
+              <SpaceCard
+                key={project.id}
+                project={project}
+                sortBy={sortBy}
+                now={now}
+                isDeleting={deleting === project.id}
+                onDelete={() => requestDelete(project.id)}
+              />
+            ))}
           </div>
         ) : (
           <DataTable

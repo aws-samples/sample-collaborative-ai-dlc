@@ -851,10 +851,10 @@ describe('AppSidebar IntentSectionTabs density', () => {
     expect(nav).toBeInTheDocument();
     expect(nav.className).toContain('py-1');
     expect(nav.className).toContain('gap-px');
-    const overviewBtn = within(nav).getByRole('link', { name: /overview/i });
+    const executionLink = within(nav).getByRole('link', { name: /execution/i });
     // Dense, but never under the 24 px target floor.
-    expect(overviewBtn.className).toContain('py-1');
-    expect(overviewBtn.className).toContain('min-h-6');
+    expect(executionLink.className).toContain('py-1');
+    expect(executionLink.className).toContain('min-h-6');
   });
 
   it('keeps a selected intent visible when it falls beyond the five visible rows', () => {
@@ -1180,7 +1180,7 @@ describe('AppSidebar intent entry and prefetch', () => {
     mockProjects.projects = [v2Space('p1', 'Space', list)];
   }
 
-  it('opens Work when a human action waits and Overview otherwise', () => {
+  it('opens Workspace when a human action waits and Execution otherwise', () => {
     setupRows();
     renderSidebar('/space/p1');
     fireEvent.click(screen.getByRole('link', { name: /question pending/i }));
@@ -1191,20 +1191,55 @@ describe('AppSidebar intent entry and prefetch', () => {
     );
   });
 
-  // The Overview / Work / Graph targets were 22.5 px tall
+  // The intent section targets were 22.5 px tall
   // with a 1 px gap, failing WCAG 2.5.8 without the spacing exemption.
-  it('gives every intent section target at least 24 px of height', () => {
-    setupRows();
-    renderSidebar('/space/p1/intent/int-r');
-    const nav = screen.getByRole('navigation', { name: 'Intent sections' });
-    const targets = within(nav).getAllByRole('link');
-    expect(targets.map((b) => b.textContent)).toEqual(['Overview', 'Work', 'Graph']);
-    for (const target of targets) {
-      expect(target).toHaveClass('min-h-6', 'py-1', 'text-2xs');
-      expect(target.className).not.toMatch(/py-\[3px\]|text-\[11px\]/);
-    }
-    expect(within(nav).getByRole('link', { name: 'Work' })).toHaveAttribute('aria-current', 'page');
-  });
+  it.each(['inline', 'drawer'] as const)(
+    'orders intent sections with accessible targets and highlights only the open section (%s)',
+    (variant) => {
+      setupRows();
+      renderSidebar('/space/p1/intent/int-r', { variant });
+      const nav = screen.getByRole('navigation', { name: 'Intent sections' });
+      const targets = within(nav).getAllByRole('link');
+      expect(targets.map((b) => b.textContent)).toEqual(['Workspace', 'Execution', 'Graph']);
+      expect(targets.map((link) => link.getAttribute('href'))).toEqual([
+        '/space/p1/intent/int-r',
+        '/space/p1/intent/int-r/observability',
+        '/space/p1/intent/int-r/graph',
+      ]);
+      for (const target of targets) {
+        expect(target).toHaveClass('min-h-6', 'py-1', 'text-2xs');
+        expect(target.className).not.toMatch(/py-\[3px\]|text-\[11px\]/);
+      }
+      expect(within(nav).getByRole('link', { name: 'Workspace' })).toHaveAttribute(
+        'aria-current',
+        'page',
+      );
+      for (const label of ['Workspace', 'Execution', 'Graph']) {
+        fireEvent.click(screen.getByRole('link', { name: label }));
+        const sectionLinks = within(
+          screen.getByRole('navigation', { name: 'Intent sections' }),
+        ).getAllByRole('link');
+        expect(
+          sectionLinks.filter((link) => link.classList.contains('bg-sidebar-foreground/6')),
+        ).toEqual([screen.getByRole('link', { name: label })]);
+        expect(screen.getByRole('link', { name: /running fine/i })).not.toHaveClass(
+          'bg-sidebar-accent',
+        );
+        if (variant === 'inline') {
+          expect(
+            screen.getByRole('link', { name: /^SpaceAgent running$/ }).parentElement,
+          ).not.toHaveClass('bg-sidebar-foreground/6');
+        }
+      }
+      if (variant === 'inline') {
+        fireEvent.click(screen.getByRole('button', { name: 'Collapse Space' }));
+        expect(
+          screen.getByRole('link', { name: /^SpaceAgent running$/ }).parentElement,
+        ).toHaveClass('bg-sidebar-foreground/6', 'dark:bg-sidebar-accent');
+        expect(screen.queryByRole('navigation', { name: 'Intent sections' })).toBeNull();
+      }
+    },
+  );
 
   it('warms the intent page through the delegated listener after a 200 ms hover', () => {
     vi.useFakeTimers();
@@ -1347,7 +1382,7 @@ describe('AppSidebar section tabs on Audit', () => {
       </MemoryRouter>,
     );
     const nav = screen.getByRole('navigation', { name: 'Intent sections' });
-    for (const name of ['Overview', 'Work', 'Graph']) {
+    for (const name of ['Workspace', 'Execution', 'Graph']) {
       expect(within(nav).getByRole('link', { name })).not.toHaveAttribute('aria-current');
     }
     expect(screen.getByRole('link', { name: /audited/i })).toHaveAttribute('aria-current', 'true');
