@@ -6473,11 +6473,11 @@ const handleRecomposeIntent = async ({ event, body, projectId, intentId, g, resp
   // scheduled state — their membership can only change via rewind.
   const unitPlan = await store.getUnitPlan(intentId).catch(() => null);
   if (unitPlan) {
-    const currentPlanResult = await intentMethodology.loadPlan(meta, {
+    const prunedPlanResult = await intentMethodology.loadPlan(meta, {
       skipStageIds: priorSkipIds,
     });
     const currentSectionIds = new Set(
-      (currentPlanResult.plan?.stages ?? [])
+      (prunedPlanResult.plan?.stages ?? [])
         .filter((s) => s.parallelSection != null)
         .map((s) => s.stageId),
     );
