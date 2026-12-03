@@ -233,3 +233,12 @@ export const describeAidlcSource = (value) => ({
   isDefault: !value?.repository && !value?.ref,
   plugins: value?.plugins ?? [],
 });
+
+// Every repository a source names: AI-DLC's own first, with upstream filled
+// in, then the plugins in their order. Each is `{ provider?, repository, ref }`.
+// Prepare fetches these, and the credential broker gives a credential for a
+// native intent's methodology only for one of them.
+export const aidlcSourceRepositories = (value) => {
+  const { provider, repository, ref, plugins } = describeAidlcSource(value);
+  return [{ ...(provider ? { provider } : {}), repository, ref }, ...plugins];
+};
