@@ -3936,6 +3936,105 @@ describe('WP5 — engine-gate decisions', () => {
       });
     });
 
+    it.each([
+      [false, false],
+      [true, false],
+      [false, true],
+    ])(
+      'records a no-change override before retrying a unit (missing reason first=%s, parks=%s)',
+      async (missingReasonFirst, parks) => {
+        const reason = 'Implementation retained on the unit branch after rewind';
+        deps.store.getHumanTask = answers({
+          'eg-lane-retry-s1-billing-cg-a0-q1': {
+            answer: { decision: 'override-and-approve', reason },
+            answeredBy: 'owner-1',
+            answeredByName: 'Project Owner',
+          },
+          'eg-lane-retry-s1-billing-cg-a0': {
+            answer: { decision: 'override-and-approve', reason: missingReasonFirst ? ' ' : reason },
+            answeredBy: 'owner-1',
+            answeredByName: 'Project Owner',
+          },
+        });
+        let attempts = 0;
+        deps.invokeRuntime = makeRuntime(ctx, (payload) => {
+          if (payload.command === 'init-ws-start') return { ok: true };
+          if (payload.command === 'promote-units') return { ok: true, unitCount: 2, batchCount: 2 };
+          if (payload.stageId === 'cg' && payload.unitSlug === 'billing') {
+            attempts += 1;
+            if (attempts === 1)
+              return { ok: false, state: 'FAILED', reason: 'code_generation_no_changes' };
+            if (parks && attempts <= 3)
+              return { ok: true, state: 'WAITING_FOR_HUMAN', humanTaskId: `q-billing-${attempts}` };
+          }
+          return { ok: true, state: 'SUCCEEDED' };
+        });
+        expect((await start()).ok).toBe(true);
+        const gates = deps.store.createHumanTask.mock.calls
+          .map(([g]) => g)
+          .filter((g) => g.humanTaskId.startsWith('eg-lane-retry'));
+        expect(gates).toHaveLength(missingReasonFirst ? 2 : 1);
+        expect(gates[0].options).toEqual([
+          'retry',
+          'request-changes',
+          'leave-failed',
+          'override-and-approve',
+        ]);
+        const starts = stageStarts().filter((p) => p.stageId === 'cg' && p.unitSlug === 'billing');
+        expect(starts).toHaveLength(parks ? 4 : 2);
+        const approval = {
+          humanTaskId: gates.at(-1).humanTaskId,
+          reason,
+          answeredBy: 'owner-1',
+          answeredByName: 'Project Owner',
+        };
+        expect(starts[1].retry).toMatchObject({ reason: 'code_generation_no_changes' });
+        for (const leg of starts.slice(1)) expect(leg.noChangesApproval).toEqual(approval);
+        for (const leg of starts.slice(2)) {
+          expect(leg.resumeFrom).toMatch(/^q-billing-/);
+          expect(leg.retry).toBeUndefined();
+        }
+        const event = events().find((e) => e.type === 'v2.unit.retry');
+        expect(event?.summary).toContain(reason);
+        expect(event?.summary).toContain('Project Owner');
+        expect(event?.detail.noChangesApproval).toEqual(approval);
+        expect(gatesCreated().some((id) => id.startsWith('eg-halt'))).toBe(false);
+      },
+    );
+
+    it('does not carry a no-change override through a later failure or offer it for other failures', async () => {
+      deps.store.getHumanTask = answers({
+        'eg-lane-retry-s1-billing-cg-a0': {
+          answer: { decision: 'override-and-approve', reason: 'Already implemented' },
+        },
+        'eg-lane-retry-s1-billing-cg-a1-q1': { answer: { decision: 'retry' } },
+        'eg-lane-retry-s1-billing-cg-a1': {
+          answer: { decision: 'override-and-approve', reason: 'Ignore the sensor too' },
+        },
+      });
+      const failures = ['code_generation_no_changes', 'sensor_blocked'];
+      deps.invokeRuntime = makeRuntime(ctx, (payload) => {
+        if (payload.command === 'init-ws-start') return { ok: true };
+        if (payload.command === 'promote-units') return { ok: true, unitCount: 2, batchCount: 2 };
+        if (payload.stageId === 'cg' && payload.unitSlug === 'billing' && failures.length) {
+          return { ok: false, state: 'FAILED', reason: failures.shift() };
+        }
+        return { ok: true, state: 'SUCCEEDED' };
+      });
+      expect((await start()).ok).toBe(true);
+      const starts = stageStarts().filter((p) => p.stageId === 'cg' && p.unitSlug === 'billing');
+      expect(starts).toHaveLength(3);
+      expect(starts[1].retry.noChangesApproval).toBeDefined();
+      expect(starts[2].retry).toMatchObject({ reason: 'sensor_blocked' });
+      expect(starts[2].retry.noChangesApproval).toBeUndefined();
+      expect(starts[2].noChangesApproval).toBeUndefined();
+      const laterGates = deps.store.createHumanTask.mock.calls
+        .map(([g]) => g)
+        .filter((g) => g.humanTaskId.startsWith('eg-lane-retry-s1-billing-cg-a1'));
+      expect(laterGates).toHaveLength(2);
+      for (const gate of laterGates) expect(gate.options).not.toContain('override-and-approve');
+    });
+
     it('request-changes retries with the human guidance', async () => {
       deps.store.getHumanTask = answers({
         'eg-lane-retry-s1-billing-cg-a0': {

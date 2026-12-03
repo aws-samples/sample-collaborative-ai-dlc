@@ -312,7 +312,11 @@ describe('runStage — code generation requires repository changes (#668)', () =
       },
     ],
   });
-  const codeArgs = { ...baseArgs, stageId: 'code-generation' };
+  const codeArgs = {
+    ...baseArgs,
+    stageId: 'code-generation',
+    orchestratorCapabilities: { codeGenerationNoChangesGate: true },
+  };
   const okSpawn = () => ({
     on: (event, callback) => event === 'close' && setImmediate(() => callback(0)),
     stdin: { end() {} },
@@ -378,7 +382,28 @@ describe('runStage — code generation requires repository changes (#668)', () =
           }
         : { ok: false, reason: 'code_generation_no_changes' },
     );
+    if (!result.ok) {
+      expect(result.detail).toContain('New repository changes are required');
+      expect(result.detail).not.toContain('unit retry gate');
+      expect(result.detail.length).toBeLessThanOrEqual(300);
+    }
   });
+
+  it.each([undefined, {}, { codeGenerationNoChangesGate: false }])(
+    'fails closed when the invoking orchestrator does not advertise the no-change gate: %j',
+    async (orchestratorCapabilities) => {
+      const lib = codeLibrary();
+      lib.fromRelease = true;
+      const result = await runStage(
+        { ...codeArgs, repos: ['acme/api'], methodologyRelease: {}, orchestratorCapabilities },
+        codeDeps({ loadLibrary: async () => ({ workflow: codeWorkflow(), library: lib }) }),
+      );
+      expect(result).toMatchObject({ ok: false, reason: 'code_generation_no_changes' });
+      expect(result.detail).toContain('Update the orchestrator, then rewind');
+      expect(result.detail).not.toContain('unit retry gate');
+      expect(result.detail.length).toBeLessThanOrEqual(300);
+    },
+  );
 
   it('identifies a renamed code-generation stage from its authored outputs', async () => {
     const lib = codeLibrary();
@@ -691,11 +716,131 @@ describe('runStage — code generation requires repository changes (#668)', () =
         ok: false,
         reason: 'code_generation_no_changes',
       });
+      expect(result.detail).toContain('unit retry gate');
+      expect(result.detail).not.toContain('orchestrator');
+      expect(result.detail.length).toBeLessThanOrEqual(300);
       expect(
         deps.store.calls.find(
           ([op, row]) => op === 'appendEvent' && row.type === 'v2.stage.failed',
         )[1],
       ).toMatchObject({ unitSlug: 'billing', sectionIndex: 2 });
+    },
+  );
+
+  it.each([
+    {
+      label: 'review feedback',
+      reviewFeedback: { batchId: 'b1', prompt: 'Explain the existing code' },
+      succeeds: true,
+    },
+    {
+      label: 'approved resume',
+      resumeFrom: 'q-approved',
+      noChangesApproval: {
+        humanTaskId: 'eg-lane-retry-cg-run1',
+        reason: 'Implementation retained after rewind',
+        answeredBy: 'owner-1',
+        answeredByName: 'Project Owner',
+      },
+      succeeds: true,
+    },
+    { label: 'ordinary retry', retry: { reason: 'code_generation_no_changes' }, succeeds: false },
+    {
+      label: 'recorded override',
+      retry: {
+        reason: 'code_generation_no_changes',
+        noChangesApproval: {
+          humanTaskId: 'eg-lane-retry-cg-run1',
+          reason: 'Implementation already exists on the unit branch',
+        },
+      },
+      succeeds: true,
+    },
+    {
+      label: 'blank override reason',
+      retry: {
+        reason: 'code_generation_no_changes',
+        noChangesApproval: { humanTaskId: 'eg-lane-retry-cg-run1', reason: ' ' },
+      },
+      succeeds: false,
+    },
+    {
+      label: 'unrecorded override',
+      retry: {
+        reason: 'code_generation_no_changes',
+        noChangesApproval: { reason: 'Already implemented' },
+      },
+      succeeds: false,
+    },
+    {
+      label: 'override of another failure',
+      retry: {
+        reason: 'sensor_blocked',
+        noChangesApproval: { humanTaskId: 'eg-lane-retry-cg-run1', reason: 'Already implemented' },
+      },
+      succeeds: false,
+    },
+  ])(
+    'handles a clean unit rerun with $label',
+    async ({ reviewFeedback, retry, noChangesApproval, resumeFrom, succeeds }) => {
+      const lib = unitLibrary();
+      lib.fromRelease = true;
+      const code = codeLibrary();
+      lib.stagesById['code-generation'] = {
+        ...code.stagesById['code-generation'],
+        forEach: 'unit-of-work',
+        requires: ['units-generation'],
+        humanValidation: 'none',
+      };
+      Object.assign(lib.agentsById, code.agentsById);
+      Object.assign(lib.artifactsById, code.artifactsById);
+      const deps = codeDeps({
+        store: spyStore({
+          stage: { attempt: 1, pendingCodeCommitRefs: null, cli: 'claude', cliSessionId: 's1' },
+          humanTask: {
+            humanTaskId: 'q-approved',
+            status: 'answered',
+            answer: { freeText: 'continue' },
+          },
+          unitPlan: { units: [{ slug: 'billing', kind: 'backend' }] },
+        }),
+        loadLibrary: async () => ({ workflow: unitWorkflow(), library: lib }),
+      });
+      const info = vi.spyOn(Logger.prototype, 'info').mockImplementation(() => {});
+      const result = await runStage(
+        {
+          ...codeArgs,
+          repos: ['acme/api'],
+          unitSlug: 'billing',
+          sectionIndex: 2,
+          methodologyRelease: {},
+          reviewFeedback,
+          retry,
+          noChangesApproval,
+          resumeFrom,
+        },
+        deps,
+      );
+      const acceptedLogs = info.mock.calls.filter(
+        ([message]) => message === 'no-change override accepted',
+      );
+      info.mockRestore();
+      expect(acceptedLogs).toHaveLength(succeeds && !reviewFeedback ? 1 : 0);
+      if (resumeFrom) {
+        expect(acceptedLogs[0][1]).toMatchObject({
+          executionId: 'e1',
+          unitSlug: 'billing',
+          sectionIndex: 2,
+          humanTaskId: noChangesApproval.humanTaskId,
+          answeredBy: 'owner-1',
+          answeredByName: 'Project Owner',
+        });
+      }
+      expect(result).toMatchObject(
+        succeeds
+          ? { ok: true, state: 'SUCCEEDED', changedFileProvenance: { state: 'known', files: [] } }
+          : { ok: false, reason: 'code_generation_no_changes' },
+      );
     },
   );
 
@@ -6963,6 +7108,43 @@ describe('renderRetry — the retry block', () => {
     expect(text).toContain('the engine has undone its 2');
     expect(text).toContain('Use a placeholder');
     expect(text).toContain('do NOT run git');
+  });
+
+  it('asks an approved no-op retry to verify existing work without requiring edits', () => {
+    const text = renderRetry({
+      reason: 'code_generation_no_changes',
+      noChangesApproval: {
+        humanTaskId: 'eg-retry',
+        reason: 'Already implemented; {{INVOKE}} uses {{HARNESS_DIR}}',
+      },
+    });
+    expect(text).toContain('Already implemented');
+    expect(text).not.toContain('{{INVOKE}}');
+    expect(text).not.toContain('{{HARNESS_DIR}}');
+    expect(text).toContain('remaining verification');
+    expect(text).toContain('No file edit is required');
+    expect(text).toContain('do NOT run git');
+    expect(text).not.toContain('Fix the cause');
+    expect(text).not.toContain('(edit files only');
+  });
+
+  it('keeps the approved outcome visible on resume without repeating retry cleanup', () => {
+    const text = renderRetry(null, {
+      noChangesApproval: { humanTaskId: 'eg-retry', reason: 'Existing implementation verified' },
+    });
+    expect(text).toContain('Existing implementation verified');
+    expect(text).toContain('remaining verification');
+    expect(text).not.toContain('undone');
+    expect(text).not.toContain('Fix the cause');
+  });
+
+  it('does not accept an invalid no-change approval in the retry prompt', () => {
+    expect(
+      renderRetry({
+        reason: 'code_generation_no_changes',
+        noChangesApproval: { humanTaskId: 'eg-retry', reason: ' ' },
+      }),
+    ).toContain('Fix the cause');
   });
 
   it('does not claim an undo that undid nothing', () => {

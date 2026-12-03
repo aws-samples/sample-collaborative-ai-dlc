@@ -3518,7 +3518,9 @@ const handleGateAnswer = async ({
     parseChoice(data.answer, CONSTRUCTION_AUTONOMY_MODES) === 'autonomous';
   // Use the choice Collab actually applies. A secondary answer field must not
   // turn an ordinary stage decision into an Owner-only workflow option.
-  const appliedChoice = offered && parseChoice(data.answer, offered);
+  // Unit retry gates are approval gates, not validation gates. Their explicit
+  // overrides need the same Owner check as a validation-gate override.
+  const appliedChoice = parseChoice(data.answer, Array.isArray(gate.options) ? gate.options : []);
   const ownerDecision =
     grantsSectionAutonomy ||
     appliedChoice === 'override-and-approve' ||

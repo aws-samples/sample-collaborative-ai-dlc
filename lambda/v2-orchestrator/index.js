@@ -1348,6 +1348,11 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
         // question, so the container never has to infer the feedback from the gate
         // it happens to be resuming.
         validationGateId,
+        // Unlike retry cleanup, the owner's decision lasts through every
+        // question/checkpoint resume of this same attempt.
+        ...(retry?.reason === 'code_generation_no_changes' && retry.noChangesApproval
+          ? { noChangesApproval: retry.noChangesApproval }
+          : {}),
       };
       let result = await runStage(ctxArg, invokeIntentRuntime, {
         ...stageOpts,
@@ -3421,6 +3426,7 @@ const runStage = async (
     cloneInputs,
     resumeFrom,
     retry = null,
+    noChangesApproval = null,
     reviewFeedback = null,
     validationRound = 0,
     validationGateId = null,
@@ -3556,6 +3562,10 @@ const runStage = async (
       return invokeRuntime(
         {
           command: 'run-stage-start',
+          // Explicitly authorize delegation to THIS orchestrator's gate evaluator.
+          // An older dispatch (including a replayed one) has no capability, so a
+          // newer runtime must fail closed instead of trusting deployment order.
+          orchestratorCapabilities: { codeGenerationNoChangesGate: true },
           // Launch-latency anchor (cold start metric): stamped at dispatch,
           // INSIDE the step so a memoized replay never re-stamps it. The
           // container computes agentLaunchMs = accept − dispatchedAt, covering
@@ -3601,6 +3611,7 @@ const runStage = async (
           // real feedback.
           ...(stage.policy && validationRound && validationGateId ? { validationGateId } : {}),
           ...(retry ? { retry } : {}),
+          ...(noChangesApproval ? { noChangesApproval } : {}),
           reviewFeedback: reviewFeedback
             ? {
                 batchId: reviewFeedback.batchId ?? null,

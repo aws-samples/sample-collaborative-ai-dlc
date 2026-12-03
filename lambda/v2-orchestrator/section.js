@@ -72,7 +72,7 @@ import { mergedUnitPrDelivered } from '../shared/unit-pr-delivery.js';
 import { bindGateCallback, releaseUnusedGateCallback, unparkGate } from './gate-callback.js';
 import { assertPrStrategySupported } from '../shared/pr-strategy.js';
 import { repoProvider as sharedRepoProvider } from '../shared/repo-provider.js';
-import { parseChoice } from '../shared/gate-answer.js';
+import { OVERRIDE_REASON_MAX, parseChoice } from '../shared/gate-answer.js';
 import { laneSessionIdFor } from '../shared/runtime-session-ids.js';
 import { notifyGatePending } from '../shared/notification-events.js';
 import {
@@ -106,6 +106,10 @@ const { CONSTRUCTION_AUTONOMY_MODES } = processKeysPkg;
 const HALT_REASK_LIMIT = 5;
 
 const LANE_RETRY_OPTIONS = ['retry', 'request-changes', 'leave-failed'];
+const laneRetryOptions = (outcome) =>
+  outcome?.reason === 'code_generation_no_changes'
+    ? [...LANE_RETRY_OPTIONS, 'override-and-approve']
+    : LANE_RETRY_OPTIONS;
 
 // What a lane retry hands the stage (run-stage `retry`): the failure, git's
 // output behind it, and the human's guidance. A rejected push's commits are
@@ -136,6 +140,11 @@ export const laneRetryPrompt = ({ slug, stageId, attempt, outcome, reask = false
     '- retry: run this stage again now; the agent is told why it failed and fixes it',
     '- request-changes: as retry, with your guidance to the agent on how to fix it',
     '- leave-failed: end this unit; the section asks retry, skip or abort once the other units finish',
+    ...(outcome?.reason === 'code_generation_no_changes'
+      ? [
+          '- override-and-approve: an owner accepts the existing implementation with a recorded reason; rerun this stage allowing no new changes, while keeping its other checks',
+        ]
+      : []),
     ...(retryUndoesUnpushed(outcome?.reason)
       ? [
           '',
@@ -145,7 +154,9 @@ export const laneRetryPrompt = ({ slug, stageId, attempt, outcome, reask = false
     ...(reask
       ? [
           '',
-          'The previous answer was not retry, request-changes or leave-failed. Please choose one.',
+          outcome?.reason === 'code_generation_no_changes'
+            ? `Choose one of ${laneRetryOptions(outcome).join(', ')}; an override requires a non-blank reason of at most ${OVERRIDE_REASON_MAX} characters.`
+            : 'The previous answer was not retry, request-changes or leave-failed. Please choose one.',
         ]
       : []),
   ].join('\n');
@@ -2434,6 +2445,9 @@ export const runParallelSection = async (segment, toolkit) => {
       if (asked.terminal) return { state: 'TERMINAL', value: asked.terminal };
       if (!asked.retry) return outcome;
       retry = laneRetryContext(outcome, asked.guidance, retry);
+      // Scoped to this retry only. A later failure must ask again; ordinary
+      // retries and request-changes never inherit a prior no-change approval.
+      if (asked.noChangesApproval) retry.noChangesApproval = asked.noChangesApproval;
       await reacquirePermit();
     }
   };
@@ -2449,6 +2463,7 @@ export const runParallelSection = async (segment, toolkit) => {
   // lane as before so halt-and-ask still decides.
   const askLaneRetry = async (laneCtx, { slug, rTag, stage, attempt, outcome, releasePermit }) => {
     const tag = `${sk}-${slug}-${stage.stageId}${rTag}-a${attempt}`;
+    const options = laneRetryOptions(outcome);
     releasePermit();
     await laneCtx.step(`lane-retry-wait-${tag}`, async () => {
       try {
@@ -2460,7 +2475,9 @@ export const runParallelSection = async (segment, toolkit) => {
           fields: {
             failureReason: `${stage.stageId}: ${laneFailureReason(outcome)}`,
             blockedReason:
-              'Waiting for a decision: retry this stage, request changes, or leave it failed',
+              outcome?.reason === 'code_generation_no_changes'
+                ? 'Waiting for a decision: retry, request changes, leave failed, or override no changes with a reason'
+                : 'Waiting for a decision: retry this stage, request changes, or leave it failed',
           },
         });
       } catch {
@@ -2482,12 +2499,26 @@ export const runParallelSection = async (segment, toolkit) => {
           outcome,
           reask: ask > 0,
         }),
-        options: LANE_RETRY_OPTIONS,
+        options,
       });
       if (gate.superseded) return { terminal: { ok: false, reason: 'retired', intentId } };
-      const choice = parseChoice(gate.gate.answer, LANE_RETRY_OPTIONS);
+      let choice = parseChoice(gate.gate.answer, options);
+      const reason =
+        typeof gate.gate.answer?.reason === 'string' ? gate.gate.answer.reason.trim() : '';
+      if (choice === 'override-and-approve' && (!reason || reason.length > OVERRIDE_REASON_MAX)) {
+        choice = null;
+      }
       if (!choice && ask < HALT_REASK_LIMIT) continue;
-      const retry = choice === 'retry' || choice === 'request-changes';
+      const noChangesApproval =
+        choice === 'override-and-approve'
+          ? {
+              humanTaskId: gate.gate.humanTaskId,
+              reason,
+              answeredBy: gate.gate.answeredBy ?? null,
+              answeredByName: gate.gate.answeredByName ?? null,
+            }
+          : null;
+      const retry = choice === 'retry' || choice === 'request-changes' || !!noChangesApproval;
       await laneCtx.step(`lane-retry-decided-${tag}`, async () => {
         try {
           await store.updateUnitState({
@@ -2509,12 +2540,21 @@ export const runParallelSection = async (segment, toolkit) => {
         retry
           ? `Unit ${slug}: retrying ${stage.stageId} (attempt ${attempt + 1})${
               choice === 'request-changes' ? ' with guidance' : ''
+            }${
+              noChangesApproval
+                ? `; no-change override by ${noChangesApproval.answeredByName || noChangesApproval.answeredBy || 'owner'}: ${reason}`
+                : ''
             }`
           : `Unit ${slug}: ${stage.stageId} left failed; the section decides once the other units finish`,
-        { unitSlug: slug, sectionIndex: segment.index, state: retry ? 'RUNNING' : 'FAILED' },
+        {
+          unitSlug: slug,
+          sectionIndex: segment.index,
+          state: retry ? 'RUNNING' : 'FAILED',
+          ...(noChangesApproval ? { detail: { noChangesApproval } } : {}),
+        },
       );
       if (!retry) return { retry };
-      return { retry, guidance: laneRetryGuidance(choice, gate.gate.answer) };
+      return { retry, guidance: laneRetryGuidance(choice, gate.gate.answer), noChangesApproval };
     }
   };
 

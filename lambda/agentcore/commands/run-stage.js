@@ -111,7 +111,7 @@ import {
 import { resolveStageModel } from '../model-resolver.js';
 import { closeEngineGraph, engineGraphOpener } from '../engine-graph.js';
 import { CHECKPOINTS, answerFreeText, chosenLabel } from '../mcp/process-bridge.js';
-import { isLoopBackAnswer } from '../../shared/gate-answer.js';
+import { isLoopBackAnswer, OVERRIDE_REASON_MAX } from '../../shared/gate-answer.js';
 import { isCodeGenerationStage } from '../../shared/stage-loopback.js';
 import { ingestStageCodeTraceability as defaultIngestStageCodeTraceability } from '../code-traceability.js';
 import { createSensorRunner, isReleaseDependencyError } from '../sensor-runner.js';
@@ -1748,9 +1748,36 @@ const renderSteering = (rows = []) => {
 // Tell a retried stage why its last attempt failed, and pass on the human's
 // guidance. Git's output is remote text, so template tokens are neutralized.
 const RETRY_OUTPUT_MAX = 4000;
+const hasNoChangesApproval = (approval) =>
+  typeof approval?.humanTaskId === 'string' &&
+  approval.humanTaskId.length > 0 &&
+  typeof approval.reason === 'string' &&
+  approval.reason.trim().length > 0 &&
+  approval.reason.length <= OVERRIDE_REASON_MAX;
 // `undone`: how many unpushed commits this attempt undid, so the agent is only
 // told the commits were undone when they were.
-const renderRetry = (retry, { undone = 0 } = {}) => {
+const renderRetry = (
+  retry,
+  {
+    undone = 0,
+    noChangesApproval = retry?.reason === 'code_generation_no_changes'
+      ? retry.noChangesApproval
+      : null,
+  } = {},
+) => {
+  if (hasNoChangesApproval(noChangesApproval)) {
+    return [
+      '## APPROVED no-change outcome',
+      '',
+      'An owner accepted the existing implementation for this attempt with this recorded reason:',
+      neutralizeTokens(noChangesApproval.reason.trim()),
+      '',
+      'Complete the remaining verification, including required checkpoints, reviews and sensors.',
+      'No file edit is required merely to satisfy the no-change check. Report any remaining blockers;',
+      'this approval does not waive other checks. If verification finds a real defect, correct it.',
+      'Do not manufacture a change; do NOT run git; the engine owns commits.',
+    ].join('\n');
+  }
   if (!retry) return '';
   const reason = `${retry.reason || 'failed'}${retry.detail ? ` \u2014 ${retry.detail}` : ''}`;
   const output = retry.output
@@ -2066,11 +2093,20 @@ const runStageAttempt = async (
     // last attempt failed and given the human's guidance, if any; with
     // discardUnpushed the commits the remote rejected are undone first.
     retry = null,
+    // Owner approval lasts for every leg of this attempt, including resumes.
+    // The nested default supports first-leg dispatches checkpointed before this
+    // field was introduced; retry's cleanup remains first-leg-only.
+    noChangesApproval = retry?.reason === 'code_generation_no_changes'
+      ? retry.noChangesApproval
+      : null,
     // Authenticated provider review selected in the AI-DLC UI. This is review
     // DATA, never instructions from a trusted actor: the orchestrator supplies
     // a delimited, scope-constrained message and asks this stage to revise its
     // own unit branch. Prefer the prior conversation; recover fresh if gone.
     reviewFeedback = null,
+    // The invoking orchestrator must explicitly support holding a no-change
+    // result at its validation gate. Older dispatches fail closed during rollout.
+    orchestratorCapabilities = null,
     // Unit lane (docs/v2-parallel.md WP4): the unit-of-work slug this stage
     // instance is scoped to. REQUIRED for `forEach: unit-of-work` stages (the
     // orchestrator dispatches one instance per unit), FORBIDDEN otherwise. The
@@ -3720,7 +3756,10 @@ const runStageAttempt = async (
   });
   const steeringMessage = [
     renderSteering(consumedSteering),
-    renderRetry(retry, { undone: discardedCommitShas.size }),
+    renderRetry(retry, {
+      undone: discardedCommitShas.size,
+      noChangesApproval: unitSlug ? noChangesApproval : null,
+    }),
   ]
     .filter(Boolean)
     .join('\n\n');
@@ -5662,21 +5701,43 @@ const runStageAttempt = async (
   // Check the whole attempt after repairs, including commits from parked legs
   // and ensemble drafts. Unknown provenance still widens sensor inspection; it
   // must not be mistaken for proof that no files changed. Release-policy human
-  // gates evaluate this provenance and offer a recorded override: loop-backs and
-  // guided rewinds can legitimately keep earlier code without making new edits.
-  // Without that gate (including unit lanes), a clean attempt must fail here.
+  // gates evaluate this provenance only when the dispatcher advertises support.
+  // A unit may instead retry with an override recorded at its lane failure gate.
+  // Feedback on an existing PR may legitimately only answer a reviewer's question.
+  const acceptsNoChanges = unitSlug && hasNoChangesApproval(noChangesApproval);
   if (
     repos.length > 0 &&
     isCodeGenerationStage(stage) &&
+    !reviewFeedback &&
     changedFileProvenance.state === 'known' &&
-    changedFileProvenance.files.length === 0 &&
-    (!stage.policy || !stageHasHumanGate({ stage, unitSlug }))
+    changedFileProvenance.files.length === 0
   ) {
-    return fail(
-      stageInstanceId,
-      'code_generation_no_changes',
-      `Stage ${stageLabel} changed no repository files and has no supported approval gate for accepting a no-change attempt. Artifacts and reviewer approval alone do not complete code generation. Retrying or rewinding without new repository changes will fail again.`,
-    );
+    const hasValidationGate = stage.policy && stageHasHumanGate({ stage, unitSlug });
+    if (acceptsNoChanges) {
+      logger.info('no-change override accepted', {
+        executionId,
+        stageInstanceId,
+        unitSlug,
+        sectionIndex,
+        humanTaskId: noChangesApproval.humanTaskId,
+        answeredBy: noChangesApproval.answeredBy ?? null,
+        answeredByName: noChangesApproval.answeredByName ?? null,
+      });
+    } else if (
+      !hasValidationGate ||
+      orchestratorCapabilities?.codeGenerationNoChangesGate !== true
+    ) {
+      const recovery = unitSlug
+        ? 'An owner can accept existing implementation at the unit retry gate with override-and-approve and a reason. Otherwise, retry with new repository changes.'
+        : hasValidationGate
+          ? 'This dispatch lacks no-change validation-gate support. Update the orchestrator, then rewind this stage to obtain a new dispatch.'
+          : 'This stage has no supported override gate. New repository changes are required; retrying or rewinding without them will fail again.';
+      return fail(
+        stageInstanceId,
+        'code_generation_no_changes',
+        `Code generation changed no repository files. ${recovery}`,
+      );
+    }
   }
 
   // 6b. Deterministic sensors, GATE plane. `fire_on: gate` fires
