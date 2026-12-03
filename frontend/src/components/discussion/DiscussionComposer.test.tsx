@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { DiscussionComposer } from './DiscussionComposer';
 import { discussionsService, type DiscussionFile } from '@/services/discussions';
@@ -8,7 +8,6 @@ import { ApiError } from '@/services/api';
 
 vi.mock('@/services/discussions', () => ({
   discussionsService: {
-    draftAttachments: vi.fn(),
     removeAttachment: vi.fn(),
     listArtifacts: vi.fn(),
     artifactVersions: vi.fn(),
@@ -34,14 +33,13 @@ const props = () => ({
 });
 beforeEach(() => {
   vi.resetAllMocks();
-  vi.mocked(discussionsService.draftAttachments).mockResolvedValue([]);
   vi.mocked(discussionsService.removeAttachment).mockResolvedValue();
 });
 
 describe('discussion composer files', () => {
   it('supports tabbing from the attachment control to typing and sending', async () => {
     const input = props();
-    render(<DiscussionComposer {...input} />);
+    const view = render(<DiscussionComposer {...input} />);
     const user = userEvent.setup();
     await user.tab();
     expect(screen.getByRole('button', { name: 'Add attachment' })).toHaveFocus();
@@ -52,6 +50,8 @@ describe('discussion composer files', () => {
     expect(screen.getByRole('button', { name: 'Send message' })).toHaveFocus();
     await user.keyboard('{Enter}');
     expect(input.onSend).toHaveBeenCalledWith('Please review these files.', [], []);
+    view.unmount();
+    expect(discussionsService.removeAttachment).not.toHaveBeenCalled();
   });
 
   it('opens the document and image choosers from the attachment menu', async () => {
@@ -318,46 +318,87 @@ describe('discussion composer files', () => {
     expect(discussionsService.removeAttachment).toHaveBeenCalledWith(scope, 'd1', call[2]);
     expect(screen.queryByLabelText('Attachment spec.pdf')).not.toBeInTheDocument();
   });
-  it('recovers finalized unsent files after reconnect without uploading a second copy', async () => {
-    vi.mocked(discussionsService.draftAttachments).mockResolvedValue([
-      { ...attachment, status: 'ready' },
-    ]);
+  it('keeps unsent text and files in the tab that selected them', async () => {
+    vi.mocked(uploadDiscussionFile).mockResolvedValue(attachment);
+    const firstInput = props();
+    const first = render(<DiscussionComposer {...firstInput} />);
+    const user = userEvent.setup();
+    await user.type(within(first.container).getByRole('textbox'), 'First tab draft');
+    await user.upload(
+      within(first.container).getByLabelText('Choose discussion documents'),
+      new File(['spec'], 'spec.pdf', { type: 'application/pdf' }),
+    );
+    await waitFor(() =>
+      expect(within(first.container).getByRole('button', { name: 'Send message' })).toBeEnabled(),
+    );
+
+    const secondInput = props();
+    const second = render(<DiscussionComposer {...secondInput} />);
+    expect(within(second.container).getByRole('textbox')).toHaveValue('');
+    expect(
+      within(second.container).queryByLabelText('Attachment spec.pdf'),
+    ).not.toBeInTheDocument();
+    await user.type(within(second.container).getByRole('textbox'), 'Second tab message');
+    await user.click(within(second.container).getByRole('button', { name: 'Send message' }));
+    expect(secondInput.onSend).toHaveBeenCalledWith('Second tab message', [], []);
+    expect(within(first.container).getByRole('textbox')).toHaveValue('First tab draft');
+    expect(within(first.container).getByLabelText('Attachment spec.pdf')).toBeInTheDocument();
+
+    first.unmount();
+    expect(discussionsService.removeAttachment).toHaveBeenCalledWith(
+      scope,
+      'd1',
+      vi.mocked(uploadDiscussionFile).mock.calls[0][2],
+    );
+    const reopened = render(<DiscussionComposer {...props()} />);
+    expect(within(reopened.container).getByRole('textbox')).toHaveValue('');
+    expect(
+      within(reopened.container).queryByLabelText('Attachment spec.pdf'),
+    ).not.toBeInTheDocument();
+  });
+  it('does not remove a sent file when the composer closes', async () => {
+    vi.mocked(uploadDiscussionFile).mockResolvedValue(attachment);
+    const input = props();
+    const view = render(<DiscussionComposer {...input} />);
+    const user = userEvent.setup();
+    await user.upload(
+      screen.getByLabelText('Choose discussion documents'),
+      new File(['spec'], 'spec.pdf', { type: 'application/pdf' }),
+    );
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled());
+    await user.click(screen.getByRole('button', { name: 'Send message' }));
+    view.unmount();
+    expect(input.onSend).toHaveBeenCalledWith('', [], [attachment]);
+    expect(discussionsService.removeAttachment).not.toHaveBeenCalled();
+  });
+  it('removes a selected file and sends the remaining text', async () => {
+    vi.mocked(uploadDiscussionFile).mockResolvedValue(attachment);
     const input = props();
     render(<DiscussionComposer {...input} />);
-    await screen.findByLabelText('Attachment spec.pdf');
-    await userEvent.click(screen.getByRole('button', { name: 'Send message' }));
-    expect(input.onSend).toHaveBeenCalledWith(
-      '',
-      [],
-      [expect.objectContaining({ versionId: 'immutable-v1' })],
+    const user = userEvent.setup();
+    await user.type(screen.getByRole('textbox'), 'Send without the file');
+    await user.upload(
+      screen.getByLabelText('Choose discussion documents'),
+      new File(['spec'], 'spec.pdf', { type: 'application/pdf' }),
     );
-    expect(uploadDiscussionFile).not.toHaveBeenCalled();
-  });
-  it('dismisses a recovered draft chip when another send has already published the file', async () => {
-    vi.mocked(discussionsService.draftAttachments).mockResolvedValue([
-      { ...attachment, status: 'ready' },
-    ]);
-    vi.mocked(discussionsService.removeAttachment).mockRejectedValue(
-      new ApiError(409, 'File is already attached to a message'),
-    );
-    render(<DiscussionComposer {...props()} />);
-    await screen.findByLabelText('Attachment spec.pdf');
-    await userEvent.click(screen.getByRole('button', { name: 'Remove spec.pdf' }));
+    await user.click(await screen.findByRole('button', { name: 'Remove spec.pdf' }));
     expect(screen.queryByLabelText('Attachment spec.pdf')).not.toBeInTheDocument();
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-    expect(discussionsService.removeAttachment).toHaveBeenCalledExactlyOnceWith(scope, 'd1', 'a1');
+    await user.click(screen.getByRole('button', { name: 'Send message' }));
+    expect(input.onSend).toHaveBeenCalledWith('Send without the file', [], []);
   });
   it.each([
     new ApiError(403, 'Forbidden'),
     new ApiError(409, 'Another file operation is in progress'),
     new Error('File is already attached to a message'),
   ])('retains a draft and reports other removal errors: $message', async (error) => {
-    vi.mocked(discussionsService.draftAttachments).mockResolvedValue([
-      { ...attachment, status: 'ready' },
-    ]);
+    vi.mocked(uploadDiscussionFile).mockResolvedValue(attachment);
     vi.mocked(discussionsService.removeAttachment).mockRejectedValue(error);
     render(<DiscussionComposer {...props()} />);
-    await screen.findByLabelText('Attachment spec.pdf');
+    await userEvent.upload(
+      screen.getByLabelText('Choose discussion documents'),
+      new File(['spec'], 'spec.pdf', { type: 'application/pdf' }),
+    );
+    await screen.findByRole('button', { name: 'Remove spec.pdf' });
     await userEvent.click(screen.getByRole('button', { name: 'Remove spec.pdf' }));
     expect(screen.getByLabelText('Attachment spec.pdf')).toBeInTheDocument();
     expect(screen.getByRole('alert')).toHaveTextContent(error.message);

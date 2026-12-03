@@ -32,13 +32,13 @@ const D = 'd-1';
 const INFERENCE_MS = 110_000;
 const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
 
-const discussionGrant = () =>
+const discussionGrant = (ttlSeconds = DISCUSSION_GRANT_TTL_SECONDS) =>
   issueGatewayGrant(
     { mode: 'discussion', projectId: P, intentId: I, executionId: I },
     {
       keyId: KID,
       sign: async (m) => cryptoSign('sha256', m, privateKey),
-      ttlSeconds: DISCUSSION_GRANT_TTL_SECONDS,
+      ttlSeconds,
     },
   );
 
@@ -142,7 +142,7 @@ const harness = ({
   return { audit, writes, spawned, start, handlers: { discussionAssistStart: start } };
 };
 
-const requestAssist = async (handlers, n) =>
+const requestAssist = async (handlers, n, ttlSeconds) =>
   dispatchInvocation({
     payload: {
       command: 'discussion-assist-start',
@@ -152,7 +152,7 @@ const requestAssist = async (handlers, n) =>
       messageId: `dm-${n}`,
       requestId: `assist-${n}`,
       assistCommand: 'summarize',
-      gatewayGrant: await discussionGrant(),
+      gatewayGrant: await discussionGrant(ttlSeconds),
     },
     handlers,
   });
@@ -165,6 +165,32 @@ describe('queued discussion assists under short-lived grants', () => {
   });
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it('accepts an older Lambda’s five-minute grant and saves before it expires', async () => {
+    const { audit, writes, spawned, handlers } = harness({ inferenceMs: 310_000 });
+    expect(await requestAssist(handlers, 1, 300)).toMatchObject({ statusCode: 200 });
+    await vi.advanceTimersByTimeAsync(301_000);
+    expect(spawned).toHaveLength(1);
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toMatchObject({ status: 'failed' });
+    expect(writes[0].content).toMatch(/response time limit/i);
+    expect(writes[0].at).toBeGreaterThanOrEqual(270_000);
+    expect(writes[0].at).toBeLessThan(300_000);
+    expect(audit.filter((entry) => entry.decision === 'deny')).toEqual([]);
+  });
+
+  it('starts a second response after a five-minute response and caps it before expiry', async () => {
+    const { audit, writes, spawned, handlers } = harness({ inferenceMs: 310_000 });
+    await requestAssist(handlers, 1);
+    await requestAssist(handlers, 2);
+    await vi.advanceTimersByTimeAsync(601_000);
+    expect(spawned).toHaveLength(2);
+    expect(spawned[1]).toBeGreaterThanOrEqual(300_000);
+    expect(writes).toHaveLength(2);
+    expect(writes[1].content).toMatch(/response time limit/i);
+    expect(writes[1].at).toBeLessThan(GRANT_MS);
+    expect(audit.filter((entry) => entry.decision === 'deny')).toEqual([]);
   });
 
   it('completes a document-length response that takes longer than two minutes', async () => {
@@ -202,7 +228,7 @@ describe('queued discussion assists under short-lived grants', () => {
 
   it('brings every accepted assist to a terminal message before its grant expires', async () => {
     const { audit, writes, handlers } = harness();
-    const requests = [1, 2, 3, 4].map((n) => ({
+    const requests = [1, 2, 3, 4, 5, 6].map((n) => ({
       messageId: `dm-${n}`,
       requestId: `assist-${n}`,
     }));
@@ -223,21 +249,30 @@ describe('queued discussion assists under short-lived grants', () => {
       expect(out).toMatchObject({ statusCode: 200, body: { ok: true, accepted: true } });
     }
 
-    await vi.advanceTimersByTimeAsync(5 * INFERENCE_MS);
+    await vi.advanceTimersByTimeAsync(6 * INFERENCE_MS);
 
     expect(audit.filter((entry) => entry.decision === 'deny')).toEqual([]);
     const terminal = Object.fromEntries(writes.map((w) => [w.messageId, w]));
-    expect(Object.keys(terminal).toSorted()).toEqual(['dm-1', 'dm-2', 'dm-3', 'dm-4']);
+    expect(Object.keys(terminal).toSorted()).toEqual([
+      'dm-1',
+      'dm-2',
+      'dm-3',
+      'dm-4',
+      'dm-5',
+      'dm-6',
+    ]);
     for (const write of writes) {
       expect(write.at).toBeLessThan(DISCUSSION_GRANT_TTL_SECONDS * 1000);
     }
-    // The first three fit in their grants; the last could not start in time and
+    // The first five fit in their grants; the last could not start in time and
     // say so instead of staying pending.
     expect(terminal['dm-1']).toMatchObject({ status: 'completed', content: 'answer' });
     expect(terminal['dm-2']).toMatchObject({ status: 'completed', content: 'answer' });
     expect(terminal['dm-3']).toMatchObject({ status: 'completed', content: 'answer' });
-    expect(terminal['dm-4'].status).toBe('failed');
-    expect(terminal['dm-4'].content).toMatch(/busy/i);
+    expect(terminal['dm-4']).toMatchObject({ status: 'completed', content: 'answer' });
+    expect(terminal['dm-5']).toMatchObject({ status: 'completed', content: 'answer' });
+    expect(terminal['dm-6'].status).toBe('failed');
+    expect(terminal['dm-6'].content).toMatch(/busy/i);
   });
 
   it('re-checks the start deadline after a slow restore instead of running past the grant', async () => {
@@ -246,12 +281,12 @@ describe('queued discussion assists under short-lived grants', () => {
       restoreMs: 33_000,
     });
     // Another turn on the same store holds it until just before this assist's
-    // start deadline (exp 600 s - 30 s margin - 300 s timeout = 270 s).
+    // start deadline (exp 600 s - 30 s margin - 120 s minimum = 450 s).
     const holder = withOpenCodeStore({
       env: {},
       restore: async () => {},
       persist: async () => {},
-      operation: () => sleep(269_000),
+      operation: () => sleep(449_000),
     });
     expect(await requestAssist(handlers, 1)).toMatchObject({ statusCode: 200 });
 
@@ -334,12 +369,12 @@ describe('queued discussion assists with engine data off', () => {
 
   it('runs the CLI once the store frees up, even past the grant start deadline', async () => {
     const { writes, spawned, handlers } = harness({ engineData: false });
-    // The store is held past the 270 s start deadline the grant would impose.
+    // The store is held past the 450 s start deadline the grant would impose.
     const holder = withOpenCodeStore({
       env: {},
       restore: async () => {},
       persist: async () => {},
-      operation: () => sleep(271_000),
+      operation: () => sleep(451_000),
     });
     expect(await requestAssist(handlers, 1)).toMatchObject({ statusCode: 200 });
 
@@ -347,7 +382,7 @@ describe('queued discussion assists with engine data off', () => {
     await holder;
 
     expect(spawned).toHaveLength(1);
-    expect(spawned[0]).toBeGreaterThanOrEqual(271_000);
+    expect(spawned[0]).toBeGreaterThanOrEqual(451_000);
     expect(writes).toHaveLength(1);
     expect(writes[0]).toMatchObject({ messageId: 'dm-1', status: 'completed', content: 'answer' });
   });

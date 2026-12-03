@@ -1977,6 +1977,42 @@ describe('intent-scoped discussions', () => {
   });
 
   describe('attachments in intent messages and Quorum', () => {
+    it('reads only attachment identities, excluding text-only and redacted messages in the graph', async () => {
+      const { fetchDiscussionAttachmentMessages } = await import('../data-access.js');
+      await g
+        .addV('Discussion')
+        .property('id', 'attachment-projection')
+        .property('intent_id', 'i1')
+        .next();
+      for (const [id, redacted] of [
+        ['shared', undefined],
+        ['hidden-string', 'true'],
+        ['hidden-boolean', true],
+        ['text-only', undefined],
+      ]) {
+        await seedMessage(
+          'attachment-projection',
+          'i1',
+          { id, content: 'long body '.repeat(1000) },
+          'intent_id',
+        );
+        let message = g.V().has('DiscussionMessage', 'id', id);
+        if (id !== 'text-only')
+          message = message.property(
+            'attachments',
+            JSON.stringify([{ kind: 'artifact', artifactId: 'a1', versionId: 'v1' }]),
+          );
+        if (redacted !== undefined) message = message.property('redacted', redacted);
+        await message.next();
+      }
+      const rows = await fetchDiscussionAttachmentMessages(g, 'i1', 'attachment-projection');
+      expect(rows).toHaveLength(1);
+      expect([...rows[0].keys()].toSorted()).toEqual(['attachments', 'id']);
+      expect(rows[0].get('id')).toEqual(['shared']);
+      expect(
+        await fetchDiscussionAttachmentMessages(g, 'another-intent', 'attachment-projection'),
+      ).toEqual([]);
+    });
     beforeEach(() => {
       vi.stubEnv('ARTIFACTS_BUCKET', 'discussion-files');
       s3Mock.on(PutObjectTaggingCommand).resolves({});
@@ -2138,7 +2174,7 @@ describe('intent-scoped discussions', () => {
       }
     });
 
-    it('recovers a claimed file after a failed send and a page reload', async () => {
+    it('retries the same message after a failed file publication and expired send lock', async () => {
       const { path, body, file, recordKey } = await prepareFile();
       s3Mock.on(PutObjectTaggingCommand).rejectsOnce(new Error('S3 temporarily unavailable'));
       const failed = await call('POST', intentPath('/discussions/{discussionId}/messages'), {
@@ -2150,23 +2186,13 @@ describe('intent-scoped discussions', () => {
         references: 1,
         status: 'ready',
       });
-      const recovered = await call('GET', intentPath('/discussions/{discussionId}/attachments'), {
-        pathParameters: path,
-      });
-      expect(recovered.statusCode).toBe(200);
-      expect(json(recovered)).toEqual([
-        expect.objectContaining({ attachmentId: file.attachmentId, status: 'ready' }),
-      ]);
       s3Mock.on(PutObjectTaggingCommand).resolves({});
+      lockStore.get(`msg:${path.discussionId}:${body.id}`).expiresAt = nowSec() - 1;
       const sent = await call('POST', intentPath('/discussions/{discussionId}/messages'), {
         pathParameters: path,
-        body: { ...body, id: 'dm-after-reload' },
+        body,
       });
       expect(sent.statusCode).toBe(201);
-      const drafts = await call('GET', intentPath('/discussions/{discussionId}/attachments'), {
-        pathParameters: path,
-      });
-      expect(json(drafts)).toEqual([]);
       expect(json(sent).attachments).toEqual([
         expect.objectContaining({ attachmentId: file.attachmentId }),
       ]);
@@ -2270,9 +2296,11 @@ describe('intent-scoped discussions', () => {
       async (mode) => {
         const { path } = await shareFile();
         if (mode === 'exception') {
-          agentcoreMock
-            .on(InvokeAgentRuntimeCommand)
-            .rejects(new Error('Unknown command: discussion-assist-files-start'));
+          agentcoreMock.on(InvokeAgentRuntimeCommand).rejects(
+            Object.assign(new Error('Received error (400) from runtime.'), {
+              name: 'RuntimeClientError',
+            }),
+          );
         } else {
           agentcoreMock.on(InvokeAgentRuntimeCommand).resolves({
             response: {

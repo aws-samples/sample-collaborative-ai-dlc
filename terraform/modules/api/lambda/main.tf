@@ -2932,6 +2932,9 @@ resource "aws_iam_role_policy" "discussion_attachments" {
     Version = "2012-10-17"
     Statement = [
       {
+        # Attachment rows share EXEC#<intentId> with execution state. IAM cannot
+        # restrict PutItem by sort key; the store chooses attachment keys and
+        # checks intent ownership in the same transaction.
         Effect   = "Allow"
         Action   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:ConditionCheckItem"]
         Resource = var.v2_executions_table_arn
@@ -2940,6 +2943,12 @@ resource "aws_iam_role_policy" "discussion_attachments" {
         Effect   = "Allow"
         Action   = ["dynamodb:Query"]
         Resource = "${var.v2_executions_table_arn}/index/GSI3"
+        Condition = {
+          "ForAllValues:StringEquals" = {
+            "dynamodb:LeadingKeys" = ["DISCUSSION_ATTACHMENTS"]
+          }
+          Null = { "dynamodb:LeadingKeys" = "false" }
+        }
       },
       {
         Effect = "Allow"
@@ -3058,6 +3067,10 @@ resource "aws_cloudwatch_event_target" "discussion_attachment_cleanup" {
   rule  = aws_cloudwatch_event_rule.discussion_attachment_cleanup.name
   arn   = module.discussions_lambda.lambda_function_arn
   input = jsonencode({ source = "discussion-attachment-cleanup" })
+  retry_policy {
+    maximum_event_age_in_seconds = 900
+    maximum_retry_attempts       = 2
+  }
 }
 
 resource "aws_lambda_permission" "discussion_attachment_cleanup" {
@@ -3066,6 +3079,45 @@ resource "aws_lambda_permission" "discussion_attachment_cleanup" {
   function_name = module.discussions_lambda.lambda_function_name
   principal     = "events.${local.dns_suffix}"
   source_arn    = aws_cloudwatch_event_rule.discussion_attachment_cleanup.arn
+}
+
+resource "aws_cloudwatch_log_metric_filter" "discussion_attachment_cleanup_completed" {
+  name           = "DiscussionAttachmentCleanupCompleted"
+  log_group_name = module.discussions_lambda.lambda_cloudwatch_log_group_name
+  pattern        = "{ $.event = \"DiscussionAttachmentCleanupCompleted\" }"
+  metric_transformation {
+    name      = "Completed"
+    namespace = "${var.project_name}/DiscussionAttachmentCleanup/${var.environment}"
+    value     = "1"
+    unit      = "Count"
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "discussion_attachment_cleanup_errors" {
+  alarm_name          = "${var.project_name}-discussion-cleanup-errors-${var.environment}"
+  alarm_description   = "Discussion file cleanup failed. Check the discussions Lambda logs."
+  namespace           = "AWS/Lambda"
+  metric_name         = "Errors"
+  dimensions          = { FunctionName = module.discussions_lambda.lambda_function_name }
+  statistic           = "Sum"
+  period              = 900
+  evaluation_periods  = 1
+  threshold           = 1
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  treat_missing_data  = "notBreaching"
+}
+
+resource "aws_cloudwatch_metric_alarm" "discussion_attachment_cleanup_missed" {
+  alarm_name          = "${var.project_name}-discussion-cleanup-missed-${var.environment}"
+  alarm_description   = "No successful discussion file cleanup for 30 minutes. Check the scheduled target and Lambda logs."
+  namespace           = "${var.project_name}/DiscussionAttachmentCleanup/${var.environment}"
+  metric_name         = "Completed"
+  statistic           = "Sum"
+  period              = 900
+  evaluation_periods  = 2
+  threshold           = 1
+  comparison_operator = "LessThanThreshold"
+  treat_missing_data  = "breaching"
 }
 
 locals {

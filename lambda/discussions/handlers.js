@@ -736,7 +736,11 @@ const unsupportedFilesMessage =
   'The selected runtime cannot read discussion attachments. Use an updated runtime environment that supports discussion files.';
 
 const assistFailureDetail = (error, requiresFileSupport) => {
-  if (requiresFileSupport && /unknown command/i.test(String(error?.message ?? ''))) {
+  if (
+    requiresFileSupport &&
+    (/unknown command/i.test(String(error?.message ?? '')) ||
+      (error?.name === 'RuntimeClientError' && /\(400\)/.test(String(error?.message ?? ''))))
+  ) {
     return unsupportedFilesMessage;
   }
   if (error?.code === 'agent_credential_required' || error?.code === 'agent_cli_disabled') {
@@ -898,17 +902,6 @@ export const assistDiscussion = async (event, res) => {
         },
         { ssm },
       );
-      const gatewayGrant = issueGatewayGrant
-        ? await issueGatewayGrant(
-            {
-              mode: 'discussion',
-              projectId: auth.projectId,
-              intentId: scope.rootId,
-              executionId: scope.rootId,
-            },
-            { ttlSeconds: DISCUSSION_GRANT_TTL_SECONDS },
-          )
-        : null;
       const discussionFileContext = await filesForDiscussionAssist(scope, discussionId);
       requiresFileSupport = Boolean(
         discussionFileContext.files.length ||
@@ -920,6 +913,17 @@ export const assistDiscussion = async (event, res) => {
           'Discussion files are unavailable because this intent is being deleted.',
         );
       }
+      const gatewayGrant = issueGatewayGrant
+        ? await issueGatewayGrant(
+            {
+              mode: 'discussion',
+              projectId: auth.projectId,
+              intentId: scope.rootId,
+              executionId: scope.rootId,
+            },
+            { ttlSeconds: DISCUSSION_GRANT_TTL_SECONDS },
+          )
+        : null;
       const out = await invokeDiscussionAssist({
         intentId: scope.rootId,
         payload: {

@@ -27,6 +27,14 @@ export class DiscussionAttachmentError extends Error {
 const fail = (status, message) => {
   throw new DiscussionAttachmentError(status, message);
 };
+const checkQuota = (files) => {
+  if (
+    files.length > MAX_DISCUSSION_ATTACHMENTS ||
+    files.reduce((sum, file) => sum + file.size, 0) > MAX_DISCUSSION_ATTACHMENT_BYTES
+  ) {
+    fail(400, 'A discussion can hold at most 20 files and 10 MiB combined');
+  }
+};
 const conditionalFailure = (error) =>
   error.name === 'ConditionalCheckFailedException' || error.name === 'TransactionCanceledException';
 const dueIndex = (row, due) =>
@@ -185,14 +193,12 @@ export const createDiscussionAttachmentStore = ({
           }
           return { unchanged: true, value: existing };
         }
-        const active = state.files;
-        if (
-          active.length >= MAX_DISCUSSION_ATTACHMENTS ||
-          active.reduce((sum, entry) => sum + entry.size, file.size) >
-            MAX_DISCUSSION_ATTACHMENT_BYTES
-        ) {
-          fail(400, 'A discussion can hold at most 20 files and 10 MiB combined');
-        }
+        const active = state.files.filter(
+          (entry) =>
+            entry.status !== 'removed' &&
+            (entry.references > 0 || entry.uploadedBy === file.uploadedBy),
+        );
+        checkQuota([...active, file]);
         state.files.push(file);
         return { value: file };
       }),
@@ -230,6 +236,9 @@ export const createDiscussionAttachmentStore = ({
             }
             file.references = (file.references ?? 0) + 1;
           }
+          // Other authors can upload independently; enforce the shared limit
+          // when their files are added to messages, in the same transaction.
+          checkQuota(state.files.filter((file) => file.references > 0));
           return {
             message: {
               authorId,
@@ -318,7 +327,8 @@ export const createDiscussionAttachmentStore = ({
     expire: (scope, attachmentId) =>
       mutate(scope, (state) => {
         const file = fileAt(state, attachmentId);
-        if (!file || file.references || file.abandonedAt > clock()) return { unchanged: true };
+        if (!file || file.status === 'removed' || file.references || file.abandonedAt > clock())
+          return { unchanged: true };
         file.status = 'removed';
         return {};
       }),
@@ -329,31 +339,44 @@ export const createDiscussionAttachmentStore = ({
         state.files = state.files.filter((entry) => entry !== file);
         return {};
       }),
-    retryCleanupLater: (scope, messageId) =>
-      mutate(
-        scope,
-        (state, message) => {
-          state.cleanupRetryAt = clock() + 15 * 60 * 1000;
-          return message?.state === 'pending' || message?.state === 'redacting'
-            ? { message: { ...message, abandonedAt: state.cleanupRetryAt } }
-            : {};
-        },
-        messageId,
-      ),
-    due: async () =>
-      (
-        await ddb.send(
-          new QueryCommand({
-            TableName: table(),
-            IndexName: 'GSI3',
-            KeyConditionExpression: 'GSI3PK = :pk AND GSI3SK <= :before',
-            ExpressionAttributeValues: {
-              ':pk': DISCUSSION_ATTACHMENT_CLEANUP,
-              ':before': `${new Date(clock()).toISOString()}#\uffff`,
-            },
-            Limit: 10,
-          }),
-        )
-      ).Items ?? [],
+    // Cleanup must also advance after intent deletion closes normal file writes.
+    // Change only its schedule; a conditional write cannot recreate a deleted row.
+    scheduleCleanup: async (record, retryAt = null) => {
+      const previous = await get({ pk: record.pk, sk: record.sk });
+      if (!previous?.GSI3SK) return;
+      // Expiring a file changes this row during the sweep. Retry work still due,
+      // but leave a newer future schedule or a completed row alone.
+      if (
+        previous.revision !== record.revision &&
+        (retryAt === null || previous.GSI3SK > `${new Date(clock()).toISOString()}#\uffff`)
+      )
+        return;
+      const next = { ...previous, revision: previous.revision + 1 };
+      delete next.GSI3PK;
+      delete next.GSI3SK;
+      if (retryAt !== null) Object.assign(next, dueIndex(next, retryAt));
+      try {
+        await ddb.send(new TransactWriteCommand({ TransactItems: [put(next, previous)] }));
+      } catch (error) {
+        if (!conditionalFailure(error)) throw error;
+        // A concurrent send, redaction or deletion now owns this row's schedule.
+      }
+    },
+    due: async ({ cursor, before = clock() } = {}) => {
+      const result = await ddb.send(
+        new QueryCommand({
+          TableName: table(),
+          IndexName: 'GSI3',
+          KeyConditionExpression: 'GSI3PK = :pk AND GSI3SK <= :before',
+          ExpressionAttributeValues: {
+            ':pk': DISCUSSION_ATTACHMENT_CLEANUP,
+            ':before': `${new Date(before).toISOString()}#\uffff`,
+          },
+          Limit: 10,
+          ...(cursor ? { ExclusiveStartKey: cursor } : {}),
+        }),
+      );
+      return { records: result.Items ?? [], cursor: result.LastEvaluatedKey };
+    },
   };
 };

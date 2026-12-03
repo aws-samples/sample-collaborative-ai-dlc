@@ -52,42 +52,20 @@ export function DiscussionComposer({ scope, discussionId, onSend, ...inputProps 
   const fileInput = useRef<HTMLInputElement>(null);
   const imageInput = useRef<HTMLInputElement>(null);
   const controllers = useRef(new Map<string, AbortController>());
+  const unsentUploads = useRef(new Set<string>());
   const uploadQueue = useRef(Promise.resolve());
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
     const active = controllers.current;
-    discussionsService
-      .draftAttachments(scope, discussionId)
-      .then((stored) => {
-        if (!alive.current) return;
-        // Merge with picks made while recovery was in flight.
-        setFiles((current) => [
-          ...current,
-          ...stored
-            .filter((file) => !current.some((entry) => entry.id === file.attachmentId))
-            .map((file) => ({
-              id: file.attachmentId,
-              filename: file.filename,
-              mimeType: file.mimeType,
-              size: file.size,
-              attachment: file.status === 'ready' ? file : undefined,
-              status: file.status === 'ready' ? ('ready' as const) : ('failed' as const),
-              progress: file.status === 'ready' ? 100 : 0,
-              error:
-                file.status === 'uploading'
-                  ? 'Upload was interrupted. Remove this file and select it again.'
-                  : undefined,
-            })),
-        ]);
-      })
-      .catch((reason) => {
-        if (alive.current)
-          setError(reason instanceof Error ? reason.message : 'Could not recover uploads');
-      });
+    const unsent = unsentUploads.current;
     return () => {
       alive.current = false;
       active.forEach((controller) => controller.abort());
+      for (const id of unsent) {
+        void discussionsService.removeAttachment(scope, discussionId, id).catch(() => {});
+      }
+      unsent.clear();
     };
   }, [scope, discussionId]);
 
@@ -131,6 +109,7 @@ export function DiscussionComposer({ scope, discussionId, onSend, ...inputProps 
     }
   };
   const queueUpload = (entry: DraftFile) => {
+    unsentUploads.current.add(entry.id);
     const controller = new AbortController();
     controllers.current.set(entry.id, controller);
     update(entry.id, { status: 'uploading', progress: 0, error: undefined });
@@ -168,6 +147,7 @@ export function DiscussionComposer({ scope, discussionId, onSend, ...inputProps 
     const active = controllers.current.get(entry.id);
     if (active) {
       active.abort();
+      unsentUploads.current.delete(entry.id);
       setFiles((current) => current.filter((file) => file.id !== entry.id));
       await discussionsService.removeAttachment(scope, discussionId, entry.id).catch(() => {});
       return;
@@ -186,6 +166,7 @@ export function DiscussionComposer({ scope, discussionId, onSend, ...inputProps 
         }
       }
     }
+    unsentUploads.current.delete(entry.id);
     setFiles((current) => current.filter((file) => file.id !== entry.id));
   };
   return (
@@ -213,6 +194,7 @@ export function DiscussionComposer({ scope, discussionId, onSend, ...inputProps 
           const attachments = files.flatMap((entry) =>
             entry.attachment ? [entry.attachment] : [],
           );
+          unsentUploads.current.clear();
           onSend(content, mentions, attachments);
           setFiles([]);
           setError(null);

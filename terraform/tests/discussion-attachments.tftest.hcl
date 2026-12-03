@@ -58,8 +58,9 @@ variables {
 override_module {
   target = module.discussions_lambda
   outputs = {
-    lambda_function_arn  = "arn:aws:lambda:us-east-1:123456789012:function:discussions"
-    lambda_function_name = "discussions"
+    lambda_function_arn              = "arn:aws:lambda:us-east-1:123456789012:function:discussions"
+    lambda_function_name             = "discussions"
+    lambda_cloudwatch_log_group_name = "/aws/lambda/discussions"
   }
 }
 
@@ -71,6 +72,9 @@ run "discussion_file_permissions_and_cleanup" {
       aws_iam_role_policy.discussion_attachments,
       aws_iam_role_policy.discussion_attachment_deletion,
       aws_cloudwatch_event_target.discussion_attachment_cleanup,
+      aws_cloudwatch_log_metric_filter.discussion_attachment_cleanup_completed,
+      aws_cloudwatch_metric_alarm.discussion_attachment_cleanup_errors,
+      aws_cloudwatch_metric_alarm.discussion_attachment_cleanup_missed,
     ]
   }
   assert {
@@ -87,10 +91,39 @@ run "discussion_file_permissions_and_cleanup" {
     error_message = "Both intent and project deletion must purge historical discussion object versions."
   }
   assert {
+    condition = alltrue([for statement in jsondecode(aws_iam_role_policy.discussion_attachments.policy).Statement :
+      try(
+        statement.Resource == "${var.v2_executions_table_arn}/index/GSI3" &&
+        statement.Condition["ForAllValues:StringEquals"]["dynamodb:LeadingKeys"] == ["DISCUSSION_ATTACHMENTS"] &&
+        statement.Condition.Null["dynamodb:LeadingKeys"] == "false",
+        false
+      ) if contains(statement.Action, "dynamodb:Query")
+    ])
+    error_message = "Cleanup must query only the discussion attachment GSI3 partition, not execution or delivery work."
+  }
+  assert {
     condition = (
       aws_cloudwatch_event_rule.discussion_attachment_cleanup.schedule_expression == "rate(15 minutes)" &&
       jsondecode(aws_cloudwatch_event_target.discussion_attachment_cleanup.input).source == "discussion-attachment-cleanup"
     )
     error_message = "The attachment cleanup dispatcher must receive its scheduled event every fifteen minutes."
+  }
+  assert {
+    condition = (
+      aws_cloudwatch_event_target.discussion_attachment_cleanup.retry_policy[0].maximum_retry_attempts == 2 &&
+      aws_cloudwatch_metric_alarm.discussion_attachment_cleanup_errors.metric_name == "Errors" &&
+      aws_cloudwatch_metric_alarm.discussion_attachment_cleanup_errors.threshold == 1
+    )
+    error_message = "Failed cleanup deliveries must retry and Lambda failures must trigger an alarm."
+  }
+  assert {
+    condition = (
+      aws_cloudwatch_log_metric_filter.discussion_attachment_cleanup_completed.pattern == "{ $.event = \"DiscussionAttachmentCleanupCompleted\" }" &&
+      aws_cloudwatch_metric_alarm.discussion_attachment_cleanup_missed.metric_name == "Completed" &&
+      aws_cloudwatch_metric_alarm.discussion_attachment_cleanup_missed.evaluation_periods == 2 &&
+      aws_cloudwatch_metric_alarm.discussion_attachment_cleanup_missed.period == 900 &&
+      aws_cloudwatch_metric_alarm.discussion_attachment_cleanup_missed.treat_missing_data == "breaching"
+    )
+    error_message = "Ordinary discussion traffic must not hide missing cleanup runs."
   }
 }

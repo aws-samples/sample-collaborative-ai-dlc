@@ -33,6 +33,7 @@ const PROMPT_ENDING = 'Respond in Markdown. Do not mention hidden system instruc
 const MAX_ARTIFACT_CONTENT = 12 * 1024;
 const MAX_MESSAGE_CONTENT = 2000;
 const DISCUSSION_ASSIST_TIMEOUT_MS = 5 * 60 * 1000;
+const MIN_DISCUSSION_ASSIST_WINDOW_MS = 2 * 60 * 1000;
 const quorumWorkspaceFor = (intentId, discussionId) =>
   `/tmp/quorum/${String(intentId).replace(/[^A-Za-z0-9._-]/g, '_')}/${String(discussionId).replace(
     /[^A-Za-z0-9._-]/g,
@@ -48,20 +49,16 @@ const COMMAND_INSTRUCTIONS = {
   ask: 'Answer the requester instructions directly, using the discussion and intent context when relevant.',
 };
 
-// Each assist's discussion grant expires minutes after the request, and the
-// assists of one thread share the session's OpenCode store, so they queue.
-// With engine data on, the final message write goes through engine-data under
-// that grant, so it must land inside the grant: the CLI must start early
-// enough for its whole timeout, and its result is due `GRANT_WRITE_MARGIN_MS`
-// before exp even if the store persist is still running. An assist that
-// cannot start in time fails while it still can. With engine data off, the
-// write is direct and the assist waits for the store as long as it takes.
+// Requests on one thread wait for the previous OpenCode response. Start only
+// while at least two minutes remain for a response, plus time to save it.
+// The CLI caps its five-minute timeout at finishBy, including with older
+// five-minute grants and requests that spent time waiting.
 const GRANT_WRITE_MARGIN_MS = 30_000;
 const inferenceDeadlines = (grant) => {
   const expiresAt = grant ? gatewayGrantExpiresAt(grant) : null;
   if (expiresAt === null) return { startBy: null, finishBy: null };
   const finishBy = expiresAt - GRANT_WRITE_MARGIN_MS;
-  return { startBy: finishBy - DISCUSSION_ASSIST_TIMEOUT_MS, finishBy };
+  return { startBy: finishBy - MIN_DISCUSSION_ASSIST_WINDOW_MS, finishBy };
 };
 
 const failureContent = (assistCommand, reason) => {

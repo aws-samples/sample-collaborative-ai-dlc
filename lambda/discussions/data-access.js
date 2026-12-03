@@ -302,6 +302,18 @@ export const fetchDiscussionInScope = async (g, scope, discussionId) => {
 
 // ─── Message graph reads/writes ───
 
+export const fetchDiscussionAttachmentMessages = (g, intentId, discussionId) =>
+  g
+    .V()
+    .has('Discussion', 'id', discussionId)
+    .has('intent_id', intentId)
+    .out('HAS_MESSAGE')
+    .has('attachments')
+    .not(__.has('redacted', true))
+    .not(__.has('redacted', 'true'))
+    .valueMap('id', 'attachments')
+    .toList();
+
 export const fetchMessageInDiscussion = async (g, discussionId, messageId) => {
   const r = await g
     .V()

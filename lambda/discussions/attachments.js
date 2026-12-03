@@ -25,7 +25,11 @@ import {
 import { executionMetaKey } from '../shared/v2-process-keys.js';
 import { GetCommand } from '@aws-sdk/lib-dynamodb';
 import { ddb, s3, query } from './clients.js';
-import { fetchDiscussionInScope, fetchMessageInDiscussion } from './data-access.js';
+import {
+  fetchDiscussionAttachmentMessages,
+  fetchDiscussionInScope,
+  fetchMessageInDiscussion,
+} from './data-access.js';
 import { getCaller, mapMessage } from './mappers.js';
 import { authorizeScope } from './services.js';
 import { resolveScope } from './scope.js';
@@ -81,41 +85,71 @@ export const cleanupDiscussionAttachments = async (scope) => {
   }
 };
 
-export const cleanupAbandonedDiscussionAttachments = async () => {
-  for (const record of await attachmentStore.due()) {
-    const scope = {
-      intentId: record.intentId,
-      projectId: record.projectId,
-      discussionId: record.discussionId,
-    };
-    const messageId = record.sk.startsWith('DISCUSSION_FILES#')
-      ? record.sk.slice(`DISCUSSION_FILES#${record.discussionId}#`.length)
-      : undefined;
-    try {
-      if (messageId) {
-        const vertex = await query((g) =>
-          fetchMessageInDiscussion(g, record.discussionId, messageId),
-        );
-        if (vertex && !mapMessage(vertex).redacted) {
-          await attachmentStore.complete(scope, messageId, record.revision);
-        } else {
-          await attachmentStore.release(scope, messageId, record.revision);
-        }
-      }
-      await cleanupDiscussionAttachments(scope);
-    } catch (error) {
-      logger.error('Discussion attachment cleanup failed', error, scope);
-      await attachmentStore
-        .retryCleanupLater(scope, messageId)
-        .catch((retryError) =>
-          logger.error(
-            'Discussion attachment cleanup retry could not be scheduled',
-            retryError,
-            scope,
-          ),
-        );
+const cleanupAttachmentRecord = async (record) => {
+  const scope = {
+    intentId: record.intentId,
+    projectId: record.projectId,
+    discussionId: record.discussionId,
+  };
+  const messageId = record.sk.startsWith('DISCUSSION_FILES#')
+    ? record.sk.slice(`DISCUSSION_FILES#${record.discussionId}#`.length)
+    : undefined;
+  const meta = (
+    await ddb.send(
+      new GetCommand({
+        TableName: process.env.V2_PROCESS_TABLE,
+        Key: executionMetaKey(scope.intentId),
+        ConsistentRead: true,
+      }),
+    )
+  ).Item;
+  if (!meta || meta.discussionAttachmentsClosed) {
+    for (const area of ['staging', 'committed']) {
+      await purgeAttachmentObjects({
+        s3,
+        bucket: bucket(),
+        prefix: `discussion-attachments/${area}/${scope.intentId}/${scope.discussionId}/`,
+      });
+    }
+    await attachmentStore.scheduleCleanup(record);
+    return;
+  }
+  if (messageId) {
+    const vertex = await query((g) => fetchMessageInDiscussion(g, record.discussionId, messageId));
+    if (vertex && !mapMessage(vertex).redacted) {
+      await attachmentStore.complete(scope, messageId, record.revision);
+    } else {
+      await attachmentStore.release(scope, messageId, record.revision);
     }
   }
+  await cleanupDiscussionAttachments(scope);
+};
+
+export const cleanupAbandonedDiscussionAttachments = async ({ timeBudgetMs = 20_000 } = {}) => {
+  const before = Date.now();
+  const deadline = before + timeBudgetMs;
+  let cursor;
+  let failures = 0;
+  do {
+    const page = await attachmentStore.due({ cursor, before });
+    for (const record of page.records) {
+      if (Date.now() >= deadline) break;
+      try {
+        await cleanupAttachmentRecord(record);
+      } catch (error) {
+        failures++;
+        logger.error('Discussion attachment cleanup failed', error, {
+          intentId: record.intentId,
+          discussionId: record.discussionId,
+        });
+        await attachmentStore
+          .scheduleCleanup(record, Date.now() + 15 * 60 * 1000)
+          .catch((retryError) => logger.error('Could not schedule file cleanup retry', retryError));
+      }
+    }
+    cursor = page.cursor;
+  } while (cursor && Date.now() < deadline);
+  if (failures) throw new Error(`Discussion attachment cleanup failed for ${failures} records`);
 };
 
 const validateArtifactLogicalKey = (reference) => {
@@ -200,19 +234,10 @@ export const retainMessageFiles = async (scope, messageId, authorId, payloadHash
   }
 };
 
-// This is also used by assist dispatch. Only persisted, unredacted messages
-// confer read access; browser metadata and storage keys never confer it.
+// Quorum can read files shared in saved messages that have not been redacted.
 export const filesForDiscussionAssist = async (scope, discussionId) => {
   const messages = await query(async (g) =>
-    (
-      await g
-        .V()
-        .has('Discussion', 'id', discussionId)
-        .has('intent_id', scope.rootId)
-        .out('HAS_MESSAGE')
-        .valueMap()
-        .toList()
-    ).map(mapMessage),
+    (await fetchDiscussionAttachmentMessages(g, scope.rootId, discussionId)).map(mapMessage),
   );
   const hasArtifactReferences = messages.some(
     (message) =>
@@ -276,23 +301,6 @@ const handleArtifactReferences = async (event, scope, res) => {
   return res(
     200,
     params.versionId && params.metadataOnly === 'true' ? { ...result, content: undefined } : result,
-  );
-};
-
-const listDraftAttachments = async (scope, caller, res) => {
-  const { discussionId } = scope;
-  const state = await attachmentStore.read(scope.intentId, discussionId);
-  return res(
-    200,
-    (state?.files ?? [])
-      .filter(
-        (file) =>
-          file.uploadedBy === caller.sub &&
-          !file.published &&
-          file.status !== 'removed' &&
-          file.abandonedAt > Date.now(),
-      )
-      .map((file) => ({ ...fileReference(file), status: file.status })),
   );
 };
 
@@ -436,9 +444,6 @@ const handleFileAttachments = async (event, scope, caller, res) => {
   if (!bucket()) fail(503, 'Discussion attachment storage is not configured');
   const { attachmentId } = event.pathParameters;
   const path = event.resource || event.path || '';
-  if (event.httpMethod === 'GET' && !attachmentId) {
-    return listDraftAttachments(scope, caller, res);
-  }
   if (event.httpMethod === 'POST' && !attachmentId) {
     return reserveAttachment(event, scope, caller, res);
   }

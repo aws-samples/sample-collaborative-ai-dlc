@@ -2127,7 +2127,6 @@ locals {
     messages_post = { resource = aws_api_gateway_resource.intent_discussion_messages.id, method = "POST" }
     redact_post   = { resource = aws_api_gateway_resource.intent_discussion_message_redact.id, method = "POST" }
     assist_post   = { resource = aws_api_gateway_resource.intent_discussion_assist.id, method = "POST" }
-    files_get     = { resource = aws_api_gateway_resource.discussion_attachments.id, method = "GET" }
     files_post    = { resource = aws_api_gateway_resource.discussion_attachments.id, method = "POST" }
     file_delete   = { resource = aws_api_gateway_resource.discussion_attachment.id, method = "DELETE" }
     file_commit   = { resource = aws_api_gateway_resource.discussion_attachment_commit.id, method = "POST" }

@@ -21,12 +21,15 @@ composer or paste a clipboard image. Each file shows its upload progress and any
 You can cancel or retry an upload. Send becomes available when every selected
 file is ready, and a message can contain files without accompanying text.
 Each message can include up to twenty file and artifact references.
-Finalized unsent uploads are recovered when you reopen the thread.
+Unsent text and files stay in the tab where you added them. Closing or refreshing
+the tab discards the draft. Other tabs see the files once the message is sent.
 
 Discussions support the same file formats as intent attachments,
 including PDF, DOCX, XLSX, text, HTML, SVG and raster images. Each file can be
 up to **5 MiB**. Each discussion has its own allowance of **20 uploaded files**
-and **10 MiB combined**, including outstanding upload reservations. Intent input
+and **10 MiB combined**. Until sent, uploads count only against their uploader’s
+remaining allowance; they do not use other members’ slots. Removed files no longer
+count. Intent input
 attachments have their existing separate allowance. [See intent attachment formats](creating-intents.md#attachments).
 
 Sent files appear in message history. Click a PNG, JPEG, WebP or SVG image card to
@@ -64,13 +67,13 @@ runtime command so an older image cannot silently ignore the files. Existing
 intents retain their pinned runtime environment. Using file context with Quorum
 requires an environment revision containing this command.
 
-Quorum discussion responses have a five-minute execution limit, including file
-reading and tool calls. A response that reaches this limit reports a timeout;
+Quorum discussion responses can run for up to five minutes, including file
+reading and tool calls. A response that reaches its time limit reports a timeout;
 retry or ask a more focused question.
 
-Deploy the updated discussions Lambda before publishing the runtime revision
-that uses this limit. The Lambda issues a ten-minute discussion access grant so
-setup, queueing and saving the response have time around the five-minute run.
+The discussions Lambda allows ten minutes for setup, waiting, responding and
+saving the answer. Older Lambdas allow five minutes; the runtime also accepts
+these requests and shortens the response time so it can still save the answer.
 
 ## Access levels
 

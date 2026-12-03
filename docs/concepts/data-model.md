@@ -353,12 +353,23 @@ graph LR
 | `DISCUSSION_ATTACHMENTS#<discussionId>`       | Discussion files   | Upload reservations, committed object versions, quota usage and reference counts for a thread.   |
 | `DISCUSSION_FILES#<discussionId>#<messageId>` | Message file claim | Atomic file-reference ownership and recovery of an interrupted message append.                   |
 
+Discussion attachment writes share this table so reserving or claiming a file
+can check the intent in the same transaction. IAM cannot restrict writes by
+sort-key prefix, so the discussions Lambda has table-wide `PutItem` permission.
+The attachment store selects only `DISCUSSION_ATTACHMENTS#` and `DISCUSSION_FILES#`
+keys and checks the intent's space and deletion state before changing files.
+This is an application check, not an IAM boundary against a compromised Lambda.
+Its cleanup query is restricted to the `DISCUSSION_ATTACHMENTS` partition of GSI3.
+
 Discussion file records are independent of `META.attachments`, which holds the
 intent's execution inputs. A file claim and its reference-count changes are
 written together, conditional on the intent still accepting discussion uploads.
 Message text and immutable attachment references persist in Neptune.
 The file's `published` marker distinguishes a successful append from an
-interrupted claim, so the uploader can recover unsent files after reloading.
+interrupted claim. Unsent drafts stay in their browser tab; abandoned uploads
+expire after 24 hours. Quota checks count shared files plus the caller's unsent
+files, excluding removed files. Claiming files also checks the shared limit in
+the same transaction, so simultaneous sends cannot exceed it.
 Redaction first queues a `redacting` claim, then purges the message in Neptune,
 and finally releases its file references. The cleanup sweep reconciles interrupted
 redactions against Neptune and checks the claim revision before changing it.

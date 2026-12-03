@@ -72,11 +72,18 @@ export const handler = async (event, context) => {
   const res = buildResponse(event);
   if (event.httpMethod === 'OPTIONS') return res(200, {});
 
+  if (event.source === 'discussion-attachment-cleanup') {
+    await cleanupAbandonedDiscussionAttachments({
+      timeBudgetMs: context?.getRemainingTimeInMillis
+        ? Math.max(0, context.getRemainingTimeInMillis() - 10_000)
+        : 20_000,
+    });
+    logger.info('Discussion file cleanup completed', {
+      event: 'DiscussionAttachmentCleanupCompleted',
+    });
+    return { ok: true };
+  }
   try {
-    if (event.source === 'discussion-attachment-cleanup') {
-      await cleanupAbandonedDiscussionAttachments();
-      return { ok: true };
-    }
     const path = event.resource || event.path || '';
     const method = event.httpMethod;
     // Read cursors are personal state; opening a Viewer session must not create

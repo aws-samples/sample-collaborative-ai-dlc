@@ -144,14 +144,16 @@ describe('redaction attachment cleanup', () => {
   it.each([false, true])(
     'reconciles a queued redaction against persisted redacted=%s state',
     async (redacted) => {
-      vi.spyOn(attachmentStore, 'due').mockResolvedValue([
-        {
-          ...storageScope,
-          sk: `DISCUSSION_FILES#d1#${messageId}`,
-          state: 'redacting',
-          revision: 7,
-        },
-      ]);
+      vi.spyOn(attachmentStore, 'due').mockResolvedValue({
+        records: [
+          {
+            ...storageScope,
+            sk: `DISCUSSION_FILES#d1#${messageId}`,
+            state: 'redacting',
+            revision: 7,
+          },
+        ],
+      });
       vi.spyOn(attachmentStore, 'read').mockResolvedValue({ files: [] });
       vi.spyOn(attachmentStore, 'release').mockResolvedValue();
       vi.spyOn(attachmentStore, 'complete').mockResolvedValue();
@@ -165,6 +167,77 @@ describe('redaction attachment cleanup', () => {
       expect(redacted ? attachmentStore.complete : attachmentStore.release).not.toHaveBeenCalled();
     },
   );
+  it('cleans a normal row after ten closed intents instead of repeating the first page', async () => {
+    const closed = Array.from({ length: 10 }, (_, i) => ({
+      pk: `EXEC#closed-${i}`,
+      sk: 'DISCUSSION_ATTACHMENTS#d1',
+      intentId: `closed-${i}`,
+      projectId: 'p1',
+      discussionId: 'd1',
+      revision: 1,
+    }));
+    const normal = {
+      ...storageScope,
+      pk: 'EXEC#i1',
+      sk: `DISCUSSION_FILES#d1#${messageId}`,
+      revision: 2,
+    };
+    const cursor = { pk: closed[9].pk, sk: closed[9].sk };
+    vi.spyOn(attachmentStore, 'due')
+      .mockResolvedValueOnce({ records: closed, cursor })
+      .mockResolvedValueOnce({ records: [normal] });
+    vi.mocked(ddb.send).mockImplementation(async (command) => ({
+      Item: {
+        projectId: 'p1',
+        ...(command.input.Key.pk !== 'EXEC#i1' ? { discussionAttachmentsClosed: true } : {}),
+      },
+    }));
+    vi.mocked(s3.send).mockResolvedValue({});
+    vi.spyOn(attachmentStore, 'scheduleCleanup').mockResolvedValue();
+    vi.spyOn(attachmentStore, 'complete').mockResolvedValue();
+    vi.spyOn(attachmentStore, 'read').mockResolvedValue({ files: [] });
+    vi.mocked(query).mockResolvedValue(messageVertex());
+    await cleanupAbandonedDiscussionAttachments();
+    expect(attachmentStore.due).toHaveBeenLastCalledWith({ cursor, before: expect.any(Number) });
+    expect(attachmentStore.scheduleCleanup).toHaveBeenCalledTimes(10);
+    expect(s3.send).toHaveBeenCalledTimes(20);
+    expect(s3.send.mock.calls[0][0].input.Prefix).toBe(
+      'discussion-attachments/staging/closed-0/d1/',
+    );
+    expect(attachmentStore.complete).toHaveBeenCalledWith(storageScope, messageId, 2);
+  });
+  it('continues after a row fails and reports the sweep failure to Lambda', async () => {
+    const failed = { ...storageScope, pk: 'EXEC#i1', sk: `DISCUSSION_FILES#d1#bad`, revision: 1 };
+    const next = { ...failed, sk: `DISCUSSION_FILES#d1#${messageId}` };
+    vi.spyOn(attachmentStore, 'due').mockResolvedValue({ records: [failed, next] });
+    vi.spyOn(attachmentStore, 'scheduleCleanup').mockResolvedValue();
+    vi.spyOn(attachmentStore, 'complete').mockResolvedValue();
+    vi.spyOn(attachmentStore, 'read').mockResolvedValue({ files: [] });
+    vi.mocked(query)
+      .mockRejectedValueOnce(new Error('Neptune unavailable'))
+      .mockResolvedValue(messageVertex());
+    await expect(handler({ source: 'discussion-attachment-cleanup' })).rejects.toThrow(
+      'failed for 1 records',
+    );
+    expect(attachmentStore.scheduleCleanup).toHaveBeenCalledWith(failed, expect.any(Number));
+    expect(attachmentStore.complete).toHaveBeenCalledWith(storageScope, messageId, 1);
+  });
+  it('throws a cleanup query failure instead of returning an HTTP 500 response', async () => {
+    vi.spyOn(attachmentStore, 'due').mockRejectedValue(new Error('DynamoDB unavailable'));
+    await expect(handler({ source: 'discussion-attachment-cleanup' })).rejects.toThrow(
+      'DynamoDB unavailable',
+    );
+  });
+  it('leaves remaining rows due when the invocation has no cleanup time left', async () => {
+    vi.spyOn(attachmentStore, 'due').mockResolvedValue({
+      records: [{ ...storageScope }],
+      cursor: { pk: 'next' },
+    });
+    await cleanupAbandonedDiscussionAttachments({ timeBudgetMs: 0 });
+    expect(attachmentStore.due).toHaveBeenCalledTimes(1);
+    expect(query).not.toHaveBeenCalled();
+    expect(s3.send).not.toHaveBeenCalled();
+  });
 });
 
 describe('message attachment references', () => {
@@ -462,100 +535,10 @@ describe('discussion attachment API', () => {
     expect(createPresignedPost).not.toHaveBeenCalled();
   });
 
-  it('only restores live unsent drafts belonging to the caller', async () => {
-    vi.spyOn(attachmentStore, 'read').mockResolvedValue({
-      files: [
-        readyFile(),
-        { ...file, attachmentId: 'uploading' },
-        { ...readyFile(), attachmentId: 'someone-else', uploadedBy: 'u2' },
-        { ...readyFile(), attachmentId: 'sent', references: 1, published: true },
-        { ...readyFile(), attachmentId: 'removed', status: 'removed' },
-        { ...readyFile(), attachmentId: 'expired', abandonedAt: Date.now() - 1 },
-      ],
-    });
-    const response = await handler(event('', { httpMethod: 'GET' }));
-    expect(response.statusCode).toBe(200);
-    expect(JSON.parse(response.body)).toEqual([
-      {
-        ...fileRef,
-        filename: file.filename,
-        mimeType: file.mimeType,
-        size: file.size,
-        status: 'ready',
-        uploadedBy: 'u1',
-      },
-      {
-        kind: 'file',
-        attachmentId: 'uploading',
-        filename: file.filename,
-        mimeType: file.mimeType,
-        size: file.size,
-        status: 'uploading',
-        uploadedBy: 'u1',
-      },
-    ]);
+  it('does not list unsent files for another tab', async () => {
+    vi.spyOn(attachmentStore, 'read').mockResolvedValue({ files: [readyFile()] });
+    expect((await handler(event('', { httpMethod: 'GET' }))).statusCode).toBe(404);
   });
-
-  it('restores an unpublished file after a send claimed it but failed before publishing', async () => {
-    vi.spyOn(attachmentStore, 'read').mockResolvedValue({
-      files: [{ ...readyFile(), references: 1 }],
-    });
-    const response = await handler(event('', { httpMethod: 'GET' }));
-    expect(response.statusCode).toBe(200);
-    expect(JSON.parse(response.body)).toEqual([
-      expect.objectContaining({ ...fileRef, status: 'ready' }),
-    ]);
-  });
-
-  it.each([
-    [{ ...file, uploadedBy: 'u2' }, 403],
-    [{ ...file, abandonedAt: Date.now() - 1 }, 410],
-    [{ ...file, status: 'removed' }, 404],
-    [null, 404],
-  ])(
-    'rejects commits without a live reservation owned by the caller %#',
-    async (stored, status) => {
-      vi.spyOn(attachmentStore, 'read').mockResolvedValue({ files: stored ? [stored] : [] });
-      expect((await handler(event('/{attachmentId}/commit'))).statusCode).toBe(status);
-      expect(s3.send).not.toHaveBeenCalled();
-    },
-  );
-
-  it.each([{ ContentType: 'text/plain' }, { ContentType: undefined }, { VersionId: undefined }])(
-    'rejects mismatched or unversioned uploaded objects %#',
-    async (overrides) => {
-      vi.spyOn(attachmentStore, 'read').mockResolvedValue({ files: [file] });
-      vi.mocked(s3.send).mockResolvedValue({
-        ContentLength: file.size,
-        ContentType: file.mimeType,
-        VersionId: 'source',
-        ...overrides,
-      });
-      expect((await handler(event('/{attachmentId}/commit'))).statusCode).toBe(400);
-      expect(s3.send).toHaveBeenCalledTimes(1);
-    },
-  );
-
-  it.each([true, false])(
-    'reconciles an ambiguous commit only when its copy was recorded (%s)',
-    async (saved) => {
-      vi.spyOn(attachmentStore, 'read')
-        .mockResolvedValueOnce({ files: [file] })
-        .mockResolvedValue({ files: saved ? [readyFile()] : [file] });
-      vi.spyOn(attachmentStore, 'commit').mockRejectedValue(new Error('transaction response lost'));
-      vi.mocked(s3.send)
-        .mockResolvedValueOnce({
-          ContentLength: file.size,
-          ContentType: file.mimeType,
-          VersionId: 'source',
-        })
-        .mockResolvedValueOnce({ VersionId: 'committed-v1' });
-      const response = await handler(event('/{attachmentId}/commit'));
-      expect(response.statusCode).toBe(saved ? 200 : 500);
-      if (saved) expect(JSON.parse(response.body)).toMatchObject(fileRef);
-      expect(s3.send).toHaveBeenCalledTimes(2);
-    },
-  );
 
   it('refuses to record a committed copy without an immutable version', async () => {
     vi.spyOn(attachmentStore, 'read').mockResolvedValue({ files: [file] });

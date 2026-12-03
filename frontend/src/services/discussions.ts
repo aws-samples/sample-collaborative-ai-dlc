@@ -236,10 +236,6 @@ export const discussionsService = {
     api.delete(
       `${attachmentBasePath(scope, discussionId)}/attachments/${encodeURIComponent(attachmentId)}`,
     ),
-  draftAttachments: (scope: DiscussionScope, discussionId: string) =>
-    api.get<Array<DiscussionFile & { status: 'uploading' | 'ready' }>>(
-      `${attachmentBasePath(scope, discussionId)}/attachments`,
-    ),
   downloadAttachment: (
     scope: DiscussionScope,
     discussionId: string,
