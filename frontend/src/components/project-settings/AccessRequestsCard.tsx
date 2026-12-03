@@ -13,6 +13,8 @@ import {
 import { Check, UserPlus, X, XCircle } from 'lucide-react';
 import { projectsService, type AccessRequest, type ProjectRole } from '@/services/projects';
 import { SettingsCard } from '@/components/settings/SettingsCard';
+import { queryClient } from '@/lib/queryClient';
+import { qk } from '@/lib/queryKeys';
 
 interface Props {
   projectId: string;
@@ -31,7 +33,10 @@ export function AccessRequestsCard({ projectId, onApproved, reloadKey }: Props) 
   const load = useCallback(async () => {
     setError(null);
     try {
-      setRequests(await projectsService.listAccessRequests(projectId));
+      const next = await projectsService.listAccessRequests(projectId);
+      setRequests(next);
+      // The space page counts the same list: keep its cached copy current.
+      queryClient.setQueryData(qk.accessRequests(projectId), next);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load access requests');
     }
@@ -51,7 +56,11 @@ export function AccessRequestsCard({ projectId, onApproved, reloadKey }: Props) 
         decision,
         decision === 'approve' ? roles[request.userId] || 'member' : undefined,
       );
-      setRequests((current) => current.filter((r) => r.userId !== request.userId));
+      const settled = (list: AccessRequest[]) => list.filter((r) => r.userId !== request.userId);
+      setRequests(settled);
+      queryClient.setQueryData<AccessRequest[]>(qk.accessRequests(projectId), (cached) =>
+        cached ? settled(cached) : cached,
+      );
       if (decision === 'approve') onApproved();
     } catch (err) {
       await load();
