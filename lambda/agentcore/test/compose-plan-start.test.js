@@ -708,6 +708,24 @@ describe('compose-plan-start', () => {
     expect(starved.fields.validation.errors.map((e) => e.code)).toContain('starved_consume');
   });
 
+  it('inflight mode names a dropped required stage when stage skipping is off', async () => {
+    const drop = makeDeps({
+      oneShotText:
+        '{"mode":"custom","scope":"reshape","grid":{"init":"EXECUTE","analyze":"EXECUTE","build":"SKIP"}}',
+    });
+    await createComposePlanStart(drop)({
+      ...basePayload,
+      mode: 'inflight',
+      frozenGrid: { init: 'EXECUTE', build: 'EXECUTE' },
+      requiredStageIds: ['build'],
+    });
+    const dropped = await waitForFinish(drop.store);
+    expect(dropped.state).toBe('FAILED');
+    expect(dropped.fields.failureReason).toBe(
+      'proposal drops required stage "build": stage skipping is off for this intent',
+    );
+  });
+
   it('inflight mode pins the frozen stages a proposal leaves out', async () => {
     const deps = makeDeps({
       oneShotText:

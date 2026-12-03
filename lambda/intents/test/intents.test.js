@@ -4551,6 +4551,7 @@ describe('POST /recompose — in-flight reshape', () => {
         // build is required: pinned. optional is CONDITIONAL: left to the
         // composer, as POST /recompose allows dropping it.
         expect(payload.frozenGrid).toEqual({ analyze: 'EXECUTE', build: 'EXECUTE' });
+        expect(payload.requiredStageIds).toEqual(['build']);
         expect(payload.progressContext).toContain('build: required, keep EXECUTE');
         expect(payload.progressContext).toContain('Stage skipping is off for this intent');
       },
@@ -4563,6 +4564,7 @@ describe('POST /recompose — in-flight reshape', () => {
       });
       expect(res.statusCode).toBe(202);
       expect(payload.frozenGrid).toEqual({ analyze: 'EXECUTE' });
+      expect(payload).not.toHaveProperty('requiredStageIds');
       expect(payload.progressContext).not.toContain('required');
     });
 
