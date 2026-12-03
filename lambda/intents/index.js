@@ -79,7 +79,11 @@ import {
   laneSessionIdFor,
 } from '../shared/runtime-session-ids.js';
 import { createSessionCleanupStore } from '../shared/session-cleanup-store.js';
-import { createProcessStore, isTransactionConflict } from '../shared/v2-process-store.js';
+import {
+  createProcessStore,
+  isCleanPendingStage,
+  isTransactionConflict,
+} from '../shared/v2-process-store.js';
 import {
   CONSTRUCTION_AUTONOMY_MODES,
   isHumanTaskAnswerStatus,
@@ -2061,10 +2065,34 @@ const mayActOnGate = async ({ meta, intentId, gate, userId, role, action }) => {
 // names. With stage roles enforced the caller must therefore be allowed to
 // decide every stage it destroys, not only the stage it names: the stages
 // being reset or reshaped (`stageIds`), the stages the run is executing or
-// parked on, and the stage behind each pending gate. Records are read
+// parked on, and the stage behind each pending gate. Rewind leaves a
+// never-run later stage out of `stageIds` (see laterStagesARewindChanges).
+// Records are read
 // consistently so a gate raised a moment ago is not missed. When none of
 // these names a stage, `fallbackStageIds` (resolved lazily) is checked
 // instead, so the caller still needs a decision on some stage.
+// A later stage that never ran (no row, or a clean PENDING row) keeps its
+// stage row through a rewind: resetStageRow leaves it as it is, so requiring
+// its decision would make an early rewind owner-only. Only a later stage with
+// a row (any unit lane) the reset would clear needs one, by the same test
+// resetStageRow uses.
+const laterStagesARewindChanges = async (
+  intentId,
+  laterStages,
+  { preservePendingCodeCommitRefs },
+) => {
+  const { stages: rows = [] } = await store.getExecutionRecords(intentId, {
+    includeOutputs: false,
+    consistentRead: true,
+  });
+  const changed = new Set(
+    rows
+      .filter((row) => !isCleanPendingStage(row, { preservePendingCodeCommitRefs }))
+      .map((row) => row.stageId),
+  );
+  return laterStages.map((stage) => stage.stageId).filter((stageId) => changed.has(stageId));
+};
+
 const requireRestartStageDecisions = async ({
   event,
   meta,
@@ -6336,7 +6364,12 @@ const handleRewindIntent = async ({ event, body, projectId, intentId, g, respons
       meta,
       intentId,
       role,
-      stageIds: resetStages.map((stage) => stage.stageId),
+      stageIds: [
+        fromStageId,
+        ...(await laterStagesARewindChanges(intentId, resetStages.slice(1), {
+          preservePendingCodeCommitRefs: !guidance,
+        })),
+      ],
       gatesOnly: recoveryRetry,
     });
   // Per-unit instance expansion (docs/v2-parallel.md WP4): a `forEach:
