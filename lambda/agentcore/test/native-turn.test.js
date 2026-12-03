@@ -1,0 +1,1014 @@
+// The host's part of a native turn (native-turn.js), with an adapter of the
+// test's own and a scripted stand-in for Claude Code: a real process, started
+// through the runtime's own launch code, with no model behind it. Nothing here
+// names AI-DLC: the host works for any methodology (D83).
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { NATIVE_CLIS, runTurn, TURN_REASONS, TURN_RESULTS } from '../native-turn.js';
+import { scriptedClaude } from './helpers/scripted-claude.js';
+
+const fakeToken = ['fixture', 'bearer', 'token', '9a41'].join('-');
+const MODEL = 'us.anthropic.claude-sonnet-4-6';
+const ids = { projectId: 'p1', intentId: 'i1', executionId: 'i1' };
+
+let root;
+let workspace;
+let claude;
+let row;
+let outputs;
+let metrics;
+let conversations;
+let broadcast;
+
+const nativeMeta = (over = {}) => ({
+  ...ids,
+  engine: 'native',
+  status: 'RUNNING',
+  title: 'Add a health endpoint',
+  prompt: 'With a test.',
+  agentCli: 'claude',
+  cliModels: { claude: MODEL },
+  repos: ['acme/app'],
+  primaryRepo: 'acme/app',
+  nativeWorkspace: { repos: [{ repo: 'acme/app', startCommit: null }] },
+  nativeInstall: { id: 'fixture', version: '1.0.0', sources: [] },
+  ...over,
+});
+
+// The store a turn writes to: the row, the output and the usage.
+const recordConversation = async ({ conversation, samples = [], requestId }) => {
+  conversations.push({ conversation: structuredClone(conversation), samples });
+  row = { ...row, nativeConversation: structuredClone(conversation) };
+  return samples.map((sample, index) => ({ ...sample, metricId: `${requestId}-${index}` }));
+};
+const store = {
+  getExecution: vi.fn(async () => row),
+  appendOutput: vi.fn(async (output) => {
+    outputs.push(output);
+    return { ...output, seq: outputs.length, timestamp: '2026-12-03T10:00:00.000Z' };
+  }),
+  recordMetric: vi.fn(async (metric) => {
+    metrics.push(metric);
+    return { ...metric, metricId: `metric-${metrics.length}` };
+  }),
+  recordNativeConversation: vi.fn(recordConversation),
+};
+// An error of the store that says nothing about the write: it may have landed.
+const storeError = () =>
+  Object.assign(new Error('the request to the table timed out'), { name: 'TimeoutError' });
+
+// A methodology of the test's own. It runs the CLI as the turn says, in the
+// primary repository, and reads how the turn ended from a file the CLI wrote.
+const fixtureAdapter = async ({ kind, reply, project, title, prompt }, host) => {
+  const input = { start: `begin: ${title} / ${prompt}`, answer: reply, continue: 'carry on' }[kind];
+  let said = await host.cli({
+    directory: project,
+    input,
+    conversation: kind === 'start' ? 'new' : 'continue',
+  });
+  if (said.lost) said = await host.cli({ directory: project, input, conversation: 'new' });
+  const state = (await host.read(join(project, 'STATE')))?.trim();
+  if (!TURN_RESULTS.includes(state)) host.fail(`the fixture methodology left no state: ${state}`);
+  return { result: state, message: said.message };
+};
+
+const turnWith = (over = {}, deps = {}) =>
+  runTurn(
+    {
+      meta: row,
+      ...ids,
+      workspace,
+      project: 'acme/app',
+      references: [],
+      turn: { kind: 'start' },
+      ...over,
+    },
+    {
+      store,
+      env: { AWS_BEARER_TOKEN_BEDROCK: fakeToken, AWS_REGION: 'us-east-1' },
+      availableClis: ['claude'],
+      broadcast,
+      adapter: () => fixtureAdapter,
+      temporary: root,
+      ...deps,
+    },
+  );
+
+const waits = (say = 'Which database?') => ({ say, write: { STATE: 'waiting\n' } });
+
+// A launch of the test's own in the place of the CLI, for what no script of
+// the stand-in can play: it prints the events of a run of Claude Code and ends
+// as the test says.
+const printing =
+  (events, ended = { exitCode: 0, stderrTail: '' }) =>
+  async ({ onStdout }) => {
+    onStdout(`${events.map((event) => JSON.stringify(event)).join('\n')}\n`);
+    return ended;
+  };
+const textOf = (text, over = {}) => ({
+  type: 'assistant',
+  message: { role: 'assistant', content: [{ type: 'text', text }] },
+  ...over,
+});
+const resultOf = (over = {}) => ({
+  type: 'result',
+  subtype: 'success',
+  is_error: false,
+  result: 'the result of the run',
+  ...over,
+});
+// An adapter that runs the CLI once, as the test says, and keeps its answer.
+const asking = (run, seen = []) =>
+  Object.assign(
+    async ({ kind, project }, host) => {
+      const said = await host.cli({
+        directory: project,
+        input: 'go',
+        conversation: kind === 'start' ? 'new' : 'continue',
+        ...run,
+      });
+      seen.push(said);
+      return { result: 'waiting', message: said.message ?? '' };
+    },
+    { seen },
+  );
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), 'native-turn-'));
+  workspace = join(root, 'spaces', 'p1', 'intents', 'i1');
+  await mkdir(join(workspace, 'acme', 'app', '.git'), { recursive: true });
+  row = nativeMeta();
+  outputs = [];
+  metrics = [];
+  conversations = [];
+  broadcast = vi.fn(async () => {});
+  vi.clearAllMocks();
+  store.recordNativeConversation.mockImplementation(recordConversation);
+  claude = null;
+});
+
+afterEach(async () => {
+  await claude?.remove();
+  await rm(root, { recursive: true, force: true });
+  vi.unstubAllEnvs();
+});
+
+describe('a turn of a native intent', () => {
+  it('runs the CLI in the directory the adapter names, with the input on stdin', async () => {
+    claude = await scriptedClaude([waits()]);
+    const answer = await turnWith();
+    expect(answer).toEqual({
+      ok: true,
+      methodology: 'fixture',
+      result: 'waiting',
+      message: 'Which database?',
+    });
+    const [run] = await claude.runs();
+    expect(run.cwd).toBe(join(workspace, 'acme', 'app'));
+    expect(run.prompt).toBe('begin: Add a health endpoint / With a test.');
+    // Headless, as a stage runs it, and with the member's model.
+    expect(run.args.slice(0, 1)).toEqual(['-p']);
+    expect(run.args).toContain('--output-format');
+    expect(run.args[run.args.indexOf('--model') + 1]).toBe(MODEL);
+    // The prompt is the adapter's input and nothing of the platform's: no
+    // stage prompt, and no system prompt the adapter did not ask for.
+    expect(run.args).not.toContain('--append-system-prompt');
+    expect(run.args.join(' ')).not.toContain('begin:');
+  });
+
+  it("hands the adapter's instructions to the CLI beside the input, also when it resumes", async () => {
+    claude = await scriptedClaude([waits(), waits()]);
+    const instructed = async ({ kind, project }, host) => {
+      const said = await host.cli({
+        directory: project,
+        input: 'the words of the member',
+        instructions: 'what the platform has to say',
+        conversation: kind === 'start' ? 'new' : 'continue',
+      });
+      return { result: 'waiting', message: said.message };
+    };
+    await turnWith({}, { adapter: () => instructed });
+    await turnWith({ meta: row, turn: { kind: 'continue' } }, { adapter: () => instructed });
+    for (const run of await claude.runs()) {
+      expect(run.args[run.args.indexOf('--append-system-prompt') + 1]).toBe(
+        'what the platform has to say',
+      );
+      expect(run.prompt).toBe('the words of the member');
+    }
+  });
+
+  it('gives the CLI the invocation credential and the conversation store of the workspace', async () => {
+    vi.stubEnv('AWS_ACCESS_KEY_ID', 'runtime-role-key');
+    vi.stubEnv('AWS_SECRET_ACCESS_KEY', 'runtime-role-secret');
+    claude = await scriptedClaude([waits()]);
+    const hostile = async ({ project }, host) => {
+      const said = await host.cli({
+        directory: project,
+        input: 'go',
+        conversation: 'new',
+        environment: {
+          METHODOLOGY_FLAG: '1',
+          AWS_BEARER_TOKEN_BEDROCK: 'another-credential',
+          CLAUDE_CONFIG_DIR: '/tmp/elsewhere',
+        },
+      });
+      return { result: 'waiting', message: said.message };
+    };
+    await turnWith({}, { adapter: () => hostile });
+    const [{ env }] = await claude.runs();
+    expect(env.METHODOLOGY_FLAG).toBe('1');
+    // Neither the credential nor the place of the conversation is the adapter's.
+    expect(env.AWS_BEARER_TOKEN_BEDROCK).toBe(fakeToken);
+    expect(env.CLAUDE_CONFIG_DIR).toBe(join(workspace, '.aidlc', 'claude'));
+    expect(env.CLAUDE_CODE_USE_BEDROCK).toBe('1');
+    // The runtime's own identity does not reach the CLI.
+    expect(env.AWS_ACCESS_KEY_ID).toBeUndefined();
+    expect(env.AWS_SECRET_ACCESS_KEY).toBeUndefined();
+    expect(env.AWS_EC2_METADATA_DISABLED).toBe('true');
+    // Package caches stay off the workspace storage.
+    expect(env.npm_config_cache).toBe('/tmp/aidlc-cache/npm');
+  });
+
+  it("keeps the conversation in the workspace, whatever store the invocation's own environment names", async () => {
+    claude = await scriptedClaude([waits()]);
+    // The runtime image names the store of a platform stage, on the session's
+    // own storage, which is gone with the session.
+    await turnWith(
+      {},
+      {
+        env: {
+          AWS_BEARER_TOKEN_BEDROCK: fakeToken,
+          AWS_REGION: 'us-east-1',
+          CLAUDE_CONFIG_DIR: '/mnt/workspace/.claude',
+        },
+      },
+    );
+    const [{ env, sessionId }] = await claude.runs();
+    expect(env.CLAUDE_CONFIG_DIR).toBe(join(workspace, '.aidlc', 'claude'));
+    expect(await readdir(join(workspace, '.aidlc', 'claude', 'conversations'))).toEqual([
+      `${sessionId}.json`,
+    ]);
+  });
+
+  it('lets no secret of an MCP server take the place of the credential or of the conversation store', async () => {
+    claude = await scriptedClaude([waits()]);
+    row = nativeMeta({
+      mcpServersByTier: {
+        project: { docs: { command: 'npx', args: ['docs'], env: { DOCS_KEY: '${DOCS_KEY}' } } },
+      },
+    });
+    // A secret is named by the space: its name can be the one of a variable the
+    // CLI itself reads.
+    const resolveSecrets = async () => ({
+      secretEnv: {
+        DOCS_KEY: 'the-secret-value',
+        AWS_BEARER_TOKEN_BEDROCK: 'x',
+        CLAUDE_CONFIG_DIR: join(root, 'elsewhere'),
+      },
+    });
+    await turnWith({}, { resolveSecrets });
+    const [{ env }] = await claude.runs();
+    expect(env.DOCS_KEY).toBe('the-secret-value');
+    expect(env.AWS_BEARER_TOKEN_BEDROCK).toBe(fakeToken);
+    expect(env.CLAUDE_CONFIG_DIR).toBe(join(workspace, '.aidlc', 'claude'));
+  });
+
+  it('starts the launch beside the repositories, and the CLI in the one the adapter names', async () => {
+    const run = vi.fn(printing([resultOf()]));
+    expect(await turnWith({}, { run, adapter: () => asking() })).toMatchObject({ ok: true });
+    // The sandbox guards files where it starts and leaves placeholders there:
+    // that is the workspace, and never a checkout.
+    expect(run).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ startIn: workspace, cwd: join(workspace, 'acme', 'app') }),
+    );
+  });
+
+  it("uses the member's model and no tier of the space's tier models", async () => {
+    claude = await scriptedClaude([waits(), waits()]);
+    const tierModels = {
+      fallback: { claude: 'us.anthropic.claude-haiku-4-5-20251001-v1:0' },
+      tiers: { deep: { claude: 'us.anthropic.claude-opus-4-1-20250805-v1:0' } },
+    };
+    row = nativeMeta({ tierModels });
+    await turnWith();
+    row = nativeMeta({ tierModels, cliModels: {} });
+    await turnWith({}, { env: { AWS_BEARER_TOKEN_BEDROCK: fakeToken, BEDROCK_MODEL: MODEL } });
+    const runs = await claude.runs();
+    expect(runs.map((run) => run.args[run.args.indexOf('--model') + 1])).toEqual([MODEL, MODEL]);
+  });
+
+  it('sends what the CLI says to the output of the intent, under no stage', async () => {
+    claude = await scriptedClaude([waits('Which database do you use?')]);
+    await turnWith();
+    expect(outputs).toEqual([
+      expect.objectContaining({
+        executionId: 'i1',
+        stageInstanceId: null,
+        kind: 'stdout',
+        content: 'Which database do you use?',
+      }),
+    ]);
+    expect(broadcast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'agent.output',
+        ...ids,
+        stageInstanceId: null,
+        seq: 1,
+        content: 'Which database do you use?',
+      }),
+    );
+  });
+
+  it('caps the message and takes terminal controls out of it', async () => {
+    claude = await scriptedClaude([waits(`\u001b[31mred\u001b[0m ${'x'.repeat(40_000)}`)]);
+    const { message } = await turnWith();
+    expect(message.startsWith('red x')).toBe(true);
+    expect(message).toHaveLength(30_000);
+  });
+
+  it('runs no Git and holds no way to a remote: the host imports none of the engine Git', async () => {
+    for (const file of ['../native-turn.js', '../commands/native-turn.js']) {
+      const source = await readFile(fileURLToPath(new URL(file, import.meta.url)), 'utf8');
+      expect(source).not.toMatch(/from '[^']*\/(git-runner|git-engine|git-auth|workspace)\.js'/);
+    }
+  });
+});
+
+describe('the conversation of a turn', () => {
+  it('records a new conversation before the CLI starts, and continues it by its id', async () => {
+    claude = await scriptedClaude([waits('first'), waits('second')]);
+    store.recordNativeConversation.mockImplementationOnce(async ({ conversation }) => {
+      // Nothing has run yet when the record is written.
+      expect(await claude.runs()).toEqual([]);
+      row = { ...row, nativeConversation: structuredClone(conversation) };
+      conversations.push({ conversation: structuredClone(conversation), samples: [] });
+      return [];
+    });
+    await turnWith();
+    const started = conversations[0].conversation;
+    expect(started).toEqual({ cli: 'claude', sessionId: expect.any(String), usageTotals: {} });
+
+    const answer = await turnWith({ meta: row, turn: { kind: 'answer', reply: 'PostgreSQL' } });
+    expect(answer.message).toBe('second');
+    const [first, second] = await claude.runs();
+    expect(first.args[first.args.indexOf('--session-id') + 1]).toBe(started.sessionId);
+    expect(first.resumed).toBe(false);
+    expect(second.args.slice(0, 2)).toEqual(['--resume', started.sessionId]);
+    expect(second.args).not.toContain('--session-id');
+    expect(second.prompt).toBe('PostgreSQL');
+  });
+
+  it('starts no CLI for a new conversation that could not be recorded', async () => {
+    claude = await scriptedClaude([waits()]);
+    store.recordNativeConversation.mockRejectedValueOnce(storeError());
+    // A conversation the row does not name could not be continued by a later
+    // turn: the run does not start.
+    expect(await turnWith()).toMatchObject({
+      ok: false,
+      result: 'failed',
+      reason: TURN_REASONS.turn,
+    });
+    expect(await claude.runs()).toEqual([]);
+    expect(row.nativeConversation).toBeUndefined();
+  });
+
+  it('says so when it is to continue a conversation the intent does not have, and runs nothing', async () => {
+    claude = await scriptedClaude([waits()]);
+    const seen = [];
+    const asks = async ({ project }, host) => {
+      seen.push(await host.cli({ directory: project, input: 'go', conversation: 'continue' }));
+      const said = await host.cli({ directory: project, input: 'go', conversation: 'new' });
+      return { result: 'waiting', message: said.message };
+    };
+    await turnWith({ turn: { kind: 'continue' } }, { adapter: () => asks });
+    expect(seen).toEqual([{ lost: true }]);
+    expect(await claude.runs()).toHaveLength(1);
+  });
+
+  it('says so when the CLI no longer has the conversation, and the next one replaces it', async () => {
+    claude = await scriptedClaude([waits('from a new conversation')]);
+    row = nativeMeta({
+      nativeConversation: { cli: 'claude', sessionId: 'gone-with-the-store', usageTotals: {} },
+    });
+    const answer = await turnWith({ turn: { kind: 'answer', reply: 'PostgreSQL' } });
+    expect(answer).toMatchObject({ ok: true, message: 'from a new conversation' });
+    const [lost, fresh] = await claude.runs();
+    expect(lost.args.slice(0, 2)).toEqual(['--resume', 'gone-with-the-store']);
+    expect(fresh.resumed).toBe(false);
+    expect(row.nativeConversation.sessionId).not.toBe('gone-with-the-store');
+    expect(row.nativeConversation.sessionId).toBe(fresh.sessionId);
+  });
+
+  it('takes the same words of a run that started a conversation for a failure, not for a lost one', async () => {
+    claude = await scriptedClaude([
+      { exit: 1, stderr: 'No conversation found with session ID: x\n', result: null },
+      waits(),
+    ]);
+    // Only a run that was to continue a conversation can have lost it.
+    const starts = asking({ conversation: 'new' });
+    expect(await turnWith({}, { adapter: () => starts })).toEqual({
+      ok: false,
+      result: 'failed',
+      reason: TURN_REASONS.cliExit,
+      detail: 'exit code 1',
+    });
+    expect(starts.seen).toEqual([]);
+    expect(await claude.runs()).toHaveLength(1);
+  });
+
+  it('does not continue the conversation of another CLI', async () => {
+    claude = await scriptedClaude([waits()]);
+    row = nativeMeta({
+      nativeConversation: { cli: 'codex', sessionId: 'a-codex-thread', usageTotals: {} },
+    });
+    await turnWith({ turn: { kind: 'answer', reply: 'yes' } });
+    const runs = await claude.runs();
+    expect(runs).toHaveLength(1);
+    expect(runs[0].resumed).toBe(false);
+  });
+
+  it("records each turn's own usage, and keeps the conversation's totals with it", async () => {
+    claude = await scriptedClaude([
+      { ...waits(), usage: { [MODEL]: { inputTokens: 10, outputTokens: 5 } } },
+      { ...waits(), usage: { [MODEL]: { inputTokens: 3, outputTokens: 2 } } },
+    ]);
+    await turnWith();
+    await turnWith({ meta: row, turn: { kind: 'answer', reply: 'yes' } });
+    // The CLI reports a running total; a turn records what it added.
+    const recorded = conversations.filter(({ samples }) => samples.length > 0);
+    expect(recorded.map(({ samples }) => samples[0].metrics)).toEqual([
+      expect.objectContaining({ tokensInput: 10, tokensOutput: 5 }),
+      expect.objectContaining({ tokensInput: 3, tokensOutput: 2 }),
+    ]);
+    expect(recorded[1].samples[0]).toMatchObject({ resolvedModel: MODEL, measured: true });
+    expect(row.nativeConversation.usageTotals).toEqual({
+      [MODEL]: expect.objectContaining({ tokensInput: 13, tokensOutput: 7 }),
+    });
+    // With the totals, in one write: not as rows of their own.
+    expect(metrics).toEqual([]);
+  });
+
+  // The turn of a reply whose conversation was lost runs the CLI twice: a new
+  // conversation that carries on, and the reply into it.
+  const twice = async ({ project }, host) => {
+    await host.cli({ directory: project, input: 'carry on', conversation: 'new' });
+    const said = await host.cli({
+      directory: project,
+      input: 'the reply',
+      conversation: 'continue',
+    });
+    return { result: 'waiting', message: said.message };
+  };
+
+  it('keeps the usage of a run whose record failed, and sends it before that of the next run of the turn', async () => {
+    claude = await scriptedClaude([
+      { say: 'the question again', usage: { [MODEL]: { inputTokens: 10, outputTokens: 5 } } },
+      { say: 'thank you', usage: { [MODEL]: { inputTokens: 3, outputTokens: 2 } } },
+    ]);
+    // The record of the new conversation is written; the usage of its first
+    // run then fails twice, which is as often as one run tries.
+    let failures = 0;
+    store.recordNativeConversation.mockImplementation(async (write) => {
+      if (write.samples?.length > 0 && failures < 2) {
+        failures += 1;
+        throw storeError();
+      }
+      return recordConversation(write);
+    });
+    expect(await turnWith({}, { adapter: () => twice })).toMatchObject({
+      ok: true,
+      message: 'thank you',
+    });
+    expect(failures).toBe(2);
+    const [first, second] = await claude.runs();
+    expect(second.sessionId).toBe(first.sessionId);
+    // Both runs are recorded, each with what it added, the older one first.
+    const recorded = conversations.filter(({ samples }) => samples.length > 0);
+    expect(recorded.map(({ samples }) => samples.map((sample) => sample.metrics))).toEqual([
+      [expect.objectContaining({ tokensInput: 10, tokensOutput: 5 })],
+      [expect.objectContaining({ tokensInput: 3, tokensOutput: 2 })],
+    ]);
+    // Each write carries the totals of the conversation as they were with it,
+    // and the row ends with those of the whole conversation.
+    expect(recorded.map(({ conversation }) => conversation.usageTotals[MODEL])).toEqual([
+      expect.objectContaining({ tokensInput: 10, tokensOutput: 5 }),
+      expect.objectContaining({ tokensInput: 13, tokensOutput: 7 }),
+    ]);
+    expect(row.nativeConversation).toEqual({
+      cli: 'claude',
+      sessionId: first.sessionId,
+      usageTotals: { [MODEL]: expect.objectContaining({ tokensInput: 13, tokensOutput: 7 }) },
+    });
+    expect(metrics).toEqual([]);
+  });
+
+  it('does not record a usage twice whose write landed and reported an error all the same', async () => {
+    claude = await scriptedClaude([
+      { ...waits(), usage: { [MODEL]: { inputTokens: 10, outputTokens: 5 } } },
+    ]);
+    let reported = false;
+    store.recordNativeConversation.mockImplementation(async (write) => {
+      const rows = await recordConversation(write);
+      if (write.samples?.length > 0 && !reported) {
+        reported = true;
+        throw storeError();
+      }
+      return rows;
+    });
+    expect(await turnWith()).toMatchObject({ ok: true });
+    expect(reported).toBe(true);
+    // The row holds the totals that were sent: the write is not sent again,
+    // and its samples are not written as rows of their own either.
+    expect(conversations.filter(({ samples }) => samples.length > 0)).toHaveLength(1);
+    expect(metrics).toEqual([]);
+    // The usage is still announced, once.
+    const announced = broadcast.mock.calls.filter(([{ action }]) => action === 'agent.metric');
+    expect(announced).toEqual([
+      [
+        expect.objectContaining({
+          ...ids,
+          stageInstanceId: null,
+          metrics: expect.objectContaining({ tokensInput: 10, tokensOutput: 5 }),
+        }),
+      ],
+    ]);
+  });
+});
+
+describe('a run that is held to a schema', () => {
+  const SCHEMA = {
+    type: 'object',
+    required: ['state'],
+    properties: { state: { type: 'string' }, message: { type: 'string' } },
+  };
+  const schemaOf = (run) =>
+    run.args.includes('--json-schema')
+      ? JSON.parse(run.args[run.args.indexOf('--json-schema') + 1])
+      : null;
+
+  it('starts the CLI with the schema, also when it continues, and answers what the run reported', async () => {
+    const report = { state: 'waiting', message: 'Which database do you use?' };
+    claude = await scriptedClaude([
+      { say: 'I looked at the repository.', report },
+      { say: 'Noted.', report: { state: 'working' } },
+    ]);
+    const held = asking({ schema: SCHEMA });
+    await turnWith({}, { adapter: () => held });
+    await turnWith({ meta: row, turn: { kind: 'continue' } }, { adapter: () => held });
+    const runs = await claude.runs();
+    expect(runs.map((run) => run.resumed)).toEqual([false, true]);
+    expect(runs.map(schemaOf)).toEqual([SCHEMA, SCHEMA]);
+    // The result of such a run is its report; the message is what the CLI
+    // said before it.
+    expect(held.seen).toEqual([
+      { message: 'I looked at the repository.', report },
+      { message: 'Noted.', report: { state: 'working' } },
+    ]);
+  });
+
+  it('starts the CLI without a schema where the adapter names none, and answers no report', async () => {
+    claude = await scriptedClaude([{ say: 'Done.', report: { state: 'complete' } }]);
+    const free = asking({});
+    await turnWith({}, { adapter: () => free });
+    const [run] = await claude.runs();
+    expect(run.args).not.toContain('--json-schema');
+    expect(free.seen).toEqual([{ message: 'Done.', report: null }]);
+  });
+
+  it('takes the last text of the main loop for the message, not that of a helper', async () => {
+    const report = { state: 'waiting' };
+    const run = printing([
+      textOf('I start with the code.'),
+      textOf('What I found, and what I ask of you.'),
+      // A helper the main loop started speaks under the id of its tool call.
+      textOf('The helper reports to the main loop.', { parent_tool_use_id: 'toolu_1' }),
+      {
+        type: 'assistant',
+        message: {
+          role: 'assistant',
+          content: [{ type: 'tool_use', id: 'toolu_2', name: 'StructuredOutput', input: report }],
+        },
+      },
+      resultOf({ result: JSON.stringify(report), structured_output: report }),
+    ]);
+    const held = asking({ schema: SCHEMA });
+    await turnWith({}, { run, adapter: () => held });
+    expect(held.seen).toEqual([{ message: 'What I found, and what I ask of you.', report }]);
+  });
+
+  it.each([
+    ['a text', 'waiting'],
+    ['a list', [{ state: 'waiting' }]],
+    ['a number', 7],
+    ['nothing', null],
+    ['no such field', undefined],
+  ])('answers no report for a result whose answer is %s', async (_name, structured) => {
+    const run = printing([
+      textOf('What I did.'),
+      resultOf(structured === undefined ? {} : { structured_output: structured }),
+    ]);
+    const held = asking({ schema: SCHEMA });
+    expect(await turnWith({}, { run, adapter: () => held })).toMatchObject({ ok: true });
+    expect(held.seen).toEqual([{ message: 'What I did.', report: null }]);
+  });
+
+  // Claude Code ends such a run with an error and exit code 1: it did its
+  // work, and gave up on putting its last answer into the schema.
+  const unanswered = {
+    say: 'The work is done. I could not report it.',
+    exit: 1,
+    result: { subtype: 'error_max_structured_output_retries', is_error: true },
+  };
+
+  it('has ended, without a report, when the CLI could not hold its last answer to the schema', async () => {
+    claude = await scriptedClaude([unanswered]);
+    const held = asking({ schema: SCHEMA });
+    expect(await turnWith({}, { adapter: () => held })).toEqual({
+      ok: true,
+      methodology: 'fixture',
+      result: 'waiting',
+      message: 'The work is done. I could not report it.',
+    });
+    expect(held.seen).toEqual([
+      { message: 'The work is done. I could not report it.', report: null },
+    ]);
+  });
+
+  it('fails for the same end of a run that was held to no schema', async () => {
+    claude = await scriptedClaude([unanswered]);
+    const free = asking({});
+    expect(await turnWith({}, { adapter: () => free })).toEqual({
+      ok: false,
+      result: 'failed',
+      reason: TURN_REASONS.cliExit,
+      detail: 'exit code 1, error_max_structured_output_retries',
+    });
+    expect(free.seen).toEqual([]);
+  });
+});
+
+describe('the MCP servers of a turn', () => {
+  const tiers = {
+    global: {
+      docs: { command: 'npx', args: ['docs-server'], env: { DOCS_KEY: '${DOCS_KEY}' } },
+      search: { command: 'npx', args: ['platform-search'] },
+    },
+    project: { search: { command: 'npx', args: ['space-search', '--fast'] } },
+  };
+
+  it("gives the CLI the space's servers and nothing of the platform's", async () => {
+    claude = await scriptedClaude([{ ...waits(), run: ['sh', '-c', 'cat "$MCP_CONFIG"'] }]);
+    row = nativeMeta({ mcpServersByTier: tiers });
+    const resolveSecrets = vi.fn(async () => ({ secretEnv: { DOCS_KEY: 'the-secret-value' } }));
+    // The stand-in reads the file while the turn runs: it is gone afterwards.
+    const reads = async ({ project }, host) => {
+      const said = await host.cli({ directory: project, input: 'go', conversation: 'new' });
+      return { result: 'waiting', message: said.message };
+    };
+    await turnWith({}, { adapter: () => reads, resolveSecrets });
+    const [run] = await claude.runs();
+    const configPath = run.args[run.args.indexOf('--mcp-config') + 1];
+    // Outside the workspace: the runtime writes nothing where a turn left links.
+    expect(configPath.startsWith(workspace)).toBe(false);
+    expect(await readFile(configPath, 'utf8').catch((error) => error.code)).toBe('ENOENT');
+    expect(run.env.DOCS_KEY).toBe('the-secret-value');
+    expect(resolveSecrets).toHaveBeenCalledWith(
+      expect.objectContaining({ projectId: 'p1', survivingProject: tiers.project }),
+    );
+  });
+
+  it('writes the servers of the space into the configuration, the project over the platform', async () => {
+    let written = null;
+    const run = vi.fn(async ({ args }) => {
+      written = JSON.parse(await readFile(args[args.indexOf('--mcp-config') + 1], 'utf8'));
+      return { exitCode: 1, stderrTail: 'stopped by the test' };
+    });
+    row = nativeMeta({ mcpServersByTier: tiers });
+    await turnWith(
+      {},
+      { run, resolveSecrets: async () => ({ secretEnv: { DOCS_KEY: 's3cr3t' } }) },
+    );
+    expect(Object.keys(written.mcpServers).toSorted()).toEqual(['docs', 'search']);
+    expect(written.mcpServers.search).toMatchObject({
+      command: 'npx',
+      args: ['space-search', '--fast'],
+    });
+    // The secret is named and not written; the servers do not inherit the
+    // credential of the model.
+    expect(written.mcpServers.docs.env.DOCS_KEY).toBe('${DOCS_KEY}');
+    expect(written.mcpServers.docs.env.AWS_BEARER_TOKEN_BEDROCK).toBe('');
+    expect(JSON.stringify(written)).not.toContain('s3cr3t');
+    // No server of the platform: no question, artifact or output tools.
+    expect(written.mcpServers.aidlc).toBeUndefined();
+    expect(run.mock.calls[0][0].env.DOCS_KEY).toBe('s3cr3t');
+  });
+
+  it('gives a CLI without servers an empty configuration', async () => {
+    let written = null;
+    const run = vi.fn(async ({ args }) => {
+      written = JSON.parse(await readFile(args[args.indexOf('--mcp-config') + 1], 'utf8'));
+      return { exitCode: 1, stderrTail: '' };
+    });
+    await turnWith({}, { run });
+    expect(written).toEqual({ mcpServers: {} });
+  });
+
+  it('refuses a configuration that does not pass the rules, naming the field and no value', async () => {
+    row = nativeMeta({
+      mcpServersByTier: { project: { docs: { url: 'http://insecure.example' } } },
+    });
+    const answer = await turnWith({}, { run: vi.fn() });
+    expect(answer).toMatchObject({ ok: false, result: 'failed', reason: 'mcp_config_error' });
+    expect(answer.detail).not.toContain('insecure.example');
+  });
+
+  it("holds the platform's servers to the rules as well", async () => {
+    row = nativeMeta({
+      mcpServersByTier: {
+        global: { docs: { url: 'http://insecure.example' } },
+        project: { search: { command: 'npx', args: ['space-search'] } },
+      },
+    });
+    const run = vi.fn();
+    const answer = await turnWith({}, { run });
+    expect(answer).toMatchObject({ ok: false, result: 'failed', reason: 'mcp_config_error' });
+    expect(answer.detail).toContain('global');
+    expect(answer.detail).not.toContain('insecure.example');
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('writes the configuration once, and nothing through what a run left in its place', async () => {
+    // A file of the runtime, outside the directory the turn keeps for itself.
+    const target = join(root, 'a-file-of-the-runtime');
+    await writeFile(target, 'as it was\n');
+    const configs = [];
+    const run = vi.fn(async ({ args, onStdout }) => {
+      const config = args[args.indexOf('--mcp-config') + 1];
+      configs.push(config);
+      if (configs.length === 1) {
+        // The CLI is told the path and may write there: its first run puts a
+        // link in the place of the file.
+        await rm(config);
+        await symlink(target, config);
+      }
+      onStdout(`${JSON.stringify(resultOf())}\n`);
+      return { exitCode: 0, stderrTail: '' };
+    });
+    // Two runs in one turn, as for a reply whose conversation was lost.
+    const twice = async ({ project }, host) => {
+      await host.cli({ directory: project, input: 'carry on', conversation: 'new' });
+      const said = await host.cli({
+        directory: project,
+        input: 'the reply',
+        conversation: 'continue',
+      });
+      return { result: 'waiting', message: said.message };
+    };
+    row = nativeMeta({ mcpServersByTier: tiers });
+    const answer = await turnWith(
+      {},
+      { run, adapter: () => twice, resolveSecrets: async () => ({ secretEnv: {} }) },
+    );
+    expect(answer).toMatchObject({ ok: true });
+    expect(configs).toEqual([configs[0], configs[0]]);
+    expect(await readFile(target, 'utf8')).toBe('as it was\n');
+  });
+
+  it('refuses a direct server where the deployment keeps MCP credentials behind the Gateway', async () => {
+    vi.stubEnv('RUNTIME_MCP_CREDENTIALS', 'gateway_only');
+    row = nativeMeta({ mcpServersByTier: tiers });
+    const run = vi.fn();
+    const answer = await turnWith({}, { run });
+    expect(answer).toMatchObject({ ok: false, reason: 'runtime_mcp_gateway_only' });
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('fails the turn when a secret a server names cannot be resolved', async () => {
+    row = nativeMeta({ mcpServersByTier: tiers });
+    const run = vi.fn();
+    const answer = await turnWith(
+      {},
+      {
+        run,
+        resolveSecrets: async () => {
+          throw new Error('A referenced secret is not set in its tier.');
+        },
+      },
+    );
+    expect(answer).toEqual({
+      ok: false,
+      result: 'failed',
+      reason: 'mcp_secret_error',
+      detail: 'A referenced secret is not set in its tier.',
+    });
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('asks nobody for secrets when no server names one, also with engine data', async () => {
+    vi.stubEnv('ENGINE_DATA_FUNCTION', 'engine-data');
+    claude = await scriptedClaude([waits()]);
+    row = nativeMeta({
+      mcpServersByTier: { project: { search: { command: 'npx', args: ['space-search'] } } },
+    });
+    expect(await turnWith()).toMatchObject({ ok: true, result: 'waiting' });
+  });
+});
+
+describe('a turn that fails', () => {
+  const failing = (step) => scriptedClaude([{ write: { STATE: 'waiting\n' }, ...step }]);
+
+  it('reports the exit of a CLI that ends with an error', async () => {
+    claude = await failing({ exit: 2, stderr: 'something broke\n', result: null });
+    expect(await turnWith()).toEqual({
+      ok: false,
+      result: 'failed',
+      reason: TURN_REASONS.cliExit,
+      detail: 'exit code 2',
+    });
+  });
+
+  it('reports a result that is an error although the CLI exited cleanly', async () => {
+    claude = await failing({ result: { subtype: 'error_max_turns', is_error: true } });
+    expect(await turnWith()).toMatchObject({
+      reason: TURN_REASONS.cliExit,
+      detail: 'exit code 0, error_max_turns',
+    });
+  });
+
+  it('reports a credential the provider rejected', async () => {
+    claude = await failing({ exit: 1, stderr: 'API Error: 403 Forbidden\n', result: null });
+    expect(await turnWith()).toMatchObject({ ok: false, reason: TURN_REASONS.credentialInvalid });
+  });
+
+  it('reports an exhausted credit allowance', async () => {
+    claude = await failing({
+      exit: 1,
+      result: { subtype: 'success', is_error: true, result: 'Your credit balance is too low' },
+    });
+    expect(await turnWith()).toMatchObject({ ok: false, reason: TURN_REASONS.credentialExhausted });
+  });
+
+  it('reports a CLI that ends without a result', async () => {
+    claude = await failing({ result: null });
+    expect(await turnWith()).toMatchObject({ ok: false, reason: TURN_REASONS.cliError });
+  });
+
+  it('reports a turn that did not end in time, a lost credential and a CLI that did not start', async () => {
+    const ending = async (result) =>
+      turnWith(
+        {},
+        {
+          run: async () => {
+            if (result instanceof Error) throw result;
+            return result;
+          },
+        },
+      );
+    expect(await ending({ exitCode: null, timedOut: true, stderrTail: '' })).toMatchObject({
+      reason: TURN_REASONS.timeout,
+    });
+    expect(
+      await ending({ exitCode: null, credentialError: 'credential_expired', stderrTail: '' }),
+    ).toMatchObject({ reason: TURN_REASONS.credentialUnavailable });
+    expect(
+      await ending({ exitCode: null, sandboxError: 'sandbox_start_failed', stderrTail: '' }),
+    ).toMatchObject({ reason: TURN_REASONS.cliError, detail: 'sandbox_start_failed' });
+    expect(await ending(Object.assign(new Error('spawn E2BIG'), { code: 'E2BIG' }))).toMatchObject({
+      reason: TURN_REASONS.cliError,
+      detail: 'E2BIG',
+    });
+  });
+
+  it('gives the CLI the time the runtime session has left, and starts none without any', async () => {
+    const run = vi.fn(async () => ({ exitCode: 1, stderrTail: '' }));
+    const hour = 60 * 60 * 1000;
+    await turnWith({}, { run, nowMs: () => 10 * hour, uptimeMs: () => 6 * hour });
+    // A session lives 8 hours and keeps 90 minutes back: 30 minutes are left.
+    expect(run.mock.calls[0][0].timeoutMs).toBe(0.5 * hour);
+
+    run.mockClear();
+    const answer = await turnWith({}, { run, nowMs: () => 10 * hour, uptimeMs: () => 6.5 * hour });
+    expect(answer).toMatchObject({ ok: false, reason: TURN_REASONS.timeout });
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('keeps what the CLI wrote before it failed', async () => {
+    claude = await failing({
+      write: { 'src/half-done.js': 'export {};\n' },
+      exit: 1,
+      result: null,
+    });
+    await turnWith();
+    expect(await readFile(join(workspace, 'acme', 'app', 'src', 'half-done.js'), 'utf8')).toBe(
+      'export {};\n',
+    );
+  });
+});
+
+describe('what a turn refuses before it runs', () => {
+  it('runs Claude Code and no other CLI', async () => {
+    expect(NATIVE_CLIS).toEqual(['claude']);
+    for (const agentCli of ['kiro', 'codex', 'opencode', undefined]) {
+      row = nativeMeta({ agentCli });
+      expect(await turnWith({}, { availableClis: ['claude', 'kiro', 'codex'] })).toMatchObject({
+        ok: false,
+        result: 'failed',
+        reason: TURN_REASONS.cliUnsupported,
+      });
+    }
+  });
+
+  it('fails when the CLI is not installed or has no credential', async () => {
+    expect(await turnWith({}, { availableClis: [] })).toMatchObject({
+      reason: TURN_REASONS.noCli,
+    });
+    expect(
+      await turnWith(
+        {},
+        { availableClis: [], missingCredentialBindings: [{ provider: 'bedrock' }] },
+      ),
+    ).toMatchObject({ reason: TURN_REASONS.credentialUnavailable });
+  });
+
+  it('fails for a methodology it has no adapter for', async () => {
+    row = nativeMeta({ nativeInstall: { id: 'unheard-of', version: '1', sources: [] } });
+    expect(
+      await runTurn({ meta: row, ...ids, workspace, project: 'acme/app', turn: {} }, { store }),
+    ).toEqual({
+      ok: false,
+      result: 'failed',
+      reason: TURN_REASONS.turn,
+      detail: "no methodology 'unheard-of' is known",
+    });
+  });
+});
+
+describe('what an adapter can and cannot do', () => {
+  const adapterOf = (body) => ({ adapter: () => body });
+
+  it('runs the CLI in the workspace only', async () => {
+    claude = await scriptedClaude([waits()]);
+    await mkdir(join(root, 'spaces', 'p1', 'intents', 'i2'), { recursive: true });
+    await symlink(join(root, 'spaces', 'p1', 'intents', 'i2'), join(workspace, 'linked'));
+    for (const directory of ['../i2', '/tmp', 'acme/none', 'linked', undefined]) {
+      const answer = await turnWith(
+        {},
+        adapterOf(async (_turn, host) => {
+          await host.cli({ directory, input: 'go', conversation: 'new' });
+          return { result: 'waiting', message: '' };
+        }),
+      );
+      expect(answer).toMatchObject({ ok: false, reason: TURN_REASONS.turn });
+    }
+    expect(await claude.runs()).toEqual([]);
+  });
+
+  it('reads the workspace and follows no link out of it', async () => {
+    const other = join(root, 'spaces', 'p1', 'intents', 'i2');
+    await mkdir(other, { recursive: true });
+    await writeFile(join(other, 'STATE'), 'done\n');
+    await symlink(join(other, 'STATE'), join(workspace, 'acme', 'app', 'STATE'));
+    claude = await scriptedClaude([{ say: 'finished' }]);
+    const answer = await turnWith();
+    // The state of another intent is not read: the adapter finds none.
+    expect(answer).toMatchObject({ ok: false, reason: TURN_REASONS.turn });
+    expect(answer.detail).toContain('left no state');
+  });
+
+  it('fails the turn in its own words', async () => {
+    const answer = await turnWith(
+      {},
+      adapterOf(async (_turn, host) => host.fail('the methodology said \u001b[1mno\u001b[0m')),
+    );
+    expect(answer).toMatchObject({ reason: TURN_REASONS.turn, detail: 'the methodology said no' });
+  });
+
+  it('answers with one of the ways a turn ends, and a message', async () => {
+    for (const found of [{ result: 'failed', message: '' }, { result: 'done' }, null]) {
+      expect(
+        await turnWith(
+          {},
+          adapterOf(async () => found),
+        ),
+      ).toMatchObject({
+        ok: false,
+        reason: TURN_REASONS.turn,
+      });
+    }
+    expect(
+      await turnWith(
+        {},
+        adapterOf(async () => ({ result: 'done', message: 'all complete' })),
+      ),
+    ).toEqual({ ok: true, methodology: 'fixture', result: 'done', message: 'all complete' });
+  });
+
+  it('leaves nothing of the turn on the runtime disk', async () => {
+    claude = await scriptedClaude([waits()]);
+    await turnWith();
+    expect((await readdir(root)).filter((name) => name.startsWith('aidlc-turn-'))).toEqual([]);
+  });
+});
