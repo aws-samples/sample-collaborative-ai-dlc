@@ -137,21 +137,36 @@ export const createAttachmentCleanupService = ({ s3, store, bucket }) => {
   };
 
   const retryPendingDeletions = async (meta) => {
-    const expired = (meta.pendingGateAttachments ?? []).filter(
-      (file) => Date.parse(file.uploadedAt) + GATE_ATTACHMENT_TTL_MS <= Date.now(),
+    const pendingFiles = meta.pendingGateAttachments ?? [];
+    const uploads = meta.pendingAttachmentUploads ?? [];
+    const gateIds = [
+      ...new Set([...pendingFiles, ...uploads].map((file) => file.humanTaskId).filter(Boolean)),
+    ];
+    const gates = await Promise.all(
+      gateIds.map((id) => store.getHumanTask(meta.executionId, id, { consistentRead: true })),
     );
-    if (expired.length) {
+    const superseded = new Set(
+      gates.filter((gate) => gate?.status === 'superseded').map((gate) => gate.humanTaskId),
+    );
+    const discarded = pendingFiles.filter(
+      (file) =>
+        Date.parse(file.uploadedAt) + GATE_ATTACHMENT_TTL_MS <= Date.now() ||
+        superseded.has(file.humanTaskId),
+    );
+    const currentUploads = uploads.filter((file) => !superseded.has(file.humanTaskId));
+    if (discarded.length || currentUploads.length !== uploads.length) {
       try {
         meta = await store.updateExecution({
           executionId: meta.executionId,
           ifAttachmentRevision: Number(meta.attachmentRevision ?? 0),
-          pendingGateAttachments: meta.pendingGateAttachments.filter(
-            (file) => !expired.includes(file),
-          ),
-          pendingAttachmentDeletions: [...pendingAttachmentDeletions(meta), ...expired],
+          pendingGateAttachments: pendingFiles.filter((file) => !discarded.includes(file)),
+          pendingAttachmentDeletions: [...pendingAttachmentDeletions(meta), ...discarded],
+          ...(currentUploads.length !== uploads.length
+            ? { pendingAttachmentUploads: currentUploads }
+            : {}),
         });
       } catch (error) {
-        logger.error('Expired gate attachment cleanup update failed', error, {
+        logger.error('Discarded gate attachment cleanup update failed', error, {
           executionId: meta.executionId,
         });
       }

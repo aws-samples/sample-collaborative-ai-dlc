@@ -102,10 +102,14 @@ export const materializeAttachments = async ({
   blobs,
 }) => {
   attachments = Array.isArray(attachments) ? attachments : [];
+  const dir = path.join(workspaceDir, ATTACHMENTS_DIR);
   if (!attachments.length) {
+    await chmod(dir, 0o755).catch((error) => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    await rm(dir, { recursive: true, force: true });
     return { dir: null, manifestPath: null, attachments: [] };
   }
-  const dir = path.join(workspaceDir, ATTACHMENTS_DIR);
   const parentDir = path.dirname(dir);
   try {
     // The manifest is a local recovery marker, not an authority or integrity boundary.

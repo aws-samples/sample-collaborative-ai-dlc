@@ -1970,22 +1970,35 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     },
   });
 
-  const humanTaskAnswerOwnershipChecks = ({
-    executionId,
-    ifOrchestratorRunId,
-    ifStageCallbackId,
-    stageInstanceId,
-  }) => {
-    if (!ifOrchestratorRunId) return [];
+  const humanTaskAnswerOwnershipChecks = (
+    { executionId, ifOrchestratorRunId, ifStageCallbackId, ifStageAttempt, stageInstanceId },
+    { includeRun = true } = {},
+  ) => {
+    if (!ifOrchestratorRunId && ifStageAttempt === undefined) return [];
     const { ownsRun, ownsStage } = ownershipConditions({
       executionId,
       orchestratorRunId: ifOrchestratorRunId,
       stageInstanceId,
       stageCallbackId: ifStageCallbackId,
     });
+    if (ifStageAttempt !== undefined && stageInstanceId) {
+      const attemptCondition =
+        ifStageAttempt === 0
+          ? '(attribute_not_exists(attempt) OR attempt = :ownedAttempt)'
+          : 'attempt = :ownedAttempt';
+      ownsStage.ConditionExpression = ifStageCallbackId
+        ? `${ownsStage.ConditionExpression} AND ${attemptCondition}`
+        : `attribute_exists(pk) AND ${attemptCondition}`;
+      ownsStage.ExpressionAttributeValues = {
+        ...(ifStageCallbackId ? ownsStage.ExpressionAttributeValues : {}),
+        ':ownedAttempt': ifStageAttempt,
+      };
+    }
     return [
-      { ConditionCheck: ownsRun },
-      ...(ifStageCallbackId && stageInstanceId ? [{ ConditionCheck: ownsStage }] : []),
+      ...(ifOrchestratorRunId && includeRun ? [{ ConditionCheck: ownsRun }] : []),
+      ...((ifStageCallbackId || ifStageAttempt !== undefined) && stageInstanceId
+        ? [{ ConditionCheck: ownsStage }]
+        : []),
     ];
   };
 
@@ -2001,7 +2014,10 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
           executionId: input.executionId,
           ...input.attachmentUpdate,
           ifActiveOrchestratorRunId: input.ifOrchestratorRunId,
-          additionalWrites: [...humanTaskAnswerOwnershipChecks(input).slice(1), { Update: update }],
+          additionalWrites: [
+            ...humanTaskAnswerOwnershipChecks(input, { includeRun: false }),
+            { Update: update },
+          ],
         });
         return getHumanTask(input.executionId, input.humanTaskId, { consistentRead: true });
       }
@@ -2051,7 +2067,10 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
           executionId: answerInput.executionId,
           ...answerInput.attachmentUpdate,
           ifActiveOrchestratorRunId: answerInput.ifOrchestratorRunId,
-          additionalWrites: [...humanTaskAnswerOwnershipChecks(answerInput).slice(1), ...writes],
+          additionalWrites: [
+            ...humanTaskAnswerOwnershipChecks(answerInput, { includeRun: false }),
+            ...writes,
+          ],
         });
       } else {
         await transact([...humanTaskAnswerOwnershipChecks(answerInput), ...writes]);

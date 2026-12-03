@@ -1,4 +1,8 @@
-import { executionAttachments, supportsGateAttachments } from '../shared/intent-attachment-keys.js';
+import {
+  currentAnswerAttachments,
+  executionAttachments,
+  supportsGateAttachments,
+} from '../shared/intent-attachment-keys.js';
 import { readSpaceStageRoleEnforcement } from '../shared/stage-role-enforcement.js';
 import { spacePermissions, VIEWER_DENIED } from '../shared/space-permissions.js';
 import { reconcileYjsDeletion } from '../shared/yjs-revocation.js';
@@ -312,9 +316,22 @@ const {
   retirePendingGrantsOrRefuse,
 } = createGrantRetirement({ ddb, store, logger, issueGatewayGrant: gatewayGrantIssuer });
 
+const withCurrentAnswerAttachments = async (meta) =>
+  meta.answerAttachments?.length
+    ? {
+        ...meta,
+        answerAttachments: currentAnswerAttachments(
+          meta,
+          await store.getApprovalGuidanceRecords(meta.executionId),
+        ),
+      }
+    : meta;
+
 const loadAttachmentPromotion = async (intentId, attachmentId, key) => {
-  const meta = await store.getExecution(intentId, { consistentRead: true });
+  let meta = await store.getExecution(intentId, { consistentRead: true });
   if (!meta) return null;
+  meta = await attachmentCleanup.retryPendingDeletions(meta);
+  meta = await withCurrentAnswerAttachments(meta);
 
   // Delayed S3 events must still be able to consume their reservation. Expiry
   // limits allocation and Start, not the backend's durable upload record.
@@ -417,6 +434,7 @@ const saveAttachmentPromotion = (
     ...(gate
       ? {
           ifOrchestratorRunId: allocation.orchestratorRunId,
+          answerAttachments: meta.answerAttachments ?? [],
           pendingGateAttachments: [...(meta.pendingGateAttachments ?? []), committed],
           additionalWrites: [pendingGateCheck(intentId, gate.humanTaskId)],
         }
@@ -3392,6 +3410,13 @@ const handleGateAnswer = async ({
   if (files.length && !supportsGateAttachments(meta)) {
     return response(409, GATE_ATTACHMENTS_UNSUPPORTED);
   }
+  let ifStageAttempt;
+  if (files.length && gate.stageInstanceId) {
+    const stage = await store.getStage(intentId, gate.stageInstanceId, { consistentRead: true });
+    if (!stage) return response(409, { error: 'The stage for this answer is no longer available' });
+    ifStageAttempt = Number(stage.attempt ?? 0);
+    files = files.map((file) => ({ ...file, stageAttempt: ifStageAttempt }));
+  }
   const gateFiles = (meta.pendingGateAttachments ?? []).filter(
     (file) => file.humanTaskId === humanTaskId,
   );
@@ -3410,7 +3435,10 @@ const handleGateAnswer = async ({
           attachments: files,
           attachmentUpdate: {
             ifAttachmentRevision: Number(meta.attachmentRevision ?? 0),
-            answerAttachments: [...(meta.answerAttachments ?? []), ...files],
+            answerAttachments: [
+              ...((await withCurrentAnswerAttachments(meta)).answerAttachments ?? []),
+              ...files,
+            ],
             pendingGateAttachments: (meta.pendingGateAttachments ?? []).filter(
               (file) => file.humanTaskId !== humanTaskId,
             ),
@@ -3420,6 +3448,7 @@ const handleGateAnswer = async ({
       : {}),
     ifOrchestratorRunId: gate.orchestratorRunId ?? null,
     ifStageCallbackId: gate.stageCallbackId ?? null,
+    ifStageAttempt,
     stageInstanceId: gate.stageInstanceId ?? null,
   };
   const answerConflict = () =>
@@ -4254,6 +4283,7 @@ const handleAttachmentUpload = async ({
   if (gate && !supportsGateAttachments(meta)) return response(409, GATE_ATTACHMENTS_UNSUPPORTED);
   if (!ARTIFACTS_BUCKET()) return response(503, { error: 'Attachment uploads are not configured' });
   meta = await attachmentCleanup.retryPendingDeletions(meta);
+  meta = await withCurrentAnswerAttachments(meta);
   const descriptors = Array.isArray(data.attachments) ? data.attachments : [];
   const current = Array.isArray(meta.attachments) ? meta.attachments : [];
   const pending = activePendingAttachments(meta);
@@ -4294,6 +4324,7 @@ const handleAttachmentUpload = async ({
         ? {
             ifOrchestratorRunId: gate.orchestratorRunId,
             additionalWrites: [pendingGateCheck(intentId, gate.humanTaskId)],
+            answerAttachments: meta.answerAttachments ?? [],
             pendingGateAttachments: meta.pendingGateAttachments ?? [],
           }
         : { fromStatus: 'DRAFT', attachments: current }),
@@ -4332,13 +4363,20 @@ const handleListAttachments = async ({ event, projectId, intentId, response }) =
   meta = await attachmentCleanup.retryPendingDeletions(meta);
   const { humanTaskId, download } = event.queryStringParameters ?? {};
   if (download) {
-    const file = [
+    let file = [
       ...executionAttachments(meta),
       ...(meta.pendingGateAttachments ?? []).filter(
         (entry) =>
           entry.s3VersionId && Date.parse(entry.uploadedAt) + GATE_ATTACHMENT_TTL_MS > Date.now(),
       ),
     ].find((entry) => entry.attachmentId === download);
+    if (!file) {
+      // Superseded files leave META's active list but remain on their saved answer.
+      const { humanTasks } = await store.getApprovalGuidanceRecords(intentId);
+      file = humanTasks
+        .flatMap((task) => task.attachments ?? [])
+        .find((entry) => entry.attachmentId === download);
+    }
     if (!file) return response(404, { error: 'Attachment not found' });
     const preview =
       event.queryStringParameters?.preview === 'true' &&
@@ -4371,7 +4409,7 @@ const handleListAttachments = async ({ event, projectId, intentId, response }) =
       attachmentRevision: Number(meta.attachmentRevision ?? 0),
     });
   return response(200, {
-    attachments: mapIntent(meta).attachments,
+    attachments: mapIntent(await withCurrentAnswerAttachments(meta)).attachments,
     attachmentRevision: Number(meta.attachmentRevision ?? 0),
   });
 };
@@ -7102,7 +7140,10 @@ const handleGetIntent = async ({ event, projectId, intentId, g, response }) => {
   const answerEvents = await buildGateAnswerEvents(g, gates);
   const priceFor = await getPriceResolver();
   const dto = {
-    intent: mapIntent(records.meta),
+    intent: mapIntent({
+      ...records.meta,
+      answerAttachments: currentAnswerAttachments(records.meta, records),
+    }),
     stages: records.stages.map((stage) => ({
       ...mapStage(stage),
       // Judged here, on the server's clock, with the rule /repair uses.

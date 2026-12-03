@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { DeleteCommand, PutCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { createProcessStore } from '../v2-process-store.js';
-import { supportsGateAttachments } from '../intent-attachment-keys.js';
+import { currentAnswerAttachments, supportsGateAttachments } from '../intent-attachment-keys.js';
 import { createAuthTable, cleanup, ddb, requireDynamoDbLocal } from './helpers/auth-table.js';
 
 beforeAll(requireDynamoDbLocal);
@@ -24,8 +24,22 @@ beforeEach(async () => {
       pendingGateAttachments: [file],
       attachmentRevision: 0,
     },
-    { sk: 'STAGE#s1', stageCallbackId: 'cb1' },
-    { sk: 'HUMAN#h1', humanTaskId: 'h1', status: 'pending', callbackId: 'durable1' },
+    {
+      sk: 'STAGE#s1',
+      stageInstanceId: 's1',
+      state: 'WAITING_FOR_HUMAN',
+      attempt: 0,
+      startedAt: '2026-12-01T10:00:00Z',
+      stageCallbackId: 'cb1',
+    },
+    {
+      sk: 'HUMAN#h1',
+      humanTaskId: 'h1',
+      stageInstanceId: 's1',
+      createdAt: '2026-12-01T10:30:00Z',
+      status: 'pending',
+      callbackId: 'durable1',
+    },
   ];
   for (const row of rows)
     await ddb.send(
@@ -42,6 +56,7 @@ const input = () => ({
   answer: 'See the file',
   ifOrchestratorRunId: 'run1',
   ifStageCallbackId: 'cb1',
+  ifStageAttempt: 0,
   stageInstanceId: 's1',
   attachments: [file],
   attachmentUpdate: {
@@ -52,6 +67,68 @@ const input = () => ({
 });
 
 describe('gate attachment acceptance', () => {
+  it.each([false, true])(
+    'refuses an answer after a reset without accepting its files (steering: %s)',
+    async (steering) => {
+      const pendingAnswer = input();
+      await store.resetStageRow({ executionId: 'i1', stageInstanceId: 's1' });
+      const result = steering
+        ? await store.answerHumanTaskWithSteering({
+            ...pendingAnswer,
+            steering: { kind: 'gate-steer', message: 'Use this file', targetGateId: 'h1' },
+          })
+        : await store.answerHumanTask(pendingAnswer);
+      expect(result).toBeNull();
+      expect((await store.getHumanTask('i1', 'h1')).status).toBe('pending');
+      expect((await store.getExecution('i1')).pendingGateAttachments).toEqual([file]);
+      expect((await store.getExecution('i1')).answerAttachments).toBeUndefined();
+      expect(await store.listSteering('i1')).toEqual([]);
+    },
+  );
+  it('keeps a loop-back instruction after its target starts and removes it on a new run', async () => {
+    await ddb.send(
+      new UpdateCommand({
+        TableName: tableName,
+        Key: { pk: 'EXEC#i1', sk: 'HUMAN#h1' },
+        UpdateExpression: 'SET loopBackTarget = :target, orchestratorRunId = :run',
+        ExpressionAttributeValues: { ':target': 'build', ':run': 'run1' },
+      }),
+    );
+    await store.answerHumanTask({ ...input(), answer: { decision: 'loop-back' } });
+    await store.resetStageRow({
+      executionId: 'i1',
+      stageInstanceId: 's1',
+      loopBackId: 'h1',
+      countsAgainstCap: false,
+    });
+    await store.putStage({ executionId: 'i1', stageInstanceId: 's1', state: 'RUNNING' });
+    const records = await store.getApprovalGuidanceRecords('i1');
+    expect(currentAnswerAttachments(await store.getExecution('i1'), records)).toEqual([file]);
+    await store.updateExecution({ executionId: 'i1', orchestratorRunId: 'run2' });
+    expect(currentAnswerAttachments(await store.getExecution('i1'), records)).toEqual([]);
+    expect((await store.getHumanTask('i1', 'h1')).attachments).toEqual([file]);
+  });
+  it.each([null, 'loop-back-1'])(
+    'keeps saved files in history while a reset removes them from current inputs (%s)',
+    async (loopBackId) => {
+      await store.answerHumanTask(input());
+      const meta = await store.getExecution('i1');
+      expect(currentAnswerAttachments(meta, await store.getApprovalGuidanceRecords('i1'))).toEqual([
+        file,
+      ]);
+      await store.resetStageRow({
+        executionId: 'i1',
+        stageInstanceId: 's1',
+        loopBackId,
+        countsAgainstCap: false,
+      });
+      expect(currentAnswerAttachments(meta, await store.getApprovalGuidanceRecords('i1'))).toEqual(
+        [],
+      );
+      expect((await store.getHumanTask('i1', 'h1')).attachments).toEqual([file]);
+      expect((await store.getExecution('i1')).attachments).toEqual([original]);
+    },
+  );
   it('enables confirmed support only for the current run and fences stale confirmations', async () => {
     expect(supportsGateAttachments(await store.getExecution('i1'))).toBe(false);
     await store.updateExecution({

@@ -109,6 +109,50 @@ describe('attachment reference materialization', () => {
     );
   });
 
+  it.each([false, true])(
+    'removes old answer files from a reused workspace (creation file: %s)',
+    async (keepCreationFile) => {
+      const workspaceDir = await mkdtemp(path.join(tmpdir(), 'aidlc-reset-attachments-'));
+      const original = { ...attachments[0], s3VersionId: 'original-version' };
+      const answer = {
+        ...original,
+        attachmentId: 'answer',
+        humanTaskId: 'old-gate',
+        s3VersionId: 'answer-version',
+      };
+      const client = {
+        send: async () => ({ Body: { transformToByteArray: async () => Buffer.from('body') } }),
+      };
+      try {
+        const first = await materializeAttachments({
+          workspaceDir,
+          attachments: [original, answer],
+          client,
+          bucket: 'b',
+        });
+        const result = await materializeAttachments({
+          workspaceDir,
+          attachments: keepCreationFile ? [original] : [],
+          client,
+          bucket: 'b',
+        });
+        await expect(stat(path.join(first.dir, 'answer-architecture.html'))).rejects.toMatchObject({
+          code: 'ENOENT',
+        });
+        if (keepCreationFile) {
+          expect(result.attachments).toEqual(attachmentReferences([original]));
+          expect(await readFile(path.join(first.dir, 'a1-architecture.html'), 'utf8')).toBe('body');
+        } else {
+          expect(result.attachments).toEqual([]);
+          await expect(stat(first.dir)).rejects.toMatchObject({ code: 'ENOENT' });
+        }
+      } finally {
+        await chmod(path.join(workspaceDir, '.aidlc/references'), 0o755).catch(() => {});
+        await rm(workspaceDir, { recursive: true, force: true });
+      }
+    },
+  );
+
   it.each([
     ['UUID', '12345678-1234-1234-1234-123456789abc', `${'a'.repeat(216)}.md`],
     ['UUID at the upload limit', '12345678-1234-1234-1234-123456789abc', `${'a'.repeat(252)}.md`],

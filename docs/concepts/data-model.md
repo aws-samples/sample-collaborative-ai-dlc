@@ -340,7 +340,15 @@ reference material for the whole batch, including files accepted before
 per-question attachments were introduced. The API validates the position when
 reserving the upload and preserves it with the immutable object version through
 submission, history, and the runtime's reference manifest. Attachment limits
-remain shared across the intent's original inputs and all gate answers.
+are shared across the intent's original inputs and current gate answers.
+Each newly accepted stage file records the stage's `attempt` as `stageAttempt`.
+A reset increments it, excluding earlier files from agent inputs and these limits.
+Recovering a lost conversation keeps the same attempt and files. Older files without an
+attempt use the gate date and stage start date. Historical files remain downloadable;
+upload and answer writes remove them from `META.answerAttachments`.
+Section-wide answers and the latest loop-back instruction keep their files for
+the current run. A new run excludes them; a later loop-back replaces the earlier
+instruction's files, including when the later answer has no files.
 
 | Sort-key pattern                              | Record             | Purpose                                                                                          |
 | --------------------------------------------- | ------------------ | ------------------------------------------------------------------------------------------------ |

@@ -21,7 +21,10 @@
 // REPLAY DISCIPLINE: every side effect (agent invokes, provider operations,
 // and all store writes) MUST be inside ctx.step(...) or it re-executes on replay.
 
-import { executionAttachments } from '../shared/intent-attachment-keys.js';
+import {
+  currentAnswerAttachments,
+  executionAttachments,
+} from '../shared/intent-attachment-keys.js';
 import { buildApprovalGuidance } from '../shared/approval-guidance.js';
 import { randomUUID } from 'node:crypto';
 import { withDurableExecution } from '@aws/durable-execution-sdk-js';
@@ -3534,15 +3537,16 @@ const runStage = async (
       // them inside this existing durable dispatch step, including on resume,
       // so replay reuses the same invocation and no operation names change.
       const attachmentMeta = await store.getExecution(ids.executionId, { consistentRead: true });
+      const answerRecords = await store.getApprovalGuidanceRecords(ids.executionId);
       const currentAttachments = attachmentMeta
-        ? executionAttachments(attachmentMeta)
+        ? executionAttachments({
+            attachments: attachmentMeta.attachments,
+            answerAttachments: currentAnswerAttachments(attachmentMeta, answerRecords),
+          })
         : attachments;
       // The approval may have just committed; an eventually consistent read
       // could omit its guidance from this durably captured invocation.
-      const approvalGuidance = buildApprovalGuidance(
-        await store.getApprovalGuidanceRecords(ids.executionId),
-        { stageInstanceId, unitSlug },
-      );
+      const approvalGuidance = buildApprovalGuidance(answerRecords, { stageInstanceId, unitSlug });
       return invokeRuntime(
         {
           command: 'run-stage-start',

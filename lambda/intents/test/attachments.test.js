@@ -235,4 +235,82 @@ describe('intent attachments', () => {
     });
     expect(send).toHaveBeenCalledTimes(2);
   });
+
+  it('cleans up a superseded gate without removing another lane’s pending files', async () => {
+    const old = {
+      attachmentId: 'old',
+      humanTaskId: 'old-gate',
+      s3Key: 'committed/i1/old.pdf',
+      uploadedAt: new Date().toISOString(),
+      s3VersionId: 'old-version',
+    };
+    const sibling = { ...old, attachmentId: 'sibling', humanTaskId: 'sibling-gate' };
+    const meta = {
+      executionId: 'i1',
+      attachmentRevision: 3,
+      pendingGateAttachments: [old, sibling],
+    };
+    const tombstoned = {
+      ...meta,
+      attachmentRevision: 4,
+      pendingGateAttachments: [sibling],
+      pendingAttachmentDeletions: [old],
+    };
+    const updateExecution = vi.fn().mockResolvedValue(tombstoned);
+    const getHumanTask = vi.fn(async (_executionId, humanTaskId) => ({
+      humanTaskId,
+      status: humanTaskId === 'old-gate' ? 'superseded' : 'pending',
+    }));
+    // S3 may be temporarily unavailable; the old file still leaves active quota.
+    const send = vi.fn().mockRejectedValue(new Error('S3 unavailable'));
+    const cleanup = createAttachmentCleanupService({
+      s3: { send },
+      store: { updateExecution, getHumanTask },
+      bucket: 'bucket',
+    });
+    expect(await cleanup.retryPendingDeletions(meta)).toEqual(tombstoned);
+    expect(updateExecution).toHaveBeenCalledWith({
+      executionId: 'i1',
+      ifAttachmentRevision: 3,
+      pendingGateAttachments: [sibling],
+      pendingAttachmentDeletions: [old],
+    });
+    expect(getHumanTask).toHaveBeenCalledWith('i1', 'old-gate', { consistentRead: true });
+  });
+
+  it('releases a superseded gate’s upload reservations without removing current uploads', async () => {
+    const upload = { attachmentId: 'old', humanTaskId: 'old-gate' };
+    const sibling = { attachmentId: 'sibling', humanTaskId: 'sibling-gate' };
+    const creation = { attachmentId: 'creation' };
+    const meta = {
+      executionId: 'i1',
+      attachmentRevision: 3,
+      pendingAttachmentUploads: [upload, sibling, creation],
+    };
+    const cleaned = {
+      ...meta,
+      attachmentRevision: 4,
+      pendingAttachmentUploads: [sibling, creation],
+    };
+    const updateExecution = vi.fn().mockResolvedValue(cleaned);
+    const getHumanTask = vi.fn(async (_executionId, humanTaskId) => ({
+      humanTaskId,
+      status: humanTaskId === 'old-gate' ? 'superseded' : 'pending',
+    }));
+    const send = vi.fn();
+    const cleanup = createAttachmentCleanupService({
+      s3: { send },
+      store: { updateExecution, getHumanTask },
+      bucket: 'bucket',
+    });
+    expect(await cleanup.retryPendingDeletions(meta)).toEqual(cleaned);
+    expect(updateExecution).toHaveBeenCalledWith({
+      executionId: 'i1',
+      ifAttachmentRevision: 3,
+      pendingGateAttachments: [],
+      pendingAttachmentDeletions: [],
+      pendingAttachmentUploads: [sibling, creation],
+    });
+    expect(send).not.toHaveBeenCalled();
+  });
 });

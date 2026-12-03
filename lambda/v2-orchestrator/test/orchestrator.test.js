@@ -181,6 +181,7 @@ beforeEach(() => {
   deps = {
     store: {
       getExecution: vi.fn(async () => META),
+      getApprovalGuidanceRecords: vi.fn(async () => ({ stages: [], humanTasks: [] })),
       updateExecution: vi.fn(async () => ({})),
       createHumanTask: vi.fn(async (args) => ({ ...args, status: 'pending' })),
       setGateCallbackId: vi.fn(async () => ({})),
@@ -280,9 +281,13 @@ describe('orchestrator durable handler', () => {
   });
   it('adds answer inputs to the resumed and subsequent stage dispatches without changing creation inputs', async () => {
     const original = { attachmentId: 'original', s3VersionId: 'v0' };
-    const added = { attachmentId: 'answer', s3VersionId: 'v1' };
+    const added = { attachmentId: 'answer', s3VersionId: 'v1', humanTaskId: 'h1' };
     const meta = { ...META, attachments: [original], pendingHumanTaskId: null };
     deps.store.getExecution.mockImplementation(async () => ({ ...meta }));
+    deps.store.getApprovalGuidanceRecords.mockResolvedValue({
+      stages: [{ stageInstanceId: 'a', startedAt: '2026-12-01T10:00:00Z' }],
+      humanTasks: [{ humanTaskId: 'h1', stageInstanceId: 'a', createdAt: '2026-12-01T10:10:00Z' }],
+    });
     deps.invokeRuntime = makeRuntime(ctx, (_payload, n) => {
       if (n === 1) return { ok: true };
       if (n === 2) {
@@ -306,6 +311,40 @@ describe('orchestrator durable handler', () => {
     expect(starts[2].attachments).toEqual([original, added]);
     expect(meta.attachments).toEqual([original]);
   });
+
+  it.each([null, '2026-12-01T12:00:00Z'])(
+    'does not dispatch old question or review files after resetting their stage (%s)',
+    async (startedAt) => {
+      const original = { attachmentId: 'original', s3VersionId: 'original-version' };
+      const oldQuestion = { attachmentId: 'old-question', humanTaskId: 'question' };
+      const oldReview = { attachmentId: 'old-review', humanTaskId: 'review' };
+      const otherLane = { attachmentId: 'other-lane', humanTaskId: 'sibling-question' };
+      deps.store.getExecution.mockResolvedValue({
+        ...META,
+        attachments: [original],
+        answerAttachments: [oldQuestion, oldReview, otherLane],
+      });
+      deps.store.getApprovalGuidanceRecords.mockResolvedValue({
+        stages: [
+          { stageInstanceId: 'old', startedAt },
+          { stageInstanceId: 'sibling', startedAt: '2026-12-01T10:00:00Z' },
+        ],
+        humanTasks: [
+          { humanTaskId: 'question', stageInstanceId: 'old', createdAt: '2026-12-01T10:10:00Z' },
+          { humanTaskId: 'review', stageInstanceId: 'old', createdAt: '2026-12-01T10:20:00Z' },
+          {
+            humanTaskId: 'sibling-question',
+            stageInstanceId: 'sibling',
+            createdAt: '2026-12-01T10:10:00Z',
+          },
+        ],
+      });
+      await __durableHandler({ action: 'start', intentId: 'i1', executionId: 'i1' }, ctx, deps);
+      expect(stageStarts()).toHaveLength(2);
+      for (const payload of stageStarts())
+        expect(payload.attachments).toEqual([original, otherLane]);
+    },
+  );
 
   it('ignores non-start invocations', async () => {
     const res = await __durableHandler({ action: 'answer', intentId: 'i1' }, ctx, deps);
@@ -738,11 +777,22 @@ describe('orchestrator durable handler', () => {
     ctx.step = step;
     const attachment = {
       attachmentId: 'review-file',
+      humanTaskId: 'eg-validation-si-a-0',
       filename: 'round_number_paper.pdf',
       s3VersionId: 'v1',
     };
     const meta = { ...META, attachments: [] };
     deps.store.getExecution.mockImplementation(async () => ({ ...meta }));
+    deps.store.getApprovalGuidanceRecords.mockResolvedValue({
+      stages: [{ stageInstanceId: 'si-a', startedAt: '2026-12-01T10:00:00Z' }],
+      humanTasks: [
+        {
+          humanTaskId: 'eg-validation-si-a-0',
+          stageInstanceId: 'si-a',
+          createdAt: '2026-12-01T10:10:00Z',
+        },
+      ],
+    });
     deps.loadPlan.mockResolvedValue({
       valid: true,
       plan: {
