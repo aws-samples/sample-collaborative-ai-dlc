@@ -18,6 +18,8 @@ export interface RelativeTimeProps {
    * the same fact. The exact timestamp stays in the tooltip.
    */
   format?: 'relative' | 'age';
+  /** Leave focus to the encompassing control when the time is in a button. */
+  focusable?: boolean;
   className?: string;
 }
 
@@ -32,6 +34,7 @@ export function RelativeTime({
   now,
   absoluteAfterDays,
   format = 'relative',
+  focusable = true,
   className,
 }: RelativeTimeProps) {
   const date =
@@ -58,8 +61,11 @@ export function RelativeTime({
           <TooltipTrigger asChild>
             <time
               dateTime={date.toISOString()}
-              tabIndex={0}
-              className="inline-flex min-h-6 cursor-default items-center rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              tabIndex={focusable ? 0 : undefined}
+              className={cn(
+                'inline-flex min-h-6 items-center rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                focusable && 'cursor-default',
+              )}
             >
               {relative}
             </time>

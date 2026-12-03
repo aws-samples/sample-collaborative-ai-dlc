@@ -806,6 +806,8 @@ resource "aws_security_group" "agentcore" {
 
 locals {
   runtime_environment_variables = merge({
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     AWS_SDK_UA_APP_ID             = var.aws_sdk_ua_app_id
     V2_WORKSPACE_DIR              = "/mnt/workspace"
     V2_PROCESS_TABLE              = aws_dynamodb_table.v2_executions.name

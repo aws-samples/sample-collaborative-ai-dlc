@@ -9,7 +9,7 @@ import {
 import { CollaborativeTextarea } from './CollaborativeTextarea';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
-import { Loader2 } from 'lucide-react';
+import { Loader2, Send } from 'lucide-react';
 import { DiscussButton } from '@/components/discussion';
 import {
   ArtifactMarkdown,
@@ -179,12 +179,15 @@ export default function QuestionEditor({
       </div>
 
       <Button
-        size="sm"
         onClick={handleSubmit}
         disabled={documentReadOnly || readOnly || !canSubmit || !allAnswered || submitting}
-        className="mt-4 gap-1.5 bg-agent-success hover:bg-agent-success/90 text-white"
+        className="mt-4"
       >
-        {submitting && <Loader2 className="h-3 w-3 animate-spin" />}
+        {submitting ? (
+          <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
+        ) : (
+          <Send className="mr-1.5 h-4 w-4" />
+        )}
         {submitting
           ? 'Submitting...'
           : question.questions.length > 1
@@ -339,7 +342,7 @@ function StructuredQuestionBlock({
               <span className="ml-1 font-normal text-primary/60">/ {totalQuestions}</span>
             </span>
           )}
-          <div className="min-w-0 flex-1 text-sm text-foreground prose prose-sm dark:prose-invert max-w-none">
+          <div className="min-w-0 flex-1 text-sm font-medium text-foreground prose prose-sm dark:prose-invert max-w-none">
             <QuestionMarkdown content={titleMd} references={references} />
           </div>
           {trailing && <div className="shrink-0">{trailing}</div>}

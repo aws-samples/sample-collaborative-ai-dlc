@@ -118,6 +118,8 @@ module "connection_lambda" {
   vpc_security_group_ids = local.all_lambdas_in_vpc ? var.vpc_security_group_ids : null
 
   environment_variables = {
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     AWS_SDK_UA_APP_ID       = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME = var.powertools_service_name
     POWERTOOLS_LOG_LEVEL    = var.powertools_log_level
@@ -159,6 +161,8 @@ module "message_lambda" {
   vpc_security_group_ids = local.all_lambdas_in_vpc ? var.vpc_security_group_ids : null
 
   environment_variables = {
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     AWS_SDK_UA_APP_ID       = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME = var.powertools_service_name
     POWERTOOLS_LOG_LEVEL    = var.powertools_log_level
@@ -198,6 +202,8 @@ module "authorizer_lambda" {
   vpc_security_group_ids = local.all_lambdas_in_vpc ? var.vpc_security_group_ids : null
 
   environment_variables = {
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     AWS_SDK_UA_APP_ID       = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME = var.powertools_service_name
     POWERTOOLS_LOG_LEVEL    = var.powertools_log_level

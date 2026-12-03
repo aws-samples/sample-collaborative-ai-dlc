@@ -23,6 +23,7 @@ describe('agent command registry', () => {
       [
         'init-ws',
         'init-ws-start',
+        'native-prepare-start',
         'promote-units',
         'create-workflow-checkpoint',
         'record-pr',

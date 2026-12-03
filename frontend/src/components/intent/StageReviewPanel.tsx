@@ -15,6 +15,12 @@ import { CollaborativeTextarea } from '@/components/CollaborativeTextarea';
 import { ArtifactViewer } from '@/components/intent/ArtifactViewer';
 import { DerivedItemRow } from '@/components/intent/DerivedItemRow';
 import { useScrollAndFlash } from '@/components/intent/workProductsFocus';
+import {
+  CROSS_UNIT_FINDINGS_NOTE,
+  CrossUnitFindingsReport,
+  crossUnitFindingEntries,
+  orderReviewerRuns,
+} from '@/components/intent/CrossUnitFindings';
 import { DiscussButton } from '@/components/discussion/DiscussButton';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -92,27 +98,10 @@ function groupReviewItemsByType(items: IntentGraphNode[]): [string, IntentGraphN
 }
 
 // Reviewer-run presentation helpers. Pure and exported so ordering and verdict
-// extraction are unit-testable without rendering the (Yjs-bound) panel.
-
-// Most-recent-first, stable. A run whose timestamp is missing or unparseable
-// (Date.parse → NaN) is treated as older than any parseable run and sinks to
-// the bottom; equal times (or two unparseable runs) keep their input order via
-// an index tie-break. Returns a new array; never mutates the input; never
-// throws. (FR1.1, FR1.2, NFR3 / R-01)
-export function orderReviewerRuns(runs: IntentSensorRun[]): IntentSensorRun[] {
-  return runs
-    .map((run, index) => ({ run, index, parsed: Date.parse(run.timestamp) }))
-    .toSorted((a, b) => {
-      const aNaN = Number.isNaN(a.parsed);
-      const bNaN = Number.isNaN(b.parsed);
-      if (aNaN && bNaN) return a.index - b.index;
-      if (aNaN) return 1;
-      if (bNaN) return -1;
-      if (a.parsed !== b.parsed) return b.parsed - a.parsed;
-      return a.index - b.index;
-    })
-    .map((entry) => entry.run);
-}
+// extraction are unit-testable without rendering the (Yjs-bound) panel. The
+// ordering and cross-unit helpers live in CrossUnitFindings, which the stage
+// details and timeline share; they are re-exported here for existing callers.
+export { orderReviewerRuns, reviewerRunCrossUnitFindings } from './CrossUnitFindings';
 
 // The reviewer verdict: the structured detail.verdict when present
 // (stringified), else the run result — matching the existing fallback.
@@ -226,11 +215,18 @@ export function StageReviewPanel({
     latestReviewerRun !== null &&
     latestReviewerRun.result !== 'PASS' &&
     latestReviewerRun.detail?.verdict !== 'READY';
-  // Open "At a glance" always, and "Reviewer Agent findings" too when the
-  // latest reviewer run flagged issues — surface the decision-relevant evidence.
-  const [openSections, setOpenSections] = useState<string[]>(() =>
-    latestReviewerNeedsAttention ? ['summary', 'reviewer-findings'] : ['summary'],
-  );
+  // Findings the lane's reviewer recorded for other units or a shared contract,
+  // newest first. Advisory: not part of the verdict and not sent to the author,
+  // but work only the human can route, so the section opens by default.
+  const crossUnitRuns = crossUnitFindingEntries(orderedReviewerRuns);
+  // Open "At a glance" always, "Findings for other units" whenever recorded, and
+  // "Reviewer Agent findings" too when the latest reviewer run flagged issues —
+  // surface the decision-relevant evidence.
+  const [openSections, setOpenSections] = useState<string[]>(() => [
+    'summary',
+    ...(latestReviewerNeedsAttention ? ['reviewer-findings'] : []),
+    ...(crossUnitRuns.length > 0 ? ['cross-unit-findings'] : []),
+  ]);
   const scrollAndFlash = useScrollAndFlash();
   const revealSection = (value: string) => {
     setOpenSections((prev) => (prev.includes(value) ? prev : [...prev, value]));
@@ -511,6 +507,28 @@ export function StageReviewPanel({
                     );
                   })}
                 </div>
+              </AccordionContent>
+            </AccordionItem>
+          )}
+
+          {crossUnitRuns.length > 0 && (
+            <AccordionItem
+              value="cross-unit-findings"
+              id="review-section-cross-unit-findings"
+              className="rounded-lg border border-agent-waiting/30 px-4"
+            >
+              <AccordionTrigger className="py-3 hover:no-underline">
+                <div className="flex items-center gap-2">
+                  <TriangleAlert className="h-4 w-4 text-agent-waiting" />
+                  <span>Findings for other units</span>
+                  <Badge variant="outline" className="h-5 px-1.5 text-[11px]">
+                    Advisory
+                  </Badge>
+                </div>
+              </AccordionTrigger>
+              <AccordionContent className="space-y-3">
+                <p className="text-xs text-muted-foreground">{CROSS_UNIT_FINDINGS_NOTE}</p>
+                <CrossUnitFindingsReport entries={crossUnitRuns} />
               </AccordionContent>
             </AccordionItem>
           )}

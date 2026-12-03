@@ -41,7 +41,10 @@ enable_waf = false
 # kms_key_arn when it is set) that the core AgentCore runtime mounts at
 # /mnt/aidlc. Native intents are not released yet, so leave it off unless you
 # are testing them.
-# - Every session of the core runtime sees the mount.
+# - Every session of the core runtime gets the mount. The runtime hides it
+#   from every process it starts for an intent; a native intent sees its own
+#   workspace only. That does not cover the network: a process that runs
+#   outside the agent sandbox can reach the file system over NFS.
 # - A mount that fails makes every invocation of that runtime fail.
 # - A permissions boundary (iam_permissions_boundary_arn) has to allow the
 #   runtime role elasticfilesystem:ClientMount, ClientWrite,

@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   DEFAULT_AIDLC_REPOSITORY,
   MAX_AIDLC_PLUGINS,
+  aidlcSourceRepositories,
   describeAidlcSource,
   normalizeAidlcSource,
 } from '../aidlc-source.js';
@@ -376,5 +377,59 @@ describe('describeAidlcSource', () => {
       isDefault: true,
       plugins: [{ provider: 'github', repository: 'acme/p', ref: '' }],
     });
+  });
+});
+
+describe('aidlcSourceRepositories', () => {
+  it('names upstream AI-DLC alone, with an empty ref, for an unset source', () => {
+    expect(aidlcSourceRepositories(null)).toStrictEqual([
+      { repository: DEFAULT_AIDLC_REPOSITORY, ref: '' },
+    ]);
+    expect(aidlcSourceRepositories(undefined)).toStrictEqual(aidlcSourceRepositories(null));
+  });
+
+  it('fills in upstream for a pinned ref', () => {
+    expect(aidlcSourceRepositories(valueOf({ ref: 'v2.11.3' }))).toStrictEqual([
+      { repository: DEFAULT_AIDLC_REPOSITORY, ref: 'v2.11.3' },
+    ]);
+  });
+
+  it.each([
+    ['github', 'acme/aidlc-fork'],
+    ['gitlab', 'gitlab:git.example.com/acme/aidlc-fork'],
+    ['codecommit', ARN],
+  ])('keeps the provider of a repository of %s', (provider, repository) => {
+    expect(
+      aidlcSourceRepositories(valueOf({ provider, repository, ref: 'v2.11.5' })),
+    ).toStrictEqual([{ provider, repository, ref: 'v2.11.5' }]);
+  });
+
+  // The provider is what tells a repository of a connection from a public URL,
+  // so an entry for a URL carries no `provider` key at all.
+  it('names a public URL without a provider', () => {
+    expect(
+      aidlcSourceRepositories(valueOf({ repository: 'https://github.com/acme/aidlc-fork' })),
+    ).toStrictEqual([{ repository: 'https://github.com/acme/aidlc-fork', ref: '' }]);
+  });
+
+  it('names the plugins after AI-DLC itself, in their order', () => {
+    const plugins = [
+      { provider: 'gitlab', repository: 'acme/house-rules', ref: 'v1.2.0' },
+      { repository: 'https://github.com/acme/base-plugin', ref: '' },
+      { provider: 'codecommit', repository: ARN, ref: '' },
+    ];
+    expect(
+      aidlcSourceRepositories(
+        valueOf({ provider: 'github', repository: 'acme/aidlc-fork', ref: 'main', plugins }),
+      ),
+    ).toStrictEqual([
+      { provider: 'github', repository: 'acme/aidlc-fork', ref: 'main' },
+      ...plugins,
+    ]);
+    // Plugins alone: AI-DLC itself is still upstream, and still first.
+    expect(aidlcSourceRepositories(valueOf({ plugins }))).toStrictEqual([
+      { repository: DEFAULT_AIDLC_REPOSITORY, ref: '' },
+      ...plugins,
+    ]);
   });
 });

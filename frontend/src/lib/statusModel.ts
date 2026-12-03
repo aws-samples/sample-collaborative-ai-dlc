@@ -433,6 +433,9 @@ export function getStatus<K extends StatusKind>(kind: K, key: string): StatusEnt
 
 /** A RUNNING/CREATED run with no recorded activity for this long is stalled. */
 const STALL_AFTER_MS = 30 * 60 * 1000;
+const UNCLAIMED_STALL_AFTER_MS = 2 * 60_000;
+// Workspace initialization has a two-hour callback window, plus recovery slack.
+const CLAIMED_INIT_STALL_AFTER_MS = 2 * 60 * 60_000 + 10 * 60_000;
 
 type Clock = number | Date;
 
@@ -500,7 +503,7 @@ export function ageLabel(
 
 export interface DerivedIntentStatus {
   key: IntentStatus;
-  /** RUNNING/CREATED with no activity for STALL_AFTER_MS. Never animate. */
+  /** No progress within the running or initialization timeout. Never animate. */
   stalled: boolean;
   /** Stalled: last activity. WAITING: when the oldest open gate opened. */
   since?: string;
@@ -515,6 +518,7 @@ type StageLike = Pick<IntentStage, 'state'> &
 
 type IntentLike = Pick<Intent, 'status' | 'updatedAt' | 'createdAt'> & {
   pendingHumanTaskId?: string | null;
+  orchestratorStartedAt?: string | null;
 };
 
 /**
@@ -561,7 +565,16 @@ export function deriveIntentStatus(
   } = {},
 ): DerivedIntentStatus {
   const key = intent.status;
-  if (key === 'RUNNING' || key === 'CREATED') {
+  if (key === 'CREATED') {
+    const last = intent.updatedAt ?? intent.createdAt;
+    const threshold = intent.orchestratorStartedAt
+      ? CLAIMED_INIT_STALL_AFTER_MS
+      : UNCLAIMED_STALL_AFTER_MS;
+    return last && toMs(now) - Date.parse(last) > threshold
+      ? { key, stalled: true, since: last }
+      : { key, stalled: false };
+  }
+  if (key === 'RUNNING') {
     const last = latestActivityAt([lastActivityAt, intent.updatedAt, intent.createdAt]);
     if (last && toMs(now) - Date.parse(last) > STALL_AFTER_MS) {
       return { key, stalled: true, since: last };
@@ -714,8 +727,8 @@ export function useIntentStatus(
 
 export interface ResolvedIntentStatus<T extends IntentSummaryLike = IntentSummaryLike> {
   status: DerivedIntentStatus;
-  /** The intent the status was read from: the current cached detail's, else the summary. */
-  intent: T | (IntentSummaryLike & DetailLike['intent']);
+  /** The intent the status was read from: the summary, updated by the current cached detail. */
+  intent: T;
 }
 
 function resolveIntentStatus<T extends IntentSummaryLike>(
@@ -724,7 +737,11 @@ function resolveIntentStatus<T extends IntentSummaryLike>(
   { now, fallback }: { now?: Clock; fallback?: DerivedIntentStatus },
 ): ResolvedIntentStatus<T> {
   if (isCurrentDetail(intent, detail)) {
-    return { status: statusFromDetail(detail, { now }), intent: { ...intent, ...detail.intent } };
+    // A current detail is the newer copy of the same intent.
+    return {
+      status: statusFromDetail(detail, { now }),
+      intent: { ...intent, ...detail.intent } as T,
+    };
   }
   return { status: fallback ?? deriveIntentStatus(intent, { now }), intent };
 }

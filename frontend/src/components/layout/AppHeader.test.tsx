@@ -74,6 +74,7 @@ function renderHeader(path: string) {
           <Route path="/space/:projectId" element={header} />
           <Route path="/space/:projectId/intent/new" element={header} />
           <Route path="/space/:projectId/intent/:intentId/compose" element={header} />
+          <Route path="/space/:projectId/intent/:intentId/*" element={header} />
           <Route path="/observability" element={header} />
           <Route path="*" element={header} />
         </Routes>
@@ -145,8 +146,13 @@ describe('AppHeader activity toggle', () => {
 });
 
 describe('AppHeader breadcrumb', () => {
-  it('is a labelled navigation landmark whose last crumb is the current page', () => {
-    renderHeader('/space/p1/intent/i1/compose');
+  it.each([
+    ['/compose', 'Compose'],
+    ['', 'Workspace'],
+    ['/observability', 'Execution'],
+    ['/graph', 'Graph'],
+  ])('labels the current intent page in its breadcrumb (%s)', (suffix, label) => {
+    renderHeader(`/space/p1/intent/i1${suffix}`);
 
     const nav = screen.getByRole('navigation', { name: 'Breadcrumb' });
     const trail = within(nav).getByRole('list');
@@ -160,7 +166,7 @@ describe('AppHeader breadcrumb', () => {
       'href',
       '/space/p1',
     );
-    const current = within(trail).getByText('Compose');
+    const current = within(trail).getByText(label);
     expect(current).toHaveAttribute('aria-current', 'page');
   });
 
@@ -212,7 +218,7 @@ describe('AppHeader breadcrumb', () => {
         .map((l) => l.textContent),
     ).toEqual(['Spaces', 'retail-v2']);
     expect(within(trail).getByText('New intent')).toHaveAttribute('aria-current', 'page');
-    expect(within(trail).queryByText('Work')).not.toBeInTheDocument();
+    expect(within(trail).queryByText('Workspace')).not.toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Back to retail-v2' })).toHaveAttribute(
       'href',
       '/space/p1',

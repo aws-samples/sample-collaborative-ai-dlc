@@ -14,12 +14,18 @@ import {
 } from '@/components/intent/SensorChips';
 import { SensorDiagnostics } from '@/components/intent/SensorDiagnostics';
 import {
+  CROSS_UNIT_FINDINGS_NOTE,
+  CrossUnitFindingsReport,
+  crossUnitFindingEntries,
+} from '@/components/intent/CrossUnitFindings';
+import {
   ArrowDownLeft,
   ArrowUpRight,
   FileText,
   Loader2,
   RotateCcw,
   ScrollText,
+  TriangleAlert,
 } from 'lucide-react';
 import { aggregateMetrics, summarizeCost } from '@/lib/metricAggregation';
 import { UsageMetrics } from '@/components/intent/UsageMetrics';
@@ -184,6 +190,10 @@ export function StageDetail({ row }: { row: IntentStageRow }) {
   const sensorFlags = latestSensorRuns(sensors)
     .filter(sensorNeedsAttention)
     .map((r) => ({ run: r, explain: summarizeSensorDetail(r.detail, r.result) }));
+  // A unit lane's reviewer findings for other units, in full. Most lanes have no
+  // validation gate, so the stage review never opens for them: this is where
+  // the complete report is read (the timeline shows an excerpt).
+  const crossUnitEntries = crossUnitFindingEntries(sensors);
   const artifacts = instanceId ? (artifactsByStage.get(instanceId) ?? []) : [];
   const stageGates = instanceId ? gates.filter((g) => g.stageInstanceId === instanceId) : [];
   const hasOutput = !!instanceId && !!outputBuffers.get(instanceId)?.trim();
@@ -385,6 +395,23 @@ export function StageDetail({ row }: { row: IntentStageRow }) {
             </ul>
           )}
         </div>
+      )}
+
+      {crossUnitEntries.length > 0 && (
+        <section
+          aria-label="Findings for other units"
+          className="space-y-1.5 rounded-md border border-agent-waiting/30 p-2"
+        >
+          <div className="flex items-center gap-2">
+            <TriangleAlert className="h-3.5 w-3.5 text-agent-waiting" />
+            <p className="text-xs font-medium">Findings for other units</p>
+            <Badge variant="outline" className="h-5 px-1.5 text-[11px]">
+              Advisory
+            </Badge>
+          </div>
+          <p className="text-[11px] text-muted-foreground">{CROSS_UNIT_FINDINGS_NOTE}</p>
+          <CrossUnitFindingsReport entries={crossUnitEntries} />
+        </section>
       )}
 
       {/* Per-stage metrics */}
