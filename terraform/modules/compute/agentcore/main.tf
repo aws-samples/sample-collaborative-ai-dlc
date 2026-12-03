@@ -325,7 +325,7 @@ resource "aws_dynamodb_table" "v2_executions" {
   write_capacity              = local.write_capacity
   deletion_protection_enabled = var.deletion_protection
 
-  # Only ephemeral authentication selection/invocation records set this field.
+  # Ephemeral authentication records and empty discussion drafts set this field.
   # Historical execution records are retained unchanged.
   ttl {
     attribute_name = "agentAuthTtl"

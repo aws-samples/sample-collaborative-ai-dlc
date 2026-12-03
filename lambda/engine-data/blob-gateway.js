@@ -2,17 +2,15 @@
 //
 // Each blob call arrives as `{ op: 'blob.<name>', args: [input], grant }` and is
 // authorized on its own:
-//   1. the grant is verified and must be an execution or stage grant;
-//      discussion and conflict grants get no object access;
+//   1. the grant is verified. Execution and stage grants serve pinned intent
+//      objects; discussion grants serve message-owned discussion file chunks;
 //   2. the op must be on the shared allowlist and its input must match the
 //      strict schema;
 //   3. the execution META (consistent read) must exist and belong to the
 //      grant's project and intent, and still name a stage grant's run. There is deliberately no terminal or
 //      active-stage gate, as for store calls;
-//   4. the objects read are the ones META lists, at the exact keys the writing
-//      Lambdas use for the granted project (rules) or intent (attachments).
-//      A META entry outside those keys denies the call rather than being
-//      skipped, so a poisoned row cannot turn into a quiet partial read.
+//   4. object keys and versions are validated against META for intent inputs,
+//      or against discussion storage and a live message claim for chat files.
 // Rule reads stay best-effort per document (missing, oversized or unreadable
 // objects are skipped, as the runtime reader did); a denial never is.
 import { GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3';
@@ -93,6 +91,7 @@ export const createBlobGateway = ({
   audit = () => {},
   maxRuleBytes = MAX_CUSTOM_RULE_BYTES,
   chunkBytes = ENGINE_DATA_ATTACHMENT_CHUNK_BYTES,
+  readDiscussionFile = async () => null,
 }) => {
   const readRule = async ({ descriptor }) => {
     const head = await s3.send(new HeadObjectCommand({ Bucket: bucket, Key: descriptor.s3Key }));
@@ -127,54 +126,67 @@ export const createBlobGateway = ({
       if (!stored) deny('attachment_not_found');
       const attachment = attachmentDescriptor(grant.intentId, stored);
       if (!attachment) deny('attachment_key_not_allowed');
-      if (input.offset >= attachment.size) deny('invalid_arguments');
-
-      const end = Math.min(input.offset + chunkBytes, attachment.size) - 1;
-      const object = await s3.send(
-        new GetObjectCommand({
-          Bucket: bucket,
-          Key: attachment.s3Key,
-          VersionId: attachment.s3VersionId,
-          Range: `bytes=${input.offset}-${end}`,
-        }),
-      );
-      if (object.VersionId !== attachment.s3VersionId) {
-        throw new EngineBlobError('attachment_version_mismatch', 'Attachment version changed');
-      }
-      const range = CONTENT_RANGE.exec(object.ContentRange ?? '');
-      if (
-        !range ||
-        Number(range[1]) !== input.offset ||
-        Number(range[2]) !== end ||
-        Number(range[3]) !== attachment.size
-      ) {
-        throw new EngineBlobError('attachment_range_mismatch', 'Attachment range does not match');
-      }
-      const bytes = await readBounded(object.Body, end - input.offset + 1);
-      if (!bytes || bytes.length !== end - input.offset + 1) {
-        throw new EngineBlobError('attachment_range_mismatch', 'Attachment range does not match');
-      }
-      return {
-        attachmentId: attachment.attachmentId,
-        versionId: attachment.s3VersionId,
-        offset: input.offset,
-        totalBytes: attachment.size,
-        bytesBase64: bytes.toString('base64'),
-        nextOffset: end + 1 < attachment.size ? end + 1 : null,
-      };
+      return readChunk(attachment, input);
     },
+    readDiscussionAttachmentChunk: async ({ grant, input }) => {
+      const attachment = await readDiscussionFile(grant, input);
+      if (!attachment) deny('attachment_not_found');
+      return readChunk(attachment, input);
+    },
+  };
+  const readChunk = async (attachment, input) => {
+    if (input.offset >= attachment.size) deny('invalid_arguments');
+
+    const end = Math.min(input.offset + chunkBytes, attachment.size) - 1;
+    const object = await s3.send(
+      new GetObjectCommand({
+        Bucket: bucket,
+        Key: attachment.s3Key,
+        VersionId: attachment.s3VersionId,
+        Range: `bytes=${input.offset}-${end}`,
+      }),
+    );
+    if (object.VersionId !== attachment.s3VersionId) {
+      throw new EngineBlobError('attachment_version_mismatch', 'Attachment version changed');
+    }
+    const range = CONTENT_RANGE.exec(object.ContentRange ?? '');
+    if (
+      !range ||
+      Number(range[1]) !== input.offset ||
+      Number(range[2]) !== end ||
+      Number(range[3]) !== attachment.size
+    ) {
+      throw new EngineBlobError('attachment_range_mismatch', 'Attachment range does not match');
+    }
+    const bytes = await readBounded(object.Body, end - input.offset + 1);
+    if (!bytes || bytes.length !== end - input.offset + 1) {
+      throw new EngineBlobError('attachment_range_mismatch', 'Attachment range does not match');
+    }
+    return {
+      attachmentId: attachment.attachmentId,
+      versionId: attachment.s3VersionId,
+      offset: input.offset,
+      totalBytes: attachment.size,
+      bytesBase64: bytes.toString('base64'),
+      nextOffset: end + 1 < attachment.size ? end + 1 : null,
+    };
   };
 
   const authorize = async (event, record) => {
     const grant = await verifyGrantOrDeny(verifyGrant, event?.grant);
     Object.assign(record, grantAudit(grant));
-    if (!ENGINE_GRANT_MODES.has(grant.mode)) deny('grant_mode_not_allowed');
+    if (!ENGINE_GRANT_MODES.has(grant.mode) && grant.mode !== 'discussion') {
+      deny('grant_mode_not_allowed');
+    }
 
     const op = typeof event.op === 'string' ? event.op : '';
     const name = op.startsWith(ENGINE_DATA_BLOB_PREFIX)
       ? op.slice(ENGINE_DATA_BLOB_PREFIX.length)
       : null;
     if (!name || !ALLOWED_OPS.has(name) || !Object.hasOwn(BLOB_OPS, name)) deny('op_not_allowed');
+    if ((name === 'readDiscussionAttachmentChunk') !== (grant.mode === 'discussion')) {
+      deny(grant.mode === 'discussion' ? 'grant_mode_not_allowed' : 'op_not_allowed');
+    }
     if (grant.mode === 'conflict') deny('op_not_allowed');
     const { args } = event;
     if (!Array.isArray(args) || args.length !== 1 || hasPrototypeKey(args)) {
@@ -183,10 +195,15 @@ export const createBlobGateway = ({
     const result = BLOB_OPS[name].safeParse(args[0]);
     if (!result.success) deny('invalid_arguments', { issues: issuePaths(0, result.error) });
 
-    const meta = await createStore().getExecution(grant.executionId, { consistentRead: true });
+    const meta = await createStore().getExecution(grant.executionId ?? grant.intentId, {
+      consistentRead: true,
+    });
     if (!meta) deny('execution_not_found');
     if (meta.projectId !== grant.projectId || meta.intentId !== grant.intentId) {
       deny('scope_mismatch');
+    }
+    if (name === 'readDiscussionAttachmentChunk' && meta.discussionAttachmentsClosed) {
+      deny('attachment_not_found');
     }
     denyReplacedRun(grant, meta);
     return { grant, name, input: result.data, meta };

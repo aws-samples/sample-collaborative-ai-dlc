@@ -66,6 +66,39 @@ resource "aws_s3_bucket_lifecycle_configuration" "artifacts" {
   }
 
   rule {
+    id     = "expire_discussion_attachment_staging"
+    status = "Enabled"
+    filter {
+      prefix = "discussion-attachments/staging/"
+    }
+    expiration {
+      days = 1
+    }
+    noncurrent_version_expiration {
+      noncurrent_days = 1
+    }
+  }
+
+  # Copies that finish after cancellation or intent deletion expire unless a
+  # durable message claim retains the exact committed version.
+  rule {
+    id     = "expire_unreferenced_discussion_files"
+    status = "Enabled"
+    filter {
+      and {
+        prefix = "discussion-attachments/committed/"
+        tags   = { retention = "temporary" }
+      }
+    }
+    expiration {
+      days = 1
+    }
+    noncurrent_version_expiration {
+      noncurrent_days = 1
+    }
+  }
+
+  rule {
     id     = "expire_workflow_exports"
     status = "Enabled"
 

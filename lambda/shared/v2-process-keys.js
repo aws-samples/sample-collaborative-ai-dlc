@@ -24,6 +24,8 @@
 //     SK = STEER#<ts>#<steerId>       — a human steering/course-correction message
 //     SK = QEDIT#<editId>             — a Quorum-supported artifact edit session
 //     SK = COMPOSE#<composeId>        — a composer session (scope/grid proposal)
+//     SK = DISCUSSION_ATTACHMENTS#<discussionId> — reservations and immutable file metadata
+//     SK = DISCUSSION_FILES#<discussionId>#<messageId> — atomic file-reference claim
 //     SK = UNIT#S<section>#<slug>      — one section-specific unit lane
 //     SK = UNITPR#S<section>#<slug>#<repo> — one repository unit PR/MR
 //     SK = FEEDBACK#S<section>#<slug>#<batch> — authenticated review batch
@@ -35,6 +37,7 @@
 //   GSI3PK = ACTIVE_EXECUTIONS   GSI3SK = EXEC#<executionId>
 //   GSI3PK = PR_WAITS            GSI3SK = EXEC#<executionId>#UNIT#<unitLaneId>
 //   GSI3PK = TRACKER_SYNCS       GSI3SK = CHECK#<timestamp>#EXEC#<executionId>
+//   GSI3PK = DISCUSSION_ATTACHMENTS  GSI3SK = <cleanup timestamp>#<partition>#<sort key>
 //     (sparse maintenance index for live execution and integration work)
 //   PK = MAINTENANCE#<sweep>  SK = CURSOR
 //     (where a scheduled sweep over one GSI3 partition resumes; not indexed)
