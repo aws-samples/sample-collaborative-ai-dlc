@@ -27,6 +27,8 @@ export interface DisclosureProps {
   headingLevel?: 1 | 2 | 3 | 4 | 5 | 6;
   className?: string;
   contentClassName?: string;
+  /** Wrap the trigger row separately from the collapsible content. */
+  wrapHeader?: (header: React.ReactElement) => React.ReactNode;
   children?: React.ReactNode;
 }
 
@@ -52,7 +54,7 @@ const VARIANT = {
   inline: {
     root: 'inline-block max-w-full',
     header: 'min-h-6 gap-2 text-xs text-muted-foreground hover:text-foreground',
-    title: 'text-xs font-medium underline-offset-4 group-hover/disclosure:underline',
+    title: 'text-xs font-medium',
     content: 'pt-2',
   },
 } satisfies Record<DisclosureVariant, Record<'root' | 'header' | 'title' | 'content', string>>;
@@ -77,6 +79,7 @@ export function Disclosure({
   headingLevel,
   className,
   contentClassName,
+  wrapHeader,
   children,
 }: DisclosureProps) {
   const [uncontrolledOpen, setUncontrolledOpen] = React.useState(defaultOpen);
@@ -87,21 +90,55 @@ export function Disclosure({
   };
 
   const metaId = React.useId();
+  const titleId = React.useId();
   const hasMeta = Boolean(summary || status);
+  const inline = variant === 'inline';
   const styles = VARIANT[variant];
   const Heading = headingLevel ? (`h${headingLevel}` as const) : null;
+
+  const meta = hasMeta ? (
+    <span
+      id={metaId}
+      data-slot="disclosure-meta"
+      className="relative z-10 flex min-w-0 shrink items-center gap-2 text-xs text-muted-foreground"
+    >
+      {summary ? <span className="truncate">{summary}</span> : null}
+      {status}
+    </span>
+  ) : null;
+
+  const chevron = (
+    <ChevronDown
+      aria-hidden="true"
+      data-open={open || undefined}
+      className={cn(
+        'pointer-events-none shrink-0 text-muted-foreground transition-transform duration-200 motion-reduce:transition-none',
+        open && 'rotate-180',
+        inline ? 'h-3.5 w-3.5' : 'h-4 w-4',
+      )}
+    />
+  );
 
   const trigger = (
     <CollapsiblePrimitive.Trigger
       data-slot="disclosure-trigger"
+      aria-labelledby={inline && hasMeta ? titleId : undefined}
       aria-describedby={hasMeta ? metaId : undefined}
       className={cn(
         'flex min-h-6 min-w-0 flex-1 items-center gap-2 text-left focus-visible:outline-none',
         'after:absolute after:inset-0 after:rounded-[inherit] after:content-[""]',
         styles.title,
+        inline && 'cursor-pointer',
       )}
     >
-      <span data-slot="disclosure-title" className="min-w-0 truncate">
+      <span
+        id={titleId}
+        data-slot="disclosure-title"
+        className={cn(
+          'min-w-0 truncate',
+          inline && 'flex-1 underline-offset-4 group-hover/disclosure:underline',
+        )}
+      >
         {title}
         {count !== undefined ? (
           <>
@@ -110,7 +147,53 @@ export function Disclosure({
           </>
         ) : null}
       </span>
+      {inline && meta}
+      {inline && chevron}
     </CollapsiblePrimitive.Trigger>
+  );
+
+  const header = (
+    <div
+      data-slot="disclosure-header"
+      className={cn(
+        'relative flex items-center transition-colors',
+        'has-[[data-slot=disclosure-trigger]:focus-visible]:ring-2 has-[[data-slot=disclosure-trigger]:focus-visible]:ring-inset has-[[data-slot=disclosure-trigger]:focus-visible]:ring-ring',
+        styles.header,
+      )}
+    >
+      {icon ? (
+        <span
+          aria-hidden="true"
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border bg-muted/50 text-foreground [&_svg]:h-[17px] [&_svg]:w-[17px]"
+        >
+          {icon}
+        </span>
+      ) : null}
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <div className="flex min-w-0 items-center gap-2">
+          {Heading ? (
+            <Heading className="flex min-w-0 flex-1 items-center text-[length:inherit] font-[inherit] leading-[inherit]">
+              {trigger}
+            </Heading>
+          ) : (
+            trigger
+          )}
+          {!inline && meta}
+        </div>
+        {description ? (
+          <span className="block text-xs text-muted-foreground">{description}</span>
+        ) : null}
+      </div>
+      {actions ? (
+        <span
+          data-slot="disclosure-actions"
+          className="relative z-10 flex shrink-0 items-center gap-1"
+        >
+          {actions}
+        </span>
+      ) : null}
+      {!inline && chevron}
+    </div>
   );
 
   return (
@@ -121,64 +204,7 @@ export function Disclosure({
       onOpenChange={handleOpenChange}
       className={cn('group/disclosure', styles.root, className)}
     >
-      <div
-        data-slot="disclosure-header"
-        className={cn(
-          'relative flex items-center transition-colors',
-          'has-[[data-slot=disclosure-trigger]:focus-visible]:ring-2 has-[[data-slot=disclosure-trigger]:focus-visible]:ring-inset has-[[data-slot=disclosure-trigger]:focus-visible]:ring-ring',
-          styles.header,
-        )}
-      >
-        {icon ? (
-          <span
-            aria-hidden="true"
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border bg-muted/50 text-foreground [&_svg]:h-[17px] [&_svg]:w-[17px]"
-          >
-            {icon}
-          </span>
-        ) : null}
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <div className="flex min-w-0 items-center gap-2">
-            {Heading ? (
-              <Heading className="flex min-w-0 flex-1 items-center text-[length:inherit] font-[inherit] leading-[inherit]">
-                {trigger}
-              </Heading>
-            ) : (
-              trigger
-            )}
-            {hasMeta ? (
-              <span
-                id={metaId}
-                data-slot="disclosure-meta"
-                className="relative z-10 flex min-w-0 shrink items-center gap-2 text-xs text-muted-foreground"
-              >
-                {summary ? <span className="truncate">{summary}</span> : null}
-                {status}
-              </span>
-            ) : null}
-          </div>
-          {description ? (
-            <span className="block text-xs text-muted-foreground">{description}</span>
-          ) : null}
-        </div>
-        {actions ? (
-          <span
-            data-slot="disclosure-actions"
-            className="relative z-10 flex shrink-0 items-center gap-1"
-          >
-            {actions}
-          </span>
-        ) : null}
-        <ChevronDown
-          aria-hidden="true"
-          data-open={open || undefined}
-          className={cn(
-            'shrink-0 text-muted-foreground transition-transform duration-200 motion-reduce:transition-none',
-            open && 'rotate-180',
-            variant === 'inline' ? 'h-3.5 w-3.5' : 'h-4 w-4',
-          )}
-        />
-      </div>
+      {wrapHeader ? wrapHeader(header) : header}
       {/* Radix sets hidden after the exit animation when the panel is mounted on demand. */}
       <CollapsiblePrimitive.Content
         data-slot="disclosure-content"

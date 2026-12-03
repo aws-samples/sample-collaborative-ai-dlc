@@ -334,7 +334,10 @@ describe('Spaces cards', () => {
     expect(screen.queryByRole('link', { name: /Intent q1/ })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /active intent/ })).toBe(toggle);
 
-    await user.click(toggle);
+    const activityTime = within(toggle).getByText('6m ago');
+    expect(activityTime).not.toHaveAttribute('tabindex');
+    await user.click(activityTime);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
     const list = screen.getByRole('list');
     const rows = within(list)
       .getAllByRole('listitem')
