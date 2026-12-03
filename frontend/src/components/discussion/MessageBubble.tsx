@@ -12,6 +12,8 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import type { DiscussionScope } from '@/services/discussions';
+import { DiscussionAttachmentCards } from './DiscussionAttachmentCards';
 
 // MessageBubble: one author block (grouped consecutive messages),
 // hash-colored avatar, relative timestamps, markdown via react-markdown +
@@ -21,6 +23,7 @@ import {
 // owner only (role gate in the sheet; the server enforces it anyway).
 
 interface Props {
+  scope?: DiscussionScope;
   group: MessageGroup;
   currentUserId: string;
   canRedact?: boolean;
@@ -28,7 +31,14 @@ interface Props {
   onAssistRetry?: (messageId: string) => void;
 }
 
-export function MessageBubble({ group, currentUserId, canRedact, onRedact, onAssistRetry }: Props) {
+export function MessageBubble({
+  scope,
+  group,
+  currentUserId,
+  canRedact,
+  onRedact,
+  onAssistRetry,
+}: Props) {
   const isAgent = group.authorType === 'agent';
   const isSelf = group.authorId === currentUserId;
   const color = generateColor(group.authorId || group.authorName);
@@ -89,6 +99,14 @@ export function MessageBubble({ group, currentUserId, canRedact, onRedact, onAss
                   )}
                 >
                   <ReactMarkdown remarkPlugins={[remarkGfm]}>{m.content}</ReactMarkdown>
+                  {scope && !!m.attachments?.length && (
+                    <DiscussionAttachmentCards
+                      scope={scope}
+                      discussionId={m.discussionId}
+                      messageId={m.id}
+                      attachments={m.attachments}
+                    />
+                  )}
                   {isAgent && m.assistStatus === 'running' && (
                     <p className="mt-1 flex items-center gap-1 text-[10px] text-muted-foreground">
                       <Loader2 className="h-2.5 w-2.5 animate-spin" />

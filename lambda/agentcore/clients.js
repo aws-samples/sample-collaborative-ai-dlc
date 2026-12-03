@@ -5,6 +5,7 @@
 // clients use the default credential chain (the ECS/AgentCore task role).
 
 import { Logger } from '@aws-lambda-powertools/logger';
+import { serializeRealtimePayload } from '../shared/realtime-payload.js';
 import gremlin from 'gremlin';
 import { fromNodeProviderChain } from '@aws-sdk/credential-providers';
 import { getUrlAndHeaders } from 'gremlin-aws-sigv4/lib/utils.js';
@@ -268,7 +269,7 @@ export const broadcastToIntent = async (
       ExclusiveStartKey = page.LastEvaluatedKey;
     } while (ExclusiveStartKey);
     const api = apiClientFor(websocketEndpoint);
-    const data = JSON.stringify(payload);
+    const data = serializeRealtimePayload(payload);
     await Promise.all(
       items.map((item) =>
         api

@@ -31,6 +31,7 @@ import {
 import { readDiscussionMessage, readIntentAnchor } from '../shared/engine-graph-ops.js';
 import { executionPk } from '../shared/v2-process-keys.js';
 import { MAX_EVENT_BYTES, REALTIME_OPS } from './realtime-schemas.js';
+import { serializeRealtimePayload } from '../shared/realtime-payload.js';
 import {
   ENGINE_GRANT_MODES,
   EngineDataAccessDenied,
@@ -259,9 +260,9 @@ export const createRealtimeGateway = ({
         finish({ decision: 'error', outcome: 'event_too_large', bytes });
         return realtimeError('event_too_large', 'Realtime event is too large to broadcast');
       };
-      const oversized = tooLarge(JSON.stringify(authorized.payload));
+      const oversized = tooLarge(serializeRealtimePayload(authorized.payload));
       if (oversized) return oversized;
-      const data = JSON.stringify(await checkScope(authorized));
+      const data = serializeRealtimePayload(await checkScope(authorized));
       const storedOversized = tooLarge(data);
       if (storedOversized) return storedOversized;
       if (!connectionsTable || !api) {

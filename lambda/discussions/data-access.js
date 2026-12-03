@@ -302,6 +302,18 @@ export const fetchDiscussionInScope = async (g, scope, discussionId) => {
 
 // ─── Message graph reads/writes ───
 
+export const fetchDiscussionAttachmentMessages = (g, intentId, discussionId) =>
+  g
+    .V()
+    .has('Discussion', 'id', discussionId)
+    .has('intent_id', intentId)
+    .out('HAS_MESSAGE')
+    .has('attachments')
+    .not(__.has('redacted', true))
+    .not(__.has('redacted', 'true'))
+    .valueMap('id', 'attachments')
+    .toList();
+
 export const fetchMessageInDiscussion = async (g, discussionId, messageId) => {
   const r = await g
     .V()
@@ -343,6 +355,9 @@ export const createMessageVertex = async (g, { discussionId, scope, message }) =
     .property('discussion_id', discussionId)
     .property(scope.idProp, scope.rootId);
   if (message.requestId) t = t.property('request_id', message.requestId);
+  if (message.attachments?.length) {
+    t = t.property('attachments', JSON.stringify(message.attachments));
+  }
   if (message.command) t = t.property('command', message.command);
   if (message.requestedBy) t = t.property('requested_by', message.requestedBy);
   if (message.requestedByName) t = t.property('requested_by_name', message.requestedByName);

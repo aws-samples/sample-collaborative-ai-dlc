@@ -421,6 +421,23 @@ describe('realtime gateway — discussion grants', () => {
     ...overrides,
   });
 
+  it('broadcasts an authorized refresh for a discussion message above the frame limit', async () => {
+    const key = 'i-1/d-1/m-1';
+    stored.set(key, { ...stored.get(key), content: '漢'.repeat(12000) });
+    const payload = message({
+      message: { id: 'm-1', discussionId: 'd-1', content: '漢'.repeat(12000) },
+    });
+    expect(await call(gatewayWith(), payload, DISCUSSION)).toMatchObject({ ok: true });
+    const [posted] = apiMock.commandCalls(PostToConnectionCommand);
+    expect(JSON.parse(posted.args[0].input.Data)).toEqual({
+      action: 'discussion.message',
+      intentId: 'i-1',
+      sprintId: 'i-1',
+      discussionId: 'd-1',
+      messageId: 'm-1',
+      refresh: true,
+    });
+  });
   it('may only send a discussion message resolved within the granted intent', async () => {
     const handler = gatewayWith();
     await expect(call(handler, message(), DISCUSSION)).resolves.toMatchObject({ ok: true });
@@ -465,13 +482,13 @@ describe('realtime gateway — discussion grants', () => {
     expect(sent).toMatchObject({ action: 'discussion.message', discussionId: 'd-1' });
   });
 
-  it('fails a stored message too large to broadcast, without trimming it', async () => {
-    const key = [...messages][0];
-    stored.set(key, { ...stored.get(key), content: 'x'.repeat(32 * 1024) });
-    await expect(call(gatewayWith(), message(), DISCUSSION)).resolves.toEqual({
-      error: expect.objectContaining({ name: 'EngineRealtimeError', code: 'event_too_large' }),
+  it('delivers the stored message in full when only the received body is above the frame limit', async () => {
+    const payload = message({
+      message: { id: 'm-1', discussionId: 'd-1', content: '漢'.repeat(12000) },
     });
-    expect(posted()).toEqual([]);
+    await expect(call(gatewayWith(), payload, DISCUSSION)).resolves.toMatchObject({ ok: true });
+    const [delivered] = apiMock.commandCalls(PostToConnectionCommand);
+    expect(JSON.parse(delivered.args[0].input.Data).message.content).toBe('stored answer');
   });
 
   it('uses the intent anchor without META and denies a contradictory META', async () => {
