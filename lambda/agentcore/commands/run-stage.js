@@ -594,7 +594,7 @@ const buildReviewerBrief = ({
     scope: plan?.scope,
     absentInputs,
     skippedStageIds: [...skipped],
-    storiesSkipped: absent('user-stories'),
+    storiesSkipped: absent('stories'),
     unitsSkipped: !unit?.slug && (stage.forEachDegraded || absent(UNIT_DAG_ARTIFACT)),
   });
   // `review_artifact` (≥2.7.0) names the ONE canonical output under review. The

@@ -2843,10 +2843,11 @@ describe('scope-aware reviewer — skipped producers (#753)', () => {
   const omitted = ['user-stories', 'functional-design', 'units-generation'];
   const fixture = () => {
     const lib = unitLibrary();
+    lib.stagesById['requirements-analysis'].produces = ['requirements'];
     lib.stagesById['units-generation'].execution = 'CONDITIONAL';
     lib.stagesById['units-generation'].produces.push('unit-of-work');
     for (const [id, artifact] of [
-      ['user-stories', 'user-stories'],
+      ['user-stories', 'stories'],
       ['functional-design', 'business-logic-model'],
     ]) {
       lib.stagesById[id] = {
@@ -2856,16 +2857,11 @@ describe('scope-aware reviewer — skipped producers (#753)', () => {
         produces: [artifact],
       };
     }
-    for (const artifact of ['user-stories', 'business-logic-model', 'unit-of-work']) {
+    for (const artifact of ['requirements', 'stories', 'business-logic-model', 'unit-of-work']) {
       lib.artifactsById[artifact] = { id: artifact };
     }
     const code = lib.stagesById['code-generation'];
-    code.consumes = [
-      'requirements-analysis',
-      'user-stories',
-      'business-logic-model',
-      'unit-of-work',
-    ];
+    code.consumes = ['requirements', 'stories', 'business-logic-model', 'unit-of-work'];
     code.reviewer = 'aidlc-reviewer-agent';
     code.reviewerMaxIterations = 3;
     lib.agentsById[code.reviewer] = { id: code.reviewer };
@@ -2918,9 +2914,9 @@ describe('scope-aware reviewer — skipped producers (#753)', () => {
     (selection) => {
       const { plan, lib } = resolve(selection);
       const prompt = promptFor(plan, null, lib);
-      expect(prompt).toContain('Expected input artifacts: requirements-analysis\n');
+      expect(prompt).toContain('Expected input artifacts: requirements\n');
       expect(prompt).toContain(
-        'Input artifacts not produced in this scope: user-stories, business-logic-model, unit-of-work',
+        'Input artifacts not produced in this scope: stories, business-logic-model, unit-of-work',
       );
       expect(prompt).toContain(
         'Stages not executed in this scope: user-stories, functional-design, units-generation',
@@ -2936,6 +2932,58 @@ describe('scope-aware reviewer — skipped producers (#753)', () => {
         'verify those claims against the produced artifacts, code, and tests',
       );
       expect(prompt).toContain('of an in-scope requirement remains an actionable finding');
+    },
+  );
+
+  it.each([
+    { scope: 'bugfix', storiesSkipped: true },
+    { scope: 'poc', storiesSkipped: true },
+    { scope: 'refactor', storiesSkipped: true },
+    { scope: 'security-patch', storiesSkipped: true },
+    { scope: 'enterprise', storiesSkipped: false },
+    { scope: 'feature', storiesSkipped: false },
+    { scope: 'mvp', storiesSkipped: false },
+    { scope: 'workshop', storiesSkipped: false },
+  ])(
+    'applies story coverage using the current-stable catalog for $scope',
+    ({ scope, storiesSkipped }) => {
+      const snapshot = JSON.parse(
+        readFileSync(
+          new URL(
+            '../../shared/test/fixtures/aidlc-compatibility/current-stable.json',
+            import.meta.url,
+          ),
+          'utf8',
+        ),
+      );
+      const { blocks, workflow: wf } = buildFromFiles(
+        filesFromCompatibilityFixture({ profileId: 'current-stable', fixture: snapshot }),
+      );
+      const index = (type) =>
+        Object.fromEntries(
+          blocks.filter((b) => b.type === type).map((b) => [b.id, { ...b, version: 1 }]),
+        );
+      const lib = {
+        stagesById: index('STAGE'),
+        agentsById: index('AGENT'),
+        artifactsById: index('ARTIFACT'),
+        sensorsById: index('SENSOR'),
+        rulesById: index('RULE'),
+        scopesById: index('SCOPE'),
+      };
+      const { valid, errors, plan } = buildExecutionPlan({
+        workflow: { ...wf, version: 1 },
+        library: lib,
+        scope,
+      });
+      expect(errors).toEqual([]);
+      expect(valid).toBe(true);
+      expect(plan.stages.some((s) => s.stageId === 'code-generation')).toBe(true);
+      const prompt = promptFor(plan, null, lib);
+      expect(prompt.includes('Story-producing stages are skipped')).toBe(storiesSkipped);
+      expect(
+        prompt.includes('Requirements reported as uncovered solely because there are no\nstories'),
+      ).toBe(storiesSkipped);
     },
   );
 
@@ -2983,7 +3031,7 @@ describe('scope-aware reviewer — skipped producers (#753)', () => {
     const { plan, lib } = resolve('feature');
     const prompt = promptFor(plan, { slug: 'billing' }, lib);
     expect(prompt).toContain(
-      'Expected input artifacts: requirements-analysis, user-stories, business-logic-model, unit-of-work',
+      'Expected input artifacts: requirements, stories, business-logic-model, unit-of-work',
     );
     expect(prompt).toContain('Unit under review: billing');
     expect(prompt).toContain('## Reviewer read scope');
@@ -3002,7 +3050,7 @@ describe('scope-aware reviewer — skipped producers (#753)', () => {
     expect(valid).toBe(true);
     const prompt = promptFor(plan, null, lib);
     expect(prompt).toContain(
-      'Expected input artifacts: requirements-analysis, user-stories, business-logic-model\n',
+      'Expected input artifacts: requirements, stories, business-logic-model\n',
     );
     expect(prompt).toContain('Story-to-unit coverage and unit-scoped traceability.json');
     expect(prompt).not.toContain('requirement-to-story coverage from get_coverage');
@@ -3016,7 +3064,7 @@ describe('scope-aware reviewer — skipped producers (#753)', () => {
     },
   ])('also separates $name inputs whose known producers are skipped', ({ consume }) => {
     const { lib, wf, grid } = fixture();
-    lib.stagesById['code-generation'].consumes = ['requirements-analysis', consume];
+    lib.stagesById['code-generation'].consumes = ['requirements', consume];
     const { valid, plan } = buildExecutionPlan({
       workflow: wf,
       library: lib,
@@ -3025,7 +3073,7 @@ describe('scope-aware reviewer — skipped producers (#753)', () => {
     });
     expect(valid).toBe(true);
     const prompt = promptFor(plan, null, lib);
-    expect(prompt).toContain('Expected input artifacts: requirements-analysis\n');
+    expect(prompt).toContain('Expected input artifacts: requirements\n');
     expect(prompt).toContain('Input artifacts not produced in this scope: business-logic-model');
   });
 
@@ -3033,7 +3081,7 @@ describe('scope-aware reviewer — skipped producers (#753)', () => {
     const { lib, wf, grid } = fixture();
     lib.stagesById['requirements-analysis'].produces.push('business-logic-model');
     lib.stagesById['code-generation'].consumes = [
-      'requirements-analysis',
+      'requirements',
       { artifact: 'business-logic-model', required: false },
     ];
     const { valid, plan } = buildExecutionPlan({
@@ -3044,9 +3092,7 @@ describe('scope-aware reviewer — skipped producers (#753)', () => {
     });
     expect(valid).toBe(true);
     const prompt = promptFor(plan, null, lib);
-    expect(prompt).toContain(
-      'Expected input artifacts: requirements-analysis, business-logic-model\n',
-    );
+    expect(prompt).toContain('Expected input artifacts: requirements, business-logic-model\n');
     expect(prompt).toContain('Input artifacts not produced in this scope: none');
   });
 
@@ -3118,8 +3164,8 @@ describe('scope-aware reviewer — skipped producers (#753)', () => {
       );
       expect(prompts).toHaveLength(2); // Author + one reviewer, without a repair round.
       expect(prompts[1]).toContain('Selected scope: feature-custom');
-      expect(prompts[1]).toContain('Expected input artifacts: requirements-analysis\n');
-      expect(prompts[1]).toContain('Input artifacts not produced in this scope: user-stories');
+      expect(prompts[1]).toContain('Expected input artifacts: requirements\n');
+      expect(prompts[1]).toContain('Input artifacts not produced in this scope: stories');
       expect(reviewRows[0]).toMatchObject({
         result: expectedResult,
         detail: { verdict, findings },
