@@ -646,6 +646,49 @@ describe('EnvironmentsTab', () => {
     );
   });
 
+  it('keeps Apply OS updates when saving a revision while the capabilities are unknown', async () => {
+    const user = userEvent.setup();
+    capabilities.mockRejectedValue(new Error('capabilities unavailable'));
+    const patchedRecipe = { ...recipe, osUpdates: true };
+    const patched = {
+      ...custom,
+      status: 'PUBLISHED',
+      publishedRevisionId: 'r-1',
+    };
+    const patchedRevision = {
+      ...revision,
+      status: 'PUBLISHED',
+      recipe: patchedRecipe,
+      flattenedRecipe: patchedRecipe,
+    };
+    list.mockResolvedValue([patched, standard]);
+    get.mockImplementation(async (environmentId: string) =>
+      environmentId === 'standard'
+        ? standardDetail
+        : {
+            environment: patched,
+            revisions: [patchedRevision],
+            publishedRevision: patchedRevision,
+          },
+    );
+    update.mockResolvedValue({});
+
+    render(<EnvironmentsTab />);
+    await user.click(await screen.findByRole('tab', { name: /Definition/ }));
+    const name = await screen.findByLabelText('Name');
+    await waitFor(() => expect(capabilities).toHaveBeenCalled());
+    await user.clear(name);
+    await user.type(name, 'Custom patched');
+    await user.click(screen.getByRole('button', { name: 'Save as new revision' }));
+
+    expect(update).toHaveBeenCalledWith(
+      'custom',
+      expect.objectContaining({
+        recipe: expect.objectContaining({ osUpdates: true }),
+      }),
+    );
+  });
+
   it('shows a successful image build and lets an admin accept security findings', async () => {
     const user = userEvent.setup();
     const securityEnvironment = {
@@ -692,6 +735,55 @@ describe('EnvironmentsTab', () => {
     );
     await user.click(screen.getByRole('button', { name: 'Accept and continue' }));
     expect(acceptFindings).toHaveBeenCalledWith('custom', 'r-1');
+  });
+
+  it('asks for a review of a core update the refresh holds, and accepts it', async () => {
+    const user = userEvent.setup();
+    // A deployment's core update with findings: Standard has an update
+    // available and its current revision is in security review.
+    const heldStandard = {
+      ...standard,
+      status: 'SECURITY_REVIEW',
+      currentRevisionId: 'core-2',
+      updateAvailable: true,
+    };
+    const coreUpdate = {
+      ...standardRevision,
+      revisionId: 'core-2',
+      status: 'SECURITY_REVIEW',
+      reason: 'core-update',
+      createdBy: 'platform',
+      imageUri: 'core',
+      imageDigest: scanFindings.imageDigest,
+      runtimeArn: 'arn:aws:bedrock-agentcore:eu-west-1:111111111111:runtime/core',
+      verification: { status: 'PASSED', source: 'core-runtime' },
+      scanFindings,
+    };
+    list.mockResolvedValue([heldStandard, custom]);
+    get.mockImplementation(async (environmentId: string) =>
+      environmentId === 'standard'
+        ? {
+            environment: heldStandard,
+            revisions: [coreUpdate, standardRevision],
+            publishedRevision: standardRevision,
+          }
+        : { environment: custom, revisions: [revision], publishedRevision: null },
+    );
+    acceptFindings.mockResolvedValue({
+      environment: heldStandard,
+      revision: {
+        ...coreUpdate,
+        securityFindingsAcceptedAt: '2026-08-12T07:00:00.000Z',
+        securityFindingsAcceptedBy: 'admin@example.com',
+      },
+    });
+    render(<EnvironmentsTab />);
+
+    expect(await screen.findByText('Review security findings')).toBeInTheDocument();
+    expect(screen.queryByText('Rebuild on the latest base')).not.toBeInTheDocument();
+    await user.click(await screen.findByRole('button', { name: 'Review findings' }));
+    await user.click(screen.getByRole('button', { name: 'Accept and continue' }));
+    expect(acceptFindings).toHaveBeenCalledWith('standard', 'core-2');
   });
 
   it('says the counts of an incomplete scan are partial before an admin accepts it', async () => {

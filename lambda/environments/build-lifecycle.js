@@ -138,12 +138,18 @@ export const createScanReadClient = ({ requestTimeout = 5000, ...config } = {}) 
 // Reads the finished ECR scan of an image in the shape revisions store, or
 // null while the scan is pending or cannot run. The Standard revision reuses
 // the core image instead of building one, so this is how it gets a scan.
+// An enhanced (ACTIVE) result says whether it has `settled`: read at least
+// ENHANCED_SCAN_SETTLE_MS after the scan completed, so its findings are all
+// there (see readGateScan). With `withUnavailable`, a scan that cannot run
+// (FAILED, UNSUPPORTED_IMAGE, no scan at all) is reported as
+// `{ status, unavailable: true }` instead of null; it holds no findings.
 export const readImageScanFindings = async ({
   ecrClient,
   imageUri,
   imageDigest,
   now = () => new Date().toISOString(),
   budgetMs = SEEDING_SCAN_BUDGET_MS,
+  withUnavailable = false,
 }) => {
   const repositoryName = repositoryNameFromImageUri(imageUri);
   if (!repositoryName || !imageDigest) return null;
@@ -159,9 +165,29 @@ export const readImageScanFindings = async ({
       }),
       { abortSignal },
     );
-  const scan = await read();
+  const unavailable = (status, description) => ({
+    status,
+    description: description ?? null,
+    unavailable: true,
+    evaluatedAt: now(),
+    imageDigest,
+  });
+  let scan;
+  try {
+    scan = await read();
+  } catch (error) {
+    if (withUnavailable && error?.name === 'ScanNotFoundException') {
+      return unavailable('SCAN_NOT_FOUND', error.message);
+    }
+    throw error;
+  }
   const status = scan.imageScanStatus?.status;
-  if (status !== 'COMPLETE' && status !== 'ACTIVE') return null;
+  if (status !== 'COMPLETE' && status !== 'ACTIVE') {
+    const pending = !status || status === 'IN_PROGRESS' || status === 'PENDING';
+    return withUnavailable && !pending
+      ? unavailable(status, scan.imageScanStatus?.description)
+      : null;
+  }
   const result =
     status === 'ACTIVE'
       ? await readEnhancedScanPages({
@@ -175,7 +201,21 @@ export const readImageScanFindings = async ({
           findings: summarizeScanFindings(scan),
           findingsTruncated: Boolean(scan.nextToken),
         };
-  return { status, ...result, evaluatedAt: now(), imageDigest };
+  const evaluatedAt = now();
+  const completedAt = Date.parse(scan.imageScanFindings?.imageScanCompletedAt ?? '');
+  return {
+    status,
+    ...result,
+    ...(status === 'ACTIVE'
+      ? {
+          settled:
+            !Number.isNaN(completedAt) &&
+            Date.parse(evaluatedAt) - completedAt >= ENHANCED_SCAN_SETTLE_MS,
+        }
+      : {}),
+    evaluatedAt,
+    imageDigest,
+  };
 };
 
 // The seeding read runs before the first request of a cold start is served,

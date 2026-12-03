@@ -21,6 +21,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
+import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { SettingsCard } from '@/components/settings/SettingsCard';
 import {
@@ -86,7 +87,14 @@ const environmentTask = (environment: ManagedEnvironment) => {
   if (toolUpdates > 0) {
     return `${toolUpdates} recommended tool update${toolUpdates === 1 ? '' : 's'}`;
   }
-  if (environment.updateAvailable) return 'Rebuild on the latest base';
+  if (environment.updateAvailable) {
+    // Standard's update is a deployment's core update: when the refresh holds
+    // it at the scan gate, reviewing its findings is the next step.
+    if (environment.environmentId === 'standard' && environment.status === 'SECURITY_REVIEW') {
+      return 'Review security findings';
+    }
+    return 'Rebuild on the latest base';
+  }
   const tasks: Record<string, string> = {
     DRAFT: 'Build the first revision',
     QUEUED: 'Waiting for the image build',
@@ -374,7 +382,7 @@ export function EnvironmentRegistry() {
         description: form.description.trim(),
         baseEnvironmentId: form.baseEnvironmentId,
         ...(isDefaultCompute(form.compute) ? {} : { compute: form.compute }),
-        recipe: recipeFromForm(form),
+        recipe: recipeFromForm(form, { refresh: capabilities?.refresh }),
       });
       setCreating(false);
       setSelectedId(result.environment.environmentId);
@@ -683,6 +691,7 @@ export function EnvironmentRegistry() {
                     disabled={Boolean(busy)}
                     showId
                     computeOptions={capabilities?.combinations ?? []}
+                    refresh={capabilities?.refresh === true}
                     actionLabel="Create draft"
                     actionBusy={busy === 'create'}
                     actionDisabled={Boolean(busy) || baseLoading || !baseRevision}
@@ -720,6 +729,34 @@ export function EnvironmentRegistry() {
                             </>
                           )}
                         </p>
+                        {capabilities?.refresh && environment.environmentId !== 'standard' && (
+                          <div className="mt-2 flex items-center gap-2">
+                            <Switch
+                              id="environment-auto-rebuild"
+                              checked={environment.autoRebuild !== false}
+                              disabled={Boolean(busy) || environment.status === 'RETIRED'}
+                              onCheckedChange={(enabled) =>
+                                void run(
+                                  'auto-rebuild',
+                                  () =>
+                                    environmentsService.setAutoRebuild(
+                                      environment.environmentId,
+                                      enabled,
+                                    ),
+                                  environment.environmentId,
+                                  false,
+                                  true,
+                                )
+                              }
+                            />
+                            <label
+                              htmlFor="environment-auto-rebuild"
+                              className="text-[11px] text-muted-foreground"
+                            >
+                              Auto rebuild when its base is updated or a refresh runs
+                            </label>
+                          </div>
+                        )}
                       </div>
                       <div className="flex flex-wrap gap-2">
                         {environment.updateAvailable &&
@@ -834,6 +871,7 @@ export function EnvironmentRegistry() {
                           disabled={Boolean(busy)}
                           showId={false}
                           computeOptions={capabilities?.combinations ?? []}
+                          refresh={capabilities?.refresh === true}
                           actionLabel="Save as new revision"
                           actionBusy={busy === 'save'}
                           actionDisabled={Boolean(busy) || baseLoading || !baseRevision || !isDirty}
@@ -845,7 +883,9 @@ export function EnvironmentRegistry() {
                                   name: form.name.trim(),
                                   description: form.description.trim(),
                                   baseEnvironmentId: form.baseEnvironmentId,
-                                  recipe: recipeFromForm(form),
+                                  recipe: recipeFromForm(form, {
+                                    refresh: capabilities?.refresh,
+                                  }),
                                 }),
                               environment.environmentId,
                               true,

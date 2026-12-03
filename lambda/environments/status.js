@@ -240,6 +240,32 @@ const createRuntimeForRevision = async ({
   return { environment, revision: verifying };
 };
 
+// A deployment's core update (store.stageCoreRevision) the refresh held at the
+// scan gate. It already runs on the core runtime and passed verification when
+// it was staged, so once its findings are accepted it returns to READY, with
+// the acceptance kept, instead of getting a runtime of its own.
+const returnCoreUpdateToReady = async ({ store, environment, revision }) => {
+  let ready;
+  try {
+    ready = await store.updateRevision(
+      environment.environmentId,
+      revision.revisionId,
+      { status: 'READY' },
+      { fromStatus: 'SECURITY_REVIEW' },
+    );
+  } catch (error) {
+    if (isConditionalFailure(error)) {
+      const latest = await store.getRevision(environment.environmentId, revision.revisionId);
+      return { environment, revision: latest ?? revision, ignored: true };
+    }
+    throw error;
+  }
+  await updateEnvironmentForRevision(store, environment.environmentId, revision.revisionId, {
+    status: 'READY',
+  });
+  return { environment, revision: ready };
+};
+
 export const continueRevisionValidation = async ({
   store = defaultStore,
   environment,
@@ -972,12 +998,14 @@ const pollManagedEnvironmentStatus = async ({
     const environment = await store.getEnvironment(revision.environmentId);
     if (!environment) continue;
     await guarded('acknowledged', revision, () =>
-      createRuntimeForRevision({
-        store,
-        environment,
-        revision,
-        controlClient,
-      }),
+      revision.reason === 'core-update'
+        ? returnCoreUpdateToReady({ store, environment, revision })
+        : createRuntimeForRevision({
+            store,
+            environment,
+            revision,
+            controlClient,
+          }),
     );
   }
   const verifying = await store.listRevisionsByStatus('VERIFYING');

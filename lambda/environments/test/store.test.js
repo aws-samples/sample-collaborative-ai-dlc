@@ -149,6 +149,139 @@ describe('environment registry store', () => {
     });
   });
 
+  it('leaves a patched Standard revision of the deployed core alone', async () => {
+    const coreDigest = `sha256:${'a'.repeat(64)}`;
+    const items = new Map([
+      [
+        'ENV#standard|META',
+        {
+          pk: 'ENV#standard',
+          sk: 'META',
+          environmentId: 'standard',
+          currentRevisionId: 'r-patch',
+          publishedRevisionId: 'r-patch',
+          status: 'PUBLISHED',
+        },
+      ],
+      [
+        'ENV#standard|REV#r-patch',
+        {
+          pk: 'ENV#standard',
+          sk: 'REV#r-patch',
+          environmentId: 'standard',
+          revisionId: 'r-patch',
+          status: 'PUBLISHED',
+          reason: 'os-patch',
+          recipe: { schemaVersion: 1, osUpdates: true },
+          imageDigest: `sha256:${'e'.repeat(64)}`,
+          coreImageDigest: coreDigest,
+          scanFindings: { status: 'COMPLETE', severityCounts: {} },
+        },
+      ],
+    ]);
+    const store = createEnvironmentStore({ ddb: createDdb(items), tableName: 'registry' });
+    const core = {
+      coreImageUri: 'core-repository',
+      coreRuntimeArn: 'arn:aws:bedrock-agentcore:eu-west-1:123:runtime/core',
+      coreScanFindings: { status: 'ACTIVE', severityCounts: { HIGH: 3 } },
+    };
+
+    expect(await store.stageCoreRevision({ ...core, coreImageDigest: coreDigest })).toBeNull();
+    // Its own scan is not replaced by the core image's.
+    expect(items.get('ENV#standard|REV#r-patch').scanFindings.severityCounts).toEqual({});
+
+    // A deployment with a new core stages it, as the core image built.
+    const staged = await store.stageCoreRevision({
+      ...core,
+      coreImageDigest: `sha256:${'b'.repeat(64)}`,
+    });
+    expect(staged.reason).toBe('core-update');
+    expect(staged.recipe).not.toHaveProperty('osUpdates');
+  });
+
+  // A platform acceptance is withdrawn whether the status poll has returned the
+  // core update to READY yet or not; an administrator's acceptance stands, as it
+  // does for a built revision.
+  it.each([
+    ['READY', 'platform', true],
+    ['SECURITY_REVIEW', 'platform', true],
+    ['READY', 'admin@example.com', false],
+  ])(
+    'on a rescan of a %s core update accepted by %s, withdraws: %s',
+    async (status, acceptor, withdrawn) => {
+      const digest = `sha256:${'b'.repeat(64)}`;
+      const revisionId = `core-1-${'b'.repeat(12)}`;
+      const acceptance = {
+        securityFindingsAcceptedAt: '2026-11-20T00:00:00.000Z',
+        securityFindingsAcceptedBy: acceptor,
+        ...(acceptor === 'platform'
+          ? {
+              securityFindingsAcceptance: { basis: 'known-findings', baselineRevisionId: 'core-0' },
+            }
+          : {}),
+      };
+      const items = new Map([
+        [
+          'ENV#standard|META',
+          {
+            pk: 'ENV#standard',
+            sk: 'META',
+            environmentId: 'standard',
+            currentRevisionId: revisionId,
+            publishedRevisionId: 'core-0',
+            status: 'UPDATE_AVAILABLE',
+          },
+        ],
+        [
+          'ENV#standard|REV#core-0',
+          {
+            pk: 'ENV#standard',
+            sk: 'REV#core-0',
+            environmentId: 'standard',
+            revisionId: 'core-0',
+            status: 'PUBLISHED',
+            imageDigest: `sha256:${'a'.repeat(64)}`,
+          },
+        ],
+        [
+          `ENV#standard|REV#${revisionId}`,
+          {
+            pk: 'ENV#standard',
+            sk: `REV#${revisionId}`,
+            environmentId: 'standard',
+            revisionId,
+            status,
+            reason: 'core-update',
+            createdBy: 'platform',
+            scanFindings: { status: 'ACTIVE', severityCounts: { HIGH: 1 }, findings: [] },
+            ...acceptance,
+          },
+        ],
+      ]);
+      const store = createEnvironmentStore({ ddb: createDdb(items), tableName: 'registry' });
+
+      const rescanned = await store.stageCoreRevision({
+        coreImageUri: 'core-repository',
+        coreImageDigest: digest,
+        coreRuntimeArn: 'arn:aws:bedrock-agentcore:eu-west-1:123:runtime/core',
+        coreScanFindings: { status: 'ACTIVE', severityCounts: { HIGH: 2 }, findings: [] },
+      });
+
+      // The refresh judges the new scan again: its tick holds it in review.
+      expect(rescanned).toMatchObject({
+        status,
+        scanFindings: { severityCounts: { HIGH: 2 } },
+        ...(withdrawn
+          ? {
+              securityFindingsAcceptedAt: null,
+              securityFindingsAcceptedBy: null,
+              securityFindingsAcceptance: null,
+            }
+          : acceptance),
+      });
+    },
+  );
+
   it('records the core image scan on Standard revisions and follows rescans', async () => {
     const digest = `sha256:${'a'.repeat(64)}`;
     const newDigest = `sha256:${'b'.repeat(64)}`;

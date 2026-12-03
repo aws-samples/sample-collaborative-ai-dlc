@@ -125,6 +125,7 @@ export interface EnvironmentForm {
   aptPackages: KeyValueEntry[];
   environmentVariables: KeyValueEntry[];
   buildCommands: string[];
+  osUpdates: boolean;
 }
 
 export const formArchitecture = (form: Pick<EnvironmentForm, 'compute'>): ToolArchitecture =>
@@ -165,6 +166,9 @@ export const emptyEnvironmentForm = (): EnvironmentForm => ({
   aptPackages: [],
   environmentVariables: [],
   buildCommands: [],
+  // Off until an administrator turns it on, and only offered when the
+  // deployment enables the scheduled refresh; existing ones keep their recipe.
+  osUpdates: false,
 });
 
 export const isCatalogRecipe = (
@@ -212,10 +216,18 @@ export const formFromRevision = (
       ([name, value]) => ({ name, value }),
     ),
     buildCommands: [...(recipe?.buildCommands ?? [])],
+    osUpdates: recipe?.osUpdates === true,
   };
 };
 
-export const recipeFromForm = (form: EnvironmentForm): EnvironmentRecipeInput => ({
+// `refresh`: whether the deployment enables the scheduled refresh. Without it
+// the API refuses Apply OS updates, so the recipe leaves it out. Unknown
+// (undefined, the capabilities could not be read) keeps the form value and
+// lets the API decide, so a save does not silently drop it.
+export const recipeFromForm = (
+  form: EnvironmentForm,
+  { refresh }: { refresh?: boolean } = {},
+): EnvironmentRecipeInput => ({
   schemaVersion: 2,
   toolVersionIds: form.toolVersionIds,
   aptPackages: form.aptPackages
@@ -227,6 +239,7 @@ export const recipeFromForm = (form: EnvironmentForm): EnvironmentRecipeInput =>
       .map((entry) => [entry.name.trim(), entry.value]),
   ),
   buildCommands: form.buildCommands.map((command) => command.trim()).filter(Boolean),
+  ...(refresh !== false && form.osUpdates ? { osUpdates: true } : {}),
 });
 
 const PACKAGE_PATTERN = /^[a-z0-9][a-z0-9+.-]*$/;

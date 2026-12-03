@@ -2,9 +2,11 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   generateCatalogEnvironmentBuildContext,
   generateCatalogEnvironmentDockerfile,
+  normalizeCatalogRecipeInput,
   projectedEnvironmentImageSize,
   resolveCatalogEnvironmentRecipe,
 } from '../catalog-recipe.js';
+import { OS_UPDATE_LINE } from '../build-guardrails.js';
 
 const digest = (character) => `sha256:${character.repeat(64)}`;
 const baseRevision = {
@@ -229,6 +231,29 @@ describe('catalog-backed environment recipes', () => {
     expect(context.files['sbom.spdx.json']).toContain('"SPDXRef-Tool-go"');
     expect(context.files['verification.sh']).toContain('docker network disconnect bridge');
     expect(context.files['checksums.sha256']).toContain('sbom.spdx.json');
+  });
+
+  it('keeps OS updates through resolution and applies them before the packages', async () => {
+    expect(normalizeCatalogRecipeInput({ osUpdates: true }).osUpdates).toBe(true);
+    expect(normalizeCatalogRecipeInput({ osUpdates: 'yes' })).not.toHaveProperty('osUpdates');
+    const { recipe, flattenedRecipe } = await resolveCatalogEnvironmentRecipe({
+      input: {
+        schemaVersion: 2,
+        toolVersionIds: [],
+        aptPackages: [{ name: 'jq', version: '1.7.1-6' }],
+        environmentVariables: {},
+        buildCommands: [],
+        osUpdates: true,
+      },
+      baseEnvironmentId: 'standard',
+      baseRevision,
+      toolStore: createToolStore([], []),
+    });
+    expect(flattenedRecipe.osUpdates).toBe(true);
+    const lines = generateCatalogEnvironmentDockerfile(recipe).split('\n');
+    const update = lines.indexOf(OS_UPDATE_LINE);
+    expect(update).toBeGreaterThan(lines.indexOf('USER root'));
+    expect(update).toBeLessThan(lines.findIndex((line) => line.includes('jq=1.7.1-6')));
   });
 
   it('sources the protected-runtime manifest beyond the reach of build commands', async () => {

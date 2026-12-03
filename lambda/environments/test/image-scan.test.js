@@ -387,6 +387,76 @@ describe('readImageScanFindings', () => {
     }
   });
 
+  it('says whether an enhanced scan has had time to settle', async () => {
+    const read = (imageScanCompletedAt) =>
+      readImageScanFindings({
+        ecrClient: client({
+          imageScanStatus: { status: 'ACTIVE' },
+          imageScanFindings: {
+            findingSeverityCounts: {},
+            enhancedFindings: [],
+            ...(imageScanCompletedAt ? { imageScanCompletedAt } : {}),
+          },
+        }),
+        imageUri: '111111111111.dkr.ecr.eu-west-1.amazonaws.com/core',
+        imageDigest: digest,
+        now: () => '2026-11-20T00:10:00.000Z',
+      });
+    const before = (ms) => new Date(Date.parse('2026-11-20T00:10:00.000Z') - ms);
+
+    await expect(read(before(ENHANCED_SCAN_SETTLE_MS - 1000))).resolves.toMatchObject({
+      status: 'ACTIVE',
+      settled: false,
+    });
+    await expect(read(undefined)).resolves.toMatchObject({ settled: false });
+    await expect(read(before(ENHANCED_SCAN_SETTLE_MS))).resolves.toMatchObject({
+      settled: true,
+    });
+  });
+
+  it('reports a scan that cannot run only when asked to', async () => {
+    for (const status of ['FAILED', 'UNSUPPORTED_IMAGE', 'FINDINGS_UNAVAILABLE']) {
+      await expect(
+        readImageScanFindings({
+          ecrClient: client({ imageScanStatus: { status, description: 'no scan' } }),
+          imageUri: '111111111111.dkr.ecr.eu-west-1.amazonaws.com/core',
+          imageDigest: digest,
+          now: () => '2026-11-20T00:00:00.000Z',
+          withUnavailable: true,
+        }),
+      ).resolves.toEqual({
+        status,
+        description: 'no scan',
+        unavailable: true,
+        evaluatedAt: '2026-11-20T00:00:00.000Z',
+        imageDigest: digest,
+      });
+    }
+    // An image with no scan at all.
+    const missing = {
+      send: vi
+        .fn()
+        .mockRejectedValue(Object.assign(new Error('none'), { name: 'ScanNotFoundException' })),
+    };
+    await expect(
+      readImageScanFindings({
+        ecrClient: missing,
+        imageUri: '111111111111.dkr.ecr.eu-west-1.amazonaws.com/core',
+        imageDigest: digest,
+        withUnavailable: true,
+      }),
+    ).resolves.toMatchObject({ status: 'SCAN_NOT_FOUND', unavailable: true });
+    // Still pending: nothing to report yet.
+    await expect(
+      readImageScanFindings({
+        ecrClient: client({ imageScanStatus: { status: 'IN_PROGRESS' } }),
+        imageUri: '111111111111.dkr.ecr.eu-west-1.amazonaws.com/core',
+        imageDigest: digest,
+        withUnavailable: true,
+      }),
+    ).resolves.toBeNull();
+  });
+
   it('does not call ECR without an image digest or repository', async () => {
     const ecrClient = client({});
     await expect(

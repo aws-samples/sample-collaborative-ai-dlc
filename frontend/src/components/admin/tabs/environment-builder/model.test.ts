@@ -1,6 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import type { ManagedTool, ManagedToolVersion } from '@/services/environments';
-import { formArchitecture, toolsForArchitecture } from './model';
+import type {
+  EnvironmentRevision,
+  ManagedEnvironment,
+  ManagedTool,
+  ManagedToolVersion,
+} from '@/services/environments';
+import {
+  emptyEnvironmentForm,
+  formArchitecture,
+  formFromRevision,
+  recipeFromForm,
+  toolsForArchitecture,
+} from './model';
 
 const version = (versionId: string, architecture?: 'x86_64') =>
   ({
@@ -49,5 +60,54 @@ describe('toolsForArchitecture', () => {
     expect(formArchitecture({ compute: { type: 'instances', architecture: 'arm64' } })).toBe(
       'arm64',
     );
+  });
+});
+
+describe('OS updates in the environment form', () => {
+  const environment = {
+    environmentId: 'custom',
+    name: 'Custom',
+    description: '',
+    baseEnvironmentId: 'standard',
+  } as ManagedEnvironment;
+  const revision = (osUpdates?: boolean) =>
+    ({
+      recipe: {
+        schemaVersion: 2,
+        toolVersionIds: [],
+        tools: [],
+        aptPackages: [],
+        environmentVariables: {},
+        buildCommands: [],
+        ...(osUpdates === undefined ? {} : { osUpdates }),
+      },
+    }) as unknown as EnvironmentRevision;
+
+  it('starts new environments with OS updates off', () => {
+    expect(emptyEnvironmentForm().osUpdates).toBe(false);
+    expect(recipeFromForm(emptyEnvironmentForm(), { refresh: true })).not.toHaveProperty(
+      'osUpdates',
+    );
+  });
+
+  it('leaves OS updates out when the deployment does not enable the refresh', () => {
+    const form = { ...emptyEnvironmentForm(), osUpdates: true };
+    expect(recipeFromForm(form, { refresh: false })).not.toHaveProperty('osUpdates');
+    expect(recipeFromForm(form, { refresh: true }).osUpdates).toBe(true);
+  });
+
+  it('keeps OS updates while the deployment capabilities are unknown', () => {
+    // The API decides: it refuses OS updates when the refresh is off.
+    const form = { ...emptyEnvironmentForm(), osUpdates: true };
+    expect(recipeFromForm(form).osUpdates).toBe(true);
+    expect(recipeFromForm(form, { refresh: undefined }).osUpdates).toBe(true);
+  });
+
+  it('keeps an existing recipe as it is', () => {
+    expect(formFromRevision(environment, revision()).osUpdates).toBe(false);
+    expect(formFromRevision(environment, revision(true)).osUpdates).toBe(true);
+    expect(
+      recipeFromForm(formFromRevision(environment, revision()), { refresh: true }),
+    ).not.toHaveProperty('osUpdates');
   });
 });

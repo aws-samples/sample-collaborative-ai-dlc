@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { createHandler } from '../index.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cloneOnLatestBase, createHandler } from '../index.js';
 
 vi.mock('@aws-sdk/client-ecr', async (importOriginal) => ({
   ...(await importOriginal()),
@@ -1181,6 +1181,524 @@ describe('default environment for new spaces', () => {
     expect(store.updateEnvironment).toHaveBeenCalledWith(
       'team-base',
       expect.objectContaining({ status: 'RETIRED' }),
+    );
+  });
+});
+
+describe('scheduled refresh', () => {
+  const STANDARD_ENVIRONMENT = {
+    environmentId: 'standard',
+    name: 'Standard Node/Python',
+    status: 'PUBLISHED',
+    currentRevisionId: 'core-1',
+    publishedRevisionId: 'core-1',
+    baseEnvironmentId: null,
+  };
+  const STANDARD_REVISION = {
+    environmentId: 'standard',
+    revisionId: 'core-1',
+    status: 'PUBLISHED',
+    createdBy: 'platform',
+    recipe: { ...RECIPE, base: { ...BASE, environmentId: 'core' } },
+  };
+
+  beforeEach(() => {
+    vi.stubEnv('CORE_IMAGE_URI', BASE.imageUri);
+    vi.stubEnv('CORE_IMAGE_DIGEST', `sha256:${'c'.repeat(64)}`);
+    vi.stubEnv('CORE_RUNTIME_ARN', 'arn:aws:bedrock-agentcore:eu-west-1:111111111111:runtime/core');
+    vi.stubEnv('CORE_IMAGE_URI_AMD64', BASE.imageUri);
+    vi.stubEnv('CORE_IMAGE_DIGEST_AMD64', `sha256:${'d'.repeat(64)}`);
+    vi.stubEnv('BUILD_CONTEXT_BUCKET', 'contexts');
+    vi.stubEnv('ENVIRONMENT_CODEBUILD_PROJECT', 'environment-build');
+    vi.stubEnv('MANAGED_ENVIRONMENT_REFRESH_ENABLED', 'true');
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  const refreshStore = (overrides = {}) => ({
+    ...storeBase(),
+    listRevisionsByStatus: vi.fn().mockResolvedValue([]),
+    getRefreshSettings: vi.fn().mockResolvedValue(null),
+    saveRefreshSettings: vi.fn(async ({ settings, nextRunAt, actor }) => ({
+      ...settings,
+      nextRunAt,
+      updatedBy: actor,
+    })),
+    ...overrides,
+  });
+
+  it('is off unless the deployment enables it', async () => {
+    vi.stubEnv('MANAGED_ENVIRONMENT_REFRESH_ENABLED', 'false');
+    const store = refreshStore();
+    const handler = createHandler({ store });
+
+    expect(await handler({ action: 'refresh' })).toEqual({ enabled: false });
+    expect(store.getRefreshSettings).not.toHaveBeenCalled();
+    const response = await handler({
+      httpMethod: 'GET',
+      path: '/environments/settings/refresh',
+      ...claims('platform-admin'),
+    });
+    expect(response.statusCode).toBe(404);
+    expect(JSON.parse(response.body).code).toBe('REFRESH_DISABLED');
+    const capabilities = await handler({
+      httpMethod: 'GET',
+      path: '/environments/capabilities',
+      ...claims(),
+    });
+    expect(JSON.parse(capabilities.body).refresh).toBe(false);
+  });
+
+  it('saves the settings and schedules the next run', async () => {
+    const store = refreshStore();
+    const handler = createHandler({ store });
+
+    const response = await handler({
+      httpMethod: 'PUT',
+      path: '/environments/settings/refresh',
+      body: JSON.stringify({
+        schedule: { frequency: 'daily', time: '03:00', timeZone: 'Europe/London' },
+        publishMode: 'known-findings',
+      }),
+      ...claims('platform-admin'),
+    });
+
+    expect(response.statusCode).toBe(200);
+    const saved = store.saveRefreshSettings.mock.calls[0][0];
+    expect(saved.settings).toMatchObject({
+      schedule: { frequency: 'daily', time: '03:00', timeZone: 'Europe/London' },
+      publishMode: 'known-findings',
+      patchStandard: true,
+    });
+    expect(Date.parse(saved.nextRunAt)).toBeGreaterThan(Date.now());
+    expect(saved.actor).toBe('user@example.com');
+  });
+
+  it('rejects invalid settings and non-admins', async () => {
+    const handler = createHandler({ store: refreshStore() });
+
+    const invalid = await handler({
+      httpMethod: 'PUT',
+      path: '/environments/settings/refresh',
+      body: JSON.stringify({ schedule: { frequency: 'hourly' } }),
+      ...claims('platform-admin'),
+    });
+    expect(invalid.statusCode).toBe(400);
+
+    const member = await handler({
+      httpMethod: 'GET',
+      path: '/environments/settings/refresh',
+      ...claims(),
+    });
+    expect(member.statusCode).toBe(403);
+  });
+
+  it('records Run now without starting a build, and the next tick starts it', async () => {
+    const patched = {
+      environmentId: 'standard',
+      revisionId: 'r-patch',
+      status: 'DRAFT',
+      reason: 'os-patch',
+      createdBy: 'platform',
+    };
+    let settings = { patchStandard: true, nextRunAt: null };
+    const store = refreshStore({
+      getRefreshSettings: vi.fn(async () => settings),
+      requestRefreshRun: vi.fn(async ({ actor }) => {
+        const pendingRun = { requestedBy: actor, requestedAt: new Date().toISOString() };
+        settings = { ...settings, nextRunAt: pendingRun.requestedAt, pendingRun };
+        return pendingRun;
+      }),
+      claimRefreshRun: vi.fn(async ({ nextRunAt }) => {
+        const { pendingRun } = settings;
+        settings = { ...settings, nextRunAt, pendingRun: undefined };
+        return { pendingRun };
+      }),
+      recordRefreshRun: vi.fn(),
+      getEnvironment: vi.fn().mockResolvedValue(STANDARD_ENVIRONMENT),
+      getRevision: vi.fn().mockResolvedValue(STANDARD_REVISION),
+      listEnvironments: vi.fn().mockResolvedValue([STANDARD_ENVIRONMENT]),
+      createRevision: vi.fn(async ({ recipe, flattenedRecipe }) => ({
+        ...patched,
+        recipe,
+        flattenedRecipe,
+      })),
+      updateRevision: vi.fn(async (_id, _revisionId, patch) => ({ ...patched, ...patch })),
+      updateEnvironment: vi.fn(async (_id, patch) => ({ ...STANDARD_ENVIRONMENT, ...patch })),
+    });
+    const s3Client = { send: vi.fn().mockResolvedValue({}) };
+    const codebuildClient = { send: vi.fn().mockResolvedValue({ build: { id: 'b-1' } }) };
+    const handler = createHandler({ store, s3Client, codebuildClient });
+
+    const response = await handler({
+      httpMethod: 'POST',
+      path: '/environments/settings/refresh/run',
+      body: '{}',
+      ...claims('platform-admin'),
+    });
+
+    expect(response.statusCode).toBe(202);
+    expect(JSON.parse(response.body).pendingRun).toMatchObject({
+      requestedBy: 'user@example.com',
+    });
+    expect(codebuildClient.send).not.toHaveBeenCalled();
+    expect(store.createRevision).not.toHaveBeenCalled();
+
+    const { run } = await handler({ action: 'refresh' });
+    expect(run).toMatchObject({
+      trigger: 'manual',
+      requestedBy: 'user@example.com',
+      started: [{ environmentId: 'standard', reason: 'os-patch' }],
+    });
+    const created = store.createRevision.mock.calls[0][0];
+    expect(created).toMatchObject({
+      reason: 'os-patch',
+      createdBy: 'platform',
+      attributes: {
+        coreImageDigest: `sha256:${'c'.repeat(64)}`,
+        amd64Image: { imageDigest: `sha256:${'d'.repeat(64)}` },
+      },
+    });
+    expect(created.recipe).toMatchObject({
+      osUpdates: true,
+      base: { environmentId: 'core', imageDigest: `sha256:${'c'.repeat(64)}` },
+    });
+    expect(created.flattenedRecipe.osUpdates).toBe(true);
+    // Base tools come from the template, not the stored recipe (Node 24.15.0
+    // here), so verification checks what the deployed core ships.
+    expect(created.recipe.tools.node.version).not.toBe('24.15.0');
+    // The generated Dockerfile applies the OS updates on the deployed core.
+    const queued = store.updateRevision.mock.calls[0][2];
+    expect(queued.generatedDockerfile).toContain(`FROM ${BASE.imageUri}@sha256:${'c'.repeat(64)}`);
+    expect(queued.generatedDockerfile).toContain('apt-get upgrade -y');
+    expect(store.recordRefreshRun).toHaveBeenCalled();
+  });
+
+  it('keeps a requested run due when the settings are saved', async () => {
+    const pendingRun = {
+      requestedBy: 'admin@example.com',
+      requestedAt: '2026-11-27T12:00:00.000Z',
+    };
+    const store = refreshStore({
+      getRefreshSettings: vi
+        .fn()
+        .mockResolvedValue({ nextRunAt: pendingRun.requestedAt, pendingRun }),
+    });
+    const handler = createHandler({ store });
+
+    await handler({
+      httpMethod: 'PUT',
+      path: '/environments/settings/refresh',
+      body: JSON.stringify({ schedule: { frequency: 'weekly' } }),
+      ...claims('platform-admin'),
+    });
+
+    expect(store.saveRefreshSettings.mock.calls[0][0].nextRunAt).toBe(pendingRun.requestedAt);
+  });
+
+  describe('Apply OS updates', () => {
+    const standard = {
+      environmentId: 'standard',
+      status: 'PUBLISHED',
+      publishedRevisionId: 'core-1',
+      currentRevisionId: 'core-1',
+    };
+    const standardRevision = {
+      ...BASE,
+      environmentId: 'standard',
+      status: 'PUBLISHED',
+      recipe: CATALOG_RECIPE,
+      flattenedRecipe: CATALOG_RECIPE,
+    };
+    const team = {
+      environmentId: 'team',
+      status: 'PUBLISHED',
+      baseEnvironmentId: 'standard',
+      publishedRevisionId: 'r-1',
+      currentRevisionId: 'r-1',
+    };
+    const teamRevision = {
+      environmentId: 'team',
+      revisionId: 'r-1',
+      status: 'PUBLISHED',
+      recipe: { ...CATALOG_RECIPE, osUpdates: true },
+    };
+    const rebuildStore = () => ({
+      ...storeBase(),
+      getEnvironment: vi.fn(async (id) => (id === 'standard' ? standard : team)),
+      getRevision: vi.fn(async (id) => (id === 'standard' ? standardRevision : teamRevision)),
+      createRevision: vi.fn(async (input) => input),
+      createEnvironment: vi.fn(),
+    });
+
+    it('is refused on a new environment when the refresh is off', async () => {
+      vi.stubEnv('MANAGED_ENVIRONMENT_REFRESH_ENABLED', 'false');
+      const store = rebuildStore();
+      const handler = createHandler({ store });
+
+      const response = await handler({
+        httpMethod: 'POST',
+        path: '/environments',
+        body: JSON.stringify({ name: 'Team', recipe: { ...CATALOG_RECIPE, osUpdates: true } }),
+        ...claims('platform-admin'),
+      });
+
+      expect(response.statusCode).toBe(400);
+      expect(JSON.parse(response.body).code).toBe('OS_UPDATES_REQUIRE_REFRESH');
+      expect(store.createEnvironment).not.toHaveBeenCalled();
+    });
+
+    it('is left out of a rebuild when the refresh is off, and kept when it is on', async () => {
+      vi.stubEnv('MANAGED_ENVIRONMENT_REFRESH_ENABLED', 'false');
+      const off = rebuildStore();
+      await cloneOnLatestBase({ store: off, environment: team, actor: 'platform' });
+      const offInput = off.createRevision.mock.calls[0][0];
+      expect(offInput.recipe).not.toHaveProperty('osUpdates');
+      expect(offInput.flattenedRecipe).not.toHaveProperty('osUpdates');
+
+      vi.stubEnv('MANAGED_ENVIRONMENT_REFRESH_ENABLED', 'true');
+      const on = rebuildStore();
+      await cloneOnLatestBase({ store: on, environment: team, actor: 'platform' });
+      expect(on.createRevision.mock.calls[0][0].recipe.osUpdates).toBe(true);
+    });
+  });
+
+  it('patches Standard over a staged core update whose image scan cannot run', async () => {
+    const staged = {
+      environmentId: 'standard',
+      revisionId: 'core-1-cccccccccccc',
+      status: 'READY',
+      createdBy: 'platform',
+      reason: 'core-update',
+      scanFindings: null,
+    };
+    const patched = {
+      environmentId: 'standard',
+      revisionId: 'r-patch',
+      status: 'DRAFT',
+      reason: 'os-patch',
+      createdBy: 'platform',
+    };
+    const environment = { ...STANDARD_ENVIRONMENT, currentRevisionId: staged.revisionId };
+    const store = refreshStore({
+      getRefreshSettings: vi.fn().mockResolvedValue({
+        publishMode: 'clean',
+        patchStandard: true,
+        updatedAt: '2026-11-29T12:00:00.000Z',
+        nextRunAt: '2026-11-30T03:00:00.000Z',
+      }),
+      claimRefreshRun: vi.fn().mockResolvedValue({ pendingRun: null }),
+      recordRefreshRun: vi.fn(),
+      listRevisionsByStatus: vi.fn(async (status) => (status === 'READY' ? [staged] : [])),
+      getEnvironment: vi.fn().mockResolvedValue(environment),
+      getRevision: vi.fn(async (_id, revisionId) =>
+        revisionId === staged.revisionId ? staged : STANDARD_REVISION,
+      ),
+      listEnvironments: vi.fn().mockResolvedValue([environment]),
+      publishRevision: vi.fn(),
+      createRevision: vi.fn(async ({ recipe, flattenedRecipe }) => ({
+        ...patched,
+        recipe,
+        flattenedRecipe,
+      })),
+      updateRevision: vi.fn(async (_id, _revisionId, patch) => ({ ...patched, ...patch })),
+      updateEnvironment: vi.fn(async (_id, patch) => ({ ...environment, ...patch })),
+    });
+    store.stageCoreRevision.mockResolvedValue(staged);
+    const ecrClient = {
+      send: vi.fn().mockResolvedValue({
+        imageScanStatus: { status: 'UNSUPPORTED_IMAGE', description: 'unsupported' },
+      }),
+    };
+    const s3Client = { send: vi.fn().mockResolvedValue({}) };
+    const codebuildClient = { send: vi.fn().mockResolvedValue({ build: { id: 'b-1' } }) };
+    const handler = createHandler({ store, ecrClient, s3Client, codebuildClient });
+
+    const { run, published } = await handler({ action: 'refresh' });
+
+    expect(published).toEqual([]);
+    expect(store.publishRevision).not.toHaveBeenCalled();
+    expect(run.started).toEqual([expect.objectContaining({ environmentId: 'standard' })]);
+    // A scan that cannot run is not stored: the UI would show it as passed.
+    for (const [input] of store.stageCoreRevision.mock.calls) {
+      expect(input.coreScanFindings).toBeNull();
+    }
+  });
+
+  it('reads the core scan again for a staged core update that has none', async () => {
+    const staged = {
+      environmentId: 'standard',
+      revisionId: 'core-1-cccccccccccc',
+      status: 'READY',
+      createdBy: 'platform',
+      reason: 'core-update',
+      scanFindings: null,
+    };
+    const store = refreshStore({
+      getRefreshSettings: vi.fn().mockResolvedValue({
+        publishMode: 'clean',
+        updatedAt: '2026-11-29T12:00:00.000Z',
+        nextRunAt: null,
+      }),
+      listRevisionsByStatus: vi.fn().mockResolvedValue([staged]),
+      getEnvironment: vi.fn().mockResolvedValue({
+        ...STANDARD_ENVIRONMENT,
+        currentRevisionId: staged.revisionId,
+      }),
+      getRevision: vi.fn().mockResolvedValue(staged),
+      listEnvironments: vi.fn().mockResolvedValue([]),
+      publishRevision: vi.fn(),
+      recordRefreshRun: vi.fn(),
+    });
+    store.stageCoreRevision.mockResolvedValue(staged);
+    const ecrClient = { send: vi.fn().mockRejectedValue(new Error('scan not ready')) };
+    const handler = createHandler({ store, ecrClient });
+
+    const result = await handler({ action: 'refresh' });
+
+    expect(result.published).toEqual([]);
+    // Once when the service starts, once more for the pending scan.
+    expect(store.stageCoreRevision).toHaveBeenCalledTimes(2);
+    expect(store.publishRevision).not.toHaveBeenCalled();
+  });
+
+  it('runs the refresh tick when the deployment enables it', async () => {
+    const store = refreshStore({
+      getEnvironment: vi.fn().mockResolvedValue(STANDARD_ENVIRONMENT),
+      listEnvironments: vi.fn().mockResolvedValue([]),
+    });
+    const handler = createHandler({ store });
+
+    expect(await handler({ action: 'refresh' })).toMatchObject({
+      enabled: true,
+      deployment: null,
+      run: null,
+    });
+  });
+
+  describe('a core update waiting for review', () => {
+    const staged = {
+      environmentId: 'standard',
+      revisionId: 'core-1-cccccccccccc',
+      status: 'READY',
+      createdBy: 'platform',
+      reason: 'core-update',
+      scanFindings: {
+        status: 'ACTIVE',
+        settled: true,
+        severityCounts: { HIGH: 1 },
+        findings: [{ id: 'CVE-7', packageName: 'curl', severity: 'HIGH' }],
+        findingsTruncated: false,
+      },
+    };
+    const stagedStore = () => {
+      let current = staged;
+      return refreshStore({
+        getRefreshSettings: vi.fn().mockResolvedValue({
+          publishMode: 'known-findings',
+          updatedAt: '2026-11-29T12:00:00.000Z',
+          nextRunAt: null,
+        }),
+        listRevisionsByStatus: vi.fn(async (status) =>
+          current.status === status ? [current] : [],
+        ),
+        getEnvironment: vi.fn().mockResolvedValue({
+          ...STANDARD_ENVIRONMENT,
+          currentRevisionId: staged.revisionId,
+          publishedRevisionId: 'core-1',
+        }),
+        getRevision: vi.fn(async (_id, revisionId) =>
+          revisionId === staged.revisionId ? current : STANDARD_REVISION,
+        ),
+        listEnvironments: vi.fn().mockResolvedValue([]),
+        publishRevision: vi.fn(),
+        updateRevision: vi.fn(async (_id, _revisionId, patch) => {
+          current = { ...current, ...patch };
+          return current;
+        }),
+        updateEnvironment: vi.fn(async (_id, patch) => ({ ...STANDARD_ENVIRONMENT, ...patch })),
+        recordRefreshRun: vi.fn(),
+      });
+    };
+
+    it('is announced by the refresh tick', async () => {
+      const store = stagedStore();
+      store.stageCoreRevision.mockResolvedValue(staged);
+      const notify = vi.fn().mockResolvedValue(true);
+      const handler = createHandler({ store, notify });
+
+      const result = await handler({ action: 'refresh' });
+
+      expect(result.reviewNotified).toEqual([
+        { environmentId: 'standard', revisionId: staged.revisionId },
+      ]);
+      expect(notify).toHaveBeenCalledWith(
+        'environment.review_needed',
+        expect.objectContaining({ revisionId: staged.revisionId, reason: 'core-update' }),
+      );
+      // Held in the check stage, where the acknowledge API accepts it.
+      expect(store.updateRevision).toHaveBeenCalledWith(
+        'standard',
+        staged.revisionId,
+        { status: 'SECURITY_REVIEW' },
+        { fromStatus: 'READY' },
+      );
+      expect(store.updateEnvironment).toHaveBeenCalledWith(
+        'standard',
+        { status: 'SECURITY_REVIEW' },
+        { ifCurrentRevisionId: staged.revisionId, unlessRetired: true },
+      );
+      expect(store.publishRevision).not.toHaveBeenCalled();
+    });
+
+    it('stays an administrator decision, unannounced, with the refresh off', async () => {
+      vi.stubEnv('MANAGED_ENVIRONMENT_REFRESH_ENABLED', 'false');
+      const store = stagedStore();
+      const notify = vi.fn().mockResolvedValue(true);
+      const handler = createHandler({ store, notify });
+
+      expect(await handler({ action: 'refresh' })).toEqual({ enabled: false });
+      expect(notify).not.toHaveBeenCalled();
+      expect(store.updateRevision).not.toHaveBeenCalled();
+      expect(store.updateEnvironment).not.toHaveBeenCalled();
+      expect(store.publishRevision).not.toHaveBeenCalled();
+      expect(store.recordRefreshRun).not.toHaveBeenCalled();
+    });
+  });
+
+  it('turns Auto rebuild on and off without a new revision', async () => {
+    const environment = {
+      environmentId: 'custom',
+      status: 'PUBLISHED',
+      baseEnvironmentId: 'standard',
+    };
+    const store = refreshStore({
+      getEnvironment: vi.fn(async (id) => (id === 'standard' ? STANDARD_ENVIRONMENT : environment)),
+      updateEnvironment: vi.fn(async (_id, patch) => ({ ...environment, ...patch })),
+      createRevision: vi.fn(),
+    });
+    const handler = createHandler({ store });
+    const put = (path, body) =>
+      handler({
+        httpMethod: 'PUT',
+        path,
+        body: JSON.stringify(body),
+        ...claims('platform-admin'),
+      });
+
+    const off = await put('/environments/custom/auto-rebuild', { enabled: false });
+    expect(off.statusCode).toBe(200);
+    expect(JSON.parse(off.body).autoRebuild).toBe(false);
+    expect(store.updateEnvironment).toHaveBeenCalledWith('custom', { autoRebuild: false });
+    expect(store.createRevision).not.toHaveBeenCalled();
+
+    expect((await put('/environments/custom/auto-rebuild', { enabled: 'no' })).statusCode).toBe(
+      400,
+    );
+    expect((await put('/environments/standard/auto-rebuild', { enabled: true })).statusCode).toBe(
+      409,
     );
   });
 });

@@ -21,6 +21,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/component
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Progress } from '@/components/ui/progress';
+import { Switch } from '@/components/ui/switch';
 import {
   Select,
   SelectContent,
@@ -67,6 +68,9 @@ interface Props {
   // run — from GET /environments/capabilities. The selector renders exactly
   // these, so a draft can never be created against an unconfigured cell.
   computeOptions: ComputeCapability[];
+  // Whether the deployment enables the scheduled refresh, which owns Apply OS
+  // updates (GET /environments/capabilities).
+  refresh: boolean;
   actionLabel: string;
   actionBusy: boolean;
   actionDisabled: boolean;
@@ -263,6 +267,7 @@ export function EnvironmentBuilder({
   disabled,
   showId,
   computeOptions,
+  refresh,
   actionLabel,
   actionBusy,
   actionDisabled,
@@ -782,6 +787,26 @@ export function EnvironmentBuilder({
               </div>
             </div>
           </Section>
+
+          {refresh && (
+            <section className="flex items-start justify-between gap-4 rounded-xl border bg-card px-4 py-3.5">
+              <div className="space-y-0.5">
+                <Label htmlFor="environment-os-updates" className="text-xs font-semibold">
+                  Apply OS updates
+                </Label>
+                <p className="text-[11px] text-muted-foreground">
+                  Each build installs the Debian updates released since the base image. Scheduled
+                  refreshes rebuild environments with this on.
+                </p>
+              </div>
+              <Switch
+                id="environment-os-updates"
+                checked={form.osUpdates}
+                onCheckedChange={(osUpdates) => onChange({ ...form, osUpdates })}
+                disabled={disabled}
+              />
+            </section>
+          )}
 
           <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen}>
             <section className="rounded-xl border bg-card">

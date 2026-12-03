@@ -23,7 +23,11 @@ that time, the check shows no scan.
 
 A deployment update that rebuilds the core image, including an
 [OS package refresh](../getting-started/setup.md#refresh-os-packages), stages a
-core update for Standard; new intents use it only after it is published.
+core update for Standard; new intents use it only after it is published. An
+administrator publishes it, unless the
+[scheduled refresh](#scheduled-refresh) is enabled with a publish mode: the
+refresh then publishes it on its next five-minute check by the same rules as
+its own revisions, and rebuilds its dependents if **Rebuild dependents** is on.
 Environments built from an earlier core image keep its OS packages until a new
 revision is built and published.
 
@@ -946,6 +950,113 @@ Latest Base** instead.
 
 A failed attempt never replaces the currently published revision and never
 changes space assignments.
+
+### Scheduled refresh
+
+Environment images only change when they are rebuilt, so the Debian packages
+in them age between deployments. A scheduled refresh rebuilds them on a
+schedule set in the UI, without a deployment or a new core image.
+
+Turn it on for the deployment once:
+
+```hcl
+enable_managed_environment_refresh = true
+```
+
+This adds a **Scheduled Refresh** card under **Admin -> Environments**, the
+**Apply OS updates** and **Auto rebuild** settings of each environment, and a
+five-minute check that starts a run when one is due. Everything else is set in
+the UI and takes effect without a deployment. Nothing is rebuilt or published
+automatically until an administrator saves the settings in the card, even
+where they keep the defaults shown:
+
+| Setting                   | Effect                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Schedule**              | Off, daily, or weekly on a day, at a time in an IANA time zone such as `Europe/London` (or `UTC`; abbreviations such as `BST` are refused). Runs start within five minutes of the time.                                                                                                                                                                                                                                                                                  |
+| **Patch Standard**        | Each run builds a Standard revision that applies the OS updates to the deployed core image.                                                                                                                                                                                                                                                                                                                                                                              |
+| **Rebuild dependents**    | Environments with **Auto rebuild** on are rebuilt on the latest base when their base publishes a new revision.                                                                                                                                                                                                                                                                                                                                                           |
+| **Publish automatically** | **Never** (default), **When clean** (no Critical or High findings to review), or **When no new findings**: also accept and publish a refresh revision whose Critical and High findings are all in the environment's published revision, matched by CVE and package. Any new finding, including one fixed earlier that comes back, waits for review, as does a scan that is incomplete. The acceptance is recorded as `platform`, with the revision it was compared with. |
+
+**Run now** asks for a run with the saved settings. The next five-minute check
+starts it, so the request returns at once however many environments it rebuilds.
+
+With [notification events](notification-events.md) on, a refresh revision that
+waits for review is announced once as `environment.review_needed`, with the
+findings its published revision does not have.
+
+While the refresh is enabled, a core update that a deployment stages for
+Standard is one more trigger: after it is staged it is treated as a revision a
+run created. The card shows it as the last run, with the trigger `deployment`.
+It is never built, so the scan gate is applied to the core image's scan: clean,
+it is published as **When clean** allows. With Critical or High findings, or an
+incomplete scan, it moves to **Security review**, as a built revision the scan
+gate holds, and Standard shows **Review security findings**. It is accepted
+under **When no new findings** when every finding is in Standard's published
+revision, and is otherwise announced as `environment.review_needed` for an
+administrator to review and accept. Once accepted, by the platform or an
+administrator, it returns to `READY` without a new runtime, since it already
+runs on the core runtime and passed validation when it was staged; it is then
+published as the publish mode allows, or by an administrator. Once published,
+Standard's dependents are rebuilt as **Rebuild dependents** and their **Auto
+rebuild** allow. Until its scan has finished it stays `READY` and unpublished,
+and the refresh does not patch Standard; an enhanced scan counts as finished
+only five minutes after it completes, as for the scan gate, since its findings
+reach ECR some time after the scan reports `ACTIVE`. If its image scan cannot
+run (for example `FAILED` or `UNSUPPORTED_IMAGE`), it is never published by
+the refresh, and the next run with **Patch Standard** on replaces it with a
+patched revision built on the same core image, which has its own scan. If a
+rescan changes the result, a
+platform acceptance is withdrawn and the new scan is judged again: a scan that
+is not clean moves it back to review. An administrator's acceptance stands, as
+for a built revision. With the refresh disabled, it stays `READY`, an
+administrator publishes it as before, and nothing is announced.
+
+Each environment has two settings of its own:
+
+- **Apply OS updates**, in its definition. Builds of the environment install
+  the Debian updates released since its base image, before its own packages.
+  New environments have it off. A scheduled run rebuilds every environment with
+  it on. With **Rebuild dependents** on, one whose base is being rebuilt in the
+  same run is left to follow when its base publishes, and so are its own
+  dependents; with it off, it is rebuilt in the run on its base as published.
+  Without the refresh the setting is not offered, the API refuses it, and a
+  rebuild leaves it out.
+- **Auto rebuild**, next to its name. On by default. Turn it off to leave the
+  environment out of scheduled runs and automatic base-update rebuilds; it then
+  behaves as without a refresh.
+
+A refresh only rebuilds an environment whose current revision is its published
+one, or a failed revision the refresh created. A draft or a revision in review
+is left alone. That is checked again when the refresh writes: if an
+administrator saves a draft after the refresh looked at the environment, the
+draft stays current and the refresh skips the environment as busy. A refresh
+draft whose build never started (the run stopped, or preparing the build
+failed) is replaced by the next run after five minutes. A failed refresh build
+is not retried until the next run or base update, and the published revision
+stays in use. An environment that cannot be rebuilt on its updated base (its
+compute is no longer configured, for example) is tried once per base revision;
+the card lists it with the error until its base publishes again.
+
+A platform acceptance under **When no new findings** belongs to the scan it was
+compared on. If the image is scanned again before the acceptance or the
+publication is written, neither happens, and the new scan is judged on a later
+tick. A run is recorded as claimed until its record is written; if the run
+stops part way, a tick five minutes later takes it over, starts what is still
+due, and records it.
+
+A patched Standard revision is built, scanned and verified like any other
+environment revision, with its own runtime. Existing intents stay on the
+revision they started with. Node.js comes from the base image rather than
+Debian, so Node.js updates still arrive with a new core image. x86_64
+environments based on Standard build from the core's x86_64 image; turn on
+**Apply OS updates** for them to patch it.
+
+Each refresh revision creates its own AgentCore runtime and ECR image, and
+nothing removes them yet (cleanup is tracked in
+[#427](https://github.com/aws-samples/sample-collaborative-ai-dlc/issues/427)).
+A daily schedule with automatic publishing and **Rebuild dependents** adds
+about one runtime per environment per day, so keep the AgentCore runtime quota
+of the account in mind and remove retired runtimes and images as needed.
 
 ### Select an environment for a space
 

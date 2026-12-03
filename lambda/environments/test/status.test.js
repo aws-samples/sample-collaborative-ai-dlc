@@ -523,6 +523,51 @@ describe('managed environment status handler', () => {
     expect(controlClient.send.mock.calls[0][0].input.platformVersion).toBe('V1');
   });
 
+  it('returns an accepted core update to READY without creating a runtime', async () => {
+    // A deployment's core image: it already runs on the core runtime and passed
+    // verification when it was staged.
+    const coreUpdate = {
+      environmentId: 'custom',
+      revisionId: 'core-2-bbbbbbbbbbbb',
+      status: 'SECURITY_REVIEW',
+      reason: 'core-update',
+      createdBy: 'platform',
+      runtimeArn: 'arn:aws:bedrock-agentcore:eu-west-1:111111111111:runtime/core',
+      verification: { status: 'PASSED', source: 'core-runtime' },
+      securityFindingsAcceptedAt: '2026-08-10T12:00:00.000Z',
+      securityFindingsAcceptedBy: 'admin@example.com',
+    };
+    const store = mutableStore(coreUpdate);
+    const controlClient = { send: vi.fn() };
+    const handler = createStatusHandler({
+      cleanupStore: cleanupStoreStub(),
+      store,
+      ecrClient: { send: vi.fn() },
+      controlClient,
+      runtimeClient: { send: vi.fn() },
+    });
+
+    await handler({ action: 'poll' });
+
+    expect(controlClient.send).not.toHaveBeenCalled();
+    expect(store.current).toMatchObject({
+      status: 'READY',
+      runtimeArn: coreUpdate.runtimeArn,
+      securityFindingsAcceptedBy: 'admin@example.com',
+    });
+    expect(store.updateRevision).toHaveBeenCalledWith(
+      'custom',
+      coreUpdate.revisionId,
+      { status: 'READY' },
+      { fromStatus: 'SECURITY_REVIEW' },
+    );
+    expect(store.updateEnvironment).toHaveBeenCalledWith(
+      'custom',
+      { status: 'READY' },
+      { ifCurrentRevisionId: coreUpdate.revisionId, unlessRetired: true },
+    );
+  });
+
   it('reopens legacy Critical scan failures without rebuilding the image', async () => {
     const failed = {
       ...revision,
