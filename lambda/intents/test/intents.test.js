@@ -4121,6 +4121,26 @@ describe('POST /recompose — in-flight reshape', () => {
       expect(orchestratorInvokes()).toHaveLength(0);
     });
 
+    it('denies before the skipping policy when the member does not decide a dropped required stage', async () => {
+      const { member, projectId } = await seedFenced();
+      const intent = await seedRun(member, projectId, {
+        rows: [
+          { stageInstanceId: 'si-analyze', stageId: 'analyze', state: 'SUCCEEDED' },
+          { stageInstanceId: 'si-optional', stageId: 'optional', state: 'WAITING_FOR_HUMAN' },
+        ],
+        metaOver: { currentStage: 'optional', stageSkipping: 'disabled' },
+      });
+      const key = keyOf(`EXEC#${intent.id}`, 'META');
+      const before = structuredClone(procStore.get(key));
+      const res = await recomposeReq(member, projectId, intent.id, {
+        composedGrid: { ...allExecute, build: 'SKIP' },
+      });
+      expectStageDenied(res);
+      expect(res.body).not.toMatch(/build/);
+      expect(procStore.get(key)).toEqual(before);
+      expect(orchestratorInvokes()).toHaveLength(0);
+    });
+
     it('lets the member reshape a stage they decide while the run is parked on it', async () => {
       const { member, projectId } = await seedFenced();
       const intent = await seedRun(member, projectId, {

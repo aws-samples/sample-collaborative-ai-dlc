@@ -6514,7 +6514,17 @@ const handleRecomposeIntent = async ({ event, body, projectId, intentId, g, resp
     ...[...currentPlanIds].filter((id) => !newPlanIds.has(id)),
     ...[...newPlanIds].filter((id) => !currentPlanIds.has(id)),
   ];
+  if (role !== 'owner' && (await enforceStageRoles(projectId)))
+    await requireRestartStageDecisions({
+      event,
+      meta,
+      intentId,
+      role,
+      stageIds: [fromStage.stageId, ...reshapedStageIds],
+    });
   // Mid-run stage skipping is the run's snapshotted policy (shared/stage-skip.js):
+  // checked after the stage decisions, so a member who may not decide the
+  // reshaped stages gets the 403 and learns nothing about the plan.
   // with it off, the grid may not drop a stage the methodology requires. A run
   // without the snapshot (created before the setting) counts as off, like the
   // other skip routes.
@@ -6529,14 +6539,6 @@ const handleRecomposeIntent = async ({ event, body, projectId, intentId, g, resp
       });
     }
   }
-  if (role !== 'owner' && (await enforceStageRoles(projectId)))
-    await requireRestartStageDecisions({
-      event,
-      meta,
-      intentId,
-      role,
-      stageIds: [fromStage.stageId, ...reshapedStageIds],
-    });
   const responder = getResponder(event);
   const sourceControlBlocked = await sourceControlLaunchGuard(meta, response);
   if (sourceControlBlocked) return sourceControlBlocked;
