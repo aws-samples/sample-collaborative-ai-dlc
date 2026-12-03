@@ -28,7 +28,7 @@ import {
   ENGINE_DATA_REALTIME_OPS,
   ENGINE_DATA_REALTIME_PREFIX,
 } from '../shared/engine-data-ops.js';
-import { discussionMessageInIntent, readIntentAnchor } from '../shared/engine-graph-ops.js';
+import { readDiscussionMessage, readIntentAnchor } from '../shared/engine-graph-ops.js';
 import { executionPk } from '../shared/v2-process-keys.js';
 import { MAX_EVENT_BYTES, REALTIME_OPS } from './realtime-schemas.js';
 import {
@@ -128,7 +128,7 @@ export const createRealtimeGateway = ({
   audit = () => {},
   maxEventBytes = MAX_EVENT_BYTES,
   readAnchor = readIntentAnchor,
-  messageInIntent = discussionMessageInIntent,
+  readMessage = readDiscussionMessage,
 }) => {
   const authorize = async (event, record) => {
     const grant = await verifyGrantOrDeny(verifyGrant, event?.grant);
@@ -161,6 +161,8 @@ export const createRealtimeGateway = ({
     return { grant, payload, discussion };
   };
 
+  // Resolves to the payload to deliver: the one received, except that a
+  // discussion message is replaced by the stored one.
   const checkScope = async ({ grant, payload, discussion }) => {
     const store = createStore();
     const metaId = discussion ? grant.intentId : grant.executionId;
@@ -180,9 +182,9 @@ export const createRealtimeGateway = ({
     }
     if (grant.mode === 'stage') bindStageEvent(grant, meta, payload);
     if (!discussion) await checkEmbedded(store, grant, payload);
-    if (meta && !discussion) return;
+    if (meta && !discussion) return payload;
 
-    await withGraph(
+    return withGraph(
       async (g) => {
         if (!meta) {
           const anchor = await readAnchor(g, grant.intentId);
@@ -191,20 +193,21 @@ export const createRealtimeGateway = ({
             deny('scope_mismatch');
           }
         }
-        if (discussion) {
-          const { discussionId, message } = payload;
-          if (
-            (message.discussionId !== undefined && message.discussionId !== discussionId) ||
-            (message.sprintId !== undefined && message.sprintId !== grant.intentId) ||
-            !(await messageInIntent(g, {
-              intentId: grant.intentId,
-              discussionId,
-              messageId: message.id,
-            }))
-          ) {
-            deny('discussion_not_in_scope');
-          }
+        if (!discussion) return payload;
+        const { discussionId, message } = payload;
+        if (
+          (message.discussionId !== undefined && message.discussionId !== discussionId) ||
+          (message.sprintId !== undefined && message.sprintId !== grant.intentId)
+        ) {
+          deny('discussion_not_in_scope');
         }
+        const stored = await readMessage(g, {
+          intentId: grant.intentId,
+          discussionId,
+          messageId: message.id,
+        });
+        if (!stored) deny('discussion_not_in_scope');
+        return { ...payload, message: stored };
       },
       { retryAuth: true },
     );
@@ -250,13 +253,17 @@ export const createRealtimeGateway = ({
     let authorized;
     try {
       authorized = await authorize(event, record);
-      const data = JSON.stringify(authorized.payload);
-      const bytes = Buffer.byteLength(data, 'utf8');
-      if (bytes > maxEventBytes) {
+      const tooLarge = (encoded) => {
+        const bytes = Buffer.byteLength(encoded, 'utf8');
+        if (bytes <= maxEventBytes) return null;
         finish({ decision: 'error', outcome: 'event_too_large', bytes });
         return realtimeError('event_too_large', 'Realtime event is too large to broadcast');
-      }
-      await checkScope(authorized);
+      };
+      const oversized = tooLarge(JSON.stringify(authorized.payload));
+      if (oversized) return oversized;
+      const data = JSON.stringify(await checkScope(authorized));
+      const storedOversized = tooLarge(data);
+      if (storedOversized) return storedOversized;
       if (!connectionsTable || !api) {
         finish({ decision: 'error', outcome: 'misconfigured' });
         return realtimeError(

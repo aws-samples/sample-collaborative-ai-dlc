@@ -268,6 +268,7 @@ export function CreateProjectModal({
       }));
       const input: CreateProjectInput = {
         ...formData,
+        description: formData.description?.trim() || undefined,
         gitProvider,
         repos,
         kind: 'v2',
@@ -658,6 +659,24 @@ export function CreateProjectModal({
                 onChange={(e) => setFormData({ ...formData, name: e.target.value })}
                 className="w-full border dark:border-gray-600 rounded px-3 py-2 bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
                 required
+                disabled={submitting}
+              />
+            </div>
+            <div className="mb-4">
+              <label
+                htmlFor="create-space-description"
+                className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
+              >
+                Description <span className="font-normal text-gray-500">(optional)</span>
+              </label>
+              <textarea
+                id="create-space-description"
+                value={formData.description ?? ''}
+                onChange={(e) => setFormData({ ...formData, description: e.target.value })}
+                maxLength={500}
+                rows={2}
+                placeholder="What this space is for."
+                className="w-full border dark:border-gray-600 rounded px-3 py-2 bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
                 disabled={submitting}
               />
             </div>
