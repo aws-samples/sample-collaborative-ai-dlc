@@ -10815,6 +10815,57 @@ describe('PUT /artifacts/{id}/content (simple edit)', () => {
     ).toBe(200);
   });
 
+  it('opens the Yjs room of an artifact whose id is percent-encoded in the upgrade path', async () => {
+    const owner = randomUUID();
+    const projectId = await seedV2Project(owner);
+    const intent = JSON.parse((await createIntent(owner, projectId)).body);
+    seedLegacyWorkflowSnapshot();
+    await seedIntentAnchor(intent.id);
+    const epoch = randomUUID();
+    // The browser encodes the room into the path (realtime.ts getYjsUrl) and
+    // the Yjs service reads `url.pathname` without decoding it.
+    const received = (artifactId) =>
+      new URL(
+        `/yjs/${encodeURIComponent(`intent-artifact-${intent.id}-${artifactId}-epoch-${epoch}`)}`,
+        'http://localhost',
+      ).pathname.replace(/^\/yjs\//, '');
+    const access = (docName) =>
+      handler({
+        action: 'realtime-permissions',
+        sub: owner,
+        scope: `intent:${intent.id}`,
+        docName,
+      });
+    for (const artifactId of ['FR:001 spec', 'requisitos-função', '100% done']) {
+      await seedArtifact(intent.id, artifactId, { type: `t-${randomUUID()}`, title: artifactId });
+      await g
+        .V()
+        .has('Artifact', 'id', artifactId)
+        .has('intent_id', intent.id)
+        .property('collaboration_epoch', epoch)
+        .next();
+      expect(received(artifactId)).not.toContain(artifactId);
+      expect(await access(received(artifactId))).toMatchObject({ read: true, write: true });
+    }
+    expect(
+      await access(`intent-artifact-${intent.id}-FR%3A001%20spec-epoch-${randomUUID()}`),
+    ).toMatchObject({ read: false, write: false });
+    expect(await access(`intent-artifact-${intent.id}-FR%E0%A4%A-epoch-${epoch}`)).toMatchObject({
+      read: false,
+      write: false,
+    });
+    // Another spelling of the same target is another room: only the canonical one opens.
+    for (const alias of ['FR%3a001%20spec', 'FR:001 spec', '%46R%3A001%20spec']) {
+      expect(await access(`intent-artifact-${intent.id}-${alias}-epoch-${epoch}`)).toMatchObject({
+        read: false,
+        write: false,
+      });
+    }
+    seedGate(intent.id, 'requirements');
+    expect(await access(`intent-sq-${intent.id}-requirements`)).toMatchObject({ read: true });
+    expect(await access(`intent-sq-${intent.id}-require%6Dents`)).toMatchObject({ read: false });
+  });
+
   it('rejects a delayed older projection and accepts a retry with the current revision', async () => {
     const sub = `u-${randomUUID()}`;
     const { projectId, intent } = await seedEditFixture(sub);
