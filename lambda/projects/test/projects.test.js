@@ -16,8 +16,14 @@ import {
   DeleteCommand,
   TransactWriteCommand,
 } from '@aws-sdk/lib-dynamodb';
-import { LambdaClient } from '@aws-sdk/client-lambda';
+import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
+import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
 import { BedrockAgentCoreClient } from '@aws-sdk/client-bedrock-agentcore';
+import {
+  connectMethodologyRepositories,
+  pruneMethodologyConnections,
+} from '../../source-control/methodology-connections.js';
+import { installBindingsTable } from '../../shared/test/helpers/bindings-table.js';
 import { S3Client, HeadObjectCommand } from '@aws-sdk/client-s3';
 import {
   SSMClient,
@@ -3507,19 +3513,183 @@ describe('GET /projects/:id reports the native-execution flag', () => {
   });
 });
 
+// ── The source-control service, for the connections of a methodology setting ──
+//
+// Saving a setting that names a repository of a provider asks the
+// source-control Lambda for a connection (docs/development/native-execution-plan.md,
+// PR 8b). Here that Lambda is its own two functions, run against a bindings
+// table kept in memory, so the save and the service are tested together. Only
+// the look at the provider is a stand-in: `verify` answers as the real one
+// does, and `refuse` makes it turn a repository down.
+const BINDINGS_TABLE = 'source-control-bindings-test';
+// The alias of the source-control Lambda that serves the projects service.
+const SOURCE_CONTROL_FUNCTION =
+  'arn:aws:lambda:us-east-1:123456789012:function:source-control-test:methodology';
+const bindingsClient = DynamoDBDocumentClient.from(new DynamoDBClient({ region: 'us-east-1' }));
+
+const methodologyService = () => {
+  const refused = new Map();
+  const calls = [];
+  let fails = null;
+  let table = null;
+  const capabilities = { metadata: 'read', contents: 'read', repositoryWrite: false };
+  const verify = vi.fn(
+    async ({ provider, repo, authType, userId, confirmDelegation, actorName }) => {
+      if (refused.has(repo)) {
+        // What a provider says is not for the member: it names the repository.
+        const code = refused.get(repo);
+        throw Object.assign(new Error(`provider answer about ${repo}`), code ? { code } : {});
+      }
+      if (authType.endsWith('-oauth')) {
+        if (!confirmDelegation) {
+          throw Object.assign(new Error('OAuth delegation must be explicitly confirmed'), {
+            code: 'DELEGATION_CONFIRMATION_REQUIRED',
+          });
+        }
+        return {
+          authType,
+          credentialRef: `oauth#${provider}#${userId}`,
+          connectionUserId: userId,
+          connectionDisplayName: actorName,
+          capabilities,
+        };
+      }
+      if (authType === 'github-app') {
+        return {
+          authType,
+          credentialRef: 'github-app#77',
+          installationId: '77',
+          installationAccount: 'acme-org',
+          capabilities,
+        };
+      }
+      return {
+        authType,
+        credentialRef: 'codecommit-role#arn:aws:iam::111122223333:role/tools#aidlc:x',
+        roleArn: 'arn:aws:iam::111122223333:role/tools',
+        externalId: 'aidlc:x',
+        region: 'eu-west-1',
+        capabilities,
+      };
+    },
+  );
+  return {
+    calls,
+    verify,
+    // Turn a repository down, with the code of the real check or without one.
+    refuse: (repository, code) => refused.set(repository, code),
+    // Make the service itself fail: 'error' for a failed invocation, or what
+    // it answers in place of a result.
+    fail: (how) => {
+      fails = how;
+    },
+    rowsOf: (projectId) => table.rowsOf(projectId),
+    install: () => {
+      table = installBindingsTable(ddbMock, BINDINGS_TABLE, {
+        // The delete cascade of a space drains other tables this way.
+        otherBatchWrite: (input) => {
+          batchWrites.push(input);
+          return {};
+        },
+      });
+      lambdaMock
+        .on(InvokeCommand, { FunctionName: SOURCE_CONTROL_FUNCTION })
+        .callsFake(async ({ Payload }) => {
+          const event = JSON.parse(Buffer.from(Payload).toString('utf8'));
+          calls.push(event);
+          if (fails === 'error') return { FunctionError: 'Unhandled' };
+          const clients = { ddb: bindingsClient, verify };
+          const result =
+            fails ??
+            (event.action === 'connect-methodology'
+              ? await connectMethodologyRepositories(event, clients)
+              : await pruneMethodologyConnections(event, clients));
+          return { Payload: Buffer.from(JSON.stringify(result)) };
+        });
+    },
+  };
+};
+
+// The way the tests of the setting connect a repository of a provider: the
+// GitHub App, and elsewhere the one way the provider has.
+const DEFAULT_WAY = {
+  github: 'github-app',
+  gitlab: 'gitlab-oauth',
+  bitbucket: 'bitbucket-oauth',
+  'azure-devops': 'azure-devops-oauth',
+  codecommit: 'codecommit-role',
+};
+
+// `connections` for every repository of an AI-DLC source that has a provider.
+const connectionsOf = (settings, ways = {}) => {
+  const named =
+    settings && typeof settings === 'object'
+      ? [settings, ...(Array.isArray(settings.plugins) ? settings.plugins : [])]
+      : [];
+  const seen = new Set();
+  return named
+    .filter((reference) => DEFAULT_WAY[reference?.provider] && reference.repository)
+    .filter(({ provider, repository }) => {
+      const key = `${provider}|${repository}`;
+      return !seen.has(key) && seen.add(key);
+    })
+    .map(({ provider, repository }) => ({
+      provider,
+      repository,
+      authType: ways[repository] ?? DEFAULT_WAY[provider],
+    }));
+};
+
+const useMethodologyService = () => {
+  const service = { current: null };
+  const previous = {};
+  beforeAll(() => {
+    previous.table = process.env.SOURCE_CONTROL_BINDINGS_TABLE;
+    previous.fn = process.env.SOURCE_CONTROL_METHODOLOGY_FUNCTION;
+    process.env.SOURCE_CONTROL_BINDINGS_TABLE = BINDINGS_TABLE;
+    process.env.SOURCE_CONTROL_METHODOLOGY_FUNCTION = SOURCE_CONTROL_FUNCTION;
+  });
+  afterAll(() => {
+    for (const [name, value] of [
+      ['SOURCE_CONTROL_BINDINGS_TABLE', previous.table],
+      ['SOURCE_CONTROL_METHODOLOGY_FUNCTION', previous.fn],
+    ]) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+  beforeEach(() => {
+    service.current = methodologyService();
+    service.current.install();
+  });
+  return service;
+};
+
 // ── Methodology setting of a space (docs/development/native-execution-plan.md, PR 4) ──
 
 describe('Methodology setting of a space', () => {
   const UPSTREAM = 'https://github.com/awslabs/aidlc-workflows';
   const DEFAULT_SOURCE = { repository: UPSTREAM, ref: '', isDefault: true, plugins: [] };
   // What a space that set nothing reports: AI-DLC with its default source.
-  const DEFAULT_METHODOLOGY = { id: 'aidlc', settings: DEFAULT_SOURCE };
+  const DEFAULT_METHODOLOGY = { id: 'aidlc', settings: DEFAULT_SOURCE, connections: [] };
   const FLAG = '/collab/dev/native-execution';
   // Built into the URLs below, so no credential-shaped literal is in this file.
   const SECRET = 'hunter2secret';
 
+  // A repository of a provider gets a connection when the setting is saved
+  // (PR 8b). These tests are about the setting, so every such repository is
+  // connected in the default way of its provider and with the Owner's word.
+  const service = useMethodologyService();
+
   // The request field for AI-DLC with these settings (an AI-DLC source).
-  const aidlc = (settings) => ({ nativeMethodology: { id: 'aidlc', settings } });
+  const aidlc = (settings) => ({
+    nativeMethodology: {
+      id: 'aidlc',
+      settings,
+      connections: connectionsOf(settings),
+      confirmDelegation: true,
+    },
+  });
   const getSpace = (sub, projectId) =>
     handler({ httpMethod: 'GET', pathParameters: { projectId }, ...claims(sub) });
   const methodologyOf = async (sub, projectId) =>
@@ -3610,10 +3780,14 @@ describe('Methodology setting of a space', () => {
     expect(res.statusCode).toBe(200);
     expect(JSON.parse(res.body)).toEqual({
       id,
-      nativeMethodology: { id: 'aidlc', settings: saved },
+      nativeMethodology: { id: 'aidlc', settings: saved, connections: expect.any(Array) },
       updatedAt: NOW.toISOString(),
     });
-    expect(await methodologyOf(owner, id)).toEqual({ id: 'aidlc', settings: saved });
+    expect(await methodologyOf(owner, id)).toEqual({
+      id: 'aidlc',
+      settings: saved,
+      connections: expect.any(Array),
+    });
     // The property holds the setting itself, without what a response adds.
     const { isDefault: _added, ...settings } = saved;
     expect(JSON.parse(await storedSetting(id))).toEqual({ id: 'aidlc', settings });
@@ -3623,7 +3797,10 @@ describe('Methodology setting of a space', () => {
     const { owner, id } = await newSpace();
 
     const res = await putSpace(owner, id, {
-      nativeMethodology: { settings: { provider: 'github', repository: 'acme/fork' } },
+      nativeMethodology: {
+        settings: { provider: 'github', repository: 'acme/fork' },
+        connections: [{ provider: 'github', repository: 'acme/fork', authType: 'github-app' }],
+      },
     });
 
     expect(res.statusCode).toBe(200);
@@ -3848,7 +4025,7 @@ describe('Methodology setting of a space', () => {
     expect(await storedSetting(id)).toBeUndefined();
   });
 
-  it('contacts no repository and no other service when the setting is saved', async () => {
+  it('contacts no repository and no other service for a setting without a repository of a provider', async () => {
     const { owner, id } = await newSpace();
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
     ssmMock.resetHistory();
@@ -3859,8 +4036,7 @@ describe('Methodology setting of a space', () => {
         owner,
         id,
         aidlc({
-          provider: 'github',
-          repository: 'acme/does-not-exist',
+          repository: 'https://unreachable.invalid/acme/does-not-exist',
           ref: 'no-such-tag',
           plugins: [{ repository: 'https://unreachable.invalid/acme/plugin' }],
         }),
@@ -3956,6 +4132,526 @@ describe('Methodology setting of a space', () => {
       expect(JSON.parse(res.body).nativeMethodology).toEqual(DEFAULT_METHODOLOGY);
       expect(res.body).not.toContain('hunter2secret');
     }
+  });
+
+  // ── Connections (docs/development/native-execution-plan.md, PR 8b) ──
+
+  describe('the connections of its repositories', () => {
+    const FORK = { provider: 'github', repository: 'acme/aidlc-fork' };
+    const PLUGIN = { provider: 'github', repository: 'acme/plugin' };
+    const TOOLS = {
+      provider: 'codecommit',
+      repository: 'arn:aws:codecommit:eu-west-1:111122223333:tools',
+    };
+    const UNREADABLE =
+      'The repository could not be read through this connection. It may not exist, or the connection may not reach it.';
+
+    // A save of an AI-DLC source. `ways` names another way than the default
+    // for a repository, `confirm` is the member's word for their identity, and
+    // `extra` are other fields of the same request.
+    const save = (sub, id, settings, { ways = {}, confirm = false, extra = {} } = {}) =>
+      putSpace(sub, id, {
+        ...extra,
+        nativeMethodology: {
+          id: 'aidlc',
+          settings,
+          connections: connectionsOf(settings, ways),
+          ...(confirm ? { confirmDelegation: true } : {}),
+        },
+      });
+    const connectionsOfSpace = async (sub, id) => (await methodologyOf(sub, id)).connections;
+    const verified = () => service.current.verify.mock.calls.map(([asked]) => asked);
+    const keysOf = (id) => service.current.rowsOf(id).map((row) => row.bindingKey);
+    const active = (reference, authType, more) => ({
+      ...reference,
+      authType,
+      status: 'active',
+      invalidReason: null,
+      verifiedAt: expect.any(String),
+      ...more,
+    });
+
+    it('gives a repository of a provider a read connection of the space, with the saving Owner own identity', async () => {
+      const { owner, id } = await newSpace();
+      const settings = { ...FORK, plugins: [PLUGIN, { repository: 'https://example.com/a/b' }] };
+
+      const res = await save(owner, id, settings, {
+        ways: { [FORK.repository]: 'github-oauth' },
+        confirm: true,
+      });
+
+      expect(res.statusCode).toBe(200);
+      const connections = [
+        active(FORK, 'github-oauth', { delegatedBy: `${owner}@x` }),
+        active(PLUGIN, 'github-app', { installationAccount: 'acme-org' }),
+      ];
+      expect(JSON.parse(res.body).nativeMethodology.connections).toEqual(connections);
+      expect(await connectionsOfSpace(owner, id)).toEqual(connections);
+      // Looked at for reading, and with the identity of the member who saves.
+      expect(verified()).toEqual([
+        expect.objectContaining({
+          provider: 'github',
+          repo: FORK.repository,
+          authType: 'github-oauth',
+          userId: owner,
+          confirmDelegation: true,
+          access: 'read',
+        }),
+        expect.objectContaining({
+          repo: PLUGIN.repository,
+          authType: 'github-app',
+          access: 'read',
+        }),
+      ]);
+      // Kept as connections of the methodology, apart from those of repositories.
+      expect(service.current.rowsOf(id)).toEqual([
+        expect.objectContaining({
+          bindingKey: 'methodology#github#acme/aidlc-fork',
+          purpose: 'methodology',
+          connectionUserId: owner,
+          status: 'active',
+        }),
+        expect.objectContaining({
+          bindingKey: 'methodology#github#acme/plugin',
+          purpose: 'methodology',
+          installationId: '77',
+        }),
+      ]);
+    });
+
+    it('does not make the repository a repository of the space', async () => {
+      const { owner, id } = await newSpace();
+      const before = JSON.parse((await getSpace(owner, id)).body);
+
+      await save(owner, id, { ...FORK, plugins: [PLUGIN] });
+
+      const after = JSON.parse((await getSpace(owner, id)).body);
+      expect(after.repos).toEqual(before.repos);
+      expect(after.gitRepo).toBe(before.gitRepo);
+      expect(JSON.stringify(after.repos)).not.toContain('aidlc-fork');
+      const attached = await g.V().has('Project', 'id', id).out('HAS_REPO').values('url').toList();
+      expect(attached).not.toContain(FORK.repository);
+      expect(attached).not.toContain(PLUGIN.repository);
+    });
+
+    it('refuses an identity that is not confirmed, with the field it is for, and saves nothing', async () => {
+      const { owner, id } = await newSpace();
+      const settings = {
+        repository: 'https://github.com/acme/public',
+        plugins: [PLUGIN, { provider: 'gitlab', repository: 'acme/rules' }],
+      };
+
+      const res = await save(owner, id, settings, { extra: { name: 'Renamed' } });
+
+      expect(res.statusCode).toBe(409);
+      expect(JSON.parse(res.body)).toEqual({
+        error: 'A repository of the methodology has no connection',
+        code: 'native_methodology_source_not_connected',
+        issues: [
+          {
+            path: 'settings.plugins[1].repository',
+            code: 'DELEGATION_CONFIRMATION_REQUIRED',
+            message: 'Confirm that your identity may be used for this repository.',
+          },
+        ],
+      });
+      // Neither the setting, nor the name sent with it, nor the connection
+      // that the GitHub App could have given.
+      expect(await storedSetting(id)).toBeUndefined();
+      expect(JSON.parse((await getSpace(owner, id)).body)).toMatchObject({
+        name: 'Space',
+        nativeMethodology: DEFAULT_METHODOLOGY,
+      });
+      expect(service.current.rowsOf(id)).toEqual([]);
+    });
+
+    it('refuses a repository the connection cannot read, in words of its own', async () => {
+      const { owner, id } = await newSpace();
+      await save(owner, id, FORK);
+      const before = await storedSetting(id);
+      service.current.refuse('acme/private', 'INSUFFICIENT_REPOSITORY_ACCESS');
+      // A provider that answers 404 gives no code.
+      service.current.refuse('acme/missing', undefined);
+      const settings = {
+        ...FORK,
+        plugins: [
+          PLUGIN,
+          { provider: 'github', repository: 'acme/private' },
+          { provider: 'github', repository: 'acme/missing', ref: 'v1' },
+        ],
+      };
+
+      const res = await save(owner, id, settings);
+
+      expect(res.statusCode).toBe(409);
+      expect(JSON.parse(res.body).issues).toEqual([
+        {
+          path: 'settings.plugins[1].repository',
+          code: 'INSUFFICIENT_REPOSITORY_ACCESS',
+          message: 'The connection cannot read this repository.',
+        },
+        {
+          path: 'settings.plugins[2].repository',
+          code: 'VERIFICATION_FAILED',
+          message: UNREADABLE,
+        },
+      ]);
+      // Nothing a provider said, and no name of a repository.
+      expect(res.body).not.toContain('provider answer');
+      expect(res.body).not.toContain('acme/');
+      // The earlier setting and its connection stay; the plugin that passed
+      // got none, because the connections of a save are stored together.
+      expect(await storedSetting(id)).toBe(before);
+      expect(keysOf(id)).toEqual(['methodology#github#acme/aidlc-fork']);
+    });
+
+    it.each([
+      ['a CLI that is not known', { agentCli: 'no-such-cli' }],
+      ['models that do not pass', { cliModels: 'opus' }],
+      ['a repository path that is not safe', { gitRepo: 'acme/app; rm -rf /' }],
+      ['a park time that does not pass', { parkReleaseSeconds: -1 }],
+      ['a PR strategy that is not known', { prStrategy: 'sometimes' }],
+      ['a lane sync policy that is not known', { laneSyncPolicy: 'whenever' }],
+      ['a description that is no text', { description: 7 }],
+    ])(
+      'makes and changes no connection when the save is refused for %s',
+      async (_name, refused) => {
+        const { owner, id } = await newSpace();
+        const second = `u-${randomUUID()}`;
+        await addMember(id, second, 'owner');
+        await save(owner, id, FORK);
+        const before = JSON.parse(JSON.stringify(service.current.rowsOf(id)));
+        service.current.calls.length = 0;
+
+        // Another Owner would take the fork over with their identity, and
+        // connect a plugin, in a request that is refused for another field.
+        const res = await save(
+          second,
+          id,
+          { ...FORK, plugins: [PLUGIN] },
+          {
+            ways: { [FORK.repository]: 'github-oauth', [PLUGIN.repository]: 'github-oauth' },
+            confirm: true,
+            extra: { name: 'Renamed', ...refused },
+          },
+        );
+
+        expect(res.statusCode).toBe(400);
+        expect(service.current.calls).toEqual([]);
+        expect(service.current.rowsOf(id)).toEqual(before);
+        // Nothing of the request is written, not even a field that came first.
+        expect(JSON.parse((await getSpace(owner, id)).body)).toMatchObject({
+          name: 'Space',
+          nativeMethodology: { settings: { ...FORK, plugins: [] } },
+        });
+      },
+    );
+
+    it('asks for the way of a GitHub repository, and takes the one way of another provider', async () => {
+      const { owner, id } = await newSpace();
+      const settings = { ...FORK, plugins: [{ provider: 'gitlab', repository: 'acme/rules' }] };
+
+      const res = await putSpace(owner, id, {
+        nativeMethodology: { id: 'aidlc', settings, confirmDelegation: true },
+      });
+
+      expect(res.statusCode).toBe(409);
+      expect(JSON.parse(res.body).issues).toEqual([
+        {
+          path: 'settings.repository',
+          code: 'CONNECTION_WAY_REQUIRED',
+          message: 'Choose how the space connects to this repository.',
+        },
+      ]);
+
+      const gitlabOnly = await putSpace(owner, id, {
+        nativeMethodology: {
+          id: 'aidlc',
+          settings: { plugins: settings.plugins },
+          confirmDelegation: true,
+        },
+      });
+      expect(gitlabOnly.statusCode).toBe(200);
+      expect(JSON.parse(gitlabOnly.body).nativeMethodology.connections).toEqual([
+        active(settings.plugins[0], 'gitlab-oauth', { delegatedBy: `${owner}@x` }),
+      ]);
+    });
+
+    it('keeps a valid connection on a later save, also one that another Owner delegated', async () => {
+      const { owner, id } = await newSpace();
+      const second = `u-${randomUUID()}`;
+      await addMember(id, second, 'owner');
+      const ways = { [FORK.repository]: 'github-oauth' };
+      await save(owner, id, FORK, { ways, confirm: true });
+      service.current.verify.mockClear();
+
+      // The second Owner changes the ref: nothing is looked at again, and no
+      // word for an identity is needed.
+      const pinned = await save(second, id, { ...FORK, ref: 'v2.11.5' }, { ways });
+      expect(pinned.statusCode).toBe(200);
+      expect(verified()).toEqual([]);
+
+      // A plugin is added: only the plugin is connected, with the identity of
+      // the member who saves now.
+      const rules = { provider: 'gitlab', repository: 'acme/rules' };
+      const added = await save(
+        second,
+        id,
+        { ...FORK, ref: 'v2.11.5', plugins: [rules] },
+        { ways, confirm: true },
+      );
+      expect(added.statusCode).toBe(200);
+      expect(verified()).toEqual([
+        expect.objectContaining({ repo: rules.repository, userId: second }),
+      ]);
+      expect(JSON.parse(added.body).nativeMethodology.connections).toEqual([
+        active(FORK, 'github-oauth', { delegatedBy: `${owner}@x` }),
+        active(rules, 'gitlab-oauth', { delegatedBy: `${second}@x` }),
+      ]);
+    });
+
+    it('connects a repository again when its way changes or its connection is no longer valid', async () => {
+      const { owner, id } = await newSpace();
+      await save(owner, id, FORK, { ways: { [FORK.repository]: 'github-oauth' }, confirm: true });
+
+      const changed = await save(owner, id, FORK);
+      expect(JSON.parse(changed.body).nativeMethodology.connections).toEqual([
+        active(FORK, 'github-app', { installationAccount: 'acme-org' }),
+      ]);
+
+      // What the removal of a member, a disconnect or an uninstalled App does.
+      const [row] = service.current.rowsOf(id);
+      Object.assign(row, { status: 'invalid', invalidReason: 'github_app_uninstalled' });
+      expect(await connectionsOfSpace(owner, id)).toEqual([
+        {
+          ...FORK,
+          authType: 'github-app',
+          status: 'invalid',
+          invalidReason: 'github_app_uninstalled',
+          verifiedAt: expect.any(String),
+          installationAccount: 'acme-org',
+        },
+      ]);
+      service.current.verify.mockClear();
+
+      const again = await save(owner, id, FORK);
+
+      expect(again.statusCode).toBe(200);
+      expect(verified()).toEqual([expect.objectContaining({ repo: FORK.repository })]);
+      expect(await connectionsOfSpace(owner, id)).toEqual([
+        active(FORK, 'github-app', { installationAccount: 'acme-org' }),
+      ]);
+    });
+
+    it('removes the connection of a repository the setting no longer names', async () => {
+      const { owner, id } = await newSpace();
+      await save(owner, id, { ...FORK, plugins: [PLUGIN, TOOLS] });
+      expect(keysOf(id)).toHaveLength(3);
+
+      // A save of another field leaves them alone and asks no service.
+      service.current.calls.length = 0;
+      expect((await putSpace(owner, id, { name: 'Renamed' })).statusCode).toBe(200);
+      expect(service.current.calls).toEqual([]);
+      expect(keysOf(id)).toHaveLength(3);
+
+      const fewer = await save(owner, id, { ...FORK, plugins: [TOOLS] });
+      expect(fewer.statusCode).toBe(200);
+      expect(keysOf(id)).toEqual([
+        'methodology#github#acme/aidlc-fork',
+        `methodology#codecommit#${TOOLS.repository}`,
+      ]);
+
+      // Back on the default, which names no repository of a provider.
+      const cleared = await putSpace(owner, id, { nativeMethodology: null });
+      expect(cleared.statusCode).toBe(200);
+      expect(JSON.parse(cleared.body).nativeMethodology).toEqual(DEFAULT_METHODOLOGY);
+      expect(keysOf(id)).toEqual([]);
+    });
+
+    it('gives the source and a plugin that are one repository one connection', async () => {
+      const { owner, id } = await newSpace();
+
+      const res = await save(owner, id, { ...FORK, plugins: [{ ...FORK, ref: 'plugins' }] });
+
+      expect(res.statusCode).toBe(200);
+      expect(JSON.parse(res.body).nativeMethodology.connections).toEqual([
+        active(FORK, 'github-app', { installationAccount: 'acme-org' }),
+        active(FORK, 'github-app', { installationAccount: 'acme-org' }),
+      ]);
+      expect(keysOf(id)).toEqual(['methodology#github#acme/aidlc-fork']);
+    });
+
+    it.each(['member', 'viewer'])(
+      'shows a %s the state of a connection, and not who stands behind it',
+      async (role) => {
+        const { owner, id } = await newSpace();
+        const sub = `u-${randomUUID()}`;
+        await addMember(id, sub, role);
+        const rules = { provider: 'gitlab', repository: 'acme/rules' };
+        await save(owner, id, { ...FORK, plugins: [rules, TOOLS] }, { confirm: true });
+
+        expect(await connectionsOfSpace(sub, id)).toEqual([
+          active(FORK, 'github-app'),
+          active(rules, 'gitlab-oauth'),
+          active(TOOLS, 'codecommit-role'),
+        ]);
+        expect(await connectionsOfSpace(owner, id)).toEqual([
+          active(FORK, 'github-app', { installationAccount: 'acme-org' }),
+          active(rules, 'gitlab-oauth', { delegatedBy: `${owner}@x` }),
+          active(TOOLS, 'codecommit-role', {
+            roleArn: 'arn:aws:iam::111122223333:role/tools',
+            region: 'eu-west-1',
+          }),
+        ]);
+      },
+    );
+
+    it('reports a repository that has no connection as unbound', async () => {
+      const { owner, id } = await newSpace();
+      // A setting as it was stored before a save made connections.
+      await g
+        .V()
+        .has('Project', 'id', id)
+        .property(
+          gremlin.process.cardinality.single,
+          'native_methodology',
+          JSON.stringify({ id: 'aidlc', settings: { ...FORK, ref: '', plugins: [] } }),
+        )
+        .next();
+
+      expect(await connectionsOfSpace(owner, id)).toEqual([
+        {
+          ...FORK,
+          authType: null,
+          status: 'unbound',
+          invalidReason: 'binding_required',
+          verifiedAt: null,
+        },
+      ]);
+    });
+
+    it('lets no one but a Space Owner make a connection', async () => {
+      const { id } = await newSpace();
+      await addMember(id, 'connection-member', 'member');
+      await addMember(id, 'connection-viewer', 'viewer');
+
+      for (const sub of ['connection-member', 'connection-viewer', `stranger-${randomUUID()}`]) {
+        const res = await save(sub, id, FORK, {
+          ways: { [FORK.repository]: 'github-oauth' },
+          confirm: true,
+        });
+        expect(res.statusCode).toBe(403);
+      }
+
+      expect(service.current.calls).toEqual([]);
+      expect(service.current.verify).not.toHaveBeenCalled();
+      expect(service.current.rowsOf(id)).toEqual([]);
+      expect(await storedSetting(id)).toBeUndefined();
+    });
+
+    it.each([
+      ['fails', 'error'],
+      ['answers without a result', { ok: false, code: 'SOURCE_CONTROL_OPERATION_FAILED' }],
+    ])('saves nothing when the service %s', async (_name, how) => {
+      const { owner, id } = await newSpace();
+      service.current.fail(how);
+
+      const res = await save(owner, id, FORK, { extra: { name: 'Renamed' } });
+
+      expect(res.statusCode).toBe(503);
+      expect(JSON.parse(res.body)).toEqual({
+        error: 'The connections of the methodology could not be checked',
+        code: 'native_methodology_connection_unavailable',
+      });
+      expect(await storedSetting(id)).toBeUndefined();
+      expect(JSON.parse((await getSpace(owner, id)).body).name).toBe('Space');
+    });
+
+    describe('on a deployment without the service', () => {
+      // Without engine data there is no alias to ask, and no grant to fetch a
+      // private source with either.
+      beforeEach(() => {
+        delete process.env.SOURCE_CONTROL_METHODOLOGY_FUNCTION;
+      });
+      afterEach(() => {
+        process.env.SOURCE_CONTROL_METHODOLOGY_FUNCTION = SOURCE_CONTROL_FUNCTION;
+      });
+
+      it('saves a setting of public URLs and refuses a repository of a provider', async () => {
+        const { owner, id } = await newSpace();
+
+        const url = await save(owner, id, { repository: 'https://example.com/acme/public' });
+        expect(url.statusCode).toBe(200);
+
+        const res = await save(owner, id, FORK);
+        expect(res.statusCode).toBe(503);
+        expect(JSON.parse(res.body).code).toBe('native_methodology_connection_unavailable');
+        expect((await sourceOf(owner, id)).repository).toBe('https://example.com/acme/public');
+        expect(service.current.calls).toEqual([]);
+      });
+
+      it('saves a setting although the connections of an earlier one cannot be removed', async () => {
+        const { owner, id } = await newSpace();
+        process.env.SOURCE_CONTROL_METHODOLOGY_FUNCTION = SOURCE_CONTROL_FUNCTION;
+        await save(owner, id, FORK);
+        delete process.env.SOURCE_CONTROL_METHODOLOGY_FUNCTION;
+
+        const res = await putSpace(owner, id, { nativeMethodology: null });
+
+        expect(res.statusCode).toBe(200);
+        expect(JSON.parse(res.body).nativeMethodology).toEqual(DEFAULT_METHODOLOGY);
+        expect(keysOf(id)).toEqual(['methodology#github#acme/aidlc-fork']);
+      });
+    });
+
+    it('fails a save whose removed connection stays, and removes it with the next save', async () => {
+      const { owner, id } = await newSpace();
+      await save(owner, id, FORK);
+      service.current.fail({ ok: false, code: 'SOURCE_CONTROL_OPERATION_FAILED' });
+
+      const res = await putSpace(owner, id, { nativeMethodology: null });
+
+      // The setting is stored by then: the earlier one no longer holds.
+      expect(res.statusCode).toBe(500);
+      expect(await storedSetting(id)).toBe('');
+      expect(keysOf(id)).toHaveLength(1);
+
+      service.current.fail(null);
+      expect((await putSpace(owner, id, { nativeMethodology: null })).statusCode).toBe(200);
+      expect(keysOf(id)).toEqual([]);
+    });
+
+    it.each([
+      [
+        'a way of another provider',
+        { connections: [{ ...FORK, authType: 'gitlab-oauth' }] },
+        'connections[0].authType',
+      ],
+      [
+        'a way for a repository the settings do not name',
+        { connections: [{ ...PLUGIN, authType: 'github-app' }] },
+        'connections[0].repository',
+      ],
+      ['connections that are no list', { connections: { github: 'github-app' } }, 'connections'],
+      [
+        'a word for the identity that is no boolean',
+        { connections: [{ ...FORK, authType: 'github-app' }], confirmDelegation: 'yes' },
+        'confirmDelegation',
+      ],
+    ])('refuses %s with 400 and asks no service', async (_name, request, path) => {
+      const { owner, id } = await newSpace();
+
+      const res = await putSpace(owner, id, {
+        nativeMethodology: { id: 'aidlc', settings: FORK, ...request },
+      });
+
+      expect(res.statusCode).toBe(400);
+      const body = JSON.parse(res.body);
+      expect(body.code).toBe('native_methodology_setting_invalid');
+      expect(body.issues.map((issue) => issue.path)).toEqual([path]);
+      expect(service.current.calls).toEqual([]);
+      expect(await storedSetting(id)).toBeUndefined();
+    });
   });
 });
 

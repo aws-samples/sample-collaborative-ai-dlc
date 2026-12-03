@@ -3,6 +3,7 @@ import {
   DEFAULT_AIDLC_REPOSITORY,
   MAX_AIDLC_PLUGINS,
   aidlcSourceRepositories,
+  aidlcSourceRepositoryPaths,
   describeAidlcSource,
   normalizeAidlcSource,
 } from '../aidlc-source.js';
@@ -431,5 +432,24 @@ describe('aidlcSourceRepositories', () => {
       { repository: DEFAULT_AIDLC_REPOSITORY, ref: '' },
       ...plugins,
     ]);
+  });
+});
+
+describe('aidlcSourceRepositoryPaths', () => {
+  it('names the field of each repository, in the order of aidlcSourceRepositories', () => {
+    const value = valueOf({
+      plugins: [
+        { provider: 'github', repository: 'acme/one' },
+        { repository: 'https://x.test/a/b' },
+      ],
+    });
+
+    expect(aidlcSourceRepositoryPaths(value)).toStrictEqual([
+      'repository',
+      'plugins[0].repository',
+      'plugins[1].repository',
+    ]);
+    expect(aidlcSourceRepositoryPaths(value)).toHaveLength(aidlcSourceRepositories(value).length);
+    expect(aidlcSourceRepositoryPaths(null)).toStrictEqual(['repository']);
   });
 });
