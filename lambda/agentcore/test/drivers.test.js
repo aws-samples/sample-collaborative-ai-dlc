@@ -156,6 +156,81 @@ describe('claude driver', () => {
     expect(inv.args).not.toContain('--session-id');
   });
 
+  it('adds a system prompt to a fresh and to a resumed run, and none by default', () => {
+    const fresh = claudeDriver.buildInvocation({
+      prompt: 'the words of the member',
+      mcpConfigPath: '/cfg.json',
+      systemPrompt: 'what the platform says',
+    });
+    const resumed = claudeDriver.buildResumeInvocation({
+      sessionId: 'sess-uuid-1',
+      answerMessage: 'the reply of the member',
+      mcpConfigPath: '/cfg.json',
+      systemPrompt: 'what the platform says',
+    });
+    for (const inv of [fresh, resumed]) {
+      const at = inv.args.indexOf('--append-system-prompt');
+      expect(at).toBeGreaterThan(-1);
+      expect(inv.args[at + 1]).toBe('what the platform says');
+      // It is no part of what the CLI reads as the prompt.
+      expect(inv.prompt).not.toContain('what the platform says');
+    }
+    expect(
+      claudeDriver.buildInvocation({ prompt: 'x', mcpConfigPath: '/cfg.json' }).args,
+    ).not.toContain('--append-system-prompt');
+  });
+
+  it('holds the last answer of a fresh and of a resumed run to a schema, and of none by default', () => {
+    const jsonSchema = {
+      type: 'object',
+      required: ['state'],
+      properties: { state: { type: 'string', enum: ['waiting', 'working'] } },
+    };
+    const fresh = claudeDriver.buildInvocation({
+      prompt: 'the words of the member',
+      mcpConfigPath: '/cfg.json',
+      jsonSchema,
+    });
+    const resumed = claudeDriver.buildResumeInvocation({
+      sessionId: 'sess-uuid-1',
+      answerMessage: 'the reply of the member',
+      mcpConfigPath: '/cfg.json',
+      jsonSchema,
+    });
+    for (const inv of [fresh, resumed]) {
+      const at = inv.args.indexOf('--json-schema');
+      expect(at).toBeGreaterThan(-1);
+      // One argument, as JSON text: the CLI parses it.
+      expect(typeof inv.args[at + 1]).toBe('string');
+      expect(JSON.parse(inv.args[at + 1])).toEqual(jsonSchema);
+      // The run still streams its events, which the runtime reads.
+      expect(inv.args.slice(-3)).toEqual(['--output-format', 'stream-json', '--verbose']);
+    }
+    for (const inv of [
+      claudeDriver.buildInvocation({ prompt: 'x', mcpConfigPath: '/cfg.json' }),
+      claudeDriver.buildResumeInvocation({
+        sessionId: 'sess-uuid-1',
+        answerMessage: 'x',
+        mcpConfigPath: '/cfg.json',
+      }),
+    ]) {
+      expect(inv.args).not.toContain('--json-schema');
+    }
+  });
+
+  it('knows the words of Claude Code for a conversation it does not have', () => {
+    // On stderr, and among the errors of the result, of a resume without a
+    // conversation (Claude Code 2.1.296).
+    expect(
+      claudeDriver.conversationNotFound(
+        'No conversation found with session ID: 1f0e7c1a-8a55-4f3b-9d59-1c2f6c0c9a10\n',
+      ),
+    ).toBe(true);
+    for (const other of ['API Error: 403 Forbidden', 'exit code 1', '', null, undefined]) {
+      expect(claudeDriver.conversationNotFound(other)).toBe(false);
+    }
+  });
+
   it('builds a resume invocation with --resume (never --session-id)', () => {
     const inv = claudeDriver.buildResumeInvocation({
       sessionId: 'sess-uuid-1',

@@ -443,6 +443,43 @@ describe('a process in the scope of a native intent', () => {
     expect(currentSandbox()).toBe(DEFAULT_SANDBOX_CONFIG);
   });
 
+  // A turn runs its CLI in a checkout. The sandbox guards files where it
+  // starts and puts placeholders there, so it starts beside the checkouts and
+  // the command changes to its own directory inside it.
+  it('starts the sandbox where the launch says and the command in its own directory', async () => {
+    const checkout = join(workspace, 'acme', 'api');
+    await mkdir(checkout, { recursive: true });
+    const requests = [];
+    const spawnFn = vi.fn(fakeWorker(requests));
+    const result = await enter(() =>
+      runChild({
+        command: 'claude',
+        args: ['-p', '--verbose'],
+        env: { FIXTURE: '1' },
+        cwd: checkout,
+        startIn: workspace,
+        spawnFn,
+      }),
+    );
+    expect(result.exitCode).toBe(0);
+    const [command, args, options] = spawnFn.mock.calls[0];
+    expect(command).toBe('/usr/bin/bwrap');
+    expect(args.at(-1)).toContain('sandbox/worker.js');
+    expect(options.cwd).toBe(workspace);
+    const [request] = requests;
+    expect([request.command, request.args]).toEqual([
+      '/bin/sh',
+      ['-c', 'cd -- "$1" && shift && exec "$@"', 'sh', checkout, 'claude', '-p', '--verbose'],
+    ]);
+    expect(request.env.FIXTURE).toBe('1');
+    // Without another start the worker starts where the command runs.
+    await enter(() =>
+      runChild({ command: 'claude', args: ['-p'], env: {}, cwd: checkout, spawnFn }),
+    );
+    expect(spawnFn.mock.calls[1][2].cwd).toBe(checkout);
+    expect([requests[1].command, requests[1].args]).toEqual(['claude', ['-p']]);
+  });
+
   it('keeps the policy an Admin applied and makes the workspace writable under it', async () => {
     const requests = [];
     const spawnFn = vi.fn(fakeWorker(requests));
