@@ -4292,7 +4292,9 @@ const handleListAttachments = async ({ projectId, intentId, response }) => {
 };
 
 const handleDeleteAttachment = async ({ event, path, projectId, intentId, response }) => {
-  const meta = await store.getExecution(intentId);
+  // The list below is written back whole, so it must be the latest one: a
+  // consistent read, and the caller's revision must be the one just read.
+  const meta = await store.getExecution(intentId, { consistentRead: true });
   if (!meta || meta.projectId !== projectId) return response(404, { error: 'Intent not found' });
   if (meta.status !== 'DRAFT')
     return response(409, { error: 'Attachments can only be changed while DRAFT' });
@@ -4314,12 +4316,18 @@ const handleDeleteAttachment = async ({ event, path, projectId, intentId, respon
       attachmentRevision: cleaned.attachmentRevision,
     });
   }
+  const storedRevision = Number(meta.attachmentRevision ?? 0);
+  if (attachmentRevision !== storedRevision) {
+    return response(409, {
+      error: 'Attachments changed by another collaborator — refresh and retry',
+    });
+  }
   let updated;
   try {
     updated = await store.updateExecution({
       executionId: intentId,
       fromStatus: 'DRAFT',
-      ifAttachmentRevision: attachmentRevision,
+      ifAttachmentRevision: storedRevision,
       attachments: current.filter((entry) => entry.attachmentId !== attachmentId),
       pendingAttachmentUploads: pending,
       pendingAttachmentDeletions: [...pendingDeletions, attachment],
