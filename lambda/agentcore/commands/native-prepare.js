@@ -231,6 +231,46 @@ const refused = (error, codes) => {
   return failure(error.code, error.message);
 };
 
+// The methodology of the intent, installed into its primary repository: the
+// one a native intent names when it has several, and its only one otherwise.
+// The install runs in the scope of the intent, under the sandbox policy the
+// execution captured. Answers what the install answers, or why it did not run.
+const methodologyInstalled = async ({
+  meta,
+  projectId,
+  intentId,
+  executionId,
+  workspace,
+  targets,
+  enterScope,
+  install,
+}) => {
+  const primary = meta.primaryRepo
+    ? targets.find(({ url }) => url === meta.primaryRepo)
+    : targets[0];
+  if (!primary) {
+    return failure(
+      'native_repository_required',
+      'the primary repository of the intent is not one of its repositories',
+    );
+  }
+  let sandbox;
+  try {
+    sandbox = capturedSandbox(meta);
+  } catch (error) {
+    return failure('native_sandbox_invalid', error.message);
+  }
+  try {
+    return await withSandbox(sandbox, () =>
+      enterScope({ projectId, intentId }, () =>
+        install({ meta, projectId, executionId, workspace, project: primary.targetDir }),
+      ),
+    );
+  } catch (error) {
+    return refused(error, SCOPE_REFUSALS);
+  }
+};
+
 export const nativePrepare = async ({ projectId, intentId, executionId }, deps) => {
   const {
     store,
@@ -311,33 +351,16 @@ export const nativePrepare = async ({ projectId, intentId, executionId }, deps) 
     }
   }
 
-  // The methodology is installed into the primary repository, which a native
-  // intent names when it has several and which is its only one otherwise.
-  const primary = meta.primaryRepo
-    ? targets.find(({ url }) => url === meta.primaryRepo)
-    : targets[0];
-  if (!primary) {
-    return failure(
-      'native_repository_required',
-      'the primary repository of the intent is not one of its repositories',
-    );
-  }
-  let sandbox;
-  try {
-    sandbox = capturedSandbox(meta);
-  } catch (error) {
-    return failure('native_sandbox_invalid', error.message);
-  }
-  let installed;
-  try {
-    installed = await withSandbox(sandbox, () =>
-      enterScope({ projectId, intentId }, () =>
-        install({ meta, projectId, executionId, workspace, project: primary.targetDir }),
-      ),
-    );
-  } catch (error) {
-    return refused(error, SCOPE_REFUSALS);
-  }
+  const installed = await methodologyInstalled({
+    meta,
+    projectId,
+    intentId,
+    executionId,
+    workspace,
+    targets,
+    enterScope,
+    install,
+  });
   if (installed.ok === false) return installed;
 
   return {
