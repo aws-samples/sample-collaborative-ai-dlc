@@ -877,11 +877,9 @@ const storedNativeMethodology = (v, projectId) => {
 // the credentials for it. This service reads them and decides nothing. It
 // reaches that service through the alias made for it, which no other caller
 // may invoke: a connection is made with the identity of the member named
-// here. A deployment without engine data has no such alias, and no way to
-// fetch a private source either.
-const methodologyConnectionService = () => process.env.SOURCE_CONTROL_METHODOLOGY_FUNCTION || '';
+// here.
 const invokeSourceControl = async (input) => {
-  const functionName = methodologyConnectionService();
+  const functionName = process.env.SOURCE_CONTROL_METHODOLOGY_FUNCTION || '';
   if (!functionName) throw new Error('Source-control service is not configured');
   const result = await lambdaClient.send(
     new InvokeCommand({
@@ -926,6 +924,14 @@ const connectNativeMethodology = async ({ projectId, userId, actorName, setting,
       },
     };
   }
+  if (result) {
+    // The service answered and made no connection, for a reason that is no
+    // verdict on a repository. Its code is one of a fixed list.
+    logger.error('methodology connection service answered without a result', {
+      projectId,
+      code: typeof result.code === 'string' ? result.code : null,
+    });
+  }
   return {
     status: 503,
     body: {
@@ -956,11 +962,7 @@ const settleMethodologyConnections = async (projectId, setting) => {
     consistent: true,
   });
   const kept = bindings.filter((binding) => isConnectionOfSetting(setting, binding));
-  if (kept.length < bindings.length && !methodologyConnectionService()) {
-    // Connections from a time with engine data, on a deployment without it:
-    // nothing here can remove them, and nothing can use them either.
-    logger.warn('connections of the methodology stay: no service to remove them', { projectId });
-  } else if (kept.length < bindings.length) {
+  if (kept.length < bindings.length) {
     const pruned = await invokeSourceControl({
       action: 'prune-methodology',
       projectId,

@@ -4550,13 +4550,31 @@ describe('Methodology setting of a space', () => {
     });
 
     it.each([
-      ['fails', 'error'],
-      ['answers without a result', { ok: false, code: 'SOURCE_CONTROL_OPERATION_FAILED' }],
-    ])('saves nothing when the service %s', async (_name, how) => {
+      ['fails', 'error', ['methodology connection service failed', expect.any(Error)]],
+      [
+        'answers without a result',
+        { ok: false, code: 'OPERATION_NOT_ALLOWED' },
+        [
+          'methodology connection service answered without a result',
+          { projectId: expect.any(String), code: 'OPERATION_NOT_ALLOWED' },
+        ],
+      ],
+    ])('saves nothing when the service %s, and logs why', async (_name, how, logged) => {
       const { owner, id } = await newSpace();
       service.current.fail(how);
+      const log = vi.spyOn(
+        (await import('@aws-lambda-powertools/logger')).Logger.prototype,
+        'error',
+      );
+      log.mockImplementation(() => {});
 
-      const res = await save(owner, id, FORK, { extra: { name: 'Renamed' } });
+      let res;
+      try {
+        res = await save(owner, id, FORK, { extra: { name: 'Renamed' } });
+        expect(log.mock.calls).toContainEqual(logged);
+      } finally {
+        log.mockRestore();
+      }
 
       expect(res.statusCode).toBe(503);
       expect(JSON.parse(res.body)).toEqual({
@@ -4565,43 +4583,6 @@ describe('Methodology setting of a space', () => {
       });
       expect(await storedSetting(id)).toBeUndefined();
       expect(JSON.parse((await getSpace(owner, id)).body).name).toBe('Space');
-    });
-
-    describe('on a deployment without the service', () => {
-      // Without engine data there is no alias to ask, and no grant to fetch a
-      // private source with either.
-      beforeEach(() => {
-        delete process.env.SOURCE_CONTROL_METHODOLOGY_FUNCTION;
-      });
-      afterEach(() => {
-        process.env.SOURCE_CONTROL_METHODOLOGY_FUNCTION = SOURCE_CONTROL_FUNCTION;
-      });
-
-      it('saves a setting of public URLs and refuses a repository of a provider', async () => {
-        const { owner, id } = await newSpace();
-
-        const url = await save(owner, id, { repository: 'https://example.com/acme/public' });
-        expect(url.statusCode).toBe(200);
-
-        const res = await save(owner, id, FORK);
-        expect(res.statusCode).toBe(503);
-        expect(JSON.parse(res.body).code).toBe('native_methodology_connection_unavailable');
-        expect((await sourceOf(owner, id)).repository).toBe('https://example.com/acme/public');
-        expect(service.current.calls).toEqual([]);
-      });
-
-      it('saves a setting although the connections of an earlier one cannot be removed', async () => {
-        const { owner, id } = await newSpace();
-        process.env.SOURCE_CONTROL_METHODOLOGY_FUNCTION = SOURCE_CONTROL_FUNCTION;
-        await save(owner, id, FORK);
-        delete process.env.SOURCE_CONTROL_METHODOLOGY_FUNCTION;
-
-        const res = await putSpace(owner, id, { nativeMethodology: null });
-
-        expect(res.statusCode).toBe(200);
-        expect(JSON.parse(res.body).nativeMethodology).toEqual(DEFAULT_METHODOLOGY);
-        expect(keysOf(id)).toEqual(['methodology#github#acme/aidlc-fork']);
-      });
     });
 
     it('fails a save whose removed connection stays, and removes it with the next save', async () => {

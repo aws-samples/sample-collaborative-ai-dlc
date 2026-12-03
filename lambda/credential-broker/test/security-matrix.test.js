@@ -735,6 +735,30 @@ describe('broker source-control methodology credentials', () => {
     },
   );
 
+  // A deployment without engine data signs no grant, and its runtime sends
+  // none: IAM is the boundary there, for this request as for every other. So
+  // such a deployment fetches a private source too, and a save of the setting
+  // makes its connection there as well (D134).
+  it('gives the connection without a grant on a deployment without engine data', async () => {
+    const deps = { ...space(nativeRow()), env: { ...env, ENGINE_DATA_ENABLED: 'false' } };
+    await expect(authorizeCredentialRequest(methodologyRequest, deps)).resolves.toEqual({
+      username: 'test',
+      password: 'inert-test-value',
+    });
+    expect(bindingKeysRead(deps)).toEqual([forkBinding.bindingKey]);
+    expect(resolveBindingCredential).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ requiredAccess: 'read', binding: forkBinding }),
+    );
+    // What the request may reach is checked there as well.
+    const other = { ...space(nativeRow()), env: { ...env, ENGINE_DATA_ENABLED: 'false' } };
+    await expect(
+      authorizeCredentialRequest(
+        { ...methodologyRequest, provider: request.provider, repository: request.repository },
+        other,
+      ),
+    ).rejects.toMatchObject({ code: 'REPOSITORY_NOT_IN_METHODOLOGY' });
+  });
+
   it('does not widen a request without a purpose', async () => {
     const deps = space(nativeRow());
     const { purpose: _purpose, ...withoutPurpose } = methodologyRequest;

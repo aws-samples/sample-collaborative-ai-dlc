@@ -903,8 +903,6 @@ resource "aws_iam_role_policy" "projects_intent_cascade" {
 # `methodology` alias below, and reads the result from the bindings table with
 # the Query granted above.
 resource "aws_iam_role_policy" "projects_methodology_connections" {
-  count = var.enable_engine_data ? 1 : 0
-
   name = "projects-methodology-connections"
   role = aws_iam_role.neptune_artifacts.id
   policy = jsonencode({
@@ -913,7 +911,7 @@ resource "aws_iam_role_policy" "projects_methodology_connections" {
       {
         Effect   = "Allow"
         Action   = ["lambda:InvokeFunction"]
-        Resource = [module.source_control_methodology_alias[0].lambda_alias_arn]
+        Resource = [module.source_control_methodology_alias.lambda_alias_arn]
       },
     ]
   })
@@ -1402,21 +1400,33 @@ module "source_control_runtime_alias" {
 # service that authenticated that member. Only the Projects role may invoke
 # this alias, and the handler serves those actions through it alone. The
 # unqualified function is not enough of a boundary: until
-# enforce_runtime_grants is on, the runtime role may invoke it as well. Like
-# the runtime alias it needs a published version, so it exists with engine
-# data only; without engine data no grant is signed, and no private source of
-# a methodology can be fetched either.
+# enforce_runtime_grants is on, the runtime role may invoke it as well.
+#
+# The alias exists on every deployment. A deployment without engine data
+# fetches a private source of a methodology as well: its credential broker
+# serves the runtime without a grant. The function is published with engine
+# data only, so the alias names `$LATEST`, on every deployment alike.
 module "source_control_methodology_alias" {
-  count = var.enable_engine_data ? 1 : 0
-
   source  = "terraform-aws-modules/lambda/aws//modules/alias"
   version = "~> 8.0"
 
   name             = "methodology"
   function_name    = module.source_control_lambda.lambda_function_name
-  function_version = module.source_control_lambda.lambda_function_version
+  function_version = "$LATEST"
 
   create_async_event_config = false
+}
+
+# The first build of this alias existed with engine data only. A deployment
+# that applied it holds the alias and its grant under the counted address.
+moved {
+  from = module.source_control_methodology_alias[0]
+  to   = module.source_control_methodology_alias
+}
+
+moved {
+  from = aws_iam_role_policy.projects_methodology_connections[0]
+  to   = aws_iam_role_policy.projects_methodology_connections
 }
 
 resource "aws_iam_role_policy" "source_control_runtime_alias" {
@@ -1758,11 +1768,10 @@ module "projects_lambda" {
     # save-time cross-tier collision check.
     MCP_SECRETS_SSM_PREFIX    = "/${var.project_name}/${var.environment}"
     AGENT_SETTINGS_SSM_PREFIX = "/${var.project_name}/${var.environment}"
+    # Connects the repositories of a space's methodology setting on a save.
+    SOURCE_CONTROL_METHODOLOGY_FUNCTION = module.source_control_methodology_alias.lambda_alias_arn
     }, var.enable_mcp_gateway ? {
     GATEWAY_GRANT_RETIREMENT_TABLE = var.gateway_grant_retirement_table_name
-    } : {}, var.enable_engine_data ? {
-    # Connects the repositories of a space's methodology setting on a save.
-    SOURCE_CONTROL_METHODOLOGY_FUNCTION = module.source_control_methodology_alias[0].lambda_alias_arn
   } : {}, local.notification_event_env, local.runtime_mcp_policy_env)
 
   cloudwatch_logs_retention_in_days = var.environment == "prod" ? 30 : 7

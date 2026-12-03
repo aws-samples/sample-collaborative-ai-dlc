@@ -141,5 +141,8 @@ jobs:
       - name: Native workspace storage on the core runtime (mock providers)
         run: terraform test -filter=tests/native-workspace-storage.tftest.hcl
 
+      - name: Methodology connections alias and its grant (mock providers)
+        run: terraform test -filter=tests/methodology-connections.tftest.hcl
+
       - name: Lambda packaging on clean runners (mock AWS)
         run: terraform test -filter=tests/lambda-packaging.tftest.hcl -parallelism=2
