@@ -244,7 +244,7 @@ describe('StageDetail', () => {
         {
           stageInstanceId: 'instance-1',
           model: 'claude-opus-4-6',
-          metrics: { tokensInput: 27, tokensOutput: 2000, tokensCacheRead: 150_000 },
+          metrics: { tokensInput: 150_027, tokensOutput: 2000, tokensCacheRead: 150_000 },
           timestamp: '2026-01-01T00:00:00Z',
         },
       ],
