@@ -193,6 +193,16 @@ resource "aws_iam_role_policy" "ecs_execution_doc_secret" {
   })
 }
 
+# Lets the execution role resolve extra_secrets at task start, for example
+# from another account's Secrets Manager.
+resource "aws_iam_role_policy" "ecs_execution_extra" {
+  count = var.execution_role_policy == "" ? 0 : 1
+
+  name   = "${var.project_name}-yjs-execution-extra-${var.environment}"
+  role   = aws_iam_role.ecs_execution.id
+  policy = var.execution_role_policy
+}
+
 # ECS Task Role
 resource "aws_iam_role" "ecs_task" {
   path                 = var.iam_role_path
@@ -240,6 +250,62 @@ resource "aws_iam_role_policy" "ecs_task" {
   })
 }
 
+# The container's own environment and secrets. extra_environment and
+# extra_secrets add to them and may not reuse their names.
+locals {
+  platform_environment = concat([
+    { name = "STAGE_PERMISSIONS_FUNCTION", value = var.stage_permissions_function_arn },
+    { name = "SPACE_PERMISSIONS_FUNCTION", value = var.space_permissions_function_arn },
+    { name = "ACCESS_TABLE", value = var.access_table_name },
+    {
+      name  = "AWS_SDK_UA_APP_ID"
+      value = var.aws_sdk_ua_app_id
+    },
+    {
+      name  = "COGNITO_USER_POOL_ID"
+      value = var.cognito_user_pool_id
+    },
+    {
+      name  = "COGNITO_CLIENT_ID"
+      value = var.cognito_client_id
+    },
+    {
+      name  = "DOC_TOKEN_ENFORCE"
+      value = var.doc_token_enforce ? "true" : "false"
+    },
+    {
+      name  = "POWERTOOLS_SERVICE_NAME"
+      value = var.powertools_service_name
+    },
+    {
+      name  = "POWERTOOLS_LOG_LEVEL"
+      value = var.powertools_log_level
+    },
+    ], [for name, value in {
+      YJS_CLUSTER_ENABLED          = tostring(var.scaling.cluster_enabled)
+      YJS_DOCUMENTS_TABLE          = var.documents_table_name
+      YJS_MEMBERS_TABLE            = try(aws_dynamodb_table.members[0].name, "")
+      YJS_SNAPSHOTS_BUCKET         = var.snapshots_bucket_name
+      YJS_SERVICE_NAME             = local.metric_service
+      YJS_MEMORY_LIMIT_MIB         = tostring(local.worker_memory)
+      YJS_MAX_CONNECTIONS          = tostring(var.scaling.max_connections)
+      YJS_MAX_DOCUMENTS            = tostring(var.scaling.max_documents)
+      YJS_MAX_DOCUMENT_BYTES       = tostring(var.scaling.max_document_bytes)
+      YJS_MAX_PAYLOAD_BYTES        = tostring(var.scaling.max_document_bytes + 1024)
+      YJS_MAX_TOTAL_DOCUMENT_BYTES = tostring(var.scaling.max_total_document_bytes)
+      YJS_MAX_BUFFERED_BYTES       = tostring(var.scaling.max_buffered_bytes)
+  } : { name = name, value = value }])
+  platform_secrets = [
+    {
+      # Realtime doc-token secret — verifies HMAC scope tokens
+      # on every WebSocket upgrade.
+      name      = "REALTIME_DOC_SECRET"
+      valueFrom = var.realtime_doc_secret_param_arn
+    },
+  ]
+  platform_variable_names = concat(local.platform_environment[*].name, local.platform_secrets[*].name)
+}
+
 # Task Definition
 resource "aws_ecs_task_definition" "yjs_server" {
   skip_destroy             = true
@@ -269,56 +335,12 @@ resource "aws_ecs_task_definition" "yjs_server" {
       containerPort = 1234
       protocol      = "tcp"
     }]
-    environment = concat([
-      { name = "STAGE_PERMISSIONS_FUNCTION", value = var.stage_permissions_function_arn },
-      { name = "SPACE_PERMISSIONS_FUNCTION", value = var.space_permissions_function_arn },
-      { name = "ACCESS_TABLE", value = var.access_table_name },
-      {
-        name  = "AWS_SDK_UA_APP_ID"
-        value = var.aws_sdk_ua_app_id
-      },
-      {
-        name  = "COGNITO_USER_POOL_ID"
-        value = var.cognito_user_pool_id
-      },
-      {
-        name  = "COGNITO_CLIENT_ID"
-        value = var.cognito_client_id
-      },
-      {
-        name  = "DOC_TOKEN_ENFORCE"
-        value = var.doc_token_enforce ? "true" : "false"
-      },
-      {
-        name  = "POWERTOOLS_SERVICE_NAME"
-        value = var.powertools_service_name
-      },
-      {
-        name  = "POWERTOOLS_LOG_LEVEL"
-        value = var.powertools_log_level
-      },
-      ], [for name, value in {
-        YJS_CLUSTER_ENABLED          = tostring(var.scaling.cluster_enabled)
-        YJS_DOCUMENTS_TABLE          = var.documents_table_name
-        YJS_MEMBERS_TABLE            = try(aws_dynamodb_table.members[0].name, "")
-        YJS_SNAPSHOTS_BUCKET         = var.snapshots_bucket_name
-        YJS_SERVICE_NAME             = local.metric_service
-        YJS_MEMORY_LIMIT_MIB         = tostring(local.worker_memory)
-        YJS_MAX_CONNECTIONS          = tostring(var.scaling.max_connections)
-        YJS_MAX_DOCUMENTS            = tostring(var.scaling.max_documents)
-        YJS_MAX_DOCUMENT_BYTES       = tostring(var.scaling.max_document_bytes)
-        YJS_MAX_PAYLOAD_BYTES        = tostring(var.scaling.max_document_bytes + 1024)
-        YJS_MAX_TOTAL_DOCUMENT_BYTES = tostring(var.scaling.max_total_document_bytes)
-        YJS_MAX_BUFFERED_BYTES       = tostring(var.scaling.max_buffered_bytes)
-    } : { name = name, value = value }])
-    secrets = [
-      {
-        # Realtime doc-token secret — verifies HMAC scope tokens
-        # on every WebSocket upgrade.
-        name      = "REALTIME_DOC_SECRET"
-        valueFrom = var.realtime_doc_secret_param_arn
-      },
-    ]
+    environment = concat(local.platform_environment, [
+      for name, value in var.extra_environment : { name = name, value = value }
+    ])
+    secrets = concat(local.platform_secrets, [
+      for name, value_from in var.extra_secrets : { name = name, valueFrom = value_from }
+    ])
     logConfiguration = {
       logDriver = "awslogs"
       options = {
@@ -334,6 +356,13 @@ resource "aws_ecs_task_definition" "yjs_server" {
     precondition {
       condition     = try(contains(local.valid_memory[tostring(local.worker_cpu)], local.worker_memory), false)
       error_message = "Choose a supported Fargate CPU/memory pair (256–4096 CPU units)."
+    }
+    precondition {
+      condition = length(setintersection(
+        toset(local.platform_variable_names),
+        setunion(keys(var.extra_environment), keys(var.extra_secrets)),
+      )) == 0
+      error_message = "extra_environment and extra_secrets can't set a variable the platform sets: ${join(", ", local.platform_variable_names)}."
     }
   }
 }
@@ -503,6 +532,7 @@ resource "aws_ecs_service" "yjs_server" {
     aws_lb_listener.yjs_server,
     aws_iam_role_policy.cluster,
     aws_iam_role_policy.ecs_execution_doc_secret,
+    aws_iam_role_policy.ecs_execution_extra,
     aws_iam_role_policy_attachment.ecs_execution,
   ]
 }

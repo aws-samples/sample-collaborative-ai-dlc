@@ -210,3 +210,37 @@ variable "access_table_arn" {
   description = "Canonical space membership table ARN; Yjs needs GetItem only"
   type        = string
 }
+
+variable "extra_environment" {
+  description = "Additional environment variables for the Yjs container, for example to configure a monitoring agent baked into the image. Names the platform sets are rejected."
+  type        = map(string)
+  default     = {}
+  validation {
+    condition     = alltrue([for name in keys(var.extra_environment) : can(regex("^[A-Za-z_][A-Za-z0-9_]*$", name))])
+    error_message = "extra_environment names must be valid environment variable names."
+  }
+}
+
+variable "extra_secrets" {
+  description = "Additional secrets for the Yjs container: variable name to the ECS valueFrom (a Secrets Manager secret or SSM parameter ARN, optionally with a JSON key such as <secret-arn>:<key>::). Grant the execution role access with execution_role_policy. Names the platform sets are rejected."
+  type        = map(string)
+  default     = {}
+  validation {
+    condition     = alltrue([for name in keys(var.extra_secrets) : can(regex("^[A-Za-z_][A-Za-z0-9_]*$", name))])
+    error_message = "extra_secrets names must be valid environment variable names."
+  }
+  validation {
+    condition     = alltrue([for value_from in values(var.extra_secrets) : can(regex("^arn:[^:]+:(secretsmanager|ssm):", value_from))])
+    error_message = "extra_secrets values must be Secrets Manager secret or SSM parameter ARNs."
+  }
+}
+
+variable "execution_role_policy" {
+  description = "Optional IAM policy document (JSON) added to the Yjs task execution role, so it can resolve extra_secrets. Empty adds none."
+  type        = string
+  default     = ""
+  validation {
+    condition     = var.execution_role_policy == "" || can(jsondecode(var.execution_role_policy))
+    error_message = "execution_role_policy must be a JSON policy document or empty."
+  }
+}

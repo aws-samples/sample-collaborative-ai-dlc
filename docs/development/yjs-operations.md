@@ -47,6 +47,37 @@ Encoded document size is smaller than runtime memory use. Workers also reject
 loads and updates above 85% of their configured memory capacity. Measure your
 workload before raising limits.
 
+### Extra container settings
+
+`yjs_extra_environment` and `yjs_extra_secrets` add environment variables and
+secrets to the yjs-server container, for example to configure a monitoring
+agent baked into a derived image. Secrets are ECS `valueFrom` references
+(Secrets Manager or SSM parameter ARNs, optionally `<secret-arn>:<json-key>::`)
+that the task execution role resolves at task start, so grant it access with
+`yjs_execution_role_policy`:
+
+```hcl
+yjs_extra_environment = { AGENT_SERVICE_NAME = "collaboration" }
+yjs_extra_secrets = {
+  AGENT_TOKEN = "arn:aws:secretsmanager:REGION:ACCOUNT:secret:agent/config-AbCdEf:token::"
+}
+yjs_execution_role_policy = <<-EOT
+  {
+    "Version": "2012-10-17",
+    "Statement": [{
+      "Effect": "Allow",
+      "Action": "secretsmanager:GetSecretValue",
+      "Resource": "arn:aws:secretsmanager:REGION:ACCOUNT:secret:agent/*"
+    }]
+  }
+EOT
+```
+
+For a secret in another account, the policy also needs `kms:Decrypt` on its
+key, and the secret and key policies must allow this account. A name the
+platform already sets is rejected. All three default to empty, which leaves
+the container unchanged.
+
 ## Current space permissions
 
 Owners and Members can edit; Viewers can read. The projects Lambda checks access
