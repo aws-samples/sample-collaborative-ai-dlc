@@ -27,6 +27,14 @@ import {
 //       checkouts, attachments) and completes the orchestrator's durable
 //       callback with {ok, reason, detail}. What belongs to the intent is read
 //       from its execution row, not from the payload.
+//   { "command": "native-turn-start", projectId, intentId, executionId, callbackId,
+//     turn: { kind: "start" | "answer" | "continue" | "resume", reply? } }
+//     → accepts in ms; a background job runs the intent's coding CLI in its
+//       workspace (once, or again where the conversation was lost) and
+//       completes the durable callback with how the turn
+//       ended: {ok, result: "waiting" | "continue" | "done" | "needs-attention",
+//       message, ...} or {ok: false, result: "failed", reason, detail}. Only an
+//       "answer" brings something, the reply of a member.
 //   { "command": "run-stage", ...runStage args }
 //   { "command": "run-stage-start", ...runStage args, stageCallbackId }
 //     → accepts in ms, runs the stage as a background job, completes the
@@ -378,6 +386,7 @@ const main = async () => {
   const { createRunStageStart } = await import('./commands/run-stage-start.js');
   const { createInitWsStart } = await import('./commands/init-ws-start.js');
   const { createNativePrepareStart, nativePrepare } = await import('./commands/native-prepare.js');
+  const { createNativeTurnStart, nativeTurn } = await import('./commands/native-turn.js');
   const { createDiscussionAssistStart } = await import('./commands/discussion-assist-start.js');
   const { createComposePlanStart } = await import('./commands/compose-plan-start.js');
   const { createQuorumEditPlanStart } = await import('./commands/quorum-edit-plan-start.js');
@@ -537,7 +546,9 @@ const main = async () => {
   // The workspace of a native intent. Its directory is on the workspace
   // storage and follows from the invocation's intent, where every platform
   // command works in the one `workspaceDir` of its session.
-  const nativePrepareJobs = new Map();
+  // Prepare and a turn of one execution share a reservation, so neither runs
+  // beside the other in this session; each remembers its own finished jobs.
+  const nativeJobs = new Map();
   const nativePrepareCompletedJobs = new Map();
   handlers.nativePrepareStart = (p) =>
     createNativePrepareStart({
@@ -545,8 +556,27 @@ const main = async () => {
       sendCallbackSuccess: sendStageCallbackSuccess,
       sendCallbackHeartbeat: sendStageCallbackHeartbeat,
       busy,
-      activeJobs: nativePrepareJobs,
+      activeJobs: nativeJobs,
       completedJobs: nativePrepareCompletedJobs,
+    })(p);
+  // One turn of a native intent's coding CLI, with the invocation's agent
+  // credentials and sandbox policy, as a stage run has them.
+  const nativeTurnCompletedJobs = new Map();
+  handlers.nativeTurnStart = (p, context) =>
+    createNativeTurnStart({
+      nativeTurn: (q) =>
+        nativeTurn(q, {
+          store,
+          env: context.env,
+          availableClis: context.availableClis,
+          missingCredentialBindings: context.missingCredentialBindings,
+          broadcast,
+        }),
+      sendCallbackSuccess: sendStageCallbackSuccess,
+      sendCallbackHeartbeat: sendStageCallbackHeartbeat,
+      busy,
+      activeJobs: nativeJobs,
+      completedJobs: nativeTurnCompletedJobs,
     })(p);
   const discussionJobs = new Map();
   handlers.discussionAssistStart = (p, context) =>

@@ -1,4 +1,7 @@
 {
   "singleQuote": true,
-  "ignorePatterns": ["lambda/agentcore/test/fixtures/aidlc-sensor-*.ts"]
+  "ignorePatterns": [
+    "lambda/agentcore/test/fixtures/aidlc-sensor-*.ts",
+    "lambda/agentcore/test/fixtures/aidlc-records/**"
+  ]
 }
