@@ -4040,7 +4040,10 @@ describe('POST /recompose — in-flight reshape', () => {
       expect(res.statusCode).toBe(202);
     });
 
-    it('lets a run with stage skipping enabled drop a required stage', async () => {
+    // Intended: with skipping on, recompose edits the grid like creation does
+    // (v2-execution-plan validateComposedGrid). The gate-time delta still refuses
+    // the same stage (v2-orchestrator/test/stage-skip.test.js).
+    it('lets a run with stage skipping enabled drop a required stage, as the grid at creation can', async () => {
       const { sub, projectId, intent } = await park({ stageSkipping: 'enabled' });
       expect(
         (await recomposeReq(sub, projectId, intent.id, { composedGrid: dropBuild })).statusCode,

@@ -6550,8 +6550,11 @@ const handleRecomposeIntent = async ({ event, body, projectId, intentId, g, resp
   // Mid-run stage skipping is the run's snapshotted policy (shared/stage-skip.js):
   // with it off, the grid may not drop a stage the methodology requires. A run
   // without the snapshot (created before the setting) counts as off, like the
-  // other skip routes. Checked after the stage decisions, so a member who may
-  // not decide the reshaped stages gets the 403 rather than the policy 400.
+  // other skip routes. With it on, the grid may drop a required stage, as the
+  // composed grid at creation can (validateComposedGrid only keeps
+  // initialization); the gate-time skips stay CONDITIONAL-only either way.
+  // Checked after the stage decisions, so a member who may not decide the
+  // reshaped stages gets the 403 rather than the policy 400.
   if (meta.stageSkipping !== 'enabled') {
     const dropped = currentPlanResult.plan.stages.filter(
       (stage) => !newPlanIds.has(stage.stageId) && stageSkipBlockReason(stage) !== null,
