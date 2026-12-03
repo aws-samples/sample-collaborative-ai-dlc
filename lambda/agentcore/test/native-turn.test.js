@@ -322,6 +322,53 @@ describe('a turn of a native intent', () => {
     );
   });
 
+  it('answers only once the output of the run is stored, however slow the store is', async () => {
+    const slow = {
+      ...store,
+      appendOutput: async (output) => {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        return store.appendOutput(output);
+      },
+    };
+    const run = printing([textOf('The last thing the CLI says.'), resultOf()]);
+    const answer = await turnWith({}, { run, adapter: () => asking(), store: slow });
+    expect(answer).toMatchObject({ ok: true });
+    // The answer of a turn ends its job: what is not stored by then is lost.
+    expect(outputs.map(({ content }) => content)).toEqual(['The last thing the CLI says.']);
+    expect(broadcast).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'agent.output', seq: 1 }),
+    );
+  });
+
+  it('does not fail a turn for output the store did not take, and stores what comes after it', async () => {
+    let refused = 0;
+    const failing = {
+      ...store,
+      appendOutput: async (output) => {
+        if (output.content === 'The first thing the CLI says.') {
+          refused += 1;
+          throw storeError();
+        }
+        return store.appendOutput(output);
+      },
+    };
+    const run = printing([
+      textOf('The first thing the CLI says.'),
+      textOf('The last thing the CLI says.'),
+      resultOf(),
+    ]);
+    const answer = await turnWith({}, { run, adapter: () => asking(), store: failing });
+    // As for a stage: the output is shown while the CLI runs, and is no result.
+    expect(answer).toEqual({
+      ok: true,
+      methodology: 'fixture',
+      result: 'waiting',
+      message: 'the result of the run',
+    });
+    expect(refused).toBe(1);
+    expect(outputs.map(({ content }) => content)).toEqual(['The last thing the CLI says.']);
+  });
+
   it('caps the message and takes terminal controls out of it', async () => {
     claude = await scriptedClaude([waits(`\u001b[31mred\u001b[0m ${'x'.repeat(40_000)}`)]);
     const { message } = await turnWith();
