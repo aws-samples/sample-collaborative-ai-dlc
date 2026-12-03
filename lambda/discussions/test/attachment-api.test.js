@@ -90,6 +90,101 @@ const readyFile = () => ({
 const fileRef = { kind: 'file', attachmentId, versionId: 'committed-v1' };
 const scope = { kind: 'intent', projectId: 'p1', rootId: 'i1' };
 
+describe('draft upload API', () => {
+  const draftId = '22222222-2222-4222-8222-222222222222';
+  const id = `${draftId}.${attachmentId}`;
+  const storageScope = { projectId: 'p1', intentId: 'i1', discussionId: 'd1' };
+  const request = (suffix = '', httpMethod = 'POST') =>
+    event(suffix, {
+      httpMethod,
+      body: JSON.stringify({ ...file, attachmentId: id }),
+      pathParameters: { ...event().pathParameters, ...(suffix ? { attachmentId: id } : {}) },
+    });
+  const storeRows = () => {
+    const key = (row) => `${row.pk}|${row.sk}`;
+    const rows = new Map([['EXEC#i1|META', { projectId: 'p1', intentId: 'i1' }]]);
+    vi.mocked(ddb.send).mockImplementation(async (command) => {
+      const input = command.input;
+      if (command.constructor.name === 'GetCommand') {
+        return { Item: structuredClone(rows.get(key(input.Key))) };
+      }
+      expect(command.constructor.name).toBe('TransactWriteCommand');
+      for (const { Put } of input.TransactItems) {
+        if (!Put) continue;
+        const previous = rows.get(key(Put.Item));
+        if (Put.ConditionExpression === 'attribute_not_exists(pk)') {
+          expect(previous).toBeUndefined();
+        } else {
+          expect(previous.revision).toBe(Put.ExpressionAttributeValues[':revision']);
+        }
+      }
+      for (const { Put } of input.TransactItems) {
+        if (Put) rows.set(key(Put.Item), structuredClone(Put.Item));
+      }
+      return {};
+    });
+    vi.mocked(s3.send).mockImplementation(async (command) => {
+      if (command.constructor.name === 'HeadObjectCommand') {
+        return { ContentLength: 10, ContentType: 'application/pdf', VersionId: 'source' };
+      }
+      if (command.constructor.name === 'CopyObjectCommand') return { VersionId: 'committed' };
+      return {};
+    });
+    return rows;
+  };
+
+  it('reserves and commits in a draft, then finds the same file after sending', async () => {
+    const rows = storeRows();
+    expect((await handler(request())).statusCode).toBe(200);
+    expect(rows.get(`EXEC#i1|DISCUSSION_DRAFT#d1#${draftId}`).files).toHaveLength(1);
+    expect(rows.get('EXEC#i1|DISCUSSION_ATTACHMENTS#d1').files).toEqual([]);
+    const committed = await handler(request('/{attachmentId}/commit'));
+    expect(committed.statusCode).toBe(200);
+    const reference = JSON.parse(committed.body);
+    expect(reference).toMatchObject({ attachmentId: id, versionId: 'committed' });
+    expect(await resolveMessageAttachments(scope, 'd1', [reference])).toEqual([reference]);
+    await attachmentStore.claim(storageScope, {
+      messageId: 'message',
+      authorId: 'u1',
+      payloadHash: 'hash',
+      attachments: [reference],
+    });
+    expect((await handler(request('/{attachmentId}/commit'))).statusCode).toBe(200);
+    expect(await resolveMessageAttachments(scope, 'd1', [reference])).toEqual([reference]);
+    expect((await handler(request('/{attachmentId}', 'DELETE'))).statusCode).toBe(409);
+    expect(rows.get(`EXEC#i1|DISCUSSION_DRAFT#d1#${draftId}`).files).toEqual([]);
+  });
+
+  it('cleans an abandoned draft through the sweep without deleting a sent file', async () => {
+    const rows = storeRows();
+    await handler(request());
+    await handler(request('/{attachmentId}/commit'));
+    const draft = rows.get(`EXEC#i1|DISCUSSION_DRAFT#d1#${draftId}`);
+    draft.files[0].abandonedAt = Date.now() - 1;
+    const sent = { ...readyFile(), references: 1, published: true };
+    rows.get('EXEC#i1|DISCUSSION_ATTACHMENTS#d1').files.push(sent);
+    vi.spyOn(attachmentStore, 'due').mockResolvedValue({ records: [structuredClone(draft)] });
+    await cleanupAbandonedDiscussionAttachments();
+    expect(rows.get(`EXEC#i1|DISCUSSION_DRAFT#d1#${draftId}`).files).toEqual([]);
+    expect(rows.get('EXEC#i1|DISCUSSION_ATTACHMENTS#d1').files).toEqual([sent]);
+    const prefixes = vi
+      .mocked(s3.send)
+      .mock.calls.flatMap(([command]) => (command.input.Prefix ? [command.input.Prefix] : []));
+    expect(prefixes).toEqual([
+      `discussion-attachments/staging/i1/d1/${id}.pdf`,
+      `discussion-attachments/committed/i1/d1/${id}.pdf`,
+    ]);
+  });
+
+  it('removes an unsent file from its draft through the existing delete endpoint', async () => {
+    const rows = storeRows();
+    await handler(request());
+    await handler(request('/{attachmentId}/commit'));
+    expect((await handler(request('/{attachmentId}', 'DELETE'))).statusCode).toBe(200);
+    expect(rows.get(`EXEC#i1|DISCUSSION_DRAFT#d1#${draftId}`).files).toEqual([]);
+  });
+});
+
 describe('redaction attachment cleanup', () => {
   const storageScope = { projectId: 'p1', intentId: 'i1', discussionId: 'd1' };
   const messageId = 'dm-redact-file';
@@ -270,6 +365,7 @@ describe('message attachment references', () => {
     { ...fileRef, attachmentId: undefined },
     { ...fileRef, attachmentId: '' },
     { ...fileRef, attachmentId: 123 },
+    { ...fileRef, attachmentId: { toString: null } },
     { ...fileRef, attachmentId: 'a'.repeat(513) },
   ])('rejects malformed or unpinned references %#', async (reference) => {
     await expect(resolveMessageAttachments(scope, 'd1', [reference])).rejects.toMatchObject({

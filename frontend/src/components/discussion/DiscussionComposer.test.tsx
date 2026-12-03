@@ -37,6 +37,67 @@ beforeEach(() => {
 });
 
 describe('discussion composer files', () => {
+  it('groups files by draft and starts independent drafts in other tabs and after sending', async () => {
+    vi.mocked(uploadDiscussionFile).mockImplementation(
+      async (_scope, _discussionId, attachmentId, file) => ({
+        ...attachment,
+        attachmentId,
+        filename: file.name,
+      }),
+    );
+    const user = userEvent.setup();
+    const first = render(<DiscussionComposer {...props()} />);
+    const second = render(<DiscussionComposer {...props()} />);
+    await user.upload(within(first.container).getByLabelText('Choose discussion documents'), [
+      new File(['one'], 'one.pdf', { type: 'application/pdf' }),
+      new File(['two'], 'two.pdf', { type: 'application/pdf' }),
+    ]);
+    await user.upload(
+      within(second.container).getByLabelText('Choose discussion documents'),
+      new File(['three'], 'three.pdf', { type: 'application/pdf' }),
+    );
+    await waitFor(() => expect(uploadDiscussionFile).toHaveBeenCalledTimes(3));
+    const ids = vi.mocked(uploadDiscussionFile).mock.calls.map((call) => call[2]);
+    const draft = (id: string) => id.split('.')[0];
+    expect(ids[0]).toMatch(/^[a-f0-9-]{36}\.[a-f0-9-]{36}$/);
+    expect(draft(ids[0])).toBe(draft(ids[1]));
+    expect(draft(ids[0])).not.toBe(draft(ids[2]));
+    await waitFor(() =>
+      expect(within(first.container).getByRole('button', { name: 'Send message' })).toBeEnabled(),
+    );
+    await user.click(within(first.container).getByRole('button', { name: 'Send message' }));
+    await user.upload(
+      within(first.container).getByLabelText('Choose discussion documents'),
+      new File(['next'], 'next.pdf', { type: 'application/pdf' }),
+    );
+    await waitFor(() => expect(uploadDiscussionFile).toHaveBeenCalledTimes(4));
+    expect(draft(vi.mocked(uploadDiscussionFile).mock.calls[3][2])).not.toBe(draft(ids[0]));
+    expect(within(second.container).getByLabelText('Attachment three.pdf')).toBeInTheDocument();
+  });
+
+  it('starts a fresh draft when reopened even if deleting the old uploads failed', async () => {
+    vi.mocked(uploadDiscussionFile).mockResolvedValue(attachment);
+    vi.mocked(discussionsService.removeAttachment).mockRejectedValue(new Error('Offline'));
+    const user = userEvent.setup();
+    const first = render(<DiscussionComposer {...props()} />);
+    await user.upload(
+      within(first.container).getByLabelText('Choose discussion documents'),
+      new File(['old'], 'old.pdf', { type: 'application/pdf' }),
+    );
+    await waitFor(() =>
+      expect(within(first.container).getByRole('button', { name: 'Send message' })).toBeEnabled(),
+    );
+    const firstDraft = vi.mocked(uploadDiscussionFile).mock.calls[0][2].split('.')[0];
+    first.unmount();
+    const reopened = render(<DiscussionComposer {...props()} />);
+    await user.upload(
+      within(reopened.container).getByLabelText('Choose discussion documents'),
+      new File(['new'], 'new.pdf', { type: 'application/pdf' }),
+    );
+    await waitFor(() => expect(uploadDiscussionFile).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(uploadDiscussionFile).mock.calls[1][2].split('.')[0]).not.toBe(firstDraft);
+  });
+
   it('supports tabbing from the attachment control to typing and sending', async () => {
     const input = props();
     const view = render(<DiscussionComposer {...input} />);

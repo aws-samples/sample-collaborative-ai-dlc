@@ -350,13 +350,14 @@ graph LR
 | `COMPOSE#<composeId>`                         | Compose request    | Adaptive-workflow proposal and its validation result.                                            |
 | `DELIVERY#<runId>`                            | Final delivery     | Per-repository publication results, captured branch identity, and fenced retry attempt metadata. |
 | `TRACKERSYNC`                                 | Tracker sync       | Current external-tracker synchronization state and next check.                                   |
-| `DISCUSSION_ATTACHMENTS#<discussionId>`       | Discussion files   | Upload reservations, committed object versions, quota usage and reference counts for a thread.   |
+| `DISCUSSION_ATTACHMENTS#<discussionId>`       | Discussion files   | Sent files, legacy upload reservations, quota usage and reference counts for a thread.           |
+| `DISCUSSION_DRAFT#<discussionId>#<draftId>`   | Discussion draft   | One draft's upload reservations and committed object versions, limited to 20 files / 10 MiB.     |
 | `DISCUSSION_FILES#<discussionId>#<messageId>` | Message file claim | Atomic file-reference ownership and recovery of an interrupted message append.                   |
 
 Discussion attachment writes share this table so reserving or claiming a file
 can check the intent in the same transaction. IAM cannot restrict writes by
 sort-key prefix, so the discussions Lambda has table-wide `PutItem` permission.
-The attachment store selects only `DISCUSSION_ATTACHMENTS#` and `DISCUSSION_FILES#`
+The attachment store selects only `DISCUSSION_ATTACHMENTS#`, `DISCUSSION_DRAFT#` and `DISCUSSION_FILES#`
 keys and checks the intent's space and deletion state before changing files.
 This is an application check, not an IAM boundary against a compromised Lambda.
 Its cleanup query is restricted to the `DISCUSSION_ATTACHMENTS` partition of GSI3.
@@ -366,10 +367,20 @@ intent's execution inputs. A file claim and its reference-count changes are
 written together, conditional on the intent still accepting discussion uploads.
 Message text and immutable attachment references persist in Neptune.
 The file's `published` marker distinguishes a successful append from an
-interrupted claim. Unsent drafts stay in their browser tab; abandoned uploads
-expire after 24 hours. Quota checks count shared files plus the caller's unsent
-files, excluding removed files. Claiming files also checks the shared limit in
-the same transaction, so simultaneous sends cannot exceed it.
+interrupted claim. New attachment IDs use `<draft UUID>.<file UUID>` so upload
+retries and removals can find the draft without a list endpoint. Each draft belongs
+to one uploader and has its own limit, independent of the person's other tabs and
+the discussion's sent files. Sending moves files from draft records to the
+discussion record and checks the shared limit in the same transaction, so
+simultaneous sends cannot exceed it. Plain UUIDs from older clients still use the
+existing discussion record. Deploy the discussions Lambda before the updated
+frontend: older Lambda versions reject the new two-part file IDs.
+
+Unsent drafts stay in their browser tab. Refreshing starts a fresh draft;
+abandoned uploads do not consume its allowance and are cleaned up after 24 hours.
+Only empty draft records receive a DynamoDB TTL, using the table's existing
+`agentAuthTtl` field; nonempty ones keep their cleanup schedule until their S3
+objects have been removed.
 Redaction first queues a `redacting` claim, then purges the message in Neptune,
 and finally releases its file references. The cleanup sweep reconciles interrupted
 redactions against Neptune and checks the claim revision before changing it.

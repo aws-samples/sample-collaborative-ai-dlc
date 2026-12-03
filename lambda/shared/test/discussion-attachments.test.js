@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createDiscussionAttachmentStore } from '../discussion-attachments.js';
 import { payloadHashOf } from '../../discussions/mappers.js';
 
@@ -71,6 +71,7 @@ const fixture = () => {
     });
   return {
     store,
+    ddb,
     scope,
     reserve,
     rows,
@@ -80,6 +81,177 @@ const fixture = () => {
   };
 };
 const reference = { kind: 'file', attachmentId: 'a1', versionId: 'v1' };
+
+describe('discussion draft quotas', () => {
+  const fileId = (draftId) => `${draftId}.${randomUUID()}`;
+  const ready = async (f, attachmentId, size = 1, author = 'u1') => {
+    await f.reserve(attachmentId, size, author);
+    await f.store.commit(f.scope, attachmentId, { s3VersionId: 'v1' });
+    return { kind: 'file', attachmentId, versionId: 'v1' };
+  };
+  const send = (f, messageId, attachments, authorId = 'u1') =>
+    f.store.claim(f.scope, {
+      messageId,
+      authorId,
+      payloadHash: messageId,
+      attachments,
+    });
+
+  it('lets the same person start a new full draft after refresh without cleaning up the old one', async () => {
+    const f = fixture();
+    const abandonedDraft = randomUUID();
+    const currentDraft = randomUUID();
+    const abandoned = [
+      await ready(f, fileId(abandonedDraft), 5 * 1024 * 1024),
+      await ready(f, fileId(abandonedDraft), 5 * 1024 * 1024),
+    ];
+    const current = [
+      await ready(f, fileId(currentDraft), 5 * 1024 * 1024),
+      await ready(f, fileId(currentDraft), 5 * 1024 * 1024),
+    ];
+    expect((await f.store.read('i1', 'd1')).files).toEqual([]);
+    expect((await f.store.read('i1', 'd1', abandonedDraft)).files).toHaveLength(2);
+    expect((await f.store.read('i1', 'd1', currentDraft)).files).toHaveLength(2);
+    // Refresh, or a send which never reached the server, leaves the old draft
+    // alone. Only the files in the message now being sent use the shared limit.
+    await send(f, 'current-message', current);
+    expect((await f.store.read('i1', 'd1')).files.map((file) => file.attachmentId)).toEqual(
+      current.map((file) => file.attachmentId),
+    );
+    expect(
+      (await f.store.read('i1', 'd1', abandonedDraft)).files.map((file) => file.attachmentId),
+    ).toEqual(abandoned.map((file) => file.attachmentId));
+  });
+
+  it.each([
+    { count: 20, size: 1 },
+    { count: 2, size: 5 * 1024 * 1024 },
+  ])('enforces $count files of $size bytes within each draft', async ({ count, size }) => {
+    const f = fixture();
+    for (const draft of [randomUUID(), randomUUID(), randomUUID()]) {
+      for (let i = 0; i < count; i++) await f.reserve(fileId(draft), size);
+      await expect(f.reserve(fileId(draft))).rejects.toMatchObject({ status: 400 });
+    }
+    expect((await f.store.read('i1', 'd1')).files).toEqual([]);
+  });
+
+  it('keeps uploads bounded per draft even when the person has many abandoned drafts', async () => {
+    const f = fixture();
+    for (let i = 0; i < 30; i++) {
+      const draft = randomUUID();
+      await f.reserve(fileId(draft), 5 * 1024 * 1024);
+      await f.reserve(fileId(draft), 5 * 1024 * 1024);
+    }
+    const drafts = [...f.rows.values()].filter((row) => row.draftId);
+    expect(drafts).toHaveLength(30);
+    expect(drafts.every((row) => row.files.length === 2 && row.agentAuthTtl === undefined)).toBe(
+      true,
+    );
+    expect((await f.store.read('i1', 'd1')).files).toEqual([]);
+  });
+
+  it('refuses uploads into another person’s draft', async () => {
+    const f = fixture();
+    const draft = randomUUID();
+    await f.reserve(fileId(draft));
+    await expect(f.reserve(fileId(draft), 1, 'u2')).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('keeps the shared quota atomic when two drafts are sent concurrently', async () => {
+    const f = fixture();
+    const firstDraft = randomUUID();
+    const secondDraft = randomUUID();
+    const first = [
+      await ready(f, fileId(firstDraft), 5 * 1024 * 1024),
+      await ready(f, fileId(firstDraft), 5 * 1024 * 1024),
+    ];
+    const second = [
+      await ready(f, fileId(secondDraft), 5 * 1024 * 1024),
+      await ready(f, fileId(secondDraft), 5 * 1024 * 1024),
+    ];
+    const results = await Promise.allSettled([send(f, 'first', first), send(f, 'second', second)]);
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+    expect(results.find((result) => result.status === 'rejected').reason.status).toBe(400);
+    expect((await f.store.read('i1', 'd1')).files.reduce((sum, file) => sum + file.size, 0)).toBe(
+      10 * 1024 * 1024,
+    );
+    const draftRecords = await Promise.all(
+      [firstDraft, secondDraft].map((draft) => f.store.read('i1', 'd1', draft)),
+    );
+    expect(draftRecords.map((row) => row.files.length).toSorted()).toEqual([0, 2]);
+    expect(draftRecords.find((row) => !row.files.length).agentAuthTtl).toBeGreaterThan(0);
+    expect(draftRecords.find((row) => row.files.length).agentAuthTtl).toBeUndefined();
+  });
+
+  it('does not recreate a sent file in its draft on late upload retries or cleanup', async () => {
+    const f = fixture();
+    const draft = randomUUID();
+    const id = fileId(draft);
+    const ref = await ready(f, id);
+    await send(f, 'message', [ref]);
+    await f.reserve(id);
+    await f.store.commit(f.scope, id, { s3VersionId: 'other-copy' });
+    await send(f, 'message', [ref]);
+    await expect(f.store.remove(f.scope, id, 'u1')).rejects.toMatchObject({ status: 409 });
+    f.advance();
+    await f.store.expire(f.scope, id);
+    await f.store.forget(f.scope, id);
+    expect((await f.store.read('i1', 'd1', draft)).files).toEqual([]);
+    expect((await f.store.read('i1', 'd1')).files).toMatchObject([
+      { attachmentId: id, references: 1, status: 'ready', s3VersionId: 'v1' },
+    ]);
+  });
+
+  it('finds a file promoted while an upload retry reads its draft and discussion', async () => {
+    const f = fixture();
+    const draft = randomUUID();
+    const id = fileId(draft);
+    const ref = await ready(f, id);
+    const originalSend = f.ddb.send;
+    let promote = true;
+    vi.spyOn(f.ddb, 'send').mockImplementation(async (command) => {
+      const result = await originalSend(command);
+      if (
+        promote &&
+        command.constructor.name === 'GetCommand' &&
+        command.input.Key.sk === 'DISCUSSION_ATTACHMENTS#d1'
+      ) {
+        promote = false;
+        await send(f, 'message', [ref]);
+      }
+      return result;
+    });
+    await expect(f.store.commit(f.scope, id, { s3VersionId: 'retry-copy' })).resolves.toMatchObject(
+      { s3VersionId: 'v1' },
+    );
+    expect((await f.store.read('i1', 'd1', draft)).files).toEqual([]);
+    expect((await f.store.read('i1', 'd1')).files).toMatchObject([
+      { attachmentId: id, references: 1, s3VersionId: 'v1' },
+    ]);
+  });
+
+  it('expires abandoned draft files without changing files in other drafts or messages', async () => {
+    const f = fixture();
+    const abandonedDraft = randomUUID();
+    const abandonedId = fileId(abandonedDraft);
+    await ready(f, abandonedId);
+    const otherDraft = randomUUID();
+    const otherId = fileId(otherDraft);
+    await ready(f, otherId);
+    const sent = await ready(f, fileId(randomUUID()));
+    await send(f, 'message', [sent]);
+    f.advance();
+    await f.store.expire(f.scope, abandonedId);
+    await f.store.forget(f.scope, abandonedId);
+    expect((await f.store.read('i1', 'd1', abandonedDraft)).files).toEqual([]);
+    expect((await f.store.read('i1', 'd1', otherDraft)).files).toMatchObject([
+      { attachmentId: otherId, status: 'ready' },
+    ]);
+    expect((await f.store.read('i1', 'd1')).files).toMatchObject([
+      { attachmentId: sent.attachmentId, references: 1, status: 'ready' },
+    ]);
+  });
+});
 
 describe('discussion file ownership', () => {
   it('passes the cleanup cursor through without changing the sweep cutoff', async () => {

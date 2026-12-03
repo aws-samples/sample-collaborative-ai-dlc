@@ -53,6 +53,7 @@ export function DiscussionComposer({ scope, discussionId, onSend, ...inputProps 
   const imageInput = useRef<HTMLInputElement>(null);
   const controllers = useRef(new Map<string, AbortController>());
   const unsentUploads = useRef(new Set<string>());
+  const [draftId, setDraftId] = useState(() => crypto.randomUUID());
   const uploadQueue = useRef(Promise.resolve());
   const alive = useRef(true);
   useEffect(() => {
@@ -127,11 +128,11 @@ export function DiscussionComposer({ scope, discussionId, onSend, ...inputProps 
         selected.reduce((sum, file) => sum + file.size, 0) >
         10 * 1024 * 1024
     ) {
-      setError('A discussion can hold at most 20 files and 10 MiB combined.');
+      setError('A message can hold at most 20 files and 10 MiB combined.');
       return;
     }
     const entries = selected.map((file) => ({
-      id: crypto.randomUUID(),
+      id: `${draftId}.${crypto.randomUUID()}`,
       filename: file.name,
       mimeType: attachmentType(file) || file.type || 'Unknown format',
       size: file.size,
@@ -196,6 +197,7 @@ export function DiscussionComposer({ scope, discussionId, onSend, ...inputProps 
           );
           unsentUploads.current.clear();
           onSend(content, mentions, attachments);
+          setDraftId(crypto.randomUUID());
           setFiles([]);
           setError(null);
         }}

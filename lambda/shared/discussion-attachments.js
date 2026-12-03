@@ -6,9 +6,20 @@ export const MAX_DISCUSSION_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 export const DISCUSSION_UPLOAD_SECONDS = 300;
 export const DISCUSSION_ABANDONED_MS = 24 * 60 * 60 * 1000;
 export const DISCUSSION_ATTACHMENT_CLEANUP = 'DISCUSSION_ATTACHMENTS';
-export const attachmentRecordKey = (intentId, discussionId) => ({
+const uuid = '[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}';
+const draftAttachmentId = new RegExp(`^(${uuid})\\.(${uuid})$`, 'i');
+const attachmentIdPattern = new RegExp(`^(?:${uuid}\\.)?${uuid}$`, 'i');
+export const isDiscussionAttachmentId = (id) =>
+  typeof id === 'string' && attachmentIdPattern.test(id);
+// New file IDs carry the draft ID so commit, remove and message retries can
+// find the same upload. Plain UUIDs still identify files from older clients.
+export const discussionAttachmentDraftId = (id) =>
+  typeof id === 'string' ? draftAttachmentId.exec(id)?.[1] : undefined;
+export const attachmentRecordKey = (intentId, discussionId, draftId) => ({
   pk: executionPk(intentId),
-  sk: `DISCUSSION_ATTACHMENTS#${discussionId}`,
+  sk: draftId
+    ? `DISCUSSION_DRAFT#${discussionId}#${draftId}`
+    : `DISCUSSION_ATTACHMENTS#${discussionId}`,
 });
 const messageKey = (intentId, discussionId, messageId) => ({
   pk: executionPk(intentId),
@@ -27,12 +38,12 @@ export class DiscussionAttachmentError extends Error {
 const fail = (status, message) => {
   throw new DiscussionAttachmentError(status, message);
 };
-const checkQuota = (files) => {
+const checkQuota = (files, label = 'A discussion') => {
   if (
     files.length > MAX_DISCUSSION_ATTACHMENTS ||
     files.reduce((sum, file) => sum + file.size, 0) > MAX_DISCUSSION_ATTACHMENT_BYTES
   ) {
-    fail(400, 'A discussion can hold at most 20 files and 10 MiB combined');
+    fail(400, `${label} can hold at most 20 files and 10 MiB combined`);
   }
 };
 const conditionalFailure = (error) =>
@@ -84,7 +95,8 @@ export const createDiscussionAttachmentStore = ({
   const get = async (key) =>
     (await ddb.send(new GetCommand({ TableName: table(), Key: key, ConsistentRead: true }))).Item ??
     null;
-  const read = (intentId, discussionId) => get(attachmentRecordKey(intentId, discussionId));
+  const read = (intentId, discussionId, draftId) =>
+    get(attachmentRecordKey(intentId, discussionId, draftId));
   const put = (row, previous) => ({
     Put: {
       TableName: table(),
@@ -93,33 +105,54 @@ export const createDiscussionAttachmentStore = ({
       ...(previous ? { ExpressionAttributeValues: { ':revision': previous.revision } } : {}),
     },
   });
-  const mutate = async (scope, change, messageId) => {
+  const newRecord = (scope, draftId) => ({
+    ...attachmentRecordKey(scope.intentId, scope.discussionId, draftId),
+    intentId: scope.intentId,
+    discussionId: scope.discussionId,
+    projectId: scope.projectId,
+    ...(draftId ? { draftId } : {}),
+    files: [],
+    revision: 0,
+  });
+  const prepare = (state) => {
+    const due = Math.min(
+      ...state.files
+        .filter((file) => file.status === 'removed' || !file.references)
+        .map((file) => (file.status === 'removed' ? clock() : file.abandonedAt)),
+    );
+    delete state.GSI3PK;
+    delete state.GSI3SK;
+    delete state.agentAuthTtl;
+    Object.assign(state, dueIndex(state, Math.max(due, state.cleanupRetryAt ?? 0)));
+    // Only empty draft records can expire directly. Nonempty ones must pass
+    // through cleanup first so their S3 objects are not left behind.
+    if (state.draftId && !state.files.length) {
+      state.agentAuthTtl = Math.floor((clock() + DISCUSSION_ABANDONED_MS) / 1000);
+    }
+    state.revision++;
+    return state;
+  };
+  const mutate = async (scope, change, messageId, attachmentIds = []) => {
+    const draftIds = [...new Set(attachmentIds.map(discussionAttachmentDraftId).filter(Boolean))];
     for (let attempt = 0; attempt < 5; attempt++) {
+      // Files move from draft to discussion when sent. Read in that order so
+      // promotion during these reads cannot make an existing file disappear.
+      const previousDrafts = await Promise.all(
+        draftIds.map((id) => read(scope.intentId, scope.discussionId, id)),
+      );
       const previous = await read(scope.intentId, scope.discussionId);
       const priorMessage = messageId
         ? await get(messageKey(scope.intentId, scope.discussionId, messageId))
         : null;
-      const state = structuredClone(
-        previous ?? {
-          ...attachmentRecordKey(scope.intentId, scope.discussionId),
-          intentId: scope.intentId,
-          discussionId: scope.discussionId,
-          projectId: scope.projectId,
-          files: [],
-          revision: 0,
-        },
+      const drafts = new Map(
+        draftIds.map((id, index) => [
+          id,
+          structuredClone(previousDrafts[index] ?? newRecord(scope, id)),
+        ]),
       );
-      const result = change(state, priorMessage);
+      const state = structuredClone(previous ?? newRecord(scope));
+      const result = change(state, priorMessage, drafts);
       if (result.unchanged) return result.value;
-      const due = Math.min(
-        ...state.files
-          .filter((file) => file.status === 'removed' || !file.references)
-          .map((file) => (file.status === 'removed' ? clock() : file.abandonedAt)),
-      );
-      delete state.GSI3PK;
-      delete state.GSI3SK;
-      Object.assign(state, dueIndex(state, Math.max(due, state.cleanupRetryAt ?? 0)));
-      state.revision++;
       const writes = [
         {
           ConditionCheck: {
@@ -130,7 +163,8 @@ export const createDiscussionAttachmentStore = ({
             ExpressionAttributeValues: { ':project': scope.projectId },
           },
         },
-        put(state, previous),
+        put(prepare(state), previous),
+        ...draftIds.map((id, index) => put(prepare(drafts.get(id)), previousDrafts[index])),
       ];
       if (result.message) {
         const message = {
@@ -164,6 +198,10 @@ export const createDiscussionAttachmentStore = ({
   };
   const fileAt = (state, attachmentId) =>
     state.files.find((file) => file.attachmentId === attachmentId);
+  const fileRecord = (state, drafts, attachmentId) =>
+    fileAt(state, attachmentId)
+      ? state
+      : (drafts.get(discussionAttachmentDraftId(attachmentId)) ?? state);
   const requireReady = (state, reference) => {
     const file = fileAt(state, reference.attachmentId);
     if (file?.status !== 'ready' || file.s3VersionId !== reference.versionId) {
@@ -176,46 +214,67 @@ export const createDiscussionAttachmentStore = ({
     getMessage: (scope, messageId) =>
       get(messageKey(scope.intentId, scope.discussionId, messageId)),
     reserve: (scope, file) =>
-      mutate(scope, (state) => {
-        const existing = fileAt(state, file.attachmentId);
-        if (existing) {
-          if (!existing.references && existing.abandonedAt <= clock()) {
-            fail(410, 'Upload reservation expired; remove the file and select it again');
+      mutate(
+        scope,
+        (state, _message, drafts) => {
+          const record = fileRecord(state, drafts, file.attachmentId);
+          if (record.draftId) {
+            if (record.uploadedBy && record.uploadedBy !== file.uploadedBy) {
+              fail(403, 'Only the uploader can add files to this draft');
+            }
+            record.uploadedBy = file.uploadedBy;
           }
-          if (
-            existing.uploadedBy !== file.uploadedBy ||
-            existing.filename !== file.filename ||
-            existing.mimeType !== file.mimeType ||
-            existing.size !== file.size ||
-            existing.status === 'removed'
-          ) {
-            fail(409, 'Attachment id already belongs to another upload');
+          const existing = fileAt(record, file.attachmentId);
+          if (existing) {
+            if (!existing.references && existing.abandonedAt <= clock()) {
+              fail(410, 'Upload reservation expired; remove the file and select it again');
+            }
+            if (
+              existing.uploadedBy !== file.uploadedBy ||
+              existing.filename !== file.filename ||
+              existing.mimeType !== file.mimeType ||
+              existing.size !== file.size ||
+              existing.status === 'removed'
+            ) {
+              fail(409, 'Attachment id already belongs to another upload');
+            }
+            return { unchanged: true, value: existing };
           }
-          return { unchanged: true, value: existing };
-        }
-        const active = state.files.filter(
-          (entry) =>
-            entry.status !== 'removed' &&
-            (entry.references > 0 || entry.uploadedBy === file.uploadedBy),
-        );
-        checkQuota([...active, file]);
-        state.files.push(file);
-        return { value: file };
-      }),
+          const active = record.files.filter(
+            (entry) =>
+              entry.status !== 'removed' &&
+              (record.draftId || entry.references > 0 || entry.uploadedBy === file.uploadedBy),
+          );
+          checkQuota([...active, file], record.draftId ? 'A message' : 'A discussion');
+          record.files.push(file);
+          return { value: file };
+        },
+        undefined,
+        [file.attachmentId],
+      ),
     commit: (scope, attachmentId, version) =>
-      mutate(scope, (state) => {
-        const file = fileAt(state, attachmentId);
-        if (!file || file.status === 'removed' || file.abandonedAt <= clock()) {
-          fail(410, 'Upload reservation expired or was removed');
-        }
-        if (file.status === 'ready') return { unchanged: true, value: file };
-        Object.assign(file, version, { status: 'ready' });
-        return { value: file };
-      }),
+      mutate(
+        scope,
+        (state, _message, drafts) => {
+          const file = fileAt(fileRecord(state, drafts, attachmentId), attachmentId);
+          if (
+            !file ||
+            file.status === 'removed' ||
+            (!file.references && file.abandonedAt <= clock())
+          ) {
+            fail(410, 'Upload reservation expired or was removed');
+          }
+          if (file.status === 'ready') return { unchanged: true, value: file };
+          Object.assign(file, version, { status: 'ready' });
+          return { value: file };
+        },
+        undefined,
+        [attachmentId],
+      ),
     claim: (scope, { messageId, authorId, payloadHash, attachments }) =>
       mutate(
         scope,
-        (state, existing) => {
+        (state, existing, drafts) => {
           if (existing) {
             if (
               existing.authorId !== authorId ||
@@ -227,12 +286,17 @@ export const createDiscussionAttachmentStore = ({
             return { unchanged: true };
           }
           for (const reference of attachments) {
-            const file = requireReady(state, reference);
+            const record = fileRecord(state, drafts, reference.attachmentId);
+            const file = requireReady(record, reference);
             if (
               (!file.published && file.uploadedBy !== authorId) ||
               (!file.references && file.abandonedAt <= clock())
             ) {
               fail(403, 'Attachment is not available to this author');
+            }
+            if (record !== state) {
+              record.files = record.files.filter((entry) => entry !== file);
+              state.files.push(file);
             }
             file.references = (file.references ?? 0) + 1;
           }
@@ -250,6 +314,7 @@ export const createDiscussionAttachmentStore = ({
           };
         },
         messageId,
+        attachments.map((reference) => reference.attachmentId),
       ),
     complete: (scope, messageId, expectedRevision) =>
       mutate(
@@ -316,29 +381,46 @@ export const createDiscussionAttachmentStore = ({
         messageId,
       ),
     remove: (scope, attachmentId, authorId) =>
-      mutate(scope, (state) => {
-        const file = fileAt(state, attachmentId);
-        if (!file) return { unchanged: true };
-        if (file.uploadedBy !== authorId) fail(403, 'Only the uploader can remove an unsent file');
-        if (file.references) fail(409, 'File is already attached to a message');
-        file.status = 'removed';
-        return {};
-      }),
+      mutate(
+        scope,
+        (state, _message, drafts) => {
+          const file = fileAt(fileRecord(state, drafts, attachmentId), attachmentId);
+          if (!file) return { unchanged: true };
+          if (file.uploadedBy !== authorId)
+            fail(403, 'Only the uploader can remove an unsent file');
+          if (file.references) fail(409, 'File is already attached to a message');
+          file.status = 'removed';
+          return {};
+        },
+        undefined,
+        [attachmentId],
+      ),
     expire: (scope, attachmentId) =>
-      mutate(scope, (state) => {
-        const file = fileAt(state, attachmentId);
-        if (!file || file.status === 'removed' || file.references || file.abandonedAt > clock())
-          return { unchanged: true };
-        file.status = 'removed';
-        return {};
-      }),
+      mutate(
+        scope,
+        (state, _message, drafts) => {
+          const file = fileAt(fileRecord(state, drafts, attachmentId), attachmentId);
+          if (!file || file.status === 'removed' || file.references || file.abandonedAt > clock())
+            return { unchanged: true };
+          file.status = 'removed';
+          return {};
+        },
+        undefined,
+        [attachmentId],
+      ),
     forget: (scope, attachmentId) =>
-      mutate(scope, (state) => {
-        const file = fileAt(state, attachmentId);
-        if (!file || file.status !== 'removed') return { unchanged: true };
-        state.files = state.files.filter((entry) => entry !== file);
-        return {};
-      }),
+      mutate(
+        scope,
+        (state, _message, drafts) => {
+          const record = fileRecord(state, drafts, attachmentId);
+          const file = fileAt(record, attachmentId);
+          if (!file || file.status !== 'removed') return { unchanged: true };
+          record.files = record.files.filter((entry) => entry !== file);
+          return {};
+        },
+        undefined,
+        [attachmentId],
+      ),
     // Cleanup must also advance after intent deletion closes normal file writes.
     // Change only its schedule; a conditional write cannot recreate a deleted row.
     scheduleCleanup: async (record, retryAt = null) => {

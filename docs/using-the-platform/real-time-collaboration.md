@@ -26,10 +26,11 @@ the tab discards the draft. Other tabs see the files once the message is sent.
 
 Discussions support the same file formats as intent attachments,
 including PDF, DOCX, XLSX, text, HTML, SVG and raster images. Each file can be
-up to **5 MiB**. Each discussion has its own allowance of **20 uploaded files**
-and **10 MiB combined**. Until sent, uploads count only against their uploader’s
-remaining allowance; they do not use other members’ slots. Removed files no longer
-count. Intent input
+up to **5 MiB**. Each discussion has its own allowance of **20 sent files**
+and **10 MiB combined**. Each draft has a separate **20-file / 10 MiB** upload limit.
+Unsent files do not use the discussion’s allowance or another draft’s slots,
+including drafts opened by the same person. Sending checks the space remaining
+in the discussion. Removed files no longer count. Intent input
 attachments have their existing separate allowance. [See intent attachment formats](creating-intents.md#attachments).
 
 Sent files appear in message history. Click a PNG, JPEG, WebP or SVG image card to

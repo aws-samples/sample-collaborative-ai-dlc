@@ -14,6 +14,8 @@ import {
   DISCUSSION_ABANDONED_MS,
   DISCUSSION_UPLOAD_SECONDS,
   fileReference,
+  discussionAttachmentDraftId,
+  isDiscussionAttachmentId,
 } from '../shared/discussion-attachments.js';
 import { validateAttachmentDescriptor } from '../shared/attachment-validation.js';
 import { purgeAttachmentObjects } from '../shared/attachment-storage.js';
@@ -54,13 +56,22 @@ export const attachmentScopeFor = (scope, discussionId) => ({
   intentId: scope.rootId,
   discussionId,
 });
-const readFile = async (scope, attachmentId) =>
-  (await attachmentStore.read(scope.intentId, scope.discussionId))?.files.find(
-    (file) => file.attachmentId === attachmentId,
+const readFile = async (scope, attachmentId) => {
+  const draftId = discussionAttachmentDraftId(attachmentId);
+  if (draftId) {
+    const draft = await attachmentStore.read(scope.intentId, scope.discussionId, draftId);
+    const file = draft?.files.find((entry) => entry.attachmentId === attachmentId);
+    if (file) return file;
+  }
+  // Read the discussion after the draft: sending moves the file between them
+  // atomically, and a concurrent read must not miss both copies.
+  return (await attachmentStore.read(scope.intentId, scope.discussionId))?.files.find(
+    (entry) => entry.attachmentId === attachmentId,
   );
+};
 
 export const cleanupDiscussionAttachments = async (scope) => {
-  const record = await attachmentStore.read(scope.intentId, scope.discussionId);
+  const record = await attachmentStore.read(scope.intentId, scope.discussionId, scope.draftId);
   for (const file of record?.files ?? []) {
     if (!file.references && file.abandonedAt <= Date.now()) {
       await attachmentStore.expire(scope, file.attachmentId);
@@ -90,6 +101,7 @@ const cleanupAttachmentRecord = async (record) => {
     intentId: record.intentId,
     projectId: record.projectId,
     discussionId: record.discussionId,
+    ...(record.draftId ? { draftId: record.draftId } : {}),
   };
   const messageId = record.sk.startsWith('DISCUSSION_FILES#')
     ? record.sk.slice(`DISCUSSION_FILES#${record.discussionId}#`.length)
@@ -184,6 +196,17 @@ export const resolveMessageAttachments = async (scope, discussionId, raw) => {
   if (raw === undefined) return [];
   if (!Array.isArray(raw) || raw.length > 20) fail(400, 'Provide at most 20 attachment references');
   if (!raw.length) return [];
+  const draftIds = [
+    ...new Set(
+      raw
+        .filter((reference) => reference?.kind === 'file')
+        .map((reference) => discussionAttachmentDraftId(reference.attachmentId))
+        .filter(Boolean),
+    ),
+  ];
+  const drafts = await Promise.all(
+    draftIds.map((draftId) => attachmentStore.read(scope.rootId, discussionId, draftId)),
+  );
   const state = raw.some((reference) => reference?.kind === 'file')
     ? await attachmentStore.read(scope.rootId, discussionId)
     : null;
@@ -200,7 +223,9 @@ export const resolveMessageAttachments = async (scope, discussionId, raw) => {
     if (seen.has(identity)) fail(400, 'Duplicate attachment reference');
     seen.add(identity);
     if (reference.kind === 'file') {
-      const file = state?.files.find((entry) => entry.attachmentId === id);
+      const file =
+        state?.files.find((entry) => entry.attachmentId === id) ??
+        drafts.flatMap((draft) => draft?.files ?? []).find((entry) => entry.attachmentId === id);
       if (file?.status !== 'ready' || file.s3VersionId !== reference.versionId) {
         fail(409, 'Attachment is unavailable or has not finished uploading');
       }
@@ -307,7 +332,7 @@ const handleArtifactReferences = async (event, scope, res) => {
 const reserveAttachment = async (event, scope, caller, res) => {
   const { discussionId } = scope;
   const input = jsonBody(event);
-  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(input.attachmentId ?? '')) {
+  if (!isDiscussionAttachmentId(input.attachmentId)) {
     fail(400, 'Invalid attachment id');
   }
   const descriptor = validateAttachmentDescriptor(input);
@@ -449,9 +474,10 @@ const handleFileAttachments = async (event, scope, caller, res) => {
   }
   if (event.httpMethod === 'DELETE') {
     await attachmentStore.remove(scope, attachmentId, caller.sub);
-    await cleanupDiscussionAttachments(scope).catch((error) =>
-      logger.error('Removed discussion file awaits cleanup retry', error, scope),
-    );
+    await cleanupDiscussionAttachments({
+      ...scope,
+      draftId: discussionAttachmentDraftId(attachmentId),
+    }).catch((error) => logger.error('Removed discussion file awaits cleanup retry', error, scope));
     return res(200, {});
   }
   const file = await readFile(scope, attachmentId);
