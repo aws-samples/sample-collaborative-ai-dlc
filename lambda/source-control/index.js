@@ -43,12 +43,7 @@ import { mapWithConcurrency } from '../shared/concurrency.js';
 import { parseAzureBoardsProject } from '../shared/git-providers/azure-boards-project.js';
 import { parseAzureRepo } from '../shared/git-providers/azure-devops-repo.js';
 import { isAzureBoardsOperation, operateAzureBoards } from './azure-boards.js';
-import {
-  METHODOLOGY_ACTIONS,
-  connectMethodologyRepositories,
-  isMethodologyAliasInvocation,
-  pruneMethodologyConnections,
-} from './methodology-connections.js';
+import { serveMethodologyEntry } from './methodology-connections.js';
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const ssm = new SSMClient({});
@@ -563,36 +558,13 @@ export const handler = async (event, context) => {
     }
   }
   // The connections of a space's methodology, for the projects service when
-  // the methodology setting is saved (methodology-connections.js). They are
-  // served through their own alias only, which nothing but that service may
-  // invoke, and the alias serves nothing else. They need no repository of the
-  // space, so no graph connection is opened.
-  const throughMethodologyAlias = isMethodologyAliasInvocation(context);
-  if (throughMethodologyAlias || METHODOLOGY_ACTIONS.includes(event?.action)) {
-    const connecting = event?.action === 'connect-methodology';
-    try {
-      if (!throughMethodologyAlias || !METHODOLOGY_ACTIONS.includes(event?.action)) {
-        throw Object.assign(new Error('Not an operation of this entry point'), {
-          code: 'OPERATION_NOT_ALLOWED',
-        });
-      }
-      const clients = { ddb, ssm, secrets, sts };
-      const result = connecting
-        ? await connectMethodologyRepositories(event, clients)
-        : await pruneMethodologyConnections(event, clients);
-      if (!result.ok) {
-        logger.error('methodology connection refused', {
-          projectId: event.projectId,
-          reasonCodes: [...new Set(result.failures.map((failure) => failure.code))].join(','),
-        });
-      }
-      return result;
-    } catch (error) {
-      const code = loggableErrorCode(error, 'SOURCE_CONTROL_OPERATION_FAILED');
-      logger.error('methodology operation failed', { code });
-      return { ok: false, code };
-    }
-  }
+  // the methodology setting is saved. They have an entry of their own
+  // (methodology-connections.js), and open no graph connection.
+  const methodology = await serveMethodologyEntry(event, context, {
+    clients: { ddb, ssm, secrets, sts },
+    logger,
+  });
+  if (methodology) return methodology;
   // Internal Lambda-only API. IAM is the authentication boundary.
   if (event?.action === 'validate-project' || event?.action === 'operate') {
     let conn;

@@ -25,12 +25,12 @@ import {
 } from '../shared/source-control-bindings.js';
 import { verifyBindingCredential } from '../shared/source-control-credentials.js';
 
-export const METHODOLOGY_ALIAS = 'methodology';
-export const METHODOLOGY_ACTIONS = Object.freeze(['connect-methodology', 'prune-methodology']);
+const METHODOLOGY_ALIAS = 'methodology';
+const METHODOLOGY_ACTIONS = Object.freeze(['connect-methodology', 'prune-methodology']);
 
 // Whether the Lambda was invoked through the alias, by the qualified ARN the
 // service puts into the context. It is read before the event is.
-export const isMethodologyAliasInvocation = (context) => {
+const isMethodologyAliasInvocation = (context) => {
   const parts =
     typeof context?.invokedFunctionArn === 'string' ? context.invokedFunctionArn.split(':') : [];
   return parts.length === 8 && parts[7] === METHODOLOGY_ALIAS;
@@ -175,4 +175,39 @@ export const pruneMethodologyConnections = async (event, { ddb }) => {
     }
   });
   return { ok: true, removed: await pruneMethodologyBindings(ddb, projectId, kept) };
+};
+
+// The entry of the handler. Returns nothing for an invocation that is neither
+// through the alias nor one of the two actions: the handler goes on. Every
+// other invocation gets an answer here. The two actions are served through
+// the alias only, which nothing but the projects service may invoke, and the
+// alias serves nothing else: anything else is refused, before anything is
+// read or written. `logger` gets codes and the id of the space, never what a
+// provider said.
+export const serveMethodologyEntry = async (event, context, { clients, logger }) => {
+  const throughAlias = isMethodologyAliasInvocation(context);
+  const known = METHODOLOGY_ACTIONS.includes(event?.action);
+  if (!throughAlias && !known) return undefined;
+  try {
+    if (!throughAlias || !known) {
+      throw Object.assign(new Error('Not an operation of this entry point'), {
+        code: 'OPERATION_NOT_ALLOWED',
+      });
+    }
+    const result =
+      event.action === 'connect-methodology'
+        ? await connectMethodologyRepositories(event, clients)
+        : await pruneMethodologyConnections(event, clients);
+    if (!result.ok) {
+      logger.error('methodology connection refused', {
+        projectId: event.projectId,
+        reasonCodes: [...new Set(result.failures.map((failure) => failure.code))].join(','),
+      });
+    }
+    return result;
+  } catch (error) {
+    const code = loggableErrorCode(error, 'SOURCE_CONTROL_OPERATION_FAILED');
+    logger.error('methodology operation failed', { code });
+    return { ok: false, code };
+  }
 };

@@ -984,6 +984,138 @@ const reportNativeMethodology = async (projectId, setting, role) => ({
   connections: await methodologyConnections(projectId, setting, { privileged: role === 'owner' }),
 });
 
+// Every field of a space save, checked before its first write and before a
+// connection is made for the methodology setting: a save that is refused for
+// one field changes nothing, not even a connection. The checks read and never
+// write. Returns `{ refused: { status, body } }` for the first field that does
+// not pass, or `{ checked }` with what the save writes.
+const refuse = (status, body) => ({ refused: { status, body } });
+const checkSpaceSave = async (g, projectId, data) => {
+  // The methodology of the space's native intents and its settings
+  // (shared/native-methodology.js), and how its repositories are connected
+  // (shared/methodology-connections.js).
+  let normalizedNativeMethodology;
+  let nativeMethodologyConnect;
+  const nativeMethodologySet = data.nativeMethodology !== undefined;
+  if (nativeMethodologySet) {
+    const validation = normalizeNativeMethodologySave(data.nativeMethodology);
+    if (!validation.valid) {
+      return refuse(400, {
+        error: 'Invalid nativeMethodology configuration',
+        code: 'native_methodology_setting_invalid',
+        issues: validation.issues,
+      });
+    }
+    normalizedNativeMethodology = validation.value;
+    nativeMethodologyConnect = validation.connect;
+  }
+  const directory = normalizeDirectoryInput(data);
+  if (!directory.valid) return refuse(400, { error: directory.error });
+  // SECURITY: same execSync sink as POST. This value also feeds
+  // ensureLegacyRepoMigrated/syncPrimaryRepo, which can create a
+  // Repository vertex — so enforce the same safe repository path
+  // as POST /repos, including nested namespaces.
+  if (data.gitRepo && !isValidRepoPath(data.gitRepo)) {
+    return refuse(400, {
+      error: `Invalid gitRepo "${data.gitRepo}": expected "namespace/repository" path.`,
+    });
+  }
+  if (data.agentCli) {
+    if (!AGENT_CLI_IDS.includes(data.agentCli)) {
+      return refuse(400, {
+        error: `Invalid agentCli value. Must be one of: ${AGENT_CLI_IDS.join(', ')}`,
+      });
+    }
+    // Changing the recommendation to a CLI the platform admin disabled is
+    // rejected; leaving an already-recommended CLI in place is not.
+    const currentCli = await g.V().has('Project', 'id', projectId).values('agent_cli').next();
+    // Matches the read path's legacy default for projects without agent_cli.
+    if ((currentCli.value || 'kiro') !== data.agentCli) {
+      const disabledClis = await readDisabledClis(ssm, process.env.AGENT_SETTINGS_SSM_PREFIX || '');
+      if (disabledClis.includes(data.agentCli)) {
+        const disabledError = agentCliDisabledError(data.agentCli);
+        return refuse(disabledError.statusCode, disabledError.body);
+      }
+    }
+  }
+  let normalizedCliModels;
+  if (data.cliModels !== undefined) {
+    const validation = normalizeCliModels(data.cliModels);
+    if (!validation.valid) {
+      return refuse(400, { error: 'Invalid cliModels configuration', issues: validation.issues });
+    }
+    normalizedCliModels = validation.value;
+  }
+  let normalizedTierModels;
+  if (data.tierModels !== undefined) {
+    const validation = normalizeTierModels(data.tierModels);
+    if (!validation.valid) {
+      return refuse(400, { error: 'Invalid tierModels configuration', issues: validation.issues });
+    }
+    normalizedTierModels = validation.value;
+  }
+  let normalizedParkReleaseSeconds;
+  if (data.parkReleaseSeconds !== undefined) {
+    const parkValidation = normalizeParkReleaseSeconds(data.parkReleaseSeconds);
+    if (!parkValidation.valid) return refuse(400, { error: parkValidation.error });
+    normalizedParkReleaseSeconds = parkValidation.value;
+  }
+  let normalizedMaxParallelUnits;
+  if (data.maxParallelUnits !== undefined) {
+    const parallelValidation = normalizeMaxParallelUnits(data.maxParallelUnits);
+    if (!parallelValidation.valid) return refuse(400, { error: parallelValidation.error });
+    normalizedMaxParallelUnits = parallelValidation.value;
+  }
+  let normalizedPrStrategy;
+  if (data.prStrategy !== undefined) {
+    const prValidation = normalizePrStrategy(data.prStrategy);
+    if (!prValidation.valid) return refuse(400, { error: prValidation.error });
+    normalizedPrStrategy = prValidation.value;
+  }
+  let normalizedConversationLanguage;
+  let conversationLanguageSet = false;
+  if (data.conversationLanguage !== undefined) {
+    const languageValidation = normalizeConversationLanguage(data.conversationLanguage);
+    if (languageValidation.error) {
+      return refuse(400, {
+        error: languageValidation.error.message,
+        code: languageValidation.error.code,
+      });
+    }
+    normalizedConversationLanguage = languageValidation.value;
+    conversationLanguageSet = true;
+  }
+  let normalizedStageSkipping;
+  if (data.stageSkipping !== undefined) {
+    const skipValidation = normalizeStageSkipping(data.stageSkipping);
+    if (!skipValidation.valid) return refuse(400, { error: skipValidation.error });
+    normalizedStageSkipping = skipValidation.value;
+  }
+  let normalizedLaneSyncPolicy;
+  if (data.laneSyncPolicy !== undefined) {
+    const laneSyncValidation = normalizeLaneSyncPolicy(data.laneSyncPolicy);
+    if (!laneSyncValidation.valid) return refuse(400, { error: laneSyncValidation.error });
+    normalizedLaneSyncPolicy = laneSyncValidation.value;
+  }
+  return {
+    checked: {
+      nativeMethodologySet,
+      normalizedNativeMethodology,
+      nativeMethodologyConnect,
+      directory,
+      normalizedCliModels,
+      normalizedTierModels,
+      normalizedParkReleaseSeconds,
+      normalizedMaxParallelUnits,
+      normalizedPrStrategy,
+      normalizedConversationLanguage,
+      conversationLanguageSet,
+      normalizedStageSkipping,
+      normalizedLaneSyncPolicy,
+    },
+  };
+};
+
 // The platform's native-execution flag, for the space detail response. Every
 // open space page polls that response to refresh its permissions, so the flag
 // is read from SSM at most once per minute per warm container; a switch of the
@@ -2073,125 +2205,24 @@ export const handler = async (event, context) => {
         }
 
         const data = JSON.parse(body);
-        // The methodology of the space's native intents and its settings
-        // (shared/native-methodology.js). Checked before the first write
-        // below, so a refused setting changes nothing.
-        let normalizedNativeMethodology;
-        let nativeMethodologyConnect;
-        const nativeMethodologySet = data.nativeMethodology !== undefined;
-        if (nativeMethodologySet) {
-          const validation = normalizeNativeMethodologySave(data.nativeMethodology);
-          if (!validation.valid) {
-            return response(400, {
-              error: 'Invalid nativeMethodology configuration',
-              code: 'native_methodology_setting_invalid',
-              issues: validation.issues,
-            });
-          }
-          normalizedNativeMethodology = validation.value;
-          nativeMethodologyConnect = validation.connect;
-        }
-        // Validated before any write, so a bad value changes nothing.
-        const directory = normalizeDirectoryInput(data);
-        if (!directory.valid) return response(400, { error: directory.error });
-        // Every other field is checked here as well, before the first write
-        // and before a connection is made for the setting: a save that is
-        // refused for one field changes nothing, not even a connection.
-        // SECURITY: same execSync sink as POST. This value also feeds
-        // ensureLegacyRepoMigrated/syncPrimaryRepo, which can create a
-        // Repository vertex — so enforce the same safe repository path
-        // as POST /repos, including nested namespaces.
-        if (data.gitRepo && !isValidRepoPath(data.gitRepo)) {
-          return response(400, {
-            error: `Invalid gitRepo "${data.gitRepo}": expected "namespace/repository" path.`,
-          });
-        }
-        if (data.agentCli) {
-          if (!AGENT_CLI_IDS.includes(data.agentCli)) {
-            return response(400, {
-              error: `Invalid agentCli value. Must be one of: ${AGENT_CLI_IDS.join(', ')}`,
-            });
-          }
-          // Changing the recommendation to a CLI the platform admin disabled is
-          // rejected; leaving an already-recommended CLI in place is not.
-          const currentCli = await g.V().has('Project', 'id', projectId).values('agent_cli').next();
-          // Matches the read path's legacy default for projects without agent_cli.
-          if ((currentCli.value || 'kiro') !== data.agentCli) {
-            const disabledClis = await readDisabledClis(
-              ssm,
-              process.env.AGENT_SETTINGS_SSM_PREFIX || '',
-            );
-            if (disabledClis.includes(data.agentCli)) {
-              const disabledError = agentCliDisabledError(data.agentCli);
-              return response(disabledError.statusCode, disabledError.body);
-            }
-          }
-        }
-        let normalizedCliModels;
-        if (data.cliModels !== undefined) {
-          const validation = normalizeCliModels(data.cliModels);
-          if (!validation.valid) {
-            return response(400, {
-              error: 'Invalid cliModels configuration',
-              issues: validation.issues,
-            });
-          }
-          normalizedCliModels = validation.value;
-        }
-        let normalizedTierModels;
-        if (data.tierModels !== undefined) {
-          const validation = normalizeTierModels(data.tierModels);
-          if (!validation.valid) {
-            return response(400, {
-              error: 'Invalid tierModels configuration',
-              issues: validation.issues,
-            });
-          }
-          normalizedTierModels = validation.value;
-        }
-        let normalizedParkReleaseSeconds;
-        if (data.parkReleaseSeconds !== undefined) {
-          const parkValidation = normalizeParkReleaseSeconds(data.parkReleaseSeconds);
-          if (!parkValidation.valid) return response(400, { error: parkValidation.error });
-          normalizedParkReleaseSeconds = parkValidation.value;
-        }
-        let normalizedMaxParallelUnits;
-        if (data.maxParallelUnits !== undefined) {
-          const parallelValidation = normalizeMaxParallelUnits(data.maxParallelUnits);
-          if (!parallelValidation.valid) return response(400, { error: parallelValidation.error });
-          normalizedMaxParallelUnits = parallelValidation.value;
-        }
-        let normalizedPrStrategy;
-        if (data.prStrategy !== undefined) {
-          const prValidation = normalizePrStrategy(data.prStrategy);
-          if (!prValidation.valid) return response(400, { error: prValidation.error });
-          normalizedPrStrategy = prValidation.value;
-        }
-        let normalizedConversationLanguage;
-        let conversationLanguageSet = false;
-        if (data.conversationLanguage !== undefined) {
-          const languageValidation = normalizeConversationLanguage(data.conversationLanguage);
-          if (languageValidation.error) {
-            return response(400, {
-              error: languageValidation.error.message,
-              code: languageValidation.error.code,
-            });
-          }
-          normalizedConversationLanguage = languageValidation.value;
-          conversationLanguageSet = true;
-        }
-        let normalizedStageSkipping;
-        if (data.stageSkipping !== undefined) {
-          const skipValidation = normalizeStageSkipping(data.stageSkipping);
-          if (!skipValidation.valid) return response(400, { error: skipValidation.error });
-          normalizedStageSkipping = skipValidation.value;
-        }
-        let normalizedLaneSyncPolicy;
-        if (data.laneSyncPolicy !== undefined) {
-          const laneSyncValidation = normalizeLaneSyncPolicy(data.laneSyncPolicy);
-          if (!laneSyncValidation.valid) return response(400, { error: laneSyncValidation.error });
-          normalizedLaneSyncPolicy = laneSyncValidation.value;
-        }
+        // Checked as a whole before the first write (checkSpaceSave).
+        const { refused: refusedField, checked } = await checkSpaceSave(g, projectId, data);
+        if (refusedField) return response(refusedField.status, refusedField.body);
+        const {
+          nativeMethodologySet,
+          normalizedNativeMethodology,
+          nativeMethodologyConnect,
+          directory,
+          normalizedCliModels,
+          normalizedTierModels,
+          normalizedParkReleaseSeconds,
+          normalizedMaxParallelUnits,
+          normalizedPrStrategy,
+          normalizedConversationLanguage,
+          conversationLanguageSet,
+          normalizedStageSkipping,
+          normalizedLaneSyncPolicy,
+        } = checked;
         // A repository that the setting names with a provider gets a
         // connection of the space (shared/methodology-connections.js). This
         // is the last step before the first write: a repository that gets
