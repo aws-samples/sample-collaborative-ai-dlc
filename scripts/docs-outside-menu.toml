@@ -4,4 +4,5 @@
 [outside_menu]
 "development/agent-authentication-foundation.md" = "Contributor design record for the authentication provider contract; reached from the pages that link to it."
 "development/bedrock-iam-rebuild.md" = "Contributor design record for the Bedrock IAM provider, built on the authentication foundation."
+"development/native-execution-plan.md" = "Contributor plan for the native execution work, updated by each PR of that stack; not user documentation."
 "development/recovery-ownership.md" = "Contributor reference for the run and stage ownership tokens; linked from AGENTS.md."

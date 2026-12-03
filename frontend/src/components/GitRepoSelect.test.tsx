@@ -260,3 +260,61 @@ describe('GitRepoSelect, CodeCommit via the generic path', () => {
     expect(screen.queryByText(/Ask your AWS admin/)).not.toBeInTheDocument();
   });
 });
+
+describe('GitRepoSelect, one repository', () => {
+  // The single mode shares the list with the multi mode, so one repository can
+  // be searched for and the list says when it is cut, as for several.
+  const renderSingle = async (provider: GitProvider, value = '', onChange = vi.fn()) => {
+    render(<GitRepoSelect provider={provider} value={value} onChange={onChange} />);
+    await act(async () => {});
+    return onChange;
+  };
+
+  it('offers the repositories as radio buttons and marks the current one', async () => {
+    listRepos.mockResolvedValue([recent, deep]);
+    const onChange = await renderSingle('gitlab', recent.fullName);
+
+    expect(screen.getByRole('radio', { name: /org\/squad\/recent-app/ })).toBeChecked();
+    expect(screen.getByRole('radio', { name: /steering-docs/ })).not.toBeChecked();
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+    // The count belongs to a selection of several.
+    expect(screen.queryByText(/selected/)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('radio', { name: /steering-docs/ }));
+
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange).toHaveBeenCalledWith(deep);
+  });
+
+  it('marks nothing for a current repository the list does not hold', async () => {
+    listRepos.mockResolvedValue([recent]);
+    await renderSingle('gitlab', 'org/private/not-listed');
+
+    expect(screen.getByRole('radio', { name: /recent-app/ })).not.toBeChecked();
+  });
+
+  it('finds a GitLab project beyond the capped list through the search', async () => {
+    listRepos.mockResolvedValue([recent]);
+    searchRepos.mockResolvedValue([deep]);
+    const onChange = await renderSingle('gitlab');
+
+    await typeSearch('steering');
+
+    expect(searchRepos).toHaveBeenCalledWith('steering');
+    fireEvent.click(screen.getByRole('radio', { name: /steering-docs/ }));
+    expect(onChange).toHaveBeenCalledWith(deep);
+  });
+
+  it('says when the list stops at the page cap', async () => {
+    listReposPage.mockImplementation(async (page: number) => ({
+      repos: [repo(page, `org/repo-${page}`)],
+      nextPage: page + 1,
+    }));
+    await renderSingle('github');
+    await act(() => vi.runAllTimersAsync());
+
+    expect(
+      screen.getByText(/most recently updated repositories/, { selector: '[role="status"]' }),
+    ).toBeInTheDocument();
+  });
+});

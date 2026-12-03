@@ -44,7 +44,7 @@ describe('intentAttention', () => {
     expect(
       intentAttention({
         status: 'WAITING',
-        resumeRequired: { humanTaskId: 'h1', callbackId: 'c1', answeredAt: null },
+        resumeRequired: { humanTaskId: 'h1', answeredAt: null },
       }),
     ).toBe('resume');
   });
