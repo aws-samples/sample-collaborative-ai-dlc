@@ -112,7 +112,11 @@ import {
 } from '../shared/stage-responsibilities.js';
 import { mayActOnStages } from '../shared/intent-stage-permissions.js';
 import { createIntentMethodologyLoader } from '../shared/intent-methodology.js';
-import { effectiveStageSkipping, normalizeSkipStageIds } from '../shared/stage-skip.js';
+import {
+  effectiveStageSkipping,
+  normalizeSkipStageIds,
+  stageSkipBlockReason,
+} from '../shared/stage-skip.js';
 import {
   NATIVE_ENGINE,
   isNativeExecution,
@@ -4569,8 +4573,37 @@ const handleComposeIntent = async ({ event, body, projectId, intentId, sub, resp
       const ran = ['SUCCEEDED', 'RUNNING', 'WAITING_FOR_HUMAN', 'FAILED'].some((s) =>
         states.has(s),
       );
-      frozenGrid[stageId] = ran ? 'EXECUTE' : 'SKIP';
+      // Frozen = what POST /recompose refuses to change: a stage that ran, or
+      // one skipped earlier. A row that is only PENDING or QUEUED (a reset,
+      // a fan-out) has not happened yet and stays the composer's to flip.
+      if (ran) frozenGrid[stageId] = 'EXECUTE';
+      else if (states.has('SKIPPED')) frozenGrid[stageId] = 'SKIP';
       lines.push(`- ${stageId}: ${[...states].join('/')}`);
+    }
+    // With stage skipping off, POST /recompose refuses a grid that drops a
+    // required stage of the current plan (stageSkipBlockReason): pin those as
+    // EXECUTE too, so the composer is told and a proposal dropping one fails
+    // in the compose job (pinFrozenStages), not at Apply.
+    if (meta.stageSkipping !== 'enabled') {
+      const currentPlan = await intentMethodology.loadPlan(meta);
+      if (!currentPlan.valid || !currentPlan.plan) {
+        return response(409, {
+          error: 'Execution plan cannot be resolved',
+          errors: currentPlan.errors,
+        });
+      }
+      const pinned = currentPlan.plan.stages.filter(
+        (stage) => !frozenGrid[stage.stageId] && stageSkipBlockReason(stage) !== null,
+      );
+      if (pinned.length > 0) {
+        lines.push(
+          'Stage skipping is off for this intent: every stage marked "required" below must stay EXECUTE.',
+        );
+      }
+      for (const stage of pinned) {
+        frozenGrid[stage.stageId] = 'EXECUTE';
+        lines.push(`- ${stage.stageId}: required, keep EXECUTE`);
+      }
     }
     progressContext = lines.length ? lines.join('\n') : '(no stage has run yet)';
   }
@@ -6546,6 +6579,21 @@ const handleRecomposeIntent = async ({ event, body, projectId, intentId, g, resp
     ...[...currentPlanIds].filter((id) => !newPlanIds.has(id)),
     ...[...newPlanIds].filter((id) => !currentPlanIds.has(id)),
   ];
+  // Mid-run stage skipping is the run's snapshotted policy (shared/stage-skip.js):
+  // with it off, the grid may not drop a stage the methodology requires. A run
+  // without the snapshot (created before the setting) counts as off, like the
+  // other skip routes.
+  if (meta.stageSkipping !== 'enabled') {
+    const dropped = currentPlanResult.plan.stages.filter(
+      (stage) => !newPlanIds.has(stage.stageId) && stageSkipBlockReason(stage) !== null,
+    );
+    if (dropped.length > 0) {
+      return response(400, {
+        error: `Stage skipping is disabled for this intent — required stages cannot be skipped: ${dropped.map((stage) => stage.stageId).join(', ')}`,
+        code: 'stage_skipping_disabled',
+      });
+    }
+  }
   if (role !== 'owner' && (await enforceStageRoles(projectId)))
     await requireRestartStageDecisions({
       event,
