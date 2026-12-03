@@ -95,6 +95,7 @@ For managed installations, set the deployment name, AWS Region, application doma
 | [`aidlc_custom_source_gitlab_url`](#aidlc_custom_source_gitlab_url)                           | GitLab origin for importing custom methodology releases.                                   |
 | [`aidlc_release_pinning`](#aidlc_release_pinning)                                             | Enable methodology-version selection for new intents.                                      |
 | [`aidlc_repo_ref`](#aidlc_repo_ref)                                                           | Upstream methodology ref used by the baseline seed and runtime.                            |
+| [`api_access_log_identity`](#api_access_log_identity)                                         | Record the caller's Cognito user ID in the REST API access log.                            |
 | [`app_domain`](#app_domain)                                                                   | Canonical custom application hostname.                                                     |
 | [`app_domain_aliases`](#app_domain_aliases)                                                   | Additional hostnames served by the application distribution.                               |
 | [`auth_access_token_validity_minutes`](#auth_access_token_validity_minutes)                   | Lifetime of newly issued Cognito access tokens.                                            |
@@ -928,7 +929,7 @@ Example: `environment = "prod"` for production; `environment = "test"` for a dis
 
 !!! warning "A production environment must be named exactly `prod`"
 
-    Terraform selects production behaviour by comparing `environment` to the literal string `prod`. That single value controls, among others: two NAT gateways for high availability instead of one, 30-day CloudWatch log retention instead of 7, larger default Yjs collaboration containers, 90-day S3 lifecycle rules, `force_destroy = false` on every bucket, a required final Neptune snapshot, and the refusal of `scripts/destroy.sh` to run. DynamoDB, Neptune and Cognito deletion protection is controlled separately by [deletion_protection](#deletion_protection), which defaults to `true` in every environment.
+    Terraform selects production behaviour by comparing `environment` to the literal string `prod`. That single value controls, among others: two NAT gateways for high availability instead of one, 30-day CloudWatch log retention instead of 7, the caller's Cognito user ID in the REST API access log (see [api_access_log_identity](#api_access_log_identity)), larger default Yjs collaboration containers, 90-day S3 lifecycle rules, `force_destroy = false` on every bucket, a required final Neptune snapshot, and the refusal of `scripts/destroy.sh` to run. DynamoDB, Neptune and Cognito deletion protection is controlled separately by [deletion_protection](#deletion_protection), which defaults to `true` in every environment.
 
     A near-miss name such as `production`, `prd`, or `prod-us` is treated as **non-production**: the hardening is silently disabled and the buckets become force-destroyable. Name the production environment `prod` and nothing else.
 
@@ -961,6 +962,19 @@ Example: `lambda_vpc_scope = "public-egress"`. Allowlist every NAT address print
 Example: `cors_allow_localhost = false` is recommended for production deployments that do not need local frontend development.
 
 ### Logging, encryption, and data protection
+
+#### `api_access_log_identity`
+
+**Type:** bool. **Default:** `null` (enabled when `environment` is `prod`).
+
+API Gateway writes one JSON line per REST API request to the CloudWatch Logs group `/aws/apigateway/<project_name>-rest-api-<environment>`, kept for 30 days in `prod` and 7 days elsewhere. The default fields are the request ID, source IP, IAM caller and user, request time, method, resource path, status, protocol and response length. The user who made a request is not among them.
+
+Set `api_access_log_identity = true` to add two fields from the Cognito authorizer:
+
+- `sub`: the caller's Cognito user ID, a pseudonymous personal identifier. It links a request to a user without a second log source.
+- `clientId`: the app client of an access token, for API clients that use one. It is empty (`-`) for the ID tokens the web application sends, and for routes without the Cognito authorizer.
+
+Leaving it unset enables it when `environment` is `prod` and disables it otherwise, so updating an existing `prod` deployment starts recording `sub`. Set it to `false` to keep the previous format. The flag never adds email addresses, usernames or tokens. The log group uses CloudWatch Logs default encryption, and any principal allowed to read CloudWatch Logs in the account can read it: restrict that access and apply your personal-data retention rules to it.
 
 <span id="vpc-flow-logs"></span>
 
