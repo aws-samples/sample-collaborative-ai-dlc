@@ -267,7 +267,9 @@ export function GeneralTab({ project, canEdit, onProjectUpdated }: Props) {
               </Select>
               <p className="text-[11px] text-muted-foreground">
                 Skip CONDITIONAL stages per intent — deselect at creation or jump ahead from
-                approval gates. Required stages always run. Applies to new intents.
+                approval gates; required stages are never skipped this way. With it on, reshaping a
+                running intent can also drop required stages; with it off, reshaping keeps them.
+                Applies to new intents.
               </p>
             </div>
             <div className="space-y-1.5">
