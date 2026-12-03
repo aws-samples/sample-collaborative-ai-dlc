@@ -195,30 +195,35 @@ function openIntentsOf(
     });
 }
 
-function OpenIntentsPreview({
+function SpaceCardActivity({
   projectId,
   intents,
+  date,
   now,
 }: {
   projectId: string;
   intents: readonly OpenIntent[];
+  date: React.ReactNode;
   now: number;
 }) {
-  if (intents.length === 0) return null;
+  if (intents.length === 0) {
+    return <div className="text-right text-xs text-muted-foreground">{date}</div>;
+  }
   const shown = intents.slice(0, PREVIEW_INTENTS);
   return (
     <Disclosure
       variant="inline"
       title={plural(intents.length, 'active intent')}
-      className="relative z-10 mb-2.5 block"
+      summary={date}
+      className="relative z-10 block"
       contentClassName="pt-1.5"
     >
-      <ul className="flex flex-col gap-1">
+      <ul role="list" className="list-disc space-y-1 pl-4 marker:text-muted-foreground">
         {shown.map(({ id, title, path, status, resume }) => (
           <li key={id}>
             <Link
               to={path}
-              className="flex min-w-0 items-center gap-2 rounded-sm text-xs hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              className="flex min-w-0 items-center gap-2 rounded-sm text-xs hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
             >
               <span className="min-w-0 flex-1 truncate">{title}</span>
               {resume ? (
@@ -244,17 +249,15 @@ function OpenIntentsPreview({
             </Link>
           </li>
         ))}
-        {intents.length > shown.length && (
-          <li>
-            <Link
-              to={`/space/${projectId}`}
-              className="text-xs text-muted-foreground underline-offset-4 hover:underline"
-            >
-              {intents.length - shown.length} more in the space
-            </Link>
-          </li>
-        )}
       </ul>
+      {intents.length > shown.length && (
+        <Link
+          to={`/space/${projectId}`}
+          className="mt-1 inline-flex min-h-6 items-center text-xs text-muted-foreground underline-offset-4 hover:underline"
+        >
+          {intents.length - shown.length} more in the space
+        </Link>
+      )}
     </Disclosure>
   );
 }
@@ -531,7 +534,7 @@ export default function Spaces() {
     });
 
   return (
-    <div className="h-full">
+    <div className="@container h-full">
       <div>
         <PageHeader
           title="Spaces"
@@ -636,7 +639,7 @@ export default function Spaces() {
           />
         ) : viewMode === 'grid' ? (
           /* Grid view */
-          <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+          <div className="grid items-start gap-4 @min-[37rem]:grid-cols-2 @min-[56rem]:grid-cols-3">
             {filteredProjects.map((project) => {
               const isDeleting = deleting === project.id;
               return (
@@ -644,14 +647,14 @@ export default function Spaces() {
                   key={project.id}
                   aria-busy={isDeleting}
                   className={cn(
-                    'group relative transition-all',
+                    'group relative transition-[border-color,box-shadow]',
                     isDeleting
                       ? 'pointer-events-none opacity-50'
                       : 'hover:border-foreground/20 hover:shadow-md',
                   )}
                 >
-                  <CardContent className="p-5">
-                    <div className="mb-3 flex items-start justify-between gap-2">
+                  <CardContent className="space-y-2 p-3 sm:p-4">
+                    <div className="flex items-start justify-between gap-2">
                       <div className="flex min-w-0 items-center gap-2.5">
                         <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary/10">
                           <FolderGit2 className="h-4.5 w-4.5 text-primary" />
@@ -692,36 +695,25 @@ export default function Spaces() {
                       )}
                     </div>
 
-                    {project.gitRepo && (
-                      <div className="mb-2 text-xs text-muted-foreground">
-                        <GitRepoLink
-                          gitRepo={project.gitRepo}
-                          gitProvider={project.gitProvider}
-                          noLink
-                        />
-                      </div>
-                    )}
-
                     {hasOpenWork(project.signals) && (
-                      <div className="mb-2.5">
+                      <div>
                         <SpaceSignalPills signals={project.signals} />
                       </div>
                     )}
 
-                    <OpenIntentsPreview
+                    <SpaceCardActivity
                       projectId={project.id}
                       intents={project.openIntents}
                       now={now}
+                      date={
+                        <RelativeTime
+                          value={projectDate(project, sortBy)}
+                          prefix={dateColumn}
+                          now={now}
+                          className="relative z-10"
+                        />
+                      }
                     />
-
-                    <div className="text-xs text-muted-foreground">
-                      <RelativeTime
-                        value={projectDate(project, sortBy)}
-                        prefix={dateColumn}
-                        now={now}
-                        className="relative z-10"
-                      />
-                    </div>
                   </CardContent>
                 </Card>
               );

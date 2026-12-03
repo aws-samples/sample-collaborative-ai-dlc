@@ -321,6 +321,7 @@ describe('Spaces cards', () => {
     renderSpaces();
     expect(screen.queryByRole('table', { name: 'Spaces' })).not.toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Retail' })).toHaveAttribute('href', '/space/retail');
+    expect(screen.queryByText('example/retail')).not.toBeInTheDocument();
     // Owners keep Delete on the card, whatever the screen size.
     await user.click(screen.getByRole('button', { name: 'Actions for space Retail' }));
     expect(screen.getByRole('menuitem', { name: 'Delete space' })).toBeInTheDocument();
@@ -328,12 +329,16 @@ describe('Spaces cards', () => {
 
     // Folded by default: no intent rows until asked; a quiet space has no line.
     const toggle = screen.getByRole('button', { name: '7 active intents' });
+    expect(toggle).toHaveAccessibleDescription('Last activity 6m ago');
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
     expect(screen.queryByRole('link', { name: /Intent q1/ })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /active intent/ })).toBe(toggle);
 
     await user.click(toggle);
-    const rows = screen.getAllByRole('link', { name: /^Intent / });
+    const list = screen.getByRole('list');
+    const rows = within(list)
+      .getAllByRole('listitem')
+      .map((item) => within(item).getByRole('link'));
     // The question first, then the newest runs; five at most, each with its pill.
     expect(rows.map((row) => row.getAttribute('href'))).toEqual([
       '/space/retail/intent/q1',
@@ -348,6 +353,10 @@ describe('Spaces cards', () => {
       'href',
       '/space/retail',
     );
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('list')).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: '2 more in the space' })).not.toBeInTheDocument();
   });
   it('shows a resume-needed intent as "Needs resume", the same pill as My work and the space row', async () => {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });

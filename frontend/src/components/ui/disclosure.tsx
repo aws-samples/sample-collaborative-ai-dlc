@@ -179,12 +179,12 @@ export function Disclosure({
           )}
         />
       </div>
+      {/* Radix sets hidden after the exit animation when the panel is mounted on demand. */}
       <CollapsiblePrimitive.Content
         data-slot="disclosure-content"
-        forceMount={forceMount || undefined}
-        hidden={forceMount && !open ? true : undefined}
+        {...(forceMount ? { forceMount: true, hidden: !open } : {})}
         style={CONTENT_HEIGHT_VARS}
-        className="overflow-hidden data-[state=closed]:animate-accordion-up data-[state=open]:animate-accordion-down"
+        className="overflow-hidden motion-safe:data-[state=closed]:animate-accordion-up motion-safe:data-[state=closed]:[animation-fill-mode:forwards] motion-safe:data-[state=open]:animate-accordion-down"
       >
         <div className={cn(styles.content, contentClassName)}>{children}</div>
       </CollapsiblePrimitive.Content>

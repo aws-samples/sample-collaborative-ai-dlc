@@ -15,7 +15,7 @@ A space is the workspace where intents run. It represents a product, service, or
 
 ## Finding your way
 
-You land on the **Spaces** dashboard after signing in. It shows your spaces as cards (switch to a table from the view buttons; the choice is remembered): each card names the repository, what needs someone, and folds its active intents behind one line. Space owners delete a space from the card's menu.
+You land on the **Spaces** dashboard after signing in. Each card shows what needs someone and puts the activity date beside the expandable list of active intents. Switch to the table to see repositories. The dashboard remembers your chosen view. Space owners delete a space from the card's menu.
 
 On large screens the sidebar has a **My work** entry and two sections:
 
