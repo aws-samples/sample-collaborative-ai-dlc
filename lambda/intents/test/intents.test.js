@@ -3320,9 +3320,9 @@ describe('composed grids + DRAFT PATCH', () => {
       )
       .map((row) => row.summary);
     expect(languageEvents).toEqual([
-      'Conversation language set to Korean (한국어) for this intent',
-      'Conversation language set to Japanese (日本語) for this intent',
-      'Conversation language override removed (was Japanese (日本語))',
+      'Conversation language set to "Korean — 한국어" for this intent',
+      'Conversation language set to "Japanese — 日本語" for this intent',
+      'Conversation language override removed (was "Japanese — 日本語")',
     ]);
   });
 
