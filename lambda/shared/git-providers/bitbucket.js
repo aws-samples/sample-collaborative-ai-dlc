@@ -184,6 +184,101 @@ const mapRepo = (r) => ({
   defaultBranch: r.mainbranch?.name || 'main',
 });
 
+// Only the fields mapRepo reads, plus `next`/`size` for pagination. Unfiltered
+// repository objects carry links, owner, project and more; for a member of a
+// workspace with thousands of repositories that payload, fetched one page after
+// another, pushed the listing past the API Gateway 29 s limit (HTTP 504).
+const REPO_LIST_FIELDS = [
+  'next',
+  'size',
+  'values.uuid',
+  'values.name',
+  'values.full_name',
+  'values.is_private',
+  'values.mainbranch.name',
+].join(',');
+
+// Bounded so a member of many workspaces does not burst Bitbucket's rate limit.
+const WORKSPACE_LIST_CONCURRENCY = 5;
+// Pages of one workspace fetched at once once the first page reports `size`.
+const REPO_PAGE_CONCURRENCY = 8;
+const REPO_PAGE_LEN = 100;
+
+// Run `fn` over `items` with at most `limit` calls in flight, preserving order.
+// A rejection rejects the whole call, like Promise.all.
+const mapWithConcurrency = async (items, limit, fn) => {
+  const results = Array.from({ length: items.length });
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < items.length) {
+      const index = cursor++;
+      results[index] = await fn(items[index]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return results;
+};
+
+const workspaceReposUrl = (workspaceSlug, page) =>
+  `${API_BASE}/repositories/${workspaceSlug}?role=member&pagelen=${REPO_PAGE_LEN}` +
+  `${page > 1 ? `&page=${page}` : ''}&fields=${encodeURIComponent(REPO_LIST_FIELDS)}`;
+
+// One page of a workspace's repository list. Returns null when the page could
+// not be read for a reason other than auth, so the caller keeps the rest.
+const fetchRepoPage = async (ctx, workspaceSlug, url) => {
+  // bbFetch resolves HTTP errors to a response (it doesn't throw), so inspect
+  // the status directly rather than relying on a try/catch.
+  const reposRes = await bbFetch(ctx, url);
+  if (!reposRes.ok) {
+    // Auth/permission failures signal a bad token — every subsequent call
+    // will fail too, so surface them instead of returning a partial list.
+    if ([401, 403].includes(reposRes.status)) {
+      const data = await reposRes.json().catch(() => ({}));
+      throw new ProviderError(
+        reposRes.status,
+        data.error?.message || 'Not authorized to list repositories for this workspace',
+      );
+    }
+    // Otherwise this page is flaky/forbidden — skip it, keep the rest.
+    logger.warn('listRepos failed to fetch repos for workspace', {
+      workspaceSlug,
+      httpStatus: reposRes.status,
+    });
+    return null;
+  }
+  return reposRes.json().catch(() => ({}));
+};
+
+// Every repository of one workspace the user is a member of, so a workspace
+// with >100 repos isn't truncated in the picker. The first page reports the
+// total (`size`); the remaining pages are then fetched concurrently by number
+// instead of walking `next` one round trip at a time. Without `size`, fall
+// back to following `next`.
+const listWorkspaceRepos = async (ctx, workspaceSlug) => {
+  const first = await fetchRepoPage(ctx, workspaceSlug, workspaceReposUrl(workspaceSlug, 1));
+  if (!first) return [];
+  const pages = [first];
+  if (first.next && Number.isInteger(first.size) && first.size > REPO_PAGE_LEN) {
+    const numbers = Array.from(
+      { length: Math.ceil(first.size / REPO_PAGE_LEN) - 1 },
+      (_, i) => i + 2,
+    );
+    const rest = await mapWithConcurrency(numbers, REPO_PAGE_CONCURRENCY, (page) =>
+      fetchRepoPage(ctx, workspaceSlug, workspaceReposUrl(workspaceSlug, page)),
+    );
+    pages.push(...rest.filter(Boolean));
+  } else {
+    let next = first.next || null;
+    while (next) {
+      const data = await fetchRepoPage(ctx, workspaceSlug, next);
+      if (!data) break;
+      pages.push(data);
+      next = data.next || null;
+    }
+  }
+  return pages.flatMap((data) => (Array.isArray(data.values) ? data.values.map(mapRepo) : []));
+};
+
 // Cross-workspace repository listing. First get user's workspaces, then list repos per workspace.
 // Handle 401/403/410 with clear error for repo-scoped tokens that can't enumerate workspaces.
 const listRepos = async (ctx) => {
@@ -221,49 +316,22 @@ const listRepos = async (ctx) => {
     wsNext = data.next || null;
   }
 
-  // Aggregate repositories from all workspaces.
-  const allRepos = [];
-  for (const workspace of workspaces) {
+  const slugs = workspaces
     // GET /2.0/user/workspaces returns membership objects that nest the
     // workspace under a `.workspace` sub-object (slug lives at
     // item.workspace.slug), NOT at the top level. Read the nested slug but
     // fall back to the top-level one so we also work against the plain
     // /2.0/workspaces shape (slug at top level).
-    const workspaceSlug = workspace.workspace?.slug || workspace.slug;
-    if (!workspaceSlug) continue;
+    .map((workspace) => workspace.workspace?.slug || workspace.slug)
+    .filter(Boolean);
 
-    // Follow `next` so a workspace with >100 repos isn't truncated in the
-    // picker. bbFetch resolves HTTP errors to a response (it doesn't throw),
-    // so inspect the status directly rather than relying on a try/catch.
-    let repoUrl = `${API_BASE}/repositories/${workspaceSlug}?role=member&pagelen=100`;
-    while (repoUrl) {
-      const reposRes = await bbFetch(ctx, repoUrl);
-      if (!reposRes.ok) {
-        // Auth/permission failures signal a bad token — every subsequent call
-        // will fail too, so surface them instead of returning a partial list.
-        if ([401, 403].includes(reposRes.status)) {
-          const data = await reposRes.json().catch(() => ({}));
-          throw new ProviderError(
-            reposRes.status,
-            data.error?.message || 'Not authorized to list repositories for this workspace',
-          );
-        }
-        // Otherwise this one workspace is flaky/forbidden — skip it, keep the rest.
-        logger.warn('listRepos failed to fetch repos for workspace', {
-          workspaceSlug,
-          httpStatus: reposRes.status,
-        });
-        break;
-      }
-      const reposData = await reposRes.json().catch(() => ({}));
-      if (Array.isArray(reposData.values)) {
-        allRepos.push(...reposData.values.map(mapRepo));
-      }
-      repoUrl = reposData.next || null;
-    }
-  }
-
-  return allRepos;
+  // Workspaces are independent, so list them concurrently; results keep the
+  // workspace order. Pages inside one workspace stay sequential because each
+  // `next` link comes from the previous page.
+  const perWorkspace = await mapWithConcurrency(slugs, WORKSPACE_LIST_CONCURRENCY, (slug) =>
+    listWorkspaceRepos(ctx, slug),
+  );
+  return perWorkspace.flat();
 };
 
 const listBranches = async (ctx, repoId) => {

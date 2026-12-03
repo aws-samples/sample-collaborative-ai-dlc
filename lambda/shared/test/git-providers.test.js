@@ -1850,3 +1850,126 @@ describe('OAuth metadata', () => {
     expect(error.extra).toEqual(extra);
   });
 });
+
+describe('bitbucket provider — listRepos performance', () => {
+  const bb = getProvider('bitbucket');
+  const repo = (n) => ({
+    uuid: `{${n}}`,
+    name: `r${n}`,
+    full_name: `ws${n}/r${n}`,
+    is_private: true,
+    mainbranch: { name: 'main' },
+  });
+
+  it('asks Bitbucket only for the fields mapRepo reads', async () => {
+    const fetchImpl = makeFetch([
+      ['/user/workspaces', { json: { values: [{ workspace: { slug: 'acme' } }] } }],
+      ['/repositories/acme?role=member', { json: { values: [repo(1)] } }],
+    ]);
+    await bb.listRepos({ token: 't', fetchImpl });
+    const listCall = fetchImpl.calls.find((c) => c.url.includes('/repositories/acme'));
+    const fields = new URL(listCall.url).searchParams.get('fields').split(',');
+    expect(fields).toEqual(
+      expect.arrayContaining([
+        'next',
+        'values.uuid',
+        'values.name',
+        'values.full_name',
+        'values.is_private',
+        'values.mainbranch.name',
+      ]),
+    );
+  });
+
+  it('lists workspaces concurrently, bounded, and keeps workspace order', async () => {
+    let inFlight = 0;
+    let peak = 0;
+    const slugs = Array.from({ length: 8 }, (_, i) => `w${i}`);
+    const fetchImpl = async (url) => {
+      if (url.includes('/user/workspaces')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ values: slugs.map((slug) => ({ workspace: { slug } })) }),
+        };
+      }
+      const slug = url.match(/repositories\/(w\d+)\?/)[1];
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      // Later workspaces answer first, so an order-preserving merge is required.
+      await new Promise((resolve) => setTimeout(resolve, 40 - Number(slug.slice(1)) * 4));
+      inFlight -= 1;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ values: [repo(Number(slug.slice(1)))] }),
+      };
+    };
+    const repos = await bb.listRepos({ token: 't', fetchImpl });
+    expect(repos.map((r) => r.id)).toEqual(slugs.map((_, i) => `{${i}}`));
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(5);
+  });
+
+  it('fetches the remaining pages of a large workspace concurrently, in order', async () => {
+    const requested = [];
+    const fetchImpl = async (url) => {
+      if (url.includes('/user/workspaces')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ values: [{ workspace: { slug: 'big' } }] }),
+        };
+      }
+      const page = Number(new URL(url).searchParams.get('page') || 1);
+      requested.push(page);
+      // Page 3 answers before page 2, so the merge must keep page order.
+      await new Promise((resolve) => setTimeout(resolve, page === 2 ? 30 : 5));
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          size: 250,
+          next:
+            page < 3
+              ? `https://api.bitbucket.org/2.0/repositories/big?page=${page + 1}`
+              : undefined,
+          values: [repo(page)],
+        }),
+      };
+    };
+    const repos = await bb.listRepos({ token: 't', fetchImpl });
+    expect(repos.map((r) => r.id)).toEqual(['{1}', '{2}', '{3}']);
+    expect(requested.toSorted()).toEqual([1, 2, 3]);
+  });
+
+  it('falls back to following next when the page reports no size', async () => {
+    const fetchImpl = makeFetch([
+      ['/user/workspaces', { json: { values: [{ workspace: { slug: 'acme' } }] } }],
+      ['cursor=2', { json: { values: [repo(2)] } }],
+      [
+        '/repositories/acme?role=member',
+        {
+          json: {
+            next: 'https://api.bitbucket.org/2.0/repositories/acme?cursor=2',
+            values: [repo(1)],
+          },
+        },
+      ],
+    ]);
+    const repos = await bb.listRepos({ token: 't', fetchImpl });
+    expect(repos.map((r) => r.id)).toEqual(['{1}', '{2}']);
+  });
+
+  it('still surfaces a 401 from any workspace instead of a partial list', async () => {
+    const fetchImpl = makeFetch([
+      [
+        '/user/workspaces',
+        { json: { values: [{ workspace: { slug: 'ok' } }, { workspace: { slug: 'bad' } }] } },
+      ],
+      ['/repositories/ok?role=member', { json: { values: [repo(1)] } }],
+      ['/repositories/bad?role=member', { status: 401, json: { error: { message: 'expired' } } }],
+    ]);
+    await expect(bb.listRepos({ token: 't', fetchImpl })).rejects.toMatchObject({ status: 401 });
+  });
+});
