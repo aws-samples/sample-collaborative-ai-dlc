@@ -193,14 +193,15 @@ export function RecomposePanel({
   // With stage skipping off for this run, POST /recompose refuses a grid that
   // drops a required stage: a node whose compiled skipBlockReason is set (the
   // server's stageSkipBlockReason). Lock the required stages the run
-  // executes; a required stage outside the run stays free to add.
+  // executes; a required stage outside the run stays free to add. Only an
+  // explicit null unlocks, so a view without the field fails closed.
   const skippingDisabled = intent.stageSkipping !== 'enabled';
   const requiredStageIds = useMemo(
     () =>
       new Set(
         skippingDisabled
           ? orderedNodes
-              .filter((n) => n.skipBlockReason != null && baseline[n.stageId] === 'EXECUTE')
+              .filter((n) => n.skipBlockReason !== null && baseline[n.stageId] === 'EXECUTE')
               .map((n) => n.stageId)
           : [],
       ),

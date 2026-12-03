@@ -412,6 +412,24 @@ describe('RecomposePanel', () => {
       expect(screen.getByTestId('grid-stage-build').querySelector('input')!.disabled).toBe(false);
     });
 
+    it('locks a stage when the compiled view has no skipBlockReason', async () => {
+      // An older workflows API without the field: fail closed, the backend
+      // stays the authority.
+      const base = await compiled.getMockImplementation()!();
+      compiled.mockResolvedValue({
+        ...base,
+        graph: {
+          ...base.graph,
+          nodes: base.graph.nodes.map(
+            ({ skipBlockReason: _omit, ...n }: { skipBlockReason?: string | null }) => n,
+          ),
+        },
+      });
+      renderPanel({ intent: disabledIntent, stageRows: [stageRow('analyze', 'SUCCEEDED')] });
+      await screen.findByTestId('stage-grid-editor');
+      expect(screen.getByTestId('grid-stage-build').querySelector('input')!.disabled).toBe(true);
+    });
+
     it('treats an intent without the setting as off', async () => {
       renderPanel({
         intent: intent({ stageSkipping: undefined }),

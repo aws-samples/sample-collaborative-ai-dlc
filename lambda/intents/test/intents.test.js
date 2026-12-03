@@ -4141,6 +4141,31 @@ describe('POST /recompose — in-flight reshape', () => {
       expect(orchestratorInvokes()).toHaveLength(0);
     });
 
+    it('still refuses a member who decides every stage when the grid drops a required one', async () => {
+      const { owner, projectId } = await seedFenced();
+      const decider = randomUUID();
+      await seedMembership(projectId, decider, 'member');
+      await membershipStore.changeLocalRoles({
+        spaceId: projectId,
+        userId: decider,
+        actorId: owner,
+        localRoles: ['product-owner', 'business-analyst'],
+      });
+      const intent = await seedRun(decider, projectId, {
+        rows: [
+          { stageInstanceId: 'si-analyze', stageId: 'analyze', state: 'SUCCEEDED' },
+          { stageInstanceId: 'si-optional', stageId: 'optional', state: 'WAITING_FOR_HUMAN' },
+        ],
+        metaOver: { currentStage: 'optional', stageSkipping: 'disabled' },
+      });
+      const res = await recomposeReq(decider, projectId, intent.id, {
+        composedGrid: { ...allExecute, build: 'SKIP' },
+      });
+      expect(res.statusCode).toBe(400);
+      expect(JSON.parse(res.body).code).toBe('stage_skipping_disabled');
+      expect(orchestratorInvokes()).toHaveLength(0);
+    });
+
     it('lets the member reshape a stage they decide while the run is parked on it', async () => {
       const { member, projectId } = await seedFenced();
       const intent = await seedRun(member, projectId, {

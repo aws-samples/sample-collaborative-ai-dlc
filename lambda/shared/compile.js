@@ -106,8 +106,9 @@ const compileStageGraph = (placements, stagesById, artifactsById = null) => {
       order: p.order ?? 0,
       forEach,
       execution: stage?.execution ?? null,
-      // Why the stage may not be skipped mid-run (null = skippable), so a
-      // client applies the server's rule instead of restating it.
+      // stageSkipBlockReason for the stage (null = the policy lets it be
+      // skipped), so a client applies the server's rule instead of restating
+      // it. Recompose enforces it only when the run's stage skipping is off.
       skipBlockReason: stageSkipBlockReason(stage),
       branch:
         forEach == null
