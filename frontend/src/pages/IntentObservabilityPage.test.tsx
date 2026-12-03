@@ -58,6 +58,7 @@ vi.mock('@/services/workflows', () => ({
   },
 }));
 const mockReadOnly = vi.fn(() => false);
+const mockCanManage = vi.fn((): boolean | undefined => undefined);
 vi.mock('@/contexts/SpacePermissionsContext', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/contexts/SpacePermissionsContext')>();
   return {
@@ -66,7 +67,7 @@ vi.mock('@/contexts/SpacePermissionsContext', async (importOriginal) => {
       readOnly: mockReadOnly(),
       loading: false,
       documentEpoch: 0,
-      canManage: undefined,
+      canManage: mockCanManage(),
       role: mockReadOnly() ? 'viewer' : null,
       refresh: () => {},
       denyWrites: () => {},
@@ -78,11 +79,13 @@ vi.mock('@/services/stageResponsibilities', () => ({
   stageResponsibilitiesService: { get: (...a: unknown[]) => getResponsibilities(...a) },
 }));
 const sharedChannels = vi.fn();
-vi.mock('@/services/aidlcReleases', () => ({
+vi.mock('@/services/aidlcReleases', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/services/aidlcReleases')>()),
   aidlcReleasesService: { sharedChannels: (...a: unknown[]) => sharedChannels(...a) },
 }));
 
 import IntentObservabilityPage from './IntentObservabilityPage';
+import IntentView from './IntentView';
 import { ApiError } from '@/services/api';
 import { IntentProvider, clearIntentCache } from '@/contexts/IntentContext';
 
@@ -159,9 +162,9 @@ function stage(stageId: string, over: Record<string, unknown> = {}) {
   };
 }
 
-const renderPage = () =>
+const renderPage = (withWorkbench = false, initialEntry = '/space/p1/intent/i1/observability') =>
   render(
-    <MemoryRouter initialEntries={['/space/p1/intent/i1/observability']}>
+    <MemoryRouter initialEntries={[initialEntry]}>
       <Link to="/space/p1/intent/i2/observability">Switch intent</Link>
       <Routes>
         <Route
@@ -175,7 +178,15 @@ const renderPage = () =>
         <Route path="/space/:projectId" element={<div data-testid="space-page" />} />
         <Route
           path="/space/:projectId/intent/:intentId"
-          element={<div data-testid="intent-workbench" />}
+          element={
+            withWorkbench ? (
+              <IntentProvider>
+                <IntentView />
+              </IntentProvider>
+            ) : (
+              <div data-testid="intent-workbench" />
+            )
+          }
         />
         <Route
           path="/space/:projectId/intent/:intentId/audit"
@@ -209,6 +220,7 @@ beforeEach(() => {
     unattributedAccess: { edit: true, decide: true },
   });
   mockReadOnly.mockReturnValue(false);
+  mockCanManage.mockReturnValue(undefined);
 });
 
 describe('IntentObservabilityPage — load recovery', () => {
@@ -305,6 +317,79 @@ describe('IntentObservabilityPage — execution progress', () => {
 
 describe('IntentObservabilityPage — Run cost and usage', () => {
   const usage = () => screen.getByRole('group', { name: 'Run cost and usage' });
+
+  it.each([
+    ['Claude', 600, 200],
+    ['Codex', 800, 0],
+  ])(
+    'counts normalized %s cache usage once in run and stage totals',
+    async (_cli, reads, writes) => {
+      get.mockResolvedValue(
+        baseDetail(
+          {},
+          {
+            metrics: [
+              {
+                stageInstanceId: 'si-1',
+                metrics: {
+                  tokensInput: 1000,
+                  tokensOutput: 200,
+                  tokensCacheRead: reads,
+                  tokensCacheWrite: writes,
+                },
+                timestamp: '2026-01-01T00:00:00Z',
+              },
+              {
+                stageInstanceId: null,
+                metrics: { tokensInput: 300, tokensOutput: 100 },
+                timestamp: '2026-01-01T00:01:00Z',
+              },
+            ],
+          },
+        ),
+      );
+      renderPage();
+      expect(
+        await within(await screen.findByRole('group', { name: 'Run cost and usage' })).findByText(
+          '1.6K',
+        ),
+      ).toBeInTheDocument();
+      await userEvent.click(screen.getByRole('button', { name: 'Details' }));
+      expect(screen.getByText('Other')).toBeInTheDocument();
+      expect(screen.getByText('400')).toBeInTheDocument();
+      expect(screen.getByText('Uncached input')).toBeInTheDocument();
+    },
+  );
+
+  it('does not present mixed complete and incomplete samples as a complete run total', async () => {
+    get.mockResolvedValue(
+      baseDetail(
+        {},
+        {
+          metrics: [
+            {
+              stageInstanceId: 'si-1',
+              metrics: { tokensInput: 1000, tokensOutput: 200 },
+              timestamp: '2026-01-01T00:00:00Z',
+            },
+            {
+              stageInstanceId: 'si-2',
+              metrics: { tokensInput: 300 },
+              incomplete: true,
+              timestamp: '2026-01-01T00:01:00Z',
+            },
+          ],
+        },
+      ),
+    );
+    renderPage();
+    await screen.findByRole('group', { name: 'Run cost and usage' });
+    expect(within(usage()).queryByText('1.5K')).not.toBeInTheDocument();
+    expect(within(usage()).getByText('At least 1.5K')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Details' }));
+    expect(screen.queryByText('Total')).not.toBeInTheDocument();
+    expect(screen.queryByText('Other')).not.toBeInTheDocument();
+  });
 
   it('shows one metric row (Tokens · Cost · Elapsed · Stages run) with the breakdown behind Details', async () => {
     get.mockResolvedValue({
@@ -504,12 +589,17 @@ describe('IntentObservabilityPage — Header', () => {
     expect(await screen.findByText('Waiting for input · 109 days')).toBeInTheDocument();
   });
 
-  it('shows the scope as a readable badge, never the raw slug', async () => {
+  it('shows the scope in the execution header and configuration', async () => {
     get.mockResolvedValue(baseDetail({ scope: 'mvp-recomposed' }));
     renderPage();
     await screen.findByText('Test Intent');
-    expect(screen.getByText('MVP Recomposed')).toBeInTheDocument();
+    const header = screen.getByRole('heading', { level: 1 }).closest('header') as HTMLElement;
+    expect(within(header).getByLabelText('Scope: MVP Recomposed')).toBeVisible();
     expect(screen.queryByText('mvp-recomposed')).not.toBeInTheDocument();
+    await userEvent.click(screen.getByLabelText('Intent actions'));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Intent configuration' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Intent configuration' });
+    expect(within(dialog).getByText('mvp-recomposed')).toBeInTheDocument();
   });
 
   it('wraps the title on small screens and keeps the actions on the title row', async () => {
@@ -521,7 +611,7 @@ describe('IntentObservabilityPage — Header', () => {
     expect(header?.className).toMatch(/max-sm:flex-row/);
   });
 
-  it('names the AI-DLC release next to the title', async () => {
+  it('shows the AI-DLC release before the scope in the header', async () => {
     get.mockResolvedValue(
       baseDetail({
         methodologyRelease: {
@@ -535,7 +625,17 @@ describe('IntentObservabilityPage — Header', () => {
     );
     renderPage();
     await screen.findByText('Test Intent');
-    expect(screen.getByTestId('methodology-release-badge')).toHaveTextContent('AI-DLC 1.4.0');
+    const header = screen.getByRole('heading', { level: 1 }).closest('header') as HTMLElement;
+    expect(within(header).getByTestId('methodology-release-badge')).toHaveTextContent(
+      'AI-DLC 1.4.0',
+    );
+    expect(within(header).getByLabelText('Scope: Feature')).toBeVisible();
+    expect(
+      within(header)
+        .getByTestId('methodology-release-badge')
+        .compareDocumentPosition(within(header).getByLabelText('Scope: Feature')) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
   });
 
   it('the title is the only h1 and the header carries no second back link', async () => {
@@ -549,66 +649,24 @@ describe('IntentObservabilityPage — Header', () => {
 });
 
 describe('IntentObservabilityPage — Initial prompt', () => {
-  it('shows the final user draft and copies it verbatim', async () => {
+  it('keeps the initial prompt out of the overview', async () => {
     const prompt = 'Add account recovery.\n\nKeep existing sessions active.';
     get.mockResolvedValue(baseDetail({ prompt }));
     renderPage();
 
-    expect(
-      await screen.findByText(
-        (_, element) =>
-          element?.classList.contains('select-text') === true && element.textContent === prompt,
-      ),
-    ).toBeInTheDocument();
-
-    await userEvent.click(screen.getByRole('button', { name: 'Copy initial prompt' }));
-
-    expect(writeText).toHaveBeenCalledWith(prompt);
-    expect(screen.getByRole('button', { name: 'Initial prompt copied' })).toBeInTheDocument();
-  });
-
-  it('shows an empty state and disables copy when no prompt was recorded', async () => {
-    get.mockResolvedValue(baseDetail({ prompt: null }));
-    renderPage();
-
-    expect(await screen.findByText('No initial prompt recorded')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Copy initial prompt' })).toBeDisabled();
-  });
-
-  it('keeps a long prompt clamped to two lines until the user asks to see the full request', async () => {
-    const prompt = `${'Build the account recovery flow. '.repeat(20)}Preserve active sessions.`;
-    get.mockResolvedValue(baseDetail({ prompt }));
-    renderPage();
-
-    expect(await screen.findByText('Show full request')).toBeInTheDocument();
-    const text = screen.getByText(/Preserve active sessions\.$/);
-    expect(text).toHaveClass('line-clamp-2');
-    expect(text).not.toHaveClass('whitespace-pre-wrap');
-
-    await userEvent.click(screen.getByRole('button', { name: 'Show full request' }));
-    expect(screen.getByText(/Preserve active sessions\.$/)).not.toHaveClass('line-clamp-2');
-    expect(screen.getByText(/Preserve active sessions\.$/)).toHaveClass('whitespace-pre-wrap');
-    expect(screen.getByRole('button', { name: 'Show less' })).toHaveAttribute(
-      'aria-expanded',
-      'true',
-    );
-  });
-
-  it('shows a short prompt whole, without a toggle', async () => {
-    get.mockResolvedValue(baseDetail({ prompt: 'Add a quantity stepper to the cart.' }));
-    renderPage();
-    expect(await screen.findByText('Add a quantity stepper to the cart.')).toBeInTheDocument();
+    await screen.findByText('Execution progress');
+    expect(screen.queryByText('Initial prompt')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Add account recovery/)).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Show full request' })).not.toBeInTheDocument();
   });
+});
 
-  it('resets expanded prompt and usage details when switching intents', async () => {
-    const prompt = `${'Build the account recovery flow. '.repeat(20)}Preserve active sessions.`;
+describe('IntentObservabilityPage — usage details', () => {
+  it('resets usage details when switching intents', async () => {
     get
       .mockResolvedValueOnce(
         baseDetail(
-          {
-            prompt,
-          },
+          {},
           {
             metrics: [
               {
@@ -621,7 +679,7 @@ describe('IntentObservabilityPage — Initial prompt', () => {
       )
       .mockResolvedValueOnce(
         baseDetail(
-          { id: 'i2', executionId: 'i2', prompt },
+          { id: 'i2', executionId: 'i2' },
           {
             metrics: [
               {
@@ -634,26 +692,23 @@ describe('IntentObservabilityPage — Initial prompt', () => {
       );
     renderPage();
 
-    await screen.findByText('Show full request');
-    await userEvent.click(screen.getByRole('button', { name: 'Show full request' }));
-    await userEvent.click(screen.getByRole('button', { name: 'Details' }));
-    expect(screen.getByRole('button', { name: 'Show less' })).toBeInTheDocument();
+    await userEvent.click(await screen.findByRole('button', { name: 'Details' }));
     expect(screen.getByText('Input')).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole('link', { name: 'Switch intent' }));
 
-    expect(await screen.findByRole('button', { name: 'Show full request' })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Show less' })).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Details' })).toHaveAttribute(
-      'aria-expanded',
-      'false',
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Details' })).toHaveAttribute(
+        'aria-expanded',
+        'false',
+      ),
     );
     expect(screen.queryByText('Input')).not.toBeInTheDocument();
   });
 });
 
 describe('IntentObservabilityPage — outcome callout (answer first)', () => {
-  it('names the open question above the prompt, with one Answer link', async () => {
+  it('puts the open question before execution progress, with one Answer link', async () => {
     const question =
       'Which account recovery option should we support? Specifically: (a) email magic link, (b) SMS one-time code, (c) authenticator app, or (d) a combination of these? Please also say whether existing sessions must survive a recovery.';
     get.mockResolvedValue(
@@ -673,17 +728,12 @@ describe('IntentObservabilityPage — outcome callout (answer first)', () => {
     );
     renderPage();
 
-    const callout = await screen.findByText('1 question needs your answer');
-    // While someone has to act, the decision leads; the prompt follows it
-    // (collapsed) and the progress list comes after both.
-    const promptTitle = screen.getByText('Initial prompt');
+    const callout = await screen.findByText('Questions need your answers');
     const progressTitle = screen.getByText('Execution progress');
     expect(
-      callout.compareDocumentPosition(promptTitle) & Node.DOCUMENT_POSITION_FOLLOWING,
+      callout.compareDocumentPosition(progressTitle) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    expect(
-      promptTitle.compareDocumentPosition(progressTitle) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
+    expect(screen.queryByText('Initial prompt')).not.toBeInTheDocument();
     expect(screen.queryByText(question)).not.toBeInTheDocument();
     expect(screen.queryByText(/Intent Capture · waiting/)).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole('link', { name: `Answer: ${question}` }));
@@ -714,15 +764,25 @@ describe('IntentObservabilityPage — outcome callout (answer first)', () => {
         },
       ),
     );
-    renderPage();
+    renderPage(true);
 
-    expect(await screen.findByText('2 questions need your answer')).toBeInTheDocument();
+    expect(await screen.findByText('Questions need your answers')).toBeInTheDocument();
     expect(screen.queryByRole('list', { name: 'Open decisions' })).not.toBeInTheDocument();
     const links = screen.getAllByRole('link', { name: /^Answer: / });
     expect(links).toHaveLength(1);
     expect(links[0]).toHaveAccessibleName('Answer: Which pilot teams are in scope for the MVP?');
-    expect(links[0]).toHaveAttribute('href', '/space/p1/intent/i1');
+    expect(links[0]).toHaveAttribute('href', '/space/p1/intent/i1?gate=gate-2');
     expect(screen.queryByText(/Open workbench/)).not.toBeInTheDocument();
+    await userEvent.click(links[0]);
+    expect(
+      await screen.findByRole('tab', {
+        name: /Which pilot teams are in scope for the MVP/,
+        selected: true,
+      }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('tabpanel')).toHaveTextContent(
+      'Which pilot teams are in scope for the MVP?',
+    );
   });
 
   it('a stage parked beside an open question is neither counted nor listed', async () => {
@@ -754,7 +814,7 @@ describe('IntentObservabilityPage — outcome callout (answer first)', () => {
     );
     renderPage();
 
-    expect(await screen.findByText('1 question needs your answer')).toBeInTheDocument();
+    expect(await screen.findByText('Questions need your answers')).toBeInTheDocument();
     expect(screen.queryByText(/stages are waiting|Parked/)).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /View activity/ })).not.toBeInTheDocument();
     expect(screen.getByRole('link', { name: /^Answer: / })).toBeInTheDocument();
@@ -941,9 +1001,8 @@ describe('IntentObservabilityPage — outcome callout (answer first)', () => {
 
     const pr = await screen.findByRole('link', { name: 'PR #57 · retail-store-cart' });
     expect(pr).toHaveAttribute('href', 'https://github.com/acme/retail-store-cart/pull/57');
-    const promptTitle = screen.getByText('Initial prompt');
     const progressTitle = screen.getByText('Execution progress');
-    expect(promptTitle.compareDocumentPosition(pr) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByText('Initial prompt')).not.toBeInTheDocument();
     expect(
       pr.compareDocumentPosition(progressTitle) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
@@ -954,7 +1013,7 @@ describe('IntentObservabilityPage — outcome callout (answer first)', () => {
     expect(screen.queryByRole('button', { name: 'Check delivery' })).not.toBeInTheDocument();
   });
 
-  it('a failed run leads with the failure, the prompt follows', async () => {
+  it('a failed run shows the failure before execution progress', async () => {
     get.mockResolvedValue(
       baseDetail(
         {
@@ -968,13 +1027,14 @@ describe('IntentObservabilityPage — outcome callout (answer first)', () => {
     );
     renderPage();
     const callout = await screen.findByText(/Failed at Reverse Engineering/);
-    const promptTitle = screen.getByText('Initial prompt');
+    const progressTitle = screen.getByText('Execution progress');
     expect(
-      callout.compareDocumentPosition(promptTitle) & Node.DOCUMENT_POSITION_FOLLOWING,
+      callout.compareDocumentPosition(progressTitle) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
+    expect(screen.queryByText('Initial prompt')).not.toBeInTheDocument();
   });
 
-  it('a stalled run leads with the stall, the prompt follows', async () => {
+  it('a stalled run shows the stall before execution progress', async () => {
     get.mockResolvedValue(
       baseDetail({
         status: 'RUNNING',
@@ -985,10 +1045,11 @@ describe('IntentObservabilityPage — outcome callout (answer first)', () => {
     );
     renderPage();
     const callout = await screen.findByText(/Stalled/, { selector: '[data-outcome] *' });
-    const promptTitle = screen.getByText('Initial prompt');
+    const progressTitle = screen.getByText('Execution progress');
     expect(
-      callout.compareDocumentPosition(promptTitle) & Node.DOCUMENT_POSITION_FOLLOWING,
+      callout.compareDocumentPosition(progressTitle) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
+    expect(screen.queryByText('Initial prompt')).not.toBeInTheDocument();
   });
 
   it('a cancelled run says what was integrated in its one line', async () => {
@@ -1039,32 +1100,37 @@ describe('IntentObservabilityPage — outcome callout (answer first)', () => {
       });
     });
 
-    it('disables the restart the backend would refuse', async () => {
-      compiled.mockResolvedValue({
-        scopeGrid: {},
-        graph: {
-          nodes: [{ stageId: 'reverse-engineering', phasePath: '01', order: 0 }],
-          edges: [],
-        },
-      });
-      get.mockResolvedValue(
-        baseDetail(
-          {
-            status: 'FAILED',
-            currentStage: 'reverse-engineering',
-            failure: { code: 'not_implemented', message: 'not_implemented: mode pipeline' },
+    it.each(['not_implemented', 'section_aborted'])(
+      'requires a decision only to undo an abort (failure=%s)',
+      async (code) => {
+        compiled.mockResolvedValue({
+          scopeGrid: {},
+          graph: {
+            nodes: [{ stageId: 'reverse-engineering', phasePath: '01', order: 0 }],
+            edges: [],
           },
-          { stages: [stage('reverse-engineering', { state: 'FAILED' })] },
-        ),
-      );
-      renderPage();
-      await waitFor(() => expect(getResponsibilities).toHaveBeenCalled());
-      expect(
-        await screen.findByRole('button', { name: 'Restart from Reverse Engineering' }),
-      ).toBeDisabled();
-    });
+        });
+        get.mockResolvedValue(
+          baseDetail(
+            {
+              status: 'FAILED',
+              currentStage: 'reverse-engineering',
+              failure: { code, message: code },
+            },
+            { stages: [stage('reverse-engineering', { state: 'FAILED' })] },
+          ),
+        );
+        renderPage();
+        await waitFor(() => expect(getResponsibilities).toHaveBeenCalled());
+        const restart = await screen.findByRole('button', {
+          name: 'Restart from Reverse Engineering',
+        });
+        if (code === 'section_aborted') expect(restart).toBeDisabled();
+        else expect(restart).toBeEnabled();
+      },
+    );
 
-    it('disables Resume when the answer to re-send is not theirs to give', async () => {
+    it('allows Resume when another member already gave the answer', async () => {
       get.mockResolvedValue(
         baseDetail(
           { status: 'WAITING', resumeRequired: true },
@@ -1080,7 +1146,7 @@ describe('IntentObservabilityPage — outcome callout (answer first)', () => {
         ),
       );
       renderPage();
-      expect(await screen.findByRole('button', { name: 'Resume run' })).toBeDisabled();
+      expect(await screen.findByRole('button', { name: 'Resume run' })).toBeEnabled();
     });
   });
 
@@ -1097,10 +1163,159 @@ describe('IntentObservabilityPage — outcome callout (answer first)', () => {
   });
 });
 
-describe('IntentObservabilityPage — Actions', () => {
+describe.each(['Overview', 'Work'])('%s — intent actions', (page) => {
+  const methodologyRelease = {
+    releaseId: 'aidlc:abc1234def5678',
+    sourceSha: 'abc1234def5678',
+    importerRevision: 1,
+    closureDigest: 'f'.repeat(64),
+    upstreamVersion: '2.11.3',
+  };
+  const renderActionsPage = () =>
+    renderPage(
+      true,
+      page === 'Overview' ? '/space/p1/intent/i1/observability' : '/space/p1/intent/i1',
+    );
+
+  it.each([true, false])(
+    'shows a scrollable initial prompt in configuration and copies it verbatim (source=%s)',
+    async (hasSource) => {
+      const prompt = `Recognize board photos.\n\n${'Return validated FEN. '.repeat(30)}`;
+      get.mockResolvedValue(
+        baseDetail({
+          prompt,
+          workflowId: 'aidlc-v2',
+          methodologyRelease,
+          attachments: [
+            { attachmentId: 'photo', filename: 'board.png', mimeType: 'image/png', size: 1536 },
+            { attachmentId: 'notes', filename: 'notes.txt', mimeType: 'text/plain', size: 512 },
+          ],
+          source: hasSource
+            ? {
+                provider: 'github',
+                resourceType: 'issue',
+                resourceId: '2',
+                resourceUrl: 'https://github.com/acme/board/issues/2',
+              }
+            : undefined,
+        }),
+      );
+      renderActionsPage();
+      await userEvent.click(await screen.findByLabelText('Intent actions'));
+      await userEvent.click(screen.getByRole('menuitem', { name: 'Intent configuration' }));
+      const dialog = await screen.findByRole('dialog', { name: 'Intent configuration' });
+      expect(
+        within(dialog).getByRole('heading', { name: 'Execution (AI-DLC 2.11.3)' }),
+      ).toBeInTheDocument();
+      const promptSection = within(dialog).getByRole('region', { name: 'Initial prompt' });
+      const text = within(promptSection).getByText(/Recognize board photos/);
+      expect(text.textContent).toBe(prompt);
+      expect(text).toHaveClass('max-h-48', 'overflow-y-auto', 'whitespace-pre-wrap');
+      expect(text).not.toHaveClass('line-clamp-2');
+      const attachments = within(promptSection).getByRole('list', { name: 'Attachments' });
+      expect(
+        within(attachments)
+          .getAllByRole('listitem')
+          .map((item) => item.textContent),
+      ).toEqual(['board.png (1.5 KB)', 'notes.txt (512 B)']);
+      expect(
+        text.compareDocumentPosition(attachments) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      expect(within(dialog).queryByRole('textbox')).not.toBeInTheDocument();
+      if (hasSource) {
+        const source = within(dialog).getByRole('region', { name: 'Source' });
+        expect(source).toHaveTextContent('Source: Issue #2');
+        expect(
+          source.compareDocumentPosition(promptSection) & Node.DOCUMENT_POSITION_FOLLOWING,
+        ).toBeTruthy();
+      }
+      expect(
+        promptSection.compareDocumentPosition(within(dialog).getByText('Execution')) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      await userEvent.click(
+        within(promptSection).getByRole('button', { name: /Copy initial prompt/i }),
+      );
+      expect(writeText).toHaveBeenCalledWith(prompt);
+      expect(within(promptSection).getByText('Copied')).toBeVisible();
+    },
+  );
+
+  it('uses the pinned commit when the release has no version name', async () => {
+    get.mockResolvedValue(
+      baseDetail({
+        workflowId: 'aidlc-v2',
+        methodologyRelease: { ...methodologyRelease, upstreamVersion: null },
+      }),
+    );
+    renderActionsPage();
+    await userEvent.click(await screen.findByLabelText('Intent actions'));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Intent configuration' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Intent configuration' });
+    expect(
+      within(dialog).getByRole('heading', { name: 'Execution (AI-DLC abc1234)' }),
+    ).toBeInTheDocument();
+  });
+
+  it('shows an empty state in configuration when no prompt was recorded', async () => {
+    get.mockResolvedValue(baseDetail({ prompt: null }));
+    renderActionsPage();
+    await userEvent.click(await screen.findByLabelText('Intent actions'));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Intent configuration' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Intent configuration' });
+    expect(within(dialog).getByRole('heading', { name: 'Execution (w)' })).toBeInTheDocument();
+    expect(within(dialog).getByText('No initial prompt recorded')).toBeVisible();
+    expect(within(dialog).queryByRole('heading', { name: 'Attachments' })).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole('list', { name: 'Attachments' })).not.toBeInTheDocument();
+    expect(
+      within(dialog).queryByRole('button', { name: /Copy initial prompt/i }),
+    ).not.toBeInTheDocument();
+  });
+
+  it.each([true, false])(
+    'hides Cancel when a member cannot decide every active stage (active=%s)',
+    async (active) => {
+      mockProjectCache.mockReturnValue({ project: { name: 'MySpace', userRole: 'member' } });
+      getResponsibilities.mockResolvedValue({
+        stages: [
+          { stageId: 'intent-capture', access: { edit: true, decide: true } },
+          { stageId: 'requirements-analysis', access: { edit: true, decide: false } },
+        ],
+        unattributedAccess: { edit: true, decide: false },
+      });
+      get.mockResolvedValue(
+        baseDetail(
+          { status: 'WAITING', currentStage: 'requirements-analysis' },
+          {
+            stages: active
+              ? [
+                  stage('intent-capture', { state: 'WAITING_FOR_HUMAN' }),
+                  stage('requirements-analysis', { state: 'WAITING_FOR_HUMAN' }),
+                ]
+              : [],
+          },
+        ),
+      );
+      renderActionsPage();
+      await waitFor(() => expect(getResponsibilities).toHaveBeenCalled());
+      await userEvent.click(await screen.findByLabelText('Intent actions'));
+      expect(screen.queryByRole('menuitem', { name: /Cancel run/ })).not.toBeInTheDocument();
+      expect(cancel).not.toHaveBeenCalled();
+    },
+  );
+
+  it('uses manage permission when a member may delete an intent', async () => {
+    mockProjectCache.mockReturnValue({ project: { name: 'MySpace', userRole: 'member' } });
+    mockCanManage.mockReturnValue(true);
+    get.mockResolvedValue(baseDetail({ status: 'SUCCEEDED' }));
+    renderActionsPage();
+    await userEvent.click(await screen.findByLabelText('Intent actions'));
+    expect(screen.getByRole('menuitem', { name: 'Delete intent' })).toBeInTheDocument();
+  });
+
   it('shows action menu with Cancel for WAITING status', async () => {
     get.mockResolvedValue(baseDetail({ status: 'WAITING' }));
-    renderPage();
+    renderActionsPage();
     const menu = await screen.findByLabelText('Intent actions');
     await userEvent.click(menu);
     expect(screen.getByRole('menuitem', { name: 'Cancel run' })).toBeInTheDocument();
@@ -1110,7 +1325,7 @@ describe('IntentObservabilityPage — Actions', () => {
   it('RUNNING non-admin: Audit, Cancel run disabled with the reason, no Delete', async () => {
     mockProjectCache.mockReturnValue({ project: { name: 'MySpace', userRole: 'member' } });
     get.mockResolvedValue(baseDetail({ status: 'RUNNING' }));
-    renderPage();
+    renderActionsPage();
     const menu = await screen.findByLabelText('Intent actions');
     await userEvent.click(menu);
     expect(screen.getByRole('menuitem', { name: 'Audit' })).toBeInTheDocument();
@@ -1120,20 +1335,20 @@ describe('IntentObservabilityPage — Actions', () => {
     expect(screen.queryByRole('menuitem', { name: 'Delete intent' })).not.toBeInTheDocument();
   });
 
-  it('offers "Start a new intent on another AI-DLC version" like the Work header when pinning is enabled', async () => {
+  it('offers "Rerun intent with another AI-DLC version" when pinning is enabled', async () => {
     sharedChannels.mockResolvedValue({ pinningEnabled: true });
     get.mockResolvedValue(baseDetail());
-    renderPage();
+    renderActionsPage();
     const menu = await screen.findByLabelText('Intent actions');
     await userEvent.click(menu);
     expect(
-      await screen.findByRole('menuitem', { name: 'Start a new intent on another AI-DLC version' }),
+      await screen.findByRole('menuitem', { name: 'Rerun intent with another AI-DLC version' }),
     ).toBeInTheDocument();
   });
 
   it('shows Delete for owner even when RUNNING is disallowed (shows for SUCCEEDED)', async () => {
     get.mockResolvedValue(baseDetail({ status: 'SUCCEEDED' }));
-    renderPage();
+    renderActionsPage();
     const menu = await screen.findByLabelText('Intent actions');
     await userEvent.click(menu);
     expect(screen.queryByRole('menuitem', { name: 'Cancel run' })).not.toBeInTheDocument();
@@ -1144,7 +1359,7 @@ describe('IntentObservabilityPage — Actions', () => {
     cancel.mockResolvedValue({ status: 'CANCELLED' });
     get.mockResolvedValue(baseDetail({ status: 'WAITING' }));
     window.confirm = vi.fn(() => true);
-    renderPage();
+    renderActionsPage();
     const menu = await screen.findByLabelText('Intent actions');
     await userEvent.click(menu);
     await userEvent.click(screen.getByRole('menuitem', { name: 'Cancel run' }));
@@ -1159,7 +1374,7 @@ describe('IntentObservabilityPage — Actions', () => {
   it('Cancel on FAILED intent uses status-aware confirmation copy', async () => {
     cancel.mockResolvedValue({ status: 'CANCELLED' });
     get.mockResolvedValue(baseDetail({ status: 'FAILED' }));
-    renderPage();
+    renderActionsPage();
     const menu = await screen.findByLabelText('Intent actions');
     await userEvent.click(menu);
     await userEvent.click(screen.getByRole('menuitem', { name: 'Close failed run' }));
@@ -1172,7 +1387,7 @@ describe('IntentObservabilityPage — Actions', () => {
   it('Delete opens confirmation dialog then navigates to space on success', async () => {
     deleteIntent.mockResolvedValue(undefined);
     get.mockResolvedValue(baseDetail({ status: 'SUCCEEDED' }));
-    renderPage();
+    renderActionsPage();
     const menu = await screen.findByLabelText('Intent actions');
     await userEvent.click(menu);
     await userEvent.click(screen.getByRole('menuitem', { name: 'Delete intent' }));
@@ -1187,7 +1402,7 @@ describe('IntentObservabilityPage — Actions', () => {
   it('reports a failed delete and keeps the page', async () => {
     deleteIntent.mockRejectedValue(new Error('Delete refused'));
     get.mockResolvedValue(baseDetail({ status: 'SUCCEEDED' }));
-    renderPage();
+    renderActionsPage();
     await userEvent.click(await screen.findByLabelText('Intent actions'));
     await userEvent.click(screen.getByRole('menuitem', { name: 'Delete intent' }));
     const dialog = await screen.findByRole('alertdialog', { name: 'Delete this intent?' });
@@ -1200,16 +1415,16 @@ describe('IntentObservabilityPage — Actions', () => {
   it('hides Delete for non-owner/admin users', async () => {
     mockProjectCache.mockReturnValue({ project: { name: 'MySpace', userRole: 'member' } });
     get.mockResolvedValue(baseDetail({ status: 'WAITING' }));
-    renderPage();
+    renderActionsPage();
     const menu = await screen.findByLabelText('Intent actions');
     await userEvent.click(menu);
     expect(screen.getByRole('menuitem', { name: 'Cancel run' })).toBeInTheDocument();
     expect(screen.queryByRole('menuitem', { name: 'Delete intent' })).not.toBeInTheDocument();
   });
 
-  it('offers the same items as the Work header; Reshape is disabled with its reason while running', async () => {
+  it('keeps the shared items in order and explains why Reshape is disabled while running', async () => {
     get.mockResolvedValue(baseDetail());
-    renderPage();
+    renderActionsPage();
     const menu = await screen.findByLabelText('Intent actions');
     await userEvent.click(menu);
     const menuItems = screen.getAllByRole('menuitem');
@@ -1237,7 +1452,7 @@ describe('IntentObservabilityPage — Actions', () => {
         },
       ),
     );
-    renderPage();
+    renderActionsPage();
     const menu = await screen.findByLabelText('Intent actions');
     await userEvent.click(menu);
     const reshape = screen.getByRole('menuitem', { name: 'Reshape remaining stages' });
@@ -1261,7 +1476,7 @@ describe('IntentObservabilityPage — Actions', () => {
       }),
     );
     get.mockResolvedValue(baseDetail({ status: 'WAITING' }));
-    renderPage();
+    renderActionsPage();
     await userEvent.click(await screen.findByLabelText('Intent actions'));
     await userEvent.click(screen.getByRole('menuitem', { name: 'Download workspace' }));
     const dialog = await screen.findByRole('alertdialog');
@@ -1275,7 +1490,7 @@ describe('IntentObservabilityPage — Actions', () => {
 
   it('the header carries Discuss next to the actions menu, like the Work header', async () => {
     get.mockResolvedValue(baseDetail());
-    renderPage();
+    renderActionsPage();
     const menu = await screen.findByLabelText('Intent actions');
     const discuss = screen.getByTestId('discuss');
     expect(discuss).toHaveAttribute('data-entity', 'intent');
@@ -1287,9 +1502,28 @@ describe('IntentObservabilityPage — Actions', () => {
 
   it('clicking Audit in menu navigates to the audit route', async () => {
     get.mockResolvedValue(baseDetail());
-    renderPage();
+    renderActionsPage();
     const menu = await screen.findByLabelText('Intent actions');
     await userEvent.click(menu);
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Audit' }));
+    expect(await screen.findByTestId('audit-page')).toBeInTheDocument();
+  });
+
+  it('keeps Audit accessible to viewers while disabling write actions', async () => {
+    mockReadOnly.mockReturnValue(true);
+    mockProjectCache.mockReturnValue({ project: { name: 'MySpace', userRole: 'viewer' } });
+    get.mockResolvedValue(baseDetail({ status: 'FAILED' }));
+    renderActionsPage();
+
+    await userEvent.click(await screen.findByLabelText('Intent actions'));
+    for (const name of [/Reshape remaining stages/, /Download workspace/]) {
+      const item = screen.getByRole('menuitem', { name });
+      expect(item).toHaveAttribute('aria-disabled', 'true');
+      expect(item).toHaveTextContent('You have view-only access to this space.');
+    }
+    expect(
+      screen.queryByRole('menuitem', { name: /Close failed run|Cancel run|Delete intent/ }),
+    ).toBeNull();
     await userEvent.click(screen.getByRole('menuitem', { name: 'Audit' }));
     expect(await screen.findByTestId('audit-page')).toBeInTheDocument();
   });
@@ -1417,7 +1651,7 @@ describe('IntentObservabilityPage — restart target', () => {
 });
 
 describe('IntentObservabilityPage — stalled hand-off', () => {
-  it('a stalled run the orchestrator claimed is not "never picked up"', async () => {
+  it('allows claimed workspace initialization to run for 45 minutes', async () => {
     get.mockResolvedValue(
       baseDetail({
         status: 'CREATED',
@@ -1430,8 +1664,32 @@ describe('IntentObservabilityPage — stalled hand-off', () => {
 
     await screen.findByRole('heading', { name: 'Test Intent' });
     const callout = document.querySelector('[data-outcome]') as HTMLElement;
-    expect(callout).toHaveTextContent('Stalled while preparing the workspace — no activity for');
-    expect(callout).not.toHaveTextContent(/never picked up|requested/);
+    expect(callout).toHaveAttribute('data-outcome', 'created');
+    expect(screen.queryByRole('button', { name: 'Restart workflow' })).not.toBeInTheDocument();
+    expect(callout).not.toHaveTextContent(/never picked up|Stalled/);
+  });
+
+  it.each([false, true])('restarts a stranded CREATED run (claimed=%s)', async (claimed) => {
+    start.mockResolvedValue({});
+    const updatedAt = agoIso((claimed ? 131 : 3) * 60_000);
+    get.mockResolvedValue(
+      baseDetail({
+        status: 'CREATED',
+        orchestratorStartedAt: claimed ? updatedAt : null,
+        createdAt: updatedAt,
+        updatedAt,
+      }),
+    );
+    renderPage();
+    const restart = await screen.findByRole('button', { name: 'Restart workflow' });
+    await userEvent.click(restart);
+    expect(start).not.toHaveBeenCalled();
+    await userEvent.click(
+      within(await screen.findByRole('alertdialog')).getByRole('button', {
+        name: 'Restart workflow',
+      }),
+    );
+    await waitFor(() => expect(start).toHaveBeenCalledWith('p1', 'i1'));
   });
 });
 
@@ -1503,6 +1761,24 @@ describe('IntentObservabilityPage — viewer access (#777)', () => {
 
     await waitFor(() => expect(screen.getByRole('button', { name: 'Resume run' })).toBeEnabled());
   });
+
+  it.each([false, true])(
+    'a writer can resume without stage decision permission (manage=%s)',
+    async (manage) => {
+      mockCanManage.mockReturnValue(manage);
+      mockProjectCache.mockReturnValue({ project: { name: 'MySpace', userRole: 'member' } });
+      getResponsibilities.mockResolvedValue({
+        stages: [],
+        unattributedAccess: { edit: true, decide: false },
+      });
+      resume.mockResolvedValue({});
+      get.mockResolvedValue(resumeOwed());
+      renderPage();
+      await waitFor(() => expect(getResponsibilities).toHaveBeenCalled());
+      await userEvent.click(await screen.findByRole('button', { name: 'Resume run' }));
+      await waitFor(() => expect(resume).toHaveBeenCalledWith('p1', 'i1'));
+    },
+  );
 });
 
 describe('IntentObservabilityPage — readers who cannot answer', () => {
@@ -1531,12 +1807,12 @@ describe('IntentObservabilityPage — readers who cannot answer', () => {
       renderPage();
 
       await waitFor(() => expect(getResponsibilities).toHaveBeenCalled());
-      expect(await screen.findByText('1 question waiting for an answer')).toBeInTheDocument();
+      expect(await screen.findByText('Questions are waiting for answers')).toBeInTheDocument();
       expect(screen.queryByText(/needs your answer/)).toBeNull();
       expect(screen.queryByRole('link', { name: /^Answer/ })).toBeNull();
       expect(screen.getByRole('link', { name: 'View: Which DB?' })).toHaveAttribute(
         'href',
-        '/space/p1/intent/i1',
+        '/space/p1/intent/i1?gate=gate-1',
       );
     });
 
@@ -1546,7 +1822,7 @@ describe('IntentObservabilityPage — readers who cannot answer', () => {
       renderPage();
 
       await waitFor(() => expect(getResponsibilities).toHaveBeenCalled());
-      expect(await screen.findByText('1 question waiting for an answer')).toBeInTheDocument();
+      expect(await screen.findByText('Questions are waiting for answers')).toBeInTheDocument();
       expect(screen.queryByRole('link', { name: /^Answer/ })).toBeNull();
     });
 
@@ -1555,7 +1831,7 @@ describe('IntentObservabilityPage — readers who cannot answer', () => {
       get.mockResolvedValue(waiting());
       renderPage();
 
-      expect(await screen.findByText('1 question needs your answer')).toBeInTheDocument();
+      expect(await screen.findByText('Questions need your answers')).toBeInTheDocument();
       expect(screen.getByRole('link', { name: 'Answer: Which DB?' })).toBeInTheDocument();
     });
   });

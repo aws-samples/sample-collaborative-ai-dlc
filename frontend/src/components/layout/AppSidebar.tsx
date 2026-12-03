@@ -1,12 +1,11 @@
 import { Link, useLocation, useParams } from 'react-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Activity,
   ArrowUpDown,
   Blocks,
   ChevronDown,
   Compass,
-  Eye,
+  FolderOpen,
   Inbox,
   LayoutDashboard,
   Network,
@@ -15,6 +14,7 @@ import {
   Plus,
   Settings,
   Workflow,
+  createLucideIcon,
   type LucideIcon,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -975,9 +975,20 @@ function SidebarIntentRow({ item, current = false }: SidebarIntentRowProps) {
   );
 }
 
-const SECTION_NAV: { key: IntentSection; label: string; icon: typeof Eye }[] = [
-  { key: 'overview', label: 'Overview', icon: Eye },
-  { key: 'work', label: 'Work', icon: Activity },
+// Official Lucide icon, not yet included in our installed version.
+// https://lucide.dev/icons/circle-fading-check
+const CircleFadingCheck = createLucideIcon('CircleFadingCheck', [
+  ['path', { d: 'M12 2a10 10 0 0 1 7.38 16.75', key: 'arc' }],
+  ['path', { d: 'm16 9-5.5 5.5L8 12', key: 'check' }],
+  ['path', { d: 'M2.5 8.875a10 10 0 0 0-.5 3', key: 'left' }],
+  ['path', { d: 'M2.83 16a10 10 0 0 0 2.43 3.4', key: 'lower-left' }],
+  ['path', { d: 'M4.636 5.235a10 10 0 0 1 .891-.857', key: 'upper-left' }],
+  ['path', { d: 'M8.644 21.42a10 10 0 0 0 7.631-.38', key: 'bottom' }],
+]);
+
+const SECTION_NAV: { key: IntentSection; label: string; icon: LucideIcon }[] = [
+  { key: 'work', label: 'Workspace', icon: FolderOpen },
+  { key: 'overview', label: 'Execution', icon: CircleFadingCheck },
   { key: 'graph', label: 'Graph', icon: Network },
 ];
 

@@ -240,7 +240,7 @@ Terminal states are not dead ends: any executed stage can be [rewound](intent-ob
 
 ## Continue in a local agent harness
 
-After an intent starts, you can download a point-in-time native AI-DLC workspace for Claude, Codex, Kiro CLI, Kiro IDE, or OpenCode. The export control is beside **Discuss** in the intent header. Choose the harness with the small arrow, then use the adjacent download button.
+After an intent starts, you can download a point-in-time native AI-DLC workspace for Claude, Codex, Kiro CLI, Kiro IDE, or OpenCode. On **Workspace** or **Execution**, open the **Intent actions** menu (⋯) and choose **Download workspace**. Select the agent tool in the confirmation dialog, then confirm the download.
 
 Running intents export their latest completed workflow checkpoint, so work from the active stage is not included. The handoff is one-way: local decisions, artifacts, and code changes do not synchronize back to the intent. See [Exporting a workspace](exporting-workspaces.md) for the archive contents and setup steps.
 

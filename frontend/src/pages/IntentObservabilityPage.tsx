@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { useIntent, stageRowKey, type IntentStageRow } from '@/contexts/IntentContext';
 import {
@@ -11,6 +11,7 @@ import {
 import type { CompiledWorkflow } from '@/services/workflows';
 import { aidlcReleasesService } from '@/services/aidlcReleases';
 import { aggregateMetrics, summarizeCost } from '@/lib/metricAggregation';
+import { totalTokens } from '@/lib/format';
 import { displayStageName } from '@/lib/displayNames';
 import { formatDuration } from '@/components/intent/stageStyle';
 import { deriveIntentStatus } from '@/lib/statusModel';
@@ -41,8 +42,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { EmptyState, ErrorState } from '@/components/ui/empty-state';
 import { IntentNotFoundState } from '@/components/intent/IntentNotFoundState';
 import { Skeleton } from '@/components/ui/skeleton';
-import { cn } from '@/lib/utils';
-import { Check, Copy, Milestone, X } from 'lucide-react';
+import { X } from 'lucide-react';
 
 type ObsView = 'diagram' | 'graph' | 'list';
 const VALID_VIEWS: ReadonlySet<ObsView> = new Set(['diagram', 'graph', 'list']);
@@ -100,32 +100,6 @@ function filterCompiledToScope(
   };
 }
 
-// Two clamped lines are the summary; the toggle appears only when they clip.
-// Without layout (jsdom) the length decides.
-const PROMPT_SUMMARY_CHARS = 200;
-
-function usePromptClipped(prompt: string, expanded: boolean) {
-  const ref = useRef<HTMLDivElement>(null);
-  const [clipped, setClipped] = useState<boolean | null>(null);
-  useLayoutEffect(() => {
-    const node = ref.current;
-    if (!node || expanded) return;
-    const measure = () => {
-      if (node.clientHeight === 0) return setClipped(null);
-      setClipped(node.scrollHeight > node.clientHeight + 1);
-    };
-    measure();
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [prompt, expanded]);
-  return {
-    ref,
-    clipped: clipped ?? (prompt.length > PROMPT_SUMMARY_CHARS || prompt.includes('\n')),
-  };
-}
-
 // Display-only rewrite of `prompt`: the Overview announces the decision, the
 // review screen carries the gate's full text and artifact list.
 function summarizeReviewGates(detail: IntentDetail, gates: IntentGate[]): IntentGate[] {
@@ -166,76 +140,6 @@ function withStageFailure(detail: IntentDetail): IntentDetail {
 }
 
 const TERMINAL: ReadonlySet<Intent['status']> = new Set(['SUCCEEDED', 'FAILED', 'CANCELLED']);
-
-function InitialPromptCard({
-  prompt,
-  expanded,
-  onToggle,
-  copied,
-  onCopy,
-}: {
-  prompt: string;
-  expanded: boolean;
-  onToggle: () => void;
-  copied: boolean;
-  onCopy: () => void;
-}) {
-  const { ref, clipped } = usePromptClipped(prompt, expanded);
-  return (
-    <Card>
-      <CardHeader className="pb-2">
-        <div className="flex items-center justify-between gap-3">
-          <CardTitle className="text-sm">Initial prompt</CardTitle>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            className="h-7 w-7 shrink-0"
-            aria-label={copied ? 'Initial prompt copied' : 'Copy initial prompt'}
-            title={copied ? 'Copied' : 'Copy initial prompt'}
-            disabled={!prompt}
-            onClick={onCopy}
-          >
-            {copied ? (
-              <Check className="h-3.5 w-3.5 text-agent-success-fg" />
-            ) : (
-              <Copy className="h-3.5 w-3.5" />
-            )}
-          </Button>
-        </div>
-      </CardHeader>
-      <CardContent>
-        {prompt ? (
-          <>
-            <div
-              ref={ref}
-              className={cn(
-                'break-words text-sm leading-6 text-foreground select-text',
-                expanded ? 'max-h-72 overflow-y-auto whitespace-pre-wrap' : 'line-clamp-2',
-              )}
-            >
-              {prompt}
-            </div>
-            {(clipped || expanded) && (
-              <Button
-                type="button"
-                variant="link"
-                size="sm"
-                className="mt-2 h-auto min-h-6 px-0"
-                aria-expanded={expanded}
-                onClick={onToggle}
-              >
-                {expanded ? 'Show less' : 'Show full request'}
-              </Button>
-            )}
-          </>
-        ) : (
-          <span className="text-xs text-muted-foreground">No initial prompt recorded</span>
-        )}
-      </CardContent>
-    </Card>
-  );
-}
 
 function BodySkeleton() {
   return (
@@ -279,24 +183,20 @@ function IntentOverview() {
     setSelectedStageId,
     gateAccess,
     mayControlStage,
+    firstNonAutomaticStageId,
   } = useIntent();
   const navigate = useNavigate();
   const [retryingLoad, setRetryingLoad] = useState(false);
   const { project } = useProjectCache(projectId);
-  const { readOnly } = useSpacePermissions();
+  const { readOnly, canManage } = useSpacePermissions();
   const [view, setView] = useState<ObsView>(readStoredView);
 
-  const canDelete = project?.userRole === 'owner';
+  const canDelete = canManage ?? project?.userRole === 'owner';
   const [configurationOpen, setConfigurationOpen] = useState(false);
   const [reshapeOpen, setReshapeOpen] = useState(false);
   const [pendingAction, setPendingAction] = useState<'restart' | 'resume' | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [resumeNotice, setResumeNotice] = useState<ResumeNotice | null>(null);
-  const [promptCopied, setPromptCopied] = useState(false);
-  const [promptExpansion, setPromptExpansion] = useState<{
-    intentId: string;
-    expanded: boolean;
-  } | null>(null);
 
   const spacePath = `/space/${projectId}`;
   const workPath = `/space/${projectId}/intent/${intentId}`;
@@ -332,24 +232,6 @@ function IntentOverview() {
       await reload();
     } finally {
       setRetryingLoad(false);
-    }
-  };
-
-  useEffect(() => {
-    if (!promptCopied) return;
-    const timeout = window.setTimeout(() => setPromptCopied(false), 2_000);
-    return () => window.clearTimeout(timeout);
-  }, [promptCopied]);
-
-  const handleCopyPrompt = async () => {
-    const prompt = detail?.intent.prompt;
-    if (!prompt?.trim()) return;
-    setActionError(null);
-    try {
-      await navigator.clipboard.writeText(prompt);
-      setPromptCopied(true);
-    } catch {
-      setActionError('Failed to copy initial prompt');
     }
   };
 
@@ -410,14 +292,14 @@ function IntentOverview() {
     if (!detail || detail.metrics.length === 0) {
       return { totals: {}, cost: null, stageTokens: null };
     }
-    const perStage = aggregateMetrics(detail.metrics.filter((m) => m.stageInstanceId));
-    const attributed = ['tokensInput', 'tokensOutput', 'tokensCacheRead', 'tokensCacheWrite']
-      .map((key) => perStage[key])
-      .filter((value): value is number => typeof value === 'number');
+    const attributed = detail.metrics.filter((m) => m.stageInstanceId);
+    const perStage = aggregateMetrics(attributed);
     return {
       totals: aggregateMetrics(detail.metrics),
       cost: summarizeCost(detail.metrics),
-      stageTokens: attributed.length ? attributed.reduce((sum, v) => sum + v, 0) : null,
+      stageTokens: attributed.some((m) => m.incomplete)
+        ? null
+        : totalTokens({ input: perStage.tokensInput, output: perStage.tokensOutput }),
     };
   }, [detail]);
 
@@ -618,30 +500,25 @@ function IntentOverview() {
   }
 
   const intent = detail.intent;
-  const prompt = intent.prompt?.trim() ?? '';
-  const promptExpanded = promptExpansion?.intentId === intentId && promptExpansion.expanded;
-  // "What waits for me?" beats "what did I ask?" while someone has to act or
-  // look: the decision callout leads and the prompt follows, summarized.
   const derived = deriveIntentStatus(intent, { lastActivityAt, gates });
-  const answerFirst = intent.status === 'WAITING' || intent.status === 'FAILED' || derived.stalled;
   const reshapeBlockedReason = readOnly ? VIEW_ONLY_REASON : reshapeDisabledReason(intent);
   const canReshape = reshapeBlockedReason === undefined;
-  const promptCard = (
-    <InitialPromptCard
-      prompt={prompt}
-      expanded={promptExpanded}
-      onToggle={() => setPromptExpansion({ intentId, expanded: !promptExpanded })}
-      copied={promptCopied}
-      onCopy={() => void handleCopyPrompt()}
-    />
-  );
 
-  // The same checks as the Work page's recovery and resume controls (viewer,
-  // stage permissions): disable what the backend would refuse.
+  // Recovery replays saved work for any writer. Undoing a human abort and
+  // cancelling a run are decisions, so they still require stage permission.
   const recoveryStageId = failedStage?.stageId ?? intent.currentStage;
-  const mayRecover = !recoveryStageId || mayControlStage(recoveryStageId);
-  const canResume =
-    canDelete || gates.some((gate) => gate.resumeAvailable && gateAccess(gate).access?.decide);
+  const mayRecover =
+    intent.failure?.code !== 'section_aborted' ||
+    !recoveryStageId ||
+    mayControlStage(recoveryStageId);
+  const activeStages = detail.stages.filter((stage) =>
+    ['RUNNING', 'WAITING_FOR_HUMAN'].includes(stage.state),
+  );
+  const canCancel =
+    !readOnly &&
+    (activeStages.length
+      ? activeStages.every((stage) => mayControlStage(stage.stageId))
+      : mayControlStage(intent.currentStage ?? firstNonAutomaticStageId));
   const outcomeActions = {
     restartFromStage: failedStage
       ? {
@@ -652,7 +529,8 @@ function IntentOverview() {
         }
       : undefined,
     startAgain:
-      intent.status === 'FAILED' && !failedStage
+      (intent.status === 'FAILED' && !failedStage) ||
+      (intent.status === 'CREATED' && derived.stalled)
         ? {
             pending: pendingAction === 'restart',
             disabled: readOnly || pendingAction !== null || !mayRecover,
@@ -665,7 +543,7 @@ function IntentOverview() {
         : undefined,
     resume: {
       pending: pendingAction === 'resume',
-      disabled: readOnly || pendingAction !== null || !canResume,
+      disabled: readOnly || pendingAction !== null,
       onClick: () =>
         void runAction('resume', async () =>
           setResumeNotice(await resumeOrExplain(resumeIntent, reload)),
@@ -714,18 +592,9 @@ function IntentOverview() {
                 onExport={workspaceExport.open}
                 exportDisabledReason={workspaceExport.disabledReason}
                 onAudit={() => navigate(`${workPath}/audit`)}
-                onCancel={readOnly ? undefined : handleCancel}
+                onNewVersion={pinningEnabled ? () => navigate(newVersionPath) : undefined}
+                onCancel={canCancel ? handleCancel : undefined}
                 onDelete={canDelete ? handleDelete : undefined}
-                extraItems={
-                  // Same opt-in item as the Work header: opens the create page
-                  // prefilled from this intent; nothing is migrated.
-                  pinningEnabled ? (
-                    <IntentActionsMenu.Item onSelect={() => navigate(newVersionPath)}>
-                      <Milestone aria-hidden="true" />
-                      Start a new intent on another AI-DLC version
-                    </IntentActionsMenu.Item>
-                  ) : null
-                }
               />
             </>
           }
@@ -742,8 +611,6 @@ function IntentOverview() {
           </Alert>
         )}
 
-        {answerFirst ? null : promptCard}
-
         <IntentOutcomeCallout
           detail={calloutDetail}
           lastActivityAt={lastActivityAt}
@@ -751,14 +618,14 @@ function IntentOverview() {
             details: workPath,
             compose: `${workPath}/compose`,
             gate: (gate) =>
-              gate.kind === 'validation' ? `${workPath}/review/${gate.humanTaskId}` : workPath,
+              gate.kind === 'validation'
+                ? `${workPath}/review/${encodeURIComponent(gate.humanTaskId)}`
+                : `${workPath}?gate=${encodeURIComponent(gate.humanTaskId)}`,
           }}
           // GateCard's rule: a viewer or a member without the decision cannot answer.
           canAnswer={(gate) => !readOnly && gateAccess(gate).access?.decide === true}
           actions={outcomeActions}
         />
-
-        {answerFirst ? promptCard : null}
 
         {/* ── EXECUTION PROGRESS (toggle: Diagram / Graph / List) ──── */}
         <Card>
@@ -849,6 +716,7 @@ function IntentOverview() {
                 wallTime={wallTime}
                 stagesRun={stagesRun}
                 stageTokens={stageTokens}
+                incomplete={detail.metrics.some((metric) => metric.incomplete)}
                 compact
               />
             </CardContent>

@@ -301,19 +301,28 @@ const actionCount = () =>
   within(status()).queryAllByRole('button').length + within(status()).queryAllByRole('link').length;
 
 describe('IntentOutcomeCallout — WAITING', () => {
-  it('names the one question without repeating its age, and offers one Answer action', async () => {
-    const onAnswer = vi.fn();
-    renderCallout({ detail: I1_WAITING, onAnswer });
-    expect(status()).toHaveTextContent('1 question needs your answer');
-    // The header pill carries the age; the callout never repeats it.
-    expect(status()).not.toHaveTextContent(/108 days/);
-    expect(screen.queryByRole('list')).toBeNull();
-    const answer = screen.getByRole('button', { name: /^Answer/ });
-    expect(answer).toHaveAccessibleName('Answer: Which LLM router should the cart use?');
-    expect(actionCount()).toBe(1);
-    await userEvent.click(answer);
-    expect(onAnswer).toHaveBeenCalledWith('q-1');
-  });
+  it.each([1, 7])(
+    'offers one Answer action for a group of %i questions without a misleading count',
+    async (count) => {
+      const onAnswer = vi.fn();
+      const questions = Array.from({ length: count }, () => ({
+        text: 'Which LLM router should the cart use?',
+      }));
+      renderCallout({
+        detail: { ...I1_WAITING, gates: [makeGate({ questions: JSON.stringify(questions) })] },
+        onAnswer,
+      });
+      expect(status()).toHaveTextContent('Questions need your answers');
+      // The header pill carries the age; the callout never repeats it.
+      expect(status()).not.toHaveTextContent(/108 days/);
+      expect(screen.queryByRole('list')).toBeNull();
+      const answer = screen.getByRole('button', { name: /^Answer/ });
+      expect(answer).toHaveAccessibleName('Answer: Which LLM router should the cart use?');
+      expect(actionCount()).toBe(1);
+      await userEvent.click(answer);
+      expect(onAnswer).toHaveBeenCalledWith('q-1');
+    },
+  );
 
   it('counts two decisions and opens the oldest one through its link, no ages, no rows', () => {
     renderCallout({
@@ -336,7 +345,7 @@ describe('IntentOutcomeCallout — WAITING', () => {
       detail: I3_ORPHAN_STAGE,
       links: { details: '/space/llm/intent/675', gate: () => '/review' },
     });
-    expect(status()).toHaveTextContent('1 question needs your answer');
+    expect(status()).toHaveTextContent('Questions need your answers');
     expect(status()).not.toHaveTextContent(/stages|Parked/);
     expect(screen.getByRole('link', { name: /^Answer/ })).toHaveAttribute('href', '/review');
     expect(screen.queryByRole('link', { name: /View activity/ })).toBeNull();
@@ -397,52 +406,88 @@ describe('IntentOutcomeCallout — WAITING', () => {
     expect(actionCount()).toBe(1);
   });
 
-  it("resumeRequired in one lane names the other lane's open question and keeps Resume as the action", async () => {
-    const resume = vi.fn();
-    renderCallout({
-      detail: makeDetail({
-        intent: makeIntent({
-          status: 'WAITING',
-          pendingHumanTaskId: 'q-2',
-          resumeRequired: { humanTaskId: 'q-1', callbackId: 'cb-1', answeredAt: daysAgo(1) },
+  it.each([false, true])(
+    "keeps the other lane's answerable question ahead of Resume (disabled: %s)",
+    async (disabled) => {
+      const resume = vi.fn();
+      const onAnswer = vi.fn();
+      renderCallout({
+        detail: makeDetail({
+          intent: makeIntent({
+            status: 'WAITING',
+            pendingHumanTaskId: 'q-2',
+            resumeRequired: { humanTaskId: 'q-1', callbackId: 'cb-1', answeredAt: daysAgo(1) },
+          }),
+          stages: [
+            makeStage({ stageId: 'build-unit', unitSlug: 'badge-ui', stageInstanceId: 'si-ui' }),
+            makeStage({
+              stageId: 'build-unit',
+              unitSlug: 'badge-api',
+              stageInstanceId: 'si-api',
+              state: 'WAITING_FOR_HUMAN',
+            }),
+          ],
+          gates: [
+            makeGate({
+              humanTaskId: 'q-1',
+              stageInstanceId: 'si-ui',
+              unitSlug: 'badge-ui',
+              status: 'answered',
+              resumeAvailable: true,
+              answeredAt: daysAgo(1),
+            }),
+            makeGate({
+              humanTaskId: 'q-2',
+              stageInstanceId: 'si-api',
+              unitSlug: 'badge-api',
+              questions: JSON.stringify([{ text: 'Which API version?' }]),
+              createdAt: daysAgo(2),
+            }),
+          ],
         }),
-        stages: [
-          makeStage({ stageId: 'build-unit', unitSlug: 'badge-ui', stageInstanceId: 'si-ui' }),
-          makeStage({
-            stageId: 'build-unit',
-            unitSlug: 'badge-api',
-            stageInstanceId: 'si-api',
-            state: 'WAITING_FOR_HUMAN',
-          }),
-        ],
-        gates: [
-          makeGate({
-            humanTaskId: 'q-1',
-            stageInstanceId: 'si-ui',
-            unitSlug: 'badge-ui',
-            status: 'answered',
-            resumeAvailable: true,
-            answeredAt: daysAgo(1),
-          }),
-          makeGate({
-            humanTaskId: 'q-2',
-            stageInstanceId: 'si-api',
-            unitSlug: 'badge-api',
-            questions: JSON.stringify([{ text: 'Which API version?' }]),
-            createdAt: daysAgo(2),
-          }),
-        ],
-      }),
-      actions: { resume: { onClick: resume } },
-      onAnswer: vi.fn(),
-    });
-    expect(status()).toHaveTextContent(
-      '1 question needs your answer · a saved answer did not continue',
-    );
-    await userEvent.click(screen.getByRole('button', { name: 'Resume run' }));
-    expect(resume).toHaveBeenCalledTimes(1);
-    expect(actionCount()).toBe(1);
-  });
+        actions: { resume: { onClick: resume, disabled } },
+        onAnswer,
+      });
+      expect(status()).toHaveTextContent(
+        'Questions need your answers · a saved answer did not continue',
+      );
+      await userEvent.click(screen.getByRole('button', { name: 'Answer: Which API version?' }));
+      expect(onAnswer).toHaveBeenCalledWith('q-2');
+      expect(resume).not.toHaveBeenCalled();
+      expect(screen.queryByRole('button', { name: 'Resume run' })).toBeNull();
+      expect(actionCount()).toBe(1);
+    },
+  );
+
+  it.each([false, true])(
+    'offers recovery before a read-only question only when Resume is available (disabled: %s)',
+    async (disabled) => {
+      const resume = vi.fn();
+      const onAnswer = vi.fn();
+      renderCallout({
+        detail: makeDetail({
+          intent: I1_WAITING.intent,
+          gates: [
+            makeGate(),
+            makeGate({ humanTaskId: 'q-2', status: 'answered', resumeAvailable: true }),
+          ],
+        }),
+        canAnswer: () => false,
+        onAnswer,
+        actions: { resume: { onClick: resume, disabled } },
+      });
+      if (disabled) {
+        await userEvent.click(screen.getByRole('button', { name: /^View:/ }));
+        expect(onAnswer).toHaveBeenCalledWith('q-1');
+        expect(resume).not.toHaveBeenCalled();
+      } else {
+        await userEvent.click(screen.getByRole('button', { name: 'Resume run' }));
+        expect(resume).toHaveBeenCalledTimes(1);
+        expect(onAnswer).not.toHaveBeenCalled();
+      }
+      expect(actionCount()).toBe(1);
+    },
+  );
 
   it('WAITING with no pending gate and no resume reads as automatic, not as a human task', () => {
     renderCallout({
@@ -463,6 +508,63 @@ describe('IntentOutcomeCallout — WAITING', () => {
 });
 
 describe('IntentOutcomeCallout — RUNNING', () => {
+  it.each([3, 45])(
+    "opens a waiting lane's question while its sibling's last activity was %s minutes ago",
+    async (lastActivity) => {
+      const onAnswer = vi.fn();
+      renderCallout({
+        detail: makeDetail({
+          intent: {
+            ...RUNNING_HEALTHY.intent,
+            updatedAt: minutesAgo(lastActivity),
+          },
+          stages: [
+            makeStage({
+              stageId: 'code-generation',
+              unitSlug: 'search',
+              updatedAt: minutesAgo(lastActivity),
+            }),
+            makeStage({
+              stageId: 'feasibility',
+              unitSlug: 'billing',
+              state: 'WAITING_FOR_HUMAN',
+            }),
+          ],
+          gates: [makeGate({ unitSlug: 'billing' })],
+        }),
+        onAnswer,
+      });
+      expect(status()).toHaveTextContent('Questions need your answers');
+      expect(status()).not.toHaveTextContent(/Working|Stalled/);
+      await userEvent.click(screen.getByRole('button', { name: /^Answer:/ }));
+      expect(onAnswer).toHaveBeenCalledWith('q-1');
+      expect(actionCount()).toBe(1);
+    },
+  );
+
+  it('offers Resume for an answered lane while another unit keeps running', async () => {
+    const resume = vi.fn();
+    renderCallout({
+      detail: makeDetail({
+        intent: RUNNING_HEALTHY.intent,
+        stages: [
+          ...RUNNING_HEALTHY.stages,
+          makeStage({
+            stageId: 'feasibility',
+            unitSlug: 'billing',
+            state: 'WAITING_FOR_HUMAN',
+          }),
+        ],
+        gates: [makeGate({ unitSlug: 'billing', status: 'answered', resumeAvailable: true })],
+      }),
+      actions: { resume: { onClick: resume } },
+    });
+    expect(status()).toHaveTextContent('Your answer was saved but the run did not continue');
+    await userEvent.click(screen.getByRole('button', { name: 'Resume run' }));
+    expect(resume).toHaveBeenCalledTimes(1);
+    expect(actionCount()).toBe(1);
+  });
+
   it('healthy: says what it works on and when it was last active, running tone, no action', () => {
     renderCallout({ detail: RUNNING_HEALTHY, links: { details: '/work' } });
     expect(status()).toHaveTextContent('Working on Reverse Engineering · last activity 3 min ago');
@@ -649,6 +751,73 @@ describe('IntentOutcomeCallout — FAILED', () => {
 });
 
 describe('IntentOutcomeCallout — SUCCEEDED', () => {
+  it('points to the failed repository delivery even when another repository has its PR', async () => {
+    const check = vi.fn();
+    renderCallout({
+      detail: {
+        ...I6_SUCCEEDED,
+        delivery: {
+          status: 'partial',
+          repositories: [
+            {
+              repoId: 'acme/retail-store-cart',
+              provider: 'github',
+              branch: 'aidlc/cf2-v2618-express',
+              baseBranch: 'main',
+              status: 'succeeded',
+              pr: {
+                prUrl: 'https://github.com/acme/retail-store-cart/pull/57',
+                prNumber: 57,
+                branch: 'aidlc/cf2-v2618-express',
+                baseBranch: 'main',
+              },
+            },
+            {
+              repoId: 'acme/retail-store-billing',
+              provider: 'github',
+              branch: 'aidlc/cf2-v2618-express',
+              baseBranch: 'main',
+              status: 'failed',
+              retryable: true,
+            },
+          ],
+        },
+      },
+      actions: { checkDelivery: { onClick: check } },
+    });
+    expect(status()).toHaveTextContent('retail-store-billing still needs a pull request');
+    expect(status()).toHaveAttribute('data-tone', 'warning');
+    expect(screen.queryByRole('link', { name: /^PR #/ })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Check delivery' }));
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(actionCount()).toBe(1);
+  });
+
+  it('keeps the PR action when the other repository has no changes to deliver', () => {
+    renderCallout({
+      detail: {
+        ...I6_SUCCEEDED,
+        delivery: {
+          status: 'succeeded',
+          repositories: [
+            {
+              repoId: 'acme/retail-store-billing',
+              provider: 'github',
+              branch: 'aidlc/cf2-v2618-express',
+              baseBranch: 'main',
+              status: 'no_change',
+            },
+          ],
+        },
+      },
+      actions: { checkDelivery: { onClick: vi.fn() } },
+    });
+    expect(screen.getByRole('link', { name: 'PR #57 · retail-store-cart' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Check delivery' })).toBeNull();
+    expect(status()).not.toHaveTextContent(/still needs/);
+    expect(actionCount()).toBe(1);
+  });
+
   it('the duration and the pull request as the one action; no branch, no document count', () => {
     renderCallout({ detail: I6_SUCCEEDED, actions: { checkDelivery: { onClick: vi.fn() } } });
     expect(within(status()).getByRole('heading')).toHaveTextContent(/^Completed in 2 h 14 min$/);
@@ -795,8 +964,20 @@ describe('IntentOutcomeCallout — stalled hand-off', () => {
       }),
     });
 
-  it('a run the orchestrator claimed is preparing its workspace, not "never picked up"', () => {
+  it('a 45-minute claimed initialization is still starting', () => {
     renderCallout({ detail: created({ orchestratorStartedAt: minutesAgo(45) }) });
+    expect(status()).toHaveTextContent('Starting');
+    expect(status()).not.toHaveTextContent(/Stalled|never picked up/);
+  });
+
+  it('a claimed initialization that exceeded the recovery threshold names workspace preparation', () => {
+    renderCallout({
+      detail: created({
+        orchestratorStartedAt: minutesAgo(131),
+        createdAt: minutesAgo(132),
+        updatedAt: minutesAgo(131),
+      }),
+    });
     expect(status()).toHaveTextContent('Stalled while preparing the workspace — no activity for');
     expect(status()).not.toHaveTextContent(/never picked up|requested/);
   });
@@ -808,6 +989,21 @@ describe('IntentOutcomeCallout — stalled hand-off', () => {
     );
     expect(status()).not.toHaveTextContent(/requested/);
   });
+
+  it('offers the supplied restart for a stranded CREATED hand-off behind its confirmation', async () => {
+    const startAgain = vi.fn();
+    renderCallout({
+      detail: created({ createdAt: minutesAgo(4), updatedAt: minutesAgo(3) }),
+      actions: { startAgain: { onClick: startAgain } },
+    });
+    await userEvent.click(screen.getByRole('button', { name: 'Restart workflow' }));
+    const dialog = await screen.findByRole('alertdialog', {
+      name: 'Restart this workflow from the beginning?',
+    });
+    expect(startAgain).not.toHaveBeenCalled();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Restart workflow' }));
+    expect(startAgain).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('IntentOutcomeCallout — a reader who cannot answer', () => {
@@ -817,7 +1013,7 @@ describe('IntentOutcomeCallout — a reader who cannot answer', () => {
       canAnswer: () => false,
       links: { gate: (gate) => `/review/${gate.humanTaskId}` },
     });
-    expect(status()).toHaveTextContent('1 question waiting for an answer');
+    expect(status()).toHaveTextContent('Questions are waiting for answers');
     expect(status()).not.toHaveTextContent(/your answer/);
     expect(screen.queryByRole('link', { name: /^Answer/ })).toBeNull();
     expect(
@@ -832,7 +1028,7 @@ describe('IntentOutcomeCallout — a reader who cannot answer', () => {
       canAnswer: (gate) => gate.humanTaskId === 'q-1',
       links: { gate: (gate) => `/review/${gate.humanTaskId}` },
     });
-    expect(status()).toHaveTextContent('1 question needs your answer');
+    expect(status()).toHaveTextContent('Questions need your answers');
     expect(screen.getByRole('link', { name: /^Answer: / })).toHaveAttribute('href', '/review/q-1');
   });
 });

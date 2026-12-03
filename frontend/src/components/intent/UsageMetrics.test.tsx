@@ -70,6 +70,18 @@ describe('UsageMetrics — coreOnly', () => {
     expect(screen.getByText('Artifacts created')).toBeInTheDocument();
     expect(screen.getByText('Context window')).toBeInTheDocument();
   });
+
+  it.each([
+    [{ tokensInput: 1200, tokensOutput: 200 }, 'At least 1.4K'],
+    [{ tokensInput: 1200 }, 'Not recorded'],
+  ])(
+    'qualifies an incomplete token total without inventing missing usage: %j',
+    (metrics, total) => {
+      render(<UsageMetrics metrics={metrics} incomplete coreOnly />);
+
+      expect(screen.getByText('Total tokens').closest('[data-state]')).toHaveTextContent(total);
+    },
+  );
 });
 
 describe('UsageMetrics — collapsibleAdvanced disclosure control', () => {
@@ -96,7 +108,7 @@ describe('UsageMetrics — collapsibleAdvanced disclosure control', () => {
     render(
       <UsageMetrics
         metrics={{
-          tokensInput: 1000,
+          tokensInput: 2800,
           tokensOutput: 500,
           contextWindowPct: 45,
           agentLaunchMs: 800,
@@ -127,7 +139,7 @@ describe('UsageMetrics — compact summary', () => {
     render(
       <UsageMetrics
         metrics={{
-          tokensInput: 1000,
+          tokensInput: 2800,
           tokensOutput: 500,
           contextWindowPct: 45,
           agentLaunchMs: 800,
@@ -192,6 +204,60 @@ describe('UsageMetrics — compact summary', () => {
     expect(screen.getByText('0')).toBeInTheDocument();
     expect(screen.getByText('Unavailable')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Details' })).toBeInTheDocument();
+  });
+
+  it.each<Record<string, number>>([
+    { tokensInput: 1200 },
+    { tokensCacheRead: 800 },
+    { tokensOutput: 400 },
+  ])('does not present a partial token bag as the compact total: %j', async (metrics) => {
+    render(<UsageMetrics metrics={metrics} compact />);
+
+    expect(screen.getByText('Tokens').closest('[data-state]')).toHaveTextContent('Not recorded');
+    await userEvent.click(screen.getByRole('button', { name: 'Details' }));
+    expect(screen.queryByText('Total')).not.toBeInTheDocument();
+  });
+
+  it('shows an incomplete aggregate as a lower bound and omits its unattributed residue', async () => {
+    render(
+      <UsageMetrics
+        metrics={{ tokensInput: 1200, tokensOutput: 200 }}
+        compact
+        incomplete
+        stageTokens={1000}
+      />,
+    );
+
+    expect(screen.getByText('Tokens').closest('[data-state]')).toHaveTextContent('At least 1.4K');
+    await userEvent.click(screen.getByRole('button', { name: 'Details' }));
+    expect(screen.getByText('1.2K')).toBeInTheDocument();
+    expect(screen.getByText('200')).toBeInTheDocument();
+    expect(screen.queryByText('Total')).not.toBeInTheDocument();
+    expect(screen.queryByText('Other')).not.toBeInTheDocument();
+  });
+
+  it('keeps an incomplete total unavailable when one direction was not recorded', async () => {
+    render(<UsageMetrics metrics={{ tokensInput: 1200 }} compact incomplete stageTokens={1000} />);
+
+    expect(screen.getByText('Tokens').closest('[data-state]')).toHaveTextContent('Not recorded');
+    await userEvent.click(screen.getByRole('button', { name: 'Details' }));
+    expect(screen.getByText('1.2K')).toBeInTheDocument();
+    expect(screen.queryByText('Total')).not.toBeInTheDocument();
+    expect(screen.queryByText('Other')).not.toBeInTheDocument();
+  });
+
+  it('marks an estimated compact cost only once', () => {
+    render(
+      <UsageMetrics
+        metrics={{ tokensInput: 1000, tokensOutput: 500 }}
+        cost={{ totalCost: 1.23, currency: 'USD', priced: true, estimated: true }}
+        compact
+      />,
+    );
+
+    const costStat = screen.getByText('Cost (est.)').closest('[data-state]');
+    expect(costStat).toHaveTextContent('$1.23');
+    expect(costStat?.textContent?.match(/[≈~]/g)).toHaveLength(1);
   });
 
   // "Wall time" on a run that waited 109 days for a human answers nothing;

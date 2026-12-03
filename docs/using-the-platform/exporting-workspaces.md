@@ -6,19 +6,18 @@ Use this when you want to inspect or continue the work outside Collaborative AID
 
 ## Export an intent
 
-The export control appears beside **Discuss** in the intent header after the workflow has started.
+On either **Workspace** or **Execution**, open the **Intent actions** menu (⋯) in the intent header. **Download workspace** is available after the workflow has started.
 
-1. Select the small arrow on the left side of the export control.
-2. Choose a harness:
+1. Choose **Download workspace** from the menu.
+2. In the confirmation dialog, choose an **Agent tool for the workspace**:
    - Claude
    - Codex
    - Kiro CLI
    - Kiro IDE
    - OpenCode
-3. Select the download button beside the arrow.
-4. Review the handoff warning, then choose **Download workspace**.
+3. Review the handoff warning, then choose **Download workspace**.
 
-Choosing a harness only changes the export format. The ZIP is not prepared or downloaded until you select the download button and confirm.
+Choosing an agent tool only changes the export format. The ZIP is not prepared or downloaded until you confirm.
 
 The selected harness determines the configuration files, launch command, and AI-DLC continuation command included in the setup instructions. If you do not select another harness, the export uses the CLI configured for the intent.
 

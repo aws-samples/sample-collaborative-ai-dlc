@@ -142,7 +142,7 @@ describe('IntentObservabilityPage back navigation', () => {
     expect(screen.queryByRole('link', { name: 'MySpace' })).toBeNull();
   });
 
-  it('does not render a duplicate Overview button', async () => {
+  it('does not render a duplicate Execution button', async () => {
     render(
       <MemoryRouter initialEntries={['/space/p1/intent/i1/observability']}>
         <Routes>
@@ -158,7 +158,7 @@ describe('IntentObservabilityPage back navigation', () => {
       </MemoryRouter>,
     );
     await screen.findByRole('heading', { level: 1 });
-    expect(screen.queryByRole('button', { name: /^Overview$/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Execution$/i })).not.toBeInTheDocument();
   });
 });
 
@@ -184,7 +184,7 @@ describe('IntentAuditPage back navigation', () => {
         </Routes>
       </MemoryRouter>,
     );
-    const backBtn = await screen.findByLabelText('Back to intent overview');
+    const backBtn = await screen.findByLabelText('Back to intent execution');
     await user.click(backBtn);
     expect(screen.getByTestId('location')).toHaveTextContent('/space/p1/intent/i1/observability');
   });

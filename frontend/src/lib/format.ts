@@ -55,19 +55,25 @@ export interface UsagePart {
 const known = (n: number | null | undefined): n is number =>
   typeof n === 'number' && Number.isFinite(n);
 
+/** API input totals already include cache reads and writes. Missing is not zero. */
+export function totalTokens({ input, output }: UsageTokens): number | null {
+  return known(input) && known(output) ? input + output : null;
+}
+
 /**
  * Labeled token breakdown that cannot mislead:
- * - with cache reads, the input count is only the uncached part, so it is
- *   labeled "Uncached input" and the total includes cache reads and writes;
+ * - cache reads and writes are separated from the inclusive API input count;
  * - cache rows appear only when non-zero;
- * - "Total" appears only when at least two components are non-zero, so it is
- *   never equal to a single component ("Output 2.0K · Total 2.0K").
+ * - "Total" requires both token directions and at least two non-zero parts,
+ *   so missing output is never treated as zero.
  */
 export function formatUsageBreakdown(tokens: UsageTokens): { parts: UsagePart[] } {
   const { input, output, cacheRead, cacheWrite } = tokens;
-  const hasCacheReads = known(cacheRead) && cacheRead > 0;
+  const cachedInput = (known(cacheRead) ? cacheRead : 0) + (known(cacheWrite) ? cacheWrite : 0);
+  const hasCache = cachedInput > 0;
+  const uncachedInput = known(input) ? Math.max(0, input - cachedInput) : input;
   const candidates: [UsagePartKey, string, number | null | undefined, boolean][] = [
-    ['input', hasCacheReads ? 'Uncached input' : 'Input', input, true],
+    ['input', hasCache ? 'Uncached input' : 'Input', uncachedInput, true],
     ['output', 'Output', output, true],
     ['cacheRead', 'Cache reads', cacheRead, false],
     ['cacheWrite', 'Cache writes', cacheWrite, false],
@@ -77,8 +83,8 @@ export function formatUsageBreakdown(tokens: UsageTokens): { parts: UsagePart[] 
     if (!known(value) || (!showZero && value === 0)) continue;
     parts.push({ key, label, value, text: formatTokens(value) });
   }
-  if (parts.filter((part) => part.value !== 0).length >= 2) {
-    const total = parts.reduce((sum, part) => sum + part.value, 0);
+  const total = totalTokens(tokens);
+  if (total !== null && parts.filter((part) => part.value !== 0).length >= 2) {
     parts.push({ key: 'total', label: 'Total', value: total, text: formatTokens(total) });
   }
   return { parts };

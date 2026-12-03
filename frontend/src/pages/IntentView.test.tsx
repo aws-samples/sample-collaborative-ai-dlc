@@ -129,6 +129,12 @@ const renderAt = (initialEntry = '/space/p1/intent/i1') =>
     </MemoryRouter>,
   );
 
+const openWorkspaceExport = async () => {
+  await userEvent.click(await screen.findByRole('button', { name: 'Intent actions' }));
+  await userEvent.click(await screen.findByRole('menuitem', { name: 'Download workspace' }));
+  return screen.findByRole('alertdialog', { name: 'Continue outside Collaborative AI-DLC?' });
+};
+
 const baseDetail = (over: Record<string, unknown> = {}) => ({
   intent: {
     id: 'i1',
@@ -602,7 +608,7 @@ describe('IntentView', () => {
       'href',
       'https://github.com/example/repository/issues/3',
     );
-    const executionHeading = screen.getByRole('heading', { name: 'Execution' });
+    const executionHeading = screen.getByRole('heading', { name: 'Execution (aidlc-v2)' });
     expect(
       sourceLabel.compareDocumentPosition(executionHeading) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).not.toBe(0);
@@ -756,32 +762,51 @@ describe('IntentView', () => {
     ).toBeInTheDocument();
   });
 
-  it('shows a visible native export beside Discuss', async () => {
+  it('opens workspace export from the intent menu and returns focus there on cancel', async () => {
     get.mockResolvedValue(baseDetail({ status: 'WAITING', agentCli: 'codex' }));
     renderAt();
+    await screen.findByRole('button', { name: 'Intent actions' });
+    expect(screen.queryByRole('button', { name: /Download .*workspace/ })).not.toBeInTheDocument();
     expect(
-      await screen.findByRole('button', { name: 'Download Codex workspace' }),
-    ).toBeInTheDocument();
-    await userEvent.click(await screen.findByRole('button', { name: 'Intent actions' }));
-    expect(screen.queryByText('Export')).not.toBeInTheDocument();
+      screen.queryByRole('button', { name: 'Choose workspace harness' }),
+    ).not.toBeInTheDocument();
+
+    await openWorkspaceExport();
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('combobox', { name: 'Agent tool for the workspace' }),
+    ).toHaveTextContent('Codex');
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(exportWorkflow).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Intent actions' })).toHaveFocus();
   });
 
   it('can export the workflow with a different native harness', async () => {
+    Element.prototype.scrollIntoView = vi.fn();
     get.mockResolvedValue(baseDetail({ status: 'WAITING', agentCli: 'codex' }));
     exportWorkflow.mockImplementation(() => new Promise(() => {}));
     renderAt();
 
-    await userEvent.click(await screen.findByRole('button', { name: 'Choose workspace harness' }));
-    expect(await screen.findByRole('menuitem', { name: /^Codex/ })).toBeInTheDocument();
-    await userEvent.click(await screen.findByRole('menuitem', { name: 'Claude' }));
-    expect(screen.queryByText('Continue outside Collaborative AI-DLC?')).not.toBeInTheDocument();
+    await openWorkspaceExport();
+    screen.getByRole('combobox', { name: 'Agent tool for the workspace' }).focus();
+    await userEvent.keyboard('{ArrowDown}');
+    expect(await screen.findByRole('option', { name: 'Claude' })).toBeInTheDocument();
+    await userEvent.keyboard('{Home}{Enter}');
+    expect(
+      screen.getByRole('combobox', { name: 'Agent tool for the workspace' }),
+    ).toHaveTextContent('Claude');
     expect(exportWorkflow).not.toHaveBeenCalled();
-    await userEvent.click(screen.getByRole('button', { name: 'Download Claude workspace' }));
-    expect(await screen.findByText('Continue outside Collaborative AI-DLC?')).toBeInTheDocument();
     expect(screen.getByText(/will not be synchronized back to this intent/i)).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Download workspace' }));
 
     expect(exportWorkflow).toHaveBeenCalledWith('p1', 'i1', 'claude');
+    await userEvent.click(screen.getByRole('button', { name: 'Intent actions' }));
+    expect(screen.getByRole('menuitem', { name: /Download workspace/ })).toHaveAttribute(
+      'aria-disabled',
+      'true',
+    );
+    expect(screen.getByText('Preparing workspace…')).toBeInTheDocument();
   });
 
   it('shows only the error message and allows dismissing it', async () => {
@@ -789,9 +814,10 @@ describe('IntentView', () => {
     exportWorkflow.mockRejectedValue(new Error('{"error":"Workspace export is unavailable"}'));
     renderAt();
 
-    await userEvent.click(await screen.findByRole('button', { name: 'Download Codex workspace' }));
+    await openWorkspaceExport();
     await userEvent.click(screen.getByRole('button', { name: 'Download workspace' }));
 
+    expect(exportWorkflow).toHaveBeenCalledWith('p1', 'i1', 'codex');
     expect(await screen.findByRole('alert')).toHaveTextContent('Workspace export is unavailable');
     expect(
       screen.queryByText('{"error":"Workspace export is unavailable"}'),
@@ -799,6 +825,10 @@ describe('IntentView', () => {
 
     await userEvent.click(screen.getByRole('button', { name: 'Dismiss error' }));
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+    await openWorkspaceExport();
+    await userEvent.click(screen.getByRole('button', { name: 'Download workspace' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Workspace export is unavailable');
   });
 
   it('names the customized blocks and says export does not support them when refused', async () => {
@@ -812,7 +842,7 @@ describe('IntentView', () => {
     );
     renderAt();
 
-    await userEvent.click(await screen.findByRole('button', { name: 'Download Codex workspace' }));
+    await openWorkspaceExport();
     await userEvent.click(screen.getByRole('button', { name: 'Download workspace' }));
 
     const alert = await screen.findByRole('alert');
@@ -845,7 +875,7 @@ describe('IntentView', () => {
       .mockImplementation(() => {});
     renderAt();
 
-    await userEvent.click(await screen.findByRole('button', { name: 'Download Codex workspace' }));
+    await openWorkspaceExport();
     await userEvent.click(screen.getByRole('button', { name: 'Download workspace' }));
 
     expect(downloadClick).toHaveBeenCalledOnce();
@@ -908,7 +938,7 @@ describe('IntentView', () => {
       .mockImplementation(() => {});
     renderAt();
 
-    await userEvent.click(await screen.findByRole('button', { name: 'Download Codex workspace' }));
+    await openWorkspaceExport();
     await userEvent.click(
       await screen.findByRole('button', {
         name: 'Download workspace',
@@ -979,7 +1009,7 @@ describe('IntentView', () => {
       .mockImplementation(() => {});
     renderAt();
 
-    await userEvent.click(await screen.findByRole('button', { name: 'Download Codex workspace' }));
+    await openWorkspaceExport();
     await userEvent.click(screen.getByRole('button', { name: 'Download workspace' }));
 
     expect(await screen.findByText('Set up your local workspace')).toBeInTheDocument();
@@ -1041,7 +1071,7 @@ describe('IntentView', () => {
       .mockImplementation(() => {});
     renderAt();
 
-    await userEvent.click(await screen.findByRole('button', { name: 'Download Claude workspace' }));
+    await openWorkspaceExport();
     await userEvent.click(
       await screen.findByRole('button', {
         name: 'Download workspace',
@@ -1070,32 +1100,20 @@ describe('IntentView', () => {
   it('shows export disabled while a created intent may still start running', async () => {
     get.mockResolvedValue(baseDetail({ status: 'CREATED', agentCli: 'codex' }));
     renderAt();
-    expect(await screen.findByRole('button', { name: 'Download Codex workspace' })).toBeDisabled();
     await userEvent.click(await screen.findByRole('button', { name: 'Intent actions' }));
-    expect(screen.queryByText('Export')).not.toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: /Download workspace/ })).toHaveAttribute(
+      'aria-disabled',
+      'true',
+    );
+    expect(screen.getByText('Not available before the workflow starts')).toBeInTheDocument();
+    expect(exportWorkflow).not.toHaveBeenCalled();
   });
 
   it('allows downloading the latest completed checkpoint while the workflow is running', async () => {
     get.mockResolvedValue(baseDetail({ status: 'RUNNING', agentCli: 'codex' }));
     renderAt();
 
-    expect(
-      await screen.findByRole('button', {
-        name: 'Download Codex workspace from latest completed checkpoint',
-      }),
-    ).toBeEnabled();
-    expect(screen.getByRole('button', { name: 'Choose workspace harness' })).toBeEnabled();
-    await userEvent.hover(screen.getByTestId('workspace-export-download'));
-    expect(
-      await screen.findByRole('tooltip', {
-        name: 'Download Codex workspace from latest completed checkpoint',
-      }),
-    ).toBeInTheDocument();
-    await userEvent.click(
-      screen.getByRole('button', {
-        name: 'Download Codex workspace from latest completed checkpoint',
-      }),
-    );
+    await openWorkspaceExport();
     expect(
       await screen.findByText(/excludes the stage currently in progress/i),
     ).toBeInTheDocument();

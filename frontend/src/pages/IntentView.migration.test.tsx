@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Routes, Route } from 'react-router';
 
 // C2 opt-in migration entry point (issue #482): the intent actions menu offers
-// "Start a new intent on another AI-DLC version", which only navigates to the
+// "Rerun intent with another AI-DLC version", which only navigates to the
 // prefilled create page — it never mutates the current intent. Mock setup
 // mirrors IntentView.test.tsx (on origin/main, therefore not extended there).
 vi.mock('@/components/QuestionEditor', () => ({
@@ -39,7 +39,8 @@ vi.mock('@/services/workflows', () => ({
     get: vi.fn().mockResolvedValue({ phases: [] }),
   },
 }));
-vi.mock('@/services/aidlcReleases', () => ({
+vi.mock('@/services/aidlcReleases', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/services/aidlcReleases')>()),
   aidlcReleasesService: {
     sharedChannels: (...a: unknown[]) => listChannels(...a),
   },
@@ -82,7 +83,7 @@ const detail = {
   artifacts: [],
 };
 
-describe('IntentView — start a new intent on another AI-DLC version', () => {
+describe('IntentView — rerun intent with another AI-DLC version', () => {
   beforeEach(() => {
     clearIntentCache();
     get.mockReset().mockResolvedValue(detail);
@@ -119,7 +120,7 @@ describe('IntentView — start a new intent on another AI-DLC version', () => {
     await user.click(await screen.findByRole('button', { name: 'Intent actions' }));
     await user.click(
       await screen.findByRole('menuitem', {
-        name: 'Start a new intent on another AI-DLC version',
+        name: 'Rerun intent with another AI-DLC version',
       }),
     );
     expect(await screen.findByTestId('new-intent-page')).toBeInTheDocument();
@@ -150,7 +151,7 @@ describe('IntentView — start a new intent on another AI-DLC version', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Intent actions' }));
     expect(
       screen.queryByRole('menuitem', {
-        name: 'Start a new intent on another AI-DLC version',
+        name: 'Rerun intent with another AI-DLC version',
       }),
     ).not.toBeInTheDocument();
   });
@@ -175,7 +176,7 @@ describe('IntentView — start a new intent on another AI-DLC version', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Intent actions' }));
     expect(
       screen.queryByRole('menuitem', {
-        name: 'Start a new intent on another AI-DLC version',
+        name: 'Rerun intent with another AI-DLC version',
       }),
     ).not.toBeInTheDocument();
   });

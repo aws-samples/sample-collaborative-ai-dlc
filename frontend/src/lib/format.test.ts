@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatBytes, formatCount, formatUsageBreakdown } from './format';
+import { formatBytes, formatCount, formatUsageBreakdown, totalTokens } from './format';
 
 describe('formatBytes', () => {
   it('formats bytes with 1024-based units, one decimal (UsageMetrics format)', () => {
@@ -40,9 +40,9 @@ describe('formatUsageBreakdown', () => {
   const labels = (r: ReturnType<typeof formatUsageBreakdown>) =>
     r.parts.map((p) => `${p.label} ${p.text}`);
 
-  it('labels input as uncached and totals every component when cache reads exist', () => {
+  it('separates cache reads and writes from inclusive API input without counting them twice', () => {
     const r = formatUsageBreakdown({
-      input: 27,
+      input: 192_027,
       output: 2000,
       cacheRead: 180_000,
       cacheWrite: 12_000,
@@ -54,6 +54,7 @@ describe('formatUsageBreakdown', () => {
       'Cache writes 12.0K',
       'Total 194.0K',
     ]);
+    expect(r.parts.find((p) => p.key === 'total')?.value).toBe(194_027);
   });
 
   it('labels plain input when there are no cache reads', () => {
@@ -61,9 +62,9 @@ describe('formatUsageBreakdown', () => {
     expect(labels(r)).toEqual(['Input 1.5K', 'Output 500', 'Total 2.0K']);
   });
 
-  it('keeps cache writes without cache reads under the plain input label', () => {
+  it('subtracts cache writes from input even when there are no cache reads', () => {
     const r = formatUsageBreakdown({ input: 100, output: 50, cacheRead: 0, cacheWrite: 10 });
-    expect(labels(r)).toEqual(['Input 100', 'Output 50', 'Cache writes 10', 'Total 160']);
+    expect(labels(r)).toEqual(['Uncached input 90', 'Output 50', 'Cache writes 10', 'Total 150']);
   });
 
   it('never shows a Total equal to a single component', () => {
@@ -74,5 +75,23 @@ describe('formatUsageBreakdown', () => {
   it('omits missing or non-finite components', () => {
     expect(formatUsageBreakdown({ output: 42 }).parts.map((p) => p.key)).toEqual(['output']);
     expect(formatUsageBreakdown({ input: Number.NaN }).parts).toEqual([]);
+  });
+
+  it('does not manufacture a total from input and cache counts without output', () => {
+    const r = formatUsageBreakdown({ input: 1000, cacheRead: 800 });
+    expect(labels(r)).toEqual(['Uncached input 200', 'Cache reads 800']);
+  });
+});
+
+describe('totalTokens', () => {
+  it('adds input and output, which already include cache usage in API responses', () => {
+    expect(totalTokens({ input: 1000, output: 200, cacheRead: 700, cacheWrite: 100 })).toBe(1200);
+    expect(totalTokens({ input: 0, output: 0 })).toBe(0);
+  });
+
+  it('does not treat a missing token direction as zero', () => {
+    expect(totalTokens({ input: 1200 })).toBeNull();
+    expect(totalTokens({ cacheRead: 800 })).toBeNull();
+    expect(totalTokens({ input: 1200, output: Number.NaN })).toBeNull();
   });
 });

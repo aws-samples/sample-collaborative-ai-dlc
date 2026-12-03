@@ -43,7 +43,15 @@ export function KeyValueList({ items, columns = 1, className, ...props }: KeyVal
   );
 }
 
-function CopyButton({ label, text }: { label: string; text: string }) {
+export function CopyButton({
+  label,
+  text,
+  className,
+}: {
+  label: string;
+  text: string;
+  className?: string;
+}) {
   const [copied, setCopied] = React.useState(false);
   const timer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -72,7 +80,7 @@ function CopyButton({ label, text }: { label: string; text: string }) {
       size="xs"
       aria-label={`Copy ${label}`}
       onClick={copy}
-      className="-my-1 shrink-0 text-muted-foreground"
+      className={cn('-my-1 shrink-0 text-muted-foreground', className)}
     >
       {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
       <span className={copied ? undefined : 'sr-only'}>{copied ? 'Copied' : 'Copy'}</span>

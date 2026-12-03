@@ -102,17 +102,17 @@ export function IntentPageHeader({
       meta={
         <>
           {ended ? <EndedAgo at={ended} /> : null}
-          {intent.scope ? (
-            <Badge variant="outline" size="sm" aria-label={`Scope: ${humanizeSlug(intent.scope)}`}>
-              {humanizeSlug(intent.scope)}
-            </Badge>
-          ) : null}
           {release ? (
             // Shared badge renders 10 px monospace; the override keeps the 11 px
             // floor and the proportional face of the pill next to it.
             <span className="inline-flex [&_[data-testid=methodology-release-badge]]:font-sans [&_[data-testid=methodology-release-badge]]:text-2xs [&_[data-testid=methodology-release-badge]]:font-medium">
               <MethodologyReleaseBadge release={release} />
             </span>
+          ) : null}
+          {intent.scope ? (
+            <Badge variant="outline" size="sm" aria-label={`Scope: ${humanizeSlug(intent.scope)}`}>
+              {humanizeSlug(intent.scope)}
+            </Badge>
           ) : null}
           {autonomous ? (
             <Badge variant="outline" size="sm" data-testid="construction-autonomy-badge">

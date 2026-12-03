@@ -321,6 +321,70 @@ describe('IntentPhaseBreadcrumb', () => {
     expect(construction).toHaveTextContent('Failed at Build');
   });
 
+  it('shows a cancelled parked stage as stopped in the phase and its popover', async () => {
+    const user = userEvent.setup();
+    mockUseIntent.mockReturnValue({
+      ...readyContext,
+      detail: {
+        ...readyContext.detail,
+        intent: { ...readyContext.detail.intent, status: 'CANCELLED' },
+      },
+      stageRows: [row('requirements', 'SUCCEEDED'), row('build', 'WAITING_FOR_HUMAN')],
+    });
+
+    render(<IntentPhaseBreadcrumb />);
+
+    const construction = screen.getByRole('button', { name: /Construction/ });
+    expect(construction).toHaveTextContent('0 of 1 stage · stopped');
+    expect(construction).toHaveAttribute('data-state', 'stopped');
+    await user.click(construction);
+    expect(screen.getByText('stopped')).toBeVisible();
+    expect(screen.getByText(/1 stopped/)).toBeVisible();
+    expect(screen.queryByText('running')).not.toBeInTheDocument();
+    expect(screen.getByRole('dialog').querySelector('.animate-spin')).toBeNull();
+  });
+
+  it('preserves a failed lane and stops other unfinished stages when the run has failed', async () => {
+    const user = userEvent.setup();
+    mockUseIntent.mockReturnValue({
+      ...readyContext,
+      detail: {
+        ...readyContext.detail,
+        intent: {
+          ...readyContext.detail.intent,
+          status: 'FAILED',
+          composedGrid: {
+            ...readyContext.detail.intent.composedGrid,
+            release: 'EXECUTE',
+          },
+        },
+      },
+      stageRows: [
+        row('requirements', 'SUCCEEDED'),
+        row('build', 'FAILED', { stageInstanceId: 'b1', unitSlug: 'one' }),
+        row('build', 'RUNNING', { stageInstanceId: 'b2', unitSlug: 'two' }),
+        row('release', 'RUNNING'),
+      ],
+    });
+
+    render(<IntentPhaseBreadcrumb />);
+
+    const construction = screen.getByRole('button', { name: /Construction/ });
+    expect(construction).toHaveAttribute('data-state', 'failed');
+    expect(construction).toHaveTextContent('Failed at Build');
+    await user.click(construction);
+    expect(screen.getByText('failed')).toBeVisible();
+    expect(screen.getByRole('dialog').querySelector('.animate-spin')).toBeNull();
+
+    await user.keyboard('{Escape}');
+    const operation = screen.getByRole('button', { name: /Operation/ });
+    expect(operation).toHaveTextContent('0 of 1 stage · stopped');
+    await user.click(operation);
+    expect(screen.getByText('stopped')).toBeVisible();
+    expect(screen.queryByText('running')).not.toBeInTheDocument();
+    expect(screen.getByRole('dialog').querySelector('.animate-spin')).toBeNull();
+  });
+
   it('says a phase a completed run never reached was not run', () => {
     mockUseIntent.mockReturnValue({
       ...readyContext,

@@ -1,22 +1,25 @@
 import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
 import { useEffect, useState } from 'react';
-import { Navigate, useNavigate, useParams } from 'react-router';
-import {
-  intentsService,
-  type NativeExportHarness,
-  type NativeWorkflowExport,
-} from '@/services/intents';
+import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router';
+import { intentsService } from '@/services/intents';
 import { useIntent } from '@/contexts/IntentContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { useProjectCache } from '@/hooks/useProjectsCache';
 import { DeliveryStatus } from '@/components/intent/DeliveryStatus';
 import { RecomposePanel } from '@/components/intent/RecomposePanel';
 import { IntentConfigurationDialog } from '@/components/intent/IntentConfigurationDialog';
+import { IntentActionsMenu } from '@/components/intent/IntentActionsMenu';
 import { DiscussButton } from '@/components/discussion/DiscussButton';
 import { humanizeStageId } from '@/components/intent/documentHelpers';
 import { deriveLaneWaits } from '@/lib/intentRecovery';
 import { completionExplanation } from '@/lib/completionExplanation';
-import { resumeOrExplain, type ResumeNotice } from '@/lib/intentActions';
+import { deriveIntentStatus } from '@/lib/statusModel';
+import {
+  reshapeDisabledReason,
+  resumeOrExplain,
+  VIEW_ONLY_REASON,
+  type ResumeNotice,
+} from '@/lib/intentActions';
 import {
   PendingQuestionsTabs,
   PENDING_GATES_ANCHOR_ID,
@@ -30,8 +33,7 @@ import { aidlcReleasesService } from '@/services/aidlcReleases';
 import { GateCard } from '@/components/intent/GateCard';
 import { StageReviewPanel } from '@/components/intent/StageReviewPanel';
 import { WorkProductsSection } from '@/components/intent/WorkProductsSection';
-import { NativeExportSetupDialog } from '@/components/intent/NativeExportSetupDialog';
-import { nativeExportErrorMessage } from '@/components/intent/nativeExportError';
+import { useWorkspaceExport } from '@/components/intent/useWorkspaceExport';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -46,27 +48,12 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import {
-  Check,
-  ChevronDown,
-  Download,
-  GitBranch,
   KeyRound,
   Loader2,
-  Milestone,
-  MoreHorizontal,
   Play,
   RotateCcw,
-  Settings2,
-  Trash2,
   TriangleAlert,
   Wrench,
   X,
@@ -83,21 +70,6 @@ const CREDENTIAL_FAILURE_CODES = new Set([
   'credential_invalid',
   'credential_quota_exhausted',
 ]);
-const NON_EXPORTABLE_STATUSES = new Set(['DRAFT', 'CREATED']);
-// A CREATED run no orchestrator has claimed should leave CREATED within
-// seconds of the hand-off.
-const UNCLAIMED_STALL_AFTER_MS = 2 * 60_000;
-// A claimed run in CREATED is initializing its workspace. The orchestrator's
-// init callback times out after 2 h (v2-orchestrator INIT_WS_CALLBACK_TIMEOUT)
-// and fails the run; the slack covers that failure write.
-const CLAIMED_INIT_STALL_AFTER_MS = 2 * 60 * 60_000 + 10 * 60_000;
-const EXPORT_HARNESSES: Array<{ value: NativeExportHarness; label: string }> = [
-  { value: 'claude', label: 'Claude' },
-  { value: 'codex', label: 'Codex' },
-  { value: 'kiro', label: 'Kiro CLI' },
-  { value: 'kiro-ide', label: 'Kiro IDE' },
-  { value: 'opencode', label: 'OpenCode' },
-];
 
 const errorMessage = (value: string) => {
   try {
@@ -136,6 +108,8 @@ export default function IntentView() {
   } = useIntent();
   const navigate = useNavigate();
   const { humanTaskId: reviewGateId } = useParams<{ humanTaskId?: string }>();
+  const [searchParams] = useSearchParams();
+  const requestedGateId = searchParams.get('gate');
   const { user } = useAuth();
   const userName = user?.displayName || user?.email || '';
   // Role gate for the destructive delete (owner — the API enforces it
@@ -148,28 +122,26 @@ export default function IntentView() {
   const canRepair = !readOnly;
 
   const [starting, setStarting] = useState(false);
-  const [cancelling, setCancelling] = useState(false);
-  const [confirmDelete, setConfirmDelete] = useState(false);
-  const [deleting, setDeleting] = useState(false);
   const [confirmRepair, setConfirmRepair] = useState(false);
   const [repairing, setRepairing] = useState(false);
   const [resuming, setResuming] = useState(false);
   const [resumeNotice, setResumeNotice] = useState<ResumeNotice | null>(null);
   const [configurationOpen, setConfigurationOpen] = useState(false);
   const [reshapeOpen, setReshapeOpen] = useState(false);
-  const [confirmExport, setConfirmExport] = useState(false);
-  const [selectedExportHarness, setSelectedExportHarness] = useState<
-    NativeExportHarness | undefined
-  >();
-  const [requestedExportHarness, setRequestedExportHarness] = useState<
-    NativeExportHarness | undefined
-  >();
-  const [exporting, setExporting] = useState(false);
-  const [constructionExport, setConstructionExport] = useState<NativeWorkflowExport | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [dismissedError, setDismissedError] = useState<string | null>(null);
   const [pinningEnabled, setPinningEnabled] = useState(false);
   const [revealValidationSignal, setRevealValidationSignal] = useState(0);
+  const workspaceExport = useWorkspaceExport({
+    projectId,
+    intentId,
+    intent: detail?.intent ?? { status: 'CREATED', agentCli: null },
+    projectName: project?.name,
+    onError: (message) => {
+      setDismissedError(null);
+      setActionError(message);
+    },
+  });
 
   useEffect(() => {
     let cancelled = false;
@@ -212,9 +184,6 @@ export default function IntentView() {
     }
   };
 
-  // Cancel (steering): retire a parked (WAITING), stranded (CREATED) or FAILED
-  // run — supersedes pending gates and flips the run to CANCELLED. RUNNING
-  // cannot be cancelled mid-turn (the API 409s); the button hides for it.
   // Resume's expired (409) and retryable (503) outcomes: resumeOrExplain.
   const handleResume = async () => {
     setResuming(true);
@@ -235,18 +204,13 @@ export default function IntentView() {
   };
 
   const handleCancel = async () => {
-    if (!window.confirm('Cancel this run? Pending questions are retired and the run stops.')) {
-      return;
-    }
-    setCancelling(true);
     setActionError(null);
     try {
       await cancelIntent();
     } catch (err) {
       setDismissedError(null);
       setActionError(err instanceof Error ? err.message : 'Failed to cancel intent');
-    } finally {
-      setCancelling(false);
+      throw err;
     }
   };
 
@@ -254,7 +218,6 @@ export default function IntentView() {
   // history and realtime docs, then returns to the project page. Refused by
   // the API while RUNNING — the button hides for it.
   const handleDelete = async () => {
-    setDeleting(true);
     setActionError(null);
     try {
       await deleteIntent();
@@ -262,8 +225,7 @@ export default function IntentView() {
     } catch (err) {
       setDismissedError(null);
       setActionError(err instanceof Error ? err.message : 'Failed to delete intent');
-      setConfirmDelete(false);
-      setDeleting(false);
+      throw err;
     }
   };
 
@@ -280,35 +242,6 @@ export default function IntentView() {
     } finally {
       setRepairing(false);
     }
-  };
-
-  const handleExport = async (harness?: NativeExportHarness) => {
-    setConfirmExport(false);
-    setExporting(true);
-    setActionError(null);
-    try {
-      const result = await intentsService.exportWorkflow(projectId, intentId, harness);
-      const download = document.createElement('a');
-      download.href = result.downloadUrl;
-      download.download = result.filename;
-      download.rel = 'noopener';
-      document.body.append(download);
-      download.click();
-      download.remove();
-      if (result.setup.showWorkspaceSetup || result.warnings.length > 0) {
-        setConstructionExport(result);
-      }
-    } catch (err) {
-      setDismissedError(null);
-      setActionError(nativeExportErrorMessage(err));
-    } finally {
-      setExporting(false);
-    }
-  };
-
-  const requestExport = (harness?: NativeExportHarness) => {
-    setRequestedExportHarness(harness);
-    setConfirmExport(true);
   };
 
   if (!projectId || !intentId) return <div className="p-6">Intent not found</div>;
@@ -367,30 +300,13 @@ export default function IntentView() {
   const activeStages = detail.stages.filter((r) =>
     ['RUNNING', 'WAITING_FOR_HUMAN'].includes(r.state),
   );
-  const canCancel = activeStages.length
-    ? activeStages.every((r) => mayControlStage(r.stageId))
-    : mayControlStage(intent.currentStage ?? firstNonAutomaticStageId);
-  const canReshape =
+  const canCancel =
     !readOnly &&
-    (intent.status === 'WAITING' || isFailed) &&
-    intent.constructionAutonomyMode !== 'autonomous';
-  // Cancellable (steering): parked, stranded, or failed — never mid-RUNNING.
-  const isCancellable =
-    canCancel && !readOnly && ['WAITING', 'CREATED', 'FAILED'].includes(intent.status);
-  // Deletable (destructive): owner, any status except mid-RUNNING.
-  const isDeletable = canDelete && intent.status !== 'RUNNING';
-  const isExportable = !NON_EXPORTABLE_STATUSES.has(intent.status);
-  const exportUnavailableReason = 'Not available before the workflow starts';
-  const exportDisabled = readOnly || exporting || !isExportable;
-  const defaultExportHarness = intent.agentCli ?? undefined;
-  const activeExportHarness = selectedExportHarness ?? defaultExportHarness;
-  const exportCli =
-    EXPORT_HARNESSES.find((option) => option.value === activeExportHarness)?.label ??
-    'native AI-DLC';
-  const exportButtonLabel =
-    intent.status === 'RUNNING'
-      ? `Download ${exportCli} workspace from latest completed checkpoint`
-      : `Download ${exportCli} workspace`;
+    (activeStages.length
+      ? activeStages.every((r) => mayControlStage(r.stageId))
+      : mayControlStage(intent.currentStage ?? firstNonAutomaticStageId));
+  const reshapeBlockedReason = readOnly ? VIEW_ONLY_REASON : reshapeDisabledReason(intent);
+  const canReshape = reshapeBlockedReason === undefined;
   // Pre-stage progress: before any stage row exists, init-ws lifecycle events
   // are the only signal the run is doing something (they stream into the
   // sidebar Timeline); this strip keeps the main pane from looking dead.
@@ -400,20 +316,7 @@ export default function IntentView() {
   // one lane's stream). The Running card returns after fan-in.
   const fanoutActive = isFanoutActive(detail);
   const reviewGate = reviewGateId ? gates.find((g) => g.humanTaskId === reviewGateId) : null;
-  // Stalled detection: a CREATED run whose hand-off never reached a live
-  // orchestrator strands here. After >2 min untouched, offer a restart instead
-  // of spinning. Once an orchestrator has claimed the run, CREATED means the
-  // workspace is still initializing — a large clone legitimately takes many
-  // minutes, and the orchestrator fails the run itself if the init job dies —
-  // so only flag it after the init callback window has clearly passed.
-  const lastTouch = intent.updatedAt ?? intent.createdAt;
-  const stallAfterMs = intent.orchestratorStartedAt
-    ? CLAIMED_INIT_STALL_AFTER_MS
-    : UNCLAIMED_STALL_AFTER_MS;
-  const isStalled =
-    intent.status === 'CREATED' &&
-    !!lastTouch &&
-    Date.now() - new Date(lastTouch).getTime() > stallAfterMs;
+  const isStalled = intent.status === 'CREATED' && deriveIntentStatus(intent).stalled;
   const isCredentialFailure =
     isFailed && Boolean(intent.failure?.code && CREDENTIAL_FAILURE_CODES.has(intent.failure.code));
   const credentialSettingsPath = isCredentialFailure
@@ -494,129 +397,28 @@ export default function IntentView() {
         </div>
         <div className="flex items-center gap-2 shrink-0">
           <DiscussButton entityType="intent" entityTitle={intent.title || 'Intent'} />
-          <div className="inline-flex h-7 shrink-0 overflow-hidden rounded-md border border-border/60">
-            <TooltipProvider>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <span className="inline-flex" data-testid="workspace-export-harness">
-                    <DropdownMenu>
-                      <DropdownMenuTrigger asChild>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          className="h-7 w-5 rounded-none border-r border-border/60 px-0"
-                          disabled={exportDisabled}
-                          aria-label="Choose workspace harness"
-                        >
-                          <ChevronDown className="h-3 w-3" />
-                        </Button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="start">
-                        {EXPORT_HARNESSES.map((option) => (
-                          <DropdownMenuItem
-                            key={option.value}
-                            disabled={exporting}
-                            onClick={() => setSelectedExportHarness(option.value)}
-                          >
-                            <span>{option.label}</span>
-                            {option.value === activeExportHarness && (
-                              <Check className="ml-auto h-4 w-4" aria-label="Current harness" />
-                            )}
-                          </DropdownMenuItem>
-                        ))}
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                  </span>
-                </TooltipTrigger>
-                <TooltipContent>
-                  {exporting
-                    ? 'Preparing workspace…'
-                    : isExportable
-                      ? 'Choose workspace harness'
-                      : exportUnavailableReason}
-                </TooltipContent>
-              </Tooltip>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <span className="inline-flex" data-testid="workspace-export-download">
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className="h-7 w-7 rounded-none"
-                      disabled={exportDisabled}
-                      onClick={() => requestExport(activeExportHarness)}
-                      aria-label={exportButtonLabel}
-                    >
-                      {exporting ? (
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                      ) : (
-                        <Download className="h-4 w-4" />
-                      )}
-                    </Button>
-                  </span>
-                </TooltipTrigger>
-                <TooltipContent>
-                  {exporting
-                    ? 'Preparing workspace…'
-                    : isExportable
-                      ? exportButtonLabel
-                      : exportUnavailableReason}
-                </TooltipContent>
-              </Tooltip>
-            </TooltipProvider>
-          </div>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="icon" className="h-7 w-7" aria-label="Intent actions">
-                <MoreHorizontal className="h-4 w-4" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuItem onSelect={() => setConfigurationOpen(true)}>
-                <Settings2 className="mr-2 h-4 w-4" />
-                Intent configuration
-              </DropdownMenuItem>
-              {canReshape && (
-                <DropdownMenuItem onSelect={() => setReshapeOpen(true)}>
-                  <GitBranch className="mr-2 h-4 w-4" />
-                  Reshape remaining stages
-                </DropdownMenuItem>
-              )}
-              {/* Opt-in migration (issue #482): never migrates this intent —
-                  it opens the create page prefilled from it, and the new
-                  intent recomputes its plan on the version chosen there. */}
-              {pinningEnabled && (
-                <DropdownMenuItem
-                  onSelect={() =>
+          <IntentActionsMenu
+            intent={intent}
+            onConfiguration={() => setConfigurationOpen(true)}
+            onReshape={() => setReshapeOpen(true)}
+            reshapeDisabledReason={reshapeBlockedReason}
+            onExport={() => {
+              setActionError(null);
+              workspaceExport.open();
+            }}
+            exportDisabledReason={workspaceExport.disabledReason}
+            onAudit={() => navigate(`/space/${projectId}/intent/${intentId}/audit`)}
+            onNewVersion={
+              pinningEnabled
+                ? () =>
                     navigate(
                       `/space/${projectId}/intent/new?fromIntent=${encodeURIComponent(intentId)}`,
                     )
-                  }
-                >
-                  <Milestone className="mr-2 h-4 w-4" />
-                  Start a new intent on another AI-DLC version
-                </DropdownMenuItem>
-              )}
-              {(isCancellable || isDeletable) && <DropdownMenuSeparator />}
-              {isCancellable && (
-                <DropdownMenuItem disabled={cancelling} onClick={handleCancel}>
-                  <XCircle className="mr-2 h-4 w-4" />
-                  {cancelling ? 'Cancelling…' : 'Cancel run'}
-                </DropdownMenuItem>
-              )}
-              {isDeletable && (
-                <DropdownMenuItem
-                  disabled={deleting}
-                  onClick={() => setConfirmDelete(true)}
-                  className="text-destructive"
-                >
-                  <Trash2 className="mr-2 h-4 w-4" />
-                  {deleting ? 'Deleting…' : 'Delete'}
-                </DropdownMenuItem>
-              )}
-            </DropdownMenuContent>
-          </DropdownMenu>
+                : undefined
+            }
+            onCancel={canCancel ? handleCancel : undefined}
+            onDelete={canDelete ? handleDelete : undefined}
+          />
         </div>
       </div>
 
@@ -857,8 +659,9 @@ export default function IntentView() {
           {/* Pending human gates — tabs: one GateCard at a time */}
           {pendingGates.length > 0 && (
             <PendingQuestionsTabs
+              key={requestedGateId}
               gates={pendingGates}
-              activeGateId={intent.pendingHumanTaskId}
+              activeGateId={requestedGateId ?? intent.pendingHumanTaskId}
               revealValidationSignal={revealValidationSignal}
               gateContext={(gate) => {
                 // stageNameOf falls back to the raw instance id when the stage
@@ -904,82 +707,7 @@ export default function IntentView() {
         </>
       )}
 
-      <AlertDialog
-        open={confirmExport}
-        onOpenChange={(open) => {
-          if (exporting) return;
-          setConfirmExport(open);
-          if (!open) setRequestedExportHarness(undefined);
-        }}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Continue outside Collaborative AI-DLC?</AlertDialogTitle>
-            <AlertDialogDescription className="break-words">
-              {intent.status === 'RUNNING'
-                ? 'This download uses the latest completed workflow checkpoint and excludes the stage currently in progress. '
-                : 'This download creates a point-in-time workspace. '}
-              Work completed locally, including decisions, approvals, artifacts, and code changes,
-              will not be synchronized back to this intent or included in its traceability history.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={exporting}>Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              disabled={exporting}
-              onClick={(event) => {
-                event.preventDefault();
-                void handleExport(requestedExportHarness);
-              }}
-            >
-              {exporting ? 'Preparing workspace…' : 'Download workspace'}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-
-      <NativeExportSetupDialog
-        exportResult={constructionExport}
-        projectName={project?.name}
-        onClose={() => setConstructionExport(null)}
-      />
-
-      {/* Delete confirmation */}
-      <AlertDialog
-        open={confirmDelete}
-        onOpenChange={(open) => !deleting && setConfirmDelete(open)}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Delete Intent</AlertDialogTitle>
-            <AlertDialogDescription>
-              Are you sure you want to delete "{intent.title || 'this intent'}"? All of its
-              artifacts, questions, discussions and run history will be permanently removed. This
-              action cannot be undone.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={deleting}>Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={(e) => {
-                e.preventDefault();
-                void handleDelete();
-              }}
-              disabled={deleting}
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-            >
-              {deleting ? (
-                <span className="flex items-center gap-1.5">
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  Deleting…
-                </span>
-              ) : (
-                'Delete Intent'
-              )}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      {workspaceExport.dialogs}
 
       <AlertDialog
         open={confirmRepair}

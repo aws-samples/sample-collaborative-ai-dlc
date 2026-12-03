@@ -31,7 +31,6 @@ import { gateTabLabel } from '@/components/intent/PendingQuestionsTabs';
 import { displayStageName } from '@/lib/displayNames';
 import { describeFailure } from '@/lib/failureReasons';
 import { formatCost, summarizeCost } from '@/lib/metricAggregation';
-import { intentAttention } from '@/lib/sprintStatus';
 import { ageLabel, deriveIntentStatus, latestActivityAt } from '@/lib/statusModel';
 import { gitRepoSlug } from '@/services/gitProvider';
 import type { IntentDetail, IntentGate, IntentStage } from '@/services/intents';
@@ -95,6 +94,7 @@ export type IntentOutcomeKind =
   | 'waiting'
   | 'waiting_engine'
   | 'resume_required'
+  | 'delivery_required'
   | 'failed'
   | 'succeeded'
   | 'cancelled';
@@ -126,6 +126,7 @@ const SURFACE: Record<IntentOutcomeKind, Surface> = {
   },
   waiting_engine: { tone: 'info', icon: Hourglass },
   resume_required: { tone: 'warning', icon: TriangleAlert },
+  delivery_required: { tone: 'warning', icon: TriangleAlert },
   failed: { tone: 'danger', icon: CircleX },
   succeeded: { tone: 'success', icon: CircleCheck },
   cancelled: { tone: 'neutral', icon: Ban },
@@ -404,37 +405,12 @@ export function IntentOutcomeCallout({
     }
 
     case 'CREATED':
-    case 'RUNNING': {
-      if (derived.stalled) {
-        kind = 'stalled';
-        const age = ageLabel(derived.since, now, { coarse: true });
-        title =
-          intent.status !== 'CREATED'
-            ? `Stalled${currentStageId ? ` at ${stageName(currentStageId)}` : ''} — no activity for ${age}`
-            : intent.orchestratorStartedAt
-              ? `Stalled while preparing the workspace — no activity for ${age}`
-              : `Stalled before the first stage — never picked up, no activity for ${age}`;
-        action = restartAction();
-        break;
-      }
-      if (intent.status === 'CREATED') {
-        kind = 'created';
-        const age = ageLabel(intent.createdAt ?? intent.updatedAt, now);
-        title = age ? `Starting · requested ${age} ago` : 'Starting';
-        break;
-      }
-      kind = 'running';
-      pulse = true;
-      const age = ageLabel(activity, now);
-      const working = currentStageId ? `Working on ${stageName(currentStageId)}` : 'Working';
-      title = age ? `${working} · last activity ${age} ago` : working;
-      break;
-    }
-
+    case 'RUNNING':
     case 'WAITING': {
       const resumeRequired =
-        intentAttention(intent) === 'resume' || gates.some((g) => g.resumeAvailable === true);
-      const open = openDecisions(detail);
+        intent.status !== 'CREATED' &&
+        (Boolean(intent.resumeRequired) || gates.some((g) => g.resumeAvailable === true));
+      const open = intent.status === 'CREATED' ? [] : openDecisions(detail);
       const pending = open.filter((d) => d.kind === 'gate');
       const resumeAction = actions.resume ? (
         <ActionButton action={actions.resume} variant="default" icon={Play}>
@@ -452,20 +428,46 @@ export function IntentOutcomeCallout({
         const noun = nouns.size === 1 ? [...nouns][0] : 'decision';
         const count = shown.length;
         const asked =
-          mine.length === 0
-            ? `${plural(count, noun)} waiting for an answer`
-            : count === 1
-              ? `1 ${noun} needs your answer`
-              : `${count} ${noun}s need your answer`;
+          noun === 'question'
+            ? mine.length === 0
+              ? 'Questions are waiting for answers'
+              : 'Questions need your answers'
+            : mine.length === 0
+              ? `${plural(count, noun)} waiting for an answer`
+              : count === 1
+                ? `1 ${noun} needs your answer`
+                : `${count} ${noun}s need your answer`;
         // The pill in the header carries the age; here only what is open.
         title = resumeRequired ? `${asked} · a saved answer did not continue` : asked;
-        action = resumeRequired
-          ? resumeAction
-          : gateAction(shown[0], stageName, onAnswer, links, mine.length > 0);
+        const questionAction = gateAction(shown[0], stageName, onAnswer, links, mine.length > 0);
+        action =
+          mine.length === 0 && resumeRequired && actions.resume && !actions.resume.disabled
+            ? resumeAction
+            : questionAction;
       } else if (resumeRequired) {
         kind = 'resume_required';
         title = 'Your answer was saved but the run did not continue';
         action = resumeAction;
+      } else if (intent.status !== 'WAITING' && derived.stalled) {
+        kind = 'stalled';
+        const age = ageLabel(derived.since, now, { coarse: true });
+        title =
+          intent.status !== 'CREATED'
+            ? `Stalled${currentStageId ? ` at ${stageName(currentStageId)}` : ''} — no activity for ${age}`
+            : intent.orchestratorStartedAt
+              ? `Stalled while preparing the workspace — no activity for ${age}`
+              : `Stalled before the first stage — never picked up, no activity for ${age}`;
+        action = restartAction();
+      } else if (intent.status === 'CREATED') {
+        kind = 'created';
+        const age = ageLabel(intent.createdAt ?? intent.updatedAt, now);
+        title = age ? `Starting · requested ${age} ago` : 'Starting';
+      } else if (intent.status === 'RUNNING') {
+        kind = 'running';
+        pulse = true;
+        const age = ageLabel(activity, now);
+        const working = currentStageId ? `Working on ${stageName(currentStageId)}` : 'Working';
+        title = age ? `${working} · last activity ${age} ago` : working;
       } else if (open[0]?.kind === 'stage') {
         kind = 'waiting';
         const parked = open[0].stage;
@@ -525,13 +527,36 @@ export function IntentOutcomeCallout({
       if (completion && completion.state !== 'complete' && completion.total > 0) {
         title += ` · ${completion.integrated} of ${completion.total} units integrated`;
       }
-      action =
-        pullRequestAction ??
-        (actions.checkDelivery ? (
-          <ActionButton action={actions.checkDelivery} variant="ghost">
-            Check delivery
-          </ActionButton>
-        ) : null);
+      const delivery = detail.delivery;
+      const missingPrs =
+        delivery?.repositories.filter((repo) => repo.status !== 'no_change' && !repo.pr?.prUrl) ??
+        [];
+      const deliverySettled =
+        delivery?.status === 'succeeded' ||
+        delivery?.status === 'no_change' ||
+        (Boolean(delivery?.repositories.length) && missingPrs.length === 0);
+      const needsDelivery =
+        !deliverySettled &&
+        (delivery?.status === 'partial' ||
+          delivery?.status === 'failed' ||
+          missingPrs.some((repo) => repo.retryable));
+      const checkDelivery = actions.checkDelivery ? (
+        <ActionButton action={actions.checkDelivery} variant="ghost">
+          Check delivery
+        </ActionButton>
+      ) : null;
+      if (needsDelivery) {
+        kind = 'delivery_required';
+        title +=
+          missingPrs.length === 1
+            ? ` · ${repoShortName(missingPrs[0].repoId)} still needs a pull request`
+            : missingPrs.length > 1
+              ? ` · ${missingPrs.length} repositories still need pull requests`
+              : ' · pull requests need attention';
+        action = checkDelivery;
+      } else {
+        action = pullRequestAction ?? checkDelivery;
+      }
       break;
     }
 

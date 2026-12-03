@@ -52,6 +52,7 @@ export type ProjectIntentSummary = Pick<
   'id' | 'title' | 'status' | 'createdAt' | 'updatedAt' | 'completedAt' | 'scope'
 > & {
   pendingHumanTaskId?: string | null;
+  orchestratorStartedAt?: string | null;
   // Store only whether a resume is needed; the callback identifiers belong in
   // the intent detail payload, not the persistent sidebar cache.
   resumeRequired?: boolean;
@@ -160,6 +161,7 @@ function intentSummary(
     'id' | 'title' | 'status' | 'createdAt' | 'updatedAt' | 'completedAt' | 'scope'
   > & {
     pendingHumanTaskId?: string | null;
+    orchestratorStartedAt?: string | null;
     resumeRequired?: Intent['resumeRequired'] | boolean;
   },
 ): ProjectIntentSummary {
@@ -172,6 +174,7 @@ function intentSummary(
     completedAt: intent.completedAt,
     scope: intent.scope,
     pendingHumanTaskId: intent.pendingHumanTaskId ?? null,
+    orchestratorStartedAt: intent.orchestratorStartedAt ?? null,
     resumeRequired: Boolean(intent.resumeRequired),
   };
 }

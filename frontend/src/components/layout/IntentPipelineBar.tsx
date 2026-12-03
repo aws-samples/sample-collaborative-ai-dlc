@@ -16,14 +16,14 @@ export function detectSection(pathname: string): IntentSection {
   return 'work';
 }
 
-type StepState = 'done' | 'running' | 'failed' | 'pending';
+type StepState = 'done' | 'running' | 'failed' | 'stopped' | 'pending';
 
-function stepState(rows: Pick<IntentStageRow, 'state'>[]): StepState {
+function stepState(rows: Pick<IntentStageRow, 'state'>[], terminal: boolean): StepState {
   if (rows.length === 0) return 'pending';
-  if (rows.some((row) => row.state === 'RUNNING' || row.state === 'WAITING_FOR_HUMAN')) {
-    return 'running';
-  }
+  const active = rows.some((row) => row.state === 'RUNNING' || row.state === 'WAITING_FOR_HUMAN');
+  if (active && !terminal) return 'running';
   if (rows.some((row) => row.state === 'FAILED')) return 'failed';
+  if (active) return 'stopped';
   if (rows.every((row) => row.state === 'SUCCEEDED' || row.state === 'SKIPPED')) return 'done';
   return 'pending';
 }
@@ -43,6 +43,10 @@ export function IntentPhaseBreadcrumb({
     currentPhasePath,
   } = useIntent();
   const [openPhase, setOpenPhase] = useState<string | null>(null);
+  const terminal =
+    detail?.intent.status === 'SUCCEEDED' ||
+    detail?.intent.status === 'FAILED' ||
+    detail?.intent.status === 'CANCELLED';
 
   const phases = useMemo(() => {
     if (!detail || !compiled || !workflowPhases) return [];
@@ -78,7 +82,7 @@ export function IntentPhaseBreadcrumb({
       const group = groups.get(phase) ?? { phase, steps: [], excluded: 0 };
       group.steps.push({
         stageId: node.stageId,
-        state: stepState(rowsByStage.get(node.stageId) ?? []),
+        state: stepState(rowsByStage.get(node.stageId) ?? [], terminal),
       });
       groups.set(phase, group);
     }
@@ -89,7 +93,7 @@ export function IntentPhaseBreadcrumb({
       );
     }
     return [...groups.values()];
-  }, [compiled, detail, initializationPhasePaths, stageRows, workflowPhases]);
+  }, [compiled, detail, initializationPhasePaths, stageRows, terminal, workflowPhases]);
 
   // Below `sm` the chevrons overflow a 390 px screen: bring the phase that
   // matters into view once, and fade whichever edge still hides phases.
@@ -128,8 +132,6 @@ export function IntentPhaseBreadcrumb({
   }, [phaseKey]);
 
   const intent = detail?.intent;
-  const terminal =
-    intent?.status === 'SUCCEEDED' || intent?.status === 'FAILED' || intent?.status === 'CANCELLED';
   if (intent && (!compiled || !workflowPhases)) {
     return (
       <Skeleton
@@ -164,17 +166,18 @@ export function IntentPhaseBreadcrumb({
           const done = group.steps.filter((step) => step.state === 'done').length;
           const running = group.steps.filter((step) => step.state === 'running').length;
           const failed = group.steps.filter((step) => step.state === 'failed').length;
+          const stoppedSteps = group.steps.filter((step) => step.state === 'stopped').length;
           const pending = group.steps.filter((step) => step.state === 'pending').length;
           const failedStage = group.steps.find((step) => step.state === 'failed') ?? null;
           const complete = done === group.steps.length && group.steps.length > 0;
           const current =
             group.steps.length > 0 &&
-            (group.phase === currentPhasePath || running > 0 || failed > 0);
+            (group.phase === currentPhasePath || running > 0 || failed > 0 || stoppedSteps > 0);
           // A finished run has no phase "in progress": its unfinished phases
           // read neutral — "stopped" where work started, "not run" otherwise.
           const active = current && (!terminal || failed > 0);
           const halted = terminal && !complete && failed === 0;
-          const stopped = halted && done > 0;
+          const stopped = halted && (done > 0 || stoppedSteps > 0);
           const open = openPhase === group.phase;
           const progress = `${done} of ${group.steps.length} ${group.steps.length === 1 ? 'stage' : 'stages'}`;
           const subtitle =
@@ -264,7 +267,8 @@ export function IntentPhaseBreadcrumb({
                   <h3 className="text-sm font-semibold">{phaseNameOf(group.phase)}</h3>
                   <p className="mt-1 text-xs text-muted-foreground">
                     {done} resolved · {running} running
-                    {failed > 0 && ` · ${failed} failed`} · {pending} pending
+                    {failed > 0 && ` · ${failed} failed`}
+                    {stoppedSteps > 0 && ` · ${stoppedSteps} stopped`} · {pending} pending
                   </p>
                 </div>
                 <div className="space-y-1 bg-muted/30 p-2">

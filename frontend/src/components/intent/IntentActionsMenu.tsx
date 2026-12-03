@@ -3,6 +3,7 @@ import {
   Download,
   GitBranch,
   Loader2,
+  Milestone,
   MoreHorizontal,
   ScrollText,
   Settings2,
@@ -209,6 +210,8 @@ export interface IntentActionsMenuProps {
   /** When set, "Download workspace" is shown disabled with this reason. */
   exportDisabledReason?: string;
   onAudit?: () => void;
+  /** Opens a new intent prefilled from this one; never migrates the existing run. */
+  onNewVersion?: () => void;
   /**
    * Enabled for WAITING/CREATED/FAILED and confirmed in an AlertDialog; shown
    * disabled with the reason while RUNNING (stalled included); hidden once the
@@ -233,6 +236,7 @@ export function IntentActionsMenu({
   onExport,
   exportDisabledReason,
   onAudit,
+  onNewVersion,
   onCancel,
   onDelete,
   extraItems,
@@ -263,7 +267,9 @@ export function IntentActionsMenu({
     triggerRef.current?.focus();
   };
 
-  const hasPrimary = Boolean(onConfiguration || onReshape || onExport || onAudit || extraItems);
+  const hasPrimary = Boolean(
+    onConfiguration || onReshape || onExport || onAudit || onNewVersion || extraItems,
+  );
   const runActions: IntentRunActionItemsProps = {
     intent,
     onCancel: onCancel ? afterClose(() => setConfirming('cancel')) : undefined,
@@ -359,6 +365,12 @@ export function IntentActionsMenu({
             <DropdownMenuItem onSelect={afterClose(onAudit)}>
               <ScrollText aria-hidden="true" />
               Audit
+            </DropdownMenuItem>
+          ) : null}
+          {onNewVersion ? (
+            <DropdownMenuItem onSelect={afterClose(onNewVersion)}>
+              <Milestone aria-hidden="true" />
+              Rerun intent with another AI-DLC version
             </DropdownMenuItem>
           ) : null}
           {extraItems}

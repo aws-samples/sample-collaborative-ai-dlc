@@ -1,7 +1,7 @@
 import { useId, useMemo, useState } from 'react';
 import { cn } from '@/lib/utils';
 import { contextGaugeTone, formatCost, formatMillis, formatTokens } from '@/lib/metricAggregation';
-import { formatBytes, formatUsageBreakdown, type UsagePart } from '@/lib/format';
+import { formatBytes, formatUsageBreakdown, totalTokens, type UsagePart } from '@/lib/format';
 import { Disclosure } from '@/components/ui/disclosure';
 import { MetricRow, Stat } from '@/components/ui/stat';
 import { useIntentOptional, type IntentStageRow } from '@/contexts/IntentContext';
@@ -59,6 +59,8 @@ interface UsageMetricsProps {
    *  disclosure with the labelled token breakdown. Diagnostic metrics are not
    *  part of this view: they live in Audit. */
   compact?: boolean;
+  /** A sample has partial usage or ambiguous pricing; qualify known token totals as lower bounds. */
+  incomplete?: boolean;
   /** Show the token and cost fields even when a sample omitted them. */
   showMissingValues?: boolean;
   /** Compact only: elapsed wall-clock time of the run (shown as "Elapsed"). */
@@ -160,7 +162,7 @@ function UsageDiagnostics({
   );
 }
 
-function tokenParts(metrics: Record<string, number>): UsagePart[] {
+function tokenParts(metrics: Record<string, number>, incomplete = false): UsagePart[] {
   const { parts } = formatUsageBreakdown({
     input: metrics.tokensInput,
     output: metrics.tokensOutput,
@@ -170,7 +172,7 @@ function tokenParts(metrics: Record<string, number>): UsagePart[] {
   // A Total that reads like one of its parts ("Output 2.0K · Total 2.0K")
   // adds nothing and looks like a bug, so it is dropped.
   const total = parts.find((p) => p.key === 'total');
-  if (total && parts.some((p) => p.key !== 'total' && p.text === total.text)) {
+  if (incomplete || (total && parts.some((p) => p.key !== 'total' && p.text === total.text))) {
     return parts.filter((p) => p.key !== 'total');
   }
   return parts;
@@ -203,6 +205,7 @@ function activeTimeOf(rows: readonly ActiveTimeRow[], now = Date.now()): string 
 function CompactUsage({
   metrics,
   cost,
+  incomplete,
   wallTime,
   activeTime: activeTimeProp,
   stagesRun,
@@ -210,7 +213,14 @@ function CompactUsage({
   className,
 }: Pick<
   UsageMetricsProps,
-  'metrics' | 'cost' | 'wallTime' | 'activeTime' | 'stagesRun' | 'stageTokens' | 'className'
+  | 'metrics'
+  | 'cost'
+  | 'incomplete'
+  | 'wallTime'
+  | 'activeTime'
+  | 'stagesRun'
+  | 'stageTokens'
+  | 'className'
 >) {
   const intent = useIntentOptional();
   const contextRows = intent?.stageRows;
@@ -218,30 +228,31 @@ function CompactUsage({
     () => (activeTimeProp !== undefined ? activeTimeProp : activeTimeOf(contextRows ?? [])),
     [activeTimeProp, contextRows],
   );
-  const breakdown = useMemo(() => tokenParts(metrics), [metrics]);
-  const total = breakdown.reduce((sum, part) => (part.key === 'total' ? sum : sum + part.value), 0);
+  const breakdown = useMemo(() => tokenParts(metrics, incomplete), [metrics, incomplete]);
+  const total = totalTokens({ input: metrics.tokensInput, output: metrics.tokensOutput });
   const hasTokens = breakdown.length > 0;
   const residue =
-    typeof stageTokens === 'number' && Number.isFinite(stageTokens) && total > stageTokens
+    !incomplete &&
+    total !== null &&
+    typeof stageTokens === 'number' &&
+    Number.isFinite(stageTokens) &&
+    total > stageTokens
       ? total - stageTokens
       : null;
-  const costStat = costStatProps(cost);
 
   return (
     <div className={cn('space-y-3', className)} data-testid="usage-metrics">
       <MetricRow aria-label="Run cost and usage">
         <Stat
           label="Tokens"
-          value={hasTokens ? formatTokens(total) : undefined}
-          state={hasTokens ? 'ok' : 'missing'}
+          value={
+            total === null
+              ? 'Not recorded'
+              : `${incomplete ? 'At least ' : ''}${formatTokens(total)}`
+          }
           size="lg"
         />
-        <Stat
-          label={costStat.label}
-          value={costStat.value}
-          state={cost?.priced ? (cost.estimated ? 'estimated' : 'ok') : 'ok'}
-          size="lg"
-        />
+        <Stat {...costStatProps(cost)} size="lg" />
         {wallTime !== undefined && (
           <Stat
             label="Elapsed"
@@ -290,6 +301,7 @@ export function UsageMetrics({
   collapsibleAdvanced = false,
   coreOnly = false,
   compact = false,
+  incomplete = false,
   showMissingValues = false,
   wallTime,
   activeTime,
@@ -299,6 +311,7 @@ export function UsageMetrics({
   const hasInputTokens = Object.hasOwn(metrics, 'tokensInput');
   const hasOutputTokens = Object.hasOwn(metrics, 'tokensOutput');
   const hasTokens = hasInputTokens || hasOutputTokens;
+  const total = totalTokens({ input: metrics.tokensInput, output: metrics.tokensOutput });
   const hasAdvanced = !coreOnly && hasUsageDiagnostics(metrics);
   const [showAdvanced, setShowAdvanced] = useState(!collapsibleAdvanced);
   const detailsId = useId();
@@ -308,6 +321,7 @@ export function UsageMetrics({
       <CompactUsage
         metrics={metrics}
         cost={cost}
+        incomplete={incomplete}
         wallTime={wallTime}
         activeTime={activeTime}
         stagesRun={stagesRun}
@@ -339,9 +353,9 @@ export function UsageMetrics({
           <Stat
             label="Total tokens"
             value={
-              hasInputTokens && hasOutputTokens
-                ? formatTokens(metrics.tokensInput + metrics.tokensOutput)
-                : 'Not recorded'
+              total === null
+                ? 'Not recorded'
+                : `${incomplete ? 'At least ' : ''}${formatTokens(total)}`
             }
           />
         )}
