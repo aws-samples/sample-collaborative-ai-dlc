@@ -499,13 +499,13 @@ variable "instances_workspace_gib" {
 }
 
 variable "instances_managed_instance_profile" {
-  description = "Create the AgentCore Instances instance role and profile under iam_role_path (with iam_permissions_boundary_arn) and launch with them, instead of AgentCore's default AmazonBedrockAgentCoreCapacityProviderDefaultInstanceRole. For accounts whose policies deny creating roles outside a set path. Changing it produces new capacity providers; existing runtimes keep theirs."
+  description = "Create the AgentCore Instances instance role and profile under iam_role_path (with iam_permissions_boundary_arn) and launch with them, instead of AgentCore's default AmazonBedrockAgentCoreCapacityProviderDefaultInstanceRole. For accounts whose policies deny creating roles outside a set path. Changing it produces new capacity providers; existing runtimes keep theirs. Keep it set after Instances runtimes use it: clearing it removes the instance profile those runtimes still need."
   type        = bool
   default     = false
 }
 
 variable "instances_volume_kms_key_arn" {
-  description = "KMS key ARN to encrypt AgentCore Instances workspace volumes with. The capacity provider operator role is granted use of it, which EBS needs when the account's default EBS key is customer managed. Empty uses the account's EBS encryption default. Changing it produces new capacity providers; existing runtimes keep theirs."
+  description = "KMS key ARN to encrypt AgentCore Instances workspace volumes with. The capacity provider operator role is granted use of it, which EBS needs when the account's default EBS key is customer managed. Empty uses the account's EBS encryption default. Changing it produces new capacity providers; existing runtimes keep theirs. Changing or clearing it after Instances runtimes used it also removes the operator role's access to the old key: keep the key unchanged, or grant access to the old key outside this module, until those runtimes are rebuilt."
   type        = string
   default     = ""
 

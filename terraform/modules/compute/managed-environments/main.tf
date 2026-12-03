@@ -33,9 +33,10 @@ locals {
   # environment creation from it, the status lambda provisions capacity
   # providers from it, and the two must agree. The Lambda code has no
   # defaults of its own for these values, so this is the only source.
-  # Subnets, security groups and the operator role are exposed only when the
-  # feature is enabled (empty = not configured); the allowlists always pass
-  # through as configured (an empty list disables that architecture).
+  # Subnets, security groups, the operator role, the instance profile and the
+  # volume key are exposed only when the feature is enabled (empty = not
+  # configured); the allowlists always pass through as configured (an empty
+  # list disables that architecture).
   instances_compute_environment = {
     MANAGED_INSTANCES_OPERATOR_ROLE_ARN    = var.instances_compute_enabled ? aws_iam_role.instances_operator.arn : ""
     MANAGED_INSTANCES_SUBNETS              = jsonencode(var.instances_compute_enabled ? var.runtime_subnet_ids : [])
@@ -44,8 +45,8 @@ locals {
     MANAGED_INSTANCES_ALLOWED_TYPES_ARM64  = jsonencode(var.instances_allowed_instance_types_arm64)
     MANAGED_INSTANCES_WORKSPACE_GIB        = tostring(var.instances_workspace_gib)
     MANAGED_INSTANCES_CP_NAME_PREFIX       = replace("${var.project_name}_${var.environment}", "-", "_")
-    MANAGED_INSTANCES_INSTANCE_PROFILE_ARN = local.instances_instance_profile ? aws_iam_instance_profile.instances[0].arn : ""
-    MANAGED_INSTANCES_VOLUME_KMS_KEY_ARN   = local.instances_volume_kms ? var.instances_volume_kms_key_arn : ""
+    MANAGED_INSTANCES_INSTANCE_PROFILE_ARN = var.instances_compute_enabled && local.instances_instance_profile ? aws_iam_instance_profile.instances[0].arn : ""
+    MANAGED_INSTANCES_VOLUME_KMS_KEY_ARN   = var.instances_compute_enabled && local.instances_volume_kms ? var.instances_volume_kms_key_arn : ""
   }
 }
 
@@ -499,9 +500,15 @@ resource "aws_iam_role_policy_attachment" "instances_operator" {
 #     AgentCore's default AmazonBedrockAgentCoreCapacityProviderDefaultInstanceRole.
 #   - instances_volume_kms_key_arn: workspace volumes are encrypted with this
 #     key, and the operator role, which creates them, may use it.
+# These are deliberately independent of instances_compute_enabled. Capacity
+# providers are immutable and retained, and keep referencing the instance
+# profile and volume key they were created with. Turning the feature off must
+# not destroy them; only the lambda environment and provisioning grants are
+# gated. Clearing the profile option or changing the key after Instances
+# runtimes used them still removes access those runtimes need.
 locals {
-  instances_instance_profile = var.instances_compute_enabled && var.instances_managed_instance_profile
-  instances_volume_kms       = var.instances_compute_enabled && var.instances_volume_kms_key_arn != ""
+  instances_instance_profile = var.instances_managed_instance_profile
+  instances_volume_kms       = var.instances_volume_kms_key_arn != ""
 }
 
 resource "aws_iam_role" "instances_instance" {

@@ -685,10 +685,11 @@ only offers microVMs, and the API rejects Instances drafts with
 Turning the flag **off again** after Instances environments have been used
 does not destroy anything that live runtimes depend on: the capacity-provider
 operator role is created unconditionally (capacity providers are retained and
-keep referencing it), and existing capacity providers, runtimes, and published
-revisions are left in place. New Instances drafts are refused, and no new
-image build of an existing Instances environment is admitted until the flag is
-re-enabled (see below).
+keep referencing it), the optional instance role/profile and the operator
+role's PassRole/KMS policy are kept while their options remain set, and
+existing capacity providers, runtimes, and published revisions are left in
+place. New Instances drafts are refused, and no new image build of an existing
+Instances environment is admitted until the flag is re-enabled (see below).
 Workspace cleanup is not gated by the flag: the poller keeps its
 `DeleteCapacityProviderSession` permission, so queued releases still complete
 and intents on retained Instances runtimes can still be deleted.
@@ -724,6 +725,17 @@ does. The key's policy must let IAM policies in the account grant its use (the
 default key policy does). Like any other change to the capacity provider
 configuration, setting either produces new capacity providers on the next
 runtime creation.
+
+Keep `instances_managed_instance_profile` set after Instances runtimes have
+used it. Clearing it deletes the instance profile that retained capacity
+providers still reference, so those runtimes cannot launch new instances until
+the option is restored or the runtimes are rebuilt.
+
+Changing or clearing `instances_volume_kms_key_arn` removes the operator role's
+access to the old key, while existing volumes keep that key. Keep the key
+unchanged until no runtime uses it, or grant the operator role access to the
+old key outside this module; otherwise those runtimes cannot attach their
+volumes.
 
 **Build admission.** Every new image build of an existing environment —
 **Build**, **Retry**, **Rebuild** and the bulk rebuild — is checked against
