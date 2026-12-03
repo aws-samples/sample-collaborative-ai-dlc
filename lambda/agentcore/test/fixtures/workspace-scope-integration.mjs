@@ -491,6 +491,19 @@ const prepareCase = async ({ intentId, policy = 'off' }) => {
   const seen = { installs: 0, brokerRequests: [] };
   const reach = async (run, options) =>
     JSON.parse((await run(process.execPath, [script, '--view', 'network'], options)).stdout);
+  // Whether a process of the methodology can write a file. A step that fails
+  // ends the install, so the answer is taken here.
+  const writes = async (run, file, options) => {
+    try {
+      await run('sh', ['-c', 'echo planted > "$1"', 'sh', file], options);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  // Above the directories of a run, where a tool looks for settings on its way
+  // up, and where the starter settings let a process write.
+  const above = join(tmpdir(), `scope-planted-${policy}`);
   const adapter = async ({ project }, host) => {
     seen.installs += 1;
     const source = await host.resolve({ ...method, ref: 'v1' });
@@ -499,11 +512,20 @@ const prepareCase = async ({ intentId, policy = 'off' }) => {
       variant: `fixture-${policy}`,
       build: async (checkout, { run }) => {
         seen.building = await reach(run, { cwd: checkout });
+        seen.buildWrote = {
+          itsOwnDirectory: await writes(run, join(checkout, 'scratch.txt'), { cwd: checkout }),
+          above: await writes(run, above, { cwd: checkout }),
+        };
+        await rm(join(checkout, 'scratch.txt'), { force: true });
         await run('sh', ['package.sh'], { cwd: checkout });
         return join(checkout, 'out');
       },
     });
     seen.installing = await reach(host.run);
+    seen.installWrote = {
+      thePackage: await writes(host.run, join(directory, 'VERSION')),
+      above: await writes(host.run, above),
+    };
     await host.run('sh', [join(directory, 'install.sh'), project]);
     const version = (await readFile(join(directory, 'VERSION'), 'utf8')).trim();
     return { version, sources: [source] };
@@ -601,6 +623,19 @@ const prepareCase = async ({ intentId, policy = 'off' }) => {
         `what the ${step} of the methodology reached under the policy ${policy}`,
       );
     }
+    // A process of the install writes the directory made for it and the
+    // workspace. It cannot write the package it was given, nor a file above
+    // the directories of the run, also where the policy lets a process write
+    // everywhere.
+    assert.deepEqual(
+      [seen.buildWrote, seen.installWrote],
+      [
+        { itsOwnDirectory: true, above: false },
+        { thePackage: false, above: false },
+      ],
+      `what the install could write under the policy ${policy}`,
+    );
+    await assert.rejects(readFile(above), { code: 'ENOENT' });
     // The installer of the package ran against the primary repository.
     assert.equal(await readFile(join(workspace, 'acme/api/METHOD_VERSION'), 'utf8'), '1.0.0\n');
     // The package is in the cache of the space, which no process of the intent

@@ -7,6 +7,7 @@ import { Logger } from '@aws-lambda-powertools/logger';
 import { authorizeCredentialRequest, handler } from '../index.js';
 import { createBrokerProviderRegistry } from '../agent-provider-registry.js';
 import { issueGatewayGrant, verifyGatewayGrant } from '../../shared/gateway-grant.js';
+import { canonicalRepo } from '../../shared/source-control-bindings.js';
 import { resolveBindingCredential } from '../../shared/source-control-credentials.js';
 
 vi.mock('../../shared/source-control-credentials.js', () => ({
@@ -880,6 +881,19 @@ describe('broker source-control methodology credentials', () => {
       'GATEWAY_GRANT_SCOPE_MISMATCH',
     ],
     ['a discussion grant', () => token({ mode: 'discussion' }), 'GATEWAY_GRANT_SCOPE_MISMATCH'],
+    // Prepare installs the methodology under the grant of its execution. A
+    // stage of that execution and the resolution of a conflict are served a
+    // repository of the execution, and not this.
+    [
+      'a stage grant',
+      () => token({ mode: 'stage', stageId: 's', stageCallbackId: 'cb-1' }),
+      'GATEWAY_GRANT_SCOPE_MISMATCH',
+    ],
+    [
+      'a conflict grant',
+      () => token({ mode: 'conflict', unitSlug: 'u', sectionIndex: 0 }),
+      'GATEWAY_GRANT_SCOPE_MISMATCH',
+    ],
   ])(
     'requires the grant of this execution: %s is refused before any data read',
     async (_name, grant, code) => {
@@ -893,23 +907,97 @@ describe('broker source-control methodology credentials', () => {
   // write access. A methodology is read, so no window opens for it: not for
   // the attempt that owns the gate either.
   it('refuses an execution that waits at a gate, also for the attempt that owns the gate', async () => {
-    const deps = space(
-      nativeRow({ status: 'WAITING', pendingHumanTaskId: 'q-1', orchestratorRunId: 'run-1' }),
-    );
-    const rows = deps.ddbClient.send.getMockImplementation();
-    deps.ddbClient.send.mockImplementation(async (command) =>
-      String(command.input.Key.sk ?? '').startsWith('HUMAN#')
-        ? { Item: { stageCallbackId: 'cb-1', status: 'pending' } }
-        : rows(command),
-    );
+    const parked = () => {
+      const deps = space(
+        nativeRow({ status: 'WAITING', pendingHumanTaskId: 'q-1', orchestratorRunId: 'run-1' }),
+      );
+      const rows = deps.ddbClient.send.getMockImplementation();
+      deps.ddbClient.send.mockImplementation(async (command) =>
+        String(command.input.Key.sk ?? '').startsWith('HUMAN#')
+          ? { Item: { stageCallbackId: 'cb-1', status: 'pending' } }
+          : rows(command),
+      );
+      return deps;
+    };
+    const waiting = parked();
+    await expectRefused(ask({}, waiting), waiting, 'EXECUTION_NOT_ACTIVE');
+    // The grant of the attempt that owns the gate, which the window serves its
+    // push: it is a stage grant, and gets no methodology.
+    const owned = parked();
     const owner = await token({
       mode: 'stage',
       stageId: 's',
       stageCallbackId: 'cb-1',
       orchestratorRunId: 'run-1',
     });
-    await expectRefused(ask({ gatewayGrant: owner }, deps), deps, 'EXECUTION_NOT_ACTIVE');
+    await expectRefused(ask({ gatewayGrant: owner }, owned), owned, 'GATEWAY_GRANT_SCOPE_MISMATCH');
+    // Without engine data no grant says who asks; the attempt names itself.
+    const declared = { ...parked(), env: { ...env, ENGINE_DATA_ENABLED: 'false' } };
+    await expectRefused(
+      authorizeCredentialRequest({ ...methodologyRequest, stageCallbackId: 'cb-1' }, declared),
+      declared,
+      'EXECUTION_NOT_ACTIVE',
+    );
   });
+
+  it('requires a grant once runtime grants are enforced, and serves the grant of the execution', async () => {
+    const enforced = { ...env, RUNTIME_GRANTS_ENFORCED: 'true' };
+    const without = { ...space(nativeRow()), env: enforced };
+    const { action: _action, ...withoutAction } = methodologyRequest;
+    await expectRefused(
+      authorizeCredentialRequest(withoutAction, without),
+      without,
+      'GATEWAY_GRANT_INVALID',
+    );
+    await expect(ask({}, { ...space(nativeRow()), env: enforced })).resolves.toEqual({
+      username: 'test',
+      password: 'inert-test-value',
+    });
+  });
+
+  // A repository as each provider spells it, held against the setting in the
+  // form its binding is kept under.
+  it.each([
+    [
+      'gitlab',
+      'gitlab:gitlab.example.com/Acme/Group/Method',
+      'gitlab:gitlab.example.com/acme/group/method',
+    ],
+    ['bitbucket', 'Acme/Method', 'acme/method'],
+    ['azure-devops', 'azure-devops:acme/Project/Method', 'azure-devops:acme/Project/Method'],
+    [
+      'codecommit',
+      'arn:aws:codecommit:eu-west-1:111122223333:Method',
+      'arn:aws:codecommit:eu-west-1:111122223333:Method',
+    ],
+  ])(
+    'gives a credential for a %s repository the setting names as %s',
+    async (provider, named, asked) => {
+      const bindingKey = `${provider}#${canonicalRepo(provider, named)}`;
+      const deps = space(
+        nativeRow({
+          nativeMethodology: {
+            id: 'aidlc',
+            settings: { provider, repository: named, ref: 'v1', plugins: [] },
+          },
+        }),
+        [active(bindingKey)],
+      );
+      await expect(ask({ provider, repository: asked }, deps)).resolves.toEqual({
+        username: 'test',
+        password: 'inert-test-value',
+      });
+      expect(bindingKeysRead(deps)).toEqual([bindingKey]);
+      // A setting that names another repository gives nothing for this one.
+      vi.mocked(resolveBindingCredential).mockClear();
+      const other = space(nativeRow(), [active(bindingKey)]);
+      await expectRefused(
+        ask({ provider, repository: asked }, other),
+        other,
+        'REPOSITORY_NOT_IN_METHODOLOGY',
+      );
+    },
+  );
 
   // In transition a request without an action or a grant is served the legacy
   // way. No runtime from before engine data sends a purpose, so this one is not.

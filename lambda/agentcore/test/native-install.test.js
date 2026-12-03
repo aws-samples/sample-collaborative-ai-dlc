@@ -47,6 +47,7 @@ vi.mock('../../shared/git-providers.js', async (importOriginal) => ({
 }));
 
 const { captureChild } = await import('../cli/spawn.js');
+const { currentSandbox, withSandbox } = await import('../sandbox/launcher.js');
 const { runGitCommand } = await import('../git-runner.js');
 const { INSTALL_REASONS, installMethodology } = await import('../native-install.js');
 
@@ -141,6 +142,12 @@ beforeAll(async () => {
     '--bare',
     path.join(fixtures, 'public', 'acme', 'method.git'),
     path.join(fixtures, 'private', 'acme', 'method.git'),
+  );
+  git(
+    path.join(fixtures, 'private', 'acme', 'method.git'),
+    'config',
+    'uploadpack.allowReachableSHA1InWant',
+    'true',
   );
   // Another repository at the public server, for a redirect to land on.
   const decoy = await mkdtemp(path.join(fixtures, 'decoy-'));
@@ -360,6 +367,79 @@ describe('installMethodology', () => {
     });
   });
 
+  describe('what a process of the install may write', () => {
+    // A policy that lets a process write everywhere, as the starter settings
+    // do. The sandbox itself is off here: what is looked at is the policy each
+    // process is started under.
+    const open = {
+      enabled: false,
+      version: 4,
+      settings: {
+        network: { allowedDomains: ['example.com'], deniedDomains: [], strictAllowlist: true },
+        filesystem: {
+          disabled: true,
+          allowWrite: ['/'],
+          denyRead: ['/home/node/.ssh'],
+          denyWrite: ['/etc'],
+        },
+      },
+    };
+
+    it('is the one directory made for it, whatever the policy of the invocation allows', async () => {
+      const steps = [];
+      const gits = [];
+      const adapter = fixtureAdapter({ repository: publicUrl(), ref: 'v1.0.0' });
+      await withSandbox(open, () =>
+        run(nativeMeta(), adapter, {
+          capture: (options) => {
+            steps.push({ args: options.args, home: options.env.HOME, sandbox: currentSandbox() });
+            return captureChild(options);
+          },
+          git: (command, args, options) => {
+            gits.push({ verb: args[0], cwd: options.cwd, sandbox: currentSandbox() });
+            return runGitCommand(command, args, options);
+          },
+        }),
+      );
+
+      const [build, install] = steps;
+      const work = path.dirname(adapter.seen.checkout);
+      // The build: the directory of its source, with its home directory in it.
+      expect(build.sandbox.settings.filesystem.allowWrite).toEqual([work]);
+      expect(build.home).toBe(path.join(work, 'home'));
+      // The installer: its home directory, and the workspace, which the
+      // launcher adds for every process of the intent.
+      expect(install.sandbox.settings.filesystem.allowWrite).toEqual([install.home]);
+      expect(path.dirname(install.home)).toBe(path.dirname(work));
+      // Git for the source: the directory of that source.
+      expect(gits.map(({ verb }) => verb)).toEqual(['ls-remote', 'init', 'fetch', 'checkout']);
+      for (const { cwd, sandbox } of gits) {
+        expect(sandbox.settings.filesystem.allowWrite).toEqual([path.dirname(cwd)]);
+      }
+      // No process may write the package another one is given, the build of
+      // another source, or anything above the directories of the run.
+      const allowed = [...steps, ...gits].flatMap(
+        ({ sandbox }) => sandbox.settings.filesystem.allowWrite,
+      );
+      expect(allowed).not.toContain('/');
+      for (const directory of allowed) {
+        expect(directory).not.toBe(path.dirname(work));
+        expect(directory.startsWith(adapter.seen.package)).toBe(false);
+        expect(adapter.seen.package.startsWith(directory + path.sep)).toBe(false);
+      }
+      // The rest of the policy is the invocation's.
+      for (const { sandbox } of [...steps, ...gits]) {
+        expect(sandbox).toMatchObject({ enabled: false, version: 4 });
+        expect(sandbox.settings.network).toEqual(open.settings.network);
+        expect(sandbox.settings.filesystem).toMatchObject({
+          disabled: false,
+          denyRead: ['/home/node/.ssh'],
+          denyWrite: ['/etc'],
+        });
+      }
+    });
+  });
+
   describe('a ref', () => {
     const resolvedBy = async (ref) => {
       const adapter = fixtureAdapter({ repository: publicUrl(), ref });
@@ -574,6 +654,27 @@ describe('installMethodology', () => {
       expect(await readdir(temporary)).toEqual([]);
     });
 
+    it('does not follow a link on the way to the package', async () => {
+      // The build leaves a link where a directory of its output should be, to a
+      // tree outside its own directory.
+      const outside = await mkdtemp(path.join(fixtures, 'outside-'));
+      await mkdir(path.join(outside, 'out'));
+      await writeFile(path.join(outside, 'out', 'secret.txt'), 'of another workspace');
+      const adapter = fixtureAdapter({ repository: publicUrl(), ref: 'v1.0.0' });
+      adapter.build.mockImplementation(async (checkout) => {
+        await symlink(outside, path.join(checkout, 'nested'));
+        return path.join(checkout, 'nested', 'out');
+      });
+      const { result } = await run(nativeMeta(), adapter);
+      expect(result).toEqual({
+        ok: false,
+        reason: INSTALL_REASONS.invalid,
+        detail: `${publicUrl()}: the packaging left no package`,
+      });
+      expect(await cacheEntries()).toEqual([]);
+      expect(await readdir(temporary)).toEqual([]);
+    });
+
     it('refuses a packaging that leaves no package', async () => {
       const adapter = fixtureAdapter({ repository: publicUrl(), ref: 'empty' });
       const { result } = await run(nativeMeta(), adapter);
@@ -764,7 +865,7 @@ describe('installMethodology', () => {
       ['gitlab', 'acme/group/method'],
       ['gitlab', 'gitlab:gitlab.example.com/acme/method'],
       ['bitbucket', 'acme/method'],
-      ['azure-devops', 'acme/project/method'],
+      ['azure-devops', 'azure-devops:acme/project/method'],
       ['codecommit', 'arn:aws:codecommit:eu-west-1:111122223333:method'],
     ])('of %s is asked for and recorded as %s', async (provider, repository) => {
       const adapter = fixtureAdapter({ provider, repository, ref: 'v1.0.0' });
@@ -797,6 +898,36 @@ describe('installMethodology', () => {
       expect((await readFile(path.join(entry, 'credential-variables.txt'), 'utf8')).trim()).toBe(
         '0',
       );
+    });
+
+    it('is asked also for a commit whose package is cached, and is not served once the broker refuses', async () => {
+      const pinned = { ...source, ref: commits['v1.2.0'] };
+      await run(nativeMeta(), fixtureAdapter(pinned));
+      remote.calls.length = 0;
+
+      const recorded = recordingGit();
+      const adapter = fixtureAdapter(pinned);
+      const { result } = await run(nativeMeta(), adapter, { git: recorded });
+      expect(result.install.sources[0]).toMatchObject({ ref: null, commit: commits['v1.2.0'] });
+      // One question with the credential, which shows that the space may still
+      // read the repository. Nothing is fetched or built.
+      expect(recorded.verbs()).toEqual(['ls-remote']);
+      expect(remote.calls).toHaveLength(1);
+      expect(adapter.build).not.toHaveBeenCalled();
+
+      remote.refuse = 'SOURCE_CONTROL_NOT_READY';
+      const refused = fixtureAdapter(pinned);
+      const { result: denied, store } = await run(nativeMeta(), refused);
+      expect(denied).toEqual({
+        ok: false,
+        reason: INSTALL_REASONS.unreachable,
+        detail:
+          'acme/method: the space has no connection that may read it (SOURCE_CONTROL_NOT_READY)',
+      });
+      // Nothing of the cached package reached the workspace this time.
+      expect(refused.seen.package).toBeUndefined();
+      expect(refused.seen.installed).toBeUndefined();
+      expect(store.recordNativeInstall).not.toHaveBeenCalled();
     });
 
     it('is not fetched without a credential when the broker refuses', async () => {
@@ -870,6 +1001,23 @@ describe('installMethodology', () => {
         reason: INSTALL_REASONS.failed,
         detail: 'the plugin was held back',
       });
+    });
+
+    it("cleans those words as it cleans what a step printed: they can hold a tool's answer", async () => {
+      const answer = `held: \u001b[31mbase\u001b[0m is\u0007 missing\n${'x'.repeat(5000)}`;
+      const adapter = async (_context, host) => host.fail(answer);
+      const { result } = await run(nativeMeta(), adapter);
+      expect(result.detail).toHaveLength(2000);
+      for (const character of [String.fromCharCode(7), String.fromCharCode(27)]) {
+        expect(result.detail).not.toContain(character);
+      }
+      const sourceWords = fixtureAdapter({ repository: publicUrl(), ref: 'v1.0.0' });
+      sourceWords.build.mockImplementation(async (_checkout, { fail }) =>
+        fail('no\u0007 manifest'),
+      );
+      expect((await run(nativeMeta(), sourceWords)).result.detail).toBe(
+        `${publicUrl()}: no  manifest`,
+      );
     });
   });
 

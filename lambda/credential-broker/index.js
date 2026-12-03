@@ -37,6 +37,7 @@ import { Logger } from '@aws-lambda-powertools/logger';
 import {
   assertGatewayExecution,
   authorizeGitGateway,
+  gatewayScopeDenied,
   runtimeAuthorityRequired,
   verifyBrokerGatewayGrant,
 } from './gateway-authority.js';
@@ -142,7 +143,10 @@ const EXECUTION_REPOSITORY = Object.freeze({
   code: 'REPOSITORY_NOT_ON_EXECUTION',
   message: 'Repository is not part of this execution',
 });
+// Prepare installs the methodology, and prepare runs under the grant of its
+// execution. A stage or the resolution of a conflict has no part in it.
 const METHODOLOGY_REPOSITORY = Object.freeze({
+  grantModes: Object.freeze(['execution']),
   permits: methodologyNamesRepository,
   code: 'REPOSITORY_NOT_IN_METHODOLOGY',
   message: 'Repository is not part of the methodology of this execution',
@@ -209,6 +213,9 @@ const authorizeCredentialRequest = async (
   })
     ? await authorizeGitGateway({ executionId, projectId, gatewayGrant }, verifyGrant)
     : null;
+  if (grant && repositoryCheck.grantModes && !repositoryCheck.grantModes.includes(grant.mode)) {
+    throw gatewayScopeDenied();
+  }
   const { Item: execution } = await ddbClient.send(
     new GetCommand({
       TableName: env.V2_PROCESS_TABLE,

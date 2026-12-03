@@ -95,28 +95,37 @@ export const installAidlc = async ({ settings, project }, host) => {
     },
   });
   const tool = (name) => path.join(packageDirectory, HARNESS_DIRECTORY, 'tools', name);
+  // What a package says of itself is read before any step runs in the
+  // workspace.
+  const version = (
+    await readJson(packageDirectory, HARNESS_DIRECTORY, 'tools', 'data', 'aidlc-stamp.json')
+  )?.frameworkVersion;
+  if (typeof version !== 'string' || version === '') {
+    host.fail('the AI-DLC package does not say which version it is');
+  }
 
   const builtPlugins = [];
   for (const plugin of resolvedPlugins) {
-    builtPlugins.push(
-      await host.packaged(plugin, {
-        // What the build makes depends on the AI-DLC that builds it.
-        variant: `${HARNESS}-${core.commit}`,
-        build: async (checkout, { run, fail }) => {
-          const name = await pluginName(checkout);
-          if (!name)
-            fail('it is no AI-DLC plugin: it has no .aidlc-plugin/plugin.json with a name');
-          const named = path.join(path.dirname(checkout), 'plugin', name);
-          const built = path.join(path.dirname(checkout), 'built');
-          await mkdir(path.dirname(named), { mode: 0o700 });
-          await rename(checkout, named);
-          await run('bun', [tool('aidlc-plugin-build.ts'), named, HARNESS, built, '--json'], {
-            cwd: named,
-          });
-          return built;
-        },
-      }),
-    );
+    const directory = await host.packaged(plugin, {
+      // What the build makes depends on the AI-DLC that builds it.
+      variant: `${HARNESS}-${core.commit}`,
+      build: async (checkout, { run, fail }) => {
+        const name = await pluginName(checkout);
+        if (!name) fail('it is no AI-DLC plugin: it has no .aidlc-plugin/plugin.json with a name');
+        const named = path.join(path.dirname(checkout), 'plugin', name);
+        const built = path.join(path.dirname(checkout), 'built');
+        await mkdir(path.dirname(named), { mode: 0o700 });
+        await rename(checkout, named);
+        // Started beside the plugin and not in it: Bun runs what a
+        // `bunfig.toml` of its working directory names, and no code of a
+        // plugin is to run while packages are built.
+        await run('bun', [tool('aidlc-plugin-build.ts'), named, HARNESS, built, '--json'], {
+          cwd: path.dirname(checkout),
+        });
+        return built;
+      },
+    });
+    builtPlugins.push({ directory, name: await pluginName(directory), source: plugin });
   }
 
   await host.run('bun', [
@@ -136,13 +145,12 @@ export const installAidlc = async ({ settings, project }, host) => {
     '--json',
   ]);
 
-  for (const [index, built] of builtPlugins.entries()) {
-    const name = await pluginName(built);
+  for (const { directory, name, source: plugin } of builtPlugins) {
     const { stdout } = await host.run('bun', [
       path.join(project, HARNESS_DIRECTORY, 'tools', 'aidlc-plugin.ts'),
       'sync',
       '--plugin-root',
-      built,
+      directory,
       '--harness-dir',
       HARNESS_DIRECTORY,
       '--project-dir',
@@ -161,16 +169,10 @@ export const installAidlc = async ({ settings, project }, host) => {
       const held = answer?.data?.held?.find?.((entry) => entry?.name === name);
       const why = held?.reason ?? answer?.message ?? 'its answer could not be read';
       host.fail(
-        `AI-DLC did not compose the plugin ${resolvedPlugins[index].repository}: ${String(why).slice(0, 500)}`,
+        `AI-DLC did not compose the plugin ${plugin.repository}: ${String(why).slice(0, 500)}`,
       );
     }
   }
 
-  const version = (
-    await readJson(packageDirectory, HARNESS_DIRECTORY, 'tools', 'data', 'aidlc-stamp.json')
-  )?.frameworkVersion;
-  if (typeof version !== 'string' || version === '') {
-    host.fail('the AI-DLC package does not say which version it is');
-  }
   return { version, sources: [core, ...resolvedPlugins] };
 };

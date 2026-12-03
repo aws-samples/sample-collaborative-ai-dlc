@@ -24,7 +24,8 @@
 //   - A package is shared by every intent of a space, so nothing an intent can
 //     have written takes part in building one: Git reads no configuration but
 //     that of a directory made here, every process gets a home directory of
-//     its own, and the cache is outside every workspace.
+//     its own and may write one directory beside the workspace, and the cache
+//     is outside every workspace.
 //   - Fetching and building happen on the runtime's own disk. The workspace
 //     storage answers every small file in milliseconds, and a build writes
 //     thousands (T50 of the plan).
@@ -152,17 +153,32 @@ const listedRefs = (output) => {
   return refs;
 };
 
-// The sandbox's file rules with one more directory that may be written.
-const withWritable = (sandbox, directory) => ({
+// The sandbox of one process of the install. The policy of the invocation
+// stays, with one change: of all the paths it lets a process write, the
+// process gets none, and the one directory made for it instead. The launcher
+// adds the workspace and a temporary directory of the process's own.
+//
+// So a step cannot reach what the next one reads: not the package another
+// step was given, not the build of another source, and nothing above the
+// directories of the run, where a tool looks for settings on its way up.
+const withOnlyWritable = (sandbox, directory) => ({
   ...sandbox,
   settings: {
     ...sandbox.settings,
-    filesystem: {
-      ...sandbox.settings?.filesystem,
-      allowWrite: [...(sandbox.settings?.filesystem?.allowWrite ?? []), directory],
-    },
+    filesystem: { ...sandbox.settings?.filesystem, disabled: false, allowWrite: [directory] },
   },
 });
+
+// Every level from a directory down to a path in it is a real directory. A
+// build may leave a link in the place of one, and the runtime would follow it.
+const realDirectoriesDownTo = async (directory, target) => {
+  let level = directory;
+  for (const name of path.relative(directory, target).split(path.sep)) {
+    level = path.join(level, name);
+    if (!(await isDirectory(level))) return false;
+  }
+  return true;
+};
 
 const createHost = ({
   ids: { projectId, executionId },
@@ -251,13 +267,13 @@ const createHost = ({
   };
 
   // A directory of the host's own for the Git of one source, with a home
-  // directory beside it. Git may write there, whatever the sandbox policy names.
+  // directory beside it. Git may write there and nowhere else.
   const sourceDirectory = async () => {
     const directory = await privateDirectory('source');
     const at = { cwd: path.join(directory, 'checkout'), home: path.join(directory, 'home') };
     await mkdir(at.cwd, { mode: 0o700 });
     await mkdir(at.home, { mode: 0o700 });
-    const sandbox = withWritable(currentSandbox(), directory);
+    const sandbox = withOnlyWritable(currentSandbox(), directory);
     return {
       directory,
       checkout: at.cwd,
@@ -276,18 +292,24 @@ const createHost = ({
       return answer;
     };
     // A full object id names a commit. Whether the remote has it shows when it
-    // is fetched; a commit that is in the cache is not asked for again.
-    if (GIT_OBJECT_ID.test(source.ref)) return keep({ ...identity, ref: null, commit: source.ref });
+    // is fetched; a commit that is in the cache is not fetched again.
+    const commit = GIT_OBJECT_ID.test(source.ref) ? source.ref : null;
+    if (commit && !source.provider) return keep({ ...identity, ref: null, commit });
 
     const { directory, remote } = await sourceDirectory();
     try {
       // A pattern is held against the end of a ref's name, and the commit of
       // an annotated tag is listed under a name of its own.
-      const patterns = source.ref
-        ? [source.ref, `${source.ref}^{}`]
-        : ['refs/tags/*', 'refs/heads/*'];
+      const patterns = commit
+        ? ['HEAD']
+        : source.ref
+          ? [source.ref, `${source.ref}^{}`]
+          : ['refs/tags/*', 'refs/heads/*'];
       const listed = await remote(source, ['ls-remote', urlOf(source), ...patterns]);
       if (listed.code !== 0) throw unreachable(source, listed);
+      // A repository of a provider is asked also for a commit, whose package
+      // may be in the cache: the answer shows that the space may still read it.
+      if (commit) return keep({ ...identity, ref: null, commit });
       const refs = listedRefs(listed.stdout);
       // A named ref means what Git takes it for: the ref of exactly that name,
       // then a tag, then a branch.
@@ -339,11 +361,11 @@ const createHost = ({
   };
 
   // One command of the methodology, sandboxed, with a home directory of its
-  // own and one more directory it may write.
+  // own and one directory it may write.
   const step =
     ({ writable, home, reason, startIn }) =>
     async (command, args = [], { cwd = startIn } = {}) => {
-      const result = await withSandbox(withWritable(currentSandbox(), writable), () =>
+      const result = await withSandbox(withOnlyWritable(currentSandbox(), writable), () =>
         capture({
           command,
           args,
@@ -383,7 +405,7 @@ const createHost = ({
     try {
       const home = path.join(work.directory, 'home');
       const fail = (detail) => {
-        throw refusal(INSTALL_REASONS.invalid, `${source.repository}: ${detail}`);
+        throw refusal(INSTALL_REASONS.invalid, `${source.repository}: ${lastLines(detail)}`);
       };
       const output = await build(work.checkout, {
         run: step({
@@ -397,7 +419,9 @@ const createHost = ({
       if (typeof output !== 'string' || !isInside(work.directory, output)) {
         throw new TypeError('A build answers with a directory of its own');
       }
-      if (!(await isDirectory(output))) fail('the packaging left no package');
+      if (!(await realDirectoriesDownTo(work.directory, output))) {
+        fail('the packaging left no package');
+      }
       await copyTree(output, directory);
     } finally {
       await rm(work.directory, { recursive: true, force: true });
@@ -491,8 +515,9 @@ export const installMethodology = async (
         resolve: host.resolve,
         packaged: host.packaged,
         run,
+        // The adapter's words can hold what a methodology's tool answered.
         fail: (detail) => {
-          throw refusal(INSTALL_REASONS.failed, detail);
+          throw refusal(INSTALL_REASONS.failed, lastLines(detail));
         },
       },
     );

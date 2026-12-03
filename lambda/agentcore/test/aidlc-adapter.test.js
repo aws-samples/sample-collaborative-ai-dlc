@@ -268,7 +268,8 @@ describe('installAidlc', () => {
           args: ['scripts/package.ts', 'claude'],
           cwd: core.checkout,
         },
-        // The plugin's directory carries the plugin's name, which the build wants.
+        // The plugin's directory carries the plugin's name, which the build
+        // wants. The build starts beside that directory, never in it.
         {
           op: 'build-step',
           command: 'bun',
@@ -279,7 +280,7 @@ describe('installAidlc', () => {
             built(2),
             '--json',
           ],
-          cwd: named(2, 'house-rules'),
+          cwd: path.join(scratch, 'source-2'),
         },
         {
           op: 'build-step',
@@ -291,7 +292,7 @@ describe('installAidlc', () => {
             built(3),
             '--json',
           ],
-          cwd: named(3, 'metrics'),
+          cwd: path.join(scratch, 'source-3'),
         },
         expect.objectContaining({ op: 'run', args: expect.arrayContaining(['config']) }),
         {
@@ -439,5 +440,8 @@ describe('installAidlc', () => {
       refused: 'install',
       message: 'the AI-DLC package does not say which version it is',
     });
+    // The package is read before a step runs in the workspace: nothing is
+    // installed from one that does not say what it is.
+    expect(host.events.some(({ op }) => op === 'run')).toBe(false);
   });
 });
