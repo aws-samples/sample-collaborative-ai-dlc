@@ -347,10 +347,32 @@ const createHost = ({
       urlOf(source),
       source.ref ?? source.commit,
     ]);
-    if (fetch.code !== 0) throw unreachable(source, fetch);
+    if (fetch.code !== 0) {
+      // A remote that answers and does not give a commit by its id: it has no
+      // such commit, or it serves none that way. That is not a repository
+      // that cannot be reached.
+      const answers =
+        source.ref === null &&
+        !fetch.refused &&
+        !fetch.timedOut &&
+        (await remote(source, ['ls-remote', urlOf(source), 'HEAD'])).code === 0;
+      if (!answers) throw unreachable(source, fetch);
+      throw refusal(
+        INSTALL_REASONS.invalid,
+        `${source.repository} does not give commit ${source.commit}: it may not have it, or it serves no commit by its id; name a tag or a branch`,
+      );
+    }
     const out = await local(['checkout', '--quiet', '--detach', 'FETCH_HEAD']);
+    if (out.code !== 0) {
+      // A tag can name something that is no commit.
+      const said = lastLines(out.stderr).split('\n').at(-1);
+      throw refusal(
+        INSTALL_REASONS.invalid,
+        `${source.repository}: ${source.ref ?? source.commit} cannot be checked out${said ? `: ${said}` : ''}`,
+      );
+    }
     // A detached HEAD holds the id of its commit.
-    const head = out.code === 0 ? await readFile(path.join(checkout, '.git', 'HEAD'), 'utf8') : '';
+    const head = await readFile(path.join(checkout, '.git', 'HEAD'), 'utf8');
     if (head.trim() !== source.commit) {
       throw refusal(
         INSTALL_REASONS.unreachable,

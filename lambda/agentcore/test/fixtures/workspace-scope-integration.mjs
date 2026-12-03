@@ -393,8 +393,9 @@ const lifetimeCase = async (helper) => {
 // repository, which here is a Git server in this container, and the adapter
 // of the methodology, which is one of this fixture.
 //
-// `policy` is the sandbox of the invocation. The install has to work under a
-// policy that names neither the workspace nor the directory it builds in.
+// `policy` is the sandbox policy of the execution. The install has to work
+// under a policy that names neither the workspace nor the directory it builds
+// in.
 const MANY_FILES = 150;
 const prepareCase = async ({ intentId, policy = 'off' }) => {
   const token = ['scope', 'fixture', 'token'].join('-');
@@ -474,6 +475,8 @@ const prepareCase = async ({ intentId, policy = 'off' }) => {
     gitProvider: 'github',
     attachments: [{ attachmentId: 'a1', filename: 'notes.md', s3Key: 'k', s3VersionId: 'v' }],
     nativeMethodology: { id: 'aidlc', settings: { ...method, ref: 'v1', plugins: [] } },
+    // The policy the execution captured at its start; the install runs under it.
+    agentSandbox: policies(null)[policy],
   };
   const store = {
     getExecution: async () => meta,
@@ -567,10 +570,7 @@ const prepareCase = async ({ intentId, policy = 'off' }) => {
     // The storage of this container is a tmpfs, not NFS.
     storageAvailable: async () => true,
   };
-  const prepare = () =>
-    withSandbox(policies(null)[policy], () =>
-      nativePrepare({ projectId: 'p1', intentId, executionId: intentId }, deps),
-    );
+  const prepare = () => nativePrepare({ projectId: 'p1', intentId, executionId: intentId }, deps);
   const workspace = nativeWorkspaceDir({ projectId: 'p1', intentId });
   const cached = join(root, 'spaces', 'p1', 'aidlc-cache', heads['acme/method']);
   const installed = {

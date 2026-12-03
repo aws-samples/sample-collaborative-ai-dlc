@@ -19,6 +19,7 @@ import {
   realpath,
   rm,
   symlink,
+  truncate,
   writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -122,6 +123,8 @@ const makeMethod = async (bare) => {
     script: '#!/bin/sh\nmkdir -p out\nln -s /etc/hostname out/leak\n',
   });
   commits.empty = await release('empty', { tag: 'empty', script: '#!/bin/sh\nexit 0\n' });
+  // A tag that names a file and no commit.
+  git(work, 'tag', 'a-file', git(work, 'rev-parse', 'HEAD:VERSION'));
   // A name that is a tag and a branch: the tag is meant.
   git(work, 'branch', 'v1.0.0', commits['v1.10.0']);
   // What the default branch holds since: a commit under no tag.
@@ -509,6 +512,36 @@ describe('installMethodology', () => {
       expect(await cacheEntries()).toEqual([]);
     });
 
+    it('that is a commit the repository does not have is refused, not reported as unreachable', async () => {
+      const unknown = 'f'.repeat(40);
+      const adapter = fixtureAdapter({ repository: publicUrl(), ref: unknown });
+      const { result, store } = await run(nativeMeta(), adapter);
+      expect(result).toEqual({
+        ok: false,
+        reason: INSTALL_REASONS.invalid,
+        detail: `${publicUrl()} does not give commit ${unknown}: it may not have it, or it serves no commit by its id; name a tag or a branch`,
+      });
+      expect(adapter.build).not.toHaveBeenCalled();
+      expect(store.recordNativeInstall).not.toHaveBeenCalled();
+      // The same commit named in a repository that does not answer at all.
+      const gone = fixtureAdapter({ repository: publicUrl('gone'), ref: unknown });
+      expect((await run(nativeMeta(), gone)).result).toMatchObject({
+        ok: false,
+        reason: INSTALL_REASONS.unreachable,
+      });
+    });
+
+    it('that names something that is no commit is refused', async () => {
+      const adapter = fixtureAdapter({ repository: publicUrl(), ref: 'a-file' });
+      const { result } = await run(nativeMeta(), adapter);
+      expect(result).toMatchObject({ ok: false, reason: INSTALL_REASONS.invalid });
+      expect(
+        result.detail.startsWith(`${publicUrl()}: refs/tags/a-file cannot be checked out`),
+      ).toBe(true);
+      expect(adapter.build).not.toHaveBeenCalled();
+      expect(await readdir(temporary)).toEqual([]);
+    });
+
     it('that is empty is refused for a repository in which the adapter finds none', async () => {
       const adapter = fixtureAdapter({ repository: publicUrl(), ref: '' });
       const picky = Object.assign(
@@ -673,6 +706,41 @@ describe('installMethodology', () => {
       });
       expect(await cacheEntries()).toEqual([]);
       expect(await readdir(temporary)).toEqual([]);
+    });
+
+    it.each([
+      [
+        'more than 500 MB',
+        async (out) => {
+          // A file that claims its size and holds nothing: the size is what
+          // the host looks at before it copies.
+          await writeFile(path.join(out, 'big'), '');
+          await truncate(path.join(out, 'big'), 500 * 1024 * 1024 + 1);
+        },
+      ],
+      [
+        'more than 20,000 files',
+        async (out) => {
+          for (let n = 0; n <= 20_000; n += 1) await writeFile(path.join(out, `${n}`), '');
+        },
+      ],
+    ])('refuses a package of %s, and caches nothing', async (_name, fill) => {
+      const adapter = fixtureAdapter({ repository: publicUrl(), ref: 'v1.0.0' });
+      adapter.build.mockImplementation(async (checkout) => {
+        const out = path.join(checkout, 'out');
+        await mkdir(out);
+        await fill(out);
+        return out;
+      });
+      const { result, store } = await run(nativeMeta(), adapter);
+      expect(result).toEqual({
+        ok: false,
+        reason: INSTALL_REASONS.invalid,
+        detail: 'the package is larger than a package may be',
+      });
+      expect(await cacheEntries()).toEqual([]);
+      expect(await readdir(temporary)).toEqual([]);
+      expect(store.recordNativeInstall).not.toHaveBeenCalled();
     });
 
     it('refuses a packaging that leaves no package', async () => {

@@ -130,12 +130,6 @@ export const createRecordLearningHandler =
   (payload) =>
     recordLearning(payload, { store, openGraph, openEngineGraph, broadcast });
 
-// Commands that start a process for an intent without an agent credential. They
-// take the sandbox of their invocation as an agent command does: the MCP
-// connection check starts a space's server, and prepare of a native intent
-// runs the methodology's install, which is code from outside the platform.
-const SANDBOXED_WITHOUT_AGENT = new Set(['verify-mcp', 'native-prepare-start']);
-
 // Dispatch one parsed invocation to the right command handler. PURE of HTTP —
 // returns { statusCode, body }. `handlers` = { initWs, runStage }; `busy` is the
 // tracker so a long run-stage flips /ping to HealthyBusy.
@@ -180,7 +174,7 @@ export const dispatchInvocation = async ({
           ? credentialSession.run(() => handler(handlerPayload, context))
           : handler(handlerPayload, context);
       const sandbox =
-        prepareSandbox && (definition.agentAuth || SANDBOXED_WITHOUT_AGENT.has(command))
+        prepareSandbox && (definition.agentAuth || command === 'verify-mcp')
           ? await prepareSandbox(payload)
           : null;
       return sandbox ? withSandbox(sandbox, operation) : operation();

@@ -46,6 +46,7 @@ const { materializeAttachments } = await import('../attachments.js');
 const { createBusyTracker, dispatchInvocation } = await import('../http-server.js');
 const { createNativePrepareStart, nativePrepare } = await import('../commands/native-prepare.js');
 const { runGitCommand } = await import('../git-runner.js');
+const { currentSandbox, DEFAULT_SANDBOX_CONFIG } = await import('../sandbox/launcher.js');
 const { currentWorkspaceScope, mountTable } = await import('../sandbox/workspace-scope.js');
 const { checkoutRepos } = await import('../workspace.js');
 
@@ -55,14 +56,16 @@ const ids = { projectId: 'p1', intentId: 'i1', executionId: 'i1' };
 const COMMIT_A = 'a'.repeat(40);
 const COMMIT_B = 'b'.repeat(40);
 
-const nativeMeta = (over = {}) => ({
+// The primary repository of an intent is one of its repositories, and the
+// first of them, unless a test says otherwise.
+const nativeMeta = ({ repos = ['acme/api', 'acme/web'], ...over } = {}) => ({
   executionId: 'i1',
   intentId: 'i1',
   projectId: 'p1',
   engine: 'native',
   status: 'RUNNING',
-  repos: ['acme/api', 'acme/web'],
-  primaryRepo: 'acme/api',
+  repos,
+  primaryRepo: repos[0],
   branch: 'aidlc/add-search',
   baseBranch: null,
   baseBranches: { 'acme/api': 'develop' },
@@ -789,6 +792,72 @@ describe('nativePrepare', () => {
         workspace,
         project: path.join(workspace, 'acme', 'api'),
       });
+    });
+
+    it('fails for a primary repository that is not one of the intent, and installs nothing', async () => {
+      const deps = depsFor(nativeMeta({ primaryRepo: 'acme/elsewhere' }), {
+        enterScope: (_ids, operation) => operation(),
+      });
+      expect(await nativePrepare(ids, deps)).toEqual({
+        ok: false,
+        reason: 'native_repository_required',
+        detail: 'the primary repository of the intent is not one of its repositories',
+      });
+      expect(deps.install).not.toHaveBeenCalled();
+    });
+
+    // The install runs code from outside the platform, under the policy every
+    // agent command of the execution runs under: the one the row captured.
+    it('runs under the sandbox policy the execution captured, not one of the payload', async () => {
+      const agentSandbox = {
+        enabled: true,
+        version: 7,
+        settings: {
+          ...DEFAULT_SANDBOX_CONFIG.settings,
+          network: { ...DEFAULT_SANDBOX_CONFIG.settings.network, allowedDomains: ['example.com'] },
+        },
+      };
+      let seen;
+      const deps = depsFor(nativeMeta({ agentSandbox }), {
+        enterScope: (_ids, operation) => operation(),
+        install: vi.fn(async () => {
+          seen = currentSandbox();
+          return { install: INSTALLED, reused: false };
+        }),
+      });
+      const payload = { ...ids, agentSandbox: { enabled: false }, sandbox: { enabled: false } };
+      expect(await nativePrepare(payload, deps)).toMatchObject({ ok: true });
+      expect(seen).toMatchObject({ enabled: true, version: 7 });
+      expect(seen.settings.network.allowedDomains).toEqual(['example.com']);
+      // Nothing of it is left once the command has answered.
+      expect(currentSandbox().enabled).toBe(false);
+    });
+
+    it('runs under the default for a row that captured no policy', async () => {
+      let seen;
+      const deps = depsFor(nativeMeta(), {
+        enterScope: (_ids, operation) => operation(),
+        install: vi.fn(async () => {
+          seen = currentSandbox();
+          return { install: INSTALLED, reused: false };
+        }),
+      });
+      await nativePrepare(ids, deps);
+      // Off here, where no scope is entered; inside a scope the launcher
+      // switches it on with the starter settings.
+      expect(seen).toMatchObject({ enabled: false });
+    });
+
+    it('fails for a captured policy that does not pass the rules, and installs nothing', async () => {
+      const agentSandbox = { enabled: true, version: 3, settings: { filesystem: 'everything' } };
+      const deps = depsFor(nativeMeta({ agentSandbox }), {
+        enterScope: (_ids, operation) => operation(),
+      });
+      expect(await nativePrepare(ids, deps)).toMatchObject({
+        ok: false,
+        reason: 'native_sandbox_invalid',
+      });
+      expect(deps.install).not.toHaveBeenCalled();
     });
 
     it.each([
