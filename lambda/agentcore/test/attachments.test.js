@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { chmod, mkdtemp, readFile, rm, stat, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
+import { validateAttachmentDescriptor } from '../../shared/attachment-validation.js';
 import {
   attachmentPromptManifest,
   attachmentReferences,
@@ -66,6 +67,7 @@ describe('attachment reference materialization', () => {
     expect(manifest).toContain('flag missing content rather than guessing');
     const metadata = JSON.parse(manifest.split('```json\n')[1].split('\n```')[0]);
     expect(metadata[1]).toEqual({
+      id: 'a2',
       filename,
       mimeType,
       path: `.aidlc/references/a2-${filename}`,
@@ -94,6 +96,49 @@ describe('attachment reference materialization', () => {
       },
     );
   });
+
+  it.each([
+    ['UUID', '12345678-1234-1234-1234-123456789abc', `${'a'.repeat(216)}.md`],
+    ['UUID at the upload limit', '12345678-1234-1234-1234-123456789abc', `${'a'.repeat(252)}.md`],
+    ['artifact hash', 'a'.repeat(64), `${'a'.repeat(252)}.md`],
+    ['Unicode', '12345678-1234-1234-1234-123456789abc', `${'資料'.repeat(42)}.md`],
+  ])(
+    'materializes a valid long filename with a %s prefix',
+    async (_label, attachmentId, filename) => {
+      const workspaceDir = await mkdtemp(path.join(tmpdir(), 'aidlc-long-attachment-'));
+      const descriptor = { filename, mimeType: 'text/markdown', size: 4 };
+      expect(validateAttachmentDescriptor(descriptor).error).toBeUndefined();
+      const pinned = [
+        {
+          ...descriptor,
+          attachmentId,
+          s3Key: 'intent-attachments/committed/i1/reference.md',
+          s3VersionId: 'version-1',
+        },
+      ];
+      try {
+        const result = await materializeAttachments({
+          workspaceDir,
+          attachments: pinned,
+          bucket: 'test',
+          env: {},
+          client: {
+            send: async () => ({ Body: { transformToByteArray: async () => Buffer.from('body') } }),
+          },
+        });
+        const [reference] = result.attachments;
+        const basename = path.basename(reference.path);
+        expect(Buffer.byteLength(basename, 'utf8')).toBeLessThanOrEqual(255);
+        expect(basename).toMatch(/\.md$/);
+        expect(basename).toMatch(new RegExp(`^${attachmentId}-`));
+        expect(reference.filename).toBe(filename);
+        expect(await readFile(path.join(workspaceDir, reference.path), 'utf8')).toBe('body');
+      } finally {
+        await chmod(path.join(workspaceDir, '.aidlc/references'), 0o755).catch(() => {});
+        await rm(workspaceDir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it.each([
     ['md', 'text/markdown', Buffer.from('body')],

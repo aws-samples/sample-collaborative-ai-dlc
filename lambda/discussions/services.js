@@ -15,6 +15,7 @@ import { fetchMembershipRole } from '../shared/space-membership.js';
 import { agentcore, ddb, ssm, query } from './clients.js';
 import { fetchProjectIdForSprint, fetchProjectIdForIntent } from './data-access.js';
 import { discussionSessionIdFor } from '../shared/runtime-session-ids.js';
+import { serializeRealtimePayload } from '../shared/realtime-payload.js';
 
 const logger = new Logger({ persistentKeys: { component: 'discussions' } });
 
@@ -63,7 +64,7 @@ export const broadcastToScope = async (scope, payload) => {
       }),
     );
     const api = new ApiGatewayManagementApiClient({ endpoint: websocketEndpoint });
-    const data = JSON.stringify(payload);
+    const data = serializeRealtimePayload(payload);
     await Promise.all(
       (result.Items || [])
         // Never target connections whose scope token has expired.

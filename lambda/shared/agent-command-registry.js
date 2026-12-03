@@ -58,6 +58,11 @@ export const COMMANDS = Object.freeze({
     GRANT_SCOPES.DISCUSSION,
     AGENT_AUTH_MODES.DISCUSSION,
   ),
+  'discussion-assist-files-start': command(
+    'discussionAssistStart',
+    GRANT_SCOPES.DISCUSSION,
+    AGENT_AUTH_MODES.DISCUSSION,
+  ),
   'compose-plan-start': command(
     'composePlanStart',
     GRANT_SCOPES.EXECUTION,

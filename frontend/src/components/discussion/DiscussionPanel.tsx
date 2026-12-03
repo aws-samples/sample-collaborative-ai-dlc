@@ -22,7 +22,7 @@ import { discussionsService } from '@/services/discussions';
 import { generateColor } from '@/utils/colors';
 import { firstUnreadIndex } from '@/lib/discussion';
 import { DiscussionThread } from './DiscussionThread';
-import { DiscussionInput } from './DiscussionInput';
+import { DiscussionComposer } from './DiscussionComposer';
 import { ResolveDialog } from './ResolveDialog';
 import { useDiscussions } from './DiscussionProvider';
 
@@ -282,6 +282,8 @@ export function DiscussionPanel() {
           )}
           <ScrollArea className="flex-1 min-h-0">
             <DiscussionThread
+              key={discussion.id}
+              scope={scope ?? undefined}
               messages={messages}
               pending={pending}
               currentUserId={currentUser.id}
@@ -348,7 +350,10 @@ export function DiscussionPanel() {
                   </div>
                 </TooltipProvider>
               </div>
-              <DiscussionInput
+              <DiscussionComposer
+                key={discussion.id}
+                scope={scope!}
+                discussionId={discussion.id}
                 onSend={sendMessage}
                 onAssist={requestAssist}
                 onTyping={setTyping}

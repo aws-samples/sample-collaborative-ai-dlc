@@ -52,14 +52,24 @@ arrow in the thread header returns to the thread list.
   the request. Reopening the thread offers a retry for your saved unconfirmed
   asks; retries reuse the original message and assist request IDs. With
   OpenCode, Quorum answers the asks of one thread one at a time. When engine
-  data is enabled, an ask that cannot start within about two and a half
-  minutes of being submitted is marked failed as busy, and can be retried.
+  data is enabled, an ask that waits too long to leave time for a response
+  is marked failed as busy and can be retried.
 - `@` opens a mention picker over the space members. Mentioned users who are
   **currently online** get an in-app notification with a jump-to-thread link.
   Offline users see the unread badge on their next visit — there is no email
   or push delivery yet.
 - Messages are persisted first, then delivered: even if your tab crashes right
   after sending, the message reaches everyone.
+- Quorum gives the conversation, its anchor, and the intent overview priority
+  within its bounded context. It includes up to 20 shared artifact versions from
+  recent messages as read-only Markdown files.
+  File paths and pinned versions stay in its prompt even in long threads, so
+  document bodies do not crowd out the conversation. Each artifact file contains
+  up to 12,288 characters; Quorum is told when this is an excerpt or a version is
+  unavailable. To bring an older artifact version back into context, share that
+  version again before asking Quorum.
+- Artifact cards check version status when they appear and when you open the
+  shared version.
 - Unread badges only clear when you have actually **seen** the newest message
   (the thread is scrolled to the bottom in a visible tab) — merely opening the
   thread does not mark anything read. The thread opens at a "New" divider

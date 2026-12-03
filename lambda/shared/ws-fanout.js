@@ -12,6 +12,7 @@ import {
 } from '@aws-sdk/client-apigatewaymanagementapi';
 import { isTokenLive } from './realtime-token.js';
 import { Logger } from '@aws-lambda-powertools/logger';
+import { serializeRealtimePayload } from './realtime-payload.js';
 
 const logger = new Logger({ persistentKeys: { component: 'ws-fanout' } });
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
@@ -48,7 +49,7 @@ const broadcastToIntentChannel = async (intentId, payload) => {
       ExclusiveStartKey = page.LastEvaluatedKey;
     } while (ExclusiveStartKey);
     const api = new ApiGatewayManagementApiClient({ endpoint: websocketEndpoint });
-    const data = JSON.stringify(payload);
+    const data = serializeRealtimePayload(payload);
     await Promise.all(
       items
         // Never target connections whose scope token has expired.

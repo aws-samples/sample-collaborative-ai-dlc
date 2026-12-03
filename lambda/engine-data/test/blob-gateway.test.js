@@ -68,6 +68,54 @@ const denial = (code) => ({
   error: expect.objectContaining({ name: 'EngineDataAccessDenied', code }),
 });
 
+describe('discussion file chunks', () => {
+  it('reads a committed discussion file under a discussion grant', async () => {
+    const file = attachment('att-1', 10, {
+      s3Key: 'discussion-attachments/committed/i-1/d-1/att-1.png',
+    });
+    const handler = gatewayWith({
+      readDiscussionFile: async (grant, input) => {
+        expect(grant.intentId).toBe('i-1');
+        expect(input.messageId).toBe('m-1');
+        return file;
+      },
+    });
+    serveObjects({ [file.s3Key]: { body: '0123456789' } });
+    const result = await call(
+      handler,
+      'readDiscussionAttachmentChunk',
+      {
+        discussionId: 'd-1',
+        messageId: 'm-1',
+        attachmentId: 'att-1',
+        offset: 0,
+      },
+      DISCUSSION,
+    );
+    expect(result).toMatchObject({
+      ok: true,
+      result: { versionId: 'v-att-1', bytesBase64: Buffer.from('0123456789').toString('base64') },
+    });
+  });
+  it('refuses removed/cross-scope references, other grant modes and browser-supplied keys', async () => {
+    const input = { discussionId: 'd-1', messageId: 'm-1', attachmentId: 'att-1', offset: 0 };
+    expect(
+      await call(gatewayWith(), 'readDiscussionAttachmentChunk', input, DISCUSSION),
+    ).toMatchObject(denial('attachment_not_found'));
+    expect(await call(gatewayWith(), 'readDiscussionAttachmentChunk', input)).toMatchObject(
+      denial('op_not_allowed'),
+    );
+    expect(
+      await call(
+        gatewayWith(),
+        'readDiscussionAttachmentChunk',
+        { ...input, s3Key: 'forged' },
+        DISCUSSION,
+      ),
+    ).toMatchObject(denial('invalid_arguments'));
+  });
+});
+
 // Serves `objects[key]` as a versioned object honouring Range requests the
 // way S3 does (206 + ContentRange).
 const serveObjects = (objects) => {

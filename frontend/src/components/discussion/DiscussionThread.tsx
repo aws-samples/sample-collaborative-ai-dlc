@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react';
 import { Button } from '@/components/ui/button';
 import { Loader2, AlertCircle, RotateCcw } from 'lucide-react';
 import { groupMessages } from '@/lib/discussion';
-import type { DiscussionMessage } from '@/services/discussions';
+import type { DiscussionMessage, DiscussionScope } from '@/services/discussions';
 import type { PendingMessage } from '@/hooks/useDiscussion';
 import { MessageBubble } from './MessageBubble';
 
@@ -14,6 +14,7 @@ import { MessageBubble } from './MessageBubble';
 // must not clear unread state).
 
 interface Props {
+  scope?: DiscussionScope;
   messages: DiscussionMessage[];
   pending: PendingMessage[];
   currentUserId: string;
@@ -32,6 +33,7 @@ interface Props {
 }
 
 export function DiscussionThread({
+  scope,
   messages,
   pending,
   currentUserId,
@@ -102,6 +104,7 @@ export function DiscussionThread({
     groupMessages(msgs).map((group) => (
       <MessageBubble
         key={group.messages[0].id}
+        scope={scope}
         group={group}
         currentUserId={currentUserId}
         canRedact={canRedact}
@@ -152,6 +155,12 @@ export function DiscussionThread({
             <div className="h-6 w-6 shrink-0" />
             <div className="min-w-0 flex-1">
               {!saved && <div className="text-sm whitespace-pre-wrap break-words">{p.content}</div>}
+              {!saved &&
+                p.attachments?.map((attachment) => (
+                  <p key={attachment.versionId} className="text-xs break-words">
+                    {attachment.filename}
+                  </p>
+                ))}
               {p.status === 'sending' ? (
                 <span className="text-[10px] text-muted-foreground inline-flex items-center gap-1">
                   <Loader2 className="h-2.5 w-2.5 animate-spin" />

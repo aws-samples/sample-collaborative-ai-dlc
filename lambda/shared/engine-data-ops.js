@@ -166,6 +166,7 @@ export const ENGINE_DATA_BLOB_OPS = Object.freeze([
   'readCustomRules',
   'pinCustomRuleVersions',
   'readAttachmentChunk',
+  'readDiscussionAttachmentChunk',
 ]);
 
 export const engineDataBlobOp = (name) => `${ENGINE_DATA_BLOB_PREFIX}${name}`;

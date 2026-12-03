@@ -3,6 +3,7 @@
 
 import { createHash } from 'node:crypto';
 import { UNREAD_CAP } from './constants.js';
+import { canonicalAttachmentReferences } from '../shared/discussion-attachments.js';
 
 export const nowSeconds = () => Math.floor(Date.now() / 1000);
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -72,6 +73,7 @@ export const mapMessage = (v) => ({
   requestedByName: getVal(v, 'requested_by_name') || undefined,
   assistStatus: getVal(v, 'assist_status') || undefined,
   mentions: parseJsonArray(getVal(v, 'mentions')),
+  attachments: parseJsonArray(getVal(v, 'attachments')),
   redacted: getVal(v, 'redacted') === 'true' || getVal(v, 'redacted') === true,
   redactedBy: getVal(v, 'redacted_by') || undefined,
   redactedByName: getVal(v, 'redacted_by_name') || undefined,
@@ -94,9 +96,15 @@ export const compareBy = (tsKey) => (a, b) => {
 // not content alone, because mentions affect persisted data and
 // notifications.
 export const canonicalMentions = (mentions) => [...new Set(mentions)].toSorted();
-export const payloadHashOf = (content, mentions) =>
+export const payloadHashOf = (content, mentions, attachments = []) =>
   createHash('sha256')
-    .update(JSON.stringify({ content, mentions: canonicalMentions(mentions) }))
+    .update(
+      JSON.stringify({
+        content,
+        mentions: canonicalMentions(mentions),
+        ...(attachments.length ? { attachments: canonicalAttachmentReferences(attachments) } : {}),
+      }),
+    )
     .digest('hex');
 
 // unread = count(created_at > lastReadAt) + count(created_at == lastReadAt
