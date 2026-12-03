@@ -72,27 +72,53 @@ export const nativeWorkspaceAvailableWithin = (timeoutMs, check = nativeWorkspac
       .then(settle, () => settle(false));
   });
 
-// Make the directory of one native intent, level by level below the root. Each
-// level has to be a real directory. A link in the place of one would lead a
-// recursive mkdir to wherever it points; the workspace scope refuses such a
-// workspace too, but only once it exists.
+// Make a directory of the storage, level by level below the root. Each level
+// has to be a real directory. A link in the place of one would lead a recursive
+// mkdir to wherever it points.
+const ensureDirectory = async (root, directory, refusal) => {
+  let level = root;
+  for (const name of relative(root, directory).split(sep)) {
+    level = join(level, name);
+    await mkdir(level, { mode: 0o700 }).catch((error) => {
+      if (error.code !== 'EEXIST') throw error;
+    });
+    if (!(await lstat(level)).isDirectory()) throw refusal();
+  }
+  return directory;
+};
+
+// Make the directory of one native intent. The workspace scope refuses a
+// workspace with a link in its path too, but only once it exists.
 export const ensureNativeWorkspace = async ({
   projectId,
   intentId,
   root = NATIVE_WORKSPACE_ROOT,
-}) => {
-  const workspace = nativeWorkspaceDir({ projectId, intentId, root });
-  let directory = root;
-  for (const name of relative(root, workspace).split(sep)) {
-    directory = join(directory, name);
-    await mkdir(directory, { mode: 0o700 }).catch((error) => {
-      if (error.code !== 'EEXIST') throw error;
-    });
-    if (!(await lstat(directory)).isDirectory()) {
-      throw Object.assign(new Error('The native workspace is not a directory'), {
-        code: 'native_workspace_invalid',
+}) =>
+  ensureDirectory(root, nativeWorkspaceDir({ projectId, intentId, root }), () =>
+    Object.assign(new Error('The native workspace is not a directory'), {
+      code: 'native_workspace_invalid',
+    }),
+  );
+
+// The cache of one methodology in one space: <root>/spaces/<projectId>/<name>-cache,
+// beside the space's intents and outside every workspace. No process of an
+// intent sees it (sandbox/workspace-scope.js); the runtime copies into it and
+// out of it itself. `name` is the id of a methodology the runtime knows, and is
+// held to the rule of a path segment all the same.
+export const ensureNativeCache = async ({ projectId, name, root = NATIVE_WORKSPACE_ROOT }) => {
+  for (const [label, value] of [
+    ['projectId', projectId],
+    ['name', name],
+  ]) {
+    if (typeof value !== 'string' || !SAFE_SEGMENT.test(value)) {
+      throw Object.assign(new Error(`${label} is not a valid workspace path segment`), {
+        code: 'native_identifier_invalid',
       });
     }
   }
-  return workspace;
+  return ensureDirectory(root, join(root, 'spaces', projectId, `${name}-cache`), () =>
+    Object.assign(new Error('The methodology cache is not a directory'), {
+      code: 'native_workspace_invalid',
+    }),
+  );
 };

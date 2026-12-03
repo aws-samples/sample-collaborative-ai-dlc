@@ -1,7 +1,7 @@
 // native-prepare — the workspace of a native intent on the workspace storage
 // (native-workspace.js): its directory, a checkout of every repository of the
-// intent on the intent branch, and the intent's attachments. It runs no agent
-// and installs no methodology.
+// intent on the intent branch, the intent's attachments, and the methodology
+// the intent was started with, installed (native-install.js). It runs no agent.
 //
 // What it works from is the execution row, read under the invocation's grant,
 // and not the payload: the payload names the intent, the row says what belongs
@@ -18,6 +18,11 @@
 //     Git command runs: the intent's processes have written its configuration.
 //     A checkout that is gone is reported, not cloned again behind the member.
 //
+// The methodology comes last and has a record of its own (`nativeInstall`).
+// Its code is from outside the platform, so none of it runs before the record
+// of the checkouts is written: until then the workspace counts as one in which
+// no process of the intent has run.
+//
 // Unlike init-ws, this pushes nothing and makes no commit: a native intent
 // reaches its remote at delivery only.
 
@@ -31,6 +36,7 @@ import {
   materializeAttachments as defaultMaterializeAttachments,
 } from '../attachments.js';
 import { runGitCommand, withUntouchedWorkspace } from '../git-runner.js';
+import { installMethodology } from '../native-install.js';
 import {
   ensureNativeWorkspace,
   NATIVE_WORKSPACE_ROOT,
@@ -223,6 +229,7 @@ export const nativePrepare = async ({ projectId, intentId, executionId }, deps) 
         nativeWorkspaceAvailable({ root }),
       ),
     enterScope = (ids, operation) => withWorkspaceScope(ids, operation, { root }),
+    install = (context) => installMethodology(context, { store, git, root }),
   } = deps;
 
   let meta;
@@ -288,7 +295,28 @@ export const nativePrepare = async ({ projectId, intentId, executionId }, deps) 
       return failure('attachment_materialization_failed', error.message);
     }
   }
-  return { ok: true, intentId, executionId, repos: checkouts.repos, reused: Boolean(record) };
+
+  // The methodology is installed into the primary repository, which a native
+  // intent names when it has several and which is its only one otherwise.
+  const primary = targets.find(({ url }) => url === meta.primaryRepo) ?? targets[0];
+  let installed;
+  try {
+    installed = await enterScope({ projectId, intentId }, () =>
+      install({ meta, projectId, executionId, workspace, project: primary.targetDir }),
+    );
+  } catch (error) {
+    return refused(error, SCOPE_REFUSALS);
+  }
+  if (installed.ok === false) return installed;
+
+  return {
+    ok: true,
+    intentId,
+    executionId,
+    repos: checkouts.repos,
+    reused: Boolean(record),
+    methodology: { ...installed.install, reused: installed.reused },
+  };
 };
 
 // native-prepare-start — the job of init-ws-start (accepted in milliseconds,

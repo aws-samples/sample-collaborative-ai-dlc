@@ -60,6 +60,43 @@ describe('dispatchInvocation', () => {
     expect(prepareSandbox).not.toHaveBeenCalled();
   });
 
+  // Prepare of a native intent carries no agent credential, and it runs the
+  // install of a methodology: code from outside the platform, under the policy
+  // an Admin applied.
+  it('gives the prepare of a native intent the sandbox of its invocation, also in its job', async () => {
+    let background;
+    const sandbox = { ...DEFAULT_SANDBOX_CONFIG, enabled: true, version: 7 };
+    const prepareSandbox = vi.fn().mockResolvedValue(sandbox);
+    const payload = { command: 'native-prepare-start', executionId: 'e1', agentSandbox: {} };
+    const result = await dispatchInvocation({
+      payload,
+      handlers: {
+        nativePrepareStart: async (handled) => {
+          expect(handled.agentSandbox).toBeUndefined();
+          background = new Promise((resolve) => setImmediate(() => resolve(currentSandbox())));
+          return { ok: true, accepted: true };
+        },
+      },
+      prepareSandbox,
+    });
+    expect(result.body.ok).toBe(true);
+    expect(prepareSandbox).toHaveBeenCalledExactlyOnceWith(payload);
+    expect(await background).toMatchObject({ enabled: true, version: 7 });
+  });
+
+  it('does not start the prepare of a native intent when its sandbox cannot be loaded', async () => {
+    const nativePrepareStart = vi.fn();
+    const result = await dispatchInvocation({
+      payload: { command: 'native-prepare-start' },
+      handlers: { nativePrepareStart },
+      prepareSandbox: async () => {
+        throw new Error('Settings unavailable');
+      },
+    });
+    expect(result.statusCode).toBe(500);
+    expect(nativePrepareStart).not.toHaveBeenCalled();
+  });
+
   it('refuses the invocation when sandbox settings cannot be loaded', async () => {
     const runStage = vi.fn();
     const result = await dispatchInvocation({

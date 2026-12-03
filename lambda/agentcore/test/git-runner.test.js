@@ -205,6 +205,61 @@ describe('runGitCommand', () => {
     });
   });
 
+  // Only a caller that asks for a limit gets one; every other command waits
+  // for Git as before.
+  it('kills a command that outlasts its limit and answers that it did not run', async () => {
+    vi.useFakeTimers();
+    try {
+      const child = fakeChild();
+      child.kill = vi.fn(() => child.emit('close', null));
+      const spawnFn = vi.fn(() => child);
+      const resultPromise = runGitCommand('git', ['fetch'], {
+        spawnFn,
+        captureOutput: true,
+        timeoutMs: 1000,
+      });
+      child.stderr.emit('data', Buffer.from('waiting\n'));
+      await vi.advanceTimersByTimeAsync(999);
+      expect(child.kill).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL');
+      await expect(resultPromise).resolves.toEqual({
+        code: null,
+        exitCode: null,
+        stdout: '',
+        stderr: 'waiting\n',
+        timedOut: true,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('leaves a command that ends within its limit alone, and no timer behind', async () => {
+    vi.useFakeTimers();
+    try {
+      const child = fakeChild();
+      child.kill = vi.fn();
+      const resultPromise = runGitCommand('git', ['fetch'], {
+        spawnFn: () => child,
+        captureOutput: true,
+        timeoutMs: 1000,
+      });
+      child.emit('close', 0);
+      await expect(resultPromise).resolves.toEqual({
+        code: 0,
+        exitCode: 0,
+        stdout: '',
+        stderr: '',
+      });
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(child.kill).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('resolves spawn failures as a null exit result', async () => {
     const spawnFn = vi.fn(() => {
       throw new Error('spawn failed');

@@ -87,16 +87,29 @@ export const runGitCommand = markHooksDisabled(
   (
     command,
     args,
-    { cwd, env = {}, spawnFn = spawn, captureOutput = false, inheritEnv = true } = {},
+    {
+      cwd,
+      env = {},
+      spawnFn = spawn,
+      captureOutput = false,
+      inheritEnv = true,
+      // A command that talks to a remote can wait without end. With a limit it
+      // is killed and answers as a command that did not run, with `timedOut`.
+      timeoutMs = 0,
+    } = {},
   ) =>
     new Promise((resolve) => {
       let settled = false;
+      let timedOut = false;
+      let timer = null;
       let stdout = '';
       let stderr = '';
       const settle = (exitCode) => {
         if (settled) return;
         settled = true;
-        resolve({ code: exitCode, exitCode, stdout, stderr });
+        if (timer) clearTimeout(timer);
+        const code = timedOut ? null : exitCode;
+        resolve({ code, exitCode: code, stdout, stderr, ...(timedOut ? { timedOut } : {}) });
       };
 
       let child;
@@ -151,6 +164,15 @@ export const runGitCommand = markHooksDisabled(
         return;
       }
 
+      if (timeoutMs > 0) {
+        timer = setTimeout(() => {
+          timedOut = true;
+          // The scope's wrapper and the sandbox's worker take the command with
+          // them when they die.
+          child.kill('SIGKILL');
+        }, timeoutMs);
+        timer.unref?.();
+      }
       child.stdout?.on('data', (chunk) => {
         stdout += chunk.toString();
       });
