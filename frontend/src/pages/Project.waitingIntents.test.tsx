@@ -34,7 +34,8 @@ const approval = {
 function mockRequests(waiting: () => Promise<unknown[]>) {
   http.get.mockReset().mockImplementation(async (path) => {
     if (path.startsWith('/projects?')) return { items: [SPACE], nextToken: null };
-    if (path === '/projects/p1/intents') return completed;
+    if (path === '/projects/p1/intents' || path === '/projects/p1/intents?paged=1')
+      return completed;
     if (path === '/projects/p1/intents?status=WAITING') return waiting();
     throw new Error(`Unexpected request ${path}`);
   });

@@ -190,11 +190,20 @@ const projectsQuery = queryOptions({
 });
 
 // The FULL list, so the Space page, sidebar and ⌘K can reuse it unchanged.
+// Read page by page (the plain GET stops at the first 100). A later page that
+// fails fails the read, so the cache keeps its last complete list instead of
+// a partial one.
 export { intentsQuery as projectIntentsQuery };
 function intentsQuery(projectId: string) {
   return queryOptions({
     queryKey: qk.projectIntents(projectId),
-    queryFn: ({ signal }) => intentsService.list(projectId, undefined, { signal }),
+    queryFn: async ({ signal }) => {
+      const { intents, truncated } = await intentsService.listAll(projectId, undefined, undefined, {
+        signal,
+      });
+      if (truncated === 'error') throw new Error('Could not read every page of the intents list');
+      return intents;
+    },
     staleTime: PROJECTS_TTL,
     gcTime: 5 * 60_000,
   });

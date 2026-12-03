@@ -101,6 +101,16 @@ describe('intentsService request paths', () => {
       });
     });
 
+    it('passes the abort signal to every page read', async () => {
+      get.mockResolvedValueOnce(page(['a'], 't1')).mockResolvedValueOnce(page(['b'], null));
+      const { signal } = new AbortController();
+      await intentsService.listAll('p1', undefined, undefined, { signal });
+      expect(get).toHaveBeenNthCalledWith(1, '/projects/p1/intents?paged=1', { signal });
+      expect(get).toHaveBeenNthCalledWith(2, '/projects/p1/intents?paged=1&nextToken=t1', {
+        signal,
+      });
+    });
+
     it('accepts the legacy array from a backend without the paged route', async () => {
       get.mockResolvedValueOnce([intent('a'), intent('b')]);
       const seen: string[][] = [];

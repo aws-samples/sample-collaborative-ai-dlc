@@ -1268,11 +1268,12 @@ export const intentsService = {
       `/projects/${projectId}/intents${status ? `?status=${status}` : ''}`,
       options,
     ),
-  listPage: (projectId: string, nextToken?: string | null) =>
-    api.get<IntentPage | Intent[]>(
+  listPage: (projectId: string, nextToken?: string | null, options?: ApiGetOptions) =>
+    withOptions<IntentPage | Intent[]>(
       `/projects/${projectId}/intents?paged=1${
         nextToken ? `&nextToken=${encodeURIComponent(nextToken)}` : ''
       }`,
+      options,
     ),
   // Reads the Space's intents page by page, reporting each step through
   // onPage so the first page shows at once. A failed first page rejects; a
@@ -1282,13 +1283,14 @@ export const intentsService = {
     projectId: string,
     onPage?: (intents: Intent[]) => void,
     maxPages = INTENT_LIST_MAX_PAGES,
+    options?: ApiGetOptions,
   ): Promise<IntentListResult> => {
     const byId = new Map<string, Intent>();
     let nextToken: string | null = null;
     for (let read = 0; read < maxPages; read++) {
       let page: IntentPage | Intent[];
       try {
-        page = await intentsService.listPage(projectId, nextToken);
+        page = await intentsService.listPage(projectId, nextToken, options);
       } catch (e) {
         if (read === 0) throw e;
         console.warn('Intent list page failed; keeping the pages already read', {
