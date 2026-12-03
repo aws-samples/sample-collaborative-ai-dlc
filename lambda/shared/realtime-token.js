@@ -125,7 +125,9 @@ const verifyRealtimeAccess = ({ token, secret, requiredScope, sub, now = Date.no
 // L129, lambda/projects L799), so the UUID shape is a safe parsing anchor even
 // though doc names are dash-delimited.
 //
-// Yjs doc formats in the codebase (the inventory test enumerates them):
+// Yjs doc formats in the codebase (the inventory test enumerates them; the Yjs
+// service receives each name percent-encoded, as realtime.ts getYjsUrl sends it,
+// and a consumer that looks up the target decodes it after parsing):
 //   presence-{sprintId}                       usePresence.ts
 //   sq-{sprintId}-{questionId}                useCollaborativeStructuredAnswer.ts
 //   requirement-{sprintId}-{artifactId}       useCollaborativeArtifact.ts
