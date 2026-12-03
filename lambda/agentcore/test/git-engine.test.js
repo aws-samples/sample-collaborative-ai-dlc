@@ -959,6 +959,21 @@ describe('pushBranch', () => {
     expect(res).toEqual({ pushed: 'empty' });
   });
 
+  it('refuses an option-shaped stored branch without publishing a ref', async () => {
+    const { work, remote } = await initRemoteAndClone();
+    await writeFile(path.join(work, 'e.txt'), 'e\n');
+    await commitAll({ dir: work, message: 'aidlc(x): e1' });
+    const res = await pushBranch({
+      dir: work,
+      repo: 'o/r',
+      branch: '--detach',
+      urls: { auth: remote, clean: 'https://github.com/o/r.git' },
+    });
+    expect(res).toEqual({ pushed: false, reason: 'invalid_branch' });
+    const refs = await git(['for-each-ref', '--format=%(refname)'], path.join(root, 'remote.git'));
+    expect(refs.stdout).not.toContain('--detach');
+  });
+
   it('refuses without a branch', async () => {
     const res = await pushBranch({ dir: root, repo: 'o/r', branch: null });
     expect(res).toEqual({ pushed: false, reason: 'no_branch' });
@@ -1379,6 +1394,59 @@ describe('ensureLaneBranch', () => {
     expect(remoteSha).toBe(localSha);
   });
 
+  describe('an option-shaped unit branch left by a run started before branch validation', () => {
+    // `--orphan=x` as the intent branch gives this lane branch. Read as an
+    // option, `git checkout` would succeed on a new orphan branch `x--s0-unit-a`.
+    const legacyUnit = '--orphan=x--s0-unit-a';
+    const headRef = async (work) => (await git(['symbolic-ref', 'HEAD'], work)).stdout.trim();
+
+    it('checks out the existing local unit branch as a branch, then refuses to push it', async () => {
+      const { remote, work } = await initRemoteAndClone();
+      await commitOnRemote(remote, 'aidlc/i1', 'intent.txt', 'intent work\n');
+      await fetchOrigin({ dir: work, repo: 'o/r', urls: laneUrls(remote) });
+      await git(['update-ref', `refs/heads/${legacyUnit}`, 'refs/remotes/origin/aidlc/i1'], work);
+
+      const res = await ensureLaneBranch({
+        dir: work,
+        repo: 'o/r',
+        unitBranch: legacyUnit,
+        intentBranch: 'aidlc/i1',
+        urls: laneUrls(remote),
+        ...quiet,
+      });
+
+      expect(res).toMatchObject({ ready: false, reason: 'invalid_branch' });
+      expect(await headRef(work)).toBe(`refs/heads/${legacyUnit}`);
+      expect((await git(['branch', '--list', 'x--s0-unit-a'], work)).stdout.trim()).toBe('');
+    });
+
+    it('checks out a local unit branch ahead of its remote as a branch, then refuses to push it', async () => {
+      const { remote, work } = await initRemoteAndClone();
+      await commitOnRemote(remote, 'aidlc/i1', 'intent.txt', 'intent work\n');
+      await git(['update-ref', `refs/heads/${legacyUnit}`, 'refs/heads/aidlc/i1'], remote);
+      await fetchOrigin({ dir: work, repo: 'o/r', urls: laneUrls(remote) });
+      await git(['checkout', '--detach', `refs/remotes/origin/${legacyUnit}`], work);
+      await writeFile(path.join(work, 'auth.txt'), 'unpublished lane work\n');
+      await git(['add', '-A'], work);
+      await git(['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-m', 'lane work'], work);
+      await git(['update-ref', `refs/heads/${legacyUnit}`, 'HEAD'], work);
+      await git(['checkout', 'main'], work);
+
+      const res = await ensureLaneBranch({
+        dir: work,
+        repo: 'o/r',
+        unitBranch: legacyUnit,
+        intentBranch: 'aidlc/i1',
+        urls: laneUrls(remote),
+        ...quiet,
+      });
+
+      expect(res).toMatchObject({ ready: false, reason: 'invalid_branch' });
+      expect(await headRef(work)).toBe(`refs/heads/${legacyUnit}`);
+      expect((await git(['branch', '--list', 'x--s0-unit-a'], work)).stdout.trim()).toBe('');
+    });
+  });
+
   describe('restartFromIntent (a revision of an integrated unit)', () => {
     const unitBranch = 'aidlc/i1--s1-unit-auth';
     const remoteHead = async (remote, branch) =>
@@ -1489,6 +1557,38 @@ describe('ensureLaneBranch', () => {
       expect(res).toMatchObject({ ready: false, reason: 'push_failed' });
       const late = await git(['ls-tree', '--name-only', unitBranch], remote);
       expect(late.stdout).toContain('late.txt');
+    });
+
+    it('never force-pushes an option-shaped unit branch', async () => {
+      const { remote, work } = await initRemoteAndClone();
+      const legacyUnit = '-f--s1-unit-auth';
+      await commitOnRemote(remote, 'aidlc/i1', 'intent.txt', 'intent work\n');
+      await commitOnRemote(remote, 'side', 'auth.txt', 'auth v1\n', 'unit work');
+      await git(['update-ref', `refs/heads/${legacyUnit}`, 'refs/heads/side'], remote);
+      // git itself refuses `checkout -B -f--s1-unit-auth`; the push must not
+      // depend on that, so the checkout is let through here.
+      const pushes = [];
+      const lenientGit = async (args, opts) => {
+        if (args[0] === 'checkout' && args[1] === '-B' && args[2] === legacyUnit) {
+          return { exitCode: 0, stdout: '', stderr: '' };
+        }
+        if (args[0] === 'push') pushes.push(args);
+        return runGit(args, opts);
+      };
+
+      const res = await ensureLaneBranch({
+        dir: work,
+        repo: 'o/r',
+        unitBranch: legacyUnit,
+        intentBranch: 'aidlc/i1',
+        restartFromIntent: true,
+        urls: laneUrls(remote),
+        git: lenientGit,
+        ...quiet,
+      });
+
+      expect(res).toEqual({ ready: false, reason: 'invalid_branch' });
+      expect(pushes).toEqual([]);
     });
   });
 
