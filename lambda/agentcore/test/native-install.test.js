@@ -26,7 +26,7 @@ import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanGitEnv, startGitServer } from './git-http-server.js';
 
-const remote = vi.hoisted(() => ({ calls: [], url: null, token: null, refuse: null }));
+const remote = vi.hoisted(() => ({ calls: [], urls: [], url: null, token: null, refuse: null }));
 vi.mock('../clients.js', async (importOriginal) => ({
   ...(await importOriginal()),
   invokeCredentialBroker: vi.fn(async (request) => {
@@ -35,9 +35,15 @@ vi.mock('../clients.js', async (importOriginal) => ({
     return { ok: true, username: 'x-access-token', password: remote.token, committer: null };
   }),
 }));
+// Every repository of a provider is the one repository of the private server:
+// what differs between providers is how they spell a repository, and that is
+// recorded here.
 vi.mock('../../shared/git-providers.js', async (importOriginal) => ({
   ...(await importOriginal()),
-  buildCloneUrl: (_provider, repository) => `${remote.url}/${repository}.git`,
+  buildCloneUrl: (provider, repository) => {
+    remote.urls.push([provider, repository]);
+    return `${remote.url}/acme/method.git`;
+  },
 }));
 
 const { captureChild } = await import('../cli/spawn.js');
@@ -176,6 +182,7 @@ beforeEach(async () => {
   project = path.join(workspace, 'acme', 'app');
   await mkdir(project, { recursive: true });
   remote.calls.length = 0;
+  remote.urls.length = 0;
   remote.refuse = null;
   remote.url = privateServer.url;
   remote.token = fakeToken;
@@ -748,6 +755,31 @@ describe('installMethodology', () => {
       ]);
       const withCredential = recorded.launches.filter(({ env }) => env.AIDLC_GIT_PASSWORD);
       expect(withCredential.map(({ args }) => args[0])).toEqual(['ls-remote', 'fetch']);
+    });
+
+    // The host takes a repository as its provider spells it: to the broker,
+    // to the provider's URL of it, and into the record.
+    it.each([
+      ['github', 'acme/method'],
+      ['gitlab', 'acme/group/method'],
+      ['gitlab', 'gitlab:gitlab.example.com/acme/method'],
+      ['bitbucket', 'acme/method'],
+      ['azure-devops', 'acme/project/method'],
+      ['codecommit', 'arn:aws:codecommit:eu-west-1:111122223333:method'],
+    ])('of %s is asked for and recorded as %s', async (provider, repository) => {
+      const adapter = fixtureAdapter({ provider, repository, ref: 'v1.0.0' });
+      const { result, store } = await run(nativeMeta(), adapter);
+
+      const recorded = { provider, repository, ref: 'refs/tags/v1.0.0', commit: commits['v1.0.0'] };
+      expect(result.install?.sources).toEqual([recorded]);
+      expect(store.recordNativeInstall.mock.calls[0][0].install.sources).toEqual([recorded]);
+      for (const asked of remote.calls) {
+        expect(asked).toMatchObject({ provider, repository, purpose: 'methodology' });
+      }
+      expect(remote.calls).toHaveLength(2);
+      expect(new Set(remote.urls.map((url) => url.join(' ')))).toEqual(
+        new Set([`${provider} ${repository}`]),
+      );
     });
 
     it('leaves the credential in no file, no result and no step of the methodology', async () => {
