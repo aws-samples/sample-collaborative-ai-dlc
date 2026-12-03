@@ -48,6 +48,7 @@ vi.mock('@/contexts/IntentContext', () => ({
     },
     rewindIntent: mocks.rewindIntent,
     mayControlStage: () => true,
+    gateAccess: () => ({ access: { decide: true } }),
     focusOutput: vi.fn(),
     openArtifactPreview: vi.fn(),
   }),
@@ -415,21 +416,22 @@ describe('IntentStageList', () => {
         stageInstanceId: 'si-mr',
         phase: '02',
         attempt: 2,
-        startedAt: '2026-07-21T23:40:00.000Z',
-        completedAt: '2026-07-21T23:41:00.000Z',
+        startedAt: new Date(2026, 6, 22, 9, 40).toISOString(),
+        completedAt: new Date(2026, 6, 22, 9, 41).toISOString(),
       }),
     ];
     g.intentStageDetail = {
       intent: {
         status: 'RUNNING',
         currentStage: 'intent-capture',
-        updatedAt: '2026-07-21T23:46:07.296Z',
-        createdAt: '2026-07-21T23:09:45.595Z',
+        updatedAt: new Date(2026, 6, 22, 9, 46).toISOString(),
+        createdAt: new Date(2026, 6, 22, 9, 9).toISOString(),
       },
       metrics: [],
       events: [],
     };
-    g.intentLastActivityAt = '2026-07-22T01:46:55.019Z';
+    // The pill formats a local date; keep this fixture on July 22 in every time zone.
+    g.intentLastActivityAt = new Date(2026, 6, 22, 12).toISOString();
     g.intentPhaseNames = { '01': 'initialization', '02': 'ideation' };
 
     render(<IntentStageList />);

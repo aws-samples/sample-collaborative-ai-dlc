@@ -139,12 +139,10 @@ describe('WorkflowScopeGraph', () => {
       <WorkflowScopeGraph compiled={branched} scopes={['feature']} readOnly />,
     );
     const labels = Array.from(container.querySelectorAll('text')).map((node) => node.textContent);
-    expect(labels).toContain('Round 1');
+    expect(labels).toContain('Per unit');
   });
 
-  // "BR 2/4/1" badges had no legend, and every
-  // dependency edge was drawn at once — unreadable spaghetti.
-  it('spells a repeated stage as "Round n" (no "BR" code), in a tooltip and in the legend', () => {
+  it('describes per-unit repetition without exposing internal section numbers', () => {
     const branched = {
       ...compiled,
       graph: {
@@ -158,19 +156,103 @@ describe('WorkflowScopeGraph', () => {
     const { container, getByRole, getByLabelText } = render(
       <WorkflowScopeGraph compiled={branched} scopes={['feature']} readOnly />,
     );
-    const badge = getByRole('img', { name: 'Round 2 — runs once per unit of work' });
-    expect(badge.querySelector('title')).toHaveTextContent('Round 2 — runs once per unit of work');
-    expect(getByLabelText('Legend')).toHaveTextContent('Round n — runs once per unit of work');
-    expect(getByLabelText('Legend')).not.toHaveTextContent(/\bBR\b/);
-    expect(container.querySelectorAll('text')).not.toHaveLength(0);
+    const badge = getByRole('img', { name: 'Per unit — runs once per unit of work' });
+    expect(badge.querySelector('title')).toHaveTextContent('Per unit — runs once per unit of work');
+    expect(getByLabelText('Legend')).toHaveTextContent('Runs once per unit of work');
+    expect(container).not.toHaveTextContent(/\b(Round|BR)\b/);
   });
 
-  it('leaves the legend without a bolt-round entry when no stage repeats per unit', () => {
+  it('leaves the legend without a per-unit entry when no stage repeats per unit', () => {
     const { getByLabelText } = render(
       <WorkflowScopeGraph compiled={compiled} scopes={['feature']} readOnly />,
     );
-    expect(getByLabelText('Legend')).not.toHaveTextContent('Round n');
+    expect(getByLabelText('Legend')).not.toHaveTextContent('Per unit');
   });
+
+  it('gives each dependency an arrow pointing to its target, under the stage cards', () => {
+    const { container } = render(
+      <WorkflowScopeGraph
+        compiled={compiled}
+        scopes={['feature']}
+        readOnly
+        edgesOnFocus
+        onStageClick={vi.fn()}
+      />,
+    );
+    fireEvent.mouseEnter(container.querySelectorAll('g[role="button"]')[1]);
+    const marker = container.querySelector('marker')!;
+    const firstCard = container.querySelector('g[data-focused]')!;
+    const paths = container.querySelectorAll('path[data-edge]');
+    expect(paths).toHaveLength(2);
+    for (const path of paths) {
+      expect(path).toHaveAttribute('marker-end', `url(#${marker.id})`);
+      expect(path).toHaveAttribute('stroke-linecap', 'butt');
+      expect(path.compareDocumentPosition(firstCard) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(
+        0,
+      );
+    }
+    expect(marker).toHaveAttribute('orient', 'auto');
+    expect(marker).toHaveAttribute('refX', '0');
+  });
+
+  it.each(['data', 'requires', 'blocks'] as const)(
+    'groups documents into one arrow per direction while preserving %s details',
+    (kind) => {
+      const from = 's1';
+      const to = 's2';
+      const dependencies: CompiledWorkflow = {
+        ...compiled,
+        graph: {
+          ...compiled.graph,
+          edges: [
+            ...(kind === 'blocks' ? [{ from, to, kind: 'blocks' as const }] : []),
+            { from, to, kind: 'data', artifact: 'architecture' },
+            { from, to, kind: 'data', artifact: 'overview' },
+            { from, to, kind: 'data', artifact: 'architecture' },
+            ...(kind !== 'data' ? [{ from, to, kind: 'requires' as const }] : []),
+            { from: to, to: from, kind: 'data', artifact: 'feedback' },
+            { from: to, to: 's3', kind: 'data', artifact: 'unrelated' },
+          ],
+        },
+      };
+      const { container, getByRole, getByText, queryByText } = render(
+        <WorkflowScopeGraph
+          compiled={dependencies}
+          scopes={['feature']}
+          readOnly
+          edgesOnFocus
+          onStageClick={vi.fn()}
+        />,
+      );
+      const node = getByRole('button', { name: 's1' });
+      fireEvent.mouseEnter(node);
+      expect(container.querySelectorAll('path[data-edge]')).toHaveLength(2);
+      expect(queryByText('Dependency details')).not.toBeInTheDocument();
+
+      const arrow = container.querySelector('path[data-edge="s1->s2"]')!;
+      expect(arrow).toHaveAttribute('stroke-dasharray', kind === 'data' ? '4 3' : '');
+      expect(arrow).toHaveAttribute(
+        'stroke',
+        kind === 'blocks' ? 'var(--destructive)' : 'var(--muted-foreground)',
+      );
+      expect(arrow.querySelector('title')).toHaveTextContent('Document: architecture');
+      expect(arrow.querySelector('title')).toHaveTextContent('Document: overview');
+
+      fireEvent.click(node);
+      fireEvent.mouseLeave(node);
+      expect(queryByText('Dependency details')).not.toBeInTheDocument();
+      expect(container.querySelectorAll('path[data-edge]')).toHaveLength(2);
+      const title = arrow.querySelector('title')!;
+      expect(title).toHaveTextContent('s1 → s2');
+      expect(title.textContent?.match(/Document: architecture/g)).toHaveLength(1);
+      if (kind !== 'data') expect(title).toHaveTextContent('Prerequisite');
+      if (kind === 'blocks') expect(title).toHaveTextContent('Blocking dependency');
+      expect(container.querySelector('path[data-edge="s2->s1"] title')).toHaveTextContent(
+        'Document: feedback',
+      );
+      expect(getByText(/edges live within scope/)).toHaveTextContent('2 edges live within scope');
+    },
+  );
 
   // The workflow composer's Validate view: every edge, always, no hover state.
   it('draws every dependency edge by default, without the hover hint', () => {

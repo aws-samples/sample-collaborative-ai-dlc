@@ -26,6 +26,7 @@ vi.mock('@/contexts/IntentContext', () => ({
     intentId: 'i1',
     detail: g.intentDetail ?? null,
     mayControlStage: () => true,
+    gateAccess: () => ({ access: { decide: true } }),
     stageEdges: g.intentStageEdges ?? [],
     stageRows: [],
     gates: g.stageGates ?? [],
@@ -244,6 +245,7 @@ describe('StageDetail', () => {
         {
           stageInstanceId: 'instance-1',
           model: 'claude-opus-4-6',
+          // Normalized input includes cache reads.
           metrics: { tokensInput: 150_027, tokensOutput: 2000, tokensCacheRead: 150_000 },
           timestamp: '2026-01-01T00:00:00Z',
         },
@@ -385,7 +387,7 @@ describe('StageDetail', () => {
     expect(screen.getByText('1 question waiting for you')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Answer' })).toHaveAttribute(
       'href',
-      '/space/p1/intent/i1',
+      '/space/p1/intent/i1?gate=q-4',
     );
     for (const pill of ['Answered', 'Withdrawn', 'Waiting for answer', 'Question']) {
       expect(screen.queryByText(pill)).not.toBeInTheDocument();

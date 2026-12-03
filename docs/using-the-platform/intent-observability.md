@@ -105,19 +105,21 @@ The **Execution** menu item opens the intent's execution dashboard:
   each, on a smaller model), the subagents of a run stopped before it reported,
   and spend at a long-context rate (see [Where prices come from](#where-prices-come-from)).
 
-- **Execution progress** — one list of stages, grouped by phase, with per-phase progress. **View stage dependencies** opens the workflow scope graph in a side sheet, with live stage status overlaid; hover or focus a stage to see its dependencies, and select it to open its detail in the list.
+- **Execution progress** — one list of stages, grouped by phase, with per-phase progress. **View stage dependencies** opens the workflow scope graph in a bottom sheet, with live stage status overlaid; hover or focus a stage to see its dependencies, or select it to pin them for inspection. The graph keeps a fixed scale and scrolls when it exceeds the available space. Dependency arrows leave a stage on the right and enter the dependent stage on the left. Within a column, branches share the same output and each passes through the gap above its target, with rounded corners around the cards.
 
-The stage that needs you (waiting, failed, or running) is open by default; finished stages stay folded. Selecting any stage opens the **stage detail** drill-down:
+The stage needing attention (waiting, failed, or running) is open by default; finished stages stay folded. Selecting any stage opens the **stage detail** drill-down:
 
 - State, attempt count, and the CLI/model that ran it
 - One duration; the split into **active** vs. **waiting** (parked on humans) is under **Details**
 - Dependencies on other stages, derived from the compiled workflow
 - **Sensor runs** with verdict (PASS / FAIL / INCONCLUSIVE), severity, and whether a blocking sensor held the stage
 - Per-stage model, token usage and cost, under **Details**
-- Artifacts produced, and an open question or review as one line with its action; earlier ones are a count under **Details**
+- Artifacts produced, and an open question or review as one line with its action. Readers who can decide see **Answer** or **Review**; other readers see **View**, with questions described as waiting for an answer. Earlier questions and reviews are a count under **Details**.
 - **Restart from this stage** — the rewind entry point (below)
 
-During parallel construction, the list shows one row per unit lane (with a unit chip), while the graph aggregates to one node per stage with an ×N count; selecting such a node asks which unit to open. A **lane board** shows the construction waves: each unit's state, dependencies, branch, and the walking-skeleton highlight.
+Selecting a graph node pins its dependency edges and keeps the sheet open for inspection, including with touch or keyboard input. One arrow represents all dependencies from one stage to another. A blocking dependency keeps the arrow red; otherwise a prerequisite uses a solid line and document-only dependencies use a dashed line. The legend explains the arrow types present in the run's graph and stays stable when hovering or selecting stages. All routes use straight segments with rounded turns, including between phases. **Open stage detail** closes the graph and opens the selected run in the stage list with **Details** expanded, so its planned inputs and outputs are immediately visible.
+
+During parallel construction, the list shows one row per unit lane (with a unit chip), including planned units whose stage has not started. The graph combines these rows into one node per stage, with a **Per unit** badge on stages that run once for each unit. Phase headings show the number of distinct units, including those not yet started. Selecting a stage asks which unit's run to open. The chooser follows live unit status changes while it is open. Pending units keep the stage from appearing complete, while explicit per-unit skips apply to conditional stages. A stage skipped by every unit is shown as **Skipped**, and the dependency summary counts skipped stages separately from completed stages. The legend covers the statuses shown in the graph and the open unit chooser, using the same colours and borders. A **lane board** shows the construction waves: each unit's state, dependencies, branch, and the walking-skeleton highlight.
 
 Before stages begin, an unclaimed run is shown as stalled after two minutes.
 Once the orchestrator claims it, workspace initialization has two hours and

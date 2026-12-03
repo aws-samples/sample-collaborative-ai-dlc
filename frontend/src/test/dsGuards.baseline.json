@@ -162,7 +162,6 @@
     "components/ReviewEditor.tsx": 5,
     "components/domain/PresenceAvatars.tsx": 1,
     "components/graph/nodeStyles.ts": 3,
-    "components/intent/ScopeBadge.tsx": 4,
     "pages/JiraCallback.tsx": 2
   },
   "raw-status-jsx-text": {}

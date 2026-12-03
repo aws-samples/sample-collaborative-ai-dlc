@@ -34,7 +34,7 @@ import {
   crossUnitFindingEntries,
 } from '@/components/intent/CrossUnitFindings';
 import {
-  ArrowDownLeft,
+  ArrowDownRight,
   ArrowUpRight,
   FileText,
   Loader2,
@@ -122,9 +122,9 @@ function gateNoun(gates: IntentGate[]): string {
   return nouns.size === 1 ? [...nouns][0] : 'decision';
 }
 
-/** "1 question waiting for you" — the one line a stage shows about its open gates. */
-export function openGateLine(gates: IntentGate[]): string {
-  return `${plural(gates.length, gateNoun(gates))} waiting for you`;
+/** One line about open gates, addressed to the reader only when they can decide. */
+export function openGateLine(gates: IntentGate[], canAnswer: boolean): string {
+  return `${plural(gates.length, gateNoun(gates))} waiting for ${canAnswer ? 'you' : 'an answer'}`;
 }
 
 // Closed gates are history: a count per outcome ("2 answered · 1 withdrawn"),
@@ -299,10 +299,12 @@ export function StageDetail({
     sensorsByStage,
     outputBuffers,
     setSelectedStageId,
+    stageDetailsRequest,
     focusOutput,
     openArtifactPreview,
     rewindIntent,
     mayControlStage,
+    gateAccess,
   } = useIntent();
   const { readOnly } = useSpacePermissions();
   useTick(row.state === 'RUNNING' || row.state === 'WAITING_FOR_HUMAN');
@@ -311,6 +313,8 @@ export function StageDetail({
   const [retrying, setRetrying] = useState(false);
   const [retryError, setRetryError] = useState<string | null>(null);
   const [expandedArtifactInstance, setExpandedArtifactInstance] = useState<string | null>(null);
+  const detailsRequestSeq =
+    stageDetailsRequest?.rowKey === stageRowKey(row) ? stageDetailsRequest.seq : undefined;
   const canRewind =
     mayControlStage(row.stageId) &&
     row.planned &&
@@ -405,7 +409,11 @@ export function StageDetail({
   // answered and withdrawn ones are history, counted under Details.
   const openGates = stageGates.filter((g) => g.status === 'pending');
   const closedGates = stageGates.filter((g) => g.status !== 'pending');
-  const nextGate = openGates[0] ?? null;
+  const answerableGates = openGates.filter(
+    (gate) => !readOnly && gateAccess(gate).access?.decide === true,
+  );
+  const nextGate = answerableGates[0] ?? openGates[0] ?? null;
+  const canAnswer = answerableGates.length > 0;
   const workPath = `/space/${projectId}/intent/${intentId}`;
   const hasOutput = !!instanceId && !!outputBuffers.get(instanceId)?.trim();
   const durations = stageDurations(row);
@@ -457,17 +465,17 @@ export function StageDetail({
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-agent-waiting/30 bg-agent-waiting/[0.05] px-2.5 py-2">
           <p className="flex min-w-0 items-center gap-2 text-xs font-medium text-agent-waiting-fg">
             <MessageCircleQuestion aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
-            {openGateLine(openGates)}
+            {openGateLine(canAnswer ? answerableGates : openGates, canAnswer)}
           </p>
           <Button asChild size="xs">
             <Link
               to={
                 nextGate.kind === 'validation'
-                  ? `${workPath}/review/${nextGate.humanTaskId}`
-                  : workPath
+                  ? `${workPath}/review/${encodeURIComponent(nextGate.humanTaskId)}`
+                  : `${workPath}?gate=${encodeURIComponent(nextGate.humanTaskId)}`
               }
             >
-              {GATE_VERB[nextGate.kind]}
+              {canAnswer ? GATE_VERB[nextGate.kind] : 'View'}
             </Link>
           </Button>
         </div>
@@ -592,7 +600,9 @@ export function StageDetail({
 
       {hasDetails && (
         <Disclosure
+          key={detailsRequestSeq}
           title="Details"
+          defaultOpen={detailsRequestSeq !== undefined}
           summary={<span className="hidden sm:inline">{detailsSummary}</span>}
           variant="row"
           className="rounded-md border"
@@ -633,7 +643,7 @@ export function StageDetail({
               {groupedDeps.size > 0 && (
                 <div className="space-y-1">
                   <div className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
-                    <ArrowDownLeft aria-hidden="true" className="h-3 w-3" />
+                    <ArrowDownRight aria-hidden="true" className="h-3 w-3" />
                     Planned inputs
                   </div>
                   <ul className="space-y-1.5">

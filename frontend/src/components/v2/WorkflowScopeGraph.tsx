@@ -1,36 +1,23 @@
-import { useState, useMemo, useCallback } from 'react';
+import { useState, useMemo, useCallback, useId } from 'react';
 import type { CompiledWorkflow } from '@/services/workflows';
 import type { StageState } from '@/services/intents';
 import {
   computeLayout,
-  cubicEdgePath,
+  groupDependencies,
+  dependencyEdgePath,
   isExecuteInScope,
   paletteColorForIndex,
   PHASE_ORDER,
   PHASE_LABELS,
   NODE_W,
   NODE_H,
+  EDGE_ARROW_LENGTH,
+  EDGE_STYLES,
+  STATUS_NODE_STYLE,
   type PhaseInput,
 } from './scope-graph-utils';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
-
-const STATUS_NODE_STYLE: Record<
-  StageState,
-  { fill: string; textFill: string; stroke?: string; strokeDash?: string; pulse?: boolean }
-> = {
-  SUCCEEDED: { fill: 'var(--agent-success)', textFill: '#ffffff' },
-  FAILED: { fill: 'var(--agent-error)', textFill: '#ffffff' },
-  RUNNING: { fill: 'var(--agent-running)', textFill: '#ffffff', pulse: true },
-  WAITING_FOR_HUMAN: { fill: 'var(--agent-waiting)', textFill: '#1c1917' },
-  PENDING: { fill: 'var(--muted)', textFill: 'var(--muted-foreground)' },
-  SKIPPED: {
-    fill: 'var(--muted)',
-    textFill: 'var(--muted-foreground)',
-    stroke: 'var(--muted-foreground)',
-    strokeDash: '4 3',
-  },
-};
 
 export interface WorkflowScopeGraphProps {
   compiled: CompiledWorkflow;
@@ -57,30 +44,6 @@ export interface WorkflowScopeGraphProps {
   stageStatus?: Record<string, StageState>;
   onStageClick?: (stageId: string) => void;
 }
-
-const EDGE_STYLES: Record<
-  string,
-  { width: number; dash: string; color: string; dimColor: string }
-> = {
-  data: {
-    width: 1.5,
-    dash: '4 3',
-    color: 'var(--border)',
-    dimColor: 'var(--muted-foreground)',
-  },
-  requires: {
-    width: 2,
-    dash: '',
-    color: 'var(--border)',
-    dimColor: 'var(--muted-foreground)',
-  },
-  blocks: {
-    width: 3,
-    dash: '',
-    color: 'var(--destructive)',
-    dimColor: 'var(--muted-foreground)',
-  },
-};
 
 function deriveScopeList(
   scopeGrid: Record<string, Record<string, 'EXECUTE' | 'SKIP'>>,
@@ -113,10 +76,6 @@ function pickDefaultScope(
   return best;
 }
 
-function truncateName(name: string, max = 26): string {
-  return name.length > max ? name.slice(0, max - 1) + '…' : name;
-}
-
 function defaultPhaseList(): PhaseInput[] {
   return PHASE_ORDER.map((p) => ({ path: p, name: PHASE_LABELS[p] }));
 }
@@ -139,6 +98,7 @@ export function WorkflowScopeGraph({
   stageStatus,
   onStageClick,
 }: WorkflowScopeGraphProps) {
+  const edgeArrowId = useId();
   const graphNodeIds = useMemo(
     () => new Set(compiled.graph.nodes.map((n) => n.stageId)),
     [compiled],
@@ -183,12 +143,16 @@ export function WorkflowScopeGraph({
     return set;
   }, [compiled, activeScope]);
 
+  const dependencyGroups = useMemo(
+    () => groupDependencies(compiled.graph.edges),
+    [compiled.graph.edges],
+  );
   const liveEdges = useMemo(
-    () => compiled.graph.edges.filter((e) => executeSet.has(e.from) && executeSet.has(e.to)).length,
-    [compiled.graph.edges, executeSet],
+    () => dependencyGroups.filter((e) => executeSet.has(e.from) && executeSet.has(e.to)).length,
+    [dependencyGroups, executeSet],
   );
   const totalStages = compiled.graph.nodes.length;
-  const hasBoltRounds = compiled.graph.nodes.some((n) => n.forEach === 'unit-of-work');
+  const hasPerUnitStages = compiled.graph.nodes.some((n) => n.forEach === 'unit-of-work');
 
   // Dependency edges are drawn for one stage at a time — the hovered one, or
   // the one pinned by a click/tap — instead of the whole graph at once.
@@ -198,57 +162,58 @@ export function WorkflowScopeGraph({
   const focusEdges = useMemo(
     () =>
       !edgesOnFocus
-        ? compiled.graph.edges
+        ? dependencyGroups
         : focusStage
-          ? compiled.graph.edges.filter((e) => e.from === focusStage || e.to === focusStage)
+          ? dependencyGroups.filter((e) => e.from === focusStage || e.to === focusStage)
           : [],
-    [compiled.graph.edges, edgesOnFocus, focusStage],
+    [dependencyGroups, edgesOnFocus, focusStage],
   );
-
-  // Edges under the nodes (all of them, as always), or above them for the
-  // focused stage only.
-  const edgeLayer = (() => {
-    const pairSeen = new Map<string, number>();
-    const pairTotal = new Map<string, number>();
-    for (const edge of focusEdges) {
-      const pk = `${edge.from}->${edge.to}`;
-      pairTotal.set(pk, (pairTotal.get(pk) ?? 0) + 1);
-    }
-    return focusEdges.map((edge) => {
-      const from = layout.positions.get(edge.from);
-      const to = layout.positions.get(edge.to);
-      if (!from || !to) return null;
-      const live = executeSet.has(edge.from) && executeSet.has(edge.to);
-      const style = EDGE_STYLES[edge.kind] ?? EDGE_STYLES.requires;
-      const pk = `${edge.from}->${edge.to}`;
-      const total = pairTotal.get(pk) ?? 1;
-      const idx = pairSeen.get(pk) ?? 0;
-      pairSeen.set(pk, idx + 1);
-      const offset = total > 1 ? (idx - (total - 1) / 2) * 14 : 0;
-      return (
-        <path
-          key={`${pk}:${edge.kind}:${edge.artifact ?? ''}:${idx}`}
-          data-edge={pk}
-          d={cubicEdgePath(from, to, offset)}
-          fill="none"
-          stroke={live ? style.color : style.dimColor}
-          strokeWidth={style.width}
-          strokeDasharray={style.dash}
-          opacity={live ? 0.85 : edgesOnFocus ? 0.5 : 0.18}
-          className="pointer-events-none"
-        />
-      );
-    });
-  })();
+  // Keep every route outside the cards and underneath their labels.
+  const edgeLayer = focusEdges.map((edge) => {
+    const from = layout.positions.get(edge.from);
+    const to = layout.positions.get(edge.to);
+    if (!from || !to) return null;
+    const live = executeSet.has(edge.from) && executeSet.has(edge.to);
+    const style = EDGE_STYLES[edge.kind] ?? EDGE_STYLES.requires;
+    return (
+      <path
+        key={edge.id}
+        data-edge={edge.id}
+        d={dependencyEdgePath(from, to)}
+        fill="none"
+        stroke={
+          edgesOnFocus
+            ? edge.kind === 'blocks'
+              ? 'var(--destructive)'
+              : 'var(--muted-foreground)'
+            : live
+              ? style.color
+              : style.dimColor
+        }
+        strokeWidth={style.width}
+        strokeDasharray={style.dash}
+        strokeLinecap="butt"
+        strokeLinejoin="round"
+        markerEnd={`url(#${edgeArrowId})`}
+        opacity={live ? 0.85 : edgesOnFocus ? 0.5 : 0.18}
+        className="pointer-events-stroke"
+      >
+        <title>
+          {`${meta[edge.from]?.name ?? edge.from} → ${meta[edge.to]?.name ?? edge.to}\n${edge.details.join('\n')}`}
+        </title>
+      </path>
+    );
+  });
 
   const handleNodeKeyDown = useCallback(
     (e: React.KeyboardEvent, stageId: string) => {
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
+        if (edgesOnFocus) setPinnedStage((cur) => (cur === stageId ? null : stageId));
         onStageClick?.(stageId);
       }
     },
-    [onStageClick],
+    [onStageClick, edgesOnFocus],
   );
 
   return (
@@ -278,34 +243,49 @@ export function WorkflowScopeGraph({
       <div className="overflow-x-auto">
         <svg
           viewBox={`0 0 ${layout.width} ${layout.height}`}
-          // Natural width as a floor: a narrow host scrolls instead of shrinking the labels.
-          style={{ minWidth: layout.width }}
-          className="w-full rounded border border-border bg-card/50 block"
+          // Keep nodes at their designed size; narrow hosts scroll without scaling the graph.
+          width={layout.width}
+          height={layout.height}
+          className="max-w-none rounded border border-border bg-card/50 block"
         >
+          <defs>
+            <marker
+              id={edgeArrowId}
+              viewBox="0 0 6 6"
+              refX={0}
+              refY={3}
+              markerWidth={EDGE_ARROW_LENGTH}
+              markerHeight={6}
+              markerUnits="userSpaceOnUse"
+              orient="auto"
+            >
+              <path d="M 0 0 L 6 3 L 0 6 Z" fill="context-stroke" />
+            </marker>
+          </defs>
           {layout.phaseColumns.map(({ phasePath, name: colName, x, colWidth }) => (
             <g key={phasePath}>
               <rect
                 x={x - 5}
-                y={18}
+                y={22}
                 width={colWidth + 10}
-                height={layout.height - 20}
+                height={layout.height - 24}
                 rx={6}
                 fill="var(--muted)"
                 opacity={0.3}
               />
               <text
                 x={x + colWidth / 2}
-                y={16}
+                y={20}
                 textAnchor="middle"
                 fill="var(--muted-foreground)"
-                className="text-[11px] font-medium"
+                className="text-sm font-semibold"
               >
                 {colName}
               </text>
             </g>
           ))}
 
-          {!edgesOnFocus && edgeLayer}
+          {edgeLayer}
 
           {compiled.graph.nodes.map((node) => {
             const pos = layout.positions.get(node.stageId);
@@ -319,16 +299,15 @@ export function WorkflowScopeGraph({
                 ? (colorByPath[pos.phasePath] ?? '#94a3b8')
                 : '#cbd5e1';
             const textFill = statusStyle ? statusStyle.textFill : inScope ? '#ffffff' : '#475569';
-            const nodeOpacity = statusStyle
-              ? statusEntry === 'SKIPPED'
-                ? 0.55
-                : 1
-              : inScope
-                ? 1
-                : 0.6;
+            const nodeOpacity = statusStyle ? (statusStyle.opacity ?? 1) : inScope ? 1 : 0.6;
             const stageInfo = meta[node.stageId];
             const displayNum = stageInfo?.number ?? '';
-            const displayName = truncateName(stageInfo?.name ?? node.stageId, 30);
+            const displayName = stageInfo?.name ?? node.stageId;
+            const repetitionWidth = node.forEach === 'unit-of-work' ? 58 : 92;
+            const badgeRight = NODE_W - (stageStatus ? 8 : 58);
+            const repetitionX = badgeRight - repetitionWidth;
+            const labelX = displayNum ? 34 : 16;
+            const labelRight = node.forEach ? repetitionX - 8 : badgeRight;
             return (
               <g
                 key={node.stageId}
@@ -373,7 +352,7 @@ export function WorkflowScopeGraph({
                   stroke={
                     focusStage === node.stageId ? 'var(--ring)' : (statusStyle?.stroke ?? 'none')
                   }
-                  strokeWidth={focusStage === node.stageId ? 2 : statusStyle?.stroke ? 1.5 : 0}
+                  strokeWidth={focusStage === node.stageId ? 2 : (statusStyle?.strokeWidth ?? 0)}
                   strokeDasharray={
                     focusStage === node.stageId ? undefined : (statusStyle?.strokeDash ?? undefined)
                   }
@@ -387,9 +366,17 @@ export function WorkflowScopeGraph({
                 >
                   {displayNum}
                 </text>
-                <text x={34} y={32} fill={textFill} className="text-[13px]">
-                  {displayName}
-                </text>
+                <foreignObject x={labelX} y={0} width={labelRight - labelX} height={NODE_H}>
+                  <div className="flex h-full items-center">
+                    <span
+                      className="truncate text-[13px]"
+                      style={{ color: textFill }}
+                      title={displayName}
+                    >
+                      {displayName}
+                    </span>
+                  </div>
+                </foreignObject>
                 {!stageStatus && (
                   <g
                     transform={`translate(${NODE_W - 50}, ${NODE_H / 2 - 9})`}
@@ -423,43 +410,40 @@ export function WorkflowScopeGraph({
                 )}
                 {node.forEach && (
                   <g
-                    transform="translate(8, 6)"
+                    transform={`translate(${repetitionX}, ${NODE_H / 2 - 8})`}
                     role="img"
                     aria-label={
                       node.forEach === 'unit-of-work'
-                        ? `Round${node.section ? ` ${node.section}` : ''} — runs once per unit of work`
+                        ? 'Per unit — runs once per unit of work'
                         : 'Unsupported repetition mode'
                     }
                   >
                     <title>
                       {node.forEach === 'unit-of-work'
-                        ? `Round${node.section ? ` ${node.section}` : ''} — runs once per unit of work`
+                        ? 'Per unit — runs once per unit of work'
                         : 'Unsupported repetition mode'}
                     </title>
                     <rect
-                      width={node.forEach === 'unit-of-work' ? 58 : 92}
+                      width={repetitionWidth}
                       height={16}
                       rx={8}
                       fill={node.forEach === 'unit-of-work' ? '#0f766e' : '#92400e'}
                       opacity={0.92}
                     />
                     <text
-                      x={node.forEach === 'unit-of-work' ? 29 : 46}
+                      x={repetitionWidth / 2}
                       y={12}
                       textAnchor="middle"
                       fill="#ffffff"
                       className="text-[11px] font-semibold"
                     >
-                      {node.forEach === 'unit-of-work'
-                        ? `Round${node.section ? ` ${node.section}` : ''}`
-                        : 'UNSUPPORTED'}
+                      {node.forEach === 'unit-of-work' ? 'Per unit' : 'UNSUPPORTED'}
                     </text>
                   </g>
                 )}
               </g>
             );
           })}
-          {edgesOnFocus && edgeLayer}
         </svg>
       </div>
 
@@ -468,6 +452,7 @@ export function WorkflowScopeGraph({
           {focusStage
             ? `Showing the ${focusEdges.length === 1 ? 'dependency' : 'dependencies'} of ${meta[focusStage]?.name ?? focusStage}${pinnedStage === focusStage ? ' · select it again to clear' : ''}`
             : 'Hover or select a stage to see its dependencies.'}
+          {' Arrows point to dependent stages.'}
         </p>
       )}
 
@@ -511,16 +496,16 @@ export function WorkflowScopeGraph({
             />
             Skipped in scope
           </li>
-          {hasBoltRounds && (
+          {hasPerUnitStages && (
             <li className="flex items-center gap-1">
               <span
                 aria-hidden="true"
                 className="inline-block rounded-full px-1.5 text-2xs font-semibold text-white"
                 style={{ background: '#0f766e' }}
               >
-                Round n
+                Per unit
               </span>
-              Round n — runs once per unit of work (one pass per unit, in parallel)
+              Runs once per unit of work
             </li>
           )}
           <li className="flex items-center gap-1">

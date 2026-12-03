@@ -25,6 +25,8 @@ const outputTimeFormatter = new Intl.DateTimeFormat(undefined, {
 interface ProgressEntry {
   row: IntentOutput;
   display: IntentOutputDisplay;
+  /** Latest lifecycle transition, while the transcript retains the original question. */
+  progressText?: string;
 }
 
 function formatOutputTime(timestamp: string): string {
@@ -207,6 +209,7 @@ function coalesceQuestionLifecycle(entries: ProgressEntry[]): ProgressEntry[] {
 
     result.push({
       row: entry.row,
+      progressText: statuses.at(-1),
       display: {
         ...entry.display,
         ...(statuses.length ? { summary: [...new Set(statuses)].join('; ') } : {}),
@@ -229,7 +232,9 @@ export function latestProgressLine(rows: IntentOutput[]): string | null {
   const entries = progressEntries(rows);
   const last = entries[entries.length - 1];
   if (!last) return null;
-  const body = cleanProgressText(last.display.title || last.display.summary || last.row.content)
+  const body = cleanProgressText(
+    last.progressText || last.display.title || last.display.summary || last.row.content,
+  )
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter(Boolean)

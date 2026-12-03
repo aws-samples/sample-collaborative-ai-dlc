@@ -142,6 +142,33 @@ describe('AgentOutputTranscript', () => {
 });
 
 describe('latestProgressLine', () => {
+  it('follows a question through parking, answering and resuming with no later visible output', () => {
+    const rows = [
+      row(
+        1,
+        'Running tool ask_question\n{"questions":[{"text":"Should the local E2E continue?"}]}',
+        {
+          type: 'question',
+          title: 'Asked a question',
+        },
+      ),
+      row(2, 'Question parked - stopping immediately.', {
+        type: 'message',
+        summary: 'Question parked - stopping immediately.',
+      }),
+      row(3, 'The human answered "Proceed".', {
+        type: 'message',
+        summary: 'The human answered "Proceed".',
+      }),
+      row(4, 'Resuming the stage now.', { type: 'message', summary: 'Resuming the stage now.' }),
+      row(5, 'stdout\n'),
+    ];
+    expect(latestProgressLine(rows.slice(0, 1))).toBe('Question: Should the local E2E continue?');
+    expect(latestProgressLine(rows.slice(0, 2))).toBe('Parked');
+    expect(latestProgressLine(rows.slice(0, 3))).toBe('Answered: Proceed');
+    expect(latestProgressLine(rows)).toBe('Resumed');
+  });
+
   it('returns the last readable progress line, never raw tool JSON', () => {
     const rows = [
       row(1, 'Running tool get_artifact with the param\n ... { "id": "intent-statement" }\n', {
