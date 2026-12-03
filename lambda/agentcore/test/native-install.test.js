@@ -135,9 +135,36 @@ const makeMethod = async (bare) => {
   git(bare, 'config', 'uploadpack.allowReachableSHA1InWant', 'true');
 };
 
+// Repositories without a release:
+//   plain     one commit on its default branch, which is not called main, a
+//             later one on another branch, and a tag that is no release.
+//   detached  the same, with a HEAD that names a commit and no branch.
+//   empty     no commit at all.
+const makeUnreleased = async (directory) => {
+  const work = await mkdtemp(path.join(fixtures, 'plain-'));
+  git(work, 'init', '--quiet', '--initial-branch=trunk');
+  const commit = async (version) => {
+    await writeFile(path.join(work, 'VERSION'), `${version}\n`);
+    await writeFile(path.join(work, 'build.sh'), BUILD);
+    git(work, 'add', '-A');
+    git(work, 'commit', '--quiet', '-m', version);
+    return git(work, 'rev-parse', 'HEAD');
+  };
+  commits.trunk = await commit('0.1.0-trunk');
+  git(work, 'tag', 'latest');
+  git(work, 'checkout', '--quiet', '-b', 'next');
+  commits.next = await commit('0.2.0-next');
+  git(work, 'checkout', '--quiet', 'trunk');
+  git(fixtures, 'clone', '--quiet', '--bare', work, path.join(directory, 'plain.git'));
+  git(fixtures, 'clone', '--quiet', '--bare', work, path.join(directory, 'detached.git'));
+  git(path.join(directory, 'detached.git'), 'update-ref', '--no-deref', 'HEAD', commits.next);
+  git(fixtures, 'init', '--quiet', '--bare', path.join(directory, 'empty.git'));
+};
+
 beforeAll(async () => {
   fixtures = await realpath(await mkdtemp(path.join(tmpdir(), 'native-install-fixtures-')));
   await makeMethod(path.join(fixtures, 'public', 'acme', 'method.git'));
+  await makeUnreleased(path.join(fixtures, 'public', 'acme'));
   git(
     fixtures,
     'clone',
@@ -450,12 +477,76 @@ describe('installMethodology', () => {
       return result.install?.sources[0] ?? result;
     };
 
+    // An adapter that picks the default of a source with `pick`, or names no
+    // way to pick one.
+    const picking = (repository, pick) => {
+      const adapter = fixtureAdapter({ repository, ref: '' });
+      return Object.assign(
+        (context, host) =>
+          adapter(context, {
+            ...host,
+            resolve: (source) => host.resolve(source, pick ? { defaultRef: pick } : {}),
+          }),
+        { build: adapter.build },
+      );
+    };
+
     it('that is empty means what the adapter picks from the tags and branches', async () => {
+      const offered = [];
+      const adapter = picking(publicUrl(), (refs) => {
+        offered.push(...refs);
+        return newestRelease(refs);
+      });
+      const { result } = await run(nativeMeta(), adapter);
       // The highest version, not the tag made last and not a preview.
-      expect(await resolvedBy('')).toMatchObject({
+      expect(result.install.sources[0]).toMatchObject({
         ref: 'refs/tags/v1.10.0',
         commit: commits['v1.10.0'],
       });
+      // Tags and branches are what it picks from, and nothing else the remote
+      // lists.
+      expect(offered).toEqual(expect.arrayContaining(['refs/tags/v1.10.0', 'refs/heads/main']));
+      expect(offered.filter((ref) => !/^refs\/(tags|heads)\//.test(ref))).toEqual([]);
+    });
+
+    it('that is empty means the default branch where the adapter finds nothing to pick', async () => {
+      // The branch the remote calls its default: not one called main, and not
+      // the branch with the newest commit.
+      const { result } = await run(nativeMeta(), picking(publicUrl('plain'), newestRelease));
+      expect(result.install).toMatchObject({
+        version: '0.1.0-trunk',
+        sources: [
+          { repository: publicUrl('plain'), ref: 'refs/heads/trunk', commit: commits.trunk },
+        ],
+      });
+    });
+
+    it('that is empty means the default branch for an adapter that names no way to pick', async () => {
+      const { result } = await run(nativeMeta(), picking(publicUrl(), null));
+      expect(result.install.sources[0]).toMatchObject({
+        ref: 'refs/heads/main',
+        commit: commits.main,
+      });
+    });
+
+    it('that is empty means HEAD of a remote that names no default branch', async () => {
+      const { result } = await run(nativeMeta(), picking(publicUrl('detached'), newestRelease));
+      expect(result.install).toMatchObject({
+        version: '0.2.0-next',
+        sources: [{ ref: 'HEAD', commit: commits.next }],
+      });
+    });
+
+    it('that is empty is refused for a repository without a commit', async () => {
+      const adapter = picking(publicUrl('empty'), newestRelease);
+      const { result, store } = await run(nativeMeta(), adapter);
+      expect(result).toEqual({
+        ok: false,
+        reason: INSTALL_REASONS.invalid,
+        detail: `${publicUrl('empty')}: no ref is named, and the repository has no default branch to take; name a tag, a branch or a commit`,
+      });
+      expect(adapter.build).not.toHaveBeenCalled();
+      expect(store.recordNativeInstall).not.toHaveBeenCalled();
     });
 
     it('that names an annotated tag gives the commit the tag stands for', async () => {
@@ -540,18 +631,6 @@ describe('installMethodology', () => {
       ).toBe(true);
       expect(adapter.build).not.toHaveBeenCalled();
       expect(await readdir(temporary)).toEqual([]);
-    });
-
-    it('that is empty is refused for a repository in which the adapter finds none', async () => {
-      const adapter = fixtureAdapter({ repository: publicUrl(), ref: '' });
-      const picky = Object.assign(
-        async (context, host) =>
-          adapter(context, { ...host, resolve: (source) => host.resolve(source, {}) }),
-        { build: adapter.build },
-      );
-      const { result } = await run(nativeMeta(), picky);
-      expect(result).toMatchObject({ ok: false, reason: INSTALL_REASONS.invalid });
-      expect(result.detail).toMatch(/name a tag, a branch or a commit/);
     });
   });
 
@@ -968,34 +1047,70 @@ describe('installMethodology', () => {
       );
     });
 
-    it('is asked also for a commit whose package is cached, and is not served once the broker refuses', async () => {
+    it('is asked for a commit once: the fetch, and nothing when its package is cached', async () => {
       const pinned = { ...source, ref: commits['v1.2.0'] };
-      await run(nativeMeta(), fixtureAdapter(pinned));
+      const first = recordingGit();
+      await run(nativeMeta(), fixtureAdapter(pinned), { git: first });
+      expect(first.verbs()).toEqual(['init', 'fetch', 'checkout']);
+      expect(remote.calls).toHaveLength(1);
       remote.calls.length = 0;
 
       const recorded = recordingGit();
       const adapter = fixtureAdapter(pinned);
       const { result } = await run(nativeMeta(), adapter, { git: recorded });
       expect(result.install.sources[0]).toMatchObject({ ref: null, commit: commits['v1.2.0'] });
-      // One question with the credential, which shows that the space may still
-      // read the repository. Nothing is fetched or built.
-      expect(recorded.verbs()).toEqual(['ls-remote']);
-      expect(remote.calls).toHaveLength(1);
+      expect(recorded.launches).toEqual([]);
+      expect(remote.calls).toEqual([]);
       expect(adapter.build).not.toHaveBeenCalled();
+    });
 
-      remote.refuse = 'SOURCE_CONTROL_NOT_READY';
-      const refused = fixtureAdapter(pinned);
-      const { result: denied, store } = await run(nativeMeta(), refused);
-      expect(denied).toEqual({
+    describe('of a space that lost its connection', () => {
+      const denied = {
         ok: false,
         reason: INSTALL_REASONS.unreachable,
         detail:
           'acme/method: the space has no connection that may read it (SOURCE_CONTROL_NOT_READY)',
+      };
+      beforeEach(async () => {
+        await run(nativeMeta(), fixtureAdapter({ ...source, ref: commits['v1.2.0'] }));
+        remote.calls.length = 0;
+        remote.refuse = 'SOURCE_CONTROL_NOT_READY';
       });
-      // Nothing of the cached package reached the workspace this time.
-      expect(refused.seen.package).toBeUndefined();
-      expect(refused.seen.installed).toBeUndefined();
-      expect(store.recordNativeInstall).not.toHaveBeenCalled();
+
+      it('still installs a commit whose package is in the cache of the space', async () => {
+        const recorded = recordingGit();
+        const adapter = fixtureAdapter({ ...source, ref: commits['v1.2.0'] });
+        const { result, store } = await run(nativeMeta(), adapter, { git: recorded });
+        expect(result.install).toMatchObject({
+          version: '1.2.0',
+          sources: [
+            { provider: 'github', repository: 'acme/method', ref: null, commit: commits['v1.2.0'] },
+          ],
+        });
+        expect(store.recordNativeInstall).toHaveBeenCalledOnce();
+        // The provider is not asked, with a credential or without one.
+        expect(recorded.launches).toEqual([]);
+        expect(remote.calls).toEqual([]);
+      });
+
+      it('does not install a commit the cache does not hold', async () => {
+        const adapter = fixtureAdapter({ ...source, ref: commits['v1.0.0'] });
+        const { result, store } = await run(nativeMeta(), adapter);
+        expect(result).toEqual(denied);
+        expect(adapter.seen.package).toBeUndefined();
+        expect(store.recordNativeInstall).not.toHaveBeenCalled();
+      });
+
+      it('does not install by a tag or a branch, also one whose commit is cached', async () => {
+        // A name is asked for at every install, because it may have moved.
+        const adapter = fixtureAdapter(source);
+        const { result, store } = await run(nativeMeta(), adapter);
+        expect(result).toEqual(denied);
+        // Nothing of the cached package reached the workspace.
+        expect(adapter.seen.package).toBeUndefined();
+        expect(adapter.seen.installed).toBeUndefined();
+        expect(store.recordNativeInstall).not.toHaveBeenCalled();
+      });
     });
 
     it('is not fetched without a credential when the broker refuses', async () => {

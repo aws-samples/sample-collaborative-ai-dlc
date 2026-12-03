@@ -33,7 +33,8 @@ const HARNESS_DIRECTORY = '.claude';
 const STABLE_RELEASE = /^refs\/tags\/v(\d+)\.(\d+)\.(\d+)$/;
 
 // The ref of a source that names none: its newest stable release, which is the
-// tag with the highest version and not the one made last.
+// tag with the highest version and not the one made last. For a repository
+// without a stable release the host takes the default branch.
 export const newestStableRelease = (refs) => {
   let newest = null;
   for (const ref of refs) {

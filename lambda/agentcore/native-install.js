@@ -153,6 +153,17 @@ const listedRefs = (output) => {
   return refs;
 };
 
+const TAG_OR_BRANCH = /^refs\/(?:tags|heads)\//;
+
+// The branch a remote calls its default: the one its HEAD points to, which
+// `ls-remote --symref` says in a line of its own. A remote that does not say
+// which branch that is still lists HEAD itself.
+const defaultBranchOf = (output, refs) => {
+  const branch = /^ref: (\S+)\tHEAD$/m.exec(output)?.[1];
+  if (branch && refs.has(branch)) return branch;
+  return refs.has('HEAD') ? 'HEAD' : null;
+};
+
 // The sandbox of one process of the install. The policy of the invocation
 // stays, with one change: of all the paths it lets a process write, the
 // process gets none, and the one directory made for it instead. The launcher
@@ -291,39 +302,44 @@ const createHost = ({
       resolved.add(answer);
       return answer;
     };
-    // A full object id names a commit. Whether the remote has it shows when it
-    // is fetched; a commit that is in the cache is not fetched again.
-    const commit = GIT_OBJECT_ID.test(source.ref) ? source.ref : null;
-    if (commit && !source.provider) return keep({ ...identity, ref: null, commit });
+    // A full object id names a commit, and no remote is asked for it. Whether
+    // the remote gives it shows when it is fetched. A commit whose package is
+    // in the cache is not fetched again, so the space installs what it has
+    // fetched before, also from a repository it can no longer read (D120).
+    if (GIT_OBJECT_ID.test(source.ref)) {
+      return keep({ ...identity, ref: null, commit: source.ref });
+    }
 
     const { directory, remote } = await sourceDirectory();
     try {
       // A pattern is held against the end of a ref's name, and the commit of
-      // an annotated tag is listed under a name of its own.
-      const patterns = commit
-        ? ['HEAD']
-        : source.ref
-          ? [source.ref, `${source.ref}^{}`]
-          : ['refs/tags/*', 'refs/heads/*'];
-      const listed = await remote(source, ['ls-remote', urlOf(source), ...patterns]);
+      // an annotated tag is listed under a name of its own. Without a ref the
+      // remote lists what a default is picked from: its tags, its branches,
+      // and which branch is its default.
+      const listed = await remote(
+        source,
+        source.ref
+          ? ['ls-remote', urlOf(source), source.ref, `${source.ref}^{}`]
+          : ['ls-remote', '--symref', urlOf(source), 'HEAD', 'refs/tags/*', 'refs/heads/*'],
+      );
       if (listed.code !== 0) throw unreachable(source, listed);
-      // A repository of a provider is asked also for a commit, whose package
-      // may be in the cache: the answer shows that the space may still read it.
-      if (commit) return keep({ ...identity, ref: null, commit });
       const refs = listedRefs(listed.stdout);
       // A named ref means what Git takes it for: the ref of exactly that name,
-      // then a tag, then a branch.
+      // then a tag, then a branch. Without a ref it is what the methodology
+      // picks from the tags and branches, and the default branch where it
+      // picks none.
       const name = source.ref
         ? [source.ref, `refs/tags/${source.ref}`, `refs/heads/${source.ref}`].find((candidate) =>
             refs.has(candidate),
           )
-        : defaultRef?.([...refs.keys()]);
+        : (defaultRef?.([...refs.keys()].filter((ref) => TAG_OR_BRANCH.test(ref))) ??
+          defaultBranchOf(listed.stdout, refs));
       if (!name || !refs.has(name)) {
         throw refusal(
           INSTALL_REASONS.invalid,
           source.ref
             ? `${source.repository} has no tag, branch or ref '${source.ref}'; a commit is named by its full id`
-            : `${source.repository}: no ref is named, and the repository has none that is taken without one; name a tag, a branch or a commit`,
+            : `${source.repository}: no ref is named, and the repository has no default branch to take; name a tag, a branch or a commit`,
         );
       }
       return keep({ ...identity, ref: name, commit: refs.get(name) });

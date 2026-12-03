@@ -18,7 +18,8 @@
 //   - without `provider`, `repository` is a public HTTPS URL, cloned
 //     anonymously;
 //   - `ref` is a tag, a branch or a commit. Empty means the newest stable
-//     release tag of that repository.
+//     release tag of that repository, and its default branch where it has
+//     none.
 //
 // The setting is one such reference for AI-DLC itself, whose `repository` may
 // be left out (upstream AI-DLC), plus `plugins`, a list of references in the
