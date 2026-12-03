@@ -1004,6 +1004,40 @@ Example: `lambda_vpc_scope = "public-egress"`. Allowlist every NAT address print
 
 `false` creates no VPC Block Public Access exclusions. `true` creates bidirectional exclusions for the two private subnets used by the Yjs origin and egress-only exclusions for the public NAT subnets. For example, use `vpc_block_public_access_exclusion = true` when account-level Block Public Access prevents CloudFront from reaching the internal Yjs ALB or prevents NAT egress. The account must allow exclusions; this setting does not override an organization policy. Subnet routing and security groups still apply. See [troubleshooting](#troubleshooting) for recovery after a failed VPC Origin create.
 
+#### Deploy into an existing VPC
+
+By default the platform creates its own VPC, with public and private subnets, an internet gateway, NAT gateways and route tables. To deploy into a VPC you already manage instead, for example one provisioned by an account vending process whose policies deny creating VPCs or gateways, set:
+
+```hcl
+# terraform/environments/dev.tfvars
+existing_vpc_id             = "vpc-0123456789abcdef0"
+existing_private_subnet_ids = ["subnet-0123456789abcdef0", "subnet-0123456789abcdef1"]
+
+# Only if the VPC already has S3 and DynamoDB gateway endpoints on these
+# subnets' route tables; a second one on the same route table fails.
+enable_vpc_gateway_endpoints = false
+```
+
+The platform then creates no VPC, subnets, gateways or route tables. It creates its security groups in the given VPC and places Neptune, the Yjs service and its internal load balancer, and VPC-attached Lambdas in the given private subnets. The AgentCore runtime uses up to two of them in AgentCore-supported Availability Zones instead of carving subnets of its own (`agentcore_supported_az_ids` overrides the supported list).
+
+The VPC must have an internet gateway attached. CloudFront serves the Yjs service through a [VPC origin](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-vpc-origins.html#vpc-origin-prerequisites), which requires one to mark the VPC as able to receive internet traffic. Nothing routes through it, so the private subnets' route tables need no route to it. Planning fails if no internet gateway is attached to the VPC (the lookup reports `no matching EC2 Internet Gateway found`).
+
+The private subnets must:
+
+- be in at least two Availability Zones, with at least one in an [AgentCore-supported Availability Zone](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/agentcore-vpc.html);
+- each have an explicit route table association, with a route to the internet through a NAT gateway or equivalent, so the platform can reach AWS APIs, model providers and your Git and tracker providers;
+- have room for the ENIs of the VPC-attached Lambdas, the Yjs tasks and the AgentCore runtime.
+
+Planning fails if any of the subnets is not in `existing_vpc_id`, or if together they cover fewer than two Availability Zones.
+
+The subnets can be in the VPC's primary IPv4 CIDR or any associated secondary one: Neptune's security group admits all of the VPC's associated CIDRs.
+
+The deployment summary's NAT addresses (`nat_egress_public_ips`) are the public IPs of the NAT gateways that the given private subnets' default routes (`0.0.0.0/0`) point to, not of every NAT gateway in the VPC: each gateway's primary and secondary Elastic IPs, or a regional NAT gateway's addresses. A private NAT gateway contributes none. When the default route is not a NAT gateway in this VPC, for example a Transit Gateway to a central egress VPC, `nat_egress_public_ips` is empty and the allowlists must use the egress VPC's addresses instead. With `vpc_block_public_access_exclusion = true`, exclusions are created for the given private subnets only; exclusions for the subnets holding the VPC's NAT gateways are the VPC owner's to manage.
+
+`enable_vpc_flow_logs` creates no flow log on an existing VPC; capturing its traffic is left to the VPC's owner.
+
+Moving an existing deployment from its own VPC to an existing VPC replaces every VPC-attached resource, including the Neptune cluster. Plan it as a new deployment with a data migration, not an in-place change.
+
 #### `cors_allow_localhost`
 
 **Type:** bool. **Default:** `true`.
@@ -1041,7 +1075,7 @@ enable_vpc_flow_logs = true
 
 For a managed installation, add it to the environment `.tfvars` file and deploy it with `update --reapply`, as described in [Change settings on a managed installation](#change-settings-on-a-managed-installation).
 
-The log group keeps records for 7 days (30 in `prod`). CloudWatch Logs bills the ingestion per GB and the stored records until they expire, and the volume grows with the number of flows: a lightly used test deployment produced about 0.08 GB per day, and busier deployments produce more. Review [CloudWatch pricing](https://aws.amazon.com/cloudwatch/pricing/) (vended logs) before enabling it. Leave it disabled when the account already collects flow logs centrally. Setting it back to `false` removes the flow log, its delivery role and its log group, including the records already delivered.
+The log group keeps records for 7 days (30 in `prod`). CloudWatch Logs bills the ingestion per GB and the stored records until they expire, and the volume grows with the number of flows: a lightly used test deployment produced about 0.08 GB per day, and busier deployments produce more. Review [CloudWatch pricing](https://aws.amazon.com/cloudwatch/pricing/) (vended logs) before enabling it. Leave it disabled when the account already collects flow logs centrally. It applies only to a VPC the platform creates: with [`existing_vpc_id`](#deploy-into-an-existing-vpc) no flow log is created, since the VPC's owner may already capture its traffic. Setting it back to `false` removes the flow log, its delivery role and its log group, including the records already delivered.
 
 #### `powertools_log_level`
 

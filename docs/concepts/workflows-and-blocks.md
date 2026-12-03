@@ -69,6 +69,10 @@ Every stage carries three independent safety nets:
    In a unit lane the reviewer judges the lane only on what its author may change. A finding whose required action is a change to another unit or a shared contract goes in a separate `crossUnitFindings` field of `submit_review`, naming the owner of each. These are recorded on the review and on the timeline (`v2.review.cross_unit`) for the human, and are not counted towards the verdict or sent to the author in a repair round. They are shown in full, newest first, in an advisory "Findings for other units" section of the stage details, which is where a lane without a validation gate is read, and of the stage review when the stage has a gate (open by default, even when the verdict is READY). The timeline entry is an attention item carrying a bounded excerpt that expands to the complete report. Reviews outside a lane have no such field.
 3. **Human validation** — an approval gate, required by default on every non-init stage. The run parks at zero compute until a human answers.
 
+Reviewer criteria follow the intent's resolved scope, including custom grids and recorded stage skips. Inputs whose producers are skipped are listed separately as not produced in this scope. Their absence may be recorded as an informational finding, but does not count toward READY / NOT-READY or require a repair round. Missing inputs from producers that execute and defects in required stage outputs still count toward the verdict.
+
+When user-story or unit planning is skipped, the corresponding requirement-to-story or story-to-unit coverage checks are not applicable. A stage running without units because unit planning was skipped does not require unit-scoped `traceability.json` evidence edges. The reviewer checks the in-scope requirement IDs cited in the plan and summary against the produced artifacts, code, and tests; missing or incorrect implementation remains a defect.
+
 Sensors receive explicit changed-file provenance. Known changes are normalized to
 workspace-relative paths once at the Git boundary, including both endpoints of a
 rename. Git paths are repository-relative even when they start with the checkout
