@@ -1546,6 +1546,66 @@ describe('POST /projects/{id}/intents', () => {
     expect(JSON.parse(res.body).branch).toBe('custom/my-branch');
   });
 
+  it.each([
+    ['an option-shaped name', { branch: '--detach' }],
+    ['a short option', { branch: '-f' }],
+    ['an option with a value', { branch: '--pathspec-from-file=/dev/./null' }],
+    ['revision syntax', { branch: 'main@{upstream}' }],
+    ['a range', { branch: 'main..dev' }],
+    ['HEAD', { branch: 'HEAD' }],
+    ['a full ref spelling', { branch: 'refs/heads/main' }],
+    ['a unit-lane separator', { branch: 'feature--s1-unit-auth' }],
+    ['a trailing separator', { branch: 'feature-' }],
+    ['a trailing dot', { branch: 'feature.' }],
+    ['a hash outside the charset', { branch: 'feature/#42' }],
+    ['a plus outside the charset', { branch: 'fix+1' }],
+    ['a lock suffix', { branch: 'feature.lock' }],
+    ['a leading slash', { branch: '/feature' }],
+    ['an empty path component', { branch: 'team//feature' }],
+    ['a leading dot', { branch: '.feature' }],
+    ['a component with a leading dot', { branch: 'team/.feature' }],
+    ['a component with a lock suffix', { branch: 'team/feature.lock/x' }],
+    ['whitespace', { branch: 'my branch' }],
+    ['a non-ASCII name', { branch: 'feature/ação' }],
+    ['an over-long name', { branch: `b${'x'.repeat(200)}` }],
+    ['a non-string', { branch: 42 }],
+    ['an option-shaped base', { baseBranch: '--detach' }],
+    ['a non-string base', { baseBranch: ['main'] }],
+    ['an option-shaped per-repo base', { baseBranches: { 'owner/repo': '-f' } }],
+    ['revision syntax as per-repo base', { baseBranches: { 'owner/repo': 'main@{1}' } }],
+    ['a range as base', { baseBranch: 'main..dev' }],
+    ['an ancestry suffix as base', { baseBranch: 'main~1' }],
+    ['whitespace in a per-repo base', { baseBranches: { 'owner/repo': 'my base' } }],
+    ['an empty component in a per-repo base', { baseBranches: { 'owner/repo': 'team//x' } }],
+    ['a lock suffix in a per-repo base', { baseBranches: { 'owner/repo': 'x.lock' } }],
+    ['HEAD as per-repo base', { baseBranches: { 'owner/repo': 'HEAD' } }],
+    ['@ alone as base', { baseBranch: '@' }],
+    ['a trailing dot in a base', { baseBranch: 'release.' }],
+    ['a newline in a base', { baseBranch: 'main\nx' }],
+    ['a non-ASCII space in a base', { baseBranch: 'main\u00a0x' }],
+    ['a caret in a per-repo base', { baseBranches: { 'owner/repo': 'a^b' } }],
+    ['a colon in a per-repo base', { baseBranches: { 'owner/repo': 'a:b' } }],
+    ['a question mark in a per-repo base', { baseBranches: { 'owner/repo': 'a?b' } }],
+    ['an asterisk in a per-repo base', { baseBranches: { 'owner/repo': 'a*b' } }],
+    ['a bracket in a per-repo base', { baseBranches: { 'owner/repo': 'a[b' } }],
+    ['a backslash in a per-repo base', { baseBranches: { 'owner/repo': 'a\\b' } }],
+  ])('rejects %s before writing the intent', async (_label, override) => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const res = await createIntent(sub, projectId, {
+      title: 'Whatever',
+      prompt: 'Build X',
+      scope: 'feature',
+      ...override,
+    });
+    expect(res.statusCode).toBe(400);
+    expect(JSON.parse(res.body).error).toMatch(/not a valid branch name/);
+    const written = [...procStore.values()].filter(
+      (row) => row?.sk === 'META' && row.projectId === projectId,
+    );
+    expect(written).toHaveLength(0);
+  });
+
   it('defaults baseBranch/baseBranches to null (never hardcodes "main") when the caller omits them', async () => {
     const sub = `u-${randomUUID()}`;
     const projectId = await seedV2Project(sub);
@@ -1604,6 +1664,27 @@ describe('POST /projects/{id}/intents', () => {
     const intent = JSON.parse(res.body);
     expect(intent.baseBranches).toEqual({ 'owner/repo': 'develop', 'owner/web': 'release' });
   });
+
+  // The New Intent picker lists the code host's branches, so a base git
+  // accepts must be accepted even outside the working-branch charset.
+  it.each(['feature/#42-login', 'release+1.2', 'user@feature', 'feat/ação'])(
+    'accepts the git-valid base %s',
+    async (base) => {
+      const sub = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(sub);
+      const res = await createIntent(sub, projectId, {
+        title: 'Whatever',
+        prompt: 'Build X',
+        scope: 'feature',
+        baseBranch: base,
+        baseBranches: { 'owner/repo': base },
+      });
+      expect(res.statusCode).toBe(201);
+      const intent = JSON.parse(res.body);
+      expect(intent.baseBranch).toBe(base);
+      expect(intent.baseBranches).toEqual({ 'owner/repo': base });
+    },
+  );
 
   it('honors the legacy single baseBranch alongside a partial baseBranches override', async () => {
     const sub = `u-${randomUUID()}`;
@@ -4042,6 +4123,9 @@ describe('POST /recompose — in-flight reshape', () => {
       status,
       agentCli: 'kiro',
       credentialBinding: { provider: 'kiro', source: 'platform' },
+      // Dropping a required stage needs the run's stage-skipping snapshot; the
+      // tests of the disabled policy override it.
+      stageSkipping: 'enabled',
       ...metaOver,
     });
     for (const row of rows) {
@@ -4084,6 +4168,52 @@ describe('POST /recompose — in-flight reshape', () => {
     );
     expect(procStore.get(key)).toEqual(before);
     expect(orchestratorInvokes()).toHaveLength(0);
+  });
+
+  describe('stage skipping policy', () => {
+    const park = async (metaOver) => {
+      const sub = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(sub);
+      seedRecomposeFixtures();
+      const intent = await seedRun(sub, projectId, {
+        rows: [{ stageInstanceId: 'si-analyze', stageId: 'analyze', state: 'SUCCEEDED' }],
+        metaOver,
+      });
+      return { sub, projectId, intent };
+    };
+    const dropBuild = { analyze: 'EXECUTE', optional: 'EXECUTE', build: 'SKIP' };
+
+    it.each([
+      ['disabled', { stageSkipping: 'disabled' }],
+      ['not recorded (a run created before the setting)', { stageSkipping: undefined }],
+    ])('refuses to drop a required stage when stage skipping is %s', async (_label, metaOver) => {
+      const { sub, projectId, intent } = await park(metaOver);
+      const key = keyOf(`EXEC#${intent.id}`, 'META');
+      const before = structuredClone(procStore.get(key));
+      const res = await recomposeReq(sub, projectId, intent.id, { composedGrid: dropBuild });
+      expect(res.statusCode).toBe(400);
+      const body = JSON.parse(res.body);
+      expect(body.code).toBe('stage_skipping_disabled');
+      expect(body.error).toMatch(/build/);
+      expect(procStore.get(key)).toEqual(before);
+      expect(archiveArtifactsSpy).not.toHaveBeenCalled();
+      expect(orchestratorInvokes()).toHaveLength(0);
+    });
+
+    it('still lets a disabled run reshape without dropping a required stage', async () => {
+      const { sub, projectId, intent } = await park({ stageSkipping: 'disabled' });
+      const res = await recomposeReq(sub, projectId, intent.id, {
+        composedGrid: { analyze: 'EXECUTE', optional: 'SKIP', build: 'EXECUTE' },
+      });
+      expect(res.statusCode).toBe(202);
+    });
+
+    it('lets a run with stage skipping enabled drop a required stage', async () => {
+      const { sub, projectId, intent } = await park({ stageSkipping: 'enabled' });
+      expect(
+        (await recomposeReq(sub, projectId, intent.id, { composedGrid: dropBuild })).statusCode,
+      ).toBe(202);
+    });
   });
 
   describe('edit lock', () => {
@@ -4542,6 +4672,98 @@ describe('POST /recompose — in-flight reshape', () => {
     } finally {
       delete process.env.AGENTCORE_RUNTIME_ARN;
     }
+  });
+
+  describe('in-flight compose frozen grid', () => {
+    const inflightCompose = async ({ rows, metaOver }) => {
+      const sub = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(sub);
+      seedRecomposeFixtures();
+      const intent = await seedRun(sub, projectId, { rows, metaOver });
+      const res = await handler({
+        httpMethod: 'POST',
+        path: `/projects/${projectId}/intents/${intent.id}/compose`,
+        pathParameters: { projectId, intentId: intent.id },
+        body: JSON.stringify({ mode: 'inflight' }),
+        ...claims(sub),
+      });
+      const calls = agentcoreMock.commandCalls(InvokeAgentRuntimeCommand);
+      const payload = calls.length
+        ? JSON.parse(Buffer.from(calls[0].args[0].input.payload).toString())
+        : null;
+      return { res, payload, intent };
+    };
+    const analyzeRan = { stageInstanceId: 'si-analyze', stageId: 'analyze', state: 'SUCCEEDED' };
+
+    beforeEach(() => {
+      process.env.AGENTCORE_RUNTIME_ARN = 'arn:aws:bedrock-agentcore:eu:1:runtime/x';
+      agentcoreMock.on(InvokeAgentRuntimeCommand).resolves({
+        response: { transformToString: async () => JSON.stringify({ ok: true }) },
+      });
+    });
+    afterEach(() => {
+      delete process.env.AGENTCORE_RUNTIME_ARN;
+    });
+
+    it('leaves a stage whose row has not run yet free to flip', async () => {
+      // A reset leaves a PENDING row behind; POST /recompose lets the grid
+      // drop that stage, so the composer must not see it pinned SKIP.
+      const { res, payload } = await inflightCompose({
+        rows: [
+          analyzeRan,
+          { stageInstanceId: 'si-optional', stageId: 'optional', state: 'PENDING' },
+        ],
+      });
+      expect(res.statusCode).toBe(202);
+      expect(payload.frozenGrid).toEqual({ analyze: 'EXECUTE' });
+      expect(payload.progressContext).toContain('optional: PENDING');
+    });
+
+    it.each([
+      ['has no row yet', []],
+      [
+        'has a PENDING row (a reset)',
+        [{ stageInstanceId: 'si-build', stageId: 'build', state: 'PENDING' }],
+      ],
+    ])(
+      'pins a pending required stage that %s when stage skipping is off',
+      async (_label, buildRows) => {
+        const { res, payload } = await inflightCompose({
+          rows: [analyzeRan, ...buildRows],
+          metaOver: { stageSkipping: 'disabled' },
+        });
+        expect(res.statusCode).toBe(202);
+        // build is required: pinned. optional is CONDITIONAL: left to the
+        // composer, as POST /recompose allows dropping it.
+        expect(payload.frozenGrid).toEqual({ analyze: 'EXECUTE', build: 'EXECUTE' });
+        expect(payload.progressContext).toContain('build: required, keep EXECUTE');
+        expect(payload.progressContext).toContain('Stage skipping is off for this intent');
+      },
+    );
+
+    it('does not pin required stages when stage skipping is enabled', async () => {
+      const { res, payload } = await inflightCompose({
+        rows: [analyzeRan],
+        metaOver: { stageSkipping: 'enabled' },
+      });
+      expect(res.statusCode).toBe(202);
+      expect(payload.frozenGrid).toEqual({ analyze: 'EXECUTE' });
+      expect(payload.progressContext).not.toContain('required');
+    });
+
+    it('answers 409 without composing when the plan cannot be resolved', async () => {
+      const { res, payload, intent } = await inflightCompose({
+        rows: [analyzeRan],
+        metaOver: { stageSkipping: 'disabled', workflowVersion: 999 },
+      });
+      expect(res.statusCode).toBe(409);
+      expect(JSON.parse(res.body).error).toBe('Execution plan cannot be resolved');
+      expect(payload).toBeNull();
+      const composes = [...procStore.keys()].filter(
+        (k) => k.includes(`EXEC#${intent.id}`) && k.includes('COMPOSE#'),
+      );
+      expect(composes).toEqual([]);
+    });
   });
 
   it('in-flight compose refuses a DRAFT and an autonomous run', async () => {

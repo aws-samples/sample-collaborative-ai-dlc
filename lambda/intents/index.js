@@ -2,6 +2,7 @@ import { readSpaceStageRoleEnforcement } from '../shared/stage-role-enforcement.
 import { spacePermissions, VIEWER_DENIED } from '../shared/space-permissions.js';
 import { reconcileYjsDeletion } from '../shared/yjs-revocation.js';
 import { validateSparseCheckout } from '../shared/sparse-checkout.js';
+import { GIT_REF_PATTERN } from '../shared/repo-validation.js';
 import { mergedUnitPrDelivered } from '../shared/unit-pr-delivery.js';
 import gremlin from 'gremlin';
 import { PartitionStrategy } from 'gremlin/lib/process/traversal-strategy.js';
@@ -112,7 +113,11 @@ import {
 } from '../shared/stage-responsibilities.js';
 import { mayActOnStages } from '../shared/intent-stage-permissions.js';
 import { createIntentMethodologyLoader } from '../shared/intent-methodology.js';
-import { effectiveStageSkipping, normalizeSkipStageIds } from '../shared/stage-skip.js';
+import {
+  effectiveStageSkipping,
+  normalizeSkipStageIds,
+  stageSkipBlockReason,
+} from '../shared/stage-skip.js';
 import {
   NATIVE_ENGINE,
   isNativeExecution,
@@ -641,9 +646,58 @@ const validateBaseBranches = (input, repos) => {
     if (typeof branchName !== 'string' || !branchName.trim()) {
       return { error: `baseBranches.${repoUrl} must be a non-empty branch name` };
     }
+    if (!isGitBranchName(branchName.trim())) {
+      return { error: `baseBranches.${repoUrl} is not a valid branch name` };
+    }
     out[repoUrl] = branchName.trim();
   }
   return { value: Object.keys(out).length ? out : null };
+};
+
+// A name `git check-ref-format --branch` accepts, capped at 200 characters.
+// Base branches come from the code host's branch list, so any name git allows
+// must pass (`feature/#42`, `release+1.2`, non-ASCII); what git refuses is
+// also what would reach it as an option or revision: a leading `-`, `..`,
+// `@{`, whitespace, control characters and `~^:?*[\`, plus the path rules
+// (no empty component, no component that starts with `.` or ends with
+// `.lock`, no trailing `.`). Stricter than git only for `@` alone (read as
+// HEAD) and non-ASCII whitespace.
+const isGitBranchName = (value) =>
+  typeof value === 'string' &&
+  value.length > 0 &&
+  value.length <= 200 &&
+  value !== '@' &&
+  value !== 'HEAD' &&
+  !value.startsWith('-') &&
+  !value.includes('..') &&
+  !value.includes('@{') &&
+  !/[\p{Cc}\s~^:?*[\\]/u.test(value) &&
+  !value.endsWith('.') &&
+  value.split('/').every((part) => part !== '' && !part.startsWith('.') && !part.endsWith('.lock'));
+
+// A caller-chosen working branch is also pushed and used as the prefix of the
+// unit-lane branches `<branch>--s<k>-unit-<slug>`, so it is held to a plain
+// charset (`[A-Za-z0-9._/-]`), no `refs/` spelling, and no `--` or trailing
+// `-`, which would collide with those lane branches.
+const isSafeIntentBranch = (value) =>
+  isGitBranchName(value) &&
+  GIT_REF_PATTERN.test(value) &&
+  !value.startsWith('refs/') &&
+  !value.includes('--') &&
+  !value.endsWith('-');
+
+// The 400 body for a create request whose working branch or single base
+// branch is not usable, or null. The create path calls it before anything is
+// written; per-repository bases are checked by
+// validateBaseBranches.
+const newIntentBranchError = (data) => {
+  if (data.baseBranch && !isGitBranchName(data.baseBranch)) {
+    return { error: 'baseBranch is not a valid branch name' };
+  }
+  if (data.branch && !isSafeIntentBranch(data.branch)) {
+    return { error: 'branch is not a valid branch name' };
+  }
+  return null;
 };
 
 const getConnection = async () => {
@@ -4569,8 +4623,37 @@ const handleComposeIntent = async ({ event, body, projectId, intentId, sub, resp
       const ran = ['SUCCEEDED', 'RUNNING', 'WAITING_FOR_HUMAN', 'FAILED'].some((s) =>
         states.has(s),
       );
-      frozenGrid[stageId] = ran ? 'EXECUTE' : 'SKIP';
+      // Frozen = what POST /recompose refuses to change: a stage that ran, or
+      // one skipped earlier. A row that is only PENDING or QUEUED (a reset,
+      // a fan-out) has not happened yet and stays the composer's to flip.
+      if (ran) frozenGrid[stageId] = 'EXECUTE';
+      else if (states.has('SKIPPED')) frozenGrid[stageId] = 'SKIP';
       lines.push(`- ${stageId}: ${[...states].join('/')}`);
+    }
+    // With stage skipping off, POST /recompose refuses a grid that drops a
+    // required stage of the current plan (stageSkipBlockReason): pin those as
+    // EXECUTE too, so the composer is told and a proposal dropping one fails
+    // in the compose job (pinFrozenStages), not at Apply.
+    if (meta.stageSkipping !== 'enabled') {
+      const currentPlan = await intentMethodology.loadPlan(meta);
+      if (!currentPlan.valid || !currentPlan.plan) {
+        return response(409, {
+          error: 'Execution plan cannot be resolved',
+          errors: currentPlan.errors,
+        });
+      }
+      const pinned = currentPlan.plan.stages.filter(
+        (stage) => !frozenGrid[stage.stageId] && stageSkipBlockReason(stage) !== null,
+      );
+      if (pinned.length > 0) {
+        lines.push(
+          'Stage skipping is off for this intent: every stage marked "required" below must stay EXECUTE.',
+        );
+      }
+      for (const stage of pinned) {
+        frozenGrid[stage.stageId] = 'EXECUTE';
+        lines.push(`- ${stage.stageId}: required, keep EXECUTE`);
+      }
     }
     progressContext = lines.length ? lines.join('\n') : '(no stage has run yet)';
   }
@@ -6546,6 +6629,21 @@ const handleRecomposeIntent = async ({ event, body, projectId, intentId, g, resp
     ...[...currentPlanIds].filter((id) => !newPlanIds.has(id)),
     ...[...newPlanIds].filter((id) => !currentPlanIds.has(id)),
   ];
+  // Mid-run stage skipping is the run's snapshotted policy (shared/stage-skip.js):
+  // with it off, the grid may not drop a stage the methodology requires. A run
+  // without the snapshot (created before the setting) counts as off, like the
+  // other skip routes.
+  if (meta.stageSkipping !== 'enabled') {
+    const dropped = currentPlanResult.plan.stages.filter(
+      (stage) => !newPlanIds.has(stage.stageId) && stageSkipBlockReason(stage) !== null,
+    );
+    if (dropped.length > 0) {
+      return response(400, {
+        error: `Stage skipping is disabled for this intent — required stages cannot be skipped: ${dropped.map((stage) => stage.stageId).join(', ')}`,
+        code: 'stage_skipping_disabled',
+      });
+    }
+  }
   if (role !== 'owner' && (await enforceStageRoles(projectId)))
     await requireRestartStageDecisions({
       event,
@@ -7981,6 +8079,8 @@ const handleCreateIntent = async ({ event, body, projectId, sub, g, response, ro
   if (baseBranchesError) {
     return response(400, { error: baseBranchesError });
   }
+  const branchError = newIntentBranchError(data);
+  if (branchError) return response(400, branchError);
   const { value: sparseCheckout, error: sparseCheckoutError } = validateSparseCheckout(
     data.sparseCheckout,
     cfg.repos,
