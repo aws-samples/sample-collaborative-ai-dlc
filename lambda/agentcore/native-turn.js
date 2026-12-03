@@ -223,6 +223,143 @@ const createEnding = () => {
   };
 };
 
+// The CLI of a turn: the one the execution pinned, when a native turn runs it
+// and this invocation has it. `{ cli }`, or `{ refusal }` with the failed turn.
+const pinnedCli = ({ meta, availableClis, missingCredentialBindings }) => {
+  const requested = meta.agentCli ?? null;
+  if (!NATIVE_CLIS.includes(requested)) {
+    return {
+      refusal: failed(
+        TURN_REASONS.cliUnsupported,
+        requested
+          ? `a native turn does not run the CLI "${requested}"`
+          : 'the intent names no coding CLI',
+      ),
+    };
+  }
+  const cli = selectCli({ requested, availableClis });
+  if (cli) return { cli };
+  return {
+    refusal:
+      missingCredentialBindings.length > 0
+        ? failed(
+            TURN_REASONS.credentialUnavailable,
+            'The credential of the pinned coding CLI is not available in this invocation.',
+          )
+        : failed(
+            TURN_REASONS.noCli,
+            `requested CLI "${requested}" not available (have: ${availableClis.join(', ') || 'none'})`,
+          ),
+  };
+};
+
+// The directory a run of the CLI starts in: one that is there, in the workspace.
+const runDirectory = async (workspace, directory) => {
+  const cwd = path.resolve(workspace, directory ?? '');
+  const entries =
+    typeof directory === 'string' && isInside(workspace, cwd)
+      ? await listWorkspaceDirectory(workspace, path.relative(workspace, cwd) || '.')
+      : null;
+  if (!entries) {
+    throw turnFailure(TURN_REASONS.turn, 'the directory of the turn is not in the workspace');
+  }
+  return cwd;
+};
+
+// What the CLI prints, as output of the intent under no stage: stored and
+// published in the order it came. `settled` resolves when all of it is.
+const createOutput = ({ store, scope, publish }) => {
+  let queue = Promise.resolve();
+  const emit = ({ content, display }) => {
+    if (!content) return;
+    queue = queue
+      .then(async () => {
+        const row = await store.appendOutput({ ...scope, kind: 'stdout', content, display });
+        await publish({
+          action: 'agent.output',
+          stageInstanceId: null,
+          seq: row.seq,
+          kind: 'stdout',
+          content,
+          timestamp: row.timestamp,
+          ...(display ? { display } : {}),
+        });
+      })
+      .catch(() => {});
+  };
+  return { emit, settled: () => queue };
+};
+
+// Why a CLI that was started has no end to read: its credential ran out under
+// it, it took too long, or it did not exit by itself. `null` for one that did.
+const cutShort = (result) => {
+  if (result.credentialError) {
+    return turnFailure(
+      TURN_REASONS.credentialUnavailable,
+      'The invocation credential expired or could not be renewed. Repair the pinned connection before resuming.',
+    );
+  }
+  if (result.timedOut) {
+    return turnFailure(TURN_REASONS.timeout, 'the CLI did not end within the time of a turn');
+  }
+  if (result.exitCode == null) {
+    return turnFailure(
+      TURN_REASONS.cliError,
+      result.sandboxError ?? 'the CLI ended without an exit code',
+    );
+  }
+  return null;
+};
+
+// Why a CLI that exited did not do its work, from what it printed of it.
+const exitFailure = ({ exitCode, said, failureOutput }) => {
+  if (isCreditExhaustion(failureOutput)) {
+    return turnFailure(
+      TURN_REASONS.credentialExhausted,
+      'The provider credit allowance is exhausted. Replenish it or rotate the pinned credential, then resume the intent.',
+    );
+  }
+  if (isCredentialFailure(failureOutput)) {
+    return turnFailure(
+      TURN_REASONS.credentialInvalid,
+      'The pinned agent credential was rejected; rotate it at the selected credential scope',
+    );
+  }
+  return turnFailure(
+    TURN_REASONS.cliExit,
+    `exit code ${exitCode}${said?.subtype ? `, ${said.subtype}` : ''}`,
+  );
+};
+
+// What a CLI that exited says of its run: `said` is the last `result` event of
+// its stream and `lastText` the last message of the main loop. Answers
+// `{ message, report }`, or `{ lost: true }` for a run that was to continue a
+// conversation the CLI does not have. Throws the failure of any other end.
+const readExit = ({ exitCode, said, lastText, failureOutput, schema, resumed, driver }) => {
+  // A run that did its work and could not put its last answer into the
+  // schema has still ended: the adapter reads the turn without that answer.
+  const unanswered =
+    Boolean(schema) && String(said?.subtype ?? '').startsWith('error_max_structured_output');
+  if ((exitCode !== 0 || said?.is_error === true) && !unanswered) {
+    if (resumed && driver.conversationNotFound?.(failureOutput)) return { lost: true };
+    throw exitFailure({ exitCode, said, failureOutput });
+  }
+  if (said?.subtype !== 'success' && !unanswered) {
+    throw turnFailure(TURN_REASONS.cliError, 'the CLI ended without a result');
+  }
+  if (!schema) return { message: shownMessage(said.result), report: null };
+  // With a schema the result is the answer held to it, and the last message
+  // is what the main loop said before it.
+  const report = unanswered ? null : said.structured_output;
+  return {
+    message: shownMessage(lastText),
+    report:
+      report !== null && typeof report === 'object' && !Array.isArray(report)
+        ? withoutControls(report)
+        : null,
+  };
+};
+
 // One turn of a native intent. The caller has checked the execution and has
 // entered its workspace scope. `project` is the primary repository and
 // `references` the intent's attachments, both as paths below the workspace.
@@ -250,27 +387,8 @@ export const runTurn = async (
   const runAdapter = adapter(methodology);
   if (!runAdapter) return failed(TURN_REASONS.turn, `no methodology '${methodology}' is known`);
 
-  const requested = meta.agentCli ?? null;
-  if (!NATIVE_CLIS.includes(requested)) {
-    return failed(
-      TURN_REASONS.cliUnsupported,
-      requested
-        ? `a native turn does not run the CLI "${requested}"`
-        : 'the intent names no coding CLI',
-    );
-  }
-  const cli = selectCli({ requested, availableClis });
-  if (!cli) {
-    return missingCredentialBindings.length > 0
-      ? failed(
-          TURN_REASONS.credentialUnavailable,
-          'The credential of the pinned coding CLI is not available in this invocation.',
-        )
-      : failed(
-          TURN_REASONS.noCli,
-          `requested CLI "${requested}" not available (have: ${availableClis.join(', ') || 'none'})`,
-        );
-  }
+  const { cli, refusal } = pinnedCli({ meta, availableClis, missingCredentialBindings });
+  if (refusal) return refusal;
   const driver = getDriver(cli);
   // The member's model for this CLI (`cliModels` of the draft). A native turn
   // has no agent, so no tier of the space's tier models applies.
@@ -377,14 +495,7 @@ export const runTurn = async (
     if (!['continue', 'new'].includes(wanted) || typeof input !== 'string' || input === '') {
       throw new TypeError('A CLI run has an input and continues the conversation or starts one');
     }
-    const cwd = path.resolve(workspace, directory ?? '');
-    const entries =
-      typeof directory === 'string' && isInside(workspace, cwd)
-        ? await listWorkspaceDirectory(workspace, path.relative(workspace, cwd) || '.')
-        : null;
-    if (!entries) {
-      throw turnFailure(TURN_REASONS.turn, 'the directory of the turn is not in the workspace');
-    }
+    const cwd = await runDirectory(workspace, directory);
     if (wanted === 'continue' && !conversation) return { lost: true };
     const remainingMs = deadlineMs - nowMs();
     if (remainingMs < SHORTEST_TURN_MS) {
@@ -415,28 +526,11 @@ export const runTurn = async (
       ? driver.buildResumeInvocation({ ...asked, sessionId, answerMessage: input })
       : driver.buildInvocation({ ...asked, sessionId, prompt: input });
 
-    let outputQueue = Promise.resolve();
-    const emit = ({ content, display }) => {
-      if (!content) return;
-      outputQueue = outputQueue
-        .then(async () => {
-          const row = await store.appendOutput({ ...scope, kind: 'stdout', content, display });
-          await publish({
-            action: 'agent.output',
-            stageInstanceId: null,
-            seq: row.seq,
-            kind: 'stdout',
-            content,
-            timestamp: row.timestamp,
-            ...(display ? { display } : {}),
-          });
-        })
-        .catch(() => {});
-    };
+    const shownOutput = createOutput({ store, scope, publish });
     const reportedErrors = [];
     const output = createCliOutputSink({
       cli,
-      emit,
+      emit: shownOutput.emit,
       onUsage: usage.onUsage,
       claudeSession,
       onSessionTotals: usage.onSessionTotals,
@@ -489,76 +583,33 @@ export const runTurn = async (
     }
     output.flush({ cliExited: result?.exitCode != null });
     await usage.flush();
-    await outputQueue;
+    await shownOutput.settled();
     conversation = { sessionId, usageTotals: claudeSession.totals };
 
     if (spawnError) {
       logger.error('the cli of a native turn could not be started', spawnError, { cli });
       throw turnFailure(TURN_REASONS.cliError, spawnError.code ?? spawnError.name);
     }
-    if (result.credentialError) {
-      throw turnFailure(
-        TURN_REASONS.credentialUnavailable,
-        'The invocation credential expired or could not be renewed. Repair the pinned connection before resuming.',
-      );
-    }
-    if (result.timedOut) {
-      throw turnFailure(TURN_REASONS.timeout, 'the CLI did not end within the time of a turn');
-    }
-    if (result.exitCode == null) {
-      throw turnFailure(
-        TURN_REASONS.cliError,
-        result.sandboxError ?? 'the CLI ended without an exit code',
-      );
-    }
+    const cut = cutShort(result);
+    if (cut) throw cut;
     const { ending: said, lastText } = ending.read();
-    const failureOutput = [result.stderrTail, ...reportedErrors].filter(Boolean).join('\n');
     logger[result.exitCode === 0 ? 'info' : 'error']('the cli of a native turn ended', {
       cli,
       executionId,
       exitCode: result.exitCode,
       subtype: said?.subtype ?? null,
     });
-    // A run that did its work and could not put its last answer into the
-    // schema has still ended: the adapter reads the turn without that answer.
-    const unanswered =
-      Boolean(schema) && String(said?.subtype ?? '').startsWith('error_max_structured_output');
-    if ((result.exitCode !== 0 || said?.is_error === true) && !unanswered) {
-      if (resumed && driver.conversationNotFound?.(failureOutput)) {
-        conversation = null;
-        return { lost: true };
-      }
-      if (isCreditExhaustion(failureOutput)) {
-        throw turnFailure(
-          TURN_REASONS.credentialExhausted,
-          'The provider credit allowance is exhausted. Replenish it or rotate the pinned credential, then resume the intent.',
-        );
-      }
-      if (isCredentialFailure(failureOutput)) {
-        throw turnFailure(
-          TURN_REASONS.credentialInvalid,
-          'The pinned agent credential was rejected; rotate it at the selected credential scope',
-        );
-      }
-      throw turnFailure(
-        TURN_REASONS.cliExit,
-        `exit code ${result.exitCode}${said?.subtype ? `, ${said.subtype}` : ''}`,
-      );
-    }
-    if (said?.subtype !== 'success' && !unanswered) {
-      throw turnFailure(TURN_REASONS.cliError, 'the CLI ended without a result');
-    }
-    if (!schema) return { message: shownMessage(said.result), report: null };
-    // With a schema the result is the answer held to it, and the last message
-    // is what the main loop said before it.
-    const report = unanswered ? null : said.structured_output;
-    return {
-      message: shownMessage(lastText),
-      report:
-        report !== null && typeof report === 'object' && !Array.isArray(report)
-          ? withoutControls(report)
-          : null,
-    };
+    const end = readExit({
+      exitCode: result.exitCode,
+      said,
+      lastText,
+      failureOutput: [result.stderrTail, ...reportedErrors].filter(Boolean).join('\n'),
+      schema,
+      resumed,
+      driver,
+    });
+    if (end.lost) conversation = null;
+    return end;
   };
 
   try {

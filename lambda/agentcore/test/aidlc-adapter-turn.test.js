@@ -1053,6 +1053,29 @@ describe('what the records of AI-DLC say of a question, for a run that reported 
     expect(await endOf()).toEqual({ result: 'continue', message: 'what the CLI said last' });
   });
 
+  it('does not wait for a blank answer slot of the stage it is at once that stage is finished', async () => {
+    await questionsOf('inception', 'requirements-analysis', '[Answer]:');
+    expect(await endOf()).toEqual(waitingAt('requirements-analysis'));
+    // AI-DLC has completed the stage and has not moved on to the next one yet.
+    for (const marker of ['x', 'S']) {
+      await rewrite(`${RECORD}/aidlc-state.md`, (text) =>
+        text.replace(
+          /^- \[.\] requirements-analysis — EXECUTE/m,
+          `- [${marker}] requirements-analysis — EXECUTE`,
+        ),
+      );
+      expect(await endOf()).toEqual({ result: 'continue', message: 'what the CLI said last' });
+    }
+  });
+
+  it.each([
+    ['a hidden directory of the record', '.kept/inception'],
+    ['the directory of the audit log', 'audit'],
+  ])('does not look for the questions of a stage in %s', async (_name, place) => {
+    await questionsOf(place, 'requirements-analysis', '[Answer]:');
+    expect(await endOf()).toEqual({ result: 'continue', message: 'what the CLI said last' });
+  });
+
   it.each([
     [
       'the questions of its stage are a link',
