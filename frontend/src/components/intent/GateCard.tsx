@@ -135,23 +135,15 @@ export function GateCard({ gate, projectId, intentId, userName, onAnswer }: Gate
     const stageArtifacts =
       detail?.artifacts.filter((a) => a.createdByStageInstanceId === gate.stageInstanceId) ?? [];
     return (
-      <Card className="border-primary/50 bg-primary/5" data-testid="validation-gate-card">
+      <Card
+        className="border-agent-waiting/40 bg-agent-waiting/5"
+        data-testid="validation-gate-card"
+      >
         <CardContent className="space-y-3 py-3">
-          <div className="flex items-start justify-between gap-3">
+          <div>
             <p className="text-sm font-medium">
               Review the results of {gateStageNameOf(gate.stageInstanceId ?? gate.humanTaskId)}
             </p>
-            <Button
-              className="shrink-0"
-              onClick={() =>
-                navigate(`/space/${projectId}/intent/${intentId}/review/${gate.humanTaskId}`)
-              }
-            >
-              <ClipboardCheck className="mr-1.5 h-4 w-4" />
-              Review stage
-            </Button>
-          </div>
-          <div>
             <p className="mt-1 text-xs text-muted-foreground">
               The agent finished this stage and produced {stageArtifacts.length} artifact
               {stageArtifacts.length === 1 ? '' : 's'}. Review them and approve or request changes.
@@ -168,12 +160,22 @@ export function GateCard({ gate, projectId, intentId, userName, onAnswer }: Gate
           {stageArtifacts.length > 0 && (
             <div className="flex flex-wrap gap-1.5">
               {stageArtifacts.map((a) => (
-                <Badge key={a.id} variant="secondary" className="text-[11px]">
+                <Badge key={a.id} variant="outline" className="border-border bg-card text-[11px]">
                   {a.title || a.id}
                 </Badge>
               ))}
             </div>
           )}
+          <div className="flex flex-wrap gap-2">
+            <Button
+              onClick={() =>
+                navigate(`/space/${projectId}/intent/${intentId}/review/${gate.humanTaskId}`)
+              }
+            >
+              <ClipboardCheck className="mr-1.5 h-4 w-4" />
+              Review stage
+            </Button>
+          </div>
         </CardContent>
       </Card>
     );
@@ -324,7 +326,7 @@ export function GateCard({ gate, projectId, intentId, userName, onAnswer }: Gate
 
   return (
     <div>
-      {notice}
+      <div className="pb-2">{notice}</div>
       <QuestionEditor
         canEdit={!cannotEdit}
         canSubmit={!readOnly}
