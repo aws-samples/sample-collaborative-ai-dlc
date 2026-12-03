@@ -14965,7 +14965,15 @@ describe('GET intent — sensor run detail', () => {
       files: [{ file: 'a.js', result: 'FAIL', detail: { reason: 'bad' } }],
     });
     sensorRow('s3', 'reviewer:arch', { verdict: 'NOT_READY', findings: 'fix it', round: 1 });
-
+    // A lane reviewer's findings for other units: the timeline event carries a
+    // bounded excerpt, so the review renders this field and it must arrive whole.
+    const crossUnitFindings = `The billing unit owns the invoice schema. ${'x'.repeat(5000)}`;
+    sensorRow('s4', 'reviewer:unit', {
+      verdict: 'READY',
+      findings: 'ok',
+      round: 0,
+      crossUnitFindings,
+    });
     const res = await handler({
       httpMethod: 'GET',
       path: `/projects/${projectId}/intents/${intent.id}`,
@@ -14982,6 +14990,7 @@ describe('GET intent — sensor run detail', () => {
       files: [{ file: 'a.js', result: 'FAIL', detail: { reason: 'bad' } }],
     });
     expect(byId.get('s3')).toEqual({ verdict: 'NOT_READY', findings: 'fix it', round: 1 });
+    expect(byId.get('s4').crossUnitFindings).toBe(crossUnitFindings);
   });
 });
 
@@ -17012,6 +17021,39 @@ describe('native engine', () => {
 
         expect(res.statusCode).toBe(400);
         expect(JSON.parse(res.body).error).toContain('owner/elsewhere');
+      });
+
+      it.each([
+        ['an option-shaped name', { branch: '--detach' }],
+        ['a unit-lane separator', { branch: 'feature--s1-unit-auth' }],
+        ['a full ref spelling', { branch: 'refs/heads/main' }],
+        ['an option-shaped base', { baseBranch: '-f' }],
+        ['an option-shaped per-repo base', { baseBranches: { 'owner/repo': '--detach' } }],
+      ])('refuses %s before writing the intent', async (_label, override) => {
+        const sub = `u-${randomUUID()}`;
+        const projectId = await seedV2Project(sub);
+        const before = structuredClone([...procStore]);
+
+        const res = await createNative(sub, projectId, override);
+
+        expect(res.statusCode).toBe(400);
+        expect(JSON.parse(res.body).error).toMatch(/not a valid branch name/);
+        expect([...procStore]).toEqual(before);
+      });
+
+      it('accepts a git-valid base outside the working-branch charset', async () => {
+        const sub = `u-${randomUUID()}`;
+        const projectId = await seedV2Project(sub);
+
+        const res = await createNative(sub, projectId, {
+          baseBranch: 'feature/#42-login',
+          baseBranches: { 'owner/repo': 'release+1.2' },
+        });
+
+        expect(res.statusCode).toBe(201);
+        const intent = JSON.parse(res.body);
+        expect(intent.baseBranch).toBe('feature/#42-login');
+        expect(intent.baseBranches).toEqual({ 'owner/repo': 'release+1.2' });
       });
 
       it('refuses a space without a repository', async () => {

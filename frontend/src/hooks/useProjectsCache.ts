@@ -52,6 +52,7 @@ export type ProjectIntentSummary = Pick<
   'id' | 'title' | 'status' | 'createdAt' | 'updatedAt' | 'completedAt' | 'scope'
 > & {
   pendingHumanTaskId?: string | null;
+  orchestratorStartedAt?: string | null;
   // Store only whether a resume is needed; the callback identifiers belong in
   // the intent detail payload, not the persistent sidebar cache.
   resumeRequired?: boolean;
@@ -160,6 +161,7 @@ function intentSummary(
     'id' | 'title' | 'status' | 'createdAt' | 'updatedAt' | 'completedAt' | 'scope'
   > & {
     pendingHumanTaskId?: string | null;
+    orchestratorStartedAt?: string | null;
     resumeRequired?: Intent['resumeRequired'] | boolean;
   },
 ): ProjectIntentSummary {
@@ -172,6 +174,7 @@ function intentSummary(
     completedAt: intent.completedAt,
     scope: intent.scope,
     pendingHumanTaskId: intent.pendingHumanTaskId ?? null,
+    orchestratorStartedAt: intent.orchestratorStartedAt ?? null,
     resumeRequired: Boolean(intent.resumeRequired),
   };
 }
@@ -187,11 +190,20 @@ const projectsQuery = queryOptions({
 });
 
 // The FULL list, so the Space page, sidebar and ⌘K can reuse it unchanged.
+// Read page by page (the plain GET stops at the first 100). A later page that
+// fails fails the read, so the cache keeps its last complete list instead of
+// a partial one.
 export { intentsQuery as projectIntentsQuery };
 function intentsQuery(projectId: string) {
   return queryOptions({
     queryKey: qk.projectIntents(projectId),
-    queryFn: ({ signal }) => intentsService.list(projectId, undefined, { signal }),
+    queryFn: async ({ signal }) => {
+      const { intents, truncated } = await intentsService.listAll(projectId, undefined, undefined, {
+        signal,
+      });
+      if (truncated === 'error') throw new Error('Could not read every page of the intents list');
+      return intents;
+    },
     staleTime: PROJECTS_TTL,
     gcTime: 5 * 60_000,
   });
@@ -928,6 +940,20 @@ export function useProjectSprintsCache(projectId: string | null) {
  * (qk.projectIntents): no refetch while fresh, last value kept on failure.
  * `intents` is undefined while unknown — never an empty placeholder list.
  */
+export function useSpaceIntents(projectId: string | null) {
+  const query = useQuery({
+    ...intentsQuery(projectId ?? ''),
+    enabled: Boolean(projectId),
+  });
+  return {
+    intents: projectId ? query.data : undefined,
+    loading: Boolean(projectId) && query.isPending,
+    error: query.error,
+    updatedAt: query.dataUpdatedAt,
+    refresh: query.refetch,
+  };
+}
+
 /** Summary of one intent from the cached space list, for header placeholders. */
 export function getCachedIntentSummary(
   projectId: string,

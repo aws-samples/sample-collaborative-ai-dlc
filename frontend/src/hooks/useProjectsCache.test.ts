@@ -3,6 +3,7 @@ import { act, renderHook, waitFor } from '@/test/query';
 import { deriveActivity } from './useProjectsCache';
 import { queryClient } from '@/lib/queryClient';
 import { qk } from '@/lib/queryKeys';
+import { deriveIntentStatus } from '@/lib/statusModel';
 import type { Intent, IntentStatus } from '@/services/intents';
 import type { Project } from '@/services/projects';
 import type { Sprint } from '@/services/sprints';
@@ -21,6 +22,12 @@ const cacheServiceMocks = vi.hoisted(() => ({
       options?: { signal?: AbortSignal },
     ) => Promise<Intent[]>
   >(() => Promise.reject(new Error('unexpected intents fetch'))),
+  listAllIntents: vi.fn<
+    (
+      projectId: string,
+      options?: { signal?: AbortSignal },
+    ) => Promise<{ intents: Intent[]; truncated: 'cap' | 'error' | null }> | undefined
+  >(() => undefined),
 }));
 
 vi.mock('@/services/projects', () => ({
@@ -31,8 +38,22 @@ vi.mock('@/services/projects', () => ({
 vi.mock('@/services/sprints', () => ({
   sprintsService: { list: cacheServiceMocks.listSprints },
 }));
+// The shared query reads through listAll; by default it answers with one
+// complete page from listIntents, so the tests below keep asserting on it.
 vi.mock('@/services/intents', () => ({
-  intentsService: { list: cacheServiceMocks.listIntents },
+  intentsService: {
+    list: cacheServiceMocks.listIntents,
+    listAll: (
+      projectId: string,
+      _onPage?: unknown,
+      _maxPages?: number,
+      options?: { signal?: AbortSignal },
+    ) =>
+      cacheServiceMocks.listAllIntents(projectId, options) ??
+      cacheServiceMocks
+        .listIntents(projectId, undefined, options)
+        .then((intents) => ({ intents, truncated: null })),
+  },
 }));
 
 const intent = (status: IntentStatus): Intent => ({ status }) as Intent;
@@ -151,6 +172,35 @@ describe('useProjectsCache — sessionStorage hydration', () => {
     await waitFor(() => expect(result.current.projects).toHaveLength(1));
     expect(result.current.projects[0].project.id).toBe('p1');
     expect(cacheServiceMocks.listProjects).not.toHaveBeenCalled();
+  });
+
+  it('preserves claimed initialization status in fetched and reloaded intent summaries', async () => {
+    const now = Date.parse('2026-09-22T10:45:00.000Z');
+    const startedAt = '2026-09-22T10:00:00.000Z';
+    cacheServiceMocks.listProjects.mockResolvedValueOnce([v2Space('p1')]);
+    cacheServiceMocks.listIntents.mockResolvedValueOnce([
+      fullIntent('initializing', 'CREATED', {
+        createdAt: startedAt,
+        updatedAt: startedAt,
+        orchestratorStartedAt: startedAt,
+      }),
+    ]);
+
+    const first = await import('./useProjectsCache');
+    const [space] = await first.getProjectsWithSprints();
+    expect(deriveIntentStatus(space.intents[0], { now }).stalled).toBe(false);
+    expect(space.latestIntent?.orchestratorStartedAt).toBe(startedAt);
+
+    queryClient.clear();
+    vi.resetModules();
+    (await import('@/lib/persistentCache')).bindUserCache('fixture-user');
+    const reloaded = (await import('./useProjectsCache')).getCachedIntentSummary(
+      'p1',
+      'initializing',
+    );
+    expect(reloaded?.orchestratorStartedAt).toBe(startedAt);
+    expect(deriveIntentStatus(reloaded!, { now }).stalled).toBe(false);
+    expect(cacheServiceMocks.listIntents).toHaveBeenCalledOnce();
   });
 
   it('re-renders sprint subscribers after adopting a fresh persisted cache', async () => {
@@ -274,6 +324,7 @@ describe('useProjectsCache — v2 Intent lists', () => {
       completedAt: undefined,
       scope: undefined,
       pendingHumanTaskId: null,
+      orchestratorStartedAt: null,
       resumeRequired: false,
     });
     expect(result.current.projects[0].intents).toEqual([
@@ -286,6 +337,7 @@ describe('useProjectsCache — v2 Intent lists', () => {
         completedAt: undefined,
         scope: undefined,
         pendingHumanTaskId: null,
+        orchestratorStartedAt: null,
         resumeRequired: false,
       },
       {
@@ -297,6 +349,7 @@ describe('useProjectsCache — v2 Intent lists', () => {
         completedAt: undefined,
         scope: undefined,
         pendingHumanTaskId: null,
+        orchestratorStartedAt: null,
         resumeRequired: false,
       },
       {
@@ -308,6 +361,7 @@ describe('useProjectsCache — v2 Intent lists', () => {
         completedAt: undefined,
         scope: undefined,
         pendingHumanTaskId: null,
+        orchestratorStartedAt: null,
         resumeRequired: false,
       },
     ]);
@@ -585,6 +639,59 @@ describe('useProjectsCache — shared queryCache store', () => {
       status: 'WAITING',
     });
     expect(getCachedIntentSummary('p1', 'missing')).toBeUndefined();
+  });
+
+  it('lets the Space page read the shell-fetched list without a second request', async () => {
+    const intents = [fullIntent('i-1', 'RUNNING')];
+    cacheServiceMocks.listProjects.mockResolvedValueOnce([v2Space('p1')]);
+    cacheServiceMocks.listIntents.mockResolvedValueOnce(intents);
+
+    const { getProjectsWithSprints, useSpaceIntents } = await import('./useProjectsCache');
+    await getProjectsWithSprints();
+    const { result } = renderHook(() => useSpaceIntents('p1'));
+
+    expect(result.current.intents).toBe(intents);
+    expect(result.current.loading).toBe(false);
+    expect(result.current.updatedAt).toEqual(expect.any(Number));
+    expect(cacheServiceMocks.listIntents).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads every page of the Space list, past the first 100 intents', async () => {
+    const intents = Array.from({ length: 150 }, (_, i) => fullIntent(`i-${i}`, 'RUNNING'));
+    cacheServiceMocks.listProjects.mockResolvedValueOnce([v2Space('p1')]);
+    cacheServiceMocks.listAllIntents.mockResolvedValueOnce({ intents, truncated: null });
+
+    const { getProjectsWithSprints, useSpaceIntents } = await import('./useProjectsCache');
+    await getProjectsWithSprints();
+    const { result } = renderHook(() => useSpaceIntents('p1'));
+
+    expect(result.current.intents).toHaveLength(150);
+    expect(cacheServiceMocks.listAllIntents).toHaveBeenCalledWith('p1', {
+      signal: expect.any(AbortSignal),
+    });
+    expect(cacheServiceMocks.listIntents).not.toHaveBeenCalled();
+  });
+
+  it('keeps the last complete list when a later page of a refresh fails', async () => {
+    cacheServiceMocks.listProjects.mockResolvedValue([v2Space('p1')]);
+    cacheServiceMocks.listAllIntents
+      .mockResolvedValueOnce({
+        intents: [fullIntent('i-1', 'RUNNING'), fullIntent('i-2', 'RUNNING')],
+        truncated: null,
+      })
+      .mockResolvedValueOnce({ intents: [fullIntent('i-1', 'RUNNING')], truncated: 'error' });
+
+    const { useProjectsCache, refreshProjects } = await import('./useProjectsCache');
+    const { result } = renderHook(() => useProjectsCache());
+    await waitFor(() => expect(result.current.projects[0]?.intents).toHaveLength(2));
+
+    await act(async () => {
+      await refreshProjects();
+    });
+
+    expect(cacheServiceMocks.listAllIntents).toHaveBeenCalledTimes(2);
+    expect(result.current.projects[0].intents.map((i) => i.id)).toEqual(['i-1', 'i-2']);
+    expect(result.current.projects[0].activityError).toBe(true);
   });
 
   it('keeps stable references when nothing changed', async () => {

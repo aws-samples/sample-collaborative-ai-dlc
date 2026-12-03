@@ -7,8 +7,9 @@ an inconsistent unit plan.
 
 ## Preserve the saved work
 
-Use the export dropdown beside **Discuss** in the intent header to select your
-local harness, then choose **Download workspace**. Existing started intents can
+Open the **Intent actions** menu (⋯) on **Workspace** or **Execution** and choose
+**Download workspace**. Select your local agent tool in the dialog and confirm.
+Existing started intents can
 use [native workspace export](exporting-workspaces.md); a working model credential
 or CLI conversation is not required.
 

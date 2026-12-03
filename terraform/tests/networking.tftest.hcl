@@ -39,7 +39,7 @@ run "flow_logs_cover_all_traffic_when_enabled" {
   }
   assert {
     condition = (
-      aws_flow_log.vpc[0].vpc_id == aws_vpc.main.id &&
+      aws_flow_log.vpc[0].vpc_id == aws_vpc.main[0].id &&
       aws_flow_log.vpc[0].log_destination == aws_cloudwatch_log_group.vpc_flow_logs[0].arn &&
       aws_flow_log.vpc[0].iam_role_arn == aws_iam_role.vpc_flow_logs[0].arn
     )

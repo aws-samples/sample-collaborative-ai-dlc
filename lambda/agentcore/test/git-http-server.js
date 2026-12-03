@@ -20,11 +20,13 @@ export const gitHttpBackend = path.join(
 
 // Git's own smart-HTTP server behind Basic authentication: it serves the bare
 // repositories below `projectRoot` to requests that carry `credential`
-// (`user:password`) and asks everyone else to authenticate.
+// (`user:password`) and asks everyone else to authenticate. With `null` for
+// the credential it serves everyone, as a public repository is served.
 export const startGitServer = async (projectRoot, credential) => {
-  const expected = `Basic ${Buffer.from(credential).toString('base64')}`;
+  const expected =
+    credential === null ? null : `Basic ${Buffer.from(credential).toString('base64')}`;
   const server = createServer((req, res) => {
-    if (req.headers.authorization !== expected) {
+    if (expected && req.headers.authorization !== expected) {
       req.resume();
       res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="test"' });
       res.end();

@@ -240,12 +240,12 @@ Terminal states are not dead ends: any executed stage can be [rewound](intent-ob
 
 ## Continue in a local agent harness
 
-After an intent starts, you can download a point-in-time native AI-DLC workspace for Claude, Codex, Kiro CLI, Kiro IDE, or OpenCode. The export control is beside **Discuss** in the intent header. Choose the harness with the small arrow, then use the adjacent download button.
+After an intent starts, you can download a point-in-time native AI-DLC workspace for Claude, Codex, Kiro CLI, Kiro IDE, or OpenCode. On **Workspace** or **Execution**, open the **Intent actions** menu (⋯) and choose **Download workspace**. Select the agent tool in the confirmation dialog, then confirm the download.
 
 Running intents export their latest completed workflow checkpoint, so work from the active stage is not included. The handoff is one-way: local decisions, artifacts, and code changes do not synchronize back to the intent. See [Exporting a workspace](exporting-workspaces.md) for the archive contents and setup steps.
 
 ## The space intent list
 
-The space page lists all intents with live status (Running, Waiting for input, Completed, Failed), created/updated timestamps, and sorting. **My work** lists the intents that need you across spaces; the **Spaces** dashboard shows each space's work status and active intents.
+The space page lists all intents in one list ordered by what needs doing, with live status (Running, Waiting for input, Completed, Failed), created/updated timestamps, and filters. **My work** lists the intents that need you across spaces; the **Spaces** dashboard shows each space's work status and active intents.
 
 Space Owners can delete non-running intents from the list; deletion removes the intent's artifacts, process history, and discussions.

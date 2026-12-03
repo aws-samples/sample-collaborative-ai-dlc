@@ -1,3 +1,4 @@
+import { INTENT_LIST_MAX_PAGES } from '@/lib/intentListLimit';
 import type { AidlcSettingValue } from '../lib/aidlcSettings';
 import { api, type ApiGetOptions } from './api';
 import { refreshAfterWrite } from '../lib/afterWrite';
@@ -567,6 +568,10 @@ export interface SensorDetail {
   files?: SensorFileDiagnostic[];
   filesOmitted?: number;
   omissionReason?: string;
+  // A unit-lane reviewer's findings owned by other units or a shared contract.
+  // Recorded in full here (the timeline event carries only a bounded excerpt);
+  // not counted towards the verdict and never sent to the author.
+  crossUnitFindings?: string;
   [key: string]: unknown;
 }
 
@@ -1236,7 +1241,7 @@ export interface IntentPage {
 }
 
 /** Pages read before listAll stops (50 intents each). */
-export const INTENT_LIST_MAX_PAGES = 20;
+export { INTENT_LIST_MAX_PAGES };
 
 export interface IntentListResult {
   intents: Intent[];
@@ -1264,11 +1269,12 @@ export const intentsService = {
       `/projects/${projectId}/intents${status ? `?status=${status}` : ''}`,
       options,
     ),
-  listPage: (projectId: string, nextToken?: string | null) =>
-    api.get<IntentPage | Intent[]>(
+  listPage: (projectId: string, nextToken?: string | null, options?: ApiGetOptions) =>
+    withOptions<IntentPage | Intent[]>(
       `/projects/${projectId}/intents?paged=1${
         nextToken ? `&nextToken=${encodeURIComponent(nextToken)}` : ''
       }`,
+      options,
     ),
   // Reads the Space's intents page by page, reporting each step through
   // onPage so the first page shows at once. A failed first page rejects; a
@@ -1278,13 +1284,14 @@ export const intentsService = {
     projectId: string,
     onPage?: (intents: Intent[]) => void,
     maxPages = INTENT_LIST_MAX_PAGES,
+    options?: ApiGetOptions,
   ): Promise<IntentListResult> => {
     const byId = new Map<string, Intent>();
     let nextToken: string | null = null;
     for (let read = 0; read < maxPages; read++) {
       let page: IntentPage | Intent[];
       try {
-        page = await intentsService.listPage(projectId, nextToken);
+        page = await intentsService.listPage(projectId, nextToken, options);
       } catch (e) {
         if (read === 0) throw e;
         console.warn('Intent list page failed; keeping the pages already read', {

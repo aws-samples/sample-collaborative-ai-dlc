@@ -35,7 +35,7 @@ describe('useProjectsCache — intent writes', () => {
     sessionStorage.clear();
     listed = [intent('i1', 'RUNNING')];
     get.mockReset().mockImplementation(async (path: string) => {
-      if (path === '/projects/p1/intents') return listed;
+      if (path === '/projects/p1/intents' || path === '/projects/p1/intents?paged=1') return listed;
       throw new Error(`unexpected GET ${path}`);
     });
     post.mockReset();

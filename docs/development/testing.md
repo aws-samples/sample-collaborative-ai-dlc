@@ -6,6 +6,22 @@ separate from the managed installation documentation.
 For collaboration transport, DynamoDB ownership transactions, and deployed
 workload measurements, see [Yjs operations](yjs-operations.md#reproducible-validation).
 
+## AWS SDK application identity
+
+Terraform sets `AWS_SDK_UA_APP_ID` to `Collaborative_AI-DLC-<release version>` and
+`POWERTOOLS_SDK_UA_APP_ID_DISABLED=true` in the Lambda, AgentCore, and Yjs
+environments. Powertools 2.37.0 or later reads the opt-out at import time and
+preserves the application ID within the AWS SDK's 50-character limit. Deploy the
+updated Lambda packages and runtime images together with this configuration;
+older Powertools versions ignore the opt-out. Existing pinned managed runtime
+revisions retain their captured configuration until replaced.
+
+After `npm ci` and `npm --prefix lambda/yjs-server ci`, run
+`npx vitest run --project=shared lambda/shared/test/sdk-user-agent.test.js`.
+The test imports the installed Logger in fresh processes for both dependency
+trees and inspects real SDK headers and warnings through an in-memory request
+handler; it sends no requests to AWS. The root test runner still requires Docker.
+
 ## Managed build environment deployed-stack test
 
 Use a disposable AWS account or logical environment for this test. Managed
@@ -468,6 +484,87 @@ to retain containers and logs on failure. The runner supplies
 `seccomp=unconfined` and `systempaths=unconfined` for local Docker testing only.
 Timeout and credential-cancellation cases also verify that SRT removes its
 temporary filesystem mount points before returning.
+
+The runner repeats every case in a container that has a file system of its own
+mounted at `/mnt/aidlc`, which stands for the workspace storage of native intents.
+The results must be the same. It then runs the workspace scope fixture in such a
+container. The fixture starts processes through the runtime's own launch code, as
+a platform intent and as a native intent, with sandboxing disabled, with the
+starter configuration and with restrictive settings:
+
+| Operation                                               | Platform intent                   | Native intent                      |
+| ------------------------------------------------------- | --------------------------------- | ---------------------------------- |
+| List the storage root                                   | Empty                             | Only the path to its own workspace |
+| Read and write its own workspace                        | Not applicable                    | Succeeds                           |
+| List, read or write another workspace or a cache        | Blocked                           | Blocked                            |
+| Follow a link into another workspace, or use `..`       | Blocked                           | Blocked                            |
+| Reach the storage through `/proc` of another process    | Blocked                           | Blocked                            |
+| Remove the cover from a nested user and mount namespace | Blocked                           | Blocked                            |
+| Write to the storage root                               | Blocked                           | Blocked                            |
+| Write to the runtime's own code                         | Blocked                           | Blocked                            |
+| Read the engine credential directory                    | Succeeds with sandboxing disabled | Blocked                            |
+| Direct connection to port 2049 of the test server       | Succeeds with sandboxing disabled | Blocked                            |
+| Tunnel to port 2049 through the sandbox proxy           | Blocked when sandboxed            | Blocked                            |
+| Tunnel to another port through the sandbox proxy        | Follows the sandbox policy        | Follows the sandbox policy         |
+
+A native intent is sandboxed in all three runs: with sandboxing disabled it gets
+the starter configuration. The fixture also checks:
+
+- a program that engine Git starts from a checkout's configuration. It sees what a
+  process of the same intent sees. For a platform intent engine Git is not
+  sandboxed, so that program still reaches port 2049 of the test server. In the
+  workspace of a native intent, engine Git that reads a checkout runs in the
+  sandbox: the program has no such connection and cannot read the engine
+  credential directory. A Git command that holds a credential is not started in a
+  native checkout;
+- the runtime-owned MCP server, and an MCP server under a connection check, with
+  sandboxing disabled, with the starter configuration, and with a policy that
+  denies reading `/mnt/aidlc` itself;
+- exit codes and a timeout with sandboxing disabled: a command that is stopped does
+  not outlive its launch, and Git that cannot be started is not read as an answer
+  of Git. Inside the sandbox of a native workspace it reports exit code 1, as any
+  command that cannot be started does there;
+- a process of a native intent that leaves its process group: it ends with its
+  launch;
+- `native-prepare` against a Git server in the container. The clone runs through
+  the engine's credential path behind the cover. Each repository holds more than
+  the 100 files from which Git uses its parallel checkout, so the workers that
+  prepare asks for start there as well. Afterwards the checkouts lie
+  below `<owner>/<repo>/` on the intent branch, the start commits are recorded,
+  the attachments are in place, and no file of the workspace holds the credential.
+  Engine Git on the prepared checkout runs in the sandbox and sees the work tree
+  as it is. It reads the parallel checkout setting that prepare left in the
+  checkout, and writes 150 removed files back with eight workers. A second run
+  keeps local work;
+- the install of a methodology at the end of that prepare, with a methodology of
+  the fixture in the place of AI-DLC: a repository at the Git server with a
+  script that packages an installer. Its source is fetched with a read credential
+  that the broker is asked for on behalf of the methodology. The packaging runs
+  on the container's own disk and the installer in the workspace; asked from
+  inside, both reach their own workspace and nothing else of the storage, not
+  port 2049 and not the engine credential directory. The package lies in the
+  cache of the space afterwards, without the credential, the install is recorded
+  once, and the second run installs nothing again. A step of the packaging and
+  one of the installer try to write the package they were given and a file above
+  the directories of the run, and cannot. The whole of it runs twice: with
+  sandboxing disabled, and with restrictive settings that name neither the
+  workspace nor the directory the packaging writes to;
+- that a scope is refused for an unsafe id and for a workspace path that is a link.
+
+The install of AI-DLC itself needs Bun and two hosts outside the container, so it
+is not part of this fixture. Two scripts run it in the same image, and the header
+of each says how to start it:
+
+- `scripts/native-prepare-probe.mjs` prepares a workspace with the code of the
+  image, which fetches AI-DLC from upstream, packages it and sets it up. It checks
+  what the checkout holds afterwards, and that a second intent of the space is
+  served from the cache.
+- `scripts/native-plugins-probe.mjs` installs AI-DLC with two plugins from a Git
+  server in the container, and with one that AI-DLC holds back, which has to fail
+  the install.
+
+Docker cannot provide an NFS mount, so the deny of the local port of an NFS mount
+is covered by unit tests only.
 
 These checks do not exercise live harness/model calls or full intent execution.
 See [Agent sandboxing](../using-the-platform/agent-sandboxing.md) for configuring

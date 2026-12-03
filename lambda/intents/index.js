@@ -687,8 +687,8 @@ const isSafeIntentBranch = (value) =>
   !value.endsWith('-');
 
 // The 400 body for a create request whose working branch or single base
-// branch is not usable, or null. The create path calls it before anything is
-// written; per-repository bases are checked by
+// branch is not usable, or null. Both create paths (platform and native) call
+// it before anything is written; per-repository bases are checked by
 // validateBaseBranches.
 const newIntentBranchError = (data) => {
   if (data.baseBranch && !isGitBranchName(data.baseBranch)) {
@@ -7464,6 +7464,8 @@ const handleCreateNativeIntent = async ({ data, projectId, sub, g, response }) =
   if (baseBranchesError) {
     return response(400, { error: baseBranchesError });
   }
+  const branchError = newIntentBranchError(data);
+  if (branchError) return response(400, branchError);
   const source = normalizeSource(data.source, cfg.trackers);
   const newIntentId = randomUUID();
   const branch = await resolveNewIntentBranch({ data, projectId, intentId: newIntentId });

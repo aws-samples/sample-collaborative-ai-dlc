@@ -215,6 +215,12 @@ const trackerSyncIndex = ({ executionId, scheduledAt }) => ({
 });
 
 // ── Vocabularies ──
+// What runs an intent. A row without `engine` is a platform intent, run by the
+// stage engine. `native` is a methodology's own tooling
+// (shared/native-execution.js, which adds the flag and the request rules).
+const NATIVE_ENGINE = 'native';
+const isNativeExecution = (meta) => meta?.engine === NATIVE_ENGINE;
+
 // Execution-level status (the run as a whole). DRAFT is the pre-Start state:
 // the intent's META row exists (config captured) but init-ws/run-stage have not
 // been invoked yet, so there is no Neptune Intent anchor. Start transitions
@@ -1461,6 +1467,8 @@ const buildTrackerSyncRow = ({
 
 export {
   META,
+  NATIVE_ENGINE,
+  isNativeExecution,
   eventTypeOf,
   WORKFLOW_CHECKPOINT,
   executionPk,

@@ -5,16 +5,20 @@ import {
   ExternalLink,
   GitBranch,
   LoaderCircle,
+  Paperclip,
   Workflow,
   XCircle,
 } from 'lucide-react';
 import { useIntent } from '@/contexts/IntentContext';
+import { releaseVersionLabel } from '@/services/aidlcReleases';
 import { AGENT_CLI_METADATA, AGENT_CREDENTIAL_SOURCE_LABELS } from '@/lib/agentCli';
+import { formatBytes } from '@/lib/format';
 import { getIntentStageSelection } from '@/lib/intentStageSelection';
 import { getTrackerProvider } from '@/lib/trackerProviders';
 import { formatTrackerSourceLabel } from '@/lib/trackerSourceLabel';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { CopyButton } from '@/components/ui/key-value-list';
 import {
   Dialog,
   DialogClose,
@@ -78,6 +82,10 @@ export function IntentConfigurationDialog({
   if (!detail) return null;
 
   const intent = detail.intent;
+  const release = intent.methodologyRelease;
+  const executionLabel = release
+    ? `AI-DLC ${releaseVersionLabel({ ...release, upstreamVersion: release.upstreamVersion ?? null })}`
+    : intent.workflowId;
   const environment = intent.environment;
   const selection = compiled
     ? getIntentStageSelection(intent, compiled, initializationPhasePaths)
@@ -105,7 +113,7 @@ export function IntentConfigurationDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[85vh] gap-0 overflow-y-auto p-0 sm:max-w-2xl">
+      <DialogContent className="max-h-[85vh] gap-0 overflow-y-auto p-0 sm:max-w-4xl">
         <DialogHeader className="border-b px-6 py-5">
           <DialogTitle>Intent configuration</DialogTitle>
           <DialogDescription>Configuration captured when this intent started.</DialogDescription>
@@ -136,12 +144,56 @@ export function IntentConfigurationDialog({
             </section>
           )}
 
+          <section className="px-6 py-5" aria-label="Initial prompt">
+            <div className="relative">
+              <h3 className="pr-24 text-xs text-muted-foreground">Initial prompt</h3>
+              {intent.prompt?.trim() ? (
+                <>
+                  <CopyButton
+                    label="Initial prompt"
+                    text={intent.prompt}
+                    className="absolute right-0 top-0 m-0 bg-background"
+                  />
+                  <div className="mt-3 max-h-48 overflow-y-auto whitespace-pre-wrap break-words text-sm select-text">
+                    {intent.prompt}
+                  </div>
+                </>
+              ) : (
+                <p className="mt-3 text-sm text-muted-foreground">No initial prompt recorded</p>
+              )}
+            </div>
+            {!!intent.attachments?.length && (
+              <div className="mt-5">
+                <h3 className="text-xs text-muted-foreground">Attachments</h3>
+                <ul className="mt-2 space-y-2" aria-label="Attachments">
+                  {intent.attachments.map((attachment) => (
+                    <li key={attachment.attachmentId} className="flex items-start gap-2 text-sm">
+                      <Paperclip
+                        className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground"
+                        aria-hidden="true"
+                      />
+                      <span className="min-w-0 break-all">
+                        {attachment.filename}{' '}
+                        <span className="whitespace-nowrap text-xs text-muted-foreground">
+                          ({formatBytes(attachment.size)})
+                        </span>
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </section>
+
           <section className="space-y-4 px-6 py-5">
             <div className="flex items-start justify-between gap-4">
               <div>
                 <h3 className="flex items-center gap-1.5 text-sm font-semibold">
                   <Workflow className="h-4 w-4" />
-                  Execution
+                  Execution{' '}
+                  {executionLabel && (
+                    <span className="font-normal text-muted-foreground">({executionLabel})</span>
+                  )}
                 </h3>
               </div>
               <Badge

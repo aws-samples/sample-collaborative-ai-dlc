@@ -7,7 +7,7 @@ Once an intent is running, the platform gives you several complementary surfaces
 Every intent page shares a top **pipeline bar**:
 
 - **Phase chips** — the workflow's phases with done/active/pending states and per-phase progress.
-- **Navigation** — buttons to switch between the intent's views: the **workbench** (default), **Graph**, **Observability**, and **Audit**.
+- **Navigation** — the left menu lists **Workspace**, **Execution**, and **Graph**, in that order. Open **Audit** from the **Intent actions** menu (⋯) in the Workspace or Execution header.
 
 ## The activity panel
 
@@ -33,11 +33,22 @@ The visual artifacts `wireframes`, `user-flow`, and `mockups` can be a complete 
 
 The page renders in a fixed-height, scrollable sandboxed frame with scripts and links disabled and all network requests blocked, so only inline CSS, inline SVG, and `data:` images display. To get HTML mockups from a stage, request changes at its review gate and ask for the visual outputs as static HTML.
 
-## The observability page
+## The execution page
 
-The **Observability** button opens the intent's execution dashboard:
+The **Intent configuration** popup, available in the intent actions menu on both
+Workspace and Execution, shows the **Initial prompt** below the source details. This is
+the final user-authored draft that started the intent, preserved read-only in a
+scrollable area with a copy action. When the intent has attachments, their
+filenames and sizes are listed below the prompt.
 
-- **Initial prompt** — the final user-authored draft that started the intent, preserved read-only with a copy action.
+The **Execution** menu item opens the intent's execution dashboard:
+
+- **Next action** — the summary shows an answerable decision even when another
+  unit is still running. Its link opens the selected question or review.
+  Writers can resend a saved answer with **Resume run**; answering a question
+  and cancelling a run still require the relevant stage permissions.
+  If one repository's delivery fails after another gets its pull request,
+  **Check delivery** points to the remaining work.
 - **Usage & activity** — aggregated token usage and cost for the whole intent. Costs are computed per stage from live model pricing; Kiro runs show estimated cost derived from credits.
 
   Token usage comes from CLI output, including lead, repair, reviewer, support, and
@@ -49,6 +60,11 @@ The **Observability** button opens the intent's execution dashboard:
   include cache reads and writes. A Codex run with no model selected uses the
   pinned Codex default (`openai.gpt-6.1-sol`) and is recorded under it. Kiro
   credits use the captured overage rate and remain an estimate.
+
+  **Tokens** counts input plus output once. **Uncached input** excludes cache
+  reads and writes. When a sample is incomplete, the summary labels the
+  recorded total **At least**; a missing token direction shows **Not recorded**.
+  **Details** retains the known counts without presenting them as a complete total.
 
   Usage is recorded when each invocation ends, including reported usage on failure
   or before a human pause. Claude Code's whole run is recorded per model,
@@ -106,6 +122,12 @@ Selecting any stage opens the **stage detail** drill-down:
 
 During parallel construction, the list shows one row per unit lane (with a unit chip), while the graph aggregates to one node per stage with an ×N count. A **lane board** shows the construction waves: each unit's state, dependencies, branch, and the walking-skeleton highlight.
 
+Before stages begin, an unclaimed run is shown as stalled after two minutes.
+Once the orchestrator claims it, workspace initialization has two hours and
+ten minutes before the UI offers a restart. Execution and Workspace use the same
+thresholds. Finished runs show unfinished phase steps as stopped, without a
+running indicator.
+
 ## The graph page
 
 The **Graph** button opens the intent's knowledge graph — the traceability view:
@@ -113,11 +135,12 @@ The **Graph** button opens the intent's knowledge graph — the traceability vie
 - The **Artifacts** layer shows the canonical documents and their produces/consumes/derived-from relationships.
 - The **Items & Units** layer adds the derived granular graph: typed items (stories, requirements, components, decisions) and the unit-of-work DAG, with traceability edges such as _covers_, _implements_, _depends on_, and _cites_. When the intent has code traceability, this layer becomes **Items, Units & Code** and also renders `CodeFile` nodes — the source files each construction stage changed — linked to their unit and, where a stage produced a `traceability.json`, to the requirements and stories they implement. One current revision is shown per unit and file; a re-run or rewind supersedes only that unit's prior revision.
 
-Selecting a node shares the same drill-down as the observability page.
+Selecting a node shares the same drill-down as the execution page.
 
 ## The audit page
 
-The **Audit** button opens the graph-usage audit: how agents read the graph
+On **Workspace** or **Execution**, open the **Intent actions** menu (⋯) and choose
+**Audit** to open the graph-usage audit: how agents read the graph
 (compact reads vs. full documents), enrichment spend, derivation health,
 structure-contract compliance, and coverage findings (for example, must-have
 requirements not covered by any story). It also records the exact managed

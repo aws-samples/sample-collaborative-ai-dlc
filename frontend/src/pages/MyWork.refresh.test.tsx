@@ -59,7 +59,8 @@ describe('My work — refreshing the space list', () => {
     let intents: unknown[] = [];
     http.get.mockImplementation(async (path) => {
       if (path.startsWith('/projects?')) return spaces();
-      if (path === '/projects/p1/intents') return intents;
+      if (path === '/projects/p1/intents' || path === '/projects/p1/intents?paged=1')
+        return intents;
       throw new Error(`unexpected request ${path}`);
     });
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
@@ -98,7 +99,8 @@ describe('My work — refreshing the space list', () => {
     let spaces: () => Promise<unknown> = async () => ({ items: [], nextToken: null });
     http.get.mockImplementation(async (path) => {
       if (path.startsWith('/projects?')) return spaces();
-      if (path === '/projects/p1/intents') return [QUESTION];
+      if (path === '/projects/p1/intents' || path === '/projects/p1/intents?paged=1')
+        return [QUESTION];
       throw new Error(`unexpected request ${path}`);
     });
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });

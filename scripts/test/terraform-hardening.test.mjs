@@ -8,6 +8,31 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const read = (path) => readFileSync(join(root, path), 'utf8');
 const count = (text, pattern) => text.match(pattern)?.length ?? 0;
 
+test('application SDK IDs opt out of Powertools rewriting in every Lambda environment', () => {
+  let checked = 0;
+  for (const path of readdirSync(join(root, 'terraform/modules'), { recursive: true })) {
+    if (!path.endsWith('.tf')) continue;
+    const source = read(`terraform/modules/${path}`);
+    // Includes inline Lambda maps and the shared users/intents/cognito maps.
+    for (const [, environment] of source.matchAll(
+      /(?:environment_variables|\w+_environment)\s*=\s*(?:merge\()?\{([\s\S]*?)^\s*\}/gm,
+    )) {
+      if (!environment.includes('AWS_SDK_UA_APP_ID')) continue;
+      checked += 1;
+      assert.match(
+        environment,
+        /POWERTOOLS_SDK_UA_APP_ID_DISABLED\s*=\s*"true"/,
+        `${path} must preserve its application ID at Powertools import time`,
+      );
+    }
+  }
+  assert.ok(checked >= 40, `Expected the platform's Lambda environments, found ${checked}`);
+  assert.ok(
+    !read('terraform/main.tf').includes('/PTEnv/'),
+    'The old marker workaround must be removed',
+  );
+});
+
 test('version selection is enabled by default and explicit deployment overrides remain authoritative', () => {
   for (const path of ['terraform/variables.tf', 'terraform/modules/api/lambda/variables.tf']) {
     assert.match(
@@ -629,8 +654,16 @@ test('VPC Block Public Access exclusions are opt-in and scoped to the private an
   for (const body of Object.values(exclusions)) assert.doesNotMatch(body, /vpc_id/);
 
   const { private: privateExclusion, nat: natExclusion } = exclusions;
-  assert.match(privateExclusion, /count\s+= var\.vpc_block_public_access_exclusion \? 2 : 0/);
-  assert.match(privateExclusion, /subnet_id\s+= aws_subnet\.private\[count\.index\]\.id/);
+  // One exclusion per private subnet, created or existing.
+  assert.match(
+    privateExclusion,
+    /count\s+= var\.vpc_block_public_access_exclusion \? length\(local\.private_subnet_ids\) : 0/,
+  );
+  assert.match(privateExclusion, /subnet_id\s+= local\.private_subnet_ids\[count\.index\]/);
+  assert.match(
+    networking,
+    /private_subnet_ids\s+= local\.create_vpc \? aws_subnet\.private\[\*\]\.id : var\.existing_private_subnet_ids/,
+  );
   assert.match(privateExclusion, /internet_gateway_exclusion_mode = "allow-bidirectional"/);
 
   // Bidirectional mode also blocks the NAT gateways: their subnets get an

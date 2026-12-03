@@ -106,6 +106,9 @@ jobs:
       - name: Test Neptune egress stays inside the VPC
         run: terraform test -filter=tests/neptune-egress.tftest.hcl
 
+      - name: Test REST API access log identity fields
+        run: terraform test -filter=tests/api-access-log.tftest.hcl
+
       - name: Test the CORS allowlist and the local frontend origin toggle (mock providers)
         run: terraform test -filter=tests/cors-origins.tftest.hcl
 
@@ -140,6 +143,8 @@ jobs:
         run: terraform test -filter=tests/mcp-gateway-custom-targets.tftest.hcl
       - name: AgentCore runtime role per engine-data rollout mode (mock providers)
         run: terraform test -filter=tests/agentcore-runtime-role.tftest.hcl
+      - name: Existing VPC networking and AgentCore subnets (mock providers)
+        run: terraform test -filter=tests/existing-vpc.tftest.hcl
 
       - name: Native workspace storage on the core runtime (mock providers)
         run: terraform test -filter=tests/native-workspace-storage.tftest.hcl
