@@ -347,6 +347,8 @@ export const checkoutRepos = async ({
   projectId,
   executionId,
   workspaceDir,
+  // Every repository below the workspace, also a single one (repo-paths.js).
+  nested,
   runner = runGitCommand,
   withGitCredential,
   ensureDir,
@@ -357,7 +359,7 @@ export const checkoutRepos = async ({
   const out = [];
   // Validate the entire batch (paths and collisions) before creating
   // directories or cloning anything.
-  const targets = repoTargetDirs({ repos, workspaceDir });
+  const targets = repoTargetDirs({ repos, workspaceDir, nested });
   for (const { repo, url, targetDir } of targets) {
     const provider =
       (typeof repo === 'object' && repo?.provider) ||

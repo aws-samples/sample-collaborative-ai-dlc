@@ -22,6 +22,7 @@ import {
 import { LOOP_BACK_LIMIT } from './stage-loopback.js';
 import {
   META,
+  NATIVE_ENGINE,
   deliveryKey,
   maintenanceCursorKey,
   executionMetaKey,
@@ -237,6 +238,9 @@ const invalidListCursor = () =>
   Object.assign(new Error('Intent list cursor is outside its project/status scope'), {
     statusCode: 400,
   });
+
+// A full Git object id in lower-case hex: 40 characters (SHA-1) or 64 (SHA-256).
+const GIT_OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
   if (!client) throw new Error('createProcessStore requires a DynamoDB DocumentClient');
@@ -3191,6 +3195,51 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     return Attributes;
   };
 
+  // The commit each repository of a native intent starts on, recorded when its
+  // workspace has been prepared. Delivery counts the intent's local work from
+  // these commits, and the record is the mark that the checkout is complete.
+  // It is written once: a second preparation must not move a starting point
+  // that work was already counted from. `startCommit` is null for a repository
+  // without any commit. Refused with ConditionalCheckFailedException when the
+  // execution is missing, is not native, or already has the record.
+  const recordNativeWorkspace = async ({ executionId, repos }) => {
+    if (!Array.isArray(repos) || repos.length === 0) {
+      throw new Error('repos must be a non-empty array of { repo, startCommit }');
+    }
+    const named = new Set();
+    const recorded = repos.map((entry) => {
+      const { repo, startCommit } = entry ?? {};
+      if (typeof repo !== 'string' || !repo) throw new Error('repo must be a non-empty string');
+      if (named.has(repo)) throw new Error(`repo ${repo} must be named once`);
+      named.add(repo);
+      if (
+        startCommit !== null &&
+        (typeof startCommit !== 'string' || !GIT_OBJECT_ID.test(startCommit))
+      ) {
+        throw new Error('startCommit must be a full lower-case Git object id or null');
+      }
+      return { repo, startCommit };
+    });
+    const ts = now();
+    const { Attributes } = await ddb.send(
+      new UpdateCommand({
+        TableName: table(),
+        Key: executionMetaKey(executionId),
+        UpdateExpression: 'SET nativeWorkspace = :workspace, updatedAt = :ts',
+        ConditionExpression:
+          'attribute_exists(pk) AND #engine = :native AND attribute_not_exists(nativeWorkspace)',
+        ExpressionAttributeNames: { '#engine': 'engine' },
+        ExpressionAttributeValues: {
+          ':workspace': { repos: recorded, preparedAt: ts },
+          ':native': NATIVE_ENGINE,
+          ':ts': ts,
+        },
+        ReturnValues: 'ALL_NEW',
+      }),
+    );
+    return Attributes;
+  };
+
   // ── Unit-of-work promotion (docs/v2-parallel.md WP3) ──
   // UNITPLAN is the frozen scheduling snapshot. A plain put: promotion after a
   // rewind of units-generation legitimately replaces the snapshot (UNIT rows
@@ -4357,6 +4406,7 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     getMaintenanceCursor,
     moveMaintenanceCursor,
     patchExecutionConfig,
+    recordNativeWorkspace,
     putUnitPlan,
     getUnitPlan,
     getUnit,
@@ -4394,5 +4444,5 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
   };
 };
 
-export { createProcessStore, isTransactionConflict };
+export { createProcessStore, isTransactionConflict, GIT_OBJECT_ID };
 export default { createProcessStore };
