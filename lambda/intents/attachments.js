@@ -1,12 +1,10 @@
-import {
-  DeleteObjectCommand,
-  DeleteObjectsCommand,
-  ListObjectVersionsCommand,
-} from '@aws-sdk/client-s3';
+import { DeleteObjectCommand } from '@aws-sdk/client-s3';
 import { Logger } from '@aws-lambda-powertools/logger';
 import { MAX_ATTACHMENT_BYTES, attachmentCommittedKey } from '../shared/intent-attachment-keys.js';
+import { attachmentTypes, validateAttachmentDescriptor } from '../shared/attachment-validation.js';
+import { purgeAttachmentObjects } from '../shared/attachment-storage.js';
 
-export { MAX_ATTACHMENT_BYTES, attachmentCommittedKey };
+export { MAX_ATTACHMENT_BYTES, attachmentCommittedKey, validateAttachmentDescriptor };
 
 const logger = new Logger({ persistentKeys: { component: 'intent-attachments' } });
 
@@ -14,62 +12,9 @@ export const MAX_ATTACHMENTS = 50;
 export const MAX_ATTACHMENT_TOTAL_BYTES = 25 * 1024 * 1024; // 25MB across all files
 export const ATTACHMENT_UPLOAD_TTL_SECONDS = 300;
 
-const attachmentTypes = new Map([
-  ['.txt', 'text/plain'],
-  ['.md', 'text/markdown'],
-  ['.csv', 'text/csv'],
-  ['.html', 'text/html'],
-  ['.pdf', 'application/pdf'],
-  ['.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
-  ['.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
-  ['.png', 'image/png'],
-  ['.jpg', 'image/jpeg'],
-  ['.jpeg', 'image/jpeg'],
-  ['.webp', 'image/webp'],
-  ['.svg', 'image/svg+xml'],
-]);
-
 // Builds the short-lived upload object's intent-scoped staging key.
 export const attachmentStagingKey = (intentId, attachmentId, extension) =>
   `intent-attachments/staging/${intentId}/${attachmentId}${extension}`;
-
-const containsControlCharacter = (value) =>
-  [...value].some((character) => {
-    const codePoint = character.codePointAt(0);
-    return codePoint <= 0x1f || (codePoint >= 0x7f && codePoint <= 0x9f);
-  });
-
-// Validates untrusted browser metadata and returns its normalized storage descriptor.
-export const validateAttachmentDescriptor = (raw) => {
-  const rawFilename = typeof raw?.filename === 'string' ? raw.filename : '';
-  const filename = rawFilename.trim();
-  const mimeType = typeof raw?.mimeType === 'string' ? raw.mimeType.toLowerCase().trim() : '';
-  const size = Number(raw?.size);
-  const dot = filename.lastIndexOf('.');
-  const extension = dot > 0 ? filename.slice(dot).toLowerCase() : '';
-  const expectedType = attachmentTypes.get(extension);
-  if (
-    !filename ||
-    filename !== rawFilename ||
-    filename !== filename.split('/').pop() ||
-    filename.includes('\\') ||
-    containsControlCharacter(filename) ||
-    Buffer.byteLength(filename, 'utf8') > 255
-  ) {
-    return {
-      error:
-        'Attachment filename must be at most 255 bytes and contain no control characters or path separators',
-    };
-  }
-  if (!expectedType) return { error: `Unsupported attachment type for "${filename}"` };
-  if (mimeType !== expectedType) {
-    return { error: `Attachment "${filename}" must use MIME type ${expectedType}` };
-  }
-  if (!Number.isInteger(size) || size < 1 || size > MAX_ATTACHMENT_BYTES) {
-    return { error: `Attachment "${filename}" must be between 1 byte and 5 MB` };
-  }
-  return { value: { filename, mimeType, size, extension } };
-};
 
 // Returns upload reservations that still count against an intent's attachment limits.
 export const activePendingAttachments = (meta, now = Date.now()) =>
@@ -116,30 +61,6 @@ export const pendingAttachmentDeletions = (meta) =>
 
 // Creates S3 cleanup operations with the process store needed to clear durable tombstones.
 export const createAttachmentCleanupService = ({ s3, store, bucket }) => {
-  const purgeObject = async (key) => {
-    let KeyMarker;
-    let VersionIdMarker;
-    do {
-      const versions = await s3.send(
-        new ListObjectVersionsCommand({ Bucket: bucket, Prefix: key, KeyMarker, VersionIdMarker }),
-      );
-      const objects = [...(versions.Versions ?? []), ...(versions.DeleteMarkers ?? [])]
-        .filter((version) => version.Key === key)
-        .map((version) => ({ Key: version.Key, VersionId: version.VersionId }));
-      if (objects.length) {
-        const deleted = await s3.send(
-          new DeleteObjectsCommand({ Bucket: bucket, Delete: { Objects: objects } }),
-        );
-        if (deleted.Errors?.length) {
-          throw new Error(`S3 rejected ${deleted.Errors.length} deletion(s) for ${key}`);
-        }
-      }
-      KeyMarker = versions.NextKeyMarker;
-      VersionIdMarker = versions.NextVersionIdMarker;
-      if (!versions.IsTruncated) break;
-    } while (KeyMarker);
-  };
-
   const deleteVersion = async (attachment) => {
     if (!attachment.s3Key || !attachment.s3VersionId) {
       throw new Error('Attachment metadata is missing an object version for rollback');
@@ -159,7 +80,7 @@ export const createAttachmentCleanupService = ({ s3, store, bucket }) => {
     const remaining = [];
     for (const attachment of pending) {
       try {
-        await purgeObject(attachment.s3Key);
+        await purgeAttachmentObjects({ s3, bucket, prefix: attachment.s3Key, exactKey: true });
       } catch (error) {
         logger.error('Attachment purge retry failed', error, { s3Key: attachment.s3Key });
         remaining.push(attachment);

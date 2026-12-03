@@ -35,6 +35,7 @@ const command = (handler, grantScope, agentAuth = false) => {
 export const COMMANDS = Object.freeze({
   'init-ws': command('initWs', GRANT_SCOPES.EXECUTION),
   'init-ws-start': command('initWsStart', GRANT_SCOPES.EXECUTION),
+  'native-prepare-start': command('nativePrepareStart', GRANT_SCOPES.EXECUTION),
   'run-stage': command('runStage', GRANT_SCOPES.STAGE, AGENT_AUTH_MODES.EXECUTION),
   'run-stage-start': command('runStageStart', GRANT_SCOPES.STAGE, AGENT_AUTH_MODES.EXECUTION),
   'promote-units': command('promoteUnits', GRANT_SCOPES.EXECUTION),
@@ -53,6 +54,11 @@ export const COMMANDS = Object.freeze({
   'refresh-intent': command('refreshIntent', GRANT_SCOPES.EXECUTION),
   'resolve-conflict': command('resolveConflict', GRANT_SCOPES.CONFLICT, AGENT_AUTH_MODES.EXECUTION),
   'discussion-assist-start': command(
+    'discussionAssistStart',
+    GRANT_SCOPES.DISCUSSION,
+    AGENT_AUTH_MODES.DISCUSSION,
+  ),
+  'discussion-assist-files-start': command(
     'discussionAssistStart',
     GRANT_SCOPES.DISCUSSION,
     AGENT_AUTH_MODES.DISCUSSION,

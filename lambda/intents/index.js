@@ -2,6 +2,7 @@ import { readSpaceStageRoleEnforcement } from '../shared/stage-role-enforcement.
 import { spacePermissions, VIEWER_DENIED } from '../shared/space-permissions.js';
 import { reconcileYjsDeletion } from '../shared/yjs-revocation.js';
 import { validateSparseCheckout } from '../shared/sparse-checkout.js';
+import { GIT_REF_PATTERN } from '../shared/repo-validation.js';
 import { mergedUnitPrDelivered } from '../shared/unit-pr-delivery.js';
 import gremlin from 'gremlin';
 import { PartitionStrategy } from 'gremlin/lib/process/traversal-strategy.js';
@@ -161,12 +162,12 @@ import {
   archiveArtifactsForStages,
   artifactAliases,
   artifactLogicalKeyFromRow,
-  legacyVersionId,
   readCheckpointArtifactVersions,
   readArtifactContents,
   readIntentArtifactEntries,
   selectCanonicalArtifact,
 } from '../shared/artifact-versioning.js';
+import { fetchArtifactHistory } from '../shared/artifact-history.js';
 import { htmlArtifactRefusal } from '../shared/html-artifact.js';
 import { pinCustomRuleVersions } from '../shared/custom-rule-versions.js';
 import { canonicalJson, checkpointProjection } from '../shared/workflow-checkpoint.js';
@@ -636,9 +637,58 @@ const validateBaseBranches = (input, repos) => {
     if (typeof branchName !== 'string' || !branchName.trim()) {
       return { error: `baseBranches.${repoUrl} must be a non-empty branch name` };
     }
+    if (!isGitBranchName(branchName.trim())) {
+      return { error: `baseBranches.${repoUrl} is not a valid branch name` };
+    }
     out[repoUrl] = branchName.trim();
   }
   return { value: Object.keys(out).length ? out : null };
+};
+
+// A name `git check-ref-format --branch` accepts, capped at 200 characters.
+// Base branches come from the code host's branch list, so any name git allows
+// must pass (`feature/#42`, `release+1.2`, non-ASCII); what git refuses is
+// also what would reach it as an option or revision: a leading `-`, `..`,
+// `@{`, whitespace, control characters and `~^:?*[\`, plus the path rules
+// (no empty component, no component that starts with `.` or ends with
+// `.lock`, no trailing `.`). Stricter than git only for `@` alone (read as
+// HEAD) and non-ASCII whitespace.
+const isGitBranchName = (value) =>
+  typeof value === 'string' &&
+  value.length > 0 &&
+  value.length <= 200 &&
+  value !== '@' &&
+  value !== 'HEAD' &&
+  !value.startsWith('-') &&
+  !value.includes('..') &&
+  !value.includes('@{') &&
+  !/[\p{Cc}\s~^:?*[\\]/u.test(value) &&
+  !value.endsWith('.') &&
+  value.split('/').every((part) => part !== '' && !part.startsWith('.') && !part.endsWith('.lock'));
+
+// A caller-chosen working branch is also pushed and used as the prefix of the
+// unit-lane branches `<branch>--s<k>-unit-<slug>`, so it is held to a plain
+// charset (`[A-Za-z0-9._/-]`), no `refs/` spelling, and no `--` or trailing
+// `-`, which would collide with those lane branches.
+const isSafeIntentBranch = (value) =>
+  isGitBranchName(value) &&
+  GIT_REF_PATTERN.test(value) &&
+  !value.startsWith('refs/') &&
+  !value.includes('--') &&
+  !value.endsWith('-');
+
+// The 400 body for a create request whose working branch or single base
+// branch is not usable, or null. Both create paths (platform and native) call
+// it before anything is written; per-repository bases are checked by
+// validateBaseBranches.
+const newIntentBranchError = (data) => {
+  if (data.baseBranch && !isGitBranchName(data.baseBranch)) {
+    return { error: 'baseBranch is not a valid branch name' };
+  }
+  if (data.branch && !isSafeIntentBranch(data.branch)) {
+    return { error: 'branch is not a valid branch name' };
+  }
+  return null;
 };
 
 const getConnection = async () => {
@@ -1230,76 +1280,6 @@ const artifactRowFromEntries = (rows, intentId, artifactId) => {
     collaborationEpoch: row.collaboration_epoch ?? null,
     editRevision: row.edit_revision ?? null,
   };
-};
-
-const versionSummary = (row, { versionId = row.id, legacy = false } = {}) => ({
-  versionId,
-  artifactId: row.artifact_id ?? row.id,
-  generation: Math.max(1, Number(row.generation) || 1),
-  artifactType: row.artifact_type ?? null,
-  title: row.title ?? null,
-  stageInstanceId: row.created_by_stage_instance_id ?? null,
-  stageAttempt: Number(row.stage_attempt) || 0,
-  sectionIndex:
-    row.section_index === undefined || row.section_index === '' ? null : Number(row.section_index),
-  unitSlug: row.unit_slug || null,
-  archivedAt: row.archived_at ?? row.updated_at ?? row.created_at ?? null,
-  restartId: row.restart_id ?? null,
-  restartReason: row.restart_reason ?? (legacy ? 'Legacy artifact record' : null),
-  actor: row.archived_by ?? null,
-  createdAt: row.created_at ?? null,
-  editedAt: row.edited_at ?? null,
-  editedByName: row.edited_by_name ?? null,
-  contentLength: Number(row.content_length) || Buffer.byteLength(String(row.content ?? ''), 'utf8'),
-  contentType: row.content_type ?? 'text/markdown',
-  contentHash: row.content_hash ?? null,
-  legacy,
-});
-
-const fetchArtifactHistory = async (g, intentId, artifactId) => {
-  const rows = await readIntentArtifactEntries(g, intentId);
-  const groups = new Map();
-  for (const row of rows) {
-    const key = artifactLogicalKeyFromRow(row, intentId);
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(row);
-  }
-  const candidates = [...groups.values()]
-    .filter((group) =>
-      group.some((row) => row.id === artifactId || artifactAliases(row).includes(artifactId)),
-    )
-    .map((group) => ({ group, head: selectCanonicalArtifact(group) }));
-  const selected = selectCanonicalArtifact(candidates.map(({ head }) => head).filter(Boolean));
-  const entry = candidates.find(({ head }) => head?.vertexId === selected?.vertexId);
-  if (!entry?.head) return null;
-
-  const versionRows = (
-    await g.V(entry.head.vertexId).out('HAS_VERSION').valueMap(true).toList()
-  ).map((row) => {
-    const flat = {};
-    for (const [key, value] of row.entries()) {
-      if (typeof key === 'string') flat[key] = Array.isArray(value) ? value[0] : value;
-    }
-    return flat;
-  });
-  const legacyRows = entry.group.filter((row) => row.vertexId !== entry.head.vertexId);
-  const versions = [
-    ...versionRows.map((row) => ({
-      summary: versionSummary(row),
-      row,
-    })),
-    ...legacyRows.map((row) => {
-      const versionId = legacyVersionId(row);
-      return {
-        summary: versionSummary(row, { versionId, legacy: true }),
-        row: { ...row, id: versionId, artifact_id: entry.head.id },
-      };
-    }),
-  ].toSorted((a, b) => {
-    const byGeneration = b.summary.generation - a.summary.generation;
-    return byGeneration || String(b.summary.archivedAt).localeCompare(String(a.summary.archivedAt));
-  });
-  return { head: entry.head, versions };
 };
 
 const fetchInfluencedArtifacts = async (g, questionId) => {
@@ -7218,6 +7198,8 @@ const handleCreateNativeIntent = async ({ data, projectId, sub, g, response }) =
   if (baseBranchesError) {
     return response(400, { error: baseBranchesError });
   }
+  const branchError = newIntentBranchError(data);
+  if (branchError) return response(400, branchError);
   const source = normalizeSource(data.source, cfg.trackers);
   const newIntentId = randomUUID();
   const branch = await resolveNewIntentBranch({ data, projectId, intentId: newIntentId });
@@ -7848,6 +7830,8 @@ const handleCreateIntent = async ({ event, body, projectId, sub, g, response, ro
   if (baseBranchesError) {
     return response(400, { error: baseBranchesError });
   }
+  const branchError = newIntentBranchError(data);
+  if (branchError) return response(400, branchError);
   const { value: sparseCheckout, error: sparseCheckoutError } = validateSparseCheckout(
     data.sparseCheckout,
     cfg.repos,

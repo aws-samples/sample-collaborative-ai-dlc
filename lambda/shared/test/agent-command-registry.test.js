@@ -18,11 +18,15 @@ describe('agent command registry', () => {
         .toSorted();
     expect(byScope(GRANT_SCOPES.STAGE)).toEqual(['run-stage', 'run-stage-start']);
     expect(byScope(GRANT_SCOPES.CONFLICT)).toEqual(['resolve-conflict']);
-    expect(byScope(GRANT_SCOPES.DISCUSSION)).toEqual(['discussion-assist-start']);
+    expect(byScope(GRANT_SCOPES.DISCUSSION)).toEqual([
+      'discussion-assist-files-start',
+      'discussion-assist-start',
+    ]);
     expect(byScope(GRANT_SCOPES.EXECUTION)).toEqual(
       [
         'init-ws',
         'init-ws-start',
+        'native-prepare-start',
         'promote-units',
         'create-workflow-checkpoint',
         'record-pr',

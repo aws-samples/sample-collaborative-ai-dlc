@@ -1,3 +1,4 @@
+import { attachmentType } from '@/lib/attachment-policy';
 import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { useParams, useNavigate, useLocation } from 'react-router';
@@ -73,22 +74,6 @@ type ScopeSummary = {
   outOfScopeStages: number;
 };
 
-const ATTACHMENT_TYPES: Record<string, string> = {
-  txt: 'text/plain',
-  md: 'text/markdown',
-  csv: 'text/csv',
-  html: 'text/html',
-  pdf: 'application/pdf',
-  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  png: 'image/png',
-  jpg: 'image/jpeg',
-  jpeg: 'image/jpeg',
-  webp: 'image/webp',
-  svg: 'image/svg+xml',
-};
-const attachmentType = (file: File) =>
-  ATTACHMENT_TYPES[file.name.split('.').pop()?.toLowerCase() ?? ''];
 const formatBytes = (bytes: number) =>
   `${(bytes / 1024 / 1024).toFixed(bytes >= 1024 * 1024 ? 1 : 2)} MB`;
 const ATTACHMENT_INGEST_POLL_MS = 500;

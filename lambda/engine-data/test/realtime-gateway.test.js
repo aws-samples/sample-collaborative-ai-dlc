@@ -398,6 +398,21 @@ describe('realtime gateway — discussion grants', () => {
     ...overrides,
   });
 
+  it('broadcasts an authorized refresh for a discussion message above the frame limit', async () => {
+    const payload = message({
+      message: { id: 'm-1', discussionId: 'd-1', content: '漢'.repeat(12000) },
+    });
+    expect(await call(gatewayWith(), payload, DISCUSSION)).toMatchObject({ ok: true });
+    const [posted] = apiMock.commandCalls(PostToConnectionCommand);
+    expect(JSON.parse(posted.args[0].input.Data)).toEqual({
+      action: 'discussion.message',
+      intentId: 'i-1',
+      sprintId: 'i-1',
+      discussionId: 'd-1',
+      messageId: 'm-1',
+      refresh: true,
+    });
+  });
   it('may only send a discussion message resolved within the granted intent', async () => {
     const handler = gatewayWith();
     await expect(call(handler, message(), DISCUSSION)).resolves.toMatchObject({ ok: true });

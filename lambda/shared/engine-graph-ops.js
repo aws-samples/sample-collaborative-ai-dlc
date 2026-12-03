@@ -20,6 +20,7 @@ import { flattenVertexMap } from './graph-rows.js';
 import { parseCliModels } from './cli-models.js';
 import { parseTierModels } from './tier-models.js';
 import { questionAnswerAt } from './question-discussion.js';
+import { readDiscussionArtifact } from './discussion-artifacts.js';
 import {
   applyArtifactEdit,
   fetchDownstreamClosure,
@@ -114,6 +115,7 @@ export const discussionMessageDto = (v) => ({
   requestedByName: firstValue(v, 'requested_by_name') || undefined,
   assistStatus: firstValue(v, 'assist_status') || undefined,
   mentions: parseJsonArray(firstValue(v, 'mentions')),
+  attachments: parseJsonArray(firstValue(v, 'attachments')),
   redacted: firstValue(v, 'redacted') === 'true' || firstValue(v, 'redacted') === true,
   createdAt: firstValue(v, 'created_at'),
   updatedAt: firstValue(v, 'updated_at'),
@@ -202,15 +204,18 @@ const fetchThreadMessages = async (g, intentId, discussionId) => {
 };
 
 const fetchArtifactAnchor = async (g, intentId, artifactId) => {
-  const rows = await readIntentArtifactEntries(g, intentId);
+  const rows = await readIntentArtifactEntries(g, intentId, { withContent: false });
   const logicalKeys = new Set(
     rows
       .filter((row) => row.id === artifactId || artifactAliases(row).includes(artifactId))
       .map((row) => artifactLogicalKeyFromRow(row, intentId)),
   );
-  return selectCanonicalArtifact(
+  const head = selectCanonicalArtifact(
     rows.filter((row) => logicalKeys.has(artifactLogicalKeyFromRow(row, intentId))),
   );
+  if (!head) return null;
+  const row = await g.V(head.vertexId).valueMap(true).next();
+  return row.done ? null : flattenVertexMap(row.value);
 };
 
 const fetchQuestionAnchor = async (g, intentId, questionId, questionIndex) => {
@@ -242,7 +247,7 @@ const fetchQuestionAnchor = async (g, intentId, questionId, questionIndex) => {
 
 const fetchIntentMap = async (g, intentId) => {
   const artifacts = selectCurrentArtifactHeads(
-    await readIntentArtifactEntries(g, intentId),
+    await readIntentArtifactEntries(g, intentId, { withContent: false }),
     intentId,
   ).toSorted((a, b) =>
     String(a.updated_at ?? a.created_at ?? '').localeCompare(
@@ -445,6 +450,37 @@ export const createEngineGraphOps = ({
       const recent = messages
         .filter((m) => !selectedSet.has(m.id))
         .slice(-DISCUSSION_MAX_RECENT_MESSAGES);
+      const artifactReferences = new Map();
+      // Explicit selections take precedence, then the newest visible messages.
+      for (const message of [...selected, ...recent.toReversed()].filter(
+        (entry) => !entry.redacted,
+      )) {
+        for (const reference of message.attachments) {
+          if (reference.kind === 'artifact') {
+            const key = JSON.stringify([
+              reference.artifactId,
+              reference.logicalKey ?? null,
+              reference.versionId,
+            ]);
+            const existing = artifactReferences.get(key);
+            if (existing) {
+              if (!existing.messageIds.includes(message.id)) existing.messageIds.push(message.id);
+            } else {
+              artifactReferences.set(key, { ...reference, messageIds: [message.id] });
+            }
+          }
+        }
+      }
+      const sharedArtifacts = [];
+      for (const reference of [...artifactReferences.values()].slice(0, 20)) {
+        const artifact = await readDiscussionArtifact(g, intentId, reference);
+        sharedArtifacts.push({
+          ...reference,
+          ...artifact,
+          content: artifact.content?.slice(0, DISCUSSION_MAX_ANCHOR_CONTENT),
+          truncated: (artifact.content?.length ?? 0) > DISCUSSION_MAX_ANCHOR_CONTENT,
+        });
+      }
       let anchor;
       if (discussion.entity_type === 'artifact') {
         anchor = withoutVertexId(await fetchArtifactAnchor(g, intentId, discussion.entity_id));
@@ -470,6 +506,7 @@ export const createEngineGraphOps = ({
         recent: recent.map(boundedMessage),
         anchor: anchor ?? null,
         intentMap: await fetchIntentMap(g, intentId),
+        sharedArtifacts,
       };
     },
     // Writes only the assist's own result onto the pending agent message the

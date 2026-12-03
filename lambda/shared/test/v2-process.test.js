@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { afterAll, beforeAll, describe, it, expect, beforeEach, vi } from 'vitest';
 import { LOOP_BACK_LIMIT } from '../stage-loopback.js';
 import { mockClient } from 'aws-sdk-client-mock';
 import {
@@ -51,6 +51,13 @@ import {
   TRACKER_SYNC_STATES,
 } from '../v2-process-keys.js';
 import { createProcessStore } from '../v2-process-store.js';
+import { NATIVE_ENGINE } from '../native-execution.js';
+import {
+  cleanup,
+  createAuthTable,
+  ddb as tableClient,
+  requireDynamoDbLocal,
+} from './helpers/auth-table.js';
 
 describe('stage attempt ownership transactions', () => {
   const ownership = { orchestratorRunId: 'run1', stageCallbackId: 'cb1', stageInstanceId: 's1' };
@@ -3377,5 +3384,265 @@ describe('createProcessStore — missing execution id', () => {
     expect(deleted).toEqual([
       { DeleteRequest: { Key: { pk: 'EXEC#undefined', sk: 'EVENT#T#e1' } } },
     ]);
+  });
+});
+
+describe('createProcessStore — native workspace record', () => {
+  // The other suites of this file replace `send` on the DocumentClient class
+  // (mockClient), which also covers the client of the table helper. Only
+  // DynamoDB evaluates the condition of this write, so this suite sends through
+  // the base client's `send`, which the mock leaves alone.
+  const baseSend = Object.getPrototypeOf(DynamoDBDocumentClient.prototype).send;
+  const ddb = { send: vi.fn((command) => baseSend.call(tableClient, command)) };
+  const SHA1 = '0123456789abcdef0123456789abcdef01234567';
+  const SHA256 = `${SHA1}${'89abcdef'.repeat(3)}`;
+  const PREPARED = '2026-12-02T10:00:00.000Z';
+  const LATER = '2026-12-02T11:00:00.000Z';
+  const REPOS = [
+    { repo: 'acme/api', startCommit: SHA1 },
+    { repo: 'acme/web', startCommit: SHA256 },
+  ];
+  let time;
+  let store;
+  let tableName;
+
+  beforeAll(async () => {
+    requireDynamoDbLocal();
+    tableName = await createAuthTable('native-workspace');
+    store = createProcessStore({ ddb, tableName, clock: () => time });
+  });
+  afterAll(cleanup);
+  beforeEach(() => {
+    time = PREPARED;
+  });
+
+  const execution = (executionId, extra = {}) => ({
+    executionId,
+    projectId: 'p1',
+    intentId: executionId,
+    status: 'RUNNING',
+    repos: ['acme/api', 'acme/web'],
+    ...extra,
+  });
+  const native = (executionId) => execution(executionId, { engine: NATIVE_ENGINE });
+  const stored = (executionId) => store.getExecution(executionId, { consistentRead: true });
+
+  it('records the start commits of a native execution and returns the row', async () => {
+    await store.createExecution(native('e-record'));
+    time = LATER;
+    const row = await store.recordNativeWorkspace({
+      executionId: 'e-record',
+      repos: [{ ...REPOS[0], branch: 'main' }, REPOS[1]],
+    });
+    expect(row).toMatchObject({ executionId: 'e-record', engine: NATIVE_ENGINE, updatedAt: LATER });
+    expect(row.nativeWorkspace).toEqual({ repos: REPOS, preparedAt: LATER });
+    expect(await stored('e-record')).toEqual(row);
+  });
+
+  it('stores null for a repository without any commit', async () => {
+    await store.createExecution(native('e-empty'));
+    const row = await store.recordNativeWorkspace({
+      executionId: 'e-empty',
+      repos: [REPOS[0], { repo: 'acme/web', startCommit: null }],
+    });
+    expect(row.nativeWorkspace.repos[1]).toEqual({ repo: 'acme/web', startCommit: null });
+  });
+
+  it('refuses a second record and keeps the first', async () => {
+    await store.createExecution(native('e-twice'));
+    const first = await store.recordNativeWorkspace({ executionId: 'e-twice', repos: REPOS });
+    time = LATER;
+    await expect(
+      store.recordNativeWorkspace({
+        executionId: 'e-twice',
+        repos: [
+          { repo: 'acme/api', startCommit: SHA256 },
+          { repo: 'acme/web', startCommit: null },
+        ],
+      }),
+    ).rejects.toMatchObject({ name: 'ConditionalCheckFailedException' });
+    expect(await stored('e-twice')).toEqual(first);
+  });
+
+  it('refuses a platform execution and writes nothing', async () => {
+    await store.createExecution(execution('e-platform'));
+    const before = await stored('e-platform');
+    time = LATER;
+    await expect(
+      store.recordNativeWorkspace({ executionId: 'e-platform', repos: REPOS }),
+    ).rejects.toMatchObject({ name: 'ConditionalCheckFailedException' });
+    const after = await stored('e-platform');
+    expect(after).toEqual(before);
+    expect(after).not.toHaveProperty('nativeWorkspace');
+  });
+
+  it('refuses an execution that does not exist and creates no row', async () => {
+    await expect(
+      store.recordNativeWorkspace({ executionId: 'e-absent', repos: REPOS }),
+    ).rejects.toMatchObject({ name: 'ConditionalCheckFailedException' });
+    expect(await stored('e-absent')).toBeNull();
+  });
+
+  it('refuses a missing execution id like every other write', async () => {
+    await expect(
+      store.recordNativeWorkspace({ executionId: undefined, repos: REPOS }),
+    ).rejects.toMatchObject({ name: 'InvalidExecutionIdError' });
+    expect(await stored(undefined)).toBeNull();
+  });
+
+  it.each([
+    ['no repository', []],
+    ['repositories that are not a list', { repo: 'acme/api', startCommit: SHA1 }],
+    ['an entry that is not an object', [null]],
+    ['an abbreviated commit id', [{ repo: 'acme/api', startCommit: SHA1.slice(0, 7) }]],
+    ['an upper-case commit id', [{ repo: 'acme/api', startCommit: SHA1.toUpperCase() }]],
+    ['a branch name for a commit id', [{ repo: 'acme/api', startCommit: 'main' }]],
+    ['no commit id', [{ repo: 'acme/api' }]],
+    ['an empty repository id', [{ repo: '', startCommit: SHA1 }]],
+    ['a repository named twice', [REPOS[0], { repo: 'acme/api', startCommit: null }]],
+  ])('throws on %s before any write', async (_label, repos) => {
+    ddb.send.mockClear();
+    await expect(store.recordNativeWorkspace({ executionId: 'e-invalid', repos })).rejects.toThrow(
+      /^(repos|repo|startCommit) /,
+    );
+    expect(ddb.send).not.toHaveBeenCalled();
+  });
+
+  describe('the methodology install record', () => {
+    const SOURCES = [
+      { repository: 'https://github.com/awslabs/aidlc-workflows', ref: 'v2.11.5', commit: SHA1 },
+      { provider: 'github', repository: 'acme/aidlc-plugin', ref: null, commit: SHA256 },
+    ];
+    const INSTALL = { id: 'aidlc', version: '2.11.5', sources: SOURCES };
+    const installWith = (source) => ({ ...INSTALL, sources: [{ ...SOURCES[0], ...source }] });
+
+    // A native execution whose checkouts are recorded: the only row the
+    // install record is written to.
+    const prepared = async (executionId) => {
+      await store.createExecution(native(executionId));
+      return store.recordNativeWorkspace({ executionId, repos: REPOS });
+    };
+
+    it('records the install once the checkouts are recorded and returns the row', async () => {
+      const before = await prepared('e-install');
+      time = LATER;
+      const row = await store.recordNativeInstall({ executionId: 'e-install', install: INSTALL });
+      expect(row).toEqual({
+        ...before,
+        updatedAt: LATER,
+        nativeInstall: { ...INSTALL, installedAt: LATER },
+      });
+      expect(await stored('e-install')).toEqual(row);
+    });
+
+    it('refuses a second record and keeps the first', async () => {
+      await prepared('e-install-twice');
+      const first = await store.recordNativeInstall({
+        executionId: 'e-install-twice',
+        install: INSTALL,
+      });
+      time = LATER;
+      await expect(
+        store.recordNativeInstall({
+          executionId: 'e-install-twice',
+          install: { ...INSTALL, version: '2.11.6', sources: [SOURCES[0]] },
+        }),
+      ).rejects.toMatchObject({ name: 'ConditionalCheckFailedException' });
+      expect(await stored('e-install-twice')).toEqual(first);
+    });
+
+    it('refuses a platform execution and writes nothing', async () => {
+      await store.createExecution(execution('e-install-platform'));
+      // The store never gives a platform execution the workspace record, so it
+      // is put on the row directly: the engine alone must refuse the install.
+      await ddb.send(
+        new UpdateCommand({
+          TableName: tableName,
+          Key: executionMetaKey('e-install-platform'),
+          UpdateExpression: 'SET nativeWorkspace = :workspace',
+          ExpressionAttributeValues: { ':workspace': { repos: REPOS, preparedAt: PREPARED } },
+        }),
+      );
+      const before = await stored('e-install-platform');
+      expect(before.nativeWorkspace.repos).toEqual(REPOS);
+      time = LATER;
+      await expect(
+        store.recordNativeInstall({ executionId: 'e-install-platform', install: INSTALL }),
+      ).rejects.toMatchObject({ name: 'ConditionalCheckFailedException' });
+      const after = await stored('e-install-platform');
+      expect(after).toEqual(before);
+      expect(after).not.toHaveProperty('nativeInstall');
+    });
+
+    it('refuses a native execution whose checkouts are not recorded', async () => {
+      await store.createExecution(native('e-install-early'));
+      const before = await stored('e-install-early');
+      time = LATER;
+      await expect(
+        store.recordNativeInstall({ executionId: 'e-install-early', install: INSTALL }),
+      ).rejects.toMatchObject({ name: 'ConditionalCheckFailedException' });
+      const after = await stored('e-install-early');
+      expect(after).toEqual(before);
+      expect(after).not.toHaveProperty('nativeInstall');
+    });
+
+    it('refuses an execution that does not exist and creates no row', async () => {
+      await expect(
+        store.recordNativeInstall({ executionId: 'e-install-absent', install: INSTALL }),
+      ).rejects.toMatchObject({ name: 'ConditionalCheckFailedException' });
+      expect(await stored('e-install-absent')).toBeNull();
+    });
+
+    it.each([
+      ['no install', undefined],
+      ['an install that is not an object', [INSTALL]],
+      ['an unknown key', { ...INSTALL, installedAt: PREPARED }],
+      ['an unknown key in a source', installWith({ branch: 'main' })],
+      ['an id with upper case', { ...INSTALL, id: 'AIDLC' }],
+      ['an empty id', { ...INSTALL, id: '' }],
+      ['an over-long id', { ...INSTALL, id: 'a'.repeat(65) }],
+      ['no version', { id: INSTALL.id, sources: SOURCES }],
+      ['an over-long version', { ...INSTALL, version: '1'.repeat(101) }],
+      ['a version with a control character', { ...INSTALL, version: '2.11.5\n' }],
+      ['no sources', { ...INSTALL, sources: [] }],
+      ['sources that are not a list', { ...INSTALL, sources: SOURCES[0] }],
+      ['too many sources', { ...INSTALL, sources: Array(51).fill(SOURCES[0]) }],
+      ['a source that is not an object', { ...INSTALL, sources: [null] }],
+      ['an empty provider', installWith({ provider: '' })],
+      ['a provider that is not a string', installWith({ provider: null })],
+      ['an empty repository', installWith({ repository: '' })],
+      ['an over-long repository', installWith({ repository: 'r'.repeat(501) })],
+      ['a ref with a space', installWith({ ref: 'release 1' })],
+      ['a ref with a control character', installWith({ ref: 'main\u0000' })],
+      ['an empty ref', installWith({ ref: '' })],
+      ['an over-long ref', installWith({ ref: 'r'.repeat(256) })],
+      ['no ref', { ...INSTALL, sources: [{ repository: 'acme/aidlc', commit: SHA1 }] }],
+      ['an abbreviated commit id', installWith({ commit: SHA1.slice(0, 7) })],
+      ['an upper-case commit id', installWith({ commit: SHA1.toUpperCase() })],
+      ['no commit id', installWith({ commit: null })],
+    ])('throws on %s before any write', async (_label, install) => {
+      ddb.send.mockClear();
+      await expect(
+        store.recordNativeInstall({ executionId: 'e-install-invalid', install }),
+      ).rejects.toThrow(
+        /^(install|id|version|sources|source|provider|repository|ref|commit) must /,
+      );
+      expect(ddb.send).not.toHaveBeenCalled();
+    });
+
+    it('accepts every part at its limit', async () => {
+      await prepared('e-install-limits');
+      const install = {
+        id: 'a'.repeat(64),
+        version: 'v'.repeat(100),
+        sources: Array.from({ length: 50 }, (_unused, index) => ({
+          repository: `${'r'.repeat(497)}${String(index).padStart(3, '0')}`,
+          ref: 'r'.repeat(255),
+          commit: SHA256,
+        })),
+      };
+      const row = await store.recordNativeInstall({ executionId: 'e-install-limits', install });
+      expect(row.nativeInstall).toEqual({ ...install, installedAt: PREPARED });
+    });
   });
 });

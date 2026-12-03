@@ -125,7 +125,7 @@ export default function IntentAuditPage() {
             <button
               onClick={() => navigate(`/space/${projectId}/intent/${intentId}/observability`)}
               className="text-muted-foreground hover:text-foreground transition-colors"
-              aria-label="Back to intent overview"
+              aria-label="Back to intent execution"
             >
               <ArrowLeft className="h-4 w-4" />
             </button>

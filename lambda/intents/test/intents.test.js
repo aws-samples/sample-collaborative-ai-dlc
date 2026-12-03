@@ -1459,6 +1459,66 @@ describe('POST /projects/{id}/intents', () => {
     expect(JSON.parse(res.body).branch).toBe('custom/my-branch');
   });
 
+  it.each([
+    ['an option-shaped name', { branch: '--detach' }],
+    ['a short option', { branch: '-f' }],
+    ['an option with a value', { branch: '--pathspec-from-file=/dev/./null' }],
+    ['revision syntax', { branch: 'main@{upstream}' }],
+    ['a range', { branch: 'main..dev' }],
+    ['HEAD', { branch: 'HEAD' }],
+    ['a full ref spelling', { branch: 'refs/heads/main' }],
+    ['a unit-lane separator', { branch: 'feature--s1-unit-auth' }],
+    ['a trailing separator', { branch: 'feature-' }],
+    ['a trailing dot', { branch: 'feature.' }],
+    ['a hash outside the charset', { branch: 'feature/#42' }],
+    ['a plus outside the charset', { branch: 'fix+1' }],
+    ['a lock suffix', { branch: 'feature.lock' }],
+    ['a leading slash', { branch: '/feature' }],
+    ['an empty path component', { branch: 'team//feature' }],
+    ['a leading dot', { branch: '.feature' }],
+    ['a component with a leading dot', { branch: 'team/.feature' }],
+    ['a component with a lock suffix', { branch: 'team/feature.lock/x' }],
+    ['whitespace', { branch: 'my branch' }],
+    ['a non-ASCII name', { branch: 'feature/ação' }],
+    ['an over-long name', { branch: `b${'x'.repeat(200)}` }],
+    ['a non-string', { branch: 42 }],
+    ['an option-shaped base', { baseBranch: '--detach' }],
+    ['a non-string base', { baseBranch: ['main'] }],
+    ['an option-shaped per-repo base', { baseBranches: { 'owner/repo': '-f' } }],
+    ['revision syntax as per-repo base', { baseBranches: { 'owner/repo': 'main@{1}' } }],
+    ['a range as base', { baseBranch: 'main..dev' }],
+    ['an ancestry suffix as base', { baseBranch: 'main~1' }],
+    ['whitespace in a per-repo base', { baseBranches: { 'owner/repo': 'my base' } }],
+    ['an empty component in a per-repo base', { baseBranches: { 'owner/repo': 'team//x' } }],
+    ['a lock suffix in a per-repo base', { baseBranches: { 'owner/repo': 'x.lock' } }],
+    ['HEAD as per-repo base', { baseBranches: { 'owner/repo': 'HEAD' } }],
+    ['@ alone as base', { baseBranch: '@' }],
+    ['a trailing dot in a base', { baseBranch: 'release.' }],
+    ['a newline in a base', { baseBranch: 'main\nx' }],
+    ['a non-ASCII space in a base', { baseBranch: 'main\u00a0x' }],
+    ['a caret in a per-repo base', { baseBranches: { 'owner/repo': 'a^b' } }],
+    ['a colon in a per-repo base', { baseBranches: { 'owner/repo': 'a:b' } }],
+    ['a question mark in a per-repo base', { baseBranches: { 'owner/repo': 'a?b' } }],
+    ['an asterisk in a per-repo base', { baseBranches: { 'owner/repo': 'a*b' } }],
+    ['a bracket in a per-repo base', { baseBranches: { 'owner/repo': 'a[b' } }],
+    ['a backslash in a per-repo base', { baseBranches: { 'owner/repo': 'a\\b' } }],
+  ])('rejects %s before writing the intent', async (_label, override) => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const res = await createIntent(sub, projectId, {
+      title: 'Whatever',
+      prompt: 'Build X',
+      scope: 'feature',
+      ...override,
+    });
+    expect(res.statusCode).toBe(400);
+    expect(JSON.parse(res.body).error).toMatch(/not a valid branch name/);
+    const written = [...procStore.values()].filter(
+      (row) => row?.sk === 'META' && row.projectId === projectId,
+    );
+    expect(written).toHaveLength(0);
+  });
+
   it('defaults baseBranch/baseBranches to null (never hardcodes "main") when the caller omits them', async () => {
     const sub = `u-${randomUUID()}`;
     const projectId = await seedV2Project(sub);
@@ -1517,6 +1577,27 @@ describe('POST /projects/{id}/intents', () => {
     const intent = JSON.parse(res.body);
     expect(intent.baseBranches).toEqual({ 'owner/repo': 'develop', 'owner/web': 'release' });
   });
+
+  // The New Intent picker lists the code host's branches, so a base git
+  // accepts must be accepted even outside the working-branch charset.
+  it.each(['feature/#42-login', 'release+1.2', 'user@feature', 'feat/ação'])(
+    'accepts the git-valid base %s',
+    async (base) => {
+      const sub = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(sub);
+      const res = await createIntent(sub, projectId, {
+        title: 'Whatever',
+        prompt: 'Build X',
+        scope: 'feature',
+        baseBranch: base,
+        baseBranches: { 'owner/repo': base },
+      });
+      expect(res.statusCode).toBe(201);
+      const intent = JSON.parse(res.body);
+      expect(intent.baseBranch).toBe(base);
+      expect(intent.baseBranches).toEqual({ 'owner/repo': base });
+    },
+  );
 
   it('honors the legacy single baseBranch alongside a partial baseBranches override', async () => {
     const sub = `u-${randomUUID()}`;
@@ -3239,9 +3320,9 @@ describe('composed grids + DRAFT PATCH', () => {
       )
       .map((row) => row.summary);
     expect(languageEvents).toEqual([
-      'Conversation language set to Korean (한국어) for this intent',
-      'Conversation language set to Japanese (日本語) for this intent',
-      'Conversation language override removed (was Japanese (日本語))',
+      'Conversation language set to "Korean — 한국어" for this intent',
+      'Conversation language set to "Japanese — 日本語" for this intent',
+      'Conversation language override removed (was "Japanese — 日本語")',
     ]);
   });
 
@@ -14145,7 +14226,15 @@ describe('GET intent — sensor run detail', () => {
       files: [{ file: 'a.js', result: 'FAIL', detail: { reason: 'bad' } }],
     });
     sensorRow('s3', 'reviewer:arch', { verdict: 'NOT_READY', findings: 'fix it', round: 1 });
-
+    // A lane reviewer's findings for other units: the timeline event carries a
+    // bounded excerpt, so the review renders this field and it must arrive whole.
+    const crossUnitFindings = `The billing unit owns the invoice schema. ${'x'.repeat(5000)}`;
+    sensorRow('s4', 'reviewer:unit', {
+      verdict: 'READY',
+      findings: 'ok',
+      round: 0,
+      crossUnitFindings,
+    });
     const res = await handler({
       httpMethod: 'GET',
       path: `/projects/${projectId}/intents/${intent.id}`,
@@ -14162,6 +14251,7 @@ describe('GET intent — sensor run detail', () => {
       files: [{ file: 'a.js', result: 'FAIL', detail: { reason: 'bad' } }],
     });
     expect(byId.get('s3')).toEqual({ verdict: 'NOT_READY', findings: 'fix it', round: 1 });
+    expect(byId.get('s4').crossUnitFindings).toBe(crossUnitFindings);
   });
 });
 
@@ -16192,6 +16282,39 @@ describe('native engine', () => {
 
         expect(res.statusCode).toBe(400);
         expect(JSON.parse(res.body).error).toContain('owner/elsewhere');
+      });
+
+      it.each([
+        ['an option-shaped name', { branch: '--detach' }],
+        ['a unit-lane separator', { branch: 'feature--s1-unit-auth' }],
+        ['a full ref spelling', { branch: 'refs/heads/main' }],
+        ['an option-shaped base', { baseBranch: '-f' }],
+        ['an option-shaped per-repo base', { baseBranches: { 'owner/repo': '--detach' } }],
+      ])('refuses %s before writing the intent', async (_label, override) => {
+        const sub = `u-${randomUUID()}`;
+        const projectId = await seedV2Project(sub);
+        const before = structuredClone([...procStore]);
+
+        const res = await createNative(sub, projectId, override);
+
+        expect(res.statusCode).toBe(400);
+        expect(JSON.parse(res.body).error).toMatch(/not a valid branch name/);
+        expect([...procStore]).toEqual(before);
+      });
+
+      it('accepts a git-valid base outside the working-branch charset', async () => {
+        const sub = `u-${randomUUID()}`;
+        const projectId = await seedV2Project(sub);
+
+        const res = await createNative(sub, projectId, {
+          baseBranch: 'feature/#42-login',
+          baseBranches: { 'owner/repo': 'release+1.2' },
+        });
+
+        expect(res.statusCode).toBe(201);
+        const intent = JSON.parse(res.body);
+        expect(intent.baseBranch).toBe('feature/#42-login');
+        expect(intent.baseBranches).toEqual({ 'owner/repo': 'release+1.2' });
       });
 
       it('refuses a space without a repository', async () => {
