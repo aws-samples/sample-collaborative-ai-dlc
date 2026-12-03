@@ -1308,6 +1308,9 @@ describe('IntentView', () => {
     unmount();
     clearIntentCache();
     get.mockResolvedValue(detail('approval', 'eg-approval-si-a-0'));
+    // The detail read is cached for 5s; drop it so the second render reads
+    // the approval gate instead of the validation gate above.
+    clearIntentCache();
     renderAt();
     expect(await screen.findByText('Review stage stage-a.')).toBeInTheDocument();
     expect(screen.queryByTestId('waiting-for-review-badge')).not.toBeInTheDocument();

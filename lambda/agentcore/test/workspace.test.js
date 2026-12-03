@@ -183,7 +183,8 @@ describe('checkoutRepo Git isolation', () => {
     });
 
     expect(result).toMatchObject({ cloned: true, reused: true, branchOk: true });
-    expect(runner).toHaveBeenCalledTimes(3);
+    // trust + the HEAD completeness probe + scrub + checkout.
+    expect(runner).toHaveBeenCalledTimes(4);
     for (const [, args] of runner.mock.calls) {
       expect(args.slice(0, HOOKS_DISABLED_ARGS.length)).toEqual(HOOKS_DISABLED_ARGS);
       expect(args.filter((arg) => arg === 'core.hooksPath=/dev/null')).toHaveLength(1);

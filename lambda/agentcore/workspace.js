@@ -114,6 +114,8 @@ const sparseSetup = ({ directories, runner, targetDir }) => {
 // An existing checkout is REUSED: remote re-scrubbed, branch ensured, no
 // network. The engine pushed after every prior stage, so the tree is the
 // intent branch's durable state — exactly what a rewound run must resume from.
+// A `.git` left by a clone that did not finish is not a checkout: it is
+// removed and cloned again.
 export const checkoutRepo = async ({
   repo,
   branch,
@@ -231,12 +233,22 @@ export const checkoutRepo = async ({
   };
 
   if (await hasCheckout(targetDir, statFn)) {
-    await scrubRemote();
-    if (!(await sparse.select())) {
-      return { repo, targetDir, cloned: true, branchOk: false, error: 'sparse_checkout_failed' };
+    if (await hasResolvableHead(targetDir, runner)) {
+      await scrubRemote();
+      if (!(await sparse.select())) {
+        return { repo, targetDir, cloned: true, branchOk: false, error: 'sparse_checkout_failed' };
+      }
+      const branchOk = await ensureBranch();
+      return { repo, targetDir, cloned: true, reused: true, branchOk };
     }
-    const branchOk = await ensureBranch();
-    return { repo, targetDir, cloned: true, reused: true, branchOk };
+    // A clone that did not finish. Reusing it would put the intent branch on
+    // an unborn or invalid HEAD, so remove it and clone again below.
+    logger.warn('incomplete checkout found; removing it and cloning again', {
+      provider: gitProvider,
+      repo,
+    });
+    await removeDir(targetDir).catch(() => {});
+    await ensureDir(targetDir);
   }
 
   // Workspace mounts backed by a block device (the Instances compute type
@@ -381,6 +393,28 @@ const hasCheckout = async (targetDir, statFn) => {
   } catch {
     return false;
   }
+};
+
+// A `.git` alone is not a finished checkout. A clone killed during its fetch
+// (a lost container) leaves exactly that: the remote configured, a temporary
+// pack and no ref. Its HEAD is either unborn (older Git) or points at
+// `refs/heads/.invalid` (Git 2.44+), and `rev-parse --verify HEAD` fails.
+//
+// A finished clone of a repository with history has a HEAD that resolves to a
+// commit, so existing warm-session checkouts keep being reused. A finished
+// clone of an EMPTY repository has no commit yet; it is used by the init that
+// cloned it, and a later init re-clones it — there is no work to lose.
+//
+// `code: null` means Git did not start (the runner contract). That is not
+// evidence of an interrupted clone, so leave the checkout alone rather than
+// delete a healthy tree on a transient launch failure.
+const hasResolvableHead = async (targetDir, runner) => {
+  const head = await runner('git', ['rev-parse', '--verify', 'HEAD'], {
+    cwd: targetDir,
+    captureOutput: true,
+  });
+  if (head.code === null) return true;
+  return head.code === 0;
 };
 
 // ── node_modules off-mount redirect (2026-07 ENOSPC incident #2) ─────────────
@@ -636,7 +670,8 @@ export const redirectHeavyDirs = async ({
 // an image redeploy does NOT wipe the mount of a LIVE session — the session
 // keeps its microVM (old image + mount) until stopped or idle-reaped; the mount
 // is re-attached by session id across StopRuntimeSession. Called before every
-// run-stage (fresh AND resume): re-clone any repo whose checkout is missing.
+// run-stage (fresh AND resume): re-clone any repo whose checkout is missing
+// or half-written (a `.git` with no commit).
 //
 // `repos: []` (a repo-less project) is a legitimate no-op — nothing to restore.
 // Returns { restored, repos, failed }: `restored` is true iff at least one repo
@@ -655,14 +690,16 @@ export const ensureWorkspaceSource = async ({
   projectId,
   executionId,
   workspaceDir,
-  runner = runGitCommand,
+  runner: injectedRunner = runGitCommand,
   withGitCredential,
   ensureDir,
   statFn = stat,
+  removeDir,
   trustDirectory = trustGitDirectory,
 }) => {
   const selection = validateSparseCheckout(sparseCheckout, repos);
   if (selection.error) throw new Error(selection.error);
+  const runner = withGitHooksDisabled(injectedRunner);
   const restoredRepos = [];
   const failed = [];
   const targets = repoTargetDirs({ repos, workspaceDir });
@@ -673,10 +710,17 @@ export const ensureWorkspaceSource = async ({
       gitProvider ||
       'github';
     if (await hasCheckout(targetDir, statFn)) {
-      if (!(await trustDirectory({ targetDir, runner }))) failed.push(url);
-      continue;
+      if (!(await trustDirectory({ targetDir, runner }))) {
+        failed.push(url);
+        continue;
+      }
+      if (await hasResolvableHead(targetDir, runner)) continue;
+      // A clone that did not finish (`.git` but no commit). Fall through to
+      // checkoutRepo, which removes it and clones again.
+      logger.warn('incomplete checkout found; re-cloning it', { repo: url });
     }
-    // Missing: re-clone this one. A failure leaves no reusable `.git` state.
+    // Missing or half-written: re-clone this one. A failure leaves no
+    // reusable `.git` state.
     const res = await checkoutRepo({
       repo: url,
       branch,
@@ -689,6 +733,8 @@ export const ensureWorkspaceSource = async ({
       runner,
       withGitCredential,
       ensureDir,
+      statFn,
+      removeDir,
       trustDirectory,
     });
     restoredRepos.push(url);
