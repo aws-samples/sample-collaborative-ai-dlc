@@ -63,6 +63,26 @@ const apiHeaders = (token, extra = {}) => ({
   ...extra,
 });
 
+// Bitbucket rotates the refresh token on every refresh, so concurrent requests
+// sharing a ctx (listRepos fetches pages and workspaces in parallel) must not
+// each spend it. Refresh at most once per rejected access token, as GitLab does:
+// - a 401 for a token ctx has already replaced retries with the current token;
+// - a 401 while (or after) that token's refresh runs shares its outcome, so a
+//   genuine rejection is reported, and its bindings invalidated, only once.
+const refreshFor = (ctx, rejectedToken) => {
+  if (ctx.token !== rejectedToken) return Promise.resolve(ctx.token);
+  if (ctx.refreshing?.from !== rejectedToken) {
+    const promise = Promise.resolve()
+      .then(() => ctx.onRefresh())
+      .then((newToken) => {
+        ctx.token = newToken;
+        return newToken;
+      });
+    ctx.refreshing = { from: rejectedToken, promise };
+  }
+  return ctx.refreshing.promise;
+};
+
 // ctx = { token, fetchImpl?, onRefresh? }
 //   onRefresh: async () => newAccessToken  — supplied by the handler to refresh
 //   an expired Bitbucket token (persisting to SSM/DDB) and mutate ctx.token.
@@ -72,11 +92,11 @@ const bbFetch = async (ctx, url, options = {}) => {
     ...options,
     headers: { ...apiHeaders(token), ...options.headers },
   });
-  const res = await doFetch(url, withAuth(ctx.token));
+  const sentToken = ctx.token;
+  const res = await doFetch(url, withAuth(sentToken));
   if (res.status === 401 && typeof ctx.onRefresh === 'function') {
     try {
-      const newToken = await ctx.onRefresh();
-      ctx.token = newToken;
+      const newToken = await refreshFor(ctx, sentToken);
       return doFetch(url, withAuth(newToken));
     } catch (e) {
       logger.error('bbFetch token refresh failed, returning original 401', e, { url });
@@ -326,8 +346,8 @@ const listRepos = async (ctx) => {
     .filter(Boolean);
 
   // Workspaces are independent, so list them concurrently; results keep the
-  // workspace order. Pages inside one workspace stay sequential because each
-  // `next` link comes from the previous page.
+  // workspace order. A token refresh triggered by any of these parallel
+  // requests is shared by all of them (see refreshFor).
   const perWorkspace = await mapWithConcurrency(slugs, WORKSPACE_LIST_CONCURRENCY, (slug) =>
     listWorkspaceRepos(ctx, slug),
   );
