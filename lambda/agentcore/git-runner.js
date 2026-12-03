@@ -87,16 +87,30 @@ export const runGitCommand = markHooksDisabled(
   (
     command,
     args,
-    { cwd, env = {}, spawnFn = spawn, captureOutput = false, inheritEnv = true } = {},
+    {
+      cwd,
+      env = {},
+      spawnFn = spawn,
+      captureOutput = false,
+      inheritEnv = true,
+      // A command that talks to a remote can wait without end. With a limit it
+      // is killed, with everything it started, and answers as a command that
+      // did not run, with `timedOut`.
+      timeoutMs = 0,
+    } = {},
   ) =>
     new Promise((resolve) => {
       let settled = false;
+      let timedOut = false;
+      let timer = null;
       let stdout = '';
       let stderr = '';
       const settle = (exitCode) => {
         if (settled) return;
         settled = true;
-        resolve({ code: exitCode, exitCode, stdout, stderr });
+        if (timer) clearTimeout(timer);
+        const code = timedOut ? null : exitCode;
+        resolve({ code, exitCode: code, stdout, stderr, ...(timedOut ? { timedOut } : {}) });
       };
 
       let child;
@@ -107,6 +121,10 @@ export const runGitCommand = markHooksDisabled(
           cwd,
           shell: false,
           stdio: captureOutput ? ['ignore', 'pipe', 'pipe'] : ['ignore', 'inherit', 'inherit'],
+          // Git talks to a remote through a program of its own, which outlives
+          // a kill of Git alone. A command with a limit leads a process group,
+          // so that the limit reaches that program too.
+          ...(timeoutMs > 0 ? { detached: true } : {}),
         };
         const scope = currentWorkspaceScope();
         if (scope && !holdsCredential(env) && !untouchedWorkspace.getStore()) {
@@ -151,6 +169,21 @@ export const runGitCommand = markHooksDisabled(
         return;
       }
 
+      if (timeoutMs > 0) {
+        timer = setTimeout(() => {
+          timedOut = true;
+          try {
+            process.kill(-child.pid, 'SIGKILL');
+          } catch {
+            // No group to signal: the command did not start, or has ended.
+            child.kill('SIGKILL');
+          }
+          // Now, and not when the output closes: a process that got away from
+          // the group would hold it open for as long as its remote lets it.
+          settle(null);
+        }, timeoutMs);
+        timer.unref?.();
+      }
       child.stdout?.on('data', (chunk) => {
         stdout += chunk.toString();
       });

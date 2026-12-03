@@ -4,7 +4,9 @@ import {
   AIDLC_METHODOLOGY,
   DEFAULT_NATIVE_METHODOLOGY,
   describeNativeMethodology,
+  nativeMethodologyRepositories,
   normalizeNativeMethodology,
+  parseCapturedNativeMethodology,
   parseStoredNativeMethodology,
 } from '../native-methodology.js';
 
@@ -216,5 +218,115 @@ describe('parseStoredNativeMethodology', () => {
   ])('reads back every setting it accepts, unchanged: %j', (settings) => {
     const value = valueOf({ id: 'aidlc', settings });
     expect(parseStoredNativeMethodology(JSON.stringify(value))).toEqual({ value, invalid: false });
+  });
+});
+
+describe('parseCapturedNativeMethodology', () => {
+  const PLUGIN = { provider: 'gitlab', repository: 'acme/house-rules', ref: 'v1' };
+
+  it('returns the setting an execution row holds', () => {
+    const captured = { id: 'aidlc', settings: { ...FORK, plugins: [PLUGIN] } };
+    expect(parseCapturedNativeMethodology(captured)).toEqual({ value: captured, invalid: false });
+  });
+
+  it.each([
+    ['settings that are null', { id: 'aidlc', settings: null }],
+    ['no settings', { id: 'aidlc' }],
+    ['settings that set nothing', { id: 'aidlc', settings: { ref: '', plugins: [] } }],
+  ])('reads %s as the default of the methodology', (_name, captured) => {
+    expect(parseCapturedNativeMethodology(captured)).toEqual({
+      value: { id: 'aidlc', settings: null },
+      invalid: false,
+    });
+  });
+
+  it('returns the settings as the rules normalize them, not as the row spells them', () => {
+    expect(
+      parseCapturedNativeMethodology({
+        id: 'aidlc',
+        settings: { repository: 'https://GitHub.com/acme/aidlc-fork/', ref: ' v2.11.5 ' },
+      }),
+    ).toEqual({
+      value: {
+        id: 'aidlc',
+        settings: { repository: 'https://github.com/acme/aidlc-fork', ref: 'v2.11.5', plugins: [] },
+      },
+      invalid: false,
+    });
+  });
+
+  // Unlike the setting of a space, a row without one is not the default: start
+  // always captures it, so a reader refuses a row that holds none.
+  it.each([
+    ['nothing', undefined],
+    ['null', null],
+    ['an empty id', { id: '', settings: null }],
+    ['the text the space stores', JSON.stringify({ id: 'aidlc', settings: null })],
+    ['a list', [{ id: 'aidlc', settings: null }]],
+    ['a number', 1],
+    ['an empty object', {}],
+    ['settings without the methodology around them', { settings: { ...FORK, plugins: [] } }],
+    ['the flat form of an AI-DLC source', { ...FORK, plugins: [] }],
+    ['a methodology that is not text', { id: 7, settings: null }],
+  ])('reports %s as invalid, without a value', (_name, captured) => {
+    expect(parseCapturedNativeMethodology(captured)).toEqual({ value: null, invalid: true });
+  });
+
+  it.each([
+    ['a methodology that is not known', { id: 'other', settings: { ...FORK, plugins: [] } }],
+    ['a key that is not known', { id: 'aidlc', settings: null, engine: 'native' }],
+    ['settings that are not an object', { id: 'aidlc', settings: 'acme/aidlc-fork' }],
+    ['a repository that is not a URL', { id: 'aidlc', settings: { repository: 'file:///etc' } }],
+    ['an unsafe ref', { id: 'aidlc', settings: { ...FORK, ref: '--upload-pack=id' } }],
+    [
+      'a URL with a credential',
+      {
+        id: 'aidlc',
+        settings: { repository: `https://someone:${SECRET}@github.com/acme/fork` },
+      },
+    ],
+    [
+      'a valid source with one plugin that does not pass',
+      { id: 'aidlc', settings: { ...FORK, plugins: [{ repository: 'http://github.com/acme/p' }] } },
+    ],
+  ])('reports %s as invalid: a captured value is checked again', (_name, captured) => {
+    expect(parseCapturedNativeMethodology(captured)).toEqual({ value: null, invalid: true });
+  });
+});
+
+describe('nativeMethodologyRepositories', () => {
+  const repositoriesOf = (captured) => {
+    const { value, invalid } = parseCapturedNativeMethodology(captured);
+    expect(invalid).toBe(false);
+    return nativeMethodologyRepositories(value);
+  };
+
+  it.each([
+    ['settings that are null', { id: 'aidlc', settings: null }],
+    ['no settings', { id: 'aidlc' }],
+  ])('names upstream AI-DLC alone, without a provider or a ref, for %s', (_name, captured) => {
+    expect(repositoriesOf(captured)).toStrictEqual([
+      { repository: DEFAULT_AIDLC_REPOSITORY, ref: '' },
+    ]);
+  });
+
+  it('names the AI-DLC repository first and then the plugins in their order', () => {
+    const plugins = [
+      { provider: 'gitlab', repository: 'acme/house-rules', ref: 'v1' },
+      { repository: 'https://github.com/acme/base-plugin', ref: '' },
+      { provider: 'github', repository: 'acme/last', ref: 'main' },
+    ];
+    expect(repositoriesOf({ id: 'aidlc', settings: { ...FORK, plugins } })).toStrictEqual([
+      FORK,
+      ...plugins,
+    ]);
+  });
+
+  it('names upstream AI-DLC before the plugins of a setting that names no repository', () => {
+    const plugins = [{ provider: 'github', repository: 'acme/plugin', ref: '' }];
+    expect(repositoriesOf({ id: 'aidlc', settings: { ref: 'v2.11.3', plugins } })).toStrictEqual([
+      { repository: DEFAULT_AIDLC_REPOSITORY, ref: 'v2.11.3' },
+      ...plugins,
+    ]);
   });
 });

@@ -46,6 +46,7 @@ const { materializeAttachments } = await import('../attachments.js');
 const { createBusyTracker, dispatchInvocation } = await import('../http-server.js');
 const { createNativePrepareStart, nativePrepare } = await import('../commands/native-prepare.js');
 const { runGitCommand } = await import('../git-runner.js');
+const { currentSandbox, DEFAULT_SANDBOX_CONFIG } = await import('../sandbox/launcher.js');
 const { currentWorkspaceScope, mountTable } = await import('../sandbox/workspace-scope.js');
 const { checkoutRepos } = await import('../workspace.js');
 
@@ -55,22 +56,41 @@ const ids = { projectId: 'p1', intentId: 'i1', executionId: 'i1' };
 const COMMIT_A = 'a'.repeat(40);
 const COMMIT_B = 'b'.repeat(40);
 
-const nativeMeta = (over = {}) => ({
+// The primary repository of an intent is one of its repositories, and the
+// first of them, unless a test says otherwise.
+const nativeMeta = ({ repos = ['acme/api', 'acme/web'], ...over } = {}) => ({
   executionId: 'i1',
   intentId: 'i1',
   projectId: 'p1',
   engine: 'native',
   status: 'RUNNING',
-  repos: ['acme/api', 'acme/web'],
-  primaryRepo: 'acme/api',
+  repos,
+  primaryRepo: repos[0],
   branch: 'aidlc/add-search',
   baseBranch: null,
   baseBranches: { 'acme/api': 'develop' },
   gitProvider: 'github',
   repoProviders: { 'acme/web': 'gitlab' },
   attachments: [],
+  nativeMethodology: { id: 'aidlc', settings: null },
   ...over,
 });
+
+// What the install of the methodology answers. It is replaced in these tests:
+// native-install.test.js has the install itself.
+const INSTALLED = {
+  id: 'aidlc',
+  version: '2.11.5',
+  sources: [
+    {
+      repository: 'https://github.com/awslabs/aidlc-workflows',
+      ref: 'refs/tags/v2.11.5',
+      commit: 'c'.repeat(40),
+    },
+  ],
+};
+const METHODOLOGY = { ...INSTALLED, reused: false };
+const fakeInstall = () => vi.fn(async () => ({ install: INSTALLED, reused: false }));
 
 // The execution row, as the process store hands it out and takes the record.
 const storeOf = (meta) => ({
@@ -134,6 +154,7 @@ describe('nativePrepare', () => {
     checkoutRepos: fakeCheckoutRepos(),
     git: fakeGit(),
     materializeAttachments: vi.fn(async () => ({})),
+    install: fakeInstall(),
     root,
     storageAvailable: async () => true,
     ...over,
@@ -283,6 +304,8 @@ describe('nativePrepare', () => {
           { repo: 'acme/web', startCommit: COMMIT_B },
         ],
         reused: false,
+
+        methodology: METHODOLOGY,
       });
       expect(seen).toEqual([{ root, workspace }]);
       expect(currentWorkspaceScope()).toBeNull();
@@ -593,6 +616,8 @@ describe('nativePrepare', () => {
         executionId: 'i1',
         repos: meta.nativeWorkspace.repos,
         reused: true,
+
+        methodology: METHODOLOGY,
       });
       expect(deps.checkoutRepos).not.toHaveBeenCalled();
       expect(deps.git).not.toHaveBeenCalled();
@@ -719,6 +744,231 @@ describe('nativePrepare', () => {
       });
       // The checkout is recorded: the next run places the attachments only.
       expect(prepared.store.recordNativeWorkspace).toHaveBeenCalledOnce();
+      // A methodology is not installed into a workspace that is not ready.
+      expect(prepared.install).not.toHaveBeenCalled();
+    });
+  });
+
+  // The install itself is native-install.js. These are what prepare adds: when
+  // it runs, where, and in which scope.
+  describe('the methodology', () => {
+    const attachments = [{ id: 'att-1', name: 'notes.md', s3Key: 'k', s3VersionId: 'v', size: 5 }];
+
+    it('is installed last, in the scope of the intent, into the primary repository', async () => {
+      const order = [];
+      const meta = nativeMeta({ attachments });
+      const deps = depsFor(meta, {
+        enterScope: vi.fn(async (scope, operation) => {
+          order.push(`scope ${scope.projectId}/${scope.intentId}`);
+          const result = await operation();
+          order.push('scope left');
+          return result;
+        }),
+        materializeAttachments: vi.fn(async () => {
+          order.push('attachments');
+          return {};
+        }),
+        install: vi.fn(async () => {
+          // The checkouts are recorded by now: no code of a methodology runs
+          // in a workspace that still counts as untouched.
+          order.push(`install, recorded: ${Boolean(meta.nativeWorkspace)}`);
+          return { install: INSTALLED, reused: false };
+        }),
+      });
+
+      expect(await nativePrepare(ids, deps)).toMatchObject({ ok: true, methodology: METHODOLOGY });
+      expect(order).toEqual([
+        'scope p1/i1',
+        'scope left',
+        'attachments',
+        'scope p1/i1',
+        'install, recorded: true',
+        'scope left',
+      ]);
+      expect(deps.install).toHaveBeenCalledExactlyOnceWith({
+        meta,
+        projectId: 'p1',
+        executionId: 'i1',
+        workspace,
+        project: path.join(workspace, 'acme', 'api'),
+      });
+    });
+
+    it('fails for a primary repository that is not one of the intent, and installs nothing', async () => {
+      const deps = depsFor(nativeMeta({ primaryRepo: 'acme/elsewhere' }), {
+        enterScope: (_ids, operation) => operation(),
+      });
+      expect(await nativePrepare(ids, deps)).toEqual({
+        ok: false,
+        reason: 'native_repository_required',
+        detail: 'the primary repository of the intent is not one of its repositories',
+      });
+      expect(deps.install).not.toHaveBeenCalled();
+    });
+
+    // The install runs code from outside the platform, under the policy every
+    // agent command of the execution runs under: the one the row captured.
+    it('runs under the sandbox policy the execution captured, not one of the payload', async () => {
+      const agentSandbox = {
+        enabled: true,
+        version: 7,
+        settings: {
+          ...DEFAULT_SANDBOX_CONFIG.settings,
+          network: { ...DEFAULT_SANDBOX_CONFIG.settings.network, allowedDomains: ['example.com'] },
+        },
+      };
+      let seen;
+      const deps = depsFor(nativeMeta({ agentSandbox }), {
+        enterScope: (_ids, operation) => operation(),
+        install: vi.fn(async () => {
+          seen = currentSandbox();
+          return { install: INSTALLED, reused: false };
+        }),
+      });
+      const payload = { ...ids, agentSandbox: { enabled: false }, sandbox: { enabled: false } };
+      expect(await nativePrepare(payload, deps)).toMatchObject({ ok: true });
+      expect(seen).toMatchObject({ enabled: true, version: 7 });
+      expect(seen.settings.network.allowedDomains).toEqual(['example.com']);
+      // Nothing of it is left once the command has answered.
+      expect(currentSandbox().enabled).toBe(false);
+    });
+
+    it('runs under the default for a row that captured no policy', async () => {
+      let seen;
+      const deps = depsFor(nativeMeta(), {
+        enterScope: (_ids, operation) => operation(),
+        install: vi.fn(async () => {
+          seen = currentSandbox();
+          return { install: INSTALLED, reused: false };
+        }),
+      });
+      await nativePrepare(ids, deps);
+      // Off here, where no scope is entered; inside a scope the launcher
+      // switches it on with the starter settings.
+      expect(seen).toMatchObject({ enabled: false });
+    });
+
+    it('fails for a captured policy that does not pass the rules, and installs nothing', async () => {
+      const agentSandbox = { enabled: true, version: 3, settings: { filesystem: 'everything' } };
+      const deps = depsFor(nativeMeta({ agentSandbox }), {
+        enterScope: (_ids, operation) => operation(),
+      });
+      expect(await nativePrepare(ids, deps)).toMatchObject({
+        ok: false,
+        reason: 'native_sandbox_invalid',
+      });
+      expect(deps.install).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['the repository the intent names as primary', { primaryRepo: 'acme/web' }, 'acme/web'],
+      [
+        'the only repository of an intent that names none',
+        { repos: ['acme/web'], primaryRepo: undefined },
+        'acme/web',
+      ],
+    ])('goes into %s', async (_name, over, repository) => {
+      const deps = depsFor(nativeMeta({ baseBranches: null, ...over }), {
+        enterScope: (_ids, operation) => operation(),
+      });
+      await nativePrepare(ids, deps);
+      expect(deps.install.mock.calls[0][0].project).toBe(path.join(workspace, repository));
+    });
+
+    it('says when a recorded install was found and nothing was installed', async () => {
+      const deps = depsFor(nativeMeta(), {
+        enterScope: (_ids, operation) => operation(),
+        install: vi.fn(async () => ({ install: INSTALLED, reused: true })),
+      });
+      expect(await nativePrepare(ids, deps)).toMatchObject({
+        ok: true,
+        reused: false,
+        methodology: { ...INSTALLED, reused: true },
+      });
+    });
+
+    it('fails the run with the reason of the install, and keeps the checkouts and their record', async () => {
+      const refusal = {
+        ok: false,
+        reason: 'native_methodology_source_unreachable',
+        detail: 'acme/aidlc-fork: it did not answer',
+      };
+      const deps = depsFor(nativeMeta(), {
+        enterScope: (_ids, operation) => operation(),
+        install: vi.fn(async () => refusal),
+      });
+      expect(await nativePrepare(ids, deps)).toEqual(refusal);
+      expect(deps.store.recordNativeWorkspace).toHaveBeenCalledOnce();
+      expect(await readdir(path.join(workspace, 'acme'))).toEqual(['api', 'web']);
+    });
+
+    it('is made up for by the next run, on a workspace that is recorded', async () => {
+      const meta = nativeMeta();
+      const failing = depsFor(meta, {
+        enterScope: (_ids, operation) => operation(),
+        install: vi.fn(async () => ({ ok: false, reason: 'native_methodology_install_failed' })),
+      });
+      expect(await nativePrepare(ids, failing)).toMatchObject({ ok: false });
+
+      // The same row, now with the record of the checkouts.
+      const again = depsFor(meta, { enterScope: (_ids, operation) => operation() });
+      again.store = failing.store;
+      expect(await nativePrepare(ids, again)).toMatchObject({
+        ok: true,
+        reused: true,
+        methodology: METHODOLOGY,
+      });
+      expect(again.checkoutRepos).not.toHaveBeenCalled();
+      expect(again.install).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+      ['a checkout fails', { checkoutRepos: async () => [{ repo: 'acme/api', cloned: false }] }],
+      [
+        'the record of the checkouts cannot be written',
+        {
+          store: {
+            getExecution: async () => nativeMeta(),
+            recordNativeWorkspace: async () => {
+              throw new Error('denied');
+            },
+          },
+        },
+      ],
+    ])('is not installed when %s', async (_name, over) => {
+      const deps = depsFor(nativeMeta(), { enterScope: (_ids, operation) => operation(), ...over });
+      expect(await nativePrepare(ids, deps)).toMatchObject({ ok: false });
+      expect(deps.install).not.toHaveBeenCalled();
+    });
+
+    it('passes on why the scope could not be entered for it', async () => {
+      let entered = 0;
+      const deps = depsFor(nativeMeta(), {
+        enterScope: async (_ids, operation) => {
+          entered += 1;
+          if (entered === 1) return operation();
+          throw Object.assign(new Error('The native workspace storage is not mounted'), {
+            code: 'native_storage_unavailable',
+          });
+        },
+      });
+      expect(await nativePrepare(ids, deps)).toEqual({
+        ok: false,
+        reason: 'native_storage_unavailable',
+        detail: 'The native workspace storage is not mounted',
+      });
+      expect(deps.install).not.toHaveBeenCalled();
+    });
+
+    it('is the real install unless a test replaces it: a row without a setting is refused', async () => {
+      const { install: _, ...deps } = depsFor(nativeMeta({ nativeMethodology: undefined }), {
+        enterScope: (_ids, operation) => operation(),
+      });
+      expect(await nativePrepare(ids, deps)).toEqual({
+        ok: false,
+        reason: 'native_methodology_setting_invalid',
+        detail: 'the intent has no methodology setting',
+      });
     });
   });
 });
@@ -778,6 +1028,7 @@ describe.skipIf(!existsSync(gitHttpBackend))('nativePrepare with real Git', () =
       storageAvailable: async () => true,
       // The cover needs the storage and bubblewrap; the image fixture has both.
       enterScope: (_ids, operation) => operation(),
+      install: fakeInstall(),
       ...over,
     };
     return { deps, result: nativePrepare(ids, deps) };
@@ -822,6 +1073,8 @@ describe.skipIf(!existsSync(gitHttpBackend))('nativePrepare with real Git', () =
         { repo: 'acme/web', startCommit: bases['acme/web@main'] },
       ],
       reused: false,
+
+      methodology: METHODOLOGY,
     });
     expect(meta.nativeWorkspace.repos).toEqual(outcome.repos);
     expect((await readdir(workspace)).toSorted()).toEqual(['.aidlc', 'acme']);
@@ -888,6 +1141,8 @@ describe.skipIf(!existsSync(gitHttpBackend))('nativePrepare with real Git', () =
       executionId: 'i1',
       repos: record.repos,
       reused: true,
+
+      methodology: METHODOLOGY,
     });
     expect(second.deps.checkoutRepos).not.toHaveBeenCalled();
     expect(remote.calls).toEqual([]);

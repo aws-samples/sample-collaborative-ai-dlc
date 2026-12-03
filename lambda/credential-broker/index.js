@@ -18,19 +18,26 @@ import {
   executionMetaKey,
   humanTaskKey,
   isHumanTaskAnswerStatus,
+  isNativeExecution,
 } from '../shared/v2-process-keys.js';
 import {
   ACTIVE,
+  canonicalRepo,
   getBinding,
   invalidateBindingsForError,
   loggableErrorCode,
 } from '../shared/source-control-bindings.js';
 import { resolveBindingCredential } from '../shared/source-control-credentials.js';
 import { executionIncludesRepository } from '../shared/execution-repository-authority.js';
+import {
+  nativeMethodologyRepositories,
+  parseCapturedNativeMethodology,
+} from '../shared/native-methodology.js';
 import { Logger } from '@aws-lambda-powertools/logger';
 import {
   assertGatewayExecution,
   authorizeGitGateway,
+  gatewayScopeDenied,
   runtimeAuthorityRequired,
   verifyBrokerGatewayGrant,
 } from './gateway-authority.js';
@@ -104,6 +111,67 @@ const parkedStageWindowAllows = async ({
   );
 };
 
+const invalidRequest = (message) => Object.assign(new Error(message), { code: 'INVALID_REQUEST' });
+
+// Whether the methodology setting a native execution was started with names
+// this repository as one reached through a provider. The comparison is the one
+// executionIncludesRepository makes. The captured setting is checked again
+// here, and an invalid one names nothing. An entry without a provider is a
+// public URL: it is fetched without a credential and never matches.
+const methodologyNamesRepository = (execution, provider, repository) => {
+  if (!isNativeExecution(execution)) return false;
+  const { value, invalid } = parseCapturedNativeMethodology(execution.nativeMethodology);
+  if (invalid) return false;
+  let requested;
+  try {
+    requested = canonicalRepo(provider, repository);
+  } catch {
+    return false;
+  }
+  return nativeMethodologyRepositories(value).some((named) => {
+    if (!named.provider || named.provider !== provider) return false;
+    try {
+      return canonicalRepo(provider, named.repository) === requested;
+    } catch {
+      return false;
+    }
+  });
+};
+
+const EXECUTION_REPOSITORY = Object.freeze({
+  permits: executionIncludesRepository,
+  code: 'REPOSITORY_NOT_ON_EXECUTION',
+  message: 'Repository is not part of this execution',
+});
+// Prepare installs the methodology, and prepare runs under the grant of its
+// execution. A stage or the resolution of a conflict has no part in it.
+const METHODOLOGY_REPOSITORY = Object.freeze({
+  grantModes: Object.freeze(['execution']),
+  permits: methodologyNamesRepository,
+  code: 'REPOSITORY_NOT_IN_METHODOLOGY',
+  message: 'Repository is not part of the methodology of this execution',
+});
+
+// Which repository check applies to a request. The prepare step of a native
+// intent installs the methodology from the repositories its captured setting
+// names. Such a repository may be private and need not be one of the
+// execution's own, which is all the first check allows. A request that says
+// `purpose: 'methodology'` is checked against that setting instead, for read
+// access only.
+//
+// A request without `purpose` is not widened by this: it gets the check it
+// always got, and any value but the exact one is refused. The two checks do
+// not combine either: a methodology request is refused for a repository that
+// is only on the execution.
+const repositoryCheckFor = (request, requiredAccess) => {
+  if (!Object.hasOwn(request, 'purpose')) return EXECUTION_REPOSITORY;
+  if (request.purpose !== 'methodology') throw invalidRequest('purpose is not supported');
+  if (requiredAccess !== 'read') {
+    throw invalidRequest('A methodology repository is only given read access');
+  }
+  return METHODOLOGY_REPOSITORY;
+};
+
 const authorizeCredentialRequest = async (
   request,
   {
@@ -136,13 +204,18 @@ const authorizeCredentialRequest = async (
       code: 'INVALID_REQUEST',
     });
   }
-  // Pre-engine-data runtimes send neither an action nor a grant.
+  const repositoryCheck = repositoryCheckFor(request, requiredAccess);
+  // Pre-engine-data runtimes send neither an action nor a grant, and none of
+  // them sends a purpose: such a request is never served the legacy way.
   const grant = runtimeAuthorityRequired(request, env, {
     action: 'source-control',
-    markers: ['action'],
+    markers: ['action', 'purpose'],
   })
     ? await authorizeGitGateway({ executionId, projectId, gatewayGrant }, verifyGrant)
     : null;
+  if (grant && repositoryCheck.grantModes && !repositoryCheck.grantModes.includes(grant.mode)) {
+    throw gatewayScopeDenied();
+  }
   const { Item: execution } = await ddbClient.send(
     new GetCommand({
       TableName: env.V2_PROCESS_TABLE,
@@ -171,10 +244,8 @@ const authorizeCredentialRequest = async (
       code: 'EXECUTION_NOT_ACTIVE',
     });
   }
-  if (!executionIncludesRepository(execution, provider, repository)) {
-    throw Object.assign(new Error('Repository is not part of this execution'), {
-      code: 'REPOSITORY_NOT_ON_EXECUTION',
-    });
+  if (!repositoryCheck.permits(execution, provider, repository)) {
+    throw Object.assign(new Error(repositoryCheck.message), { code: repositoryCheck.code });
   }
   const binding = await getBinding(ddbClient, projectId, provider, repository);
   if (!binding || binding.status !== ACTIVE) {

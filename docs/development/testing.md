@@ -520,7 +520,32 @@ the starter configuration. The fixture also checks:
   as it is. It reads the parallel checkout setting that prepare left in the
   checkout, and writes 150 removed files back with eight workers. A second run
   keeps local work;
+- the install of a methodology at the end of that prepare, with a methodology of
+  the fixture in the place of AI-DLC: a repository at the Git server with a
+  script that packages an installer. Its source is fetched with a read credential
+  that the broker is asked for on behalf of the methodology. The packaging runs
+  on the container's own disk and the installer in the workspace; asked from
+  inside, both reach their own workspace and nothing else of the storage, not
+  port 2049 and not the engine credential directory. The package lies in the
+  cache of the space afterwards, without the credential, the install is recorded
+  once, and the second run installs nothing again. A step of the packaging and
+  one of the installer try to write the package they were given and a file above
+  the directories of the run, and cannot. The whole of it runs twice: with
+  sandboxing disabled, and with restrictive settings that name neither the
+  workspace nor the directory the packaging writes to;
 - that a scope is refused for an unsafe id and for a workspace path that is a link.
+
+The install of AI-DLC itself needs Bun and two hosts outside the container, so it
+is not part of this fixture. Two scripts run it in the same image, and the header
+of each says how to start it:
+
+- `scripts/native-prepare-probe.mjs` prepares a workspace with the code of the
+  image, which fetches AI-DLC from upstream, packages it and sets it up. It checks
+  what the checkout holds afterwards, and that a second intent of the space is
+  served from the cache.
+- `scripts/native-plugins-probe.mjs` installs AI-DLC with two plugins from a Git
+  server in the container, and with one that AI-DLC holds back, which has to fail
+  the install.
 
 Docker cannot provide an NFS mount, so the deny of the local port of an NFS mount
 is covered by unit tests only.

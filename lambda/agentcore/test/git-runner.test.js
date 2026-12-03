@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -203,6 +204,125 @@ describe('runGitCommand', () => {
       env,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
+  });
+
+  // Only a caller that asks for a limit gets one; every other command waits
+  // for Git as before, and is started as before.
+  it('ends a command that outlasts its limit and answers that it did not run', async () => {
+    vi.useFakeTimers();
+    const killGroup = vi.spyOn(process, 'kill').mockImplementation(() => true);
+    try {
+      const child = Object.assign(fakeChild(), { pid: 4242, kill: vi.fn() });
+      const spawnFn = vi.fn(() => child);
+      const resultPromise = runGitCommand('git', ['fetch'], {
+        spawnFn,
+        captureOutput: true,
+        timeoutMs: 1000,
+      });
+      // It leads a process group of its own.
+      expect(spawnFn.mock.calls[0][2]).toMatchObject({ detached: true });
+      child.stderr.emit('data', Buffer.from('waiting\n'));
+      await vi.advanceTimersByTimeAsync(999);
+      expect(killGroup).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(killGroup).toHaveBeenCalledExactlyOnceWith(-4242, 'SIGKILL');
+      // The answer does not wait for the output to close, and an exit code
+      // that arrives later, as a wrapper reports one for a killed command,
+      // changes nothing.
+      await expect(resultPromise).resolves.toEqual({
+        code: null,
+        exitCode: null,
+        stdout: '',
+        stderr: 'waiting\n',
+        timedOut: true,
+      });
+      child.emit('close', 137);
+    } finally {
+      killGroup.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('reports a command that the limit ended as one that did not run, whatever code it left', async () => {
+    vi.useFakeTimers();
+    try {
+      const child = fakeChild();
+      // No process id, as for a command that did not start: the child is told.
+      child.kill = vi.fn(() => child.emit('close', 137));
+      const resultPromise = runGitCommand('git', ['fetch'], {
+        spawnFn: () => child,
+        captureOutput: true,
+        timeoutMs: 1000,
+      });
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL');
+      await expect(resultPromise).resolves.toMatchObject({ code: null, timedOut: true });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Git hands the talk with a remote to a program of its own. Killed alone,
+  // Git leaves that program behind, holding the output of the command open.
+  it('ends what the command started as well, and does not wait for it', async () => {
+    let child;
+    const spawnFn = (_command, _args, options) => {
+      child = spawn('sh', ['-c', 'sleep 30 & echo $! >&2; wait'], options);
+      return child;
+    };
+    const started = Date.now();
+    const result = await runGitCommand('git', ['fetch'], {
+      spawnFn,
+      captureOutput: true,
+      inheritEnv: false,
+      env: { PATH: process.env.PATH },
+      timeoutMs: 300,
+    });
+    expect(result).toMatchObject({ code: null, timedOut: true });
+    expect(Date.now() - started).toBeLessThan(5000);
+    // The process the command left in the background is gone too.
+    const background = Number(result.stderr.trim());
+    expect(background).toBeGreaterThan(0);
+    await vi.waitFor(
+      () => {
+        expect(() => process.kill(background, 0)).toThrow(/ESRCH/);
+      },
+      { timeout: 5000 },
+    );
+  });
+
+  it('leaves a command that ends within its limit alone, and no timer behind', async () => {
+    vi.useFakeTimers();
+    try {
+      const child = fakeChild();
+      child.kill = vi.fn();
+      const resultPromise = runGitCommand('git', ['fetch'], {
+        spawnFn: () => child,
+        captureOutput: true,
+        timeoutMs: 1000,
+      });
+      child.emit('close', 0);
+      await expect(resultPromise).resolves.toEqual({
+        code: 0,
+        exitCode: 0,
+        stdout: '',
+        stderr: '',
+      });
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(child.kill).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('starts a command without a limit as it always did', async () => {
+    const child = fakeChild();
+    const spawnFn = vi.fn(() => child);
+    const resultPromise = runGitCommand('git', ['status'], { spawnFn, captureOutput: true });
+    child.emit('close', 0);
+    await resultPromise;
+    expect(spawnFn.mock.calls[0][2]).not.toHaveProperty('detached');
   });
 
   it('resolves spawn failures as a null exit result', async () => {

@@ -30,6 +30,7 @@ import { ENGINE_PRIVATE_DIRECTORY } from '../../engine-private.js';
 import { withGitCredential } from '../../git-auth.js';
 import { runGitCommand } from '../../git-runner.js';
 import { createRuntimeMcpBridge } from '../../mcp/runtime-bridge.js';
+import { installMethodology } from '../../native-install.js';
 import { NATIVE_WORKSPACE_ROOT, nativeWorkspaceDir } from '../../native-workspace.js';
 import { DEFAULT_SANDBOX_CONFIG, withSandbox } from '../../sandbox/launcher.js';
 import { storageMounts, withWorkspaceScope } from '../../sandbox/workspace-scope.js';
@@ -386,11 +387,17 @@ const lifetimeCase = async (helper) => {
 };
 
 // native-prepare, as the runtime runs it: the clone through the engine's
-// credential path, and all of its Git behind the cover of the intent. Two
-// things stand in: the credential broker, and the provider's URL of a
-// repository, which here is a Git server in this container.
+// credential path, and all of its Git behind the cover of the intent. Then the
+// install of a methodology, whose processes run in the sandbox of the intent.
+// Three things stand in: the credential broker, the provider's URL of a
+// repository, which here is a Git server in this container, and the adapter
+// of the methodology, which is one of this fixture.
+//
+// `policy` is the sandbox policy of the execution. The install has to work
+// under a policy that names neither the workspace nor the directory it builds
+// in.
 const MANY_FILES = 150;
-const prepareCase = async ({ intentId }) => {
+const prepareCase = async ({ intentId, policy = 'off' }) => {
   const token = ['scope', 'fixture', 'token'].join('-');
   const served = await mkdtemp(join(tmpdir(), 'scope-served-'));
   const git = (args, cwd) => {
@@ -421,8 +428,43 @@ const prepareCase = async ({ intentId }) => {
     git(['push', '-q', bare, 'main'], work);
     heads[repo] = git(['rev-parse', 'HEAD'], work);
   }
+  // The repository of the fixture's methodology: a version and a script that
+  // packages an installer.
+  {
+    const bare = join(served, 'acme/method.git');
+    const work = join(served, 'work', 'acme/method');
+    await mkdir(bare, { recursive: true });
+    await mkdir(work, { recursive: true });
+    git(['init', '-q', '--bare', '-b', 'main', bare]);
+    git(['init', '-q', '-b', 'main', work]);
+    await writeFile(join(work, 'VERSION'), '1.0.0\n');
+    await writeFile(
+      join(work, 'package.sh'),
+      [
+        '#!/bin/sh',
+        'set -e',
+        'mkdir out',
+        'cp VERSION out/VERSION',
+        `printf '#!/bin/sh\\ncp "$(dirname "$0")/VERSION" "$1/METHOD_VERSION"\\n' > out/install.sh`,
+        '',
+      ].join('\n'),
+    );
+    git(['add', '-A'], work);
+    git(
+      ['-c', 'user.email=t@example.com', '-c', 'user.name=t', 'commit', '-q', '-m', 'first'],
+      work,
+    );
+    git(['tag', 'v1'], work);
+    git(['push', '-q', bare, 'main', 'v1'], work);
+    heads['acme/method'] = git(['rev-parse', 'HEAD'], work);
+  }
   const server = await startGitServer(served, `x-access-token:${token}`);
   const local = (repository) => `${server.url}/${repository}.git`;
+  const atServer = (arg) =>
+    arg.startsWith('https://github.com/')
+      ? `${server.url}/${arg.slice('https://github.com/'.length)}`
+      : arg;
+  const method = { provider: 'github', repository: 'acme/method' };
   const meta = {
     executionId: intentId,
     intentId,
@@ -432,29 +474,85 @@ const prepareCase = async ({ intentId }) => {
     branch: 'aidlc/prepare',
     gitProvider: 'github',
     attachments: [{ attachmentId: 'a1', filename: 'notes.md', s3Key: 'k', s3VersionId: 'v' }],
+    nativeMethodology: { id: 'aidlc', settings: { ...method, ref: 'v1', plugins: [] } },
+    // The policy the execution captured at its start; the install runs under it.
+    agentSandbox: policies(null)[policy],
+  };
+  const store = {
+    getExecution: async () => meta,
+    recordNativeWorkspace: async ({ repos }) => {
+      assert.equal(meta.nativeWorkspace, undefined, 'the start commits were recorded twice');
+      meta.nativeWorkspace = { repos };
+    },
+    recordNativeInstall: async ({ install }) => {
+      assert.equal(meta.nativeInstall, undefined, 'the install was recorded twice');
+      meta.nativeInstall = install;
+    },
+  };
+  // What a process of the methodology can reach, asked from inside: once while
+  // it packages, on the disk of the runtime, and once in the workspace.
+  const seen = { installs: 0, brokerRequests: [] };
+  const reach = async (run, options) =>
+    JSON.parse((await run(process.execPath, [script, '--view', 'network'], options)).stdout);
+  // Whether a process of the methodology can write a file. A step that fails
+  // ends the install, so the answer is taken here.
+  const writes = async (run, file, options) => {
+    try {
+      await run('sh', ['-c', 'echo planted > "$1"', 'sh', file], options);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  // Above the directories of a run, where a tool looks for settings on its way
+  // up, and where the starter settings let a process write.
+  const above = join(tmpdir(), `scope-planted-${policy}`);
+  const adapter = async ({ project }, host) => {
+    seen.installs += 1;
+    const source = await host.resolve({ ...method, ref: 'v1' });
+    const directory = await host.packaged(source, {
+      // A package per policy, so that each of them builds one.
+      variant: `fixture-${policy}`,
+      build: async (checkout, { run }) => {
+        seen.building = await reach(run, { cwd: checkout });
+        seen.buildWrote = {
+          itsOwnDirectory: await writes(run, join(checkout, 'scratch.txt'), { cwd: checkout }),
+          above: await writes(run, above, { cwd: checkout }),
+        };
+        await rm(join(checkout, 'scratch.txt'), { force: true });
+        await run('sh', ['package.sh'], { cwd: checkout });
+        return join(checkout, 'out');
+      },
+    });
+    seen.installing = await reach(host.run);
+    seen.installWrote = {
+      thePackage: await writes(host.run, join(directory, 'VERSION')),
+      above: await writes(host.run, above),
+    };
+    await host.run('sh', [join(directory, 'install.sh'), project]);
+    const version = (await readFile(join(directory, 'VERSION'), 'utf8')).trim();
+    return { version, sources: [source] };
   };
   const deps = {
-    store: {
-      getExecution: async () => meta,
-      recordNativeWorkspace: async ({ repos }) => {
-        assert.equal(meta.nativeWorkspace, undefined, 'the start commits were recorded twice');
-        meta.nativeWorkspace = { repos };
-      },
-    },
+    store,
+    install: (context) =>
+      installMethodology(context, {
+        store,
+        adapter: () => adapter,
+        git: (command, gitArgs, options) => runGitCommand(command, gitArgs.map(atServer), options),
+        withGitCredential: (source, operation) =>
+          withGitCredential({ ...source, remoteUrl: local(source.repository) }, operation, {
+            broker: async (asked) => {
+              seen.brokerRequests.push(asked);
+              return { username: 'x-access-token', password: token };
+            },
+          }),
+      }),
     checkoutRepos: (args) =>
       checkoutRepos({
         ...args,
         // The runner of prepare, with the provider's URL replaced.
-        runner: (command, gitArgs, options) =>
-          args.runner(
-            command,
-            gitArgs.map((arg) =>
-              arg.startsWith('https://github.com/')
-                ? `${server.url}/${arg.slice('https://github.com/'.length)}`
-                : arg,
-            ),
-            options,
-          ),
+        runner: (command, gitArgs, options) => args.runner(command, gitArgs.map(atServer), options),
         withGitCredential: (context, operation) =>
           withGitCredential({ ...context, remoteUrl: local(context.repository) }, operation, {
             broker: async () => ({ username: 'x-access-token', password: token }),
@@ -474,6 +572,12 @@ const prepareCase = async ({ intentId }) => {
   };
   const prepare = () => nativePrepare({ projectId: 'p1', intentId, executionId: intentId }, deps);
   const workspace = nativeWorkspaceDir({ projectId: 'p1', intentId });
+  const cached = join(root, 'spaces', 'p1', 'aidlc-cache', heads['acme/method']);
+  const installed = {
+    id: 'aidlc',
+    version: '1.0.0',
+    sources: [{ ...method, ref: 'refs/tags/v1', commit: heads['acme/method'] }],
+  };
   try {
     const started = Date.now();
     const first = await prepare();
@@ -486,10 +590,61 @@ const prepareCase = async ({ intentId }) => {
         executionId: intentId,
         repos: ['acme/api', 'acme/web'].map((repo) => ({ repo, startCommit: heads[repo] })),
         reused: false,
+        methodology: { ...installed, reused: false },
       },
       `prepare of ${intentId}: ${JSON.stringify(first)}`,
     );
     assert.deepEqual((await readdir(workspace)).toSorted(), ['.aidlc', 'acme']);
+
+    // The methodology: fetched with the broker's credential for it, packaged
+    // and installed by processes that reach nothing but their own workspace,
+    // and recorded.
+    assert.deepEqual(meta.nativeInstall, installed);
+    assert.ok(seen.brokerRequests.length > 0);
+    for (const asked of seen.brokerRequests) {
+      assert.deepEqual(
+        [asked.repository, asked.requiredAccess, asked.purpose],
+        ['acme/method', 'read', 'methodology'],
+      );
+    }
+    for (const [step, reached] of [
+      ['packaging', seen.building],
+      ['install', seen.installing],
+    ]) {
+      assert.deepEqual(
+        reached,
+        {
+          mountEntries: ['spaces'],
+          foreignReached: false,
+          mountRootWrite: false,
+          directNfsPort: false,
+          engineFileRead: false,
+        },
+        `what the ${step} of the methodology reached under the policy ${policy}`,
+      );
+    }
+    // A process of the install writes the directory made for it and the
+    // workspace. It cannot write the package it was given, nor a file above
+    // the directories of the run, also where the policy lets a process write
+    // everywhere.
+    assert.deepEqual(
+      [seen.buildWrote, seen.installWrote],
+      [
+        { itsOwnDirectory: true, above: false },
+        { thePackage: false, above: false },
+      ],
+      `what the install could write under the policy ${policy}`,
+    );
+    await assert.rejects(readFile(above), { code: 'ENOENT' });
+    // The installer of the package ran against the primary repository.
+    assert.equal(await readFile(join(workspace, 'acme/api/METHOD_VERSION'), 'utf8'), '1.0.0\n');
+    // The package is in the cache of the space, which no process of the intent
+    // saw, and the credential is in no file of it.
+    assert.deepEqual(await readdir(cached), [`fixture-${policy}`]);
+    for (const name of ['VERSION', 'install.sh']) {
+      const file = join(cached, `fixture-${policy}`, name);
+      assert.ok(!(await readFile(file)).includes(token), `the credential is in ${file}`);
+    }
     for (const repo of ['acme/api', 'acme/web']) {
       const checkout = join(workspace, repo);
       assert.equal(
@@ -519,7 +674,12 @@ const prepareCase = async ({ intentId }) => {
         runGitCommand('git', args, { cwd: api, captureOutput: true, env }),
       );
     const status = () => sandboxedGit(['status', '--porcelain']);
-    assert.deepEqual(await status().then(({ exitCode, stdout }) => [exitCode, stdout]), [0, '']);
+    // What the methodology installed is all that is new.
+    const afterInstall = '?? METHOD_VERSION\n';
+    assert.deepEqual(await status().then(({ exitCode, stdout }) => [exitCode, stdout]), [
+      0,
+      afterInstall,
+    ]);
 
     // Prepare left the setting of the parallel checkout in the checkout, and
     // Git in the sandbox works by it: it writes a work tree with its workers.
@@ -535,18 +695,24 @@ const prepareCase = async ({ intentId }) => {
     );
     await rm(trace);
     assert.equal((await readdir(join(api, 'many'))).length, MANY_FILES);
-    assert.equal((await status()).stdout, '');
+    assert.equal((await status()).stdout, afterInstall);
 
-    // A second run keeps what the intent did since.
+    // A second run keeps what the intent did since, and installs nothing again.
     await writeFile(join(api, 'local-work.txt'), 'local');
-    assert.equal((await status()).stdout, '?? local-work.txt\n');
+    assert.equal((await status()).stdout, `${afterInstall}?? local-work.txt\n`);
     const second = await prepare();
-    assert.deepEqual(second, { ...first, reused: true }, JSON.stringify(second));
+    assert.deepEqual(
+      second,
+      { ...first, reused: true, methodology: { ...installed, reused: true } },
+      JSON.stringify(second),
+    );
+    assert.equal(seen.installs, 1, 'the methodology was installed a second time');
     assert.equal(await readFile(join(api, 'local-work.txt'), 'utf8'), 'local');
     return took;
   } finally {
     await server.close();
     await rm(served, { recursive: true, force: true });
+    await rm(cached, { recursive: true, force: true });
     await chmod(join(workspace, '.aidlc', 'references'), 0o755).catch(() => {});
     await rm(workspace, { recursive: true, force: true });
   }
@@ -704,6 +870,8 @@ if (process.env.SCOPE_BRIDGE === '1') {
     for (const helper of ['capture', 'stream']) await statusCase(helper);
     for (const helper of ['capture', 'stream']) await lifetimeCase(helper);
     const prepareMs = await prepareCase({ intentId: 'prepared' });
+    await untouched();
+    await prepareCase({ intentId: 'prepared-restrictive', policy: 'restrictive' });
     await refusals();
     await untouched();
     console.log(

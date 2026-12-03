@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import {
+  ensureNativeCache,
   ensureNativeWorkspace,
   NATIVE_WORKSPACE_ROOT,
   nativeWorkspaceAvailable,
@@ -172,6 +173,66 @@ describe('ensureNativeWorkspace', () => {
     { projectId: 'p1' },
   ])('makes nothing for an id that is no path segment: %j', async (bad) => {
     await expect(ensureNativeWorkspace({ ...bad, root })).rejects.toMatchObject({
+      code: 'native_identifier_invalid',
+    });
+    expect(await readdir(root)).toEqual([]);
+  });
+});
+
+describe('ensureNativeCache', () => {
+  let root;
+  let elsewhere;
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), 'native-cache-'));
+    elsewhere = await mkdtemp(join(tmpdir(), 'native-elsewhere-'));
+  });
+  afterEach(() =>
+    Promise.all([root, elsewhere].map((dir) => rm(dir, { recursive: true, force: true }))),
+  );
+
+  it('makes the cache of a methodology beside the intents of its space, for the runtime user alone', async () => {
+    const cache = await ensureNativeCache({ projectId: 'p1', name: 'aidlc', root });
+    expect(cache).toBe(join(root, 'spaces', 'p1', 'aidlc-cache'));
+    expect((await stat(cache)).mode & 0o777).toBe(0o700);
+    // In no workspace: the workspaces of the space are below `intents`.
+    const workspace = await ensureNativeWorkspace({ projectId: 'p1', intentId: 'i1', root });
+    expect((await readdir(join(root, 'spaces', 'p1'))).toSorted()).toEqual([
+      'aidlc-cache',
+      'intents',
+    ]);
+    expect(cache.startsWith(workspace)).toBe(false);
+  });
+
+  it('keeps a cache that is there, and keeps the caches of two spaces apart', async () => {
+    const cache = await ensureNativeCache({ projectId: 'p1', name: 'aidlc', root });
+    await writeFile(join(cache, 'kept.txt'), 'kept');
+    await expect(ensureNativeCache({ projectId: 'p1', name: 'aidlc', root })).resolves.toBe(cache);
+    expect(await readFile(join(cache, 'kept.txt'), 'utf8')).toBe('kept');
+    const other = await ensureNativeCache({ projectId: 'p2', name: 'aidlc', root });
+    expect(await readdir(other)).toEqual([]);
+  });
+
+  it.each([
+    ['spaces', []],
+    ['spaces/p1', ['spaces']],
+    ['spaces/p1/aidlc-cache', ['spaces', 'spaces/p1']],
+  ])('refuses a link in the place of %s and makes nothing behind it', async (level, above) => {
+    for (const directory of above) await mkdir(join(root, directory));
+    await symlink(elsewhere, join(root, level));
+    await expect(ensureNativeCache({ projectId: 'p1', name: 'aidlc', root })).rejects.toMatchObject(
+      { code: 'native_workspace_invalid' },
+    );
+    expect(await readdir(elsewhere)).toEqual([]);
+  });
+
+  it.each([
+    { projectId: '..', name: 'aidlc' },
+    { projectId: 'p1/other', name: 'aidlc' },
+    { projectId: 'p1', name: '../intents/i1' },
+    { projectId: 'p1', name: '' },
+    { projectId: 'p1', name: undefined },
+  ])('refuses %j before any directory is made', async (ids) => {
+    await expect(ensureNativeCache({ ...ids, root })).rejects.toMatchObject({
       code: 'native_identifier_invalid',
     });
     expect(await readdir(root)).toEqual([]);

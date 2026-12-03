@@ -1,7 +1,7 @@
 // native-prepare — the workspace of a native intent on the workspace storage
 // (native-workspace.js): its directory, a checkout of every repository of the
-// intent on the intent branch, and the intent's attachments. It runs no agent
-// and installs no methodology.
+// intent on the intent branch, the intent's attachments, and the methodology
+// the intent was started with, installed (native-install.js). It runs no agent.
 //
 // What it works from is the execution row, read under the invocation's grant,
 // and not the payload: the payload names the intent, the row says what belongs
@@ -18,12 +18,19 @@
 //     Git command runs: the intent's processes have written its configuration.
 //     A checkout that is gone is reported, not cloned again behind the member.
 //
+// The methodology comes last and has a record of its own (`nativeInstall`).
+// Its code is from outside the platform, so none of it runs before the record
+// of the checkouts is written: until then the workspace counts as one in which
+// no process of the intent has run.
+//
 // Unlike init-ws, this pushes nothing and makes no commit: a native intent
 // reaches its remote at delivery only.
 
 import { lstat, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { Logger } from '@aws-lambda-powertools/logger';
+import { validateSandboxConfig } from '../../shared/sandbox-config.js';
+import { DEFAULT_SANDBOX_CONFIG } from '../../shared/sandbox-settings.js';
 import { isNativeExecution } from '../../shared/v2-process-keys.js';
 import { GIT_OBJECT_ID } from '../../shared/v2-process-store.js';
 import {
@@ -31,6 +38,7 @@ import {
   materializeAttachments as defaultMaterializeAttachments,
 } from '../attachments.js';
 import { runGitCommand, withUntouchedWorkspace } from '../git-runner.js';
+import { installMethodology } from '../native-install.js';
 import {
   ensureNativeWorkspace,
   NATIVE_WORKSPACE_ROOT,
@@ -39,6 +47,7 @@ import {
   nativeWorkspaceDir,
 } from '../native-workspace.js';
 import { repoTargetDirs } from '../repo-paths.js';
+import { withSandbox } from '../sandbox/launcher.js';
 import { withWorkspaceScope } from '../sandbox/workspace-scope.js';
 import { createInitWsStart } from './init-ws-start.js';
 
@@ -199,6 +208,18 @@ const refuseLinkedAttachmentsPath = async (workspace) => {
   }
 };
 
+// The sandbox policy the execution captured when it started, which every agent
+// command of the execution runs under (shared/sandbox-settings.js). The install
+// of a methodology runs code from outside the platform, so it runs under that
+// policy as well. It is read from the row and never from the payload. A row
+// that captured none gets the default, and inside a workspace scope that is
+// the sandbox with the starter settings (sandbox/launcher.js).
+const capturedSandbox = (meta) => {
+  const sandbox = structuredClone(meta.agentSandbox ?? DEFAULT_SANDBOX_CONFIG);
+  if (sandbox.enabled) sandbox.settings = validateSandboxConfig(sandbox.settings);
+  return sandbox;
+};
+
 // What the workspace scope refuses to enter, and why.
 const SCOPE_REFUSALS = new Set([
   'native_storage_unavailable',
@@ -208,6 +229,46 @@ const SCOPE_REFUSALS = new Set([
 const refused = (error, codes) => {
   if (!codes.has(error.code)) throw error;
   return failure(error.code, error.message);
+};
+
+// The methodology of the intent, installed into its primary repository: the
+// one a native intent names when it has several, and its only one otherwise.
+// The install runs in the scope of the intent, under the sandbox policy the
+// execution captured. Answers what the install answers, or why it did not run.
+const methodologyInstalled = async ({
+  meta,
+  projectId,
+  intentId,
+  executionId,
+  workspace,
+  targets,
+  enterScope,
+  install,
+}) => {
+  const primary = meta.primaryRepo
+    ? targets.find(({ url }) => url === meta.primaryRepo)
+    : targets[0];
+  if (!primary) {
+    return failure(
+      'native_repository_required',
+      'the primary repository of the intent is not one of its repositories',
+    );
+  }
+  let sandbox;
+  try {
+    sandbox = capturedSandbox(meta);
+  } catch (error) {
+    return failure('native_sandbox_invalid', error.message);
+  }
+  try {
+    return await withSandbox(sandbox, () =>
+      enterScope({ projectId, intentId }, () =>
+        install({ meta, projectId, executionId, workspace, project: primary.targetDir }),
+      ),
+    );
+  } catch (error) {
+    return refused(error, SCOPE_REFUSALS);
+  }
 };
 
 export const nativePrepare = async ({ projectId, intentId, executionId }, deps) => {
@@ -223,6 +284,7 @@ export const nativePrepare = async ({ projectId, intentId, executionId }, deps) 
         nativeWorkspaceAvailable({ root }),
       ),
     enterScope = (ids, operation) => withWorkspaceScope(ids, operation, { root }),
+    install = (context) => installMethodology(context, { store, git, root }),
   } = deps;
 
   let meta;
@@ -288,7 +350,27 @@ export const nativePrepare = async ({ projectId, intentId, executionId }, deps) 
       return failure('attachment_materialization_failed', error.message);
     }
   }
-  return { ok: true, intentId, executionId, repos: checkouts.repos, reused: Boolean(record) };
+
+  const installed = await methodologyInstalled({
+    meta,
+    projectId,
+    intentId,
+    executionId,
+    workspace,
+    targets,
+    enterScope,
+    install,
+  });
+  if (installed.ok === false) return installed;
+
+  return {
+    ok: true,
+    intentId,
+    executionId,
+    repos: checkouts.repos,
+    reused: Boolean(record),
+    methodology: { ...installed.install, reused: installed.reused },
+  };
 };
 
 // native-prepare-start — the job of init-ws-start (accepted in milliseconds,

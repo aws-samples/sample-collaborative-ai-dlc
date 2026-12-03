@@ -64,7 +64,30 @@ const NATIVE_REPOS = [
   { repo: 'acme/api', startCommit: 'a'.repeat(40) },
   { repo: 'acme/web', startCommit: null },
 ];
-const metaFor = (method) => (method === 'recordNativeWorkspace' ? NATIVE_META : META);
+// recordNativeInstall is refused until the workspace is recorded, and names
+// the methodology the row was started with.
+const PREPARED_META = {
+  ...NATIVE_META,
+  nativeWorkspace: { repos: NATIVE_REPOS, preparedAt: '2026-10-18T11:00:00.000Z' },
+  nativeMethodology: { id: 'aidlc', settings: null },
+};
+const NATIVE_INSTALL = {
+  id: 'aidlc',
+  version: '2.11.5',
+  sources: [
+    {
+      repository: 'https://github.com/awslabs/aidlc-workflows',
+      ref: 'v2.11.5',
+      commit: 'b'.repeat(40),
+    },
+    { provider: 'github', repository: 'acme/aidlc-plugin', ref: null, commit: 'c'.repeat(64) },
+  ],
+};
+const metaFor = (method) => {
+  if (method === 'recordNativeWorkspace') return NATIVE_META;
+  if (method === 'recordNativeInstall') return PREPARED_META;
+  return META;
+};
 
 const ddb = mockClient(DynamoDBDocumentClient);
 const items = (overrides = {}) => ({ META, 'STAGE#si-1': STAGE, ...overrides });
@@ -205,6 +228,7 @@ const CALLS = {
     },
   ],
   recordNativeWorkspace: [{ executionId: 'e-1', repos: NATIVE_REPOS }],
+  recordNativeInstall: [{ executionId: 'e-1', install: NATIVE_INSTALL }],
 };
 
 // The scope reads engine-data adds before running the op: META, then each
@@ -715,6 +739,162 @@ describe('the native workspace record', () => {
       name: 'ConditionalCheckFailedException',
       message: 'The conditional request failed',
     });
+  });
+});
+
+describe('the native install record', () => {
+  const record = (install = NATIVE_INSTALL) => ({ executionId: 'e-1', install });
+  const withSource = (source) => ({
+    ...NATIVE_INSTALL,
+    sources: [{ ...NATIVE_INSTALL.sources[0], ...source }],
+  });
+  const denied = async (promise, code) => {
+    await expect(promise).rejects.toMatchObject({ name: 'EngineDataAccessDenied', code });
+  };
+  beforeEach(() => seed(items({ META: PREPARED_META })));
+
+  it('reaches the store with exactly the arguments given under an execution grant', async () => {
+    const local = newStore();
+    const recordNativeInstall = vi.spyOn(local, 'recordNativeInstall');
+    const token = await grantFor(EXECUTION);
+    const store = createRemoteProcessStore({
+      invoke: wire(createStoreGateway({ verifyGrant, createStore: () => local })),
+      grant: () => token,
+    });
+    await expect(store.recordNativeInstall(record())).resolves.toMatchObject({
+      executionId: 'e-1',
+    });
+    expect(recordNativeInstall).toHaveBeenCalledExactlyOnceWith(record());
+    const writes = ddb.commandCalls(UpdateCommand).map((call) => call.args[0].input);
+    expect(writes).toHaveLength(1);
+    expect(writes[0].Key).toEqual({ pk: 'EXEC#e-1', sk: 'META' });
+    expect(writes[0].ExpressionAttributeValues[':install']).toEqual({
+      ...NATIVE_INSTALL,
+      installedAt: '2026-10-18T12:00:00.000Z',
+    });
+  });
+
+  it('accepts every part at the limit the store sets', async () => {
+    const install = {
+      id: 'a'.repeat(64),
+      version: 'v'.repeat(100),
+      sources: Array.from({ length: 50 }, () => ({
+        repository: 'r'.repeat(500),
+        ref: 'r'.repeat(255),
+        commit: 'c'.repeat(64),
+      })),
+    };
+    seed(items({ META: { ...PREPARED_META, nativeMethodology: { id: install.id } } }));
+    const store = await remoteStore();
+    await store.recordNativeInstall(record(install));
+    expect(
+      ddb.commandCalls(UpdateCommand)[0].args[0].input.ExpressionAttributeValues[':install'],
+    ).toMatchObject(install);
+  });
+
+  it.each([
+    ['a platform execution', { ...PREPARED_META, engine: undefined }],
+    [
+      'a native execution whose workspace is not recorded',
+      { ...PREPARED_META, nativeWorkspace: undefined },
+    ],
+    ['a row without a captured methodology', { ...PREPARED_META, nativeMethodology: undefined }],
+    ['a captured methodology of null', { ...PREPARED_META, nativeMethodology: null }],
+    ['a captured methodology that is a string', { ...PREPARED_META, nativeMethodology: 'aidlc' }],
+    [
+      'a captured methodology that is a list',
+      { ...PREPARED_META, nativeMethodology: Object.assign([], { id: 'aidlc' }) },
+    ],
+    [
+      'a captured methodology without an id',
+      { ...PREPARED_META, nativeMethodology: { settings: null } },
+    ],
+    [
+      'a captured methodology whose id is not a string',
+      { ...PREPARED_META, nativeMethodology: { id: 7, settings: null } },
+    ],
+  ])('is denied on %s', async (_label, meta) => {
+    seed(items({ META: meta }));
+    const store = await remoteStore();
+    await denied(store.recordNativeInstall(record()), 'scope_mismatch');
+    expect(ddb.commandCalls(UpdateCommand)).toHaveLength(0);
+  });
+
+  it('is denied when it names another methodology than the captured one', async () => {
+    const store = await remoteStore();
+    await denied(
+      store.recordNativeInstall(record({ ...NATIVE_INSTALL, id: 'other' })),
+      'scope_mismatch',
+    );
+    expect(ddb.commandCalls(UpdateCommand)).toHaveLength(0);
+  });
+
+  it.each([
+    ['an unknown key', { ...record(), installedAt: '2020-01-01T00:00:00.000Z' }],
+    [
+      'an unknown key in the install',
+      record({ ...NATIVE_INSTALL, installedAt: '2020-01-01T00:00:00.000Z' }),
+    ],
+    ['an unknown key in a source', record(withSource({ branch: 'main' }))],
+    ['no source', record({ ...NATIVE_INSTALL, sources: [] })],
+    [
+      '51 sources',
+      record({
+        ...NATIVE_INSTALL,
+        sources: Array.from({ length: 51 }, () => NATIVE_INSTALL.sources[0]),
+      }),
+    ],
+    ['an abbreviated commit id', record(withSource({ commit: 'abc1234' }))],
+    ['an upper-case commit id', record(withSource({ commit: 'B'.repeat(40) }))],
+    ['a ref with a space', record(withSource({ ref: 'release 1' }))],
+    ['a ref with a control character', record(withSource({ ref: 'main\u0000' }))],
+    ['an empty ref', record(withSource({ ref: '' }))],
+    ['a 256-character ref', record(withSource({ ref: 'r'.repeat(256) }))],
+    [
+      'no ref',
+      record({
+        ...NATIVE_INSTALL,
+        sources: [{ repository: 'acme/aidlc', commit: 'b'.repeat(40) }],
+      }),
+    ],
+    ['a provider of null', record(withSource({ provider: null }))],
+    ['an empty provider', record(withSource({ provider: '' }))],
+    ['an empty repository', record(withSource({ repository: '' }))],
+    ['a 501-character repository', record(withSource({ repository: 'r'.repeat(501) }))],
+    ['an empty version', record({ ...NATIVE_INSTALL, version: '' })],
+    ['a 101-character version', record({ ...NATIVE_INSTALL, version: '1'.repeat(101) })],
+    ['a version with a control character', record({ ...NATIVE_INSTALL, version: '2.11.5\n' })],
+    ['an id with an upper-case letter', record({ ...NATIVE_INSTALL, id: 'Aidlc' })],
+    ['a 65-character id', record({ ...NATIVE_INSTALL, id: 'a'.repeat(65) })],
+  ])('refuses %s', async (_label, input) => {
+    const store = await remoteStore();
+    await denied(store.recordNativeInstall(input), 'invalid_arguments');
+    // The shape is refused before the row is read.
+    expect(ddb.calls()).toHaveLength(0);
+  });
+
+  it.each([
+    [
+      'stage',
+      {
+        mode: 'stage',
+        stageId: 'requirements-analysis',
+        stageCallbackId: 'cb-1',
+        orchestratorRunId: 'run-1',
+      },
+    ],
+    ['conflict', { mode: 'conflict', unitSlug: 'api', sectionIndex: 0 }],
+    ['discussion', { mode: 'discussion', intentId: 'e-1' }],
+  ])('is not callable with a %s grant', async (_label, scope) => {
+    const store = await remoteStore({ scope: { ...EXECUTION, ...scope } });
+    await denied(store.recordNativeInstall(record()), 'op_not_allowed');
+    expect(ddb.calls()).toHaveLength(0);
+  });
+
+  it('is denied with a grant for another execution', async () => {
+    const store = await remoteStore({ scope: { ...EXECUTION, executionId: 'e-2' } });
+    await denied(store.recordNativeInstall(record()), 'scope_mismatch');
+    expect(ddb.calls()).toHaveLength(0);
   });
 });
 
