@@ -399,7 +399,10 @@ describe('AidlcSourceCard', () => {
     );
     await user.click(screen.getByRole('button', { name: 'Choose repository for source' }));
     await repositoryList().findAllByRole('radio');
-    await user.type(repositoryList().getByPlaceholderText('Search repositories...'), 'aidlc');
+    await user.type(
+      repositoryList().getByRole('searchbox', { name: 'Search repositories' }),
+      'aidlc',
+    );
 
     expect(repositoryList().getAllByRole('radio')).toHaveLength(1);
     await pickRepository(user, 'git.example.com/group/aidlc');

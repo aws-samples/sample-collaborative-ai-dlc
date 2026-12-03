@@ -58,7 +58,9 @@ export function OAuthAppConfigForm({ providerId, configured, onSaved }: Props) {
     />
   ) : null;
 
-  const dirty = editing && (clientId.trim() !== '' || clientSecret.trim() !== '' || (needsTenant && tenant.trim() !== ''));
+  const dirty =
+    editing &&
+    (clientId.trim() !== '' || clientSecret.trim() !== '' || (needsTenant && tenant.trim() !== ''));
   useUnsavedChangesGuard(dirty, { guardSearchParams: ['tab'] });
   const canSave =
     clientId.trim() !== '' &&

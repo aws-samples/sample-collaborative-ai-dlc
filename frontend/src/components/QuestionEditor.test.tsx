@@ -49,7 +49,6 @@ vi.mock('@/hooks/useCollaborativeStructuredAnswer', () => ({
   }),
 }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: null }) }));
-vi.mock('@/components/discussion', () => ({ DiscussButton: () => null }));
 vi.mock('@/components/CollaborativeTextarea', () => ({
   CollaborativeTextarea: ({
     'aria-label': ariaLabel,

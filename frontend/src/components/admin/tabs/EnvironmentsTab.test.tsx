@@ -1455,14 +1455,24 @@ describe('EnvironmentsTab', () => {
     // the screen registers a new one when the unsaved state changes.
     const capturePoll = async (...reads: Promise<ReturnType<typeof customDetail>>[]) => {
       const setIntervalSpy = vi.spyOn(window, 'setInterval');
-      onTestFinished(() => setIntervalSpy.mockRestore());
+      const clearIntervalSpy = vi.spyOn(window, 'clearInterval');
+      onTestFinished(() => {
+        setIntervalSpy.mockRestore();
+        clearIntervalSpy.mockRestore();
+      });
       readCustomAs(...reads);
       render(<EnvironmentsTab />);
       expect(await screen.findByRole('heading', { name: 'Custom' })).toBeInTheDocument();
       const latestPoll = () =>
         setIntervalSpy.mock.calls.findLast(([, delay]) => delay === 8000)?.[0];
       expect(latestPoll()).toBeTypeOf('function');
-      return () => act(() => (latestPoll() as () => void)());
+      return () =>
+        act(() => {
+          const index = setIntervalSpy.mock.calls.findLastIndex(([, delay]) => delay === 8000);
+          const timer = setIntervalSpy.mock.results[index]?.value;
+          if (!clearIntervalSpy.mock.calls.some(([cleared]) => cleared === timer))
+            (latestPoll() as () => void)();
+        });
     };
     const customReads = () =>
       get.mock.calls.filter(([environmentId]) => environmentId === 'custom');
@@ -1536,7 +1546,7 @@ describe('EnvironmentsTab', () => {
       );
       expect(screen.queryByText('Unsaved changes')).not.toBeInTheDocument();
       await user.click(screen.getByRole('tab', { name: /Revisions/ }));
-      expect(screen.getByRole('combobox', { name: 'Revision' })).toHaveTextContent('r-2');
+      expect(screen.getByRole('combobox', { name: 'Revision' })).toHaveTextContent('Revision 2');
     };
     type Read = Promise<ReturnType<typeof customDetail>>;
 

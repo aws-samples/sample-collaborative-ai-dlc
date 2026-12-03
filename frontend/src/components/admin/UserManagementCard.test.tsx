@@ -104,7 +104,7 @@ describe('UserManagementCard role ownership', () => {
     expect(screen.getByText('Access denied')).toBeInTheDocument();
 
     const ssoRow = screen.getByText('SSO Admin').closest('li') as HTMLElement;
-    expect(within(ssoRow).queryByRole('button', { name: /admin/i })).toBeNull();
+    expect(within(ssoRow).queryByRole('button', { name: /^(Make|Revoke) admin$/ })).toBeNull();
     expect(screen.queryByRole('button', { name: /Actions for/ })).toBeNull();
 
     const selfRow = screen.getByText('Local Admin').closest('li') as HTMLElement;

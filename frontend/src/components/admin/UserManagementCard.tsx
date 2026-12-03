@@ -315,21 +315,21 @@ export function UserManagementCard() {
                         ) : null}
                       </div>
                       <div className="flex shrink-0 items-center">{renderRoleAction(u)}</div>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="h-7 w-7 shrink-0 text-muted-foreground hover:text-destructive"
-                      disabled={isSelf(u) || submitting || deleting}
-                      title={isSelf(u) ? 'You cannot delete your own account' : 'Delete user'}
-                      aria-label={`Delete ${u.displayName || u.email || u.username}`}
-                      onClick={() => {
-                        setDeleteError(null);
-                        setBlockingSpaces([]);
-                        setDeleteTarget(u);
-                      }}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="h-7 w-7 shrink-0 text-muted-foreground hover:text-destructive"
+                        disabled={isSelf(u) || submitting || deleting}
+                        title={isSelf(u) ? 'You cannot delete your own account' : 'Delete user'}
+                        aria-label={`Delete ${u.displayName || u.email || u.username}`}
+                        onClick={() => {
+                          setDeleteError(null);
+                          setBlockingSpaces([]);
+                          setDeleteTarget(u);
+                        }}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
                     </li>
                   );
                 })

@@ -285,6 +285,9 @@ export function EnvironmentRegistry() {
       pendingDetailReads.current += 1;
       try {
         const query = environmentDetailQuery(environmentId);
+        if (options.fresh) {
+          await queryClient.cancelQueries({ queryKey: query.queryKey, exact: true });
+        }
         const value = await queryClient.fetchQuery(
           options.fresh ? { ...query, staleTime: 0 } : query,
         );
@@ -395,7 +398,12 @@ export function EnvironmentRegistry() {
     if (polledList.data) applyList(polledList.data);
   }, [polledList.data, applyList]);
   useEffect(() => {
-    if (!creating && pendingDetailReads.current === 0 && !actionPending.current && polledDetail.data?.environment.environmentId === selectedId)
+    if (
+      !creating &&
+      pendingDetailReads.current === 0 &&
+      !actionPending.current &&
+      polledDetail.data?.environment.environmentId === selectedId
+    )
       applyDetail(polledDetail.data, {
         preserveForm: loadedEnvironmentId.current === selectedId && formDirty.current,
       });

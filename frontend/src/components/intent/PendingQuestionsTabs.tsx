@@ -1,5 +1,5 @@
 import { useId } from 'react';
-import { FileQuestion, MoreHorizontal } from 'lucide-react';
+import { FileCheck, FileQuestion, MoreHorizontal } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import type { IntentGate } from '@/services/intents';
 import {
@@ -24,11 +24,12 @@ export function gateQuestionCount(gate: IntentGate): number {
 }
 
 // No count: the tabs show how many there are, each card its own "Q1 / 2".
-function QuestionsHeading({ id }: { id?: string }) {
+function QuestionsHeading({ id, review }: { id?: string; review: boolean }) {
+  const Icon = review ? FileCheck : FileQuestion;
   return (
     <h2 id={id} className="flex items-center gap-2 text-sm font-semibold text-foreground">
-      <FileQuestion aria-hidden="true" className="size-4 text-agent-waiting-fg" />
-      Questions for you
+      <Icon aria-hidden="true" className="size-4 text-agent-waiting-fg" />
+      {review ? 'Review required' : 'Questions for you'}
     </h2>
   );
 }
@@ -61,11 +62,6 @@ interface PendingQuestionsTabsProps {
   renderGateCard: (gate: IntentGate) => React.ReactNode;
   /** Short scan context per tab (stage name, unit lane) — null hides the prefix. */
   gateContext?: (gate: IntentGate) => string | null;
-  /**
-   * Bump to bring a validation gate into view: keeps the selected tab when it
-   * already is a validation gate, otherwise selects the first one. 0 = never asked.
-   */
-  revealValidationSignal?: number;
 }
 
 /** DOM id of the pending-gates region, so the intent header can scroll to it. */
@@ -89,8 +85,12 @@ export function PendingQuestionsTabs({
   if (!selectedGate) return null;
   const selectedId = selectedGate.humanTaskId;
 
-  const heading = <QuestionsHeading id={headingId} />;
-  const regionProps = { id: PENDING_GATES_ANCHOR_ID, role: 'region' as const, 'aria-label': 'Pending questions' };
+  const heading = <QuestionsHeading id={headingId} review={selectedGate.kind === 'validation'} />;
+  const regionProps = {
+    id: PENDING_GATES_ANCHOR_ID,
+    role: 'region' as const,
+    'aria-label': 'Pending questions',
+  };
 
   if (gates.length === 1) {
     return (

@@ -34,7 +34,10 @@ export const adminUsersService = {
       `/admin/users/${encodeURIComponent(username)}/spaces?userId=${encodeURIComponent(userId)}`,
     ),
   deleteUser: (username: string, userId: string) =>
-    afterWrite(api.delete(`/admin/users/${encodeURIComponent(username)}`, { userId }), qk.adminUsers()),
+    afterWrite(
+      api.delete(`/admin/users/${encodeURIComponent(username)}`, { userId }),
+      qk.adminUsers(),
+    ),
   setPlatformAdmin: (username: string, isAdmin: boolean) =>
     afterWrite(
       api.put<{ username: string; platformAdmin: boolean }>(

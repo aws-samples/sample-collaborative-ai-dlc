@@ -691,7 +691,7 @@ describe('IntentObservabilityPage — Header', () => {
     await userEvent.click(screen.getByLabelText('Intent actions'));
     await userEvent.click(screen.getByRole('menuitem', { name: 'Intent configuration' }));
     const dialog = await screen.findByRole('dialog', { name: 'Intent configuration' });
-    expect(within(dialog).getByText('mvp-recomposed')).toBeInTheDocument();
+    expect(within(dialog).getByText('MVP Recomposed')).toBeInTheDocument();
   });
 
   it('wraps the title on small screens and keeps the actions on the title row', async () => {
@@ -866,15 +866,7 @@ describe('IntentObservabilityPage — outcome callout (answer first)', () => {
     expect(links[0]).toHaveAttribute('href', '/space/p1/intent/i1/review/gate-2');
     expect(screen.queryByText(/Open workbench/)).not.toBeInTheDocument();
     await userEvent.click(links[0]);
-    expect(
-      await screen.findByRole('tab', {
-        name: /Which pilot teams are in scope for the MVP/,
-        selected: true,
-      }),
-    ).toBeInTheDocument();
-    expect(screen.getByRole('tabpanel')).toHaveTextContent(
-      'Which pilot teams are in scope for the MVP?',
-    );
+    expect(await screen.findByTestId('review-page')).toBeInTheDocument();
   });
 
   it('a stage parked beside an open question is neither counted nor listed', async () => {
@@ -1924,7 +1916,7 @@ describe('IntentObservabilityPage — readers who cannot answer', () => {
       get.mockResolvedValue(waiting());
       renderPage();
 
-      expect(await screen.findByText('1 question needs your answer')).toBeInTheDocument();
+      expect(await screen.findByText('Questions need your answers')).toBeInTheDocument();
       expect(screen.getByRole('link', { name: 'Answer: Which DB?' })).toHaveAttribute(
         'href',
         '/space/p1/intent/i1/review/gate-1',

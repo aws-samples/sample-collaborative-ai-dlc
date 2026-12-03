@@ -986,9 +986,9 @@ describe('IntentComposePage', () => {
 
   it('keeps Run options open with focus in the field when the override is cleared', async () => {
     const user = userEvent.setup();
-    draftState.conversationLanguage = 'ko';
+    draftState.conversationLanguage = 'xx-test';
     const view = renderPage();
-    const field = await screen.findByLabelText('Output language');
+    const field = await screen.findByRole('textbox', { name: /language tag/i });
     await user.clear(field);
     await user.keyboard('{Enter}');
     // The shared draft now holds the space default again.
@@ -2211,10 +2211,12 @@ describe('IntentComposePage — a native draft', () => {
     renderPage();
     await ready();
 
-    expect(screen.getByRole('heading', { name: 'Native AI-DLC Intent' })).toBeInTheDocument();
+    expect(screen.getByText('Native AI-DLC Intent')).toBeInTheDocument();
     expect(screen.getByLabelText('Title')).toBeInTheDocument();
     expect(screen.getByLabelText('Prompt')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: /^Attachments/ }));
     expect(screen.getByRole('button', { name: /attach files/i })).toBeEnabled();
+    await userEvent.click(screen.getByRole('button', { name: /^Run options/ }));
     expect(screen.getByLabelText('Model')).toBeInTheDocument();
     expect(screen.getByTestId('conversation-language-field')).toBeInTheDocument();
 
@@ -2295,10 +2297,9 @@ describe('IntentComposePage — a native draft', () => {
       }),
     );
     renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /^Unavailable/ }));
     const card = await screen.findByTestId('agent-cli-claude');
-
-    expect(card).toBeDisabled();
-    expect(card).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.queryByRole('button', { name: /Claude Code/ })).toBeNull();
     expect(card).toHaveTextContent('no credential');
     expect(screen.getByTestId('start-intent')).toBeDisabled();
     expect(
@@ -2469,13 +2470,17 @@ describe('IntentComposePage — a platform draft next to native execution', () =
 
   it('keeps every CLI, no preselection and no model picker', async () => {
     renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /^Compose with AI/ }));
     await screen.findByTestId('compose-panel');
-    await screen.findByTestId('grid-editor-toggle');
+    await screen.findByRole('button', { name: 'Customize stages' });
 
-    expect(screen.getByRole('heading', { name: 'Compose Intent' })).toBeInTheDocument();
-    for (const name of ['kiro', 'claude', 'opencode', 'codex']) {
+    expect(screen.getByText('Compose intent')).toBeInTheDocument();
+    for (const name of ['kiro', 'claude']) {
       expect(screen.getByTestId(`agent-cli-${name}`)).toHaveAttribute('aria-pressed', 'false');
     }
+    await userEvent.click(screen.getByRole('button', { name: /^Unavailable/ }));
+    for (const name of ['opencode', 'codex'])
+      expect(screen.getByTestId(`agent-cli-${name}`)).toBeInTheDocument();
     expect(screen.queryByTestId('native-model')).not.toBeInTheDocument();
     expect(screen.getByLabelText('Predefined')).toBeInTheDocument();
     expect(screen.getByText('Select an agent CLI to continue')).toBeInTheDocument();

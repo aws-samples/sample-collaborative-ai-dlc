@@ -484,7 +484,7 @@ function IntentComposePageContent() {
   const hasComposeSession =
     useQuery({
       ...composeSessionsQuery(projectId ?? '', intentId ?? ''),
-      enabled: Boolean(projectId && intentId),
+      enabled: Boolean(projectId && intentId && intent && !native),
       select: (sessions) => sessions.length > 0,
     }).data ?? false;
 
@@ -1300,66 +1300,68 @@ function IntentComposePageContent() {
           )}
 
           {!native && (
-          <div className="space-y-2">
-            <Label className="text-sm font-medium">Scope</Label>
-            <div className="space-y-3">
-              <div className="border rounded-md p-3 space-y-1.5">
-                <div className="flex items-center gap-2">
-                  <MousePointerClick className="h-4 w-4 text-muted-foreground" />
-                  <Label htmlFor="draft-scope" className="text-sm font-medium">
-                    Predefined
-                  </Label>
+            <div className="space-y-2">
+              <Label className="text-sm font-medium">Scope</Label>
+              <div className="space-y-3">
+                <div className="border rounded-md p-3 space-y-1.5">
+                  <div className="flex items-center gap-2">
+                    <MousePointerClick className="h-4 w-4 text-muted-foreground" />
+                    <Label htmlFor="draft-scope" className="text-sm font-medium">
+                      Predefined
+                    </Label>
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    Built-in stage sets for common work
+                  </p>
+                  <Select
+                    value={draft.composedGrid ? '' : (scope ?? '')}
+                    onValueChange={(v) => {
+                      // Picking a stock scope leaves any composed grid behind.
+                      if (v) resetGridToScope(v);
+                    }}
+                    disabled={readOnly || !draftReady || scopeOptions.length === 0}
+                  >
+                    <SelectTrigger id="draft-scope">
+                      <SelectValue
+                        placeholder={
+                          draft.composedGrid && scope
+                            ? `Customized (${humanizeSlug(scope)})`
+                            : 'Select a scope'
+                        }
+                      />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {scopeOptions.map((s) => (
+                        <SelectItem key={s} value={s}>
+                          {humanizeSlug(s)}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                 </div>
-                <p className="text-xs text-muted-foreground">Built-in stage sets for common work</p>
-                <Select
-                  value={draft.composedGrid ? '' : (scope ?? '')}
-                  onValueChange={(v) => {
-                    // Picking a stock scope leaves any composed grid behind.
-                    if (v) resetGridToScope(v);
-                  }}
-                  disabled={readOnly || !draftReady || scopeOptions.length === 0}
-                >
-                  <SelectTrigger id="draft-scope">
-                    <SelectValue
-                      placeholder={
-                        draft.composedGrid && scope
-                          ? `Customized (${humanizeSlug(scope)})`
-                          : 'Select a scope'
-                      }
-                    />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {scopeOptions.map((s) => (
-                      <SelectItem key={s} value={s}>
-                        {humanizeSlug(s)}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
 
-              {projectId && intentId && (
-                <Disclosure
-                  variant="row"
-                  icon={<Sparkles aria-hidden="true" />}
-                  title="Compose with AI"
-                  description="The agent reviews this intent and proposes the stages it needs"
-                  open={composeToggled ?? hasComposeSession}
-                  onOpenChange={setComposeToggled}
-                  className="rounded-md border"
-                  contentClassName="px-3 pb-3 pt-0"
-                >
-                  <ComposePanel
-                    projectId={projectId}
-                    intentId={intentId}
-                    agentCli={selectedCli}
-                    disabled={readOnly || starting || !draftReady}
-                    onApply={applyProposal}
-                  />
-                </Disclosure>
-              )}
+                {projectId && intentId && (
+                  <Disclosure
+                    variant="row"
+                    icon={<Sparkles aria-hidden="true" />}
+                    title="Compose with AI"
+                    description="The agent reviews this intent and proposes the stages it needs"
+                    open={composeToggled ?? hasComposeSession}
+                    onOpenChange={setComposeToggled}
+                    className="rounded-md border"
+                    contentClassName="px-3 pb-3 pt-0"
+                  >
+                    <ComposePanel
+                      projectId={projectId}
+                      intentId={intentId}
+                      agentCli={selectedCli}
+                      disabled={readOnly || starting || !draftReady}
+                      onApply={applyProposal}
+                    />
+                  </Disclosure>
+                )}
+              </div>
             </div>
-          </div>
           )}
 
           {/* Folded unless this intent already departs from the defaults or the

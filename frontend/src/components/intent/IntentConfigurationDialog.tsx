@@ -1,10 +1,4 @@
-import {
-  Boxes,
-  ExternalLink,
-  GitBranch,
-  Paperclip,
-  Workflow,
-} from 'lucide-react';
+import { Boxes, ExternalLink, GitBranch, Paperclip, Workflow } from 'lucide-react';
 import { useIntent } from '@/contexts/IntentContext';
 import { releaseVersionLabel } from '@/services/aidlcReleases';
 import { AGENT_CLI_METADATA, AGENT_CREDENTIAL_SOURCE_LABELS } from '@/lib/agentCli';

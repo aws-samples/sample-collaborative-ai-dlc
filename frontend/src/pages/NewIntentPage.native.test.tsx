@@ -18,6 +18,8 @@ beforeEach(() => {
 });
 
 const useProjectCache = vi.fn();
+vi.mock('@/hooks/useMediaQuery', () => ({ useMediaQuery: () => true }));
+
 vi.mock('@/hooks/useProjectsCache', () => ({
   useProjectCache: (...a: unknown[]) => useProjectCache(...a),
 }));
@@ -134,8 +136,14 @@ const renderPage = (initialEntry = '/space/p1/intent/new') =>
     </MemoryRouter>,
   );
 
-const chooseNative = async (user: ReturnType<typeof userEvent.setup>) =>
-  user.click(await screen.findByRole('radio', { name: /native ai-dlc/i }));
+const openRunSettings = async (user: ReturnType<typeof userEvent.setup>) => {
+  const toggle = await screen.findByRole('button', { name: /^Run settings/ });
+  if (toggle.getAttribute('aria-expanded') !== 'true') await user.click(toggle);
+};
+const chooseNative = async (user: ReturnType<typeof userEvent.setup>) => {
+  await user.click(await screen.findByRole('radio', { name: /native ai-dlc/i }));
+  await openRunSettings(user);
+};
 
 const submit = async (user: ReturnType<typeof userEvent.setup>, name: RegExp) => {
   const button = screen.getByRole('button', { name });
@@ -171,7 +179,7 @@ describe('NewIntentPage — native execution disabled', () => {
 
     expect(screen.queryByTestId('engine-choice')).not.toBeInTheDocument();
     expect(screen.queryByRole('radio')).not.toBeInTheDocument();
-    const payload = await submit(user, /continue to compose/i);
+    const payload = await submit(user, /^Continue$/i);
     expect(payload).not.toHaveProperty('engine');
     expect(payload.primaryRepo).toBeUndefined();
   });
@@ -186,7 +194,7 @@ describe('NewIntentPage — native execution enabled', () => {
     expect(await screen.findByRole('radio', { name: /platform workflow/i })).toBeChecked();
     expect(screen.getByRole('radio', { name: /native ai-dlc/i })).not.toBeChecked();
     await user.type(screen.getByLabelText('Prompt'), 'Build X');
-    const payload = await submit(user, /continue to compose/i);
+    const payload = await submit(user, /^Continue$/i);
     // The platform request is the one the page sent before the choice existed.
     expect(payload).not.toHaveProperty('engine');
     expect(payload.primaryRepo).toBeUndefined();
@@ -196,21 +204,23 @@ describe('NewIntentPage — native execution enabled', () => {
     offerARelease();
     const user = userEvent.setup();
     renderPage();
+    await openRunSettings(user);
+    await user.click(await screen.findByRole('button', { name: 'Change owner/repo' }));
     expect(await screen.findByLabelText('AI-DLC version')).toBeInTheDocument();
     expect(screen.getByLabelText('Autonomous construction')).toBeInTheDocument();
-    expect(screen.getByText('Repository directories (optional)')).toBeInTheDocument();
+    expect(screen.getByLabelText('Directories for owner/repo')).toBeInTheDocument();
 
     await chooseNative(user);
 
     expect(screen.queryByLabelText('AI-DLC version')).not.toBeInTheDocument();
     expect(screen.queryByLabelText('Autonomous construction')).not.toBeInTheDocument();
-    expect(screen.queryByText('Repository directories (optional)')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Directories for owner/repo')).not.toBeInTheDocument();
     // The base branch is still chosen per repository.
     expect(screen.getByText('Base branch')).toBeInTheDocument();
 
     await user.click(screen.getByRole('radio', { name: /platform workflow/i }));
     expect(screen.getByLabelText('AI-DLC version')).toBeInTheDocument();
-    expect(screen.getByText('Repository directories (optional)')).toBeInTheDocument();
+    expect(screen.getByLabelText('Directories for owner/repo')).toBeInTheDocument();
   });
 
   it('creates a native draft with none of the plan inputs and opens it', async () => {
@@ -218,8 +228,9 @@ describe('NewIntentPage — native execution enabled', () => {
     const user = userEvent.setup();
     renderPage();
     // Inputs of the platform form that a native create must not carry.
+    await openRunSettings(user);
     await user.click(await screen.findByLabelText('Autonomous construction'));
-    await user.click(screen.getByText('Repository directories (optional)'));
+    await user.click(await screen.findByRole('button', { name: 'Change owner/repo' }));
     await user.type(screen.getByLabelText('Directories for owner/repo'), 'services/api');
 
     await chooseNative(user);
@@ -258,8 +269,8 @@ describe('NewIntentPage — native execution enabled', () => {
     renderPage();
     await chooseNative(user);
     await user.type(screen.getByLabelText('Prompt'), 'Build X');
-    await user.click(screen.getByText('Base branch'));
-    await user.click(await screen.findByLabelText('owner/repo'));
+    await user.click(await screen.findByRole('button', { name: 'Change owner/repo' }));
+    await user.click(await screen.findByLabelText('Base branch'));
     await user.click(await screen.findByRole('option', { name: 'develop' }));
 
     const payload = await submit(user, /create draft/i);
@@ -341,7 +352,7 @@ describe('NewIntentPage — native execution enabled', () => {
     expect(screen.getByRole('button', { name: /create draft/i })).toBeDisabled();
     // The platform engine has no such requirement.
     await user.click(screen.getByRole('radio', { name: /platform workflow/i }));
-    expect(screen.getByRole('button', { name: /continue to compose/i })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /^Continue$/i })).toBeEnabled();
     expect(create).not.toHaveBeenCalled();
   });
 
@@ -429,7 +440,7 @@ describe('NewIntentPage — native execution enabled', () => {
     await flagReadsDisabled();
 
     expect(screen.queryByTestId('engine-choice')).not.toBeInTheDocument();
-    expect(await submit(user, /continue to compose/i)).not.toHaveProperty('engine');
+    expect(await submit(user, /^Continue$/i)).not.toHaveProperty('engine');
   });
 
   it('keeps a chosen native form when the flag reads disabled, and never creates a platform intent for it', async () => {
@@ -448,7 +459,7 @@ describe('NewIntentPage — native execution enabled', () => {
     // platform form came back.
     expect(screen.getByRole('radio', { name: /native ai-dlc/i })).toBeChecked();
     expect(screen.queryByLabelText('AI-DLC version')).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /continue to compose/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Continue$/i })).not.toBeInTheDocument();
     // The server reads the flag itself and answers by name.
     expect(await submit(user, /create draft/i)).toMatchObject({ engine: 'native' });
     expect(await screen.findByRole('alert')).toHaveTextContent('Native execution is disabled');
@@ -458,7 +469,7 @@ describe('NewIntentPage — native execution enabled', () => {
     create.mockReset().mockResolvedValue({ id: 'i1' });
     await user.click(screen.getByRole('radio', { name: /platform workflow/i }));
     expect(screen.queryByTestId('engine-choice')).not.toBeInTheDocument();
-    expect(await submit(user, /continue to compose/i)).not.toHaveProperty('engine');
+    expect(await submit(user, /^Continue$/i)).not.toHaveProperty('engine');
   });
 
   it('shows the refusal of the server and stays on the page', async () => {

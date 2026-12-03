@@ -52,16 +52,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
-import {
-  KeyRound,
-  Loader2,
-  Milestone,
-  Play,
-  TriangleAlert,
-  Wrench,
-  X,
-  XCircle,
-} from 'lucide-react';
+import { KeyRound, Loader2, Play, TriangleAlert, Wrench, X, XCircle } from 'lucide-react';
 
 // The v2 intent page — main-pane content only. All fetch/realtime/output state
 // lives in IntentProvider (mounted by AppShell, shared with the right-hand
@@ -437,6 +428,27 @@ export default function IntentView() {
         stages={detail.stages}
         actions={
           <>
+            {!reviewGateId && pendingGates.some((gate) => gate.kind === 'validation') && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                data-testid="waiting-for-review-badge"
+                onClick={() => {
+                  const selected = pendingGates.find((gate) => gate.humanTaskId === focusedGateId);
+                  const validation =
+                    selected?.kind === 'validation'
+                      ? selected
+                      : pendingGates.find((gate) => gate.kind === 'validation');
+                  if (validation) setFocusedGateId(validation.humanTaskId);
+                  document
+                    .getElementById('pending-gates')
+                    ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }}
+              >
+                Waiting for review
+              </Button>
+            )}
             <DiscussButton entityType="intent" entityTitle={intent.title || 'Intent'} />
             <IntentActionsMenu
               intent={intent}
@@ -451,17 +463,7 @@ export default function IntentView() {
               onAudit={() => navigate(`${workPath}/audit`)}
               onCancel={readOnly || !canCancel ? undefined : handleCancel}
               onDelete={canDelete ? handleDelete : undefined}
-              extraItems={
-                // Opt-in migration (issue #482): never migrates this intent —
-                // it opens the create page prefilled from it, and the new
-                // intent recomputes its plan on the version chosen there.
-                pinningEnabled ? (
-                  <IntentActionsMenu.Item onSelect={() => navigate(newVersionPath)}>
-                    <Milestone aria-hidden="true" />
-                    Start a new intent on another AI-DLC version
-                  </IntentActionsMenu.Item>
-                ) : null
-              }
+              onNewVersion={pinningEnabled ? () => navigate(newVersionPath) : undefined}
             />
           </>
         }

@@ -538,11 +538,11 @@ export default function NewIntentPage() {
           ? 'Add a repository to this space to continue.'
           : importing
             ? 'Wait for the issue text to finish importing.'
-        : !native && !releasesSettled
-          ? 'Checking the method version…'
-          : !native && requestedReleaseBlocked
-            ? 'Pick an available method version to continue.'
-            : null;
+            : !native && !releasesSettled
+              ? 'Checking the method version…'
+              : !native && requestedReleaseBlocked
+                ? 'Pick an available method version to continue.'
+                : null;
 
   const sourceLabel = source
     ? formatTrackerSourceLabel({
@@ -633,39 +633,39 @@ export default function NewIntentPage() {
               onSelect={(issue, binding) => void handleSelectIssue(issue, binding)}
             />
           )}
-            {engineChoiceOffered && (
-              <fieldset data-testid="engine-choice">
-                <legend className="text-sm font-medium">Engine</legend>
-                <div className="mt-1.5 grid gap-2 sm:grid-cols-2">
-                  {ENGINE_OPTIONS.map((option) => (
-                    <label
-                      key={option.value}
-                      className={`flex cursor-pointer items-start gap-2 rounded-md border px-3 py-2.5 text-sm ${
-                        engine === option.value
-                          ? 'border-primary bg-primary/[0.04] ring-1 ring-primary'
-                          : 'hover:border-primary/40 hover:bg-muted/30'
-                      }`}
-                    >
-                      <input
-                        type="radio"
-                        name="intent-engine"
-                        className="mt-0.5"
-                        value={option.value}
-                        checked={engine === option.value}
-                        disabled={readOnly || creating}
-                        onChange={() => setEngine(option.value)}
-                      />
-                      <span>
-                        <span className="font-medium">{option.label}</span>
-                        <span className="block text-xs text-muted-foreground">
-                          {option.description}
-                        </span>
+          {engineChoiceOffered && (
+            <fieldset data-testid="engine-choice">
+              <legend className="text-sm font-medium">Engine</legend>
+              <div className="mt-1.5 grid gap-2 sm:grid-cols-2">
+                {ENGINE_OPTIONS.map((option) => (
+                  <label
+                    key={option.value}
+                    className={`flex cursor-pointer items-start gap-2 rounded-md border px-3 py-2.5 text-sm ${
+                      engine === option.value
+                        ? 'border-primary bg-primary/[0.04] ring-1 ring-primary'
+                        : 'hover:border-primary/40 hover:bg-muted/30'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="intent-engine"
+                      className="mt-0.5"
+                      value={option.value}
+                      checked={engine === option.value}
+                      disabled={readOnly || creating}
+                      onChange={() => setEngine(option.value)}
+                    />
+                    <span>
+                      <span className="font-medium">{option.label}</span>
+                      <span className="block text-xs text-muted-foreground">
+                        {option.description}
                       </span>
-                    </label>
-                  ))}
-                </div>
-              </fieldset>
-            )}
+                    </span>
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+          )}
 
           <div className="space-y-1.5">
             <Label htmlFor="intent-title">Title</Label>
@@ -919,30 +919,30 @@ export default function NewIntentPage() {
                               )}
                             </div>
                             {!native && (
-                            <div className="space-y-1.5">
-                              <Label htmlFor={`sparse-${repo.url}`} className="text-xs">
-                                Directories
-                              </Label>
-                              <Textarea
-                                id={`sparse-${repo.url}`}
-                                aria-label={`Directories for ${repo.url}`}
-                                rows={2}
-                                placeholder="Whole repository"
-                                value={sparseSelections[repo.url] ?? ''}
-                                onChange={(e) =>
-                                  setSparseSelections((previous) => ({
-                                    ...previous,
-                                    [repo.url]: e.target.value,
-                                  }))
-                                }
-                                className="min-h-9 bg-background text-xs"
-                              />
-                              <p className="text-xs text-muted-foreground">
-                                One per line, for example <code>services/api</code>. Root files and
-                                the parents of a listed directory are always included; the checkout
-                                and its Git history must still fit the workspace limit.
-                              </p>
-                            </div>
+                              <div className="space-y-1.5">
+                                <Label htmlFor={`sparse-${repo.url}`} className="text-xs">
+                                  Directories
+                                </Label>
+                                <Textarea
+                                  id={`sparse-${repo.url}`}
+                                  aria-label={`Directories for ${repo.url}`}
+                                  rows={2}
+                                  placeholder="Whole repository"
+                                  value={sparseSelections[repo.url] ?? ''}
+                                  onChange={(e) =>
+                                    setSparseSelections((previous) => ({
+                                      ...previous,
+                                      [repo.url]: e.target.value,
+                                    }))
+                                  }
+                                  className="min-h-9 bg-background text-xs"
+                                />
+                                <p className="text-xs text-muted-foreground">
+                                  One per line, for example <code>services/api</code>. Root files
+                                  and the parents of a listed directory are always included; the
+                                  checkout and its Git history must still fit the workspace limit.
+                                </p>
+                              </div>
                             )}
                           </div>
                         )}
@@ -953,10 +953,12 @@ export default function NewIntentPage() {
               )}
             </section>
 
-            {!native && <p className="text-xs text-muted-foreground">
-              Stage scope is chosen together on the next screen; the draft keeps the workflow's
-              current default until then.
-            </p>}
+            {!native && (
+              <p className="text-xs text-muted-foreground">
+                Stage scope is chosen together on the next screen; the draft keeps the workflow's
+                current default until then.
+              </p>
+            )}
           </Disclosure>
 
           <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-1">
@@ -969,7 +971,11 @@ export default function NewIntentPage() {
               type="submit"
               loading={creating}
               disabled={
-                readOnly || creating || importing || (!title.trim() && !prompt.trim()) || submitBlocked
+                readOnly ||
+                creating ||
+                importing ||
+                (!title.trim() && !prompt.trim()) ||
+                submitBlocked
               }
               aria-describedby={continueHint ? 'continue-hint' : undefined}
               onPointerEnter={preloadComposePage}

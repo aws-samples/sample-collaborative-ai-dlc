@@ -304,8 +304,8 @@ export function SourceControlTab({
             }
           >
             <AlertDescription>
-              GitHub OAuth, GitLab, Bitbucket and Azure Repos show as status unavailable until the check
-              succeeds. GitHub App and AWS CodeCommit are not affected.
+              GitHub OAuth, GitLab, Bitbucket and Azure Repos show as status unavailable until the
+              check succeeds. GitHub App and AWS CodeCommit are not affected.
             </AlertDescription>
           </Alert>
         ) : null}

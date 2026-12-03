@@ -94,9 +94,9 @@ vi.mock('@/lib/settingsQueries', async (importOriginal) => {
 import { SourceControlTab } from './SourceControlTab';
 import { ApiError } from '@/services/api';
 
-type OAuthSlot = 'github-issues' | 'gitlab-issues' | 'bitbucket-issues';
+type OAuthSlot = 'github-issues' | 'gitlab-issues' | 'bitbucket-issues' | 'azure-devops';
 const providers = (configured: Partial<Record<OAuthSlot, boolean>>): TrackerProviderStatus[] =>
-  (['github-issues', 'gitlab-issues', 'bitbucket-issues'] as const).map((id) => ({
+  (['github-issues', 'gitlab-issues', 'bitbucket-issues', 'azure-devops'] as const).map((id) => ({
     id,
     label: id,
     instances: [id],
@@ -202,6 +202,7 @@ describe('SourceControlTab — one question per screen', () => {
       'GitHub App',
       'GitLab OAuth app',
       'Bitbucket OAuth app',
+      'Azure Repos',
       'AWS CodeCommit',
     ]) {
       expect(trigger(name)).toHaveAttribute('aria-expanded', 'false');
@@ -242,6 +243,7 @@ describe('SourceControlTab — one question per screen', () => {
         'github-issues': true,
         'gitlab-issues': true,
         'bitbucket-issues': true,
+        'azure-devops': true,
       }),
     });
 
@@ -251,6 +253,7 @@ describe('SourceControlTab — one question per screen', () => {
       'GitHub App',
       'GitLab OAuth app',
       'Bitbucket OAuth app',
+      'Azure Repos',
       'AWS CodeCommit',
     ]);
     for (const name of featuredTitles()) expect(expanded(name as string)).toBe('true');
@@ -445,7 +448,7 @@ describe('SourceControlTab — one question per screen', () => {
     for (const name of ['GitHub OAuth app', 'GitLab OAuth app', 'Bitbucket OAuth app']) {
       expect(trigger(name)).toHaveAttribute('aria-expanded', 'false');
     }
-    expect(screen.getAllByText('Status unavailable')).toHaveLength(3);
+    expect(screen.getAllByText('Status unavailable')).toHaveLength(4);
     expect(screen.queryByText('Not configured')).not.toBeInTheDocument();
 
     await user.click(within(alert).getByRole('button', { name: 'Retry' }));
