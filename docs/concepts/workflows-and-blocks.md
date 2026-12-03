@@ -94,9 +94,24 @@ gate presents a blocking finding: the human can request changes or choose
 approval are withheld. This allows an intentional no-op after a loop-back or
 guided rewind, where earlier implementation remains on the branch but the reset
 cleared its commit references. Accepting the finding lets build-and-test run again.
-Unpinned runs, stages without a human validation gate, and unit lanes fail instead;
-they cannot present this override. Retrying or rewinding them without new repository
-changes will fail again.
+Unit lanes initially fail this check and open their unit retry gate. An owner can
+choose **override-and-approve**, with a required reason explaining why the existing
+implementation is sufficient (for example, after a rewind or when a dependency
+already delivered the work). The gate records the decision and reruns the stage
+allowing no new changes; its reviewer, sensors, and delivery checks still apply.
+The override applies only to that retry. Plain retry and request-changes do not
+waive the check, and a subsequent failure requires a new decision.
+
+Review-feedback batches on an existing pull request may complete without new
+changes, such as when answering a question or an already-addressed comment.
+Unpinned or ungated stages outside unit lanes still fail; retrying or rewinding
+them without new repository changes will fail again.
+
+The runtime delegates a no-change result to a validation gate only when the
+invoking orchestrator explicitly advertises support. During a mixed-version
+deployment, an older dispatch to the new runtime fails closed. No deployment
+order assumption is needed, and previously checkpointed dispatches retain their
+original payload.
 
 The engine identifies code generation
 from the stage's declared `code-generation-plan` output, as it does for construction

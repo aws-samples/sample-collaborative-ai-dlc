@@ -253,6 +253,9 @@ describe('validation gate with findings', () => {
 
     const result = await run();
     expect(result.ok).toBe(true);
+    expect(invokes.find((p) => p.command === 'run-stage-start').orchestratorCapabilities).toEqual({
+      codeGenerationNoChangesGate: true,
+    });
     expect(openedGate().options).toEqual(['request-changes', 'override-and-approve']);
     expect(openedGate().findings).toEqual([
       expect.objectContaining({

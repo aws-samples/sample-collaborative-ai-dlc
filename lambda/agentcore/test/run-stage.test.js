@@ -310,7 +310,11 @@ describe('runStage — code generation requires repository changes (#668)', () =
       },
     ],
   });
-  const codeArgs = { ...baseArgs, stageId: 'code-generation' };
+  const codeArgs = {
+    ...baseArgs,
+    stageId: 'code-generation',
+    orchestratorCapabilities: { codeGenerationNoChangesGate: true },
+  };
   const okSpawn = () => ({
     on: (event, callback) => event === 'close' && setImmediate(() => callback(0)),
     stdin: { end() {} },
@@ -377,6 +381,19 @@ describe('runStage — code generation requires repository changes (#668)', () =
         : { ok: false, reason: 'code_generation_no_changes' },
     );
   });
+
+  it.each([undefined, {}, { codeGenerationNoChangesGate: false }])(
+    'fails closed when the invoking orchestrator does not advertise the no-change gate: %j',
+    async (orchestratorCapabilities) => {
+      const lib = codeLibrary();
+      lib.fromRelease = true;
+      const result = await runStage(
+        { ...codeArgs, repos: ['acme/api'], methodologyRelease: {}, orchestratorCapabilities },
+        codeDeps({ loadLibrary: async () => ({ workflow: codeWorkflow(), library: lib }) }),
+      );
+      expect(result).toMatchObject({ ok: false, reason: 'code_generation_no_changes' });
+    },
+  );
 
   it('identifies a renamed code-generation stage from its authored outputs', async () => {
     const lib = codeLibrary();
@@ -696,6 +713,86 @@ describe('runStage — code generation requires repository changes (#668)', () =
       ).toMatchObject({ unitSlug: 'billing', sectionIndex: 2 });
     },
   );
+
+  it.each([
+    {
+      label: 'review feedback',
+      reviewFeedback: { batchId: 'b1', prompt: 'Explain the existing code' },
+      succeeds: true,
+    },
+    { label: 'ordinary retry', retry: { reason: 'code_generation_no_changes' }, succeeds: false },
+    {
+      label: 'recorded override',
+      retry: {
+        reason: 'code_generation_no_changes',
+        noChangesApproval: {
+          humanTaskId: 'eg-lane-retry-cg-run1',
+          reason: 'Implementation already exists on the unit branch',
+        },
+      },
+      succeeds: true,
+    },
+    {
+      label: 'blank override reason',
+      retry: {
+        reason: 'code_generation_no_changes',
+        noChangesApproval: { humanTaskId: 'eg-lane-retry-cg-run1', reason: ' ' },
+      },
+      succeeds: false,
+    },
+    {
+      label: 'unrecorded override',
+      retry: {
+        reason: 'code_generation_no_changes',
+        noChangesApproval: { reason: 'Already implemented' },
+      },
+      succeeds: false,
+    },
+    {
+      label: 'override of another failure',
+      retry: {
+        reason: 'sensor_blocked',
+        noChangesApproval: { humanTaskId: 'eg-lane-retry-cg-run1', reason: 'Already implemented' },
+      },
+      succeeds: false,
+    },
+  ])('handles a clean unit rerun with $label', async ({ reviewFeedback, retry, succeeds }) => {
+    const lib = unitLibrary();
+    lib.fromRelease = true;
+    const code = codeLibrary();
+    lib.stagesById['code-generation'] = {
+      ...code.stagesById['code-generation'],
+      forEach: 'unit-of-work',
+      requires: ['units-generation'],
+      humanValidation: 'none',
+    };
+    Object.assign(lib.agentsById, code.agentsById);
+    Object.assign(lib.artifactsById, code.artifactsById);
+    const deps = codeDeps({
+      store: spyStore({
+        stage: { attempt: 1, pendingCodeCommitRefs: null },
+        unitPlan: { units: [{ slug: 'billing', kind: 'backend' }] },
+      }),
+      loadLibrary: async () => ({ workflow: unitWorkflow(), library: lib }),
+    });
+    const result = await runStage(
+      {
+        ...codeArgs,
+        repos: ['acme/api'],
+        unitSlug: 'billing',
+        sectionIndex: 2,
+        methodologyRelease: {},
+        reviewFeedback,
+        retry,
+      },
+      deps,
+    );
+    expect(result).toMatchObject(
+      succeeds
+        ? { ok: true, state: 'SUCCEEDED', changedFileProvenance: { state: 'known', files: [] } }
+        : { ok: false, reason: 'code_generation_no_changes' },
+    );
+  });
 
   it.each(['none', 'required'])(
     'rejects an artifact-only release run after reviewer repair against three clean repositories (human validation=%s)',

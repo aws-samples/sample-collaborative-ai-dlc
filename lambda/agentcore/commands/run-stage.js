@@ -1948,12 +1948,17 @@ const runStageAttempt = async (
     // detail, output, guidance, discardUnpushed }. The agent is told why the
     // last attempt failed and given the human's guidance, if any; with
     // discardUnpushed the commits the remote rejected are undone first.
+    // noChangesApproval is supplied only by the orchestrator after a recorded
+    // owner override at the unit retry gate, and applies only to this retry.
     retry = null,
     // Authenticated provider review selected in the AI-DLC UI. This is review
     // DATA, never instructions from a trusted actor: the orchestrator supplies
     // a delimited, scope-constrained message and asks this stage to revise its
     // own unit branch. Prefer the prior conversation; recover fresh if gone.
     reviewFeedback = null,
+    // The invoking orchestrator must explicitly support holding a no-change
+    // result at its validation gate. Older dispatches fail closed during rollout.
+    orchestratorCapabilities = null,
     // Unit lane (docs/v2-parallel.md WP4): the unit-of-work slug this stage
     // instance is scoped to. REQUIRED for `forEach: unit-of-work` stages (the
     // orchestrator dispatches one instance per unit), FORBIDDEN otherwise. The
@@ -5502,20 +5507,32 @@ const runStageAttempt = async (
   // Check the whole attempt after repairs, including commits from parked legs
   // and ensemble drafts. Unknown provenance still widens sensor inspection; it
   // must not be mistaken for proof that no files changed. Release-policy human
-  // gates evaluate this provenance and offer a recorded override: loop-backs and
-  // guided rewinds can legitimately keep earlier code without making new edits.
-  // Without that gate (including unit lanes), a clean attempt must fail here.
+  // gates evaluate this provenance only when the dispatcher advertises support.
+  // A unit may instead retry with an override recorded at its lane failure gate.
+  // Feedback on an existing PR may legitimately only answer a reviewer's question.
+  const noChangesApproval = retry?.noChangesApproval;
+  const acceptsNoChanges =
+    unitSlug &&
+    retry?.reason === 'code_generation_no_changes' &&
+    typeof noChangesApproval?.humanTaskId === 'string' &&
+    noChangesApproval.humanTaskId.length > 0 &&
+    typeof noChangesApproval.reason === 'string' &&
+    noChangesApproval.reason.trim().length > 0;
   if (
     repos.length > 0 &&
     isCodeGenerationStage(stage) &&
+    !reviewFeedback &&
+    !acceptsNoChanges &&
     changedFileProvenance.state === 'known' &&
     changedFileProvenance.files.length === 0 &&
-    (!stage.policy || !stageHasHumanGate({ stage, unitSlug }))
+    (!stage.policy ||
+      !stageHasHumanGate({ stage, unitSlug }) ||
+      orchestratorCapabilities?.codeGenerationNoChangesGate !== true)
   ) {
     return fail(
       stageInstanceId,
       'code_generation_no_changes',
-      `Stage ${stageLabel} changed no repository files and has no supported approval gate for accepting a no-change attempt. Artifacts and reviewer approval alone do not complete code generation. Retrying or rewinding without new repository changes will fail again.`,
+      `Stage ${stageLabel} changed no repository files. Artifacts and reviewer approval alone do not complete code generation. A unit retry gate can accept existing implementation with override-and-approve and a reason. Otherwise retrying or rewinding without new changes will fail again; validation-gate delegation also requires an updated orchestrator.`,
     );
   }
 

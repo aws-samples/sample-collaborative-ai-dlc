@@ -3535,6 +3535,10 @@ const runStage = async (
       return invokeRuntime(
         {
           command: 'run-stage-start',
+          // Explicitly authorize delegation to THIS orchestrator's gate evaluator.
+          // An older dispatch (including a replayed one) has no capability, so a
+          // newer runtime must fail closed instead of trusting deployment order.
+          orchestratorCapabilities: { codeGenerationNoChangesGate: true },
           // Launch-latency anchor (cold start metric): stamped at dispatch,
           // INSIDE the step so a memoized replay never re-stamps it. The
           // container computes agentLaunchMs = accept − dispatchedAt, covering

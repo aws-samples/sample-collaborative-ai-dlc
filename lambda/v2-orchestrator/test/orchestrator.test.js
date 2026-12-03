@@ -3778,6 +3778,81 @@ describe('WP5 — engine-gate decisions', () => {
       });
     });
 
+    it.each([false, true])(
+      'records a no-change override before retrying a unit (missing reason first=%s)',
+      async (missingReasonFirst) => {
+        const reason = 'Implementation retained on the unit branch after rewind';
+        deps.store.getHumanTask = answers({
+          'eg-lane-retry-s1-billing-cg-a0-q1': {
+            answer: { decision: 'override-and-approve', reason },
+          },
+          'eg-lane-retry-s1-billing-cg-a0': {
+            answer: { decision: 'override-and-approve', reason: missingReasonFirst ? ' ' : reason },
+          },
+        });
+        let attempts = 0;
+        deps.invokeRuntime = makeRuntime(ctx, (payload) => {
+          if (payload.command === 'init-ws-start') return { ok: true };
+          if (payload.command === 'promote-units') return { ok: true, unitCount: 2, batchCount: 2 };
+          if (payload.stageId === 'cg' && payload.unitSlug === 'billing' && ++attempts === 1) {
+            return { ok: false, state: 'FAILED', reason: 'code_generation_no_changes' };
+          }
+          return { ok: true, state: 'SUCCEEDED' };
+        });
+        expect((await start()).ok).toBe(true);
+        const gates = deps.store.createHumanTask.mock.calls
+          .map(([g]) => g)
+          .filter((g) => g.humanTaskId.startsWith('eg-lane-retry'));
+        expect(gates).toHaveLength(missingReasonFirst ? 2 : 1);
+        expect(gates[0].options).toEqual([
+          'retry',
+          'request-changes',
+          'leave-failed',
+          'override-and-approve',
+        ]);
+        const starts = stageStarts().filter((p) => p.stageId === 'cg' && p.unitSlug === 'billing');
+        expect(starts).toHaveLength(2);
+        expect(starts[1].retry).toMatchObject({
+          reason: 'code_generation_no_changes',
+          noChangesApproval: { humanTaskId: gates.at(-1).humanTaskId, reason },
+        });
+        expect(events().find((e) => e.type === 'v2.unit.retry')?.summary).toContain(reason);
+        expect(gatesCreated().some((id) => id.startsWith('eg-halt'))).toBe(false);
+      },
+    );
+
+    it('does not carry a no-change override through a later failure or offer it for other failures', async () => {
+      deps.store.getHumanTask = answers({
+        'eg-lane-retry-s1-billing-cg-a0': {
+          answer: { decision: 'override-and-approve', reason: 'Already implemented' },
+        },
+        'eg-lane-retry-s1-billing-cg-a1-q1': { answer: { decision: 'retry' } },
+        'eg-lane-retry-s1-billing-cg-a1': {
+          answer: { decision: 'override-and-approve', reason: 'Ignore the sensor too' },
+        },
+      });
+      const failures = ['code_generation_no_changes', 'sensor_blocked'];
+      deps.invokeRuntime = makeRuntime(ctx, (payload) => {
+        if (payload.command === 'init-ws-start') return { ok: true };
+        if (payload.command === 'promote-units') return { ok: true, unitCount: 2, batchCount: 2 };
+        if (payload.stageId === 'cg' && payload.unitSlug === 'billing' && failures.length) {
+          return { ok: false, state: 'FAILED', reason: failures.shift() };
+        }
+        return { ok: true, state: 'SUCCEEDED' };
+      });
+      expect((await start()).ok).toBe(true);
+      const starts = stageStarts().filter((p) => p.stageId === 'cg' && p.unitSlug === 'billing');
+      expect(starts).toHaveLength(3);
+      expect(starts[1].retry.noChangesApproval).toBeDefined();
+      expect(starts[2].retry).toMatchObject({ reason: 'sensor_blocked' });
+      expect(starts[2].retry.noChangesApproval).toBeUndefined();
+      const laterGates = deps.store.createHumanTask.mock.calls
+        .map(([g]) => g)
+        .filter((g) => g.humanTaskId.startsWith('eg-lane-retry-s1-billing-cg-a1'));
+      expect(laterGates).toHaveLength(2);
+      for (const gate of laterGates) expect(gate.options).not.toContain('override-and-approve');
+    });
+
     it('request-changes retries with the human guidance', async () => {
       deps.store.getHumanTask = answers({
         'eg-lane-retry-s1-billing-cg-a0': {
