@@ -32,7 +32,7 @@ describe('deriveSpaceSignals', () => {
         intent('auto', 'WAITING', hoursAgo(1)),
         intent('f', 'FAILED', hoursAgo(1)),
         intent('live', 'RUNNING', hoursAgo(0.1)),
-        intent('created', 'CREATED', hoursAgo(0.1)),
+        intent('created', 'CREATED', hoursAgo(0.01)),
         intent('stuck', 'RUNNING', hoursAgo(5)),
         intent('done', 'SUCCEEDED', hoursAgo(1)),
         intent('dropped', 'CANCELLED', hoursAgo(1)),
@@ -53,5 +53,18 @@ describe('deriveSpaceSignals', () => {
     const signals = deriveSpaceSignals([intent('done', 'SUCCEEDED', hoursAgo(1))], NOW);
     expect(hasOpenWork(signals)).toBe(false);
     expect(spaceSignalParts(signals)).toEqual([]);
+  });
+
+  it('distinguishes an unclaimed handoff from a claimed initialization', () => {
+    const signals = deriveSpaceSignals(
+      [
+        intent('unclaimed', 'CREATED', hoursAgo(0.1), { orchestratorStartedAt: null }),
+        intent('initializing', 'CREATED', hoursAgo(0.75), {
+          orchestratorStartedAt: hoursAgo(0.75),
+        }),
+      ],
+      NOW,
+    );
+    expect(signals).toEqual({ questions: 0, failed: 0, running: 1, stalled: 1 });
   });
 });

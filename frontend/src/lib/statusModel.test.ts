@@ -82,6 +82,27 @@ describe('deriveIntentStatus', () => {
     ).toEqual({ key: 'CREATED', stalled: true, since: created });
   });
 
+  it.each([
+    [false, 2, false],
+    [false, 3, true],
+    [true, 45, false],
+    [true, 130, false],
+    [true, 131, true],
+  ])('CREATED claimed=%s after %s minutes is stalled=%s', (claimed, minutes, stalled) => {
+    const updatedAt = minutesAgo(minutes);
+    expect(
+      deriveIntentStatus(
+        {
+          status: 'CREATED',
+          createdAt: updatedAt,
+          updatedAt,
+          orchestratorStartedAt: claimed ? updatedAt : null,
+        },
+        { now: NOW },
+      ).stalled,
+    ).toBe(stalled);
+  });
+
   it('falls back to updatedAt when no activity timestamp is given', () => {
     expect(
       deriveIntentStatus(

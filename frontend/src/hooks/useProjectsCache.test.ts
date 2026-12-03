@@ -3,6 +3,7 @@ import { act, renderHook, waitFor } from '@/test/query';
 import { deriveActivity } from './useProjectsCache';
 import { queryClient } from '@/lib/queryClient';
 import { qk } from '@/lib/queryKeys';
+import { deriveIntentStatus } from '@/lib/statusModel';
 import type { Intent, IntentStatus } from '@/services/intents';
 import type { Project } from '@/services/projects';
 import type { Sprint } from '@/services/sprints';
@@ -153,6 +154,35 @@ describe('useProjectsCache — sessionStorage hydration', () => {
     expect(cacheServiceMocks.listProjects).not.toHaveBeenCalled();
   });
 
+  it('preserves claimed initialization status in fetched and reloaded intent summaries', async () => {
+    const now = Date.parse('2026-09-22T10:45:00.000Z');
+    const startedAt = '2026-09-22T10:00:00.000Z';
+    cacheServiceMocks.listProjects.mockResolvedValueOnce([v2Space('p1')]);
+    cacheServiceMocks.listIntents.mockResolvedValueOnce([
+      fullIntent('initializing', 'CREATED', {
+        createdAt: startedAt,
+        updatedAt: startedAt,
+        orchestratorStartedAt: startedAt,
+      }),
+    ]);
+
+    const first = await import('./useProjectsCache');
+    const [space] = await first.getProjectsWithSprints();
+    expect(deriveIntentStatus(space.intents[0], { now }).stalled).toBe(false);
+    expect(space.latestIntent?.orchestratorStartedAt).toBe(startedAt);
+
+    queryClient.clear();
+    vi.resetModules();
+    (await import('@/lib/persistentCache')).bindUserCache('fixture-user');
+    const reloaded = (await import('./useProjectsCache')).getCachedIntentSummary(
+      'p1',
+      'initializing',
+    );
+    expect(reloaded?.orchestratorStartedAt).toBe(startedAt);
+    expect(deriveIntentStatus(reloaded!, { now }).stalled).toBe(false);
+    expect(cacheServiceMocks.listIntents).toHaveBeenCalledOnce();
+  });
+
   it('re-renders sprint subscribers after adopting a fresh persisted cache', async () => {
     sessionStorage.setItem(
       'aidlc-cache:v2:fixture-user:sprints:p1',
@@ -274,6 +304,7 @@ describe('useProjectsCache — v2 Intent lists', () => {
       completedAt: undefined,
       scope: undefined,
       pendingHumanTaskId: null,
+      orchestratorStartedAt: null,
       resumeRequired: false,
     });
     expect(result.current.projects[0].intents).toEqual([
@@ -286,6 +317,7 @@ describe('useProjectsCache — v2 Intent lists', () => {
         completedAt: undefined,
         scope: undefined,
         pendingHumanTaskId: null,
+        orchestratorStartedAt: null,
         resumeRequired: false,
       },
       {
@@ -297,6 +329,7 @@ describe('useProjectsCache — v2 Intent lists', () => {
         completedAt: undefined,
         scope: undefined,
         pendingHumanTaskId: null,
+        orchestratorStartedAt: null,
         resumeRequired: false,
       },
       {
@@ -308,6 +341,7 @@ describe('useProjectsCache — v2 Intent lists', () => {
         completedAt: undefined,
         scope: undefined,
         pendingHumanTaskId: null,
+        orchestratorStartedAt: null,
         resumeRequired: false,
       },
     ]);

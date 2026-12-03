@@ -87,9 +87,10 @@ export function intentRowMeta(
   switch (intent.status) {
     case 'FAILED': {
       const stageId = failedStageId(intent);
+      const at = intent.completedAt ?? updated;
       return {
         parts: compact([stageId ? `Failed at ${displayStageName(stageId)}` : null]),
-        time: updated ? { value: updated, prefix: stageId ? '' : 'Failed' } : null,
+        time: at ? { value: at, prefix: stageId ? '' : 'Failed' } : null,
       };
     }
     case 'SUCCEEDED': {

@@ -212,6 +212,25 @@ describe('IntentActionsMenu', () => {
     expect(names.indexOf('Start a new intent')).toBeLessThan(names.indexOf('Cancel run'));
   });
 
+  it('places the new-version action after Audit and closes the menu before navigating', async () => {
+    const onNewVersion = vi.fn(() => {
+      expect(screen.queryByRole('menu')).toBeNull();
+      expect(screen.getByRole('button', { name: 'Intent actions' })).toHaveFocus();
+    });
+    renderMenu({ onNewVersion });
+    await openMenu();
+    expect(menuItemNames().slice(3)).toEqual([
+      'Audit',
+      'Rerun intent with another AI-DLC version',
+      'Cancel run',
+      'Delete intent',
+    ]);
+    await userEvent.click(
+      screen.getByRole('menuitem', { name: 'Rerun intent with another AI-DLC version' }),
+    );
+    expect(onNewVersion).toHaveBeenCalledOnce();
+  });
+
   describe('focus and modality (WCAG 2.4.3)', () => {
     it('returns focus to the "Intent actions" trigger when a confirmation is dismissed', async () => {
       renderMenu();
