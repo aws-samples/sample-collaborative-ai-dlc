@@ -48,6 +48,15 @@ const revisionStatusIndex = (status, updatedAt, environmentId, revisionId) => ({
 const comparableScan = (scan) => canonicalJson({ ...scan, evaluatedAt: null });
 const sameScanResult = (current, next) =>
   Boolean(current) && comparableScan(current) === comparableScan(next);
+// A condition that the revision still holds the scan evaluated at
+// `evaluatedAt` (null: one with no evaluation time, or no scan).
+const scanCondition = (names, values, evaluatedAt) => {
+  names['#scan'] = 'scanFindings';
+  names['#scanEvaluatedAt'] = 'evaluatedAt';
+  if (evaluatedAt === null) return 'attribute_not_exists(#scan.#scanEvaluatedAt)';
+  values[':scanEvaluatedAt'] = evaluatedAt;
+  return '#scan.#scanEvaluatedAt = :scanEvaluatedAt';
+};
 
 const compatibilityVersion = () =>
   process.env.RUNTIME_COMPATIBILITY_VERSION || CURRENT_RUNTIME_COMPATIBILITY_VERSION;
@@ -212,6 +221,10 @@ export const createEnvironmentStore = ({ ddb, tableName, clock, ids } = {}) => {
     reason = 'edited',
     clearUpdateAvailable = false,
     attributes = {},
+    // The current revision the caller found the environment on. Background
+    // work (refresh.js) passes it so that a draft an administrator saved
+    // after its check stays the current work: the write then fails.
+    expectedCurrentRevisionId = null,
   }) => {
     const createdAt = now();
     const revisionId = `r-${nextId()}`;
@@ -244,35 +257,54 @@ export const createEnvironmentStore = ({ ddb, tableName, clock, ids } = {}) => {
       verification: null,
       scanFindings: null,
     };
-    await ddb.send(
-      new TransactWriteCommand({
-        TransactItems: [
-          {
-            Put: {
-              TableName: table(),
-              Item: revision,
-              ConditionExpression: 'attribute_not_exists(pk)',
-            },
-          },
-          {
-            Update: {
-              TableName: table(),
-              Key: environmentKey(environment.environmentId),
-              UpdateExpression: `SET currentRevisionId = :revision, #status = :status, updatedAt = :updated${
-                clearUpdateAvailable ? ', updateAvailable = :no' : ''
-              }`,
-              ExpressionAttributeNames: { '#status': 'status' },
-              ExpressionAttributeValues: {
-                ':revision': revisionId,
-                ':status': 'DRAFT',
-                ':updated': createdAt,
-                ...(clearUpdateAvailable ? { ':no': false } : {}),
+    try {
+      await ddb.send(
+        new TransactWriteCommand({
+          TransactItems: [
+            {
+              Put: {
+                TableName: table(),
+                Item: revision,
+                ConditionExpression: 'attribute_not_exists(pk)',
               },
             },
-          },
-        ],
-      }),
-    );
+            {
+              Update: {
+                TableName: table(),
+                Key: environmentKey(environment.environmentId),
+                UpdateExpression: `SET currentRevisionId = :revision, #status = :status, updatedAt = :updated${
+                  clearUpdateAvailable ? ', updateAvailable = :no' : ''
+                }`,
+                ...(expectedCurrentRevisionId
+                  ? {
+                      ConditionExpression:
+                        'currentRevisionId = :expectedCurrent AND #status <> :retired',
+                    }
+                  : {}),
+                ExpressionAttributeNames: { '#status': 'status' },
+                ExpressionAttributeValues: {
+                  ':revision': revisionId,
+                  ':status': 'DRAFT',
+                  ':updated': createdAt,
+                  ...(clearUpdateAvailable ? { ':no': false } : {}),
+                  ...(expectedCurrentRevisionId
+                    ? { ':expectedCurrent': expectedCurrentRevisionId, ':retired': 'RETIRED' }
+                    : {}),
+                },
+              },
+            },
+          ],
+        }),
+      );
+    } catch (error) {
+      if (expectedCurrentRevisionId && error?.name === 'TransactionCanceledException') {
+        throw Object.assign(new Error('The environment changed; its current work is kept'), {
+          statusCode: 409,
+          code: 'CURRENT_REVISION_CHANGED',
+        });
+      }
+      throw error;
+    }
     return revision;
   };
 
@@ -329,7 +361,16 @@ export const createEnvironmentStore = ({ ddb, tableName, clock, ids } = {}) => {
     return Attributes;
   };
 
-  const updateRevision = async (environmentId, revisionId, patch, { fromStatus = null } = {}) => {
+  // scanEvaluatedAt: the scan a security decision was made on (null: the
+  // revision had no scan time). A rescan in the meantime fails the write, as
+  // the tool store does (tool-store.js), so a decision applies only to the
+  // scan actually evaluated.
+  const updateRevision = async (
+    environmentId,
+    revisionId,
+    patch,
+    { fromStatus = null, scanEvaluatedAt = undefined } = {},
+  ) => {
     const existing = await getRevision(environmentId, revisionId);
     if (!existing) throw new Error('Environment revision not found');
     if (
@@ -348,6 +389,14 @@ export const createEnvironmentStore = ({ ddb, tableName, clock, ids } = {}) => {
     // "already handled" instead of an invalid transition.
     if (fromStatus && existing.status !== fromStatus) {
       throw Object.assign(new Error(`Revision is ${existing.status}, expected ${fromStatus}`), {
+        name: 'ConditionalCheckFailedException',
+      });
+    }
+    if (
+      scanEvaluatedAt !== undefined &&
+      (existing.scanFindings?.evaluatedAt ?? null) !== scanEvaluatedAt
+    ) {
+      throw Object.assign(new Error('Revision scan changed since it was evaluated'), {
         name: 'ConditionalCheckFailedException',
       });
     }
@@ -415,11 +464,16 @@ export const createEnvironmentStore = ({ ddb, tableName, clock, ids } = {}) => {
       ExpressionAttributeValues: values,
       ReturnValues: 'ALL_NEW',
     };
+    const conditions = [];
     if (fromStatus) {
       names['#status'] = 'status';
-      input.ConditionExpression = '#status = :fromStatus';
+      conditions.push('#status = :fromStatus');
       input.ExpressionAttributeValues[':fromStatus'] = fromStatus;
     }
+    if (scanEvaluatedAt !== undefined) {
+      conditions.push(scanCondition(names, input.ExpressionAttributeValues, scanEvaluatedAt));
+    }
+    if (conditions.length) input.ConditionExpression = conditions.join(' AND ');
     if (Object.keys(names).length) input.ExpressionAttributeNames = names;
     else delete input.ExpressionAttributeNames;
     const { Attributes } = await ddb.send(new UpdateCommand(input));
@@ -431,14 +485,23 @@ export const createEnvironmentStore = ({ ddb, tableName, clock, ids } = {}) => {
     return Attributes;
   };
 
-  const publishRevision = async ({ environment, revision, actor }) => {
+  // expectedCurrentRevisionId / expectedScanEvaluatedAt: what background
+  // publication (refresh.js) decided on. With them, a draft an administrator
+  // saved since, or a rescan since, fails the publication (PUBLISH_CONFLICT).
+  const publishRevision = async ({
+    environment,
+    revision,
+    actor,
+    expectedCurrentRevisionId = null,
+    expectedScanEvaluatedAt = undefined,
+  }) => {
     if (revision.status !== 'READY') throw new Error('Only READY revisions can be published');
     const publishedAt = now();
     const baseEnvironmentId =
       environment.environmentId === 'standard'
         ? null
         : (revision.recipe?.base?.environmentId ?? environment.baseEnvironmentId);
-    const environmentCondition = environment.publishedRevisionId
+    const baseCondition = environment.publishedRevisionId
       ? {
           expression: 'publishedRevisionId = :previousPublished AND #status <> :retired',
           values: { ':previousPublished': environment.publishedRevisionId },
@@ -448,23 +511,35 @@ export const createEnvironmentStore = ({ ddb, tableName, clock, ids } = {}) => {
             '(attribute_not_exists(publishedRevisionId) OR attribute_type(publishedRevisionId, :nullType)) AND #status <> :retired',
           values: { ':nullType': 'NULL' },
         };
+    const environmentCondition = expectedCurrentRevisionId
+      ? {
+          expression: `${baseCondition.expression} AND currentRevisionId = :expectedCurrent`,
+          values: { ...baseCondition.values, ':expectedCurrent': expectedCurrentRevisionId },
+        }
+      : baseCondition;
+    const revisionNames = { '#status': 'status' };
+    const revisionValues = {
+      ':ready': 'READY',
+      ':published': 'PUBLISHED',
+      ':g1pk': 'REVISION_STATUS#PUBLISHED',
+      ':g1sk': `${publishedAt}#${environment.environmentId}#${revision.revisionId}`,
+      ':at': publishedAt,
+      ':actor': actor,
+    };
+    const revisionCondition =
+      expectedScanEvaluatedAt === undefined
+        ? '#status = :ready'
+        : `#status = :ready AND ${scanCondition(revisionNames, revisionValues, expectedScanEvaluatedAt)}`;
     const transactions = [
       {
         Update: {
           TableName: table(),
           Key: revisionKey(environment.environmentId, revision.revisionId),
-          ConditionExpression: '#status = :ready',
+          ConditionExpression: revisionCondition,
           UpdateExpression:
             'SET #status = :published, GSI1PK = :g1pk, GSI1SK = :g1sk, publishedAt = :at, publishedBy = :actor, updatedAt = :at',
-          ExpressionAttributeNames: { '#status': 'status' },
-          ExpressionAttributeValues: {
-            ':ready': 'READY',
-            ':published': 'PUBLISHED',
-            ':g1pk': 'REVISION_STATUS#PUBLISHED',
-            ':g1sk': `${publishedAt}#${environment.environmentId}#${revision.revisionId}`,
-            ':at': publishedAt,
-            ':actor': actor,
-          },
+          ExpressionAttributeNames: revisionNames,
+          ExpressionAttributeValues: revisionValues,
         },
       },
       {
@@ -961,23 +1036,54 @@ export const createEnvironmentStore = ({ ddb, tableName, clock, ids } = {}) => {
     return Attributes;
   };
 
-  // Moves a due run's nextRunAt on. Only the tick that moves it starts the run,
-  // so overlapping ticks start it once. Null when another tick, or a settings
-  // change, moved it first.
-  const claimRefreshRun = async ({ expectedNextRunAt, nextRunAt }) => {
+  // Moves a due run's nextRunAt on and records it as `activeRun` until its
+  // record is written. Only the tick that moves it starts the run, so
+  // overlapping ticks start it once; a tick interrupted after the claim leaves
+  // activeRun behind for a later tick to take over (reclaimRefreshRun). Null
+  // when another tick, or a settings change, moved it first.
+  const claimRefreshRun = async ({ expectedNextRunAt, nextRunAt, activeRun }) => {
     try {
       const { Attributes } = await ddb.send(
         new UpdateCommand({
           TableName: table(),
           Key: REFRESH_SETTINGS_KEY,
           ConditionExpression: 'nextRunAt = :expected',
-          UpdateExpression: 'SET nextRunAt = :next REMOVE pendingRun',
-          ExpressionAttributeValues: { ':expected': expectedNextRunAt, ':next': nextRunAt },
+          UpdateExpression: 'SET nextRunAt = :next, activeRun = :active REMOVE pendingRun',
+          ExpressionAttributeValues: {
+            ':expected': expectedNextRunAt,
+            ':next': nextRunAt,
+            ':active': activeRun,
+          },
           ReturnValues: 'ALL_OLD',
         }),
       );
       // The claimed item as it was: pendingRun says an administrator asked.
       return { pendingRun: Attributes?.pendingRun ?? null };
+    } catch (error) {
+      if (error?.name === 'ConditionalCheckFailedException') return null;
+      throw error;
+    }
+  };
+
+  // Takes over a claimed run whose lease ended without its record: only the
+  // tick that read this lease wins. The run's activeRun as now stored, or null.
+  const reclaimRefreshRun = async ({ runId, expectedLeaseUntil, leaseUntil }) => {
+    try {
+      const { Attributes } = await ddb.send(
+        new UpdateCommand({
+          TableName: table(),
+          Key: REFRESH_SETTINGS_KEY,
+          ConditionExpression: 'activeRun.runId = :runId AND activeRun.leaseUntil = :expected',
+          UpdateExpression: 'SET activeRun.leaseUntil = :lease',
+          ExpressionAttributeValues: {
+            ':runId': runId,
+            ':expected': expectedLeaseUntil,
+            ':lease': leaseUntil,
+          },
+          ReturnValues: 'ALL_NEW',
+        }),
+      );
+      return Attributes?.activeRun ?? null;
     } catch (error) {
       if (error?.name === 'ConditionalCheckFailedException') return null;
       throw error;
@@ -1000,15 +1106,31 @@ export const createEnvironmentStore = ({ ddb, tableName, clock, ids } = {}) => {
     return pendingRun;
   };
 
-  const recordRefreshRun = (run) =>
-    ddb.send(
-      new UpdateCommand({
-        TableName: table(),
-        Key: REFRESH_SETTINGS_KEY,
-        UpdateExpression: 'SET lastRun = :run',
-        ExpressionAttributeValues: { ':run': run },
-      }),
-    );
+  // The run's record, and the end of its claim when the claim is still its own
+  // (a run that recorded late must not end a later run's claim).
+  const recordRefreshRun = async (run) => {
+    try {
+      await ddb.send(
+        new UpdateCommand({
+          TableName: table(),
+          Key: REFRESH_SETTINGS_KEY,
+          ConditionExpression: 'activeRun.runId = :runId',
+          UpdateExpression: 'SET lastRun = :run REMOVE activeRun',
+          ExpressionAttributeValues: { ':run': run, ':runId': run.runId },
+        }),
+      );
+    } catch (error) {
+      if (error?.name !== 'ConditionalCheckFailedException') throw error;
+      await ddb.send(
+        new UpdateCommand({
+          TableName: table(),
+          Key: REFRESH_SETTINGS_KEY,
+          UpdateExpression: 'SET lastRun = :run',
+          ExpressionAttributeValues: { ':run': run },
+        }),
+      );
+    }
+  };
 
   // The last base-update rebuilds of the tick, and the environments it could
   // not rebuild, which it does not try again until their base publishes.
@@ -1063,6 +1185,7 @@ export const createEnvironmentStore = ({ ddb, tableName, clock, ids } = {}) => {
     getRefreshSettings,
     saveRefreshSettings,
     claimRefreshRun,
+    reclaimRefreshRun,
     requestRefreshRun,
     recordRefreshRun,
     recordRefreshFollow,

@@ -70,6 +70,10 @@ export const DEFAULT_REFRESH_SETTINGS = Object.freeze({
 const CORE_UPDATE_REASON = 'core-update';
 const REFRESH_REASONS = new Set(['os-patch', 'latest-base', CORE_UPDATE_REASON]);
 const REFRESH_ACTOR = 'platform';
+// How long a claimed run, or a refresh draft whose build is being started, is
+// left to the invocation working on it. The tick Lambda times out after 60
+// seconds, so past this the invocation is gone and a later tick takes over.
+const REFRESH_LEASE_MS = 5 * 60 * 1000;
 const TIME_PATTERN = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
 const badRequest = (message, issues) =>
@@ -301,7 +305,12 @@ export const createRefresher = ({
   // is not replaced: Standard, or the environment, is busy until it is decided.
   // The exception is a staged core update whose image scan cannot run, which
   // is never decided: the patch run replaces it, as the scan gate fails a
-  // built revision in that state (image_scan_failed).
+  // built revision in that state (image_scan_failed). A refresh DRAFT older
+  // than the run lease is replaced too: its build was never started (the
+  // invocation stopped, or preparing the build failed), and nothing else will.
+  // The write that replaces it checks the current revision is still the one
+  // read here (expectedCurrentRevisionId), so a draft an administrator saves
+  // in the meantime stays current.
   const idle = async (environment) => {
     if (!environment?.currentRevisionId || environment.status === 'RETIRED') return false;
     if (environment.currentRevisionId === environment.publishedRevisionId) return true;
@@ -311,6 +320,10 @@ export const createRefresher = ({
     );
     if (current?.createdBy !== REFRESH_ACTOR) return false;
     if (current.status === 'FAILED') return true;
+    if (current.status === 'DRAFT') {
+      const createdAt = Date.parse(current.createdAt ?? '');
+      return !Number.isNaN(createdAt) && now().getTime() - createdAt >= REFRESH_LEASE_MS;
+    }
     return (
       current.status === 'READY' &&
       isCoreUpdate(current) &&
@@ -319,7 +332,9 @@ export const createRefresher = ({
   };
 
   const build = async (environment, createRevision, run) => {
-    const revision = await createRevision();
+    const revision = await createRevision({
+      expectedCurrentRevisionId: environment.currentRevisionId,
+    });
     const started = await startBuild({
       store,
       environment: await store.getEnvironment(environment.environmentId),
@@ -337,6 +352,12 @@ export const createRefresher = ({
     try {
       await fn();
     } catch (error) {
+      // An administrator saved a draft after the check: their work stays
+      // current and the environment is busy, as if it had been seen first.
+      if (error?.code === 'CURRENT_REVISION_CHANGED') {
+        run.skipped.push({ environmentId: environment.environmentId, reason: 'busy' });
+        return;
+      }
       logger.warn('Managed environment refresh skipped an environment', {
         environmentId: environment.environmentId,
         error: error?.message,
@@ -511,6 +532,9 @@ export const createRefresher = ({
     );
     const added = newGatedFindings(revision.scanFindings, baseline?.scanFindings);
     if (added === null || added.length > 0) return null;
+    // The acceptance is for this scan: a rescan since the comparison fails
+    // the write, and publication checks the scan is still this one.
+    const scanEvaluatedAt = revision.scanFindings?.evaluatedAt ?? null;
     try {
       await store.updateRevision(
         environment.environmentId,
@@ -521,9 +545,10 @@ export const createRefresher = ({
           securityFindingsAcceptance: {
             basis: 'known-findings',
             baselineRevisionId: environment.publishedRevisionId,
+            scanEvaluatedAt,
           },
         },
-        { fromStatus: revision.status },
+        { fromStatus: revision.status, scanEvaluatedAt },
       );
     } catch (error) {
       if (error?.name === 'ConditionalCheckFailedException') return null;
@@ -628,7 +653,9 @@ export const createRefresher = ({
       mode === 'known-findings' &&
       revision.securityFindingsAcceptedBy === REFRESH_ACTOR &&
       revision.securityFindingsAcceptance?.basis === 'known-findings' &&
-      revision.securityFindingsAcceptance.baselineRevisionId === environment.publishedRevisionId
+      revision.securityFindingsAcceptance.baselineRevisionId === environment.publishedRevisionId &&
+      revision.securityFindingsAcceptance.scanEvaluatedAt ===
+        (revision.scanFindings?.evaluatedAt ?? null)
     );
   };
 
@@ -641,7 +668,15 @@ export const createRefresher = ({
       if (environment.currentRevisionId !== revision.revisionId) continue;
       if (!publishable(revision, environment, mode)) continue;
       try {
-        await store.publishRevision({ environment, revision, actor: REFRESH_ACTOR });
+        // The write checks what was decided on: the revision is still current
+        // (no administrator draft since) and still holds the scan judged.
+        await store.publishRevision({
+          environment,
+          revision,
+          actor: REFRESH_ACTOR,
+          expectedCurrentRevisionId: revision.revisionId,
+          expectedScanEvaluatedAt: revision.scanFindings?.evaluatedAt ?? null,
+        });
       } catch (error) {
         if (!isPublishConflict(error)) throw error;
         logger.info('Managed environment refresh skipped a revision another change published', {
@@ -696,17 +731,20 @@ export const createRefresher = ({
       await attempt(environment, outcome, () =>
         build(
           environment,
-          () =>
+          ({ expectedCurrentRevisionId }) =>
             cloneOnLatestBase({
               store,
               environment,
               actor: REFRESH_ACTOR,
               reason: 'latest-base',
+              expectedCurrentRevisionId,
             }),
           outcome,
         ),
       );
-      for (const failure of outcome.skipped) {
+      // Only a failed rebuild is remembered; one that lost to an
+      // administrator's draft is tried again once the environment is idle.
+      for (const failure of outcome.skipped.filter((entry) => entry.reason === 'failed')) {
         run.skipped.push({
           ...failure,
           baseRevisionId: base.publishedRevisionId,
@@ -729,13 +767,16 @@ export const createRefresher = ({
     await store.recordRefreshFollow({ completedAt: now().toISOString(), ...followed });
   };
 
-  // A scheduled or manual run.
-  const runNow = async ({ trigger, actor, settings }) => {
+  // A scheduled or manual run. `runId` and `resumed` when a later tick takes
+  // over a run whose invocation stopped: the environments it already started
+  // are busy, so the rest are started and the run is recorded.
+  const runNow = async ({ trigger, actor, settings, runId = ids(), resumed = false }) => {
     const run = {
-      runId: ids(),
+      runId,
       trigger,
       requestedBy: actor,
       startedAt: now().toISOString(),
+      ...(resumed ? { resumed: true } : {}),
       started: [],
       skipped: [],
     };
@@ -746,7 +787,12 @@ export const createRefresher = ({
         await attempt(standard, run, async () => {
           await build(
             standard,
-            () => createStandardPatchRevision({ store, actor: REFRESH_ACTOR }),
+            ({ expectedCurrentRevisionId }) =>
+              createStandardPatchRevision({
+                store,
+                actor: REFRESH_ACTOR,
+                expectedCurrentRevisionId,
+              }),
             run,
           );
           rebuilding.add('standard');
@@ -781,12 +827,13 @@ export const createRefresher = ({
       await attempt(environment, run, async () => {
         await build(
           environment,
-          () =>
+          ({ expectedCurrentRevisionId }) =>
             cloneOnLatestBase({
               store,
               environment,
               actor: REFRESH_ACTOR,
               reason: environment.updateAvailable ? 'latest-base' : 'os-patch',
+              expectedCurrentRevisionId,
             }),
           run,
         );
@@ -831,20 +878,40 @@ export const createRefresher = ({
       await recordFollow(followed, view.lastFollow);
     }
     const current = now();
+    const leaseUntil = new Date(current.getTime() + REFRESH_LEASE_MS).toISOString();
     let run = null;
-    if (isDue(settings, current.getTime())) {
+    const active = item?.activeRun;
+    if (active) {
+      // A claimed run with no record yet. Within its lease another invocation
+      // may still be running it; after that it was interrupted and is taken
+      // over, once. A due run waits until it is settled.
+      if (Date.parse(active.leaseUntil) <= current.getTime()) {
+        const taken = await store.reclaimRefreshRun({
+          runId: active.runId,
+          expectedLeaseUntil: active.leaseUntil,
+          leaseUntil,
+        });
+        if (taken)
+          run = await runNow({
+            trigger: taken.trigger,
+            actor: taken.requestedBy,
+            settings,
+            runId: taken.runId,
+            resumed: true,
+          });
+      }
+    } else if (isDue(settings, current.getTime())) {
       // A run an administrator asked for (Run now) is started here too, so the
       // API request only records it and never waits for the builds.
+      const runId = ids();
+      const trigger = item?.pendingRun ? 'manual' : 'schedule';
+      const requestedBy = item?.pendingRun?.requestedBy ?? REFRESH_ACTOR;
       const claimed = await store.claimRefreshRun({
         expectedNextRunAt: settings.nextRunAt,
         nextRunAt: nextScheduledRun(settings.schedule, current),
+        activeRun: { runId, trigger, requestedBy, claimedAt: current.toISOString(), leaseUntil },
       });
-      if (claimed)
-        run = await runNow({
-          trigger: claimed.pendingRun ? 'manual' : 'schedule',
-          actor: claimed.pendingRun?.requestedBy ?? REFRESH_ACTOR,
-          settings,
-        });
+      if (claimed) run = await runNow({ trigger, actor: requestedBy, settings, runId });
     }
     return { deployment, held, accepted, reviewNotified, published, followed, run };
   };

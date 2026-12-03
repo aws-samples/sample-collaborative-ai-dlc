@@ -378,7 +378,13 @@ const startBuild = async ({ store, environment, revision, actor, deps }) => {
   };
 };
 
-const cloneOnLatestBase = async ({ store, environment, actor, reason = 'latest-base' }) => {
+const cloneOnLatestBase = async ({
+  store,
+  environment,
+  actor,
+  reason = 'latest-base',
+  expectedCurrentRevisionId = null,
+}) => {
   if (environment.status === 'RETIRED') {
     throw Object.assign(new Error('Retired environments cannot be rebuilt'), {
       statusCode: 409,
@@ -427,6 +433,7 @@ const cloneOnLatestBase = async ({ store, environment, actor, reason = 'latest-b
     createdBy: actor,
     reason,
     clearUpdateAvailable: true,
+    expectedCurrentRevisionId,
   });
 };
 
@@ -434,7 +441,7 @@ const cloneOnLatestBase = async ({ store, environment, actor, reason = 'latest-b
 // built, scanned and verified like any environment revision, with its own
 // runtime, so it changes Standard without a deployment. Standard's own
 // revisions stay the core image as built (stageCoreRevision).
-const createStandardPatchRevision = async ({ store, actor }) => {
+const createStandardPatchRevision = async ({ store, actor, expectedCurrentRevisionId = null }) => {
   const core = configuredCore();
   const environment = await store.getEnvironment(STANDARD_ENVIRONMENT_ID);
   if (!environment?.publishedRevisionId) {
@@ -475,6 +482,7 @@ const createStandardPatchRevision = async ({ store, actor }) => {
     flattenedRecipe: flattenRecipe(recipe),
     createdBy: actor,
     reason: 'os-patch',
+    expectedCurrentRevisionId,
     attributes: {
       coreImageDigest: core.coreImageDigest,
       ...(core.coreAmd64Image ? { amd64Image: core.coreAmd64Image } : {}),

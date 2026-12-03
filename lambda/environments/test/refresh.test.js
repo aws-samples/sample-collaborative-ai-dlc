@@ -115,7 +115,10 @@ describe('nextScheduledRun', () => {
 });
 
 // In-memory registry with the store methods the refresh uses.
-const createFakeStore = ({ environments = [], revisions = [], settings = null } = {}) => {
+const createFakeStore = (
+  { environments = [], revisions = [], settings = null } = {},
+  now = () => new Date('2026-11-30T03:02:00Z'),
+) => {
   const envs = new Map(environments.map((environment) => [environment.environmentId, environment]));
   const revs = new Map(
     revisions.map((revision) => [`${revision.environmentId}/${revision.revisionId}`, revision]),
@@ -129,7 +132,23 @@ const createFakeStore = ({ environments = [], revisions = [], settings = null } 
     listRevisionsByStatus: vi.fn(async (status) =>
       [...revs.values()].filter((revision) => revision.status === status),
     ),
-    createRevision: async ({ environment, recipe, createdBy, reason }) => {
+    createRevision: async ({
+      environment,
+      recipe,
+      createdBy,
+      reason,
+      expectedCurrentRevisionId,
+    }) => {
+      // The store refuses to replace current work that changed since the check.
+      if (
+        expectedCurrentRevisionId &&
+        envs.get(environment.environmentId)?.currentRevisionId !== expectedCurrentRevisionId
+      ) {
+        throw Object.assign(new Error('changed'), {
+          statusCode: 409,
+          code: 'CURRENT_REVISION_CHANGED',
+        });
+      }
       counter += 1;
       const revision = {
         environmentId: environment.environmentId,
@@ -138,6 +157,7 @@ const createFakeStore = ({ environments = [], revisions = [], settings = null } 
         recipe,
         createdBy,
         reason,
+        createdAt: now().toISOString(),
       };
       revs.set(`${environment.environmentId}/${revision.revisionId}`, revision);
       envs.set(environment.environmentId, {
@@ -147,15 +167,21 @@ const createFakeStore = ({ environments = [], revisions = [], settings = null } 
       });
       return revision;
     },
-    updateRevision: vi.fn(async (environmentId, revisionId, patch, { fromStatus } = {}) => {
-      const key = `${environmentId}/${revisionId}`;
-      const current = revs.get(key);
-      if (fromStatus && current.status !== fromStatus) {
-        throw Object.assign(new Error('stale'), { name: 'ConditionalCheckFailedException' });
-      }
-      revs.set(key, { ...current, ...patch });
-      return revs.get(key);
-    }),
+    updateRevision: vi.fn(
+      async (environmentId, revisionId, patch, { fromStatus, scanEvaluatedAt } = {}) => {
+        const key = `${environmentId}/${revisionId}`;
+        const current = revs.get(key);
+        if (
+          (fromStatus && current.status !== fromStatus) ||
+          (scanEvaluatedAt !== undefined &&
+            (current.scanFindings?.evaluatedAt ?? null) !== scanEvaluatedAt)
+        ) {
+          throw Object.assign(new Error('stale'), { name: 'ConditionalCheckFailedException' });
+        }
+        revs.set(key, { ...current, ...patch });
+        return revs.get(key);
+      },
+    ),
     // The store's conditions: the environment still has this revision current,
     // and is not retired.
     updateEnvironment: vi.fn(async (environmentId, patch, { ifCurrentRevisionId } = {}) => {
@@ -170,18 +196,30 @@ const createFakeStore = ({ environments = [], revisions = [], settings = null } 
       envs.set(environmentId, { ...current, ...patch });
       return envs.get(environmentId);
     }),
-    publishRevision: vi.fn(async ({ environment, revision }) => {
-      revs.set(`${environment.environmentId}/${revision.revisionId}`, {
-        ...revision,
-        status: 'PUBLISHED',
-      });
-      envs.set(environment.environmentId, {
-        ...environment,
-        publishedRevisionId: revision.revisionId,
-        status: 'PUBLISHED',
-      });
-      return { environment: envs.get(environment.environmentId) };
-    }),
+    publishRevision: vi.fn(
+      async ({ environment, revision, expectedCurrentRevisionId, expectedScanEvaluatedAt }) => {
+        // The store's conditions for background publication.
+        const current = revs.get(`${environment.environmentId}/${revision.revisionId}`);
+        if (
+          (expectedCurrentRevisionId &&
+            envs.get(environment.environmentId)?.currentRevisionId !== expectedCurrentRevisionId) ||
+          (expectedScanEvaluatedAt !== undefined &&
+            (current?.scanFindings?.evaluatedAt ?? null) !== expectedScanEvaluatedAt)
+        ) {
+          throw Object.assign(new Error('conflict'), { statusCode: 409, code: 'PUBLISH_CONFLICT' });
+        }
+        revs.set(`${environment.environmentId}/${revision.revisionId}`, {
+          ...revision,
+          status: 'PUBLISHED',
+        });
+        envs.set(environment.environmentId, {
+          ...environment,
+          publishedRevisionId: revision.revisionId,
+          status: 'PUBLISHED',
+        });
+        return { environment: envs.get(environment.environmentId) };
+      },
+    ),
     // Flags the environments built on the base, as the store does.
     markDependentsUpdateAvailable: vi.fn(async (baseEnvironmentId) => {
       for (const environment of envs.values()) {
@@ -192,14 +230,24 @@ const createFakeStore = ({ environments = [], revisions = [], settings = null } 
       return [];
     }),
     getRefreshSettings: vi.fn(async () => stored),
-    claimRefreshRun: vi.fn(async ({ expectedNextRunAt, nextRunAt }) => {
+    claimRefreshRun: vi.fn(async ({ expectedNextRunAt, nextRunAt, activeRun }) => {
       if (stored?.nextRunAt !== expectedNextRunAt) return null;
       const pendingRun = stored.pendingRun ?? null;
-      stored = { ...stored, nextRunAt, pendingRun: undefined };
+      stored = { ...stored, nextRunAt, pendingRun: undefined, activeRun };
       return { pendingRun };
     }),
+    reclaimRefreshRun: vi.fn(async ({ runId, expectedLeaseUntil, leaseUntil }) => {
+      const active = stored?.activeRun;
+      if (active?.runId !== runId || active.leaseUntil !== expectedLeaseUntil) return null;
+      stored = { ...stored, activeRun: { ...active, leaseUntil } };
+      return stored.activeRun;
+    }),
     recordRefreshRun: vi.fn(async (run) => {
-      stored = { ...stored, lastRun: run };
+      stored = {
+        ...stored,
+        lastRun: run,
+        ...(stored?.activeRun?.runId === run.runId ? { activeRun: undefined } : {}),
+      };
     }),
     recordRefreshFollow: vi.fn(async (follow) => {
       stored = { ...stored, lastFollow: follow };
@@ -228,18 +276,26 @@ const rev = (environmentId, revisionId, overrides = {}) => ({
 });
 
 const setup = (registry, now = new Date('2026-11-30T03:02:00Z'), deps = {}) => {
-  const fake = createFakeStore(registry);
+  const fake = createFakeStore(registry, () => now);
   const logger = { info: vi.fn(), warn: vi.fn() };
   const startBuild = vi.fn(async ({ revision }) => ({ revision }));
-  const cloneOnLatestBase = vi.fn(({ store, environment, actor, reason }) =>
-    store.createRevision({ environment, recipe: { base: {} }, createdBy: actor, reason }),
+  const cloneOnLatestBase = vi.fn(
+    ({ store, environment, actor, reason, expectedCurrentRevisionId }) =>
+      store.createRevision({
+        environment,
+        recipe: { base: {} },
+        createdBy: actor,
+        reason,
+        expectedCurrentRevisionId,
+      }),
   );
-  const createStandardPatchRevision = vi.fn(({ store, actor }) =>
+  const createStandardPatchRevision = vi.fn(({ store, actor, expectedCurrentRevisionId }) =>
     store.createRevision({
       environment: fake.envs.get('standard'),
       recipe: { osUpdates: true },
       createdBy: actor,
       reason: 'os-patch',
+      expectedCurrentRevisionId,
     }),
   );
   const refresher = createRefresher({
@@ -794,7 +850,11 @@ describe('publishing with no new findings', () => {
           reason: 'os-patch',
           securityFindingsAcceptedAt: '2026-11-30T03:10:00Z',
           securityFindingsAcceptedBy: 'platform',
-          securityFindingsAcceptance: { basis: 'known-findings', baselineRevisionId },
+          securityFindingsAcceptance: {
+            basis: 'known-findings',
+            baselineRevisionId,
+            scanEvaluatedAt: null,
+          },
         }),
       ],
       settings: { ...DUE, nextRunAt: null, publishMode },
@@ -1308,5 +1368,258 @@ describe('a core update a deployment staged', () => {
     const done = setup(published);
     expect((await done.refresher.tick()).deployment).toBeNull();
     expect(done.store.recordRefreshRun).not.toHaveBeenCalled();
+  });
+});
+
+describe('refresh and an administrator saving a draft at the same time', () => {
+  // The administrator's save lands after the refresh found the environment
+  // idle and before its own write.
+  const saveDraftFirst = (envs, environmentId) =>
+    envs.set(environmentId, {
+      ...envs.get(environmentId),
+      currentRevisionId: 'r-admin',
+      status: 'DRAFT',
+    });
+
+  it('keeps the draft current and skips the environment in the run', async () => {
+    const { refresher, envs, cloneOnLatestBase } = setup({
+      environments: [STANDARD, env('team-base', { baseEnvironmentId: 'other' })],
+      revisions: [STANDARD_REVISION, rev('team-base', 'r-1', { recipe: { osUpdates: true } })],
+      settings: { ...DUE, patchStandard: false },
+    });
+    const clone = cloneOnLatestBase.getMockImplementation();
+    cloneOnLatestBase.mockImplementationOnce((args) => {
+      saveDraftFirst(envs, 'team-base');
+      return clone(args);
+    });
+
+    const { run } = await refresher.tick();
+
+    expect(cloneOnLatestBase).toHaveBeenCalledWith(
+      expect.objectContaining({ expectedCurrentRevisionId: 'r-1' }),
+    );
+    expect(run.started).toEqual([]);
+    expect(run.skipped).toEqual([{ environmentId: 'team-base', reason: 'busy' }]);
+    expect(envs.get('team-base').currentRevisionId).toBe('r-admin');
+  });
+
+  it('does not remember a base follow that lost to a draft as a failure', async () => {
+    const registry = {
+      environments: [
+        { ...STANDARD, currentRevisionId: 'core-2', publishedRevisionId: 'core-2' },
+        env('team', { updateAvailable: true }),
+      ],
+      revisions: [rev('standard', 'core-2'), rev('team', 'r-1')],
+      settings: { ...DUE, nextRunAt: null },
+    };
+    const { refresher, envs, cloneOnLatestBase, settings } = setup(registry);
+    const clone = cloneOnLatestBase.getMockImplementation();
+    cloneOnLatestBase.mockImplementationOnce((args) => {
+      saveDraftFirst(envs, 'team');
+      return clone(args);
+    });
+
+    const { followed } = await refresher.tick();
+
+    expect(followed).toEqual({ started: [], skipped: [] });
+    expect(settings().lastFollow).toBeUndefined();
+    expect(envs.get('team').currentRevisionId).toBe('r-admin');
+  });
+
+  it('does not publish over a draft saved after the check', async () => {
+    const { refresher, store, envs } = setup({
+      environments: [env('team-base', { currentRevisionId: 'r-2', status: 'READY' })],
+      revisions: [
+        rev('team-base', 'r-1'),
+        rev('team-base', 'r-2', { status: 'READY', createdBy: 'platform', reason: 'os-patch' }),
+      ],
+      settings: { ...DUE, nextRunAt: null, publishMode: 'clean' },
+    });
+    const publish = store.publishRevision.getMockImplementation();
+    store.publishRevision.mockImplementationOnce((args) => {
+      saveDraftFirst(envs, 'team-base');
+      return publish(args);
+    });
+
+    const { published } = await refresher.tick();
+
+    expect(store.publishRevision).toHaveBeenCalledWith(
+      expect.objectContaining({ expectedCurrentRevisionId: 'r-2', expectedScanEvaluatedAt: null }),
+    );
+    expect(published).toEqual([]);
+    expect(envs.get('team-base')).toMatchObject({
+      currentRevisionId: 'r-admin',
+      publishedRevisionId: 'r-1',
+    });
+  });
+});
+
+describe('a platform acceptance and the scan it was made on', () => {
+  const FIRST = scan([finding('CVE-1', 'openssl')], { evaluatedAt: '2026-11-30T03:00:00.000Z' });
+  const RESCAN = scan([finding('CVE-1', 'openssl'), finding('CVE-7', 'curl')], {
+    evaluatedAt: '2026-11-30T03:01:00.000Z',
+  });
+  const registry = (revisionOverrides = {}) => ({
+    environments: [env('team-base', { currentRevisionId: 'r-2', status: 'SECURITY_REVIEW' })],
+    revisions: [
+      rev('team-base', 'r-1', { scanFindings: scan([finding('CVE-1', 'openssl')]) }),
+      rev('team-base', 'r-2', {
+        status: 'SECURITY_REVIEW',
+        createdBy: 'platform',
+        reason: 'os-patch',
+        scanFindings: FIRST,
+        ...revisionOverrides,
+      }),
+    ],
+    settings: { ...DUE, nextRunAt: null, publishMode: 'known-findings' },
+  });
+
+  it('records the scan it accepted', async () => {
+    const { refresher, revs } = setup(registry());
+
+    await refresher.tick();
+
+    expect(revs.get('team-base/r-2').securityFindingsAcceptance).toEqual({
+      basis: 'known-findings',
+      baselineRevisionId: 'r-1',
+      scanEvaluatedAt: FIRST.evaluatedAt,
+    });
+  });
+
+  it('accepts nothing when a rescan lands between the comparison and the write', async () => {
+    const { refresher, store, revs } = setup(registry());
+    const update = store.updateRevision.getMockImplementation();
+    store.updateRevision.mockImplementationOnce((...args) => {
+      revs.set('team-base/r-2', { ...revs.get('team-base/r-2'), scanFindings: RESCAN });
+      return update(...args);
+    });
+
+    const { accepted } = await refresher.tick();
+
+    expect(accepted).toEqual([]);
+    expect(revs.get('team-base/r-2').securityFindingsAcceptedAt).toBeUndefined();
+  });
+
+  it('does not publish an accepted revision whose scan changed since', async () => {
+    const { refresher, store } = setup(
+      registry({
+        status: 'READY',
+        scanFindings: RESCAN,
+        securityFindingsAcceptedAt: '2026-11-30T03:00:30.000Z',
+        securityFindingsAcceptedBy: 'platform',
+        securityFindingsAcceptance: {
+          basis: 'known-findings',
+          baselineRevisionId: 'r-1',
+          scanEvaluatedAt: FIRST.evaluatedAt,
+        },
+      }),
+    );
+
+    expect((await refresher.tick()).published).toEqual([]);
+    expect(store.publishRevision).not.toHaveBeenCalled();
+  });
+
+  it('does not publish when a rescan lands just before the publication', async () => {
+    const { refresher, store, revs } = setup(
+      registry({
+        status: 'READY',
+        securityFindingsAcceptedAt: '2026-11-30T03:00:30.000Z',
+        securityFindingsAcceptedBy: 'platform',
+        securityFindingsAcceptance: {
+          basis: 'known-findings',
+          baselineRevisionId: 'r-1',
+          scanEvaluatedAt: FIRST.evaluatedAt,
+        },
+      }),
+    );
+    const publish = store.publishRevision.getMockImplementation();
+    store.publishRevision.mockImplementationOnce((args) => {
+      revs.set('team-base/r-2', { ...revs.get('team-base/r-2'), scanFindings: RESCAN });
+      return publish(args);
+    });
+
+    expect((await refresher.tick()).published).toEqual([]);
+    expect(store.publishRevision).toHaveBeenCalledWith(
+      expect.objectContaining({ expectedScanEvaluatedAt: FIRST.evaluatedAt }),
+    );
+    expect(revs.get('team-base/r-2').status).toBe('READY');
+  });
+});
+
+describe('an interrupted refresh run', () => {
+  const at = (iso) => new Date(iso);
+  // A second invocation over the same registry, later.
+  const laterRefresher = (fake, now) =>
+    createRefresher({
+      store: fake.store,
+      startBuild: fake.startBuild,
+      cloneOnLatestBase: fake.cloneOnLatestBase,
+      createStandardPatchRevision: fake.createStandardPatchRevision,
+      logger: fake.logger,
+      now: () => now,
+      ids: () => 'run-2',
+    });
+
+  it('is taken over once its claim lapses, and not repeated while it is live', async () => {
+    const fake = setup({
+      environments: [STANDARD],
+      revisions: [STANDARD_REVISION],
+      settings: DUE,
+    });
+    // The invocation stops right after claiming the run, before any build starts.
+    const claim = fake.store.claimRefreshRun.getMockImplementation();
+    fake.store.claimRefreshRun.mockImplementationOnce(async (args) => {
+      const claimed = await claim(args);
+      fake.store.getEnvironment.mockRejectedValueOnce(new Error('throttled'));
+      return claimed;
+    });
+
+    await expect(fake.refresher.tick()).rejects.toThrow('throttled');
+    expect(fake.settings()).toMatchObject({
+      nextRunAt: '2026-12-07T03:00:00.000Z',
+      activeRun: { runId: 'run-1', trigger: 'schedule', leaseUntil: '2026-11-30T03:07:00.000Z' },
+    });
+
+    // Still within the lease: another invocation may be finishing it.
+    const live = await laterRefresher(fake, at('2026-11-30T03:05:00Z')).tick();
+    expect(live.run).toBeNull();
+    expect(fake.startBuild).not.toHaveBeenCalled();
+
+    const resumed = await laterRefresher(fake, at('2026-11-30T03:08:00Z')).tick();
+    expect(resumed.run).toMatchObject({
+      runId: 'run-1',
+      trigger: 'schedule',
+      resumed: true,
+      started: [expect.objectContaining({ environmentId: 'standard', reason: 'os-patch' })],
+    });
+    expect(fake.settings().activeRun).toBeUndefined();
+    expect(fake.settings().lastRun.runId).toBe('run-1');
+    expect(fake.settings().nextRunAt).toBe('2026-12-07T03:00:00.000Z');
+  });
+
+  it('replaces a refresh draft whose build never started', async () => {
+    const abandoned = (createdAt) => ({
+      environments: [{ ...STANDARD, currentRevisionId: 'r-stuck', status: 'DRAFT' }],
+      revisions: [
+        STANDARD_REVISION,
+        rev('standard', 'r-stuck', {
+          status: 'DRAFT',
+          createdBy: 'platform',
+          reason: 'os-patch',
+          createdAt,
+        }),
+      ],
+      settings: DUE,
+    });
+
+    const stale = setup(abandoned('2026-11-30T02:50:00.000Z'));
+    const { run } = await stale.refresher.tick();
+    expect(run.started).toEqual([expect.objectContaining({ environmentId: 'standard' })]);
+
+    // One a build may still be starting from is left alone.
+    const fresh = setup(abandoned('2026-11-30T03:01:00.000Z'));
+    expect((await fresh.refresher.tick()).run.skipped).toEqual([
+      { environmentId: 'standard', reason: 'busy' },
+    ]);
   });
 });

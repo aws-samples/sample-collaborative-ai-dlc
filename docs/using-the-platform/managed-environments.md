@@ -1027,11 +1027,22 @@ Each environment has two settings of its own:
 
 A refresh only rebuilds an environment whose current revision is its published
 one, or a failed revision the refresh created. A draft or a revision in review
-is left alone. A failed refresh build is not retried until the next run or base
-update, and the published revision stays in use. An environment that cannot be
-rebuilt on its updated base (its compute is no longer configured, for example)
-is tried once per base revision; the card lists it with the error until its
-base publishes again.
+is left alone. That is checked again when the refresh writes: if an
+administrator saves a draft after the refresh looked at the environment, the
+draft stays current and the refresh skips the environment as busy. A refresh
+draft whose build never started (the run stopped, or preparing the build
+failed) is replaced by the next run after five minutes. A failed refresh build
+is not retried until the next run or base update, and the published revision
+stays in use. An environment that cannot be rebuilt on its updated base (its
+compute is no longer configured, for example) is tried once per base revision;
+the card lists it with the error until its base publishes again.
+
+A platform acceptance under **When no new findings** belongs to the scan it was
+compared on. If the image is scanned again before the acceptance or the
+publication is written, neither happens, and the new scan is judged on a later
+tick. A run is recorded as claimed until its record is written; if the run
+stops part way, a tick five minutes later takes it over, starts what is still
+due, and records it.
 
 A patched Standard revision is built, scanned and verified like any other
 environment revision, with its own runtime. Existing intents stay on the
