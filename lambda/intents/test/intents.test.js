@@ -998,6 +998,44 @@ describe('POST /projects/{id}/intents/{intentId}/attachments/upload', () => {
     expect(JSON.parse(result.body).error).toBe(error);
     expect(meta.pendingAttachmentUploads).toHaveLength(pending.length);
   });
+
+  it('releases the reservation of a failed upload so it no longer blocks Start', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const { id: intentId } = JSON.parse((await createIntent(sub, projectId)).body);
+    const reserved = await upload(sub, projectId, intentId, documents([100, 200]));
+    const [failed, kept] = JSON.parse(reserved.body).uploads;
+    const start = () =>
+      handler({
+        httpMethod: 'POST',
+        path: `/projects/${projectId}/intents/${intentId}/start`,
+        pathParameters: { projectId, intentId },
+        body: JSON.stringify({ agentCli: 'kiro' }),
+        ...claims(sub),
+      });
+    const release = (attachmentId) =>
+      handler({
+        httpMethod: 'DELETE',
+        path: `/projects/${projectId}/intents/${intentId}/attachments/${attachmentId}`,
+        pathParameters: { projectId, intentId },
+        // The browser's revision predates the reservation; release ignores it.
+        queryStringParameters: { attachmentRevision: '0' },
+        ...claims(sub),
+      });
+    expect((await start()).statusCode).toBe(409);
+
+    const released = await release(failed.attachmentId);
+    expect(released.statusCode).toBe(200);
+    const meta = procStore.get(keyOf(`EXEC#${intentId}`, 'META'));
+    expect(meta.pendingAttachmentUploads.map((entry) => entry.attachmentId)).toEqual([
+      kept.attachmentId,
+    ]);
+    expect((await release(failed.attachmentId)).statusCode).toBe(404);
+
+    expect((await release(kept.attachmentId)).statusCode).toBe(200);
+    expect(procStore.get(keyOf(`EXEC#${intentId}`, 'META')).pendingAttachmentUploads).toEqual([]);
+    expect((await start()).statusCode).toBe(202);
+  });
 });
 
 describe('S3 attachment ingestion', () => {

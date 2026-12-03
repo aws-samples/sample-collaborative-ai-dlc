@@ -270,7 +270,27 @@ function IntentComposePageContent() {
         intentId,
         descriptors,
       );
-      await Promise.all(uploads.map((upload, index) => uploadFile(upload, selected[index])));
+      const results = await Promise.allSettled(
+        uploads.map((upload, index) => uploadFile(upload, selected[index])),
+      );
+      const failed = uploads.filter((_, index) => results[index].status === 'rejected');
+      if (failed.length) {
+        // Release the failed uploads' reservations so they don't block Start.
+        await Promise.allSettled(
+          failed.map((upload) =>
+            intentsService.deleteAttachment(
+              projectId,
+              intentId,
+              upload.attachmentId,
+              attachmentRevision,
+            ),
+          ),
+        );
+        const rejected = results.find(
+          (result): result is PromiseRejectedResult => result.status === 'rejected',
+        );
+        throw rejected?.reason;
+      }
       const expectedIds = new Set(uploads.map((upload) => upload.attachmentId));
       const deadline = Date.now() + ATTACHMENT_INGEST_TIMEOUT_MS;
       for (;;) {

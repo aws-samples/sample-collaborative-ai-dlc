@@ -42,6 +42,7 @@ const listComposes = vi.fn();
 const composeReportUpload = vi.fn();
 const attachments = vi.fn();
 const attachmentUploadUrls = vi.fn();
+const deleteAttachment = vi.fn();
 const trackerAttachments = vi.fn();
 const importTrackerAttachment = vi.fn();
 vi.mock('@/services/intents', () => ({
@@ -54,6 +55,7 @@ vi.mock('@/services/intents', () => ({
     composeReportUpload: (...a: unknown[]) => composeReportUpload(...a),
     attachments: (...a: unknown[]) => attachments(...a),
     attachmentUploadUrls: (...a: unknown[]) => attachmentUploadUrls(...a),
+    deleteAttachment: (...a: unknown[]) => deleteAttachment(...a),
     trackerAttachments: (...a: unknown[]) => trackerAttachments(...a),
     importTrackerAttachment: (...a: unknown[]) => importTrackerAttachment(...a),
   },
@@ -193,6 +195,7 @@ describe('IntentComposePage', () => {
     composeReportUpload.mockReset();
     attachments.mockReset().mockResolvedValue({ attachments: [], attachmentRevision: 0 });
     attachmentUploadUrls.mockReset();
+    deleteAttachment.mockReset();
     getProjectCapabilities.mockReset().mockResolvedValue({
       available: ['kiro', 'claude'],
       runtimeClis: [
@@ -394,6 +397,44 @@ describe('IntentComposePage', () => {
       }
       expect(screen.queryByTestId('attachment-progress')).not.toBeInTheDocument();
       expect(screen.getByRole('button', { name: 'Attach files' })).toBeDisabled();
+    } finally {
+      open.mockRestore();
+      status.mockRestore();
+      send.mockRestore();
+    }
+  });
+
+  it('releases the reservation of an upload that failed', async () => {
+    const files = [new File(['<svg/>'], 'diagram.svg'), new File(['# notes'], 'notes.md')];
+    const uploads = files.map((_, index) => ({
+      attachmentId: `a${index}`,
+      url: `https://uploads.example.com/${index}`,
+      fields: { key: `staging/${index}` },
+    }));
+    attachmentUploadUrls.mockResolvedValue({ uploads });
+    deleteAttachment.mockResolvedValue(undefined);
+    const open = vi.spyOn(XMLHttpRequest.prototype, 'open').mockImplementation(() => {});
+    // The first upload is refused (S3 403), the second succeeds.
+    let sent = 0;
+    const status = vi.spyOn(XMLHttpRequest.prototype, 'status', 'get').mockImplementation(function (
+      this: XMLHttpRequest & { sentIndex?: number },
+    ) {
+      return this.sentIndex === 0 ? 403 : 204;
+    });
+    const send = vi.spyOn(XMLHttpRequest.prototype, 'send').mockImplementation(function (
+      this: XMLHttpRequest & { sentIndex?: number },
+    ) {
+      this.sentIndex = sent++;
+      this.dispatchEvent(new ProgressEvent('load'));
+    });
+    try {
+      const user = userEvent.setup();
+      renderPage();
+      await user.upload(await screen.findByTestId('attachment-picker'), files);
+
+      expect(await screen.findByText('Failed to upload diagram.svg')).toBeInTheDocument();
+      expect(deleteAttachment).toHaveBeenCalledTimes(1);
+      expect(deleteAttachment).toHaveBeenCalledWith('p1', 'i1', 'a0', expect.any(Number));
     } finally {
       open.mockRestore();
       status.mockRestore();

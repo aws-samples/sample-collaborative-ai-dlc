@@ -4181,6 +4181,35 @@ const handleListAttachments = async ({ projectId, intentId, response }) => {
   });
 };
 
+// Drops the upload reservation of a browser upload that failed, so it stops
+// counting against the limits and blocking Start until it expires. The
+// reservation took a revision the browser never saw, so this compares against
+// the stored revision. An upload that reached S3 anyway is not ingested, and
+// the staging lifecycle rule removes it. Returns null when there is none.
+const releaseAttachmentUpload = async (intentId, meta, attachmentId) => {
+  let current = meta;
+  for (let attempt = 0; attempt < ATTACHMENT_PROMOTION_CAS_ATTEMPTS; attempt += 1) {
+    const pending = Array.isArray(current.pendingAttachmentUploads)
+      ? current.pendingAttachmentUploads
+      : [];
+    if (!pending.some((entry) => entry.attachmentId === attachmentId)) return null;
+    try {
+      return await store.updateExecution({
+        executionId: intentId,
+        fromStatus: 'DRAFT',
+        ifAttachmentRevision: Number(current.attachmentRevision ?? 0),
+        attachments: Array.isArray(current.attachments) ? current.attachments : [],
+        pendingAttachmentUploads: pending.filter((entry) => entry.attachmentId !== attachmentId),
+      });
+    } catch (error) {
+      if (error?.name !== 'ConditionalCheckFailedException') throw error;
+      if (attempt + 1 === ATTACHMENT_PROMOTION_CAS_ATTEMPTS) throw error;
+      current = await store.getExecution(intentId);
+      if (!current || current.status !== 'DRAFT') return null;
+    }
+  }
+  return null;
+};
 const handleDeleteAttachment = async ({ event, path, projectId, intentId, response }) => {
   const meta = await store.getExecution(intentId);
   if (!meta || meta.projectId !== projectId) return response(404, { error: 'Intent not found' });
@@ -4197,7 +4226,14 @@ const handleDeleteAttachment = async ({ event, path, projectId, intentId, respon
   const attachment = current.find((entry) => entry.attachmentId === attachmentId);
   if (!attachment) {
     const retry = pendingDeletions.find((entry) => entry.attachmentId === attachmentId);
-    if (!retry) return response(404, { error: 'Attachment not found' });
+    if (!retry) {
+      const released = await releaseAttachmentUpload(intentId, meta, attachmentId);
+      if (!released) return response(404, { error: 'Attachment not found' });
+      return response(200, {
+        attachments: mapIntent(released).attachments,
+        attachmentRevision: released.attachmentRevision,
+      });
+    }
     const cleaned = await attachmentCleanup.retryPendingDeletions(meta);
     return response(200, {
       attachments: mapIntent(cleaned).attachments,
