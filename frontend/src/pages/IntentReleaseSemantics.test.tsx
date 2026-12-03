@@ -143,7 +143,6 @@ const baseDetail = (over: Record<string, unknown> = {}) => ({
 
 const RESUME_REQUIRED = {
   humanTaskId: 'h1',
-  callbackId: 'cb-h1',
   answeredAt: '2026-01-01T00:00:00Z',
 };
 
