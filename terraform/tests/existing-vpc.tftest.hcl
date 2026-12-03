@@ -677,3 +677,95 @@ run "agentcore_mcp_lambdas_reach_secondary_vpc_cidrs" {
     error_message = "The MCP interceptor Lambda must reach Neptune in every VPC CIDR."
   }
 }
+
+run "agentcore_mounts_workspace_storage_in_existing_subnets" {
+  command = plan
+
+  module {
+    source = "./modules/compute/agentcore"
+  }
+
+  variables {
+    aws_sdk_ua_app_id               = "Collaborative_AI-DLC-test"
+    powertools_service_name         = "test"
+    powertools_log_level            = "INFO"
+    aws_region                      = "us-east-1"
+    neptune_endpoint                = "neptune.example"
+    neptune_cluster_resource_id     = "cluster-TEST"
+    artifacts_bucket_name           = "test-artifacts"
+    artifacts_bucket_arn            = "arn:aws:s3:::test-artifacts"
+    blocks_table_name               = "test-blocks"
+    blocks_table_arn                = "arn:aws:dynamodb:us-east-1:123456789012:table/test-blocks"
+    connections_table_name          = "test-connections"
+    connections_table_arn           = "arn:aws:dynamodb:us-east-1:123456789012:table/test-connections"
+    websocket_endpoint              = "https://ws.example"
+    websocket_execution_arn         = "arn:aws:execute-api:us-east-1:123456789012:ws1/test"
+    aidlc_repo_ref                  = "main"
+    bedrock_model                   = "test-model"
+    bedrock_region                  = "us-east-1"
+    kms_key_arn                     = "arn:aws:kms:us-east-1:123456789012:key/test"
+    network_mode                    = "VPC"
+    vpc_id                          = "vpc-0e0e0e0e0e0e0e0e0"
+    vpc_cidr                        = "10.20.0.0/22"
+    private_route_table_ids         = ["rtb-0f0f0f0f0f0f0f0f0"]
+    subnet_ids                      = ["subnet-0a0a0a0a0a0a0a0a0", "subnet-0b0b0b0b0b0b0b0b0"]
+    enable_native_workspace_storage = true
+  }
+
+  override_data {
+    target = data.aws_subnet.provided["subnet-0a0a0a0a0a0a0a0a0"]
+    values = { availability_zone_id = "use1-az1" }
+  }
+
+  override_data {
+    target = data.aws_subnet.provided["subnet-0b0b0b0b0b0b0b0b0"]
+    values = { availability_zone_id = "use1-az2" }
+  }
+
+  assert {
+    condition     = sort([for target in aws_efs_mount_target.native_workspace : target.subnet_id]) == tolist(["subnet-0a0a0a0a0a0a0a0a0", "subnet-0b0b0b0b0b0b0b0b0"])
+    error_message = "Every given runtime subnet's zone needs a workspace mount target, or the runtime cannot mount its workspace."
+  }
+}
+
+run "agentcore_mounts_workspace_storage_once_per_zone" {
+  command = plan
+
+  module {
+    source = "./modules/compute/agentcore"
+  }
+
+  variables {
+    aws_sdk_ua_app_id               = "Collaborative_AI-DLC-test"
+    powertools_service_name         = "test"
+    powertools_log_level            = "INFO"
+    aws_region                      = "us-east-1"
+    neptune_endpoint                = "neptune.example"
+    neptune_cluster_resource_id     = "cluster-TEST"
+    artifacts_bucket_name           = "test-artifacts"
+    artifacts_bucket_arn            = "arn:aws:s3:::test-artifacts"
+    blocks_table_name               = "test-blocks"
+    blocks_table_arn                = "arn:aws:dynamodb:us-east-1:123456789012:table/test-blocks"
+    connections_table_name          = "test-connections"
+    connections_table_arn           = "arn:aws:dynamodb:us-east-1:123456789012:table/test-connections"
+    websocket_endpoint              = "https://ws.example"
+    websocket_execution_arn         = "arn:aws:execute-api:us-east-1:123456789012:ws1/test"
+    aidlc_repo_ref                  = "main"
+    bedrock_model                   = "test-model"
+    bedrock_region                  = "us-east-1"
+    kms_key_arn                     = "arn:aws:kms:us-east-1:123456789012:key/test"
+    network_mode                    = "VPC"
+    vpc_id                          = "vpc-0e0e0e0e0e0e0e0e0"
+    vpc_cidr                        = "10.20.0.0/22"
+    private_route_table_ids         = ["rtb-0f0f0f0f0f0f0f0f0"]
+    subnet_ids                      = ["subnet-0a0a0a0a0a0a0a0a0", "subnet-0c0c0c0c0c0c0c0c0"]
+    enable_native_workspace_storage = true
+  }
+
+  # Both runtime subnets are in use1-az1 (the mock default); EFS allows one
+  # mount target per zone.
+  assert {
+    condition     = [for target in aws_efs_mount_target.native_workspace : target.subnet_id] == ["subnet-0a0a0a0a0a0a0a0a0"]
+    error_message = "Runtime subnets that share a zone need one workspace mount target between them."
+  }
+}
