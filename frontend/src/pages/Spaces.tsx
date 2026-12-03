@@ -196,7 +196,9 @@ function openIntentsOf(
 }
 
 // The grid shares one track for the card headers and another for the intent lists.
-const spaceCardLayout = 'row-span-2 grid min-w-0 grid-rows-subgrid pb-4';
+// Drop shadow follows both painted sections, excluding unused space below shorter lists.
+const spaceCardLayout =
+  'group/space-card row-span-2 grid min-w-0 grid-rows-subgrid pb-4 drop-shadow-sm transition-[filter]';
 
 function SpaceCard({
   project,
@@ -212,7 +214,11 @@ function SpaceCard({
   onDelete: () => void;
 }) {
   const intents = project.openIntents;
-  const layout = cn(spaceCardLayout, isDeleting && 'pointer-events-none opacity-50');
+  const layout = cn(
+    spaceCardLayout,
+    isDeleting ? 'pointer-events-none opacity-50' : 'has-[>div:hover]:drop-shadow-md',
+  );
+  const hoverBorder = !isDeleting && 'group-has-[>div:hover]/space-card:border-foreground/20';
   const date = (
     <RelativeTime
       value={projectDate(project, sortBy)}
@@ -228,12 +234,12 @@ function SpaceCard({
       <Card
         aria-busy={isDeleting}
         className={cn(
-          'relative flex flex-col transition-[border-color,box-shadow]',
-          'group-has-[[data-slot=disclosure-content]:not([hidden])]/disclosure:rounded-b-none group-has-[[data-slot=disclosure-content]:not([hidden])]/disclosure:border-b-transparent group-has-[[data-slot=disclosure-content]:not([hidden])]/disclosure:shadow-none',
-          !isDeleting && 'hover:border-foreground/20 hover:shadow-md',
+          'relative flex flex-col shadow-none transition-[border-color]',
+          'group-has-[[data-slot=disclosure-content]:not([hidden])]/disclosure:rounded-b-none group-has-[[data-slot=disclosure-content]:not([hidden])]/disclosure:border-b-0',
+          hoverBorder,
         )}
       >
-        <CardContent className="flex flex-1 flex-col gap-2 p-3 sm:p-4">
+        <CardContent className="flex flex-1 flex-col gap-2 p-3 pb-1 sm:p-4 sm:pb-1">
           <div className="space-y-2">
             <div className="flex items-start justify-between gap-2">
               <div className="flex min-w-0 items-center gap-2.5">
@@ -299,9 +305,12 @@ function SpaceCard({
       summary={date}
       className={cn(layout, '[&>[data-slot=disclosure-content]]:self-start')}
       wrapHeader={(header) => renderCard(<div className="relative z-10">{header}</div>)}
-      contentClassName="rounded-b-lg border border-t-0 bg-card px-3 pb-3 pt-0 sm:px-4 sm:pb-4"
+      contentClassName={cn(
+        'rounded-b-lg border border-t-0 bg-card px-3 pb-3 pt-0 transition-[border-color] sm:px-4 sm:pb-4',
+        hoverBorder,
+      )}
     >
-      <ul role="list" className="list-disc space-y-1 pl-4 marker:text-muted-foreground">
+      <ul role="list" className="list-disc space-y-1 pl-5 marker:text-muted-foreground">
         {shown.map(({ id, title, path, status, resume }) => (
           <li key={id}>
             <Link
