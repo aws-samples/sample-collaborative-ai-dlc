@@ -167,6 +167,91 @@ describe('children launched without a credential session', () => {
     expect(await result).toEqual({ exitCode: 0, stderrTail: '' });
   });
 
+  it('starts where it is told to and runs the command in its own directory', async () => {
+    const child = hungChild();
+    const spawnFn = vi.fn(() => child);
+    const result = runChild({
+      command: 'claude',
+      args: ['-p', '--output-format', 'stream-json'],
+      env: {},
+      cwd: '/workspace/owner/repo',
+      startIn: '/workspace',
+      spawnFn,
+    });
+    const [command, args, options] = spawnFn.mock.calls[0];
+    expect(command).toBe('/bin/sh');
+    expect(args).toEqual([
+      '-c',
+      'cd -- "$1" && shift && exec "$@"',
+      'sh',
+      '/workspace/owner/repo',
+      'claude',
+      '-p',
+      '--output-format',
+      'stream-json',
+    ]);
+    expect(options.cwd).toBe('/workspace');
+    child.emit('close', 0);
+    expect(await result).toEqual({ exitCode: 0, stderrTail: '' });
+  });
+
+  it('starts the command as it is where no other start is named, or the same one', async () => {
+    for (const startIn of [undefined, null, '/workspace/owner/repo']) {
+      const child = hungChild();
+      const spawnFn = vi.fn(() => child);
+      const result = runChild({
+        command: 'claude',
+        args: ['-p'],
+        env: {},
+        cwd: '/workspace/owner/repo',
+        startIn,
+        spawnFn,
+      });
+      const [command, args, options] = spawnFn.mock.calls[0];
+      expect([command, args, options.cwd]).toEqual(['claude', ['-p'], '/workspace/owner/repo']);
+      child.emit('close', 0);
+      await result;
+    }
+  });
+
+  it('reads the tool log of the command, not of the shell that starts it', async () => {
+    const info = vi.spyOn(Logger.prototype, 'info').mockImplementation(() => {});
+    const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    const invocation = getDriver('claude').buildInvocation({ prompt: 'private prompt' });
+    const child = hungChild();
+    const pending = runChild({
+      ...invocation,
+      env: {},
+      cwd: '/workspace/owner/repo',
+      startIn: '/workspace',
+      logContext: { executionId: 'exec-1' },
+      onStdout: vi.fn(),
+      spawnFn: () => child,
+    });
+    const events = [
+      {
+        type: 'assistant',
+        message: {
+          content: [{ type: 'tool_use', id: 'read-1', name: 'Read', input: { file_path: '/f' } }],
+        },
+      },
+      {
+        type: 'user',
+        message: { content: [{ type: 'tool_result', tool_use_id: 'read-1', content: 'private' }] },
+      },
+    ];
+    child.stdout.emit('data', `${events.map((event) => JSON.stringify(event)).join('\n')}\n`);
+    child.emit('close', 0);
+    await pending;
+    expect(info.mock.calls.find(([, record]) => record?.type === 'cli.tool')?.[1]).toMatchObject({
+      cli: 'claude',
+      toolCallId: 'read-1',
+      executionId: 'exec-1',
+    });
+    // The stream holds the conversation: it is read, and never copied to the log.
+    expect(stdout).not.toHaveBeenCalled();
+  });
+
   it('kills only the child when captureChild times out', async () => {
     const child = hungChild();
     const spawnFn = vi.fn(() => child);
