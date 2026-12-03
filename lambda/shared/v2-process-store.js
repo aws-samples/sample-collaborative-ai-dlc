@@ -259,13 +259,30 @@ const NATIVE_INSTALL_LIMITS = Object.freeze({
   whitespaceOrControlCharacter: /[\s\p{Cc}]/u,
 });
 
+// The record of a native intent's conversation with its coding CLI
+// (recordNativeConversation). Every turn writes it to the row again, so every
+// part is bounded here as well.
+const NATIVE_CONVERSATION_KEYS = ['cli', 'sessionId', 'usageTotals'];
+// The bounds, which the engine-data gateway holds a call to as well. The usage
+// totals are per model, a number per metric: `models` and `metrics` bound how
+// many of each, `nameLength` the name of either.
+const NATIVE_CONVERSATION_LIMITS = Object.freeze({
+  cli: /^[a-z][a-z0-9-]{0,31}$/,
+  sessionId: /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/,
+  models: 50,
+  metrics: 20,
+  nameLength: 200,
+  samples: 20,
+});
+
+// An object that is neither null nor a list.
+const isPlainObject = (value) =>
+  value !== null && typeof value === 'object' && !Array.isArray(value);
+
 // An object whose keys are all among `keys`. A record that is written once is
 // not given a key nobody reads.
 const hasOnlyKeys = (value, keys) =>
-  value !== null &&
-  typeof value === 'object' &&
-  !Array.isArray(value) &&
-  Object.keys(value).every((key) => keys.includes(key));
+  isPlainObject(value) && Object.keys(value).every((key) => keys.includes(key));
 
 const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
   if (!client) throw new Error('createProcessStore requires a DynamoDB DocumentClient');
@@ -3429,6 +3446,121 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     return Attributes;
   };
 
+  // The conversation a native intent has with its coding CLI: the CLI it
+  // belongs to, the id a later turn continues, and the usage totals the CLI
+  // has reported for that conversation so far (`usageTotals`: per model, a
+  // number per metric). Unlike the two records above it is not written once:
+  // every turn replaces it, and so does a new conversation, whose totals start
+  // again. Claude Code reports usage as a running total per conversation, so a
+  // later turn subtracts the saved totals (cli/claude-usage.js). The turn's
+  // usage samples are therefore written in the same transaction: the totals
+  // must be those of the spend recorded, or a turn is counted twice or not at
+  // all. The samples belong to no stage. `requestId` and `recordedAt` name the
+  // write: the samples' keys derive from them and each is written only if
+  // absent, so repeating a write that already landed returns its rows without
+  // counting them twice, and leaves the record as the row has it. Without
+  // `recordedAt` the samples carry the time of the call, so a repeat of that
+  // write is not recognised. The record itself carries the store's time.
+  // Returns the metric rows. Refused with ConditionalCheckFailedException when
+  // the execution is missing, is not native, or has no `nativeInstall`: a turn
+  // runs in a prepared intent only.
+  const recordNativeConversation = async ({
+    executionId,
+    conversation,
+    samples = [],
+    requestId,
+    recordedAt,
+  }) => {
+    if (!hasOnlyKeys(conversation, NATIVE_CONVERSATION_KEYS)) {
+      throw new Error('conversation must be { cli, sessionId, usageTotals } and nothing else');
+    }
+    const { cli, sessionId, usageTotals } = conversation;
+    if (typeof cli !== 'string' || !NATIVE_CONVERSATION_LIMITS.cli.test(cli)) {
+      throw new Error('cli must be 1 to 32 lower-case letters, digits or "-", a letter first');
+    }
+    if (typeof sessionId !== 'string' || !NATIVE_CONVERSATION_LIMITS.sessionId.test(sessionId)) {
+      throw new Error(
+        'sessionId must be 1 to 128 letters, digits, ".", "_" or "-", a letter or digit first',
+      );
+    }
+    const named = (name) => name.length > 0 && name.length <= NATIVE_CONVERSATION_LIMITS.nameLength;
+    if (
+      !isPlainObject(usageTotals) ||
+      Object.keys(usageTotals).length > NATIVE_CONVERSATION_LIMITS.models ||
+      !Object.keys(usageTotals).every(named)
+    ) {
+      throw new Error(
+        `usageTotals must be an object of at most ${NATIVE_CONVERSATION_LIMITS.models} models, each named in 1 to ${NATIVE_CONVERSATION_LIMITS.nameLength} characters`,
+      );
+    }
+    for (const metrics of Object.values(usageTotals)) {
+      if (
+        !isPlainObject(metrics) ||
+        Object.keys(metrics).length > NATIVE_CONVERSATION_LIMITS.metrics ||
+        !Object.entries(metrics).every(
+          ([name, value]) =>
+            named(name) && typeof value === 'number' && Number.isFinite(value) && value >= 0,
+        )
+      ) {
+        throw new Error(
+          `usageTotals must hold for each model at most ${NATIVE_CONVERSATION_LIMITS.metrics} finite numbers of 0 or more, each named in 1 to ${NATIVE_CONVERSATION_LIMITS.nameLength} characters`,
+        );
+      }
+    }
+    if (!Array.isArray(samples) || samples.length > NATIVE_CONVERSATION_LIMITS.samples) {
+      throw new Error(
+        `samples must be a list of at most ${NATIVE_CONVERSATION_LIMITS.samples} entries`,
+      );
+    }
+    if (samples.length && (typeof requestId !== 'string' || !requestId)) {
+      throw new Error('requestId must be a non-empty string when there are samples');
+    }
+    const ts = now();
+    const rows = samples.map((sample, index) =>
+      buildMetricRow({
+        executionId,
+        stageInstanceId: null,
+        unitSlug: null,
+        sectionIndex: null,
+        metricId: `${requestId}-${index}`,
+        metrics: sample.metrics,
+        resolvedModel: sample.resolvedModel ?? null,
+        creditRate: sample.creditRate ?? null,
+        measured: sample.measured === true,
+        incomplete: sample.incomplete === true,
+        now: recordedAt ?? ts,
+      }),
+    );
+    try {
+      await transact([
+        ...rows.map((Item) => ({
+          Put: { TableName: table(), Item, ConditionExpression: 'attribute_not_exists(pk)' },
+        })),
+        {
+          Update: {
+            TableName: table(),
+            Key: executionMetaKey(executionId),
+            UpdateExpression: 'SET nativeConversation = :conversation, updatedAt = :ts',
+            ConditionExpression:
+              'attribute_exists(pk) AND #engine = :native AND attribute_exists(nativeInstall)',
+            ExpressionAttributeNames: { '#engine': 'engine' },
+            ExpressionAttributeValues: {
+              ':conversation': { cli, sessionId, usageTotals, updatedAt: ts },
+              ':native': NATIVE_ENGINE,
+              ':ts': ts,
+            },
+          },
+        },
+      ]);
+    } catch (error) {
+      const reasons = error?.cause?.CancellationReasons;
+      if (error?.name !== 'ConditionalCheckFailedException' || !Array.isArray(reasons)) throw error;
+      const failed = (index) => reasons[index]?.Code === 'ConditionalCheckFailed';
+      if (!rows.length || !rows.every((_, index) => failed(index))) throw error;
+    }
+    return rows;
+  };
+
   // ── Unit-of-work promotion (docs/v2-parallel.md WP3) ──
   // UNITPLAN is the frozen scheduling snapshot. A plain put: promotion after a
   // rewind of units-generation legitimately replaces the snapshot (UNIT rows
@@ -4611,6 +4743,7 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     patchExecutionConfig,
     recordNativeWorkspace,
     recordNativeInstall,
+    recordNativeConversation,
     putUnitPlan,
     getUnitPlan,
     getUnit,
@@ -4649,5 +4782,11 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
   };
 };
 
-export { createProcessStore, isTransactionConflict, GIT_OBJECT_ID, NATIVE_INSTALL_LIMITS };
+export {
+  createProcessStore,
+  isTransactionConflict,
+  GIT_OBJECT_ID,
+  NATIVE_INSTALL_LIMITS,
+  NATIVE_CONVERSATION_LIMITS,
+};
 export default { createProcessStore };
