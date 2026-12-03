@@ -4141,6 +4141,83 @@ describe('POST /recompose — in-flight reshape', () => {
       expect(orchestratorInvokes()).toHaveLength(0);
     });
 
+    it('denies before the frozen-state check, without naming the stage that ran', async () => {
+      // analyze ran and is decided by the product owner: dropping it is a
+      // frozen violation, but the business analyst gets the 403 first.
+      const { member, projectId } = await seedFenced();
+      const intent = await seedRun(member, projectId, {
+        rows: [
+          { stageInstanceId: 'si-analyze', stageId: 'analyze', state: 'SUCCEEDED' },
+          { stageInstanceId: 'si-optional', stageId: 'optional', state: 'WAITING_FOR_HUMAN' },
+        ],
+        metaOver: { currentStage: 'optional', stageSkipping: 'enabled' },
+      });
+      const res = await recomposeReq(member, projectId, intent.id, {
+        composedGrid: { ...allExecute, analyze: 'SKIP' },
+      });
+      expectStageDenied(res);
+      expect(res.body).not.toMatch(/analyze/);
+      expect(orchestratorInvokes()).toHaveLength(0);
+    });
+
+    it('denies a grid with a stage outside the workflow before the plan errors', async () => {
+      const { member, projectId } = await seedFenced();
+      const intent = await seedRun(member, projectId, {
+        rows: [
+          { stageInstanceId: 'si-analyze', stageId: 'analyze', state: 'SUCCEEDED' },
+          { stageInstanceId: 'si-optional', stageId: 'optional', state: 'WAITING_FOR_HUMAN' },
+        ],
+        metaOver: { currentStage: 'optional' },
+      });
+      const res = await recomposeReq(member, projectId, intent.id, {
+        composedGrid: { ...allExecute, ghost: 'EXECUTE' },
+      });
+      expectStageDenied(res);
+      expect(res.body).not.toMatch(/ghost/);
+    });
+
+    it('lets a member who decides the first stage retry a run that failed before any stage started', async () => {
+      const { owner, projectId } = await seedFenced();
+      const decider = randomUUID();
+      await seedMembership(projectId, decider, 'member');
+      await membershipStore.changeLocalRoles({
+        spaceId: projectId,
+        userId: decider,
+        actorId: owner,
+        localRoles: ['product-owner', 'business-analyst'],
+      });
+      const intent = await seedRun(decider, projectId, {
+        status: 'FAILED',
+        metaOver: { currentStage: undefined },
+      });
+      const res = await recomposeReq(decider, projectId, intent.id, { composedGrid: allExecute });
+      expect(res.statusCode).toBe(202);
+    });
+
+    it('still reports the frozen state to a member who decides every stage', async () => {
+      const { owner, projectId } = await seedFenced();
+      const decider = randomUUID();
+      await seedMembership(projectId, decider, 'member');
+      await membershipStore.changeLocalRoles({
+        spaceId: projectId,
+        userId: decider,
+        actorId: owner,
+        localRoles: ['product-owner', 'business-analyst'],
+      });
+      const intent = await seedRun(decider, projectId, {
+        rows: [
+          { stageInstanceId: 'si-analyze', stageId: 'analyze', state: 'SUCCEEDED' },
+          { stageInstanceId: 'si-optional', stageId: 'optional', state: 'WAITING_FOR_HUMAN' },
+        ],
+        metaOver: { currentStage: 'optional', stageSkipping: 'enabled' },
+      });
+      const res = await recomposeReq(decider, projectId, intent.id, {
+        composedGrid: { ...allExecute, analyze: 'SKIP' },
+      });
+      expect(res.statusCode).toBe(409);
+      expect(JSON.parse(res.body).violations.join(' ')).toMatch(/analyze/);
+    });
+
     it('still refuses a member who decides every stage when the grid drops a required one', async () => {
       const { owner, projectId } = await seedFenced();
       const decider = randomUUID();
