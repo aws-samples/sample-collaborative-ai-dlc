@@ -1239,6 +1239,7 @@ Added by D119 on 2026-12-03. Built on 2026-12-03.
   - **Against DynamoDB itself** the two actions store, keep and remove as the tests in memory say. So the 503 did not come from what is written to the table.
   - **The reason of a 503 is in the log of the projects Lambda.** A failed invocation was logged there already. An answer of the service without a result was logged by the source-control Lambda only; the projects Lambda now logs its code as well.
   - **A deployment that applied the first build with engine data on** has the alias under its former address. A `moved` block takes it to the new one, so that the apply does not create the alias while the old one is still there.
+  - **Second try,** by the plan owner on the same day: the save made the connection. Step 5 of the testing steps returned the one item it expects, an active connection with the plan owner's identity. A connection is written through the alias only, so in dev the projects Lambda now reaches it, its grant holds, GitHub answered the check for reading, and the table took the item. Whether dev was without the alias at the first try was not reported. That cause fits what happened and is not confirmed.
 - **Note from PR 8, kept:** a commit whose package is in the cache of the space is installed without a connection (D120). A connection that is removed or no longer valid therefore stops a first install and every install by a tag or a branch, and not one by a commit the space has fetched before.
 - **Known limits:** where the connections and the stored setting can differ (T58), what does not make a connection invalid and the check for GitLab (T59), the providers the card offers (T30), and two spellings of one repository in the plugin list (D67). The connection of a repository is kept under its canonical form, so two spellings share one.
 
@@ -1255,12 +1256,12 @@ Acceptance criteria:
 - [x] A methodology request at the broker reads no binding of a repository of the space, and a request of an execution reads no connection. Added by PR 8b (D133).
 - [x] Platform intents and the bindings of the space's repositories are unchanged. The tests of the source-control Lambda, of the bindings and of the broker's other requests pass unmodified. One thing changed for every space: a save that is refused for one field writes none of its fields.
 - [x] A save that is refused for another field of the same request makes and changes no connection. Added by PR 8b, from the review.
-- [ ] Dev check of the card: the steps at the end of this section. Left to the plan owner.
+- [ ] Dev check of the card: the steps at the end of this section. Left to the plan owner. The output of step 5 came back on 2026-12-03 and is as expected. What steps 3, 4 and 6 to 8 showed, and the screenshots, are open.
 - [ ] A native intent whose setting names a private repository that is not attached to the space installs from it. Dev check, once PR 11 is there.
 
 Verify: `npx vitest run --project=shared --project=source-control --project=projects --project=credential-broker`, `npm --prefix frontend test`, `npm --prefix frontend run build`, `npm run test:release`, and the Terraform checks of `AGENTS.md`.
 
-Testing steps for the dev check, which is the check left to the plan owner (D73). Run them from the repository root, in a shell with AWS credentials for dev. The session that built this PR has no access to dev and no browser, so none of the steps ran. They need a GitHub repository that is private, that you can read, and that is not attached to the space.
+Testing steps for the dev check, which is the check left to the plan owner (D73). Run them from the repository root, in a shell with AWS credentials for dev. The session that built this PR has no access to dev and no browser, so the plan owner runs them. On 2026-12-03 the plan owner sent the output of step 5, which is what the step expects; the results of the other steps are open. The steps need a GitHub repository that is private, that you can read, and that is not attached to the space.
 
 1. **Deploy** the branch.
 
