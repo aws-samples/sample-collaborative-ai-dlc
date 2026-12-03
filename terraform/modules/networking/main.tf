@@ -38,16 +38,27 @@ locals {
       if route.cidr_block == "0.0.0.0/0" && route.nat_gateway_id != null && route.nat_gateway_id != ""
     ]
   ])))
-  # Only available NAT gateways with a public IP give a static egress address;
-  # a private NAT gateway has none.
-  existing_public_nat_gateway_ids = [
+  # The static egress addresses of the available NAT gateways: a zonal
+  # gateway's primary and secondary Elastic IPs, or a regional gateway's
+  # addresses. A private NAT gateway has none.
+  existing_available_nat_gateway_ids = [
     for id in local.existing_nat_gateway_ids : id
-    if data.aws_nat_gateway.existing[id].state == "available" && data.aws_nat_gateway.existing[id].public_ip != null && data.aws_nat_gateway.existing[id].public_ip != ""
+    if data.aws_nat_gateway.existing[id].state == "available"
   ]
+  existing_nat_secondary_allocation_ids = toset(flatten([
+    for id in local.existing_available_nat_gateway_ids : coalesce(data.aws_nat_gateway.existing[id].secondary_allocation_ids, [])
+  ]))
   nat_gateway_ids = local.create_vpc ? aws_nat_gateway.main[*].id : local.existing_nat_gateway_ids
-  nat_public_ips = local.create_vpc ? aws_eip.nat[*].public_ip : [
-    for id in local.existing_public_nat_gateway_ids : data.aws_nat_gateway.existing[id].public_ip
-  ]
+  nat_public_ips = local.create_vpc ? aws_eip.nat[*].public_ip : sort(distinct([
+    for ip in flatten([
+      [for id in local.existing_available_nat_gateway_ids : concat(
+        [data.aws_nat_gateway.existing[id].public_ip],
+        [for address in coalesce(data.aws_nat_gateway.existing[id].regional_nat_gateway_address, []) : address.public_ip],
+      )],
+      # A NAT gateway names its secondary Elastic IPs only by allocation ID.
+      [for allocation_id in local.existing_nat_secondary_allocation_ids : data.aws_eip.existing_nat_secondary[allocation_id].public_ip],
+    ]) : ip if ip != null && ip != ""
+  ]))
 }
 
 # Existing VPC (existing_vpc_id set)
@@ -83,6 +94,12 @@ data "aws_route_table" "existing_private" {
 
 data "aws_nat_gateway" "existing" {
   for_each = toset(local.existing_nat_gateway_ids)
+
+  id = each.value
+}
+
+data "aws_eip" "existing_nat_secondary" {
+  for_each = local.existing_nat_secondary_allocation_ids
 
   id = each.value
 }

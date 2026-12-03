@@ -980,7 +980,7 @@ Planning fails if any of the subnets is not in `existing_vpc_id`, or if together
 
 The subnets can be in the VPC's primary IPv4 CIDR or any associated secondary one: Neptune's security group admits all of the VPC's associated CIDRs.
 
-The deployment summary's NAT addresses (`nat_egress_public_ips`) are the public IPs of the NAT gateways that the given private subnets' default routes (`0.0.0.0/0`) point to, not of every NAT gateway in the VPC, and a private NAT gateway contributes none. When the default route is not a NAT gateway in this VPC, for example a Transit Gateway to a central egress VPC, `nat_egress_public_ips` is empty and the allowlists must use the egress VPC's addresses instead. With `vpc_block_public_access_exclusion = true`, exclusions are created for the given private subnets only; exclusions for the subnets holding the VPC's NAT gateways are the VPC owner's to manage.
+The deployment summary's NAT addresses (`nat_egress_public_ips`) are the public IPs of the NAT gateways that the given private subnets' default routes (`0.0.0.0/0`) point to, not of every NAT gateway in the VPC: each gateway's primary and secondary Elastic IPs, or a regional NAT gateway's addresses. A private NAT gateway contributes none. When the default route is not a NAT gateway in this VPC, for example a Transit Gateway to a central egress VPC, `nat_egress_public_ips` is empty and the allowlists must use the egress VPC's addresses instead. With `vpc_block_public_access_exclusion = true`, exclusions are created for the given private subnets only; exclusions for the subnets holding the VPC's NAT gateways are the VPC owner's to manage.
 
 `enable_vpc_flow_logs` creates no flow log on an existing VPC; capturing its traffic is left to the VPC's owner.
 

@@ -322,6 +322,67 @@ run "networking_existing_vpc_private_nat_gateway_has_no_address" {
   }
 }
 
+# A public NAT gateway uses its secondary Elastic IPs as source addresses too.
+run "networking_existing_vpc_nat_secondary_addresses" {
+  command = plan
+
+  module {
+    source = "./modules/networking"
+  }
+
+  variables {
+    existing_vpc_id             = "vpc-0e0e0e0e0e0e0e0e0"
+    existing_private_subnet_ids = ["subnet-0a0a0a0a0a0a0a0a0", "subnet-0b0b0b0b0b0b0b0b0"]
+  }
+
+  override_data {
+    target = data.aws_nat_gateway.existing["nat-01010101010101010"]
+    values = { public_ip = "203.0.113.10", state = "available", secondary_allocation_ids = ["eipalloc-0a0a0a0a0a0a0a0a0"] }
+  }
+
+  override_data {
+    target = data.aws_eip.existing_nat_secondary["eipalloc-0a0a0a0a0a0a0a0a0"]
+    values = { public_ip = "203.0.113.20" }
+  }
+
+  assert {
+    condition     = output.nat_public_ips == tolist(["203.0.113.10", "203.0.113.20"])
+    error_message = "nat_public_ips must list a NAT gateway's secondary Elastic IPs as well as its primary one."
+  }
+}
+
+# A regional NAT gateway keeps its addresses in regional_nat_gateway_address.
+run "networking_existing_vpc_regional_nat_gateway_addresses" {
+  command = plan
+
+  module {
+    source = "./modules/networking"
+  }
+
+  variables {
+    existing_vpc_id             = "vpc-0e0e0e0e0e0e0e0e0"
+    existing_private_subnet_ids = ["subnet-0a0a0a0a0a0a0a0a0", "subnet-0b0b0b0b0b0b0b0b0"]
+  }
+
+  override_data {
+    target = data.aws_nat_gateway.existing["nat-01010101010101010"]
+    values = {
+      availability_mode = "regional"
+      public_ip         = ""
+      state             = "available"
+      regional_nat_gateway_address = [
+        { allocation_id = "eipalloc-0b0b0b0b0b0b0b0b0", public_ip = "203.0.113.31", status = "succeeded" },
+        { allocation_id = "eipalloc-0c0c0c0c0c0c0c0c0", public_ip = "203.0.113.30", status = "succeeded" },
+      ]
+    }
+  }
+
+  assert {
+    condition     = output.nat_public_ips == tolist(["203.0.113.30", "203.0.113.31"])
+    error_message = "nat_public_ips must list a regional NAT gateway's addresses."
+  }
+}
+
 run "networking_existing_vpc_secondary_cidrs" {
   command = plan
 

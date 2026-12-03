@@ -43,7 +43,7 @@ output "nat_gateway_ids" {
 }
 
 output "nat_public_ips" {
-  description = "Static public IPv4 addresses used for private-subnet egress"
+  description = "Static public IPv4 addresses used for private-subnet egress; with existing_vpc_id, every address of the NAT gateways on the given private subnets' default routes"
   value       = local.nat_public_ips
 }
 
