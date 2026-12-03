@@ -1,4 +1,8 @@
 import { spawn } from 'node:child_process';
+import { Logger } from '@aws-lambda-powertools/logger';
+import { launchFailed, scopedCommand } from './sandbox/workspace-scope.js';
+
+const logger = new Logger({ persistentKeys: { component: 'agentcore', module: 'git-runner' } });
 
 // AgentCore-owned Git commands must never execute hooks from a checked-out
 // repository. Apply the override per invocation so repository and global Git
@@ -58,14 +62,22 @@ export const runGitCommand = markHooksDisabled(
       };
 
       let child;
+      let launched;
       try {
-        child = spawnFn(command, [...HOOKS_DISABLED_ARGS, ...args], {
+        // Git runs what a checkout's configuration names (a file system
+        // monitor, filters, a credential helper), so it gets the workspace
+        // scope like every other child.
+        const [file, fileArgs] = scopedCommand(command, [...HOOKS_DISABLED_ARGS, ...args]);
+        launched = file;
+        child = spawnFn(file, fileArgs, {
           cwd,
           shell: false,
           env: sanitizedGitEnv(env, inheritEnv),
           stdio: captureOutput ? ['ignore', 'pipe', 'pipe'] : ['ignore', 'inherit', 'inherit'],
         });
-      } catch {
+      } catch (error) {
+        // Arguments can hold a URL; the code says enough.
+        logger.error('git was not started', { code: error?.code ?? null });
         settle(null);
         return;
       }
@@ -77,6 +89,10 @@ export const runGitCommand = markHooksDisabled(
         stderr += chunk.toString();
       });
       child.on('error', () => settle(null));
-      child.on('close', (exitCode) => settle(exitCode));
+      // Callers read Git's exit codes as answers, so a launch that failed in
+      // the scope's wrapper must not look like one.
+      child.on('close', (exitCode) =>
+        settle(launchFailed(launched, exitCode, stderr) ? null : exitCode),
+      );
     }),
 );
