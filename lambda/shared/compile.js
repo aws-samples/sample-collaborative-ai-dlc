@@ -13,6 +13,8 @@
 // consumes, requires, blocksOn, sensors, reviewer, humanValidation), keyed by
 // stageId.
 
+import { stageSkipBlockReason } from './stage-skip.js';
+
 const UNIT_FOR_EACH = 'unit-of-work';
 
 // ── Scope grid ──
@@ -104,6 +106,9 @@ const compileStageGraph = (placements, stagesById, artifactsById = null) => {
       order: p.order ?? 0,
       forEach,
       execution: stage?.execution ?? null,
+      // Why the stage may not be skipped mid-run (null = skippable), so a
+      // client applies the server's rule instead of restating it.
+      skipBlockReason: stageSkipBlockReason(stage),
       branch:
         forEach == null
           ? null

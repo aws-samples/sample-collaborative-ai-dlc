@@ -191,18 +191,16 @@ export function RecomposePanel({
   }, [intent.scope, intent.composedGrid, compiled, frozen]);
 
   // With stage skipping off for this run, POST /recompose refuses a grid that
-  // drops a required stage. Mirrors stageSkipBlockReason in
-  // lambda/shared/stage-skip.js (anything not CONDITIONAL; initialization is
-  // locked above by phase), and the backend stays the authority. Lock the
-  // required stages the run executes; a required stage outside the run stays
-  // free to add.
+  // drops a required stage: a node whose compiled skipBlockReason is set (the
+  // server's stageSkipBlockReason). Lock the required stages the run
+  // executes; a required stage outside the run stays free to add.
   const skippingDisabled = intent.stageSkipping !== 'enabled';
   const requiredStageIds = useMemo(
     () =>
       new Set(
         skippingDisabled
           ? orderedNodes
-              .filter((n) => n.execution !== 'CONDITIONAL' && baseline[n.stageId] === 'EXECUTE')
+              .filter((n) => n.skipBlockReason != null && baseline[n.stageId] === 'EXECUTE')
               .map((n) => n.stageId)
           : [],
       ),

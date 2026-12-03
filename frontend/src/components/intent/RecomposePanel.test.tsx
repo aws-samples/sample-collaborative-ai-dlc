@@ -79,11 +79,32 @@ describe('RecomposePanel', () => {
       autonomy: { perStage: {}, rollup: { selfHalting: 0, mixed: 0, humanGated: 0, total: 0 } },
       graph: {
         nodes: [
-          { stageId: 'init', phasePath: '01', order: 0 },
-          { stageId: 'ideation', phasePath: '02', order: 1 },
-          { stageId: 'analyze', phasePath: '03', order: 2 },
-          { stageId: 'optional', phasePath: '03', order: 3, execution: 'CONDITIONAL' },
-          { stageId: 'build', phasePath: '04', order: 4 },
+          { stageId: 'init', phasePath: '01', order: 0, skipBlockReason: 'initialization' },
+          {
+            stageId: 'ideation',
+            phasePath: '02',
+            order: 1,
+            skipBlockReason: 'execution is ALWAYS — only CONDITIONAL stages are skippable',
+          },
+          {
+            stageId: 'analyze',
+            phasePath: '03',
+            order: 2,
+            skipBlockReason: 'execution is ALWAYS — only CONDITIONAL stages are skippable',
+          },
+          {
+            stageId: 'optional',
+            phasePath: '03',
+            order: 3,
+            execution: 'CONDITIONAL',
+            skipBlockReason: null,
+          },
+          {
+            stageId: 'build',
+            phasePath: '04',
+            order: 4,
+            skipBlockReason: 'execution is ALWAYS — only CONDITIONAL stages are skippable',
+          },
         ],
         edges: [],
         cycles: [],
@@ -371,6 +392,24 @@ describe('RecomposePanel', () => {
           scope: 'feature-recomposed',
         }),
       );
+    });
+
+    it('follows the compiled skipBlockReason, not its own reading of execution', async () => {
+      // The server says build may be skipped (no reason), though the node
+      // carries no execution value: the panel must not lock it.
+      const base = await compiled.getMockImplementation()!();
+      compiled.mockResolvedValue({
+        ...base,
+        graph: {
+          ...base.graph,
+          nodes: base.graph.nodes.map((n: { stageId: string }) =>
+            n.stageId === 'build' ? { ...n, skipBlockReason: null } : n,
+          ),
+        },
+      });
+      renderPanel({ intent: disabledIntent, stageRows: [stageRow('analyze', 'SUCCEEDED')] });
+      await screen.findByTestId('stage-grid-editor');
+      expect(screen.getByTestId('grid-stage-build').querySelector('input')!.disabled).toBe(false);
     });
 
     it('treats an intent without the setting as off', async () => {
