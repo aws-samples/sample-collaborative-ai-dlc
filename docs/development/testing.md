@@ -6,6 +6,22 @@ separate from the managed installation documentation.
 For collaboration transport, DynamoDB ownership transactions, and deployed
 workload measurements, see [Yjs operations](yjs-operations.md#reproducible-validation).
 
+## AWS SDK application identity
+
+Terraform sets `AWS_SDK_UA_APP_ID` to `Collaborative_AI-DLC-<release version>` and
+`POWERTOOLS_SDK_UA_APP_ID_DISABLED=true` in the Lambda, AgentCore, and Yjs
+environments. Powertools 2.37.0 or later reads the opt-out at import time and
+preserves the application ID within the AWS SDK's 50-character limit. Deploy the
+updated Lambda packages and runtime images together with this configuration;
+older Powertools versions ignore the opt-out. Existing pinned managed runtime
+revisions retain their captured configuration until replaced.
+
+After `npm ci` and `npm --prefix lambda/yjs-server ci`, run
+`npx vitest run --project=shared lambda/shared/test/sdk-user-agent.test.js`.
+The test imports the installed Logger in fresh processes for both dependency
+trees and inspects real SDK headers and warnings through an in-memory request
+handler; it sends no requests to AWS. The root test runner still requires Docker.
+
 ## Managed build environment deployed-stack test
 
 Use a disposable AWS account or logical environment for this test. Managed

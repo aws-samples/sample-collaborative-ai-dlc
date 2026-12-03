@@ -89,12 +89,9 @@ locals {
   dns_suffix              = data.aws_partition.current.dns_suffix
   powertools_service_name = "collaborative-aidlc"
 
-  # Use the existing application release version as the SDK application ID.
-  # Powertools appends ~43 chars to AWS_SDK_UA_APP_ID at import unless the value
-  # already contains "/PTEnv/", which would exceed the SDK's 50-char limit and
-  # log a warning on every SDK call. Remove the suffix once Powertools leaves room.
-  # See https://github.com/aws-powertools/powertools-lambda-typescript/issues/5815
-  aws_sdk_ua_app_id = "Collaborative_AI-DLC-${jsondecode(file("${path.module}/../package.json")).version}/PTEnv/"
+  # Runtime environments set POWERTOOLS_SDK_UA_APP_ID_DISABLED=true so Powertools
+  # preserves this application ID within the AWS SDK's 50-character limit.
+  aws_sdk_ua_app_id = "Collaborative_AI-DLC-${jsondecode(file("${path.module}/../package.json")).version}"
 
   # Bedrock inference may live outside the deployment region (regional API keys
   # or model access). The runtime CLIs and the model picker share this value.
