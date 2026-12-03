@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   commonConversationLanguages,
   conversationLanguageLabel,
@@ -37,15 +37,15 @@ describe('commonConversationLanguages', () => {
     expect(commonConversationLanguages()).toContainEqual({ tag: 'ko', label: 'Korean — 한국어' });
   });
 
-  it('keeps the variants of a language together, with the variant in the native name', () => {
+  it('keeps the variants of a language together and names the variant in both parts', () => {
     const languages = commonConversationLanguages();
     const labelOf = (tag: string) => languages.find((l) => l.tag === tag)?.label;
-    expect(labelOf('pt-BR')).toBe('Portuguese — português (Brasil)');
-    expect(labelOf('pt-PT')).toBe('Portuguese — português (Portugal)');
+    expect(labelOf('pt-BR')).toBe('Portuguese (Brazil) — português (Brasil)');
+    expect(labelOf('pt-PT')).toBe('Portuguese (Portugal) — português (Portugal)');
     expect(labelOf('es')).toBe('Spanish — español');
-    expect(labelOf('es-419')).toMatch(/^Spanish — español \(/);
-    expect(labelOf('zh-Hans')).toMatch(/^Chinese — /);
-    expect(labelOf('zh-Hant')).toMatch(/^Chinese — /);
+    expect(labelOf('es-419')).toMatch(/^Spanish \(Latin America\) — español \(/);
+    expect(labelOf('zh-Hans')).toMatch(/^Chinese \(Simplified\) — /);
+    expect(labelOf('zh-Hant')).toMatch(/^Chinese \(Traditional\) — /);
     const labels = languages.map((l) => l.label);
     const index = (tag: string) => labels.indexOf(labelOf(tag)!);
     expect(Math.abs(index('pt-BR') - index('pt-PT'))).toBe(1);
@@ -63,7 +63,7 @@ describe('conversationLanguageLabel', () => {
         englishName: 'Brazilian Portuguese',
         nativeName: 'português (Brasil)',
       }),
-    ).toBe('Portuguese — português (Brasil)');
+    ).toBe('Portuguese (Brazil) — português (Brasil)');
     expect(
       conversationLanguageLabel({ tag: 'ca', englishName: 'Catalan', nativeName: 'català' }),
     ).toBe('Catalan — català');
@@ -81,8 +81,7 @@ describe('conversationLanguageLabel', () => {
 describe('without Intl.DisplayNames languageDisplay support', () => {
   const Real = Intl.DisplayNames;
   afterEach(() => vi.restoreAllMocks());
-
-  it('still groups the variants under the language and never throws', () => {
+  beforeEach(() => {
     // An older runtime ignores the option and names variants by dialect.
     vi.spyOn(Intl, 'DisplayNames').mockImplementation(function (
       locales?: string | string[],
@@ -91,9 +90,19 @@ describe('without Intl.DisplayNames languageDisplay support', () => {
       const { languageDisplay: _ignored, ...rest } = options ?? ({} as Intl.DisplayNamesOptions);
       return new Real(locales, rest as Intl.DisplayNamesOptions);
     } as unknown as typeof Intl.DisplayNames);
+  });
+
+  it('still groups the variants under the language and never throws', () => {
     const labels = commonConversationLanguages().map((l) => l.label);
     expect(labels.filter((l) => l.startsWith('Portuguese — '))).toHaveLength(2);
     expect(labels.filter((l) => l.startsWith('Spanish'))).toHaveLength(2);
     expect(labels.filter((l) => l.startsWith('Chinese — '))).toHaveLength(2);
+  });
+
+  it('still tells the Portuguese variants apart', () => {
+    const languages = commonConversationLanguages();
+    const labelOf = (tag: string) => languages.find((l) => l.tag === tag)?.label;
+    expect(labelOf('pt-BR')).toBe('Portuguese — português (Brasil)');
+    expect(labelOf('pt-PT')).toBe('Portuguese — português europeu');
   });
 });
