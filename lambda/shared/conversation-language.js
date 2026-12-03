@@ -38,10 +38,12 @@ const invalid = (message) => ({
   error: { code: 'conversation_language_invalid', message },
 });
 
-const displayName = (ofTag, inLocale) => {
+const displayName = (ofTag, inLocale, languageDisplay = 'dialect') => {
   try {
     return (
-      new Intl.DisplayNames([inLocale], { type: 'language', fallback: 'none' }).of(ofTag) ?? null
+      new Intl.DisplayNames([inLocale], { type: 'language', fallback: 'none', languageDisplay }).of(
+        ofTag,
+      ) ?? null
     );
   } catch {
     return null;
@@ -107,6 +109,16 @@ export const conversationLanguageLabel = (language) => {
     : language.englishName;
 };
 
+// `Portuguese (Brazil) — português (Brasil)`: the label the output-language
+// picker shows (frontend/src/lib/conversationLanguage.ts), so the timeline
+// names a change the way the member chose it. The prompt keeps
+// `conversationLanguageLabel`, built from the names stored at write time.
+const pickerLanguageLabel = (language) => {
+  const english = displayName(language.tag, 'en', 'standard') ?? language.englishName;
+  const native = displayName(language.tag, language.tag, 'standard') ?? language.nativeName;
+  return native && native !== english ? `${english} — ${native}` : english;
+};
+
 // Render the conversation-language block stated in every lead and persona
 // prompt. PURE; '' when unset so prompts without the setting are unchanged.
 //
@@ -169,7 +181,7 @@ export const describeConversationLanguageChange = ({ previous = null, next = nul
   // The equality guard above already answered null→null, so a missing `next`
   // here always removes a recorded value.
   if (!next) {
-    return [`Conversation language override removed (was ${conversationLanguageLabel(previous)})`];
+    return [`Conversation language override removed (was "${pickerLanguageLabel(previous)}")`];
   }
-  return [`Conversation language set to ${conversationLanguageLabel(next)} for this intent`];
+  return [`Conversation language set to "${pickerLanguageLabel(next)}" for this intent`];
 };
