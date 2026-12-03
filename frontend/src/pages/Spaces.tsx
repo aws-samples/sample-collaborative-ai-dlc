@@ -639,7 +639,7 @@ export default function Spaces() {
           />
         ) : viewMode === 'grid' ? (
           /* Grid view */
-          <div className="grid items-start gap-4 @min-[37rem]:grid-cols-2 @min-[56rem]:grid-cols-3">
+          <div className="grid gap-4 @min-[37rem]:grid-cols-2 @min-[56rem]:grid-cols-3">
             {filteredProjects.map((project) => {
               const isDeleting = deleting === project.id;
               return (
