@@ -70,13 +70,9 @@ export function intentDetailQuery(projectId: string, intentId: string) {
  * Without a detail (or a workflow) the query is idle.
  */
 export function intentCompiledQuery(detail: IntentDetail | null | undefined) {
-  const {
-    workflowId = '',
-    workflowVersion,
-    methodologyRelease: pin,
-    projectId,
-    id,
-  } = detail?.intent ?? {};
+  const { workflowVersion, methodologyRelease: pin, projectId, id } = detail?.intent ?? {};
+  // A native intent has no workflow (null), so there is nothing to compile.
+  const workflowId = detail?.intent.workflowId ?? '';
   const version = workflowVersion ?? undefined;
   const releaseId = pin?.releaseId;
   const importerRevision = pin?.importerRevision;

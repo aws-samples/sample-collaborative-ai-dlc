@@ -35,6 +35,7 @@ import { Button } from '@/components/ui/button';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { EmptyState, ErrorState } from '@/components/ui/empty-state';
 import { IntentNotFoundState } from '@/components/intent/IntentNotFoundState';
+import { isNativeIntent } from '@/lib/nativeIntent';
 import { Skeleton } from '@/components/ui/skeleton';
 
 // Display-only rewrite of `prompt`: the Overview announces the decision, the
@@ -305,6 +306,10 @@ function IntentOverview() {
   }
 
   const intent = detail.intent;
+  // A native intent has no workflow and, until its stages are synced, no stage
+  // rows: the views of stages are left out, and so are the actions that replay
+  // a workflow or look for a delivery it does not make yet.
+  const native = isNativeIntent(intent);
   const derived = deriveIntentStatus(intent, { lastActivityAt, gates });
   const reshapeBlockedReason = readOnly ? VIEW_ONLY_REASON : reshapeDisabledReason(intent);
   const canReshape = reshapeBlockedReason === undefined;
@@ -334,8 +339,9 @@ function IntentOverview() {
         }
       : undefined,
     startAgain:
-      (intent.status === 'FAILED' && !failedStage) ||
-      (intent.status === 'CREATED' && derived.stalled)
+      !native &&
+      ((intent.status === 'FAILED' && !failedStage) ||
+        (intent.status === 'CREATED' && derived.stalled))
         ? {
             pending: pendingAction === 'restart',
             disabled: readOnly || pendingAction !== null || !mayRecover,
@@ -354,7 +360,7 @@ function IntentOverview() {
           setResumeNotice(await resumeOrExplain(resumeIntent, reload)),
         ),
     },
-    checkDelivery: { onClick: () => navigate(workPath) },
+    checkDelivery: native ? undefined : { onClick: () => navigate(workPath) },
   };
 
   return (
@@ -430,14 +436,16 @@ function IntentOverview() {
           actions={outcomeActions}
         />
 
-        <Card>
-          <CardHeader className="pb-3">
-            <CardTitle className="text-sm">Execution progress</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <IntentStageList />
-          </CardContent>
-        </Card>
+        {!native && (
+          <Card>
+            <CardHeader className="pb-3">
+              <CardTitle className="text-sm">Execution progress</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <IntentStageList />
+            </CardContent>
+          </Card>
+        )}
 
         {detail.metrics.length > 0 && (
           <Card className="w-full">
@@ -450,7 +458,7 @@ function IntentOverview() {
                 metrics={totals}
                 cost={cost}
                 wallTime={wallTime}
-                stagesRun={stagesRun}
+                stagesRun={native ? undefined : stagesRun}
                 stageTokens={stageTokens}
                 incomplete={detail.metrics.some((metric) => metric.incomplete)}
                 compact
