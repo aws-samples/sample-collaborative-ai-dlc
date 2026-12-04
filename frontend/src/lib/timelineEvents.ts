@@ -475,13 +475,49 @@ function describeStageEvent(
   return null;
 }
 
+function describeRecomposedRun(event: IntentActivityEvent, ctx: TimelineContext): TimelineContent {
+  const summary = event.summary ?? '';
+
+  const match =
+    /recomposed the run \((\d+) of (\d+) stages?, scope label "([^"]+)"\)(?: — relaunching at ([\w.-]+))?/.exec(
+      summary,
+    );
+  const who = displayActor(event.actor, ctx);
+  const from = match?.[4] ? ` from ${displayStageName(match[4])}` : '';
+  return {
+    label: `${who ? capitalizeFirst(who) : 'Someone'} reshaped the run${from}`,
+    excerpt: match
+      ? `${match[1]} of ${match[2]} stages · ${humanizeSlug(match[3])} scope`
+      : sanitizedExcerpt(personalized(event, summary, ctx)),
+    category: 'run',
+    runLevel: true,
+  };
+}
+
+function describeRewoundRun(event: IntentActivityEvent): TimelineContent {
+  const summary = event.summary ?? '';
+
+  const from = /from ([\w.-]+)/.exec(summary)?.[1];
+  const stages = /(\d+) stage instance\(s\) reset/.exec(summary)?.[1];
+  const docs = /(\d+) artifact\(s\) superseded/.exec(summary)?.[1];
+  const parts = [
+    stages ? `${stages} stages reset` : null,
+    docs ? `${docs} documents superseded` : null,
+  ].filter(Boolean);
+  return {
+    label: from ? `Run retried from ${displayStageName(from)}` : 'Run retried',
+    excerpt: parts.length ? parts.join(', ') : null,
+    category: 'run',
+    runLevel: true,
+  };
+}
+
 function describeRunEvent(
   event: IntentActivityEvent,
   ctx: TimelineContext,
 ): TimelineContent | null {
   const { type } = event;
   const summary = event.summary ?? '';
-  const actorName = (raw = event.actor) => displayActor(raw, ctx);
   switch (type) {
     case 'v2.execution.failed': {
       const failure = describeFailure(undefined, summary);
@@ -496,29 +532,15 @@ function describeRunEvent(
     case 'v2.execution.succeeded':
       return { label: 'Run completed', category: 'run', runLevel: true };
     case 'v2.execution.cancelled': {
-      const who = actorName();
+      const who = displayActor(event.actor, ctx);
       return {
         label: who ? `Run cancelled by ${who}` : 'Run cancelled',
         category: 'run',
         runLevel: true,
       };
     }
-    case 'v2.execution.recomposed': {
-      const match =
-        /recomposed the run \((\d+) of (\d+) stages?, scope label "([^"]+)"\)(?: — relaunching at ([\w.-]+))?/.exec(
-          summary,
-        );
-      const who = actorName();
-      const from = match?.[4] ? ` from ${displayStageName(match[4])}` : '';
-      return {
-        label: `${who ? capitalizeFirst(who) : 'Someone'} reshaped the run${from}`,
-        excerpt: match
-          ? `${match[1]} of ${match[2]} stages · ${humanizeSlug(match[3])} scope`
-          : sanitizedExcerpt(personalized(event, summary, ctx)),
-        category: 'run',
-        runLevel: true,
-      };
-    }
+    case 'v2.execution.recomposed':
+      return describeRecomposedRun(event, ctx);
     case 'v2.compose.completed': {
       const proposed = summary
         .replace(/^Deterministic keyword match/, 'Keyword match')
@@ -529,21 +551,8 @@ function describeRunEvent(
         category: 'run',
       };
     }
-    case 'v2.execution.rewound': {
-      const from = /from ([\w.-]+)/.exec(summary)?.[1];
-      const stages = /(\d+) stage instance\(s\) reset/.exec(summary)?.[1];
-      const docs = /(\d+) artifact\(s\) superseded/.exec(summary)?.[1];
-      const parts = [
-        stages ? `${stages} stages reset` : null,
-        docs ? `${docs} documents superseded` : null,
-      ].filter(Boolean);
-      return {
-        label: from ? `Run retried from ${displayStageName(from)}` : 'Run retried',
-        excerpt: parts.length ? parts.join(', ') : null,
-        category: 'run',
-        runLevel: true,
-      };
-    }
+    case 'v2.execution.rewound':
+      return describeRewoundRun(event);
   }
   return null;
 }
@@ -571,27 +580,71 @@ function describeQuestionEvent(
   return null;
 }
 
+function describeVerifiedDocument(
+  event: IntentActivityEvent,
+  ctx: TimelineContext,
+): TimelineContent {
+  const summary = event.summary ?? '';
+
+  const candidate = /^.*? verified "(.+)" against the upstream edit$/.exec(summary)?.[1] ?? '';
+  const title = isCleanSummary(candidate) && !candidate.includes('@') ? candidate : 'a document';
+  const who = displayActor(event.actor, ctx);
+  return {
+    label: who
+      ? `${capitalizeFirst(who)} verified ${title}`
+      : `Document verified${title === 'a document' ? '' : `: ${title}`}`,
+    category: 'document',
+  };
+}
+
+function describeStampedDocument(event: IntentActivityEvent): TimelineContent {
+  const summary = event.summary ?? '';
+
+  const match =
+    /^Artifact (.+) written (under recorded authorization|with no recorded authorization)$/.exec(
+      summary,
+    );
+  const candidate = match?.[1] ?? '';
+  const title =
+    isCleanSummary(candidate) && !candidate.includes('@') ? sentenceCaseSlug(candidate) : null;
+  return {
+    label: title ? `Document written: ${title}` : 'Document written',
+    excerpt: match ? capitalizeFirst(match[2]) : null,
+    category: 'document',
+  };
+}
+
+function describeDocumentEdit(
+  event: IntentActivityEvent,
+  ctx: TimelineContext,
+): TimelineContent | null {
+  const summary = event.summary ?? '';
+
+  const match =
+    /^.*? edited "(.+)"(?: — (\d+) downstream artifact\(s\) marked possibly stale)?$/.exec(summary);
+  const who = displayActor(event.actor, ctx);
+  if (match && who) {
+    const stale = match[2] ? Number(match[2]) : 0;
+    return {
+      label: `${capitalizeFirst(who)} edited ${match[1]}`,
+      excerpt: stale ? `${count(stale, 'downstream document')} may be out of date` : null,
+      category: 'document',
+    };
+  }
+
+  return null;
+}
+
 function describeArtifactEvent(
   event: IntentActivityEvent,
   ctx: TimelineContext,
 ): TimelineContent | null {
   const { type } = event;
   const summary = event.summary ?? '';
-  const actorName = (raw = event.actor) => displayActor(raw, ctx);
+
   if (type === 'v2.artifact.edited') {
-    const match =
-      /^.*? edited "(.+)"(?: — (\d+) downstream artifact\(s\) marked possibly stale)?$/.exec(
-        summary,
-      );
-    const who = actorName();
-    if (match && who) {
-      const stale = match[2] ? Number(match[2]) : 0;
-      return {
-        label: `${capitalizeFirst(who)} edited ${match[1]}`,
-        excerpt: stale ? `${count(stale, 'downstream document')} may be out of date` : null,
-        category: 'document',
-      };
-    }
+    const edit = describeDocumentEdit(event, ctx);
+    if (edit) return edit;
   }
   switch (type) {
     case 'v2.artifact.created': {
@@ -602,32 +655,10 @@ function describeArtifactEvent(
         groupKey: 'documents-created',
       };
     }
-    case 'v2.artifact.verified': {
-      const candidate = /^.*? verified "(.+)" against the upstream edit$/.exec(summary)?.[1] ?? '';
-      const title =
-        isCleanSummary(candidate) && !candidate.includes('@') ? candidate : 'a document';
-      const who = actorName();
-      return {
-        label: who
-          ? `${capitalizeFirst(who)} verified ${title}`
-          : `Document verified${title === 'a document' ? '' : `: ${title}`}`,
-        category: 'document',
-      };
-    }
-    case 'v2.artifact.stamped': {
-      const match =
-        /^Artifact (.+) written (under recorded authorization|with no recorded authorization)$/.exec(
-          summary,
-        );
-      const candidate = match?.[1] ?? '';
-      const title =
-        isCleanSummary(candidate) && !candidate.includes('@') ? sentenceCaseSlug(candidate) : null;
-      return {
-        label: title ? `Document written: ${title}` : 'Document written',
-        excerpt: match ? capitalizeFirst(match[2]) : null,
-        category: 'document',
-      };
-    }
+    case 'v2.artifact.verified':
+      return describeVerifiedDocument(event, ctx);
+    case 'v2.artifact.stamped':
+      return describeStampedDocument(event);
     case 'v2.artifact.edited':
     case 'v2.artifact.updated':
     case 'v2.artifact.repaired': {
@@ -649,13 +680,9 @@ function describeArtifactEvent(
   return null;
 }
 
-function describeReviewEvent(
-  event: IntentActivityEvent,
-  ctx: TimelineContext,
-): TimelineContent | null {
+function describeSensorEvent(event: IntentActivityEvent): TimelineContent | null {
   const { type } = event;
   const summary = event.summary ?? '';
-  const actorName = (raw = event.actor) => displayActor(raw, ctx);
   switch (type) {
     case 'v2.sensor.flagged': {
       const match = /^Sensor ([\w.-]+) \((\w+)\)/.exec(summary);
@@ -679,8 +706,19 @@ function describeReviewEvent(
         excerpt: boundedExcerpt(summary) || null,
         category: 'review',
       };
+  }
+  return null;
+}
+
+function describeReviewEvent(
+  event: IntentActivityEvent,
+  ctx: TimelineContext,
+): TimelineContent | null {
+  const { type } = event;
+  const summary = event.summary ?? '';
+  switch (type) {
     case 'v2.review.running': {
-      const who = actorName();
+      const who = displayActor(event.actor, ctx);
       return {
         label:
           who === 'you' ? 'You are reviewing' : who ? `${who} is reviewing` : 'Review in progress',
@@ -692,15 +730,13 @@ function describeReviewEvent(
     case 'v2.review.not_ready':
     case 'v2.review.inconclusive':
     case 'v2.review.failed': {
-      const who = actorName() ?? 'Reviewer';
-      const outcome =
-        type === 'v2.review.ready'
-          ? 'ready'
-          : type === 'v2.review.not_ready'
-            ? 'changes needed'
-            : type === 'v2.review.inconclusive'
-              ? 'inconclusive'
-              : 'failed';
+      const who = displayActor(event.actor, ctx) ?? 'Reviewer';
+      const outcome = {
+        'v2.review.ready': 'ready',
+        'v2.review.not_ready': 'changes needed',
+        'v2.review.inconclusive': 'inconclusive',
+        'v2.review.failed': 'failed',
+      }[type];
       return {
         label: `${who === 'you' ? 'Your' : who} review: ${outcome}`,
         category: type === 'v2.review.failed' ? 'error' : 'review',
@@ -728,13 +764,52 @@ function describeReviewEvent(
     }
   }
   if (type.startsWith('v2.persona.')) {
-    const who = actorName();
+    const who = displayActor(event.actor, ctx);
     const role = `${PERSONA_LABELS[type] ?? 'Persona session'}${dissentRoundSuffix(event)}`;
     return {
       label: who ? `${role} — ${who}` : role,
       excerpt: boundedExcerpt(summary) || null,
       category: type === 'v2.persona.question_withdrawn' ? 'question' : 'review',
     };
+  }
+  return null;
+}
+
+function describeConflictEvent(
+  event: IntentActivityEvent,
+  ctx: TimelineContext,
+): TimelineContent | null {
+  const { type } = event;
+
+  switch (type) {
+    case 'v2.unit.conflict':
+      return {
+        label: event.unitSlug
+          ? `Unit ${unitName(ctx, event.unitSlug)} has merge conflicts`
+          : 'Unit has merge conflicts',
+        category: 'delivery',
+      };
+    case 'v2.conflict.resolving':
+      return {
+        label: event.unitSlug
+          ? `Resolving conflicts for unit ${unitName(ctx, event.unitSlug)}`
+          : 'Resolving conflicts',
+        category: 'delivery',
+      };
+    case 'v2.conflict.resolved':
+      return {
+        label: event.unitSlug
+          ? `Conflicts resolved for unit ${unitName(ctx, event.unitSlug)}`
+          : 'Conflicts resolved',
+        category: 'delivery',
+      };
+    case 'v2.conflict.unresolved':
+      return {
+        label: event.unitSlug
+          ? `Conflicts unresolved for unit ${unitName(ctx, event.unitSlug)}`
+          : 'Conflicts unresolved',
+        category: 'error',
+      };
   }
   return null;
 }
@@ -773,34 +848,7 @@ function describeDeliveryEvent(
         category: 'error',
       };
     }
-    case 'v2.unit.conflict':
-      return {
-        label: event.unitSlug
-          ? `Unit ${unitName(ctx, event.unitSlug)} has merge conflicts`
-          : 'Unit has merge conflicts',
-        category: 'delivery',
-      };
-    case 'v2.conflict.resolving':
-      return {
-        label: event.unitSlug
-          ? `Resolving conflicts for unit ${unitName(ctx, event.unitSlug)}`
-          : 'Resolving conflicts',
-        category: 'delivery',
-      };
-    case 'v2.conflict.resolved':
-      return {
-        label: event.unitSlug
-          ? `Conflicts resolved for unit ${unitName(ctx, event.unitSlug)}`
-          : 'Conflicts resolved',
-        category: 'delivery',
-      };
-    case 'v2.conflict.unresolved':
-      return {
-        label: event.unitSlug
-          ? `Conflicts unresolved for unit ${unitName(ctx, event.unitSlug)}`
-          : 'Conflicts unresolved',
-        category: 'error',
-      };
+
     case 'v2.tracker.closed':
     case 'v2.tracker.commented':
     case 'v2.tracker.merged_commented':
@@ -849,7 +897,7 @@ function describePullRequestEvent(event: IntentActivityEvent): TimelineContent |
   return null;
 }
 
-function describeUnitEvent(
+function describeUnitLifecycleEvent(
   event: IntentActivityEvent,
   ctx: TimelineContext,
 ): TimelineContent | null {
@@ -885,6 +933,17 @@ function describeUnitEvent(
         excerpt: sanitizedExcerpt(summary),
         category: 'delivery',
       };
+  }
+  return null;
+}
+
+function describeUnitPlanEvent(
+  event: IntentActivityEvent,
+  ctx: TimelineContext,
+): TimelineContent | null {
+  const { type } = event;
+  const summary = event.summary ?? '';
+  switch (type) {
     case 'v2.units.fanout_approved': {
       const section = /section (\d+)/.exec(summary)?.[1];
       return {
@@ -1001,10 +1060,13 @@ function describeCore(
     describeRunEvent(event, ctx) ??
     describeQuestionEvent(event, ctx) ??
     describeArtifactEvent(event, ctx) ??
+    describeSensorEvent(event) ??
     describeReviewEvent(event, ctx) ??
+    describeConflictEvent(event, ctx) ??
     describeDeliveryEvent(event, ctx) ??
     describePullRequestEvent(event) ??
-    describeUnitEvent(event, ctx) ??
+    describeUnitLifecycleEvent(event, ctx) ??
+    describeUnitPlanEvent(event, ctx) ??
     describeWorkspaceEvent(event) ??
     describeOtherEvent(event, ctx);
   return { excerpt: null, groupKey: null, runLevel: false, stageId, ...content };
