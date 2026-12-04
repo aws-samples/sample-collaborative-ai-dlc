@@ -242,7 +242,7 @@ const getTree = async (ctx, repoId, branch = 'main') => {
   const { owner, repo } = splitOwnerRepo(repoId);
   const res = await ghFetch(
     ctx,
-    `${API_BASE}/repos/${owner}/${repo}/git/trees/${branch}?recursive=1`,
+    `${API_BASE}/repos/${owner}/${repo}/git/trees/${encodeRefPath(branch)}?recursive=1`,
   );
   const data = await res.json();
   if (data.message) throw new ProviderError(400, data.message);
@@ -255,7 +255,7 @@ const getFileContents = async (ctx, repoId, filePath, branch = 'main') => {
   const { owner, repo } = splitOwnerRepo(repoId);
   const res = await ghFetch(
     ctx,
-    `${API_BASE}/repos/${owner}/${repo}/contents/${filePath}?ref=${branch}`,
+    `${API_BASE}/repos/${owner}/${repo}/contents/${filePath}?ref=${encodeURIComponent(branch)}`,
   );
   const data = await res.json();
   if (data.message) throw new ProviderError(400, data.message);
@@ -656,7 +656,7 @@ const addPRComment = async (ctx, repoId, prNumber, { body, path, line, side }) =
 // relies on the git/matching-refs + compare endpoints).
 // ---------------------------------------------------------------------------
 
-const encodeRefPath = (ref) => ref.split('/').map(encodeURIComponent).join('/');
+const encodeRefPath = (ref) => String(ref).split('/').map(encodeURIComponent).join('/');
 
 const constructionBranchPrefix = (branch) => `refs/heads/${branch}--task-`;
 
