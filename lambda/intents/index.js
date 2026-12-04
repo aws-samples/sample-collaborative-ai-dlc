@@ -1608,6 +1608,8 @@ const mapIntent = (meta) => ({
   title: meta.title ?? null,
   prompt: meta.prompt ?? null,
   draftRevision: meta.draftRevision ?? 0,
+  // startedBy is the creator until Start replaces it with the run's starter.
+  ...(meta.status === 'DRAFT' ? { draftCreatorId: meta.startedBy ?? null } : {}),
   ...(meta.configurationPending ? { configurationPending: true } : {}),
   status: meta.status,
   // Only a native intent carries `engine` and `primaryRepo`. OMITTED, not

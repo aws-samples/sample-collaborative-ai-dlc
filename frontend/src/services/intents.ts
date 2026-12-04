@@ -80,6 +80,8 @@ export interface IntentResumeRequired {
 export interface Intent {
   configurationPending?: boolean;
   draftRevision?: number;
+  // Creator identity while DRAFT; absent after Start or on older API responses.
+  draftCreatorId?: string | null;
   id: string;
   executionId: string;
   projectId: string;

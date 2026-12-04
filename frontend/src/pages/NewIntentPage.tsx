@@ -4,9 +4,9 @@ import { Loader2, Ticket } from 'lucide-react';
 import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
 import { useProjectCache } from '@/hooks/useProjectsCache';
 import { intentsService, type CreateIntentInput } from '@/services/intents';
-import { trackersService, type TrackerIssue } from '@/services/trackers';
+import type { TrackerIssue } from '@/services/trackers';
 import type { TrackerBinding } from '@/services/projects';
-import { buildSprintDescription } from '@/lib/buildSprintDescription';
+import { importTrackerIssue } from '@/services/trackerIssueImport';
 import {
   attachmentType,
   MAX_ATTACHMENTS,
@@ -190,14 +190,12 @@ export default function NewIntentPage() {
     setTitle(issue.title);
     setPrompt('');
     try {
-      const [fullIssue, comments] = await Promise.all([
-        binding.provider === 'azure-boards' || binding.provider === 'jira-cloud'
-          ? trackersService.getIssue(projectId, binding.id, issue.resourceId)
-          : Promise.resolve(issue),
-        trackersService.listComments(projectId, binding.id, issue.resourceId).catch(() => []),
-      ]);
+      const { issue: fullIssue, prompt: importedPrompt } = await importTrackerIssue(
+        projectId,
+        binding,
+        issue,
+      );
       if (request !== requestRef.current) return;
-      const importedPrompt = buildSprintDescription(fullIssue, comments);
       setPrompt(importedPrompt);
       const importedSource = {
         ...selectedSource,

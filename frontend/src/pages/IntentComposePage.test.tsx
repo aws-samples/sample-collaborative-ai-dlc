@@ -18,7 +18,7 @@ vi.mock('@/hooks/useProjectsCache', () => ({
 }));
 
 vi.mock('@/contexts/AuthContext', () => ({
-  useAuth: () => ({ user: { displayName: 'Alice', email: 'a@x' } }),
+  useAuth: () => ({ user: { userId: 'alice', displayName: 'Alice', email: 'a@x' } }),
 }));
 
 const reloadIntent = vi.fn();
@@ -29,15 +29,33 @@ vi.mock('@/contexts/IntentContext', () => ({
   }),
 }));
 
-const setAssistAgentCli = vi.fn();
-vi.mock('@/components/discussion/DiscussionProvider', () => ({
-  useDiscussions: () => ({ setAssistAgentCli }),
+const permissions = { role: 'owner', readOnly: false };
+vi.mock('@/contexts/SpacePermissionsContext', () => ({
+  useSpacePermissions: () => permissions,
 }));
+const discussions = {
+  scope: { kind: 'intent', projectId: 'p1', intentId: 'i1' },
+  discussionFor: vi.fn(),
+  openDiscussion: vi.fn(),
+  openDiscussionById: vi.fn(),
+  setAssistAgentCli: vi.fn(),
+};
+vi.mock('@/components/discussion/DiscussionProvider', () => ({
+  useDiscussions: () => discussions,
+}));
+beforeEach(() => {
+  permissions.role = 'owner';
+  permissions.readOnly = false;
+  discussions.discussionFor.mockReset().mockReturnValue(null);
+  discussions.openDiscussion.mockReset();
+  discussions.openDiscussionById.mockReset();
+  discussions.setAssistAgentCli.mockReset();
+});
 
 const get = vi.fn();
 const deleteIntent = vi.fn();
 const configure = vi.fn().mockResolvedValue({});
-const draftEditState = vi.fn().mockResolvedValue({ draftRevision: 0 });
+const draftEditState = vi.fn().mockResolvedValue({ draftRevision: 0, status: 'DRAFT' });
 vi.mock('@/services/aidlcReleases', async (original) => ({
   ...(await original<typeof import('@/services/aidlcReleases')>()),
   aidlcReleasesService: {
@@ -163,6 +181,7 @@ vi.mock('@/hooks/useCollaborativeIntentDraft', () => ({
 }));
 
 import { ApiError } from '@/services/api';
+import { TooltipProvider } from '@/components/ui/tooltip';
 import IntentComposePage from './IntentComposePage';
 
 const baseProject = (over: Record<string, unknown> = {}) => ({
@@ -185,6 +204,7 @@ const draftIntent = (over: Record<string, unknown> = {}) => ({
     title: 'My intent',
     prompt: 'Build X',
     status: 'DRAFT',
+    draftCreatorId: 'alice',
     workflowId: 'aidlc-v2',
     workflowVersion: 1,
     scope: 'feature',
@@ -202,17 +222,22 @@ const draftIntent = (over: Record<string, unknown> = {}) => ({
 
 const renderPage = (controls?: ReactNode, state?: Record<string, unknown>) =>
   render(
-    <MemoryRouter initialEntries={[{ pathname: '/space/p1/intent/i1/compose', state }]}>
-      {controls}
-      <Routes>
-        <Route path="/space/:projectId/intent/:intentId/compose" element={<IntentComposePage />} />
-        <Route path="/space/:projectId" element={<div data-testid="space-view" />} />
-        <Route
-          path="/space/:projectId/intent/:intentId"
-          element={<div data-testid="intent-view" />}
-        />
-      </Routes>
-    </MemoryRouter>,
+    <TooltipProvider>
+      <MemoryRouter initialEntries={[{ pathname: '/space/p1/intent/i1/compose', state }]}>
+        {controls}
+        <Routes>
+          <Route
+            path="/space/:projectId/intent/:intentId/compose"
+            element={<IntentComposePage />}
+          />
+          <Route path="/space/:projectId" element={<div data-testid="space-view" />} />
+          <Route
+            path="/space/:projectId/intent/:intentId"
+            element={<div data-testid="intent-view" />}
+          />
+        </Routes>
+      </MemoryRouter>
+    </TooltipProvider>,
   );
 
 const summaryPlan = (summary: Record<string, number>, stages: unknown[] = []) => ({
@@ -232,7 +257,7 @@ describe('IntentComposePage', () => {
     setTitle.mockReset();
     setPrompt.mockReset();
     configure.mockReset().mockResolvedValue({});
-    draftEditState.mockReset().mockResolvedValue({ draftRevision: 0 });
+    draftEditState.mockReset().mockResolvedValue({ draftRevision: 0, status: 'DRAFT' });
     listBranches
       .mockReset()
       .mockResolvedValue({ branches: ['main', 'release'], defaultBranch: 'main' });
@@ -271,7 +296,6 @@ describe('IntentComposePage', () => {
     });
     flushDraft.mockReset().mockResolvedValue(undefined);
     reloadIntent.mockReset().mockResolvedValue(undefined);
-    setAssistAgentCli.mockReset();
     setSkipStageIds.mockReset();
     setScope.mockReset();
     setComposedGrid.mockReset();
@@ -393,6 +417,46 @@ describe('IntentComposePage', () => {
     expect(initFromIntent).not.toHaveBeenCalled();
   });
 
+  it('opens the intent discussion beside Description and supplies the explicitly selected CLI', async () => {
+    draftState.title = 'My intent';
+    const page = renderPage();
+    await screen.findByTestId('agent-cli-kiro');
+    expect(discussions.setAssistAgentCli).toHaveBeenLastCalledWith(null);
+
+    await userEvent.click(screen.getByTestId('agent-cli-kiro'));
+    expect(discussions.setAssistAgentCli).toHaveBeenLastCalledWith('kiro');
+    await userEvent.click(screen.getByRole('button', { name: 'Previous' }));
+    const discuss = screen.getByRole('button', { name: 'Discuss' });
+    expect(discuss.parentElement).toHaveTextContent('Description');
+
+    await userEvent.click(discuss);
+    expect(discussions.openDiscussion).toHaveBeenCalledExactlyOnceWith({
+      entityType: 'intent',
+      entityId: undefined,
+      entityTitle: 'My intent',
+      questionIndex: undefined,
+    });
+    expect(discussions.openDiscussionById).not.toHaveBeenCalled();
+
+    page.unmount();
+    expect(discussions.setAssistAgentCli).toHaveBeenLastCalledWith(null);
+  });
+
+  it('reopens the existing intent discussion from its unread indicator', async () => {
+    permissions.readOnly = true;
+    discussions.discussionFor.mockReturnValue({
+      id: 'existing-thread',
+      messageCount: 3,
+      unreadCount: 2,
+    });
+    renderPage(undefined, { wizardStep: 1 });
+    await userEvent.click(await screen.findByRole('button', { name: 'Discuss (2 unread)' }));
+
+    expect(discussions.discussionFor).toHaveBeenCalledWith('intent', undefined, undefined);
+    expect(discussions.openDiscussionById).toHaveBeenCalledExactlyOnceWith('existing-thread');
+    expect(discussions.openDiscussion).not.toHaveBeenCalled();
+  });
+
   it('returns to the space immediately while deleting the draft in the background', async () => {
     let finishDelete!: () => void;
     deleteIntent.mockReturnValue(
@@ -400,7 +464,7 @@ describe('IntentComposePage', () => {
         finishDelete = resolve;
       }),
     );
-    renderPage(undefined, { wizardStep: 1 });
+    renderPage(undefined, { wizardStep: 1, createdIntent: draftIntent().intent });
     await userEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
     expect(deleteIntent).toHaveBeenCalledExactlyOnceWith('p1', 'i1');
     expect(await screen.findByTestId('space-view')).toBeInTheDocument();
@@ -410,10 +474,59 @@ describe('IntentComposePage', () => {
 
   it('returns to the space even if deleting the draft fails', async () => {
     deleteIntent.mockRejectedValue(new Error('Could not delete draft'));
-    renderPage(undefined, { wizardStep: 1 });
+    renderPage(undefined, { wizardStep: 1, createdIntent: draftIntent().intent });
     await userEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
     expect(deleteIntent).toHaveBeenCalledExactlyOnceWith('p1', 'i1');
     expect(await screen.findByTestId('space-view')).toBeInTheDocument();
+  });
+
+  it('deletes an own draft reopened from a previous session', async () => {
+    get.mockResolvedValue(
+      draftIntent({ createdAt: '2026-11-01T08:00:00.000Z', draftCreatorId: 'alice' }),
+    );
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: 'Previous' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(await screen.findByTestId('space-view')).toBeInTheDocument();
+    expect(deleteIntent).toHaveBeenCalledExactlyOnceWith('p1', 'i1');
+  });
+
+  it.each(['someone-else', null, undefined])(
+    'leaves a reopened draft with creator %s intact when cancelling',
+    async (draftCreatorId) => {
+      get.mockResolvedValue(draftIntent({ draftCreatorId }));
+      renderPage();
+      await userEvent.click(await screen.findByRole('button', { name: 'Previous' }));
+      await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      expect(await screen.findByTestId('space-view')).toBeInTheDocument();
+      expect(deleteIntent).not.toHaveBeenCalled();
+    },
+  );
+
+  it('uses the loaded creator instead of a stale creation handoff when cancelling', async () => {
+    get.mockResolvedValue(draftIntent({ draftCreatorId: 'someone-else' }));
+    renderPage(undefined, { wizardStep: 1, createdIntent: draftIntent().intent });
+    await waitFor(() => expect(initFromIntent).toHaveBeenCalled());
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(await screen.findByTestId('space-view')).toBeInTheDocument();
+    expect(deleteIntent).not.toHaveBeenCalled();
+  });
+
+  it('leaves a newly created draft intact when the member has no deletion rights', async () => {
+    permissions.role = 'contributor';
+    renderPage(undefined, { wizardStep: 1, createdIntent: draftIntent().intent });
+    await userEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
+    expect(await screen.findByTestId('space-view')).toBeInTheDocument();
+    expect(deleteIntent).not.toHaveBeenCalled();
+  });
+
+  it('leaves an own draft from a previous session intact when the member has no deletion rights', async () => {
+    permissions.role = 'contributor';
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: 'Previous' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(await screen.findByTestId('space-view')).toBeInTheDocument();
+    expect(deleteIntent).not.toHaveBeenCalled();
   });
 
   it('reopens the issue picker and replaces the source and brief on the same draft', async () => {
@@ -640,6 +753,11 @@ describe('IntentComposePage', () => {
     expect(screen.getByTestId('agent-cli-kiro')).not.toBeVisible();
     expect(screen.getByTestId('start-intent')).not.toBeVisible();
     expect(screen.queryByText('Select an agent CLI to continue')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /AI-DLC configuration/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Git \(optional\)/ })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    await user.click(screen.getByRole('button', { name: /Intent definition/ }));
+    expect(screen.getByRole('button', { name: 'Remove spec.pdf' })).toBeVisible();
     await user.click(screen.getByRole('button', { name: 'Next' }));
     await user.click(screen.getByTestId('agent-cli-kiro'));
     await user.click(screen.getByRole('button', { name: 'Next' }));
@@ -652,8 +770,15 @@ describe('IntentComposePage', () => {
     await user.click(screen.getByRole('button', { name: 'Save owner/api' }));
     expect(screen.queryByLabelText('Directories for owner/api')).not.toBeInTheDocument();
     expect(screen.getByText('release · services/api, packages/shared')).toBeVisible();
-    await user.click(screen.getByRole('button', { name: 'Previous' }));
-    await user.click(screen.getByRole('button', { name: 'Previous' }));
+    await user.click(screen.getByRole('button', { name: /AI-DLC configuration/ }));
+    expect(screen.getByTestId('agent-cli-kiro')).toBeVisible();
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    // The circle is part of the same button as the step label.
+    await user.click(
+      screen
+        .getByRole('button', { name: /Intent definition/ })
+        .querySelector('[aria-hidden="true"]')!,
+    );
     expect(screen.getByRole('button', { name: 'Remove spec.pdf' })).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Previous' })).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Next' }));
@@ -875,7 +1000,7 @@ describe('IntentComposePage', () => {
     {
       name: 'an oversized PDF',
       files: [new File([new Uint8Array(5 * 1024 * 1024 + 1)], 'large.pdf')],
-      error: 'large.pdf is unsupported or larger than 5 MB.',
+      error: 'Each file must be between 1 byte and 5 MB',
     },
     {
       name: 'more than 50 documents',
@@ -893,7 +1018,7 @@ describe('IntentComposePage', () => {
     {
       name: 'a macro-enabled document',
       files: [new File(['docm'], 'macros.docm')],
-      error: 'macros.docm is unsupported or larger than 5 MB.',
+      error: 'Unsupported file format',
     },
   ])('rejects $name before requesting uploads', async ({ files, error }) => {
     const user = userEvent.setup({ applyAccept: false });
@@ -934,6 +1059,103 @@ describe('IntentComposePage', () => {
 
     expect(compiled).toHaveBeenCalledTimes(1);
     expect(executionPreview).toHaveBeenCalledTimes(1);
+  });
+
+  it('polls lightweight draft state without reloading unchanged configuration', async () => {
+    vi.useFakeTimers();
+    try {
+      const page = renderPage();
+      await act(async () => {});
+      expect(get).toHaveBeenCalledOnce();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(45_000);
+      });
+      expect(draftEditState).toHaveBeenCalledTimes(3);
+      expect(attachments).toHaveBeenCalledTimes(3);
+      expect(get).toHaveBeenCalledOnce();
+      expect(screen.queryByTestId('intent-view')).not.toBeInTheDocument();
+      page.unmount();
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'));
+        await vi.advanceTimersByTimeAsync(15_000);
+      });
+      expect(draftEditState).toHaveBeenCalledTimes(3);
+      expect(attachments).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('applies a configuration refresh without postponing the next attachment poll', async () => {
+    vi.useFakeTimers();
+    try {
+      get.mockResolvedValue(draftIntent({ draftRevision: 1 }));
+      draftEditState.mockResolvedValue({ draftRevision: 2, status: 'DRAFT' });
+      const page = renderPage();
+      await act(async () => {});
+      let finishRefresh!: (detail: ReturnType<typeof draftIntent>) => void;
+      get.mockReturnValue(
+        new Promise((resolve) => {
+          finishRefresh = resolve;
+        }),
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000);
+      });
+      expect(get).toHaveBeenCalledTimes(2);
+      expect(attachments).toHaveBeenCalledOnce();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+        finishRefresh(
+          draftIntent({
+            draftRevision: 2,
+            methodologyRelease: { releaseId: 'release-new' },
+          }),
+        );
+      });
+      expect(screen.getByText(/AI-DLC version:/).parentElement).toHaveTextContent('release-new');
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      expect(attachments).toHaveBeenCalledTimes(2);
+      expect(get).toHaveBeenCalledTimes(2);
+      page.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('redirects on focus when another member has started the draft', async () => {
+    renderPage();
+    await screen.findByTestId('compose-panel');
+    draftEditState.mockResolvedValue({ status: 'RUNNING', draftRevision: 1 });
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+    });
+    expect(await screen.findByTestId('intent-view')).toBeInTheDocument();
+    expect(get).toHaveBeenCalledOnce();
+  });
+
+  it('retries a failed configuration check when focus returns', async () => {
+    renderPage();
+    await screen.findByTestId('compose-panel');
+    draftEditState.mockRejectedValueOnce(new Error('Offline'));
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+    });
+    expect(screen.getByTestId('compose-panel')).toBeInTheDocument();
+    draftEditState.mockResolvedValue({ status: 'DRAFT', draftRevision: 1 });
+    get.mockResolvedValue(
+      draftIntent({
+        draftRevision: 1,
+        methodologyRelease: { releaseId: 'release-new' },
+      }),
+    );
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+    });
+    expect(screen.getByText(/AI-DLC version:/).parentElement).toHaveTextContent('release-new');
+    expect(get).toHaveBeenCalledTimes(2);
   });
 
   it('previews a composed grid through validate-grid instead of the scope preview', async () => {
@@ -1055,7 +1277,6 @@ describe('IntentComposePage', () => {
     const user = userEvent.setup();
     renderPage();
     await user.click(await screen.findByTestId('agent-cli-kiro'));
-    await waitFor(() => expect(setAssistAgentCli).toHaveBeenLastCalledWith('kiro'));
     const startBtn = await screen.findByTestId('start-intent');
     await waitFor(() => expect(startBtn).toBeEnabled());
     await user.click(startBtn);
@@ -1093,6 +1314,7 @@ describe('IntentComposePage', () => {
     expect(await screen.findByTestId('compose-start')).toBeDisabled();
     expect(screen.getByTestId('start-intent')).toBeDisabled();
     expect(screen.getByText('Select an agent CLI to continue')).toBeInTheDocument();
+    expect(discussions.setAssistAgentCli).toHaveBeenLastCalledWith(null);
   });
 
   it('requires a fresh CLI selection when switching drafts in the same space', async () => {
@@ -1107,7 +1329,6 @@ describe('IntentComposePage', () => {
     );
 
     await user.click(await screen.findByTestId('agent-cli-kiro'));
-    await waitFor(() => expect(setAssistAgentCli).toHaveBeenLastCalledWith('kiro'));
     expect(screen.getByTestId('start-intent')).toBeEnabled();
 
     await user.click(screen.getByTestId('switch-draft'));
@@ -1116,7 +1337,6 @@ describe('IntentComposePage', () => {
     expect(screen.getByTestId('agent-cli-kiro')).toHaveAttribute('aria-pressed', 'false');
     expect(screen.getByTestId('start-intent')).toBeDisabled();
     expect(screen.getByText('Select an agent CLI to continue')).toBeInTheDocument();
-    await waitFor(() => expect(setAssistAgentCli).toHaveBeenLastCalledWith(null));
   });
 
   it('reports missing credentials without claiming the CLIs are not installed', async () => {
@@ -1436,7 +1656,6 @@ describe('IntentComposePage — the per-intent AI-DLC settings', () => {
     getProjectCapabilities.mockReset().mockResolvedValue({ available: ['kiro'], runtimeClis: [] });
     flushDraft.mockReset().mockResolvedValue(undefined);
     reloadIntent.mockReset().mockResolvedValue(undefined);
-    setAssistAgentCli.mockReset();
     setAidlcSetting.mockReset();
     pruneAidlcSettings.mockReset().mockReturnValue([]);
     compose.mockReset().mockResolvedValue({ composeId: 'c1', state: 'PENDING', mode: 'front' });
@@ -1590,7 +1809,6 @@ describe('IntentComposePage — applying a composed plan with its settings', () 
     getProjectCapabilities.mockReset().mockResolvedValue({ available: ['kiro'], runtimeClis: [] });
     flushDraft.mockReset().mockResolvedValue(undefined);
     reloadIntent.mockReset().mockResolvedValue(undefined);
-    setAssistAgentCli.mockReset();
     applyComposedSelection.mockReset();
     setScope.mockReset();
     setComposedGrid.mockReset();
@@ -2206,7 +2424,6 @@ describe('IntentComposePage — a native draft', () => {
     getProjectCapabilities.mockReset().mockResolvedValue(capabilities());
     flushDraft.mockReset().mockResolvedValue(undefined);
     reloadIntent.mockReset().mockResolvedValue(undefined);
-    setAssistAgentCli.mockReset();
     setCliModel.mockReset();
     initFromIntent.mockReset();
     compiled.mockReset();
@@ -2301,7 +2518,6 @@ describe('IntentComposePage — a native draft', () => {
     for (const other of ['kiro', 'opencode', 'codex']) {
       expect(screen.queryByTestId(`agent-cli-${other}`)).not.toBeInTheDocument();
     }
-    expect(setAssistAgentCli).toHaveBeenLastCalledWith('claude');
   });
 
   it('holds Start while Claude Code is unavailable, whatever other CLI is', async () => {

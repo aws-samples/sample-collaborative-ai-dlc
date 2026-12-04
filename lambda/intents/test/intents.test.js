@@ -1434,7 +1434,8 @@ describe('business draft wizard', () => {
     return { sub, projectId, intent: JSON.parse(res.body) };
   };
   it('creates title and prompt without resolving or capturing execution configuration', async () => {
-    const { intent } = await draft();
+    const { sub, intent } = await draft();
+    expect(intent.draftCreatorId).toBe(sub);
     const meta = procStore.get(keyOf(`EXEC#${intent.id}`, 'META'));
     expect(meta).toMatchObject({
       title: 'Business request',
@@ -1454,6 +1455,26 @@ describe('business draft wizard', () => {
     ])
       expect(meta).not.toHaveProperty(field);
     expect(orchestratorInvokes()).toHaveLength(0);
+  });
+  it('returns the persisted draft creator on a later read and omits it after the intent starts', async () => {
+    const { sub, projectId, intent } = await draft();
+    const getIntent = async () => {
+      const res = await request(sub, projectId, intent.id, 'GET');
+      expect(res.statusCode).toBe(200);
+      return JSON.parse(res.body).intent;
+    };
+    expect((await getIntent()).draftCreatorId).toBe(sub);
+    const meta = procStore.get(keyOf(`EXEC#${intent.id}`, 'META'));
+    // Start updates startedBy to the starter, which may be another member.
+    Object.assign(meta, { status: 'CREATED', startedBy: 'another-member' });
+    expect(await getIntent()).not.toHaveProperty('draftCreatorId');
+  });
+  it('returns no creator for an old draft whose creator was not recorded', async () => {
+    const { sub, projectId, intent } = await draft();
+    delete procStore.get(keyOf(`EXEC#${intent.id}`, 'META')).startedBy;
+    const res = await request(sub, projectId, intent.id, 'GET');
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body).intent.draftCreatorId).toBeNull();
   });
   it('saves the business text but refuses Start and Compose before configuration', async () => {
     const { sub, projectId, intent } = await draft();
