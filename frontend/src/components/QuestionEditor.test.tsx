@@ -14,7 +14,7 @@ const setSelection = vi.fn();
 const initFromDraft = vi.fn();
 const collaboration = { doc: new Y.Doc(), synced: true, documentReadOnly: false };
 const access = vi.hoisted(() => ({ readOnly: false }));
-const answer = vi.hoisted(() => ({ selections: new Map<number, number[]>() }));
+const answer = vi.hoisted(() => ({ selections: new Map<number, number[]>(), note: '' }));
 vi.mock('@/contexts/SpacePermissionsContext', () => ({
   useSpacePermissions: () => access,
 }));
@@ -30,8 +30,12 @@ vi.mock('@/hooks/useCollaborativeStructuredAnswer', () => ({
     ...collaboration,
     awareness: {},
     remoteUsers: new Map(),
+    note: answer.note,
+    getNoteText: () => collaboration.doc.getText('note'),
     initFromDraft,
-    toStructuredAnswer: () => ({ answers: [] }),
+    toStructuredAnswer: () => ({
+      answers: [{ selectedOptions: answer.selections.get(0) ?? [] }],
+    }),
   }),
 }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: null }) }));
@@ -73,6 +77,7 @@ describe('QuestionEditor', () => {
     collaboration.documentReadOnly = false;
     collaboration.synced = true;
     answer.selections.clear();
+    answer.note = '';
   });
 
   it('opens and reopens each question with its own title and unread badge even when the first open finishes last', async () => {
@@ -202,6 +207,35 @@ describe('QuestionEditor', () => {
       expect(initFromDraft).toHaveBeenCalledTimes(1);
     },
   );
+
+  it('shows the shared note only when asked, and submits it trimmed with the answer', async () => {
+    answer.selections.set(0, [1]);
+    answer.note = '  Use the event bus  ';
+    const onAnswer = vi.fn().mockResolvedValue(undefined);
+    const props = {
+      question,
+      scope: { kind: 'intent' as const, id: 'i', projectId: 'p' },
+      userName: 'u',
+      onAnswer,
+    };
+    const { unmount } = render(<QuestionEditor {...props} />);
+    expect(screen.queryByText('Add a note')).not.toBeInTheDocument();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Submit Answer/ }));
+    });
+    expect(onAnswer).toHaveBeenLastCalledWith({ answers: [{ selectedOptions: [1] }] }, '');
+    unmount();
+
+    render(<QuestionEditor {...props} noteField={{ label: 'Add a note', placeholder: 'Note' }} />);
+    expect(screen.getByText('Add a note')).toBeVisible();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Submit Answer/ }));
+    });
+    expect(onAnswer).toHaveBeenLastCalledWith(
+      { answers: [{ selectedOptions: [1] }] },
+      'Use the event bus',
+    );
+  });
 
   it('keeps questions readable while denying selection and submission for a Viewer', () => {
     access.readOnly = true;

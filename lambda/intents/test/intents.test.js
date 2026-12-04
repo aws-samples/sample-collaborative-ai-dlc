@@ -6228,6 +6228,91 @@ describe('POST /start — preconditions', () => {
   });
 });
 
+describe('PUT /gates/{humanTaskId}/draft', () => {
+  const saveDraft = (sub, projectId, intentId, humanTaskId, bodyObj) =>
+    handler({
+      httpMethod: 'PUT',
+      path: `/projects/${projectId}/intents/${intentId}/gates/${humanTaskId}/draft`,
+      pathParameters: { projectId, intentId, humanTaskId },
+      body: JSON.stringify(bodyObj),
+      ...claims(sub),
+    });
+  const draft = {
+    answers: [{ selectedOptions: [0], freeText: 'half typed' }],
+    note: 'Use the existing event bus',
+  };
+
+  it('saves the unsubmitted answer and note on a pending question, then hides it once answered', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const intent = JSON.parse((await createIntent(sub, projectId)).body);
+    seedGate(intent.id, 'h-draft', { status: 'pending', callbackId: 'cb-h-draft' });
+    const humanKey = keyOf(`EXEC#${intent.id}`, 'HUMAN#h-draft');
+
+    const saved = await saveDraft(sub, projectId, intent.id, 'h-draft', draft);
+    expect(saved.statusCode).toBe(200);
+    expect(JSON.parse(saved.body).draftAnswer).toEqual(draft);
+    expect(procStore.get(humanKey)).toMatchObject({
+      status: 'pending',
+      draftAnswer: draft,
+      draftSavedBy: sub,
+    });
+
+    // Saving again replaces the draft; an empty note and free text are dropped.
+    const replaced = await saveDraft(sub, projectId, intent.id, 'h-draft', {
+      answers: [{ selectedOptions: [], freeText: '' }],
+      note: '',
+    });
+    expect(JSON.parse(replaced.body).draftAnswer).toEqual({ answers: [{ selectedOptions: [] }] });
+
+    const answered = await answerGate(sub, projectId, intent.id, 'h-draft');
+    expect(answered.statusCode).toBe(200);
+    expect(JSON.parse(answered.body).draftAnswer).toBeNull();
+    // A late autosave cannot write over the submitted answer.
+    expect((await saveDraft(sub, projectId, intent.id, 'h-draft', draft)).statusCode).toBe(409);
+    expect(procStore.get(humanKey).status).toBe('answered');
+  });
+
+  it.each([
+    ['no answers', { note: 'x' }],
+    ['the wrong number of answers', { answers: [] }],
+    ['a non-index option', { answers: [{ selectedOptions: ['0'] }] }],
+    [
+      'an oversized free text',
+      { answers: [{ selectedOptions: [], freeText: 'x'.repeat(20_001) }] },
+    ],
+    ['an oversized note', { answers: [{ selectedOptions: [] }], note: 'x'.repeat(20_001) }],
+  ])('rejects a draft with %s', async (_label, body) => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const intent = JSON.parse((await createIntent(sub, projectId)).body);
+    seedGate(intent.id, 'h-invalid');
+    const result = await saveDraft(sub, projectId, intent.id, 'h-invalid', body);
+    expect(result.statusCode).toBe(400);
+    expect(JSON.parse(result.body).code).toBe('invalid_gate_draft');
+    expect(
+      procStore.get(keyOf(`EXEC#${intent.id}`, 'HUMAN#h-invalid')).draftAnswer,
+    ).toBeUndefined();
+  });
+
+  it('accepts drafts only on questions, from people who may edit the answer', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const intent = JSON.parse((await createIntent(sub, projectId)).body);
+    seedGate(intent.id, 'h-approval');
+    procStore.get(keyOf(`EXEC#${intent.id}`, 'HUMAN#h-approval')).kind = 'approval';
+    const approval = await saveDraft(sub, projectId, intent.id, 'h-approval', draft);
+    expect(approval.statusCode).toBe(400);
+    expect(JSON.parse(approval.body).code).toBe('gate_not_question');
+
+    seedGate(intent.id, 'h-viewer');
+    const viewer = randomUUID();
+    await seedMembership(projectId, viewer, 'viewer');
+    expect((await saveDraft(viewer, projectId, intent.id, 'h-viewer', draft)).statusCode).toBe(403);
+    expect(procStore.get(keyOf(`EXEC#${intent.id}`, 'HUMAN#h-viewer')).draftAnswer).toBeUndefined();
+  });
+});
+
 describe('POST /gates/{humanTaskId}/answer', () => {
   it('rejects an unknown status without consuming the pending gate', async () => {
     const sub = `u-${randomUUID()}`;

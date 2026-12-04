@@ -1901,6 +1901,36 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     }
   };
 
+  // Save an unsubmitted answer on a pending gate, so it survives the
+  // collaboration document being evicted. CAS on pending: a draft that arrives
+  // after the answer is dropped. Returns null when the gate is no longer pending.
+  const saveHumanTaskDraft = async ({ executionId, humanTaskId, draft, savedBy, savedByName }) => {
+    try {
+      const { Attributes } = await ddb.send(
+        new UpdateCommand({
+          TableName: table(),
+          Key: humanTaskKey(executionId, humanTaskId),
+          ConditionExpression: 'attribute_exists(pk) AND #status = :pending',
+          UpdateExpression:
+            'SET draftAnswer = :draft, draftSavedBy = :by, draftSavedByName = :byName, draftSavedAt = :ts',
+          ExpressionAttributeNames: { '#status': 'status' },
+          ExpressionAttributeValues: {
+            ':pending': 'pending',
+            ':draft': draft,
+            ':by': savedBy ?? null,
+            ':byName': savedByName ?? null,
+            ':ts': now(),
+          },
+          ReturnValues: 'ALL_NEW',
+        }),
+      );
+      return Attributes ?? null;
+    } catch (error) {
+      if (error?.name === 'ConditionalCheckFailedException') return null;
+      throw error;
+    }
+  };
+
   const humanTaskAnswerUpdate = ({
     executionId,
     humanTaskId,
@@ -4484,6 +4514,7 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     getHumanTask,
     markGateCallbackConsumed,
     setGateCallbackId,
+    saveHumanTaskDraft,
     answerHumanTask,
     answerHumanTaskWithSteering,
     supersedeHumanTask,

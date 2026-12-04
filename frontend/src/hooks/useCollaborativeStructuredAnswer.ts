@@ -6,7 +6,7 @@ import { useAutoSave } from './useAutoSave';
 import { generateColor } from '../utils/colors';
 import { seedYjsDocumentIfEmpty } from '../lib/yjsSeed';
 import type { RealtimeScopeTarget } from '../lib/realtimeToken';
-import type { StructuredAnswer, QuestionAnswer } from '../services/questions';
+import type { StructuredAnswer, QuestionAnswer, DraftAnswer } from '../services/questions';
 
 // The collaboration scope a structured answer is keyed under. v1 sprints use
 // `{ kind: 'sprint', id }`; v2 intents use `{ kind: 'intent', id, projectId }`
@@ -31,6 +31,7 @@ const scopeTargetFor = (scope: CollabScope): RealtimeScopeTarget =>
  *   Y.Map "selections"  – key: sub-question index (string), value: Y.Array<number> (selected option indices)
  *   Y.Text "freeText:N" – one top-level shared type per sub-question
  *   Y.Map "meta"        – "contributors": Y.Array<string>
+ *   Y.Text "note"       – the optional note sent with the answer
  *
  * Selections use Y.Array replaced atomically (last-writer-wins per sub-question).
  * Free text fields use Y.Text for character-level CRDT merging.
@@ -40,7 +41,7 @@ export function useCollaborativeStructuredAnswer(
   questionId: string,
   questionCount: number,
   userName: string,
-  onAutoSave?: (draft: StructuredAnswer) => Promise<void>,
+  onAutoSave?: (draft: DraftAnswer) => Promise<void>,
 ) {
   const docId = docPrefixFor(scope, questionId);
   const {
@@ -58,6 +59,7 @@ export function useCollaborativeStructuredAnswer(
   const [selections, setSelections] = useState<Map<number, number[]>>(new Map());
   const [freeTexts, setFreeTexts] = useState<Map<number, string>>(new Map());
   const [contributors, setContributors] = useState<string[]>([]);
+  const [note, setNote] = useState('');
 
   // Observe Yjs state and sync to React state
   useEffect(() => {
@@ -65,6 +67,7 @@ export function useCollaborativeStructuredAnswer(
 
     const selectionsMap = doc.getMap('selections');
     const metaMap = doc.getMap('meta');
+    const noteText = doc.getText('note');
     const textDocs = Array.from({ length: questionCount }, (_, index) =>
       doc.getText(`freeText:${index}`),
     );
@@ -84,6 +87,7 @@ export function useCollaborativeStructuredAnswer(
         if (text.length > 0) newFreeTexts.set(index, text.toString());
       });
       setFreeTexts(newFreeTexts);
+      setNote(noteText.toString());
 
       // Read contributors
       const contribArr = metaMap.get('contributors') as Y.Array<string> | undefined;
@@ -92,12 +96,14 @@ export function useCollaborativeStructuredAnswer(
 
     selectionsMap.observeDeep(updateState);
     textDocs.forEach((text) => text.observe(updateState));
+    noteText.observe(updateState);
     metaMap.observeDeep(updateState);
     updateState();
 
     return () => {
       selectionsMap.unobserveDeep(updateState);
       textDocs.forEach((text) => text.unobserve(updateState));
+      noteText.unobserve(updateState);
       metaMap.unobserveDeep(updateState);
     };
   }, [doc, questionCount]);
@@ -166,12 +172,14 @@ export function useCollaborativeStructuredAnswer(
     [doc],
   );
 
+  const getNoteText = useCallback(() => doc.getText('note'), [doc]);
+
   /**
    * Initialize from a persisted draft (e.g., from Neptune/DynamoDB).
    * Only sets values if the Yjs fields are currently empty.
    */
   const initFromDraft = useCallback(
-    (draft: StructuredAnswer) => {
+    (draft: DraftAnswer) => {
       if (!doc) return;
       seedYjsDocumentIfEmpty(doc, (seed) => {
         const selectionsMap = seed.getMap('selections');
@@ -184,6 +192,7 @@ export function useCollaborativeStructuredAnswer(
           }
           if (a.freeText) seed.getText(`freeText:${i}`).insert(0, a.freeText);
         });
+        if (draft.note) seed.getText('note').insert(0, draft.note);
       });
     },
     [doc],
@@ -204,14 +213,14 @@ export function useCollaborativeStructuredAnswer(
   }, [questionCount, selections, freeTexts]);
 
   // ── Auto-save draft to backend ──
-  const getAutoSaveData = useCallback(() => {
+  const getAutoSaveData = useCallback((): DraftAnswer | null => {
     if (!doc || !synced) return null;
     const answer = toStructuredAnswer();
-    return answer;
-  }, [doc, synced, toStructuredAnswer]);
+    return note ? { ...answer, note } : answer;
+  }, [doc, synced, toStructuredAnswer, note]);
 
   const autoSaveHandler = useCallback(
-    async (data: StructuredAnswer) => {
+    async (data: DraftAnswer) => {
       if (onAutoSave) {
         await flushDocument();
         await onAutoSave(data);
@@ -241,6 +250,8 @@ export function useCollaborativeStructuredAnswer(
     remoteUsers,
     setCursor,
     contributors,
+    note,
+    getNoteText,
     initFromDraft,
     toStructuredAnswer,
   };
