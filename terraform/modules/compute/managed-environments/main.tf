@@ -440,6 +440,8 @@ module "control_lambda" {
     # Scheduled refresh (refresh.js): the API answers 404 and the tick does
     # nothing unless this is "true".
     MANAGED_ENVIRONMENT_REFRESH_ENABLED = tostring(var.refresh_enabled)
+    # Release feeds on tool families (Tool Catalog card): off, the card hides them.
+    MANAGED_TOOL_RELEASES_ENABLED = tostring(var.tool_releases_enabled)
 
     # amd64 core image for x86_64 environments (empty when not built)
     CORE_IMAGE_URI_AMD64    = var.core_image_uri_amd64
@@ -1073,6 +1075,9 @@ module "tool_control_lambda" {
     CORE_IMAGE_DIGEST             = var.core_image_digest
     RUNTIME_COMPATIBILITY_VERSION = var.runtime_compatibility_version
     CORS_ALLOWED_ORIGINS          = var.cors_allowed_origins
+    # Release feeds (tool-releases.js): the API refuses them and the tick does
+    # nothing unless this is "true".
+    MANAGED_TOOL_RELEASES_ENABLED = tostring(var.tool_releases_enabled)
 
     # x86_64 tool builds (empty/no-op when the amd64 core is not published)
     CORE_IMAGE_URI_AMD64    = var.core_image_uri_amd64
@@ -1100,6 +1105,34 @@ resource "aws_lambda_permission" "tool_catalog_bootstrap" {
   function_name = module.tool_control_lambda.lambda_function_name
   principal     = "events.${local.dns_suffix}"
   source_arn    = aws_cloudwatch_event_rule.tool_catalog_bootstrap.arn
+}
+
+# Release check tick: reads the publisher feeds of tool families that have
+# one and drafts, builds and (when the feed allows) publishes new releases.
+resource "aws_cloudwatch_event_rule" "tool_releases" {
+  count = var.tool_releases_enabled ? 1 : 0
+
+  name                = "${var.project_name}-tool-releases-${var.environment}"
+  schedule_expression = var.tool_releases_schedule
+}
+
+resource "aws_cloudwatch_event_target" "tool_releases" {
+  count = var.tool_releases_enabled ? 1 : 0
+
+  rule      = aws_cloudwatch_event_rule.tool_releases[0].name
+  target_id = "managed-tool-releases"
+  arn       = module.tool_control_lambda.lambda_function_arn
+  input     = jsonencode({ action = "check-releases" })
+}
+
+resource "aws_lambda_permission" "tool_releases" {
+  count = var.tool_releases_enabled ? 1 : 0
+
+  statement_id  = "AllowManagedToolReleases"
+  action        = "lambda:InvokeFunction"
+  function_name = module.tool_control_lambda.lambda_function_name
+  principal     = "events.${local.dns_suffix}"
+  source_arn    = aws_cloudwatch_event_rule.tool_releases[0].arn
 }
 
 resource "aws_iam_role" "tool_status" {

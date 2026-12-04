@@ -175,6 +175,18 @@ variable "refresh_enabled" {
   default     = false
 }
 
+variable "tool_releases_enabled" {
+  description = "Let platform administrators give tool families a release feed, so new minor and patch releases are drafted and built automatically"
+  type        = bool
+  default     = false
+}
+
+variable "tool_releases_schedule" {
+  description = "How often release feeds are read, as an EventBridge schedule expression"
+  type        = string
+  default     = "rate(1 hour)"
+}
+
 variable "notification_events_enabled" {
   description = "Publish notification events from the control lambda (a refresh revision waiting for review); needs the bus below"
   type        = bool

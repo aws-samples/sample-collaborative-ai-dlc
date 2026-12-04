@@ -555,6 +555,56 @@ does not satisfy another tool's dependency on the original family, such as
 Maven's on Java, and one environment cannot select two families that provide
 the same executable.
 
+### Follow publisher releases
+
+A tool family can follow its publisher's releases, so new minor and patch
+releases are drafted and built without adding each version by hand. Turn it on
+for the deployment once:
+
+```hcl
+enable_managed_tool_releases = true
+```
+
+This adds a **Release feed** panel to each tool family and an hourly check.
+Set up a feed in the panel; it takes effect without a deployment.
+
+| Setting                       | Effect                                                                                                                                                                                                                                                                                                    |
+| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Feed**                      | Where releases are listed: **GitHub tags** (every tag of a repository), **GitLab releases** (a project's releases, also on a self-managed instance), **JSON list** (a list of versions, or of objects with a version field), or **Download page** (an HTML page or directory listing, read link by link). |
+| **Tag pattern**               | A regular expression with named groups `major`, `minor`, `patch` and `build`. Only matching tags count, so write it to skip pre-releases. Versions compare on these numbers, never as text; a group the pattern lacks counts as 0.                                                                        |
+| **Track**                     | What a line is. **Patch releases**: the same major and minor (21.0.x); **Minor and patch releases**: the same major (21.x). A new major is never drafted.                                                                                                                                                 |
+| **Version**, **Download URL** | Templates for the version number and the download. They use `{major}`, `{minor}`, `{patch}`, `{build}`, `{tag}`, `{tagEncoded}`, `{version}` and `{arch}`, the publisher's name for the architecture (set per architecture, default `arm64` or `x86_64`).                                                 |
+| **Publisher checksum URL**    | Where the publisher's SHA-256 or SHA-512 digest is, with `{url}` and `{fileName}` as well. The digest on the line naming the file is used, or the only digest in the document. A release without one is not drafted.                                                                                      |
+| **Publish when ready**        | Off by default. Publish a drafted release once it is `READY`. One in security review still waits for an administrator.                                                                                                                                                                                    |
+| **Recommend when published**  | Off by default. Make the release the recommended version, but only while the recommendation is still the version it was drafted from.                                                                                                                                                                     |
+
+Each check reads the feed and, for each architecture, finds the family's
+published versions in it by their rendered version. It follows the newest
+published version on each line, so a family that keeps 17.0.x and 21.0.x gets
+releases for both, and no recommended version is needed. If the feed has a
+newer release on a line, it is drafted as a copy of that version with the new
+version, download, publisher checksum and expected version output, and its
+build starts. A release that already has a
+version, including a failed one, is not drafted again. **Check now** runs a
+check at once. The panel shows the last check for each architecture, and why a
+release was not drafted (for example no published version is in the
+feed, or the publisher checksum is not there yet).
+
+For example, Eclipse Temurin's Java 21 builds:
+
+| Setting                | Value                                                                                                                                                      |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Feed                   | GitHub tags, `adoptium/temurin21-binaries`                                                                                                                 |
+| Tag pattern            | `^jdk-(?<major>\d+)\.(?<minor>\d+)\.(?<patch>\d+)\+(?<build>\d+)$`                                                                                         |
+| Version                | `{major}.{minor}.{patch}`                                                                                                                                  |
+| Download URL           | `https://github.com/adoptium/temurin21-binaries/releases/download/{tagEncoded}/OpenJDK21U-jdk_{arch}_linux_hotspot_{major}.{minor}.{patch}_{build}.tar.gz` |
+| Publisher checksum URL | `{url}.sha256.txt`                                                                                                                                         |
+| `{arch}`               | `aarch64` for arm64, `x64` for x86_64                                                                                                                      |
+
+The check calls the publishers from the tool control Lambda, so with
+`lambda_vpc_scope = "all"` the VPC needs outbound internet access. GitHub allows 60 unauthenticated API calls an hour from one
+address; each check makes one call per GitHub feed.
+
 ### x86_64 tool versions
 
 x86_64 tool versions exist only on deployments that publish the x86_64 core

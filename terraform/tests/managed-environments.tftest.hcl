@@ -265,3 +265,40 @@ run "control_puts_events_on_the_notification_bus" {
     error_message = "The control lambda must get the bus and source."
   }
 }
+
+# The release check tick exists only when the deployment enables release
+# feeds, and invokes the tool control lambda, which already builds tools.
+run "tool_release_tick_is_off_by_default" {
+  command = plan
+  module {
+    source = "./modules/compute/managed-environments"
+  }
+
+  assert {
+    condition     = length(aws_cloudwatch_event_rule.tool_releases) == 0 && length(aws_lambda_permission.tool_releases) == 0
+    error_message = "No release check tick unless tool_releases_enabled is set."
+  }
+}
+
+run "tool_release_tick_invokes_the_tool_control_lambda" {
+  command = plan
+  module {
+    source = "./modules/compute/managed-environments"
+  }
+  variables {
+    tool_releases_enabled = true
+  }
+
+  assert {
+    condition     = aws_cloudwatch_event_target.tool_releases[0].arn == "arn:aws:lambda:us-east-1:123456789012:function:tool-control"
+    error_message = "The tick must invoke the tool control lambda."
+  }
+  assert {
+    condition     = jsondecode(aws_cloudwatch_event_target.tool_releases[0].input).action == "check-releases"
+    error_message = "The tick must send the check-releases action."
+  }
+  assert {
+    condition     = aws_cloudwatch_event_rule.tool_releases[0].schedule_expression == "rate(1 hour)"
+    error_message = "Feeds are read hourly by default."
+  }
+}

@@ -941,6 +941,7 @@ module "managed_environments" {
 
   instances_compute_enabled              = var.enable_instances_compute
   refresh_enabled                        = var.enable_managed_environment_refresh
+  tool_releases_enabled                  = var.enable_managed_tool_releases
   notification_events_enabled            = var.notification_events_enabled
   notification_event_bus_name            = module.lambda.notification_event_bus_name
   notification_event_bus_arn             = module.lambda.notification_event_bus_arn

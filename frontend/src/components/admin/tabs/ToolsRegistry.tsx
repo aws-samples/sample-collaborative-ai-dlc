@@ -58,6 +58,7 @@ import {
   type ToolVersionDefinition,
 } from '@/services/environments';
 import { rustInstallerScript } from './tool-presets';
+import { ToolReleaseFeedPanel } from './ToolReleaseFeed';
 import { ApiError } from '@/services/api';
 import { cn } from '@/lib/utils';
 import { ecrImageConsoleUrl, httpsHref, scanFindingsNote } from '@/lib/ecrConsole';
@@ -1688,13 +1689,16 @@ export function ToolsRegistry() {
   // x86_64 tool authoring is offered only when the deployment publishes an
   // amd64 core. Best-effort: a failed probe hides the option (safe default).
   const [x86_64Available, setX86_64Available] = useState(false);
+  const [releaseFeedsAvailable, setReleaseFeedsAvailable] = useState(false);
 
   useEffect(() => {
     let active = true;
     environmentsService
       .capabilities()
       .then((capabilities) => {
-        if (active) setX86_64Available(Boolean(capabilities?.amd64CoreImage));
+        if (!active) return;
+        setX86_64Available(Boolean(capabilities?.amd64CoreImage));
+        setReleaseFeedsAvailable(capabilities?.toolReleases === true);
       })
       .catch(() => undefined);
     return () => {
@@ -2108,6 +2112,14 @@ export function ToolsRegistry() {
                       Add distribution or version
                     </Button>
                   </div>
+
+                  {releaseFeedsAvailable && (
+                    <ToolReleaseFeedPanel
+                      tool={selectedTool}
+                      disabled={Boolean(busy)}
+                      onChanged={() => load(selectedTool.toolId)}
+                    />
+                  )}
 
                   {selectedTool.versions.length ? (
                     <>

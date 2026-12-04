@@ -493,6 +493,12 @@ variable "enable_managed_environment_refresh" {
   default     = false
 }
 
+variable "enable_managed_tool_releases" {
+  description = "Let platform administrators give tool families in Admin -> Tools a release feed: new minor and patch releases of the recommended version are drafted, built and, where the feed allows, published and recommended"
+  type        = bool
+  default     = false
+}
+
 variable "instances_allowed_instance_types" {
   description = "x86_64 EC2 instance types allowed on the platform-managed capacity providers (burstable t-family is not supported)"
   type        = list(string)

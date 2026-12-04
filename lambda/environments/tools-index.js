@@ -7,6 +7,7 @@ import { buildResponse } from '../shared/response.js';
 import { logSafeEventIfEnabled } from '../shared/safe-event-logger.js';
 import { requirePlatformAdmin } from '../shared/authz.js';
 import {
+  TOOL_ARCHITECTURES,
   generateToolBuildContext,
   normalizeToolId,
   normalizeToolVersionDefinition,
@@ -14,6 +15,16 @@ import {
   toolArchitecture,
   toolVersionSnapshot,
 } from './tool-catalog.js';
+import {
+  createPublicFetch,
+  draftReleaseDefinition,
+  followedVersions,
+  normalizeReleaseFeed,
+  parseReleaseTags,
+  readReleaseTags,
+  releasesEnabled,
+  selectRelease,
+} from './tool-releases.js';
 import { amd64CoreImageConfigured } from './compute-model.js';
 import { codeBuildOverridesFor } from './build-fleet.js';
 import { uploadBuildContext } from './build-lifecycle.js';
@@ -317,12 +328,159 @@ export const startToolBuild = async ({
   return { tool, version: updated, requestedBy: actor };
 };
 
+const RELEASE_ACTOR = 'platform:releases';
+
+// Moves a family's drafted releases on (publish, then recommend, as its feed
+// allows), then reads the feed and, per architecture, drafts and builds a
+// newer release for the newest published version on each line.
+export const followToolReleases = async ({
+  store,
+  environmentStore,
+  tool: initialTool,
+  fetchText,
+  s3Client = s3,
+  codebuildClient = codebuild,
+  clock = () => new Date().toISOString(),
+}) => {
+  let tool = initialTool;
+  const feed = tool.releaseFeed;
+  if (!feed?.enabled) return tool;
+  let versions = await store.listVersions(tool.toolId);
+  let promoted = false;
+
+  for (let version of versions.filter((item) => item.releaseOf)) {
+    const architecture = toolArchitecture(version.definition);
+    try {
+      if (version.status === 'READY' && feed.autoPublish) {
+        version = await store.publishVersion({ tool, version, actor: RELEASE_ACTOR });
+        promoted = true;
+      }
+      // Only replace the version this release was drafted from, so a
+      // recommendation an administrator has since changed is left alone.
+      if (
+        version.status === 'PUBLISHED' &&
+        feed.autoRecommend &&
+        recommendedVersionIdFor(tool, architecture) === version.releaseOf
+      ) {
+        await assertRecommendationGraph(store, tool, version);
+        tool = await store.setRecommendedVersion({
+          toolId: tool.toolId,
+          versionId: version.versionId,
+          actor: RELEASE_ACTOR,
+          architecture,
+        });
+        await environmentStore.markToolUpdatesAvailable?.(
+          tool.toolId,
+          version.versionId,
+          architecture,
+        );
+        promoted = true;
+      }
+    } catch (error) {
+      logger.warn('Unable to promote tool release', {
+        toolId: tool.toolId,
+        versionId: version.versionId,
+        error: error.message,
+      });
+    }
+  }
+
+  // The check below reads statuses and recommendations, so it must see
+  // what was just published or recommended rather than the earlier list.
+  if (promoted) versions = await store.listVersions(tool.toolId);
+
+  const results = [];
+  let releases = null;
+  try {
+    releases = parseReleaseTags(await readReleaseTags(feed, fetchText), feed);
+  } catch (error) {
+    results.push({ status: 'FEED_FAILED', detail: error.message });
+  }
+  const bases = [];
+  for (const architecture of releases ? TOOL_ARCHITECTURES : []) {
+    const published = versions.filter(
+      (item) => item.status === 'PUBLISHED' && toolArchitecture(item.definition) === architecture,
+    );
+    if (!published.length) continue;
+    const { followed } = followedVersions(published, releases, feed.track);
+    if (!followed.length) {
+      // None of this architecture's published versions is in the feed, so
+      // they cannot be ordered by the tag pattern. Report the latest created
+      // (listVersions returns newest createdAt first) so the panel names one.
+      results.push({
+        architecture,
+        current: published[0].definition.version,
+        status: 'CURRENT_NOT_IN_FEED',
+        latest: null,
+      });
+      continue;
+    }
+    for (const base of followed) bases.push({ architecture, base });
+  }
+  for (const { architecture, base } of bases) {
+    const selection = selectRelease(releases, base.definition.version, feed.track);
+    const result = {
+      architecture,
+      current: base.definition.version,
+      status: selection.status,
+      latest: selection.release?.version ?? null,
+    };
+    if (selection.status === 'NEW_RELEASE') {
+      const existing = await store.getVersionByName(
+        tool.toolId,
+        selection.release.version,
+        architecture,
+      );
+      if (existing) {
+        result.status = 'DRAFTED';
+        result.versionId = existing.versionId;
+      } else {
+        try {
+          const definition = await draftReleaseDefinition({
+            base: base.definition,
+            feed,
+            release: selection.release,
+            fetchText,
+          });
+          const created = await store.createVersion({
+            tool,
+            definition,
+            createdBy: RELEASE_ACTOR,
+            autoBuild: true,
+            releaseOf: base.versionId,
+          });
+          result.status = 'DRAFTED';
+          result.versionId = created.versionId;
+          try {
+            await startToolBuild({
+              store,
+              tool,
+              version: created,
+              actor: RELEASE_ACTOR,
+              s3Client,
+              codebuildClient,
+            });
+          } catch (error) {
+            result.detail = error.message;
+          }
+        } catch (error) {
+          result.status = 'DRAFT_FAILED';
+          result.detail = error.message;
+        }
+      }
+    }
+    results.push(result);
+  }
+  return store.updateTool(tool.toolId, { releaseCheck: { checkedAt: clock(), results } });
+};
+
 export const createToolsHandler = ({
   store = defaultStore,
   environmentStore = defaultEnvironmentStore,
   s3Client = s3,
   codebuildClient = codebuild,
   eventLogger = logger,
+  fetchText = createPublicFetch(),
 } = {}) => {
   const initialize = createRetryableInitializer(async () => {
     await store.seedSystemTools({
@@ -358,6 +516,30 @@ export const createToolsHandler = ({
     if (event?.action === 'bootstrap') {
       await initialize();
       return { initialized: true };
+    }
+    if (event?.action === 'check-releases') {
+      if (!releasesEnabled()) return { enabled: false };
+      const tools = (await store.listTools()).filter((tool) => tool.releaseFeed?.enabled);
+      const settled = await Promise.allSettled(
+        tools.map((tool) =>
+          followToolReleases({
+            store,
+            environmentStore,
+            tool,
+            fetchText,
+            s3Client,
+            codebuildClient,
+          }),
+        ),
+      );
+      for (const [index, outcome] of settled.entries()) {
+        if (outcome.status === 'rejected') {
+          logger.error('Tool release check failed', outcome.reason, {
+            toolId: tools[index].toolId,
+          });
+        }
+      }
+      return { enabled: true, checked: tools.length };
     }
     const response = buildResponse(event);
     if (event.httpMethod === 'OPTIONS') return response(200, {});
@@ -416,8 +598,38 @@ export const createToolsHandler = ({
 
       if (event.httpMethod === 'PUT' && tail.length === 1) {
         const data = parseBody(event);
-        const updated = await store.updateTool(tool.toolId, toolMetadata(data, { partial: true }));
+        const patch = toolMetadata(data, { partial: true });
+        if (data.releaseFeed !== undefined) {
+          if (!releasesEnabled()) {
+            return response(409, {
+              error: 'Release feeds are not enabled on this deployment',
+              code: 'TOOL_RELEASES_DISABLED',
+            });
+          }
+          patch.releaseFeed = normalizeReleaseFeed(data.releaseFeed);
+        }
+        const updated = await store.updateTool(tool.toolId, patch);
         return response(200, updated);
+      }
+
+      // Check the family's release feed now rather than at the next tick.
+      if (event.httpMethod === 'POST' && tail.length === 3 && tail[1] === 'releases') {
+        if (action !== 'check') return response(405, { error: 'Method not allowed' });
+        if (!releasesEnabled() || !tool.releaseFeed?.enabled) {
+          return response(409, {
+            error: 'This tool has no enabled release feed',
+            code: 'TOOL_RELEASES_DISABLED',
+          });
+        }
+        const checked = await followToolReleases({
+          store,
+          environmentStore,
+          tool,
+          fetchText,
+          s3Client,
+          codebuildClient,
+        });
+        return response(200, { ...checked, versions: await store.listVersions(tool.toolId) });
       }
 
       if (event.httpMethod === 'POST' && tail.length === 2 && action === 'versions') {

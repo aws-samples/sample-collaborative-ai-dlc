@@ -174,6 +174,7 @@ export const createToolStore = ({ ddb, tableName, clock, ids } = {}) => {
     system = false,
     autoBuild = false,
     systemTemplateRevision = null,
+    releaseOf = null,
   }) => {
     const normalized = normalizeToolVersionDefinition(definition);
     const createdAt = now();
@@ -189,6 +190,8 @@ export const createToolStore = ({ ddb, tableName, clock, ids } = {}) => {
       system,
       autoBuild,
       systemTemplateRevision,
+      // The recommended version a release check drafted this one from.
+      ...(releaseOf ? { releaseOf } : {}),
       buildAttempt: 0,
       contextPrefix: null,
       buildId: null,
@@ -256,7 +259,14 @@ export const createToolStore = ({ ddb, tableName, clock, ids } = {}) => {
     const names = { '#updatedAt': 'updatedAt' };
     const values = { ':updated': now() };
     const sets = ['#updatedAt = :updated'];
-    const allowed = new Set(['name', 'description', 'category', 'publisher']);
+    const allowed = new Set([
+      'name',
+      'description',
+      'category',
+      'publisher',
+      'releaseFeed',
+      'releaseCheck',
+    ]);
     for (const [key, value] of Object.entries(patch)) {
       if (!allowed.has(key)) continue;
       const target = `#${key}`;

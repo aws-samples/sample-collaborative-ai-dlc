@@ -266,6 +266,8 @@ export interface ManagedToolVersion {
   definition: ToolVersionDefinition;
   system: boolean;
   autoBuild: boolean;
+  // The recommended version a release check drafted this one from.
+  releaseOf?: string;
   buildAttempt: number;
   buildId?: string | null;
   buildLogUrl?: string | null;
@@ -293,9 +295,54 @@ export interface ManagedTool {
   system: boolean;
   recommendedVersionId: string | null;
   recommendedX86_64VersionId?: string | null;
+  releaseFeed?: ToolReleaseFeed | null;
+  releaseCheck?: ToolReleaseCheck | null;
   versions: ManagedToolVersion[];
   createdAt: string;
   updatedAt: string;
+}
+
+export type ToolReleaseFeedType = 'github-tags' | 'gitlab-releases' | 'json' | 'html-index';
+
+// Where a tool family's publisher lists releases and how to turn a release
+// tag into a version, download and checksum. New releases on the track of
+// the recommended version are drafted and built; never a new major.
+export interface ToolReleaseFeed {
+  enabled: boolean;
+  source: {
+    type: ToolReleaseFeedType;
+    repository?: string;
+    url?: string;
+    path?: string;
+    field?: string;
+  };
+  tagPattern: string;
+  track: 'patch' | 'minor';
+  versionTemplate: string;
+  urlTemplate: string;
+  expectedTemplate?: string;
+  checksum: { algorithm: 'sha256' | 'sha512'; urlTemplate: string };
+  architectures: Partial<Record<ToolArchitecture, string>>;
+  autoPublish: boolean;
+  autoRecommend: boolean;
+}
+
+export interface ToolReleaseCheck {
+  checkedAt: string;
+  results: {
+    architecture?: ToolArchitecture;
+    status:
+      | 'UP_TO_DATE'
+      | 'NEW_RELEASE'
+      | 'DRAFTED'
+      | 'DRAFT_FAILED'
+      | 'FEED_FAILED'
+      | 'CURRENT_NOT_IN_FEED';
+    current?: string;
+    latest?: string | null;
+    versionId?: string;
+    detail?: string;
+  }[];
 }
 
 export interface ToolMutationResult {
@@ -336,6 +383,8 @@ export interface EnvironmentCapabilities {
   combinations: ComputeCapability[];
   // Whether this deployment enables scheduled refresh (Refresh card).
   refresh?: boolean;
+  // Whether tool families can follow a publisher release feed.
+  toolReleases?: boolean;
 }
 
 export type RefreshFrequency = 'off' | 'daily' | 'weekly';
@@ -487,8 +536,16 @@ export const toolsService = {
   }) => api.post<ManagedTool>('/tools', input),
   update: (
     toolId: string,
-    input: { name?: string; description?: string; category?: string; publisher?: string },
+    input: {
+      name?: string;
+      description?: string;
+      category?: string;
+      publisher?: string;
+      releaseFeed?: ToolReleaseFeed | null;
+    },
   ) => api.put<ManagedTool>(toolPath(toolId), input),
+  checkReleases: (toolId: string) =>
+    api.post<ManagedTool>(`${toolPath(toolId)}/releases/check`, {}),
   createVersion: (toolId: string, definition: ToolVersionDefinition) =>
     api.post<ToolMutationResult>(`${toolPath(toolId)}/versions`, { definition }),
   updateVersion: (toolId: string, versionId: string, definition: ToolVersionDefinition) =>
