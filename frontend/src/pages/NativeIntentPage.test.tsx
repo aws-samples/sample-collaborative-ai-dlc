@@ -1311,3 +1311,94 @@ describe('Work while the workspace of a native intent is prepared', () => {
     expect(screen.queryByRole('button', { name: 'View live output' })).toBeNull();
   });
 });
+
+describe('the timeline of a native intent', () => {
+  // The dot in front of an entry of the timeline.
+  const dotOf = (entry: HTMLElement) =>
+    entry.closest('.flex.gap-3.py-2')?.querySelector('.h-2.w-2.rounded-full') as HTMLElement;
+  const WORKSPACE_DOT = 'bg-phase-inception';
+  const WAITING_DOT = 'bg-agent-waiting';
+  const NEUTRAL_DOT = 'bg-muted-foreground';
+
+  it('shows the install with the colour of the workspace, and what was installed', async () => {
+    get.mockResolvedValue(
+      nativeDetail('RUNNING', {
+        events: [
+          runEvent('w1', 'v2.workspace.initializing', PREPARING, 3),
+          runEvent('w2', 'v2.workspace.initialized', 'Workspace prepared', 2),
+          runEvent('w3', 'v2.native.installed', INSTALLED, 1),
+        ],
+      }),
+    );
+    renderSection('Work');
+    const panel = within(await screen.findByTestId('activity-panel'));
+
+    const installed = await panel.findByText('Methodology installed');
+    expect(dotOf(installed)).toHaveClass(WORKSPACE_DOT);
+    // The version and the commit are the backend's words, shown as they are.
+    expect(panel.getByText(INSTALLED)).toBeInTheDocument();
+    // The same colour as the event that says the workspace is ready.
+    expect(dotOf(panel.getByText('Workspace ready'))).toHaveClass(WORKSPACE_DOT);
+    expect(panel.queryByText(/^Native: /)).toBeNull();
+  });
+
+  it('shows a run that needs a member with the colour of a question that waits', async () => {
+    get.mockResolvedValue(
+      nativeDetail('WAITING', {
+        events: [
+          runEvent('q1', 'v2.question.asked', 'The agent asked: Which plan should this run?', 3),
+          runEvent(
+            'a1',
+            'v2.native.attention',
+            'The run needs a member: the agent stopped without a question',
+            1,
+          ),
+        ],
+      }),
+    );
+    renderSection('Work');
+    const panel = within(await screen.findByTestId('activity-panel'));
+
+    const attention = await panel.findByText('The run needs attention');
+    expect(dotOf(attention)).toHaveClass(WAITING_DOT);
+    expect(
+      panel.getByText('The run needs a member: the agent stopped without a question'),
+    ).toBeInTheDocument();
+    expect(dotOf(panel.getByText('Agent asked 1 question'))).toHaveClass(WAITING_DOT);
+    // It is listed with the questions, which is where a member looks for what waits.
+    await userEvent.click(panel.getByRole('radio', { name: 'Questions' }));
+    expect(panel.getByText('The run needs attention')).toBeInTheDocument();
+  });
+
+  it('reads the failure on the timeline without a stage, and as before for a platform intent', async () => {
+    const failed = [runEvent('f1', 'v2.execution.failed', 'cli_nonzero_exit: exit code 1', 1)];
+    get.mockResolvedValue(nativeDetail('FAILED', { events: failed }));
+    const native = renderSection('Work');
+    const panel = within(await screen.findByTestId('activity-panel'));
+    expect(await panel.findByText('Run failed')).toBeInTheDocument();
+    expect(
+      panel.getByText('The agent exited with an error before it finished.'),
+    ).toBeInTheDocument();
+    native.unmount();
+
+    clearIntentCache();
+    get.mockResolvedValue(platformDetail('FAILED', { events: failed }));
+    renderSection('Work');
+    const platformPanel = within(await screen.findByTestId('activity-panel'));
+    expect(
+      await platformPanel.findByText('The agent exited with an error before finishing the stage.'),
+    ).toBeInTheDocument();
+  });
+
+  it('shows a cancelled run with the neutral dot, which is neither success nor failure', async () => {
+    get.mockResolvedValue(
+      nativeDetail('CANCELLED', {
+        events: [runEvent('c1', 'v2.execution.cancelled', 'Run cancelled', 1, 'alex@example.test')],
+      }),
+    );
+    renderSection('Work');
+    const panel = within(await screen.findByTestId('activity-panel'));
+
+    expect(dotOf(await panel.findByText('Run cancelled by you'))).toHaveClass(NEUTRAL_DOT);
+  });
+});
