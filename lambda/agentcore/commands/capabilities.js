@@ -87,13 +87,21 @@ export const capabilities = async (_payload, deps = {}) => {
     };
   });
 
-  // Kiro models — only when kiro is installed (the binary must exist to ask it).
+  // Kiro models — only when kiro is installed (the binary must exist to ask it)
+  // and has a credential for this invocation: without one the CLI cannot list
+  // anything and only fails after trying to sign in, so it is not started.
   // `source` tells the control plane whether the list is an answer (`catalog`,
-  // which includes "Kiro is not installed, so there are no models") or a failed
-  // lookup (`error`: the CLI could not be run, or printed something that is not
-  // a model list); without it an empty list could mean either.
-  let kiroModels = { models: [], default: null, source: 'catalog' };
-  if (installed.includes('kiro')) {
+  // which includes "Kiro is not installed or has no credential, so there are no
+  // models") or a failed lookup (`error`: the CLI could not be run, or printed
+  // something that is not a model list); without it an empty list could mean
+  // either.
+  const listKiroModels = async () => {
+    if (
+      !installed.includes('kiro') ||
+      !authenticatedProviders.includes(credentialProviderForCli('kiro'))
+    ) {
+      return { models: [], default: null, source: 'catalog' };
+    }
     try {
       const list = buildKiroListModels();
       const { stdout } = await captureChild({
@@ -101,17 +109,22 @@ export const capabilities = async (_payload, deps = {}) => {
         args: list.args,
         env: env.KIRO_API_KEY ? { KIRO_API_KEY: env.KIRO_API_KEY } : {},
       });
-      kiroModels = {
+      return {
         ...parseKiroModels(stdout ?? ''),
         source: isKiroModelList(stdout) ? 'catalog' : 'error',
       };
     } catch {
-      kiroModels = { models: [], default: null, source: 'error' };
+      return { models: [], default: null, source: 'error' };
     }
-  }
+  };
 
-  const contributions = await capabilityContributions({ env, materialTypes });
-  const nativeWorkspace = await nativeWorkspaceAvailable();
+  // Independent lookups (a CLI process, the providers' network calls, a mount
+  // check), so they run together.
+  const [kiroModels, contributions, nativeWorkspace] = await Promise.all([
+    listKiroModels(),
+    capabilityContributions({ env, materialTypes }),
+    nativeWorkspaceAvailable(),
+  ]);
   return {
     ok: true,
     ...contributions,
