@@ -29,6 +29,7 @@ const graph = vi.fn();
 const listChannels = vi.fn();
 vi.mock('@/services/intents', () => ({
   intentsService: {
+    gateAttachments: vi.fn(async () => ({ attachments: [], attachmentRevision: 0 })),
     get: (...a: unknown[]) => get(...a),
     graph: (...a: unknown[]) => graph(...a),
   },

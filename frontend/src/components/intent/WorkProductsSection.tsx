@@ -22,7 +22,10 @@ export function WorkProductsSection({ detail, gates }: WorkProductsSectionProps)
     useIntent();
   const { getNeighbors, derivedItems, itemsByArtifact } = useIntentGraph(projectId, intentId);
 
-  const questionGates = useMemo(() => gates.filter((g) => g.kind === 'question'), [gates]);
+  const questionGates = useMemo(
+    () => gates.filter((g) => g.kind === 'question' || g.attachments?.length),
+    [gates],
+  );
   const steering = detail.steering ?? [];
   const [documentOrder, setDocumentOrderState] = useState(getDocumentOrder);
   const newestFirst = documentOrder === 'newest-first';

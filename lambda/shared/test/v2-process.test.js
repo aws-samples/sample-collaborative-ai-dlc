@@ -1294,6 +1294,70 @@ describe('createProcessStore', () => {
     expect(ddb.commandCalls(QueryCommand)[0].args[0].input.ConsistentRead).toBe(true);
   });
 
+  it('reads only STAGE and HUMAN keys for approval guidance, without reading execution history', async () => {
+    const rows = [
+      { pk: 'EXEC#e1', sk: 'STAGE#s1' },
+      { pk: 'EXEC#e1', sk: 'HUMAN#h1' },
+      { pk: 'EXEC#e1', sk: 'EVENT#T#1' },
+      { pk: 'EXEC#e1', sk: 'READ#T#1' },
+      { pk: 'EXEC#e1', sk: 'METRIC#T#1' },
+      { pk: 'EXEC#e1', sk: 'STEER#T#1' },
+      { pk: 'EXEC#other', sk: 'STAGE#s2' },
+    ];
+    const readRows = [];
+    ddb.on(QueryCommand).callsFake((input) => {
+      const values = input.ExpressionAttributeValues;
+      const selected = rows.filter(
+        (row) => row.pk === values[':pk'] && row.sk.startsWith(values[':p'] ?? ''),
+      );
+      readRows.push(...selected);
+      return { Items: selected };
+    });
+    expect(await store.getApprovalGuidanceRecords('e1')).toEqual({
+      stages: [rows[0]],
+      humanTasks: [rows[1]],
+    });
+    expect(readRows).toEqual(expect.arrayContaining([rows[0], rows[1]]));
+    expect(readRows).toHaveLength(2);
+    const queries = ddb.commandCalls(QueryCommand).map((call) => call.args[0].input);
+    expect(queries).toHaveLength(2);
+    expect(queries.map((input) => input.ExpressionAttributeValues[':p']).toSorted()).toEqual([
+      'HUMAN#',
+      'STAGE#',
+    ]);
+    for (const input of queries) {
+      expect(input).toMatchObject({
+        TableName: 'v2-proc',
+        ConsistentRead: true,
+        KeyConditionExpression: 'pk = :pk AND begins_with(sk, :p)',
+        ExpressionAttributeValues: { ':pk': 'EXEC#e1' },
+      });
+      expect(input.FilterExpression).toBeUndefined();
+    }
+  });
+
+  it('paginates each approval-guidance prefix independently', async () => {
+    const firstStage = { pk: 'EXEC#e1', sk: 'STAGE#s1' };
+    const lastStage = { pk: 'EXEC#e1', sk: 'STAGE#s2' };
+    const firstGate = { pk: 'EXEC#e1', sk: 'HUMAN#h1' };
+    const lastGate = { pk: 'EXEC#e1', sk: 'HUMAN#h2' };
+    ddb.on(QueryCommand).callsFake((input) => {
+      const [first, last] =
+        input.ExpressionAttributeValues[':p'] === 'STAGE#'
+          ? [firstStage, lastStage]
+          : [firstGate, lastGate];
+      if (!input.ExclusiveStartKey) return { Items: [first], LastEvaluatedKey: first };
+      expect(input.ExclusiveStartKey).toEqual(first);
+      expect(input.ConsistentRead).toBe(true);
+      return { Items: [last] };
+    });
+    expect(await store.getApprovalGuidanceRecords('e1')).toEqual({
+      stages: [firstStage, lastStage],
+      humanTasks: [firstGate, lastGate],
+    });
+    expect(ddb.commandCalls(QueryCommand)).toHaveLength(4);
+  });
+
   it('getExecutionRecords groups rows by SK prefix', async () => {
     ddb.on(QueryCommand).resolves({
       Items: [

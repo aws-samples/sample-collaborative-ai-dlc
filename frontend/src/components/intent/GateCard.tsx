@@ -1,3 +1,5 @@
+import { useGateAttachments } from '@/hooks/useGateAttachments';
+import { GateAttachments, GateAttachmentControl, GateAttachmentFiles } from './GateAttachments';
 import { useCollaborativeReviewFeedback } from '@/hooks/useCollaborativeReviewFeedback';
 import { CollaborativeTextarea } from '@/components/CollaborativeTextarea';
 import { StagePermissionNotice } from './StagePermissionNotice';
@@ -14,7 +16,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
-import { ClipboardCheck, Compass } from 'lucide-react';
+import { ClipboardCheck } from 'lucide-react';
 import { buildUnitBranchItems, type UnitBranchItem } from '@/components/intent/CodeSection';
 import { UnitBranchEntry } from '@/components/intent/UnitBranchEntry';
 
@@ -44,7 +46,25 @@ export interface GateCardProps {
   onAnswer: (gate: IntentGate, input: GateAnswer) => Promise<void>;
 }
 
-export function GateCard({ gate, projectId, intentId, userName, onAnswer }: GateCardProps) {
+export function GateCard({ gate, projectId, intentId, userName, onAnswer: answer }: GateCardProps) {
+  const intentContext = useIntent();
+  const supportsAttachments = intentContext.detail?.intent?.gateAttachmentsSupported === true;
+  const upload = useGateAttachments(
+    projectId,
+    intentId,
+    gate.humanTaskId,
+    supportsAttachments && gate.kind !== 'validation',
+    intentContext.attachmentVersion,
+  );
+  const onAnswer = (target: IntentGate, input: GateAnswer) => {
+    if (supportsAttachments && upload.busy) return Promise.resolve();
+    return answer(target, {
+      ...input,
+      ...(supportsAttachments && upload.attachmentIds.length
+        ? { attachmentIds: upload.attachmentIds }
+        : {}),
+    });
+  };
   const navigate = useNavigate();
   const { readOnly: spaceReadOnly, role } = useSpacePermissions();
   const {
@@ -53,9 +73,10 @@ export function GateCard({ gate, projectId, intentId, userName, onAnswer }: Gate
     detail,
     openArtifactPreview,
     openItemPreview,
-  } = useIntent();
+  } = intentContext;
   const permission = gateAccess(gate);
-  const readOnly = spaceReadOnly || !permission.access?.decide;
+  const readOnly =
+    spaceReadOnly || !permission.access?.decide || (supportsAttachments && upload.busy);
   const cannotEdit = spaceReadOnly || !permission.access?.edit;
   // Recovery: any writer may choose Retry on the engine's failed-unit
   // questions; every other option keeps its decision permission.
@@ -190,11 +211,12 @@ export function GateCard({ gate, projectId, intentId, userName, onAnswer }: Gate
         <CardContent className="space-y-2 py-3">
           {notice}
           <p className="text-sm font-medium">{gate.prompt || 'Review verdict required'}</p>
+          {supportsAttachments && <GateAttachments upload={upload} disabled={readOnly} />}
           <div className="flex flex-wrap gap-2">
             {options.length > 0 ? (
               options.map((opt) => (
                 <Button
-                  disabled={optionDisabled(opt)}
+                  disabled={optionDisabled(opt) || (supportsAttachments && upload.busy)}
                   key={opt}
                   size="sm"
                   variant="outline"
@@ -286,11 +308,12 @@ export function GateCard({ gate, projectId, intentId, userName, onAnswer }: Gate
               />
             </div>
           )}
+          {supportsAttachments && <GateAttachments upload={upload} disabled={readOnly} />}
           <div className="flex flex-wrap gap-2">
             {options.length > 0 ? (
               options.map((opt) => (
                 <Button
-                  disabled={optionDisabled(opt)}
+                  disabled={optionDisabled(opt) || (supportsAttachments && upload.busy)}
                   key={opt}
                   size="sm"
                   variant={engineGateStatusFor(opt) === 'rejected' ? 'outline' : 'default'}
@@ -328,6 +351,33 @@ export function GateCard({ gate, projectId, intentId, userName, onAnswer }: Gate
     <div>
       <div className="pb-2">{notice}</div>
       <QuestionEditor
+        attachmentsBusy={supportsAttachments && upload.busy}
+        hasAttachments={supportsAttachments && upload.files.length > 0}
+        hasQuestionAttachments={(index) =>
+          supportsAttachments && upload.files.some((file) => file.questionIndex === index)
+        }
+        renderAnswerAttachmentControl={
+          supportsAttachments
+            ? (index, disabled) => (
+                <GateAttachmentControl
+                  upload={upload}
+                  disabled={disabled || readOnly}
+                  questionIndex={index}
+                />
+              )
+            : undefined
+        }
+        renderAnswerAttachmentFiles={
+          supportsAttachments
+            ? (index, disabled) => (
+                <GateAttachmentFiles
+                  upload={upload}
+                  disabled={disabled || readOnly}
+                  questionIndex={index}
+                />
+              )
+            : undefined
+        }
         canEdit={!cannotEdit}
         canSubmit={!readOnly}
         question={question}
@@ -340,23 +390,28 @@ export function GateCard({ gate, projectId, intentId, userName, onAnswer }: Gate
             ...(steering.trim() ? { steering: steering.trim() } : {}),
           })
         }
-      />
-      {/* Optional course correction delivered WITH the answer — collapsed so
-          the primary path (answer → submit) stays unambiguous. */}
-      <details open className="mt-1.5 rounded-md border border-dashed px-3 py-2">
-        <summary className="flex cursor-pointer list-none items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
-          <Compass className="h-3 w-3" />
-          Add a note to the agent (optional)
-        </summary>
-        <Textarea
-          disabled={readOnly}
-          value={steering}
-          onChange={(e) => setSteering(e.target.value)}
-          placeholder="Redirect the agent if it is heading the wrong way — e.g. 'Stop building the REST layer; integrate with the existing event bus instead.' Sent with your answer and overrides the agent's current plan."
-          rows={2}
-          className="mt-1.5 text-xs"
-        />
-      </details>
+      >
+        <div className="space-y-3 rounded-md border bg-background/60 p-3">
+          <div className="space-y-2">
+            <Label
+              htmlFor={`gate-note-${gate.humanTaskId}`}
+              className="text-sm font-normal text-foreground"
+            >
+              Add a note to the agent (optional)
+            </Label>
+            <Textarea
+              id={`gate-note-${gate.humanTaskId}`}
+              disabled={readOnly}
+              value={steering}
+              onChange={(e) => setSteering(e.target.value)}
+              placeholder="Redirect the agent if it is heading the wrong way — e.g. 'Stop building the REST layer; integrate with the existing event bus instead.' Sent with your answer and overrides the agent's current plan."
+              rows={4}
+              className="text-sm"
+            />
+          </div>
+          {supportsAttachments && <GateAttachments upload={upload} disabled={readOnly} />}
+        </div>
+      </QuestionEditor>
     </div>
   );
 }

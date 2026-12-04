@@ -12,6 +12,16 @@ import {
   reviewerRunVerdict,
 } from './StageReviewPanel';
 import type { GateAnswer, IntentDetail, IntentGate, IntentSensorRun } from '@/services/intents';
+const uploads = vi.hoisted(() => ({
+  files: [] as { attachmentId: string; filename: string; size: number }[],
+  attachmentIds: [] as string[],
+  busy: false,
+  progress: null,
+  error: null,
+  upload: vi.fn(),
+  remove: vi.fn(),
+}));
+vi.mock('@/hooks/useGateAttachments', () => ({ useGateAttachments: () => uploads }));
 
 // The panel pulls the intent context, the graph and a Yjs-backed textarea. None
 // of that is under test here — the learnings ritual is — so each is stubbed to
@@ -100,12 +110,22 @@ const detail = (): IntentDetail =>
 
 let onAnswer: Mock<(gate: IntentGate, input: GateAnswer) => Promise<void>>;
 
-const renderPanel = (g: IntentGate, d: IntentDetail = detail()) => {
+const renderPanel = (
+  g: IntentGate,
+  d: IntentDetail = detail(),
+  gateAttachmentsSupported: boolean | null = true,
+) => {
   onAnswer = vi.fn<(gate: IntentGate, input: GateAnswer) => Promise<void>>(async () => {});
   render(
     <StageReviewPanel
       gate={g}
-      detail={d}
+      detail={{
+        ...d,
+        intent: {
+          ...d.intent,
+          ...(gateAttachmentsSupported === null ? {} : { gateAttachmentsSupported }),
+        },
+      }}
       projectId="p1"
       intentId="i1"
       userName="Ada"
@@ -119,12 +139,62 @@ beforeEach(() => {
   vi.clearAllMocks();
   sharedDoc = fakeYDoc();
   Object.assign(access, { edit: true, decide: true });
+  Object.assign(uploads, { files: [], attachmentIds: [], busy: false });
+});
+
+it.each(['approve', 'request-changes'])(
+  'includes file references with %s and feedback',
+  async (decision) => {
+    uploads.files = [{ attachmentId: 'a1', filename: 'design.pdf', size: 42 }];
+    uploads.attachmentIds = ['a1'];
+    renderPanel(gate());
+    await userEvent.type(
+      screen.getByLabelText('Feedback for approval or changes'),
+      'See this design',
+    );
+    await userEvent.click(
+      screen.getByRole('button', {
+        name: decision === 'approve' ? /^Approve/ : /Request changes/i,
+      }),
+    );
+    expect(onAnswer).toHaveBeenCalledWith(expect.anything(), {
+      status: decision === 'approve' ? 'approved' : 'rejected',
+      answer: { decision, feedback: 'See this design' },
+      attachmentIds: ['a1'],
+    });
+  },
+);
+
+it.each([false, null])(
+  'hides unsupported review attachments and still accepts text feedback (%s)',
+  async (supported) => {
+    uploads.files = [{ attachmentId: 'a1', filename: 'design.pdf', size: 42 }];
+    uploads.attachmentIds = ['a1'];
+    renderPanel(gate(), detail(), supported);
+    expect(screen.queryByRole('button', { name: 'Attach files' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Request changes/i })).toBeDisabled();
+    await userEvent.type(
+      screen.getByLabelText('Feedback for approval or changes'),
+      'Revise the design',
+    );
+    await userEvent.click(screen.getByRole('button', { name: /Request changes/i }));
+    expect(onAnswer).toHaveBeenCalledWith(expect.anything(), {
+      status: 'rejected',
+      answer: { decision: 'request-changes', feedback: 'Revise the design' },
+    });
+  },
+);
+it('blocks decisions until file processing finishes', () => {
+  uploads.busy = true;
+  renderPanel(gate());
+  expect(screen.getByRole('button', { name: /^Approve/ })).toBeDisabled();
+  expect(onAnswer).not.toHaveBeenCalled();
 });
 
 it('lets a Contributor write shared feedback while reserving submission for a Decision Maker', async () => {
   access.decide = false;
   renderPanel(gate());
-  const feedback = screen.getByLabelText('Feedback for the agent');
+  const feedback = screen.getByLabelText('Feedback for approval or changes');
   await userEvent.type(feedback, 'Please review this risk');
   expect(feedback).toHaveValue('Please review this risk');
   expect(screen.getByRole('button', { name: /^Approve/ })).toBeDisabled();
@@ -174,7 +244,10 @@ describe('StageReviewPanel — learnings ritual', () => {
   it('never attaches learnings to a request-changes answer', async () => {
     renderPanel(gate({ learningsRitual: true }));
     await userEvent.type(screen.getByLabelText(/Anything to add for next time/i), 'later');
-    await userEvent.type(screen.getByLabelText(/Feedback for the agent/i), 'fix the headings');
+    await userEvent.type(
+      screen.getByLabelText(/Feedback for approval or changes/i),
+      'fix the headings',
+    );
     await userEvent.click(screen.getByRole('button', { name: /Request changes/i }));
     expect(onAnswer).toHaveBeenCalledWith(expect.anything(), {
       status: 'rejected',
@@ -231,7 +304,10 @@ describe('StageReviewPanel — learnings ritual', () => {
         loopBackTarget: 'code-generation',
       }),
     );
-    await userEvent.type(screen.getByLabelText(/Feedback for the agent/i), 'check the refund path');
+    await userEvent.type(
+      screen.getByLabelText(/Feedback for approval or changes/i),
+      'check the refund path',
+    );
     await userEvent.click(screen.getByRole('button', { name: 'Send back to code-generation' }));
     expect(confirm.mock.calls[0][0]).toContain('code-generation and this stage re-run');
     expect(onAnswer).toHaveBeenCalledWith(expect.anything(), {

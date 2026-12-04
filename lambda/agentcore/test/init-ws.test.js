@@ -146,7 +146,12 @@ describe('initWs', () => {
       },
       d,
     );
-    expect(res).toMatchObject({ ok: true, intentId: 'i1', repos: ['acme/api'] });
+    expect(res).toMatchObject({
+      ok: true,
+      intentId: 'i1',
+      repos: ['acme/api'],
+      gateAttachments: true,
+    });
     const intentExists = await g.V().has('Intent', 'id', 'i1').hasNext();
     expect(intentExists).toBe(true);
     const created = d.store.calls.find((c) => c[0] === 'createExecution')[1];

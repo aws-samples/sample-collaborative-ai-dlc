@@ -92,6 +92,7 @@ function setHidden(hidden: boolean) {
 
 function Probe() {
   const {
+    attachmentVersion,
     stageRows,
     pendingGates,
     outputBuffers,
@@ -103,6 +104,7 @@ function Probe() {
   return (
     <div>
       <div data-testid="rows">{stageRows.map((r) => `${r.stageId}:${r.state}`).join(',')}</div>
+      <div data-testid="attachment-version">{attachmentVersion}</div>
       <div data-testid="pending">{pendingGates.length}</div>
       <div data-testid="ritual">
         {pendingGates.map((gate) => String(gate.learningsRitual ?? '')).join(',')}
@@ -351,6 +353,17 @@ describe('IntentContext', () => {
   afterEach(() => {
     vi.useRealTimers();
     Reflect.deleteProperty(document, 'visibilityState');
+  });
+
+  it('signals shared attachment refreshes through the existing intent subscription', async () => {
+    get.mockResolvedValue(detail({ status: 'WAITING' }));
+    renderProvider();
+    await waitFor(() => expect(capturedOnEvent).toBeTruthy());
+    expect(screen.getByTestId('attachment-version')).toHaveTextContent('0');
+    act(() => capturedOnEvent?.({ action: 'intent.attachments', intentId: 'i1', projectId: 'p1' }));
+    expect(screen.getByTestId('attachment-version')).toHaveTextContent('1');
+    act(() => capturedStatus?.('connected'));
+    expect(screen.getByTestId('attachment-version')).toHaveTextContent('2');
   });
 
   it.each(['role granted', 'enforcement disabled'])(
