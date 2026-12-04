@@ -748,9 +748,9 @@ const findPullRequest = async (
   // field explicitly (BCLOUD-23659). Without `(draft=true OR draft=false)` a
   // draft unit-PR is silently missed at fan-in, so keep the clause on every
   // lookup regardless of state.
-  let query = `source.branch.name="${sourceBranch}" AND state="${stateFilter}" AND (draft=true OR draft=false)`;
+  let query = `source.branch.name=${JSON.stringify(String(sourceBranch))} AND state="${stateFilter}" AND (draft=true OR draft=false)`;
   if (targetBranch) {
-    query += ` AND destination.branch.name="${targetBranch}"`;
+    query += ` AND destination.branch.name=${JSON.stringify(String(targetBranch))}`;
   }
 
   const res = await bbFetch(
