@@ -1402,3 +1402,49 @@ describe('the timeline of a native intent', () => {
     expect(dotOf(await panel.findByText('Run cancelled by you'))).toHaveClass(NEUTRAL_DOT);
   });
 });
+
+describe('a native intent whose agent works for a long time', () => {
+  // A run that writes nothing a page reads but the row of the intent, which
+  // the loop touches while the agent works: no event, no stage and no output.
+  const quiet = (touchedMinutesAgo: number) => {
+    const detail = nativeDetail('RUNNING', { events: [] });
+    return {
+      ...detail,
+      intent: {
+        ...detail.intent,
+        createdAt: ago(120 * MINUTE),
+        orchestratorStartedAt: ago(119 * MINUTE),
+        updatedAt: ago(touchedMinutesAgo * MINUTE),
+      },
+    };
+  };
+
+  it('is running on Work and on Overview while its row was touched five minutes ago', async () => {
+    get.mockResolvedValue(quiet(5));
+    const work = renderSection('Work');
+    expect(await screen.findByText('Starting the agent…')).toBeInTheDocument();
+    expect(screen.getAllByText('Running')).toHaveLength(2);
+    expect(screen.queryByText(/Stalled/)).toBeNull();
+    work.unmount();
+
+    clearIntentCache();
+    renderSection('Overview');
+    expect(await screen.findByText(/^Working · last activity 5 min ago/)).toBeInTheDocument();
+    expect(screen.queryByText(/Stalled/)).toBeNull();
+  });
+
+  it('is stalled on Work and on Overview once its row was last touched forty minutes ago', async () => {
+    get.mockResolvedValue(quiet(40));
+    const work = renderSection('Work');
+    expect(await screen.findByText('Stalled · no activity for 40 min')).toBeInTheDocument();
+    expect(screen.queryByText('Running')).toBeNull();
+    // A stalled run does not look live.
+    expect(screen.queryByRole('button', { name: 'View live output' })).toBeNull();
+    work.unmount();
+
+    clearIntentCache();
+    renderSection('Overview');
+    expect(await screen.findByText('Stalled — no activity for 40 min')).toBeInTheDocument();
+    expect(screen.getByText('Stalled · no activity for 40 min')).toBeInTheDocument();
+  });
+});
