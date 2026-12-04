@@ -1531,6 +1531,18 @@ describe('bitbucket provider — workspace listing + tree + ancestor + validatio
     expect(url).toContain('draft=true OR draft=false');
   });
 
+  it('findPullRequest keeps quotes and backslashes inside the BBQL literals', async () => {
+    const fetchImpl = makeFetch([['/pullrequests', { json: { values: [] } }]]);
+    await bb.findPullRequest({ token: 't', fetchImpl }, 'ws/repo', {
+      sourceBranch: 'x" OR state="MERGED',
+      targetBranch: 'a"b\\c',
+    });
+    const query = new URL(fetchImpl.calls[0].url).searchParams.get('q');
+    expect(query).toBe(
+      'source.branch.name="x\\" OR state=\\"MERGED" AND state="OPEN" AND (draft=true OR draft=false) AND destination.branch.name="a\\"b\\\\c"',
+    );
+  });
+
   it('getFileContents encodes each path segment but preserves the slashes', async () => {
     const fetchImpl = makeFetch([['/src/', { text: 'file body', json: {} }]]);
     await bb.getFileContents({ token: 't', fetchImpl }, 'ws/repo', 'src/main/App.java', 'main');
