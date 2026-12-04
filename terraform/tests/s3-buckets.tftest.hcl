@@ -154,7 +154,13 @@ run "data_bucket_lifecycles_are_unchanged" {
 
   assert {
     condition = (
-      [for r in aws_s3_bucket_lifecycle_configuration.artifacts.rule : r.id] == ["glacier_transition", "expire_attachment_staging", "expire_workflow_exports"] &&
+      [for r in aws_s3_bucket_lifecycle_configuration.artifacts.rule : r.id] == [
+        "glacier_transition",
+        "expire_attachment_staging",
+        "expire_discussion_attachment_staging",
+        "expire_unreferenced_discussion_files",
+        "expire_workflow_exports",
+      ] &&
       [for r in aws_s3_bucket_lifecycle_configuration.code_snapshots.rule : r.id] == ["glacier_transition"]
     )
     error_message = "The artifacts and code snapshots lifecycle rules are out of scope and must stay as they are."
