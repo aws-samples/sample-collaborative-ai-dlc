@@ -1,4 +1,3 @@
-import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Disclosure } from '@/components/ui/disclosure';
@@ -446,8 +445,7 @@ function StageRow({
   onToggle: () => void;
   sensors: IntentSensorRun[];
 }) {
-  const { detail, rewindIntent, mayControlStage } = useIntent();
-  const { readOnly } = useSpacePermissions();
+  const { detail, rewindIntent, mayRetryFailedStage } = useIntent();
   useTick(row.state === 'RUNNING');
   // One duration, and only while it is still growing: a parked stage reads its
   // wait like every other surface ("110 days", the header's grammar) rather
@@ -463,12 +461,10 @@ function StageRow({
   const summary = selected ? null : stageKeyFact(row, execution);
   const stageName = displayStageName(row.stageId);
   const failure = row.runtimeError ? describeFailure(undefined, row.runtimeError) : null;
-  // Any writer may retry a FAILED run; other retries require stage permission.
+  // A recovery retry of a FAILED run needs decide only on pending questions;
+  // otherwise it is a rewind (mayRetryFailedStage).
   const canRetry =
-    (mayControlStage(row.stageId) ||
-      (!readOnly &&
-        detail?.intent.status === 'FAILED' &&
-        detail.intent.failure?.code !== 'section_aborted')) &&
+    mayRetryFailedStage(row.stageId) &&
     row.planned &&
     row.state === 'FAILED' &&
     RETRYABLE_STATUSES.has(detail?.intent.status ?? '');

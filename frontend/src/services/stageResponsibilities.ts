@@ -26,8 +26,16 @@ export type GateResponsibility = Pick<
   StageResponsibility,
   'access' | 'contributors' | 'decisionMakers'
 > & { reason: StageResponsibility['reason'] | 'section' };
+// What the actor may restart on this intent, by the rule the API enforces.
+export interface RestartAccess {
+  cancel: boolean;
+  recoveryRetry: boolean;
+  reshape: boolean;
+  rewind: Record<string, { restart: boolean; guided: boolean }>;
+}
 export interface StageResponsibilities {
   enforceStageRoles?: boolean;
+  restartAccess?: RestartAccess;
   sectionGates?: Record<string, GateResponsibility>;
   unattributedAccess?: StageResponsibility['access'];
   previewOnly: boolean;

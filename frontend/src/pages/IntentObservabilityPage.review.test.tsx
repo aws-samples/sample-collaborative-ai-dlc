@@ -347,6 +347,7 @@ describe('overview question permissions', () => {
           access: { edit: false, decide: false },
         },
       ],
+      restartAccess: { cancel: false, recoveryRetry: !readOnly, reshape: false, rewind: {} },
     });
     const run = detail();
     run.intent.status = status;
