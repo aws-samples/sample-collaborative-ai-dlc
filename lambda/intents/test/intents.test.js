@@ -14158,6 +14158,43 @@ describe('gate resume recovery — POST /projects/{p}/intents/{i}/resume', () =>
 });
 
 describe('GET intent — timeline event fields', () => {
+  it.each([
+    [
+      { artifactId: 'requirements', authorizationId: 'private-receipt', content: 'body' },
+      { artifactId: 'requirements' },
+    ],
+    [{ artifactId: { unexpected: 'object' } }, undefined],
+    [{ artifactId: '' }, undefined],
+  ])(
+    'forwards only a usable document reference from the event detail: %j',
+    async (detail, expected) => {
+      const sub = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(sub);
+      const intent = JSON.parse((await createIntent(sub, projectId)).body);
+      procStore.set(keyOf(`EXEC#${intent.id}`, 'EVENT#T#doc'), {
+        pk: `EXEC#${intent.id}`,
+        sk: 'EVENT#T#doc',
+        type: 'Event',
+        executionId: intent.id,
+        eventId: 'doc',
+        eventType: 'v2.artifact.stamped',
+        stageInstanceId: 'si-req',
+        timestamp: 'T2',
+        detail,
+      });
+      const res = await handler({
+        httpMethod: 'GET',
+        path: `/projects/${projectId}/intents/${intent.id}`,
+        pathParameters: { projectId, intentId: intent.id },
+        ...claims(sub),
+      });
+      expect(res.statusCode).toBe(200);
+      expect(JSON.parse(res.body).events.find((row) => row.eventId === 'doc').detail).toEqual(
+        expected,
+      );
+    },
+  );
+
   it('forwards only the dissent counters from the event detail', async () => {
     const sub = `u-${randomUUID()}`;
     const projectId = await seedV2Project(sub);

@@ -5,6 +5,7 @@ import remarkGfm from 'remark-gfm';
 import { cn } from '@/lib/utils';
 import { formatAbsolute } from '@/lib/timeAgo';
 import { displayStageName } from '@/lib/displayNames';
+import { timelineDocuments } from '@/lib/timelineDocuments';
 import {
   buildTimeline,
   countTimeline,
@@ -44,7 +45,6 @@ import { DiscussionPanel, useDiscussions } from '@/components/discussion';
 import { INTENT_OUTPUT_KEY, useIntent } from '@/contexts/IntentContext';
 import { artifactAccent } from '@/components/intent/artifactAccent';
 import { crossUnitReportForEvent } from '@/components/intent/CrossUnitFindings';
-import { focusWorkProduct } from '@/components/intent/workProductsFocus';
 import { ArtifactEditControls, ArtifactStaleBadge } from '@/components/intent/ArtifactEditControls';
 import { ArtifactContentEditor } from '@/components/intent/ArtifactContentEditor';
 import { ArtifactHistoryDrawer } from '@/components/intent/ArtifactHistoryDrawer';
@@ -750,6 +750,28 @@ function answerSummary(
   return JSON.stringify(answer);
 }
 
+function TimelineDocuments({ events }: { events: IntentActivityEvent[] }) {
+  const { detail, openArtifactPreview } = useIntent();
+  const documents = timelineDocuments(events, detail?.artifacts ?? []);
+  if (documents.length === 0) return null;
+  return (
+    <div className="col-span-2 mt-1 flex flex-wrap gap-1 pt-0.5">
+      {documents.map((document) => (
+        <Button
+          key={document.id}
+          size="xs"
+          variant="outline"
+          className="h-auto min-h-7 max-w-full whitespace-normal py-1 text-left"
+          onClick={() => openArtifactPreview(document.id)}
+          title={`Open ${document.title || document.id} in Preview`}
+        >
+          {document.title || document.id}
+        </Button>
+      ))}
+    </div>
+  );
+}
+
 function IntentTimelineItem({
   entry,
   groupTimestamp,
@@ -791,6 +813,7 @@ function IntentTimelineItem({
             {entry.excerpt}
           </p>
         )}
+        <TimelineDocuments events={entry.events} />
         {fullReport && expanded && (
           <div
             className="prose prose-sm col-span-2 mt-1 max-w-none text-xs dark:prose-invert"
@@ -809,7 +832,7 @@ function IntentTimelineItem({
             {expanded ? 'Show less' : 'Show full report'}
           </button>
         )}
-        {isAnswer && (questionTexts.length > 0 || answer || event.artifacts?.length) && (
+        {isAnswer && (questionTexts.length > 0 || answer) && (
           <div className="col-span-2 mt-1 space-y-1 rounded border bg-muted/20 px-2 py-1.5 text-xs">
             {questionTexts.length > 0 && (
               <p className="line-clamp-3 whitespace-pre-wrap text-muted-foreground">
@@ -817,21 +840,6 @@ function IntentTimelineItem({
               </p>
             )}
             {answer && <p className="whitespace-pre-wrap font-medium">{answer}</p>}
-            {event.artifacts && event.artifacts.length > 0 && (
-              <div className="flex flex-wrap gap-1 pt-0.5">
-                {event.artifacts.map((artifact) => (
-                  <Button
-                    key={artifact.id}
-                    size="xs"
-                    variant="outline"
-                    className="h-auto min-h-7 max-w-full whitespace-normal py-1 text-left"
-                    onClick={() => focusWorkProduct({ kind: 'artifact', id: artifact.id })}
-                  >
-                    {artifact.title || 'Document'}
-                  </Button>
-                ))}
-              </div>
-            )}
           </div>
         )}
         {/* Ids and raw values one action away, without a visible row under every

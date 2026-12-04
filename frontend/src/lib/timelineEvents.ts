@@ -609,7 +609,6 @@ function describeStampedDocument(event: IntentActivityEvent): TimelineContent {
     isCleanSummary(candidate) && !candidate.includes('@') ? sentenceCaseSlug(candidate) : null;
   return {
     label: title ? `Document written: ${title}` : 'Document written',
-    excerpt: match ? capitalizeFirst(match[2]) : null,
     category: 'document',
   };
 }

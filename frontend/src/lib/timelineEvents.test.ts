@@ -91,11 +91,7 @@ describe('describeTimelineEvent', () => {
     expect(result.label).not.toMatch(/@|6b3fdecf/);
     expect(result.technical).toContainEqual({ label: 'Summary', value: summary, copy: true });
     if (type === 'v2.artifact.stamped') {
-      expect(result.excerpt).toBe(
-        summary.includes('with no')
-          ? 'With no recorded authorization'
-          : 'Under recorded authorization',
-      );
+      expect(result.excerpt).toBeNull();
     }
   });
 

@@ -1392,8 +1392,8 @@ const mirrorSteeringVertex = async ({ g, intentId, steer }) => {
 };
 
 // The only `detail` fields a durable timeline event forwards to the browser.
-// Numeric round counters, nothing else: the rest of `detail` is verbatim agent
-// text, authorization ids and sensor internals that the feed must not leak.
+// Round counters and a document reference: the rest of `detail` is verbatim
+// agent text, authorization ids and sensor internals the feed must not leak.
 const TIMELINE_DETAIL_NUMBERS = ['round', 'maxRounds'];
 
 const timelineEventDetail = (detail) => {
@@ -1402,6 +1402,9 @@ const timelineEventDetail = (detail) => {
   for (const key of TIMELINE_DETAIL_NUMBERS) {
     const value = Number(detail[key]);
     if (Number.isFinite(value)) picked[key] = value;
+  }
+  if (typeof detail.artifactId === 'string' && detail.artifactId.trim()) {
+    picked.artifactId = detail.artifactId;
   }
   return Object.keys(picked).length > 0 ? { detail: picked } : {};
 };
@@ -6859,8 +6862,7 @@ const handleGetIntent = async ({ event, projectId, intentId, g, response }) => {
         timestamp: e.timestamp,
         // A WHITELIST of `detail` fields the timeline renders — never the
         // whole object, which carries verbatim agent text and internal ids.
-        // Today: the dissent round counters, so the feed can say "round 1/2"
-        // instead of an unqualified "Maintained dissent".
+        // Dissent round counters and the document id for a direct preview.
         ...timelineEventDetail(e.detail),
       })),
       ...answerEvents,
