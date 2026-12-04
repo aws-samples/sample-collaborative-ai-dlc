@@ -377,7 +377,7 @@ describe('nativePrepare', () => {
       expect(launches.map(({ git: command }) => command)).toEqual([
         ['clone', 'https://git.example.invalid/acme/api.git', checkout],
         ['remote', 'set-url', 'origin', 'https://git.example.invalid/acme/api.git'],
-        ['checkout', 'aidlc/add-search', '--'],
+        ['checkout', '--end-of-options', 'aidlc/add-search', '--'],
         ['checkout', '-b', 'aidlc/add-search', 'origin/develop'],
         ['symbolic-ref', '--quiet', 'HEAD'],
         ['for-each-ref', '--format=%(objectname)', 'refs/heads/aidlc/add-search'],
