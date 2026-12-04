@@ -1150,3 +1150,164 @@ describe('Cancel while a native intent runs', () => {
     expect(screen.queryByRole('menuitem', { name: /Cancel run/ })).toBeNull();
   });
 });
+
+// An event of the run, which names no stage.
+const runEvent = (
+  eventId: string,
+  type: string,
+  summary: string,
+  minutesAgo: number,
+  actor = 'orchestrator',
+) => ({
+  eventId,
+  type,
+  stageInstanceId: null,
+  unitSlug: null,
+  sectionIndex: null,
+  actor,
+  summary,
+  timestamp: ago(minutesAgo * MINUTE),
+});
+
+// The texts the backend writes; the page shows them as they are.
+const PREPARING = 'Preparing the workspace (2 repositories)…';
+const INSTALLED = 'AI-DLC 2.11.5 installed from awslabs/aidlc-workflows at 30d674ed';
+
+describe('Work while the workspace of a native intent is prepared', () => {
+  // The box of the running card: the status, its line and the way to the output.
+  const runningCard = async () =>
+    within(
+      (await screen.findByRole('button', { name: 'View live output' }))
+        .parentElement as HTMLElement,
+    );
+  const preparing = (events: ReturnType<typeof runEvent>[] = []) =>
+    nativeDetail('CREATED', { events });
+
+  it('shows the running card before the first event arrives', async () => {
+    get.mockResolvedValue(preparing());
+    renderSection('Work');
+
+    const card = await runningCard();
+    expect(card.getByText('Preparing the workspace…')).toBeInTheDocument();
+    // The card uses the word of the header's pill, and does not say that an agent runs.
+    expect(card.getByText('Starting')).toBeInTheDocument();
+    expect(screen.getByText(/^Starting · /)).toBeInTheDocument();
+    expect(screen.queryByText('Running')).toBeNull();
+    expect(screen.queryByText('Starting the agent…')).toBeNull();
+    expect(screen.queryByText(/Setting up workspace/)).toBeNull();
+  });
+
+  it('shows it for an intent that was started a moment ago and is not claimed yet', async () => {
+    const detail = preparing();
+    get.mockResolvedValue({
+      ...detail,
+      intent: {
+        ...detail.intent,
+        createdAt: ago(MINUTE / 2),
+        updatedAt: ago(MINUTE / 2),
+        orchestratorStartedAt: null,
+      },
+    });
+    renderSection('Work');
+    expect((await runningCard()).getByText('Preparing the workspace…')).toBeInTheDocument();
+  });
+
+  it('quotes the event that says the workspace is being prepared', async () => {
+    get.mockResolvedValue(preparing([runEvent('w1', 'v2.workspace.initializing', PREPARING, 1)]));
+    renderSection('Work');
+    expect((await runningCard()).getByText(PREPARING)).toBeInTheDocument();
+    expect(screen.queryByText('Preparing the workspace…')).toBeNull();
+  });
+
+  it('quotes the newest step of the preparation, and no other event', async () => {
+    get.mockResolvedValue(
+      preparing([
+        runEvent('w1', 'v2.workspace.initializing', PREPARING, 3),
+        runEvent('w2', 'v2.workspace.initialized', 'Workspace prepared', 2),
+        runEvent('w3', 'v2.native.installed', INSTALLED, 1),
+        runEvent('n1', 'progress', 'A note that is no step of the preparation', 0.5),
+      ]),
+    );
+    renderSection('Work');
+
+    const card = await runningCard();
+    expect(card.getByText(INSTALLED)).toBeInTheDocument();
+    expect(card.queryByText('Workspace prepared')).toBeNull();
+    expect(card.queryByText(/no step of the preparation/)).toBeNull();
+  });
+
+  it('opens the pane of the output from the card', async () => {
+    get.mockResolvedValue(preparing());
+    renderSection('Work');
+
+    await userEvent.click(await screen.findByRole('button', { name: 'View live output' }));
+
+    const panel = within(screen.getByTestId('activity-panel'));
+    expect(await panel.findByText(/Waiting for output/)).toBeInTheDocument();
+    expect(panel.getByRole('combobox')).toHaveTextContent(PANE);
+  });
+
+  it('goes back to the output of the agent once the intent runs', async () => {
+    get.mockResolvedValue(
+      nativeDetail('RUNNING', { events: [runEvent('w3', 'v2.native.installed', INSTALLED, 1)] }),
+    );
+    renderSection('Work');
+
+    const card = await runningCard();
+    expect(card.getByText('Starting the agent…')).toBeInTheDocument();
+    expect(card.getByText('Running')).toBeInTheDocument();
+    expect(card.queryByText(INSTALLED)).toBeNull();
+  });
+
+  it('does not quote what an earlier run printed while the workspace is prepared', async () => {
+    get.mockResolvedValue(preparing());
+    outputs.mockResolvedValue({ outputs: [outputRow(1, 'Drafting the plan\n')] });
+    renderSection('Work');
+    await runningCard();
+    // The Agent tab loads the stored output; the card stays with the preparation.
+    const panel = within(screen.getByTestId('activity-panel'));
+    await userEvent.click(panel.getByRole('tab', { name: /Agent/ }));
+    expect(await panel.findByText('Drafting the plan')).toBeInTheDocument();
+
+    const card = await runningCard();
+    expect(card.getByText('Preparing the workspace…')).toBeInTheDocument();
+    expect(card.queryByText('Drafting the plan')).toBeNull();
+  });
+
+  it('shows no card for a platform intent that is starting', async () => {
+    get.mockResolvedValue(platformDetail('CREATED'));
+    renderSection('Work');
+    await screen.findByRole('heading', { name: 'Health endpoint' });
+    await waitFor(() => expect(getResponsibilities).toHaveBeenCalled());
+    expect(screen.queryByRole('button', { name: 'View live output' })).toBeNull();
+    expect(screen.queryByText('Preparing the workspace…')).toBeNull();
+  });
+
+  it('keeps the card away from an intent that was never picked up', async () => {
+    get.mockResolvedValue(neverPickedUp(preparing()));
+    renderSection('Work');
+    expect(
+      await screen.findByText(/^Stalled before the run started — never picked up/),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'View live output' })).toBeNull();
+    expect(screen.queryByText('Preparing the workspace…')).toBeNull();
+  });
+
+  it('keeps the card away from an intent that stalled while its workspace was prepared', async () => {
+    const detail = preparing([runEvent('w1', 'v2.workspace.initializing', PREPARING, 200)]);
+    get.mockResolvedValue({
+      ...detail,
+      intent: {
+        ...detail.intent,
+        createdAt: ago(201 * MINUTE),
+        updatedAt: ago(200 * MINUTE),
+        orchestratorStartedAt: ago(200 * MINUTE),
+      },
+    });
+    renderSection('Work');
+    expect(
+      await screen.findByText(/^Stalled while preparing the workspace — no activity for/),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'View live output' })).toBeNull();
+  });
+});
