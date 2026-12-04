@@ -220,7 +220,11 @@ function IntentComposePageContent() {
   }, [projectId, intentId, intent]);
 
   const uploadFile = (upload: { url: string; fields: Record<string, string> }, file: File) =>
-    uploadAttachment(upload, file, new AbortController().signal, setUploadProgress);
+    uploadAttachment(upload, file, new AbortController().signal, setUploadProgress).catch(
+      (cause) => {
+        throw new Error(`Failed to upload ${file.name}`, { cause });
+      },
+    );
 
   const handleAttachmentPick = async (selected: File[]) => {
     if (!projectId || !intentId || !draftReady || !selected.length) return;

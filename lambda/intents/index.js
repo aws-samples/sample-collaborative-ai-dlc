@@ -4464,7 +4464,6 @@ const retryAttachmentDeletion = async (intentId, meta, attachmentId, humanTaskId
   });
 };
 
-
 const handleDeleteAttachment = async ({
   event,
   path,
@@ -4503,7 +4502,8 @@ const handleDeleteAttachment = async ({
   const pending = activePendingAttachments(meta);
   const pendingDeletions = pendingAttachmentDeletions(meta);
   const attachment = current.find((entry) => entry.attachmentId === attachmentId);
-  if (!attachment) return retryAttachmentDeletion(intentId, meta, attachmentId, humanTaskId, response);
+  if (!attachment)
+    return retryAttachmentDeletion(intentId, meta, attachmentId, humanTaskId, response);
   let updated;
   try {
     updated = await store.updateExecution({
