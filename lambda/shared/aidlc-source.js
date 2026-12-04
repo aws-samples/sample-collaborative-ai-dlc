@@ -18,7 +18,8 @@
 //   - without `provider`, `repository` is a public HTTPS URL, cloned
 //     anonymously;
 //   - `ref` is a tag, a branch or a commit. Empty means the newest stable
-//     release tag of that repository.
+//     release tag of that repository, and its default branch where it has
+//     none.
 //
 // The setting is one such reference for AI-DLC itself, whose `repository` may
 // be left out (upstream AI-DLC), plus `plugins`, a list of references in the
@@ -233,3 +234,19 @@ export const describeAidlcSource = (value) => ({
   isDefault: !value?.repository && !value?.ref,
   plugins: value?.plugins ?? [],
 });
+
+// Every repository a source names: AI-DLC's own first, with upstream filled
+// in, then the plugins in their order. Each is `{ provider?, repository, ref }`.
+// Prepare fetches these, and the credential broker gives a credential for a
+// native intent's methodology only for one of them.
+export const aidlcSourceRepositories = (value) => {
+  const { provider, repository, ref, plugins } = describeAidlcSource(value);
+  return [{ ...(provider ? { provider } : {}), repository, ref }, ...plugins];
+};
+
+// The field of the source that names each of those repositories, in the same
+// order. A save that is refused for one of them says which field it is in.
+export const aidlcSourceRepositoryPaths = (value) => [
+  'repository',
+  ...(value?.plugins ?? []).map((_, index) => `plugins[${index}].repository`),
+];

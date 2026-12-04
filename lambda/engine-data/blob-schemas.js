@@ -1,10 +1,8 @@
 // Input schemas and object-key rules for the execution-owned blob operations.
 //
-// Callers name objects only by what the execution META already lists (a rule
-// filename, an attachment id); the S3 key and version are rebuilt from META and
-// must sit exactly where the writing Lambda puts them for the granted project
-// or intent. A prefix match is not enough: `custom-rules/p-1/` must not admit
-// `custom-rules/p-10/...`, nor a nested path under the granted project.
+// Callers supply rule filenames or attachment identities. The server resolves
+// exact storage keys and versions from execution inputs or discussion message
+// claims. Object access always stays within the granted project and intent.
 import { z } from 'zod';
 import { MAX_ATTACHMENT_BYTES, attachmentCommittedKey } from '../shared/intent-attachment-keys.js';
 
@@ -74,6 +72,12 @@ export const BLOB_OPS = Object.freeze({
   }),
   pinCustomRuleVersions: z.strictObject({}),
   readAttachmentChunk: z.strictObject({
+    attachmentId: z.string().min(1).max(ID_MAX),
+    offset: z.number().int().nonnegative().max(MAX_ATTACHMENT_BYTES),
+  }),
+  readDiscussionAttachmentChunk: z.strictObject({
+    discussionId: z.string().min(1).max(ID_MAX),
+    messageId: z.string().min(1).max(ID_MAX),
     attachmentId: z.string().min(1).max(ID_MAX),
     offset: z.number().int().nonnegative().max(MAX_ATTACHMENT_BYTES),
   }),

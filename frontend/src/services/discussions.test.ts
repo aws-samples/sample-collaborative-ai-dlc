@@ -92,6 +92,36 @@ describe('discussionsService routes both scopes through the base path', () => {
     });
   });
 
+  it('preserves the selected artifact lane in version, pin, and read requests', async () => {
+    const logicalKey = '["i1","0","api","si-api","design"]';
+    const base = '/projects/p1/intents/i1/discussions/d1/artifact-references';
+    await discussionsService.artifactVersions(INTENT, 'd1', 'design', logicalKey);
+    expect(get).toHaveBeenLastCalledWith(
+      `${base}?${new URLSearchParams({ artifactId: 'design', logicalKey })}`,
+    );
+    await discussionsService.pinArtifact(INTENT, 'd1', 'design', 'current', logicalKey);
+    expect(post).toHaveBeenLastCalledWith(base, {
+      artifactId: 'design',
+      versionId: 'current',
+      logicalKey,
+    });
+    await discussionsService.readArtifact(INTENT, 'd1', {
+      artifactId: 'design',
+      versionId: 'design:v1',
+      logicalKey,
+    });
+    expect(get).toHaveBeenLastCalledWith(
+      `${base}?${new URLSearchParams({ artifactId: 'design', versionId: 'design:v1', logicalKey })}`,
+    );
+    await discussionsService.readArtifact(INTENT, 'd1', {
+      artifactId: 'requirements',
+      versionId: 'requirements:v1',
+    });
+    expect(get).toHaveBeenLastCalledWith(
+      `${base}?${new URLSearchParams({ artifactId: 'requirements', versionId: 'requirements:v1' })}`,
+    );
+  });
+
   it('assist is v2-only', async () => {
     await expect(
       discussionsService.assist(SPRINT, 'd1', {

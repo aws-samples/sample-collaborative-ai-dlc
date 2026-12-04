@@ -137,10 +137,13 @@ resource "aws_iam_role_policy" "engine_data" {
         Resource = local.engine_data_catalog_objects
       },
       {
-        Sid      = "IntentAttachments"
-        Effect   = "Allow"
-        Action   = ["s3:GetObject", "s3:GetObjectVersion"]
-        Resource = "${local.artifacts_objects}intent-attachments/committed/*"
+        Sid    = "IntentAttachments"
+        Effect = "Allow"
+        Action = ["s3:GetObject", "s3:GetObjectVersion"]
+        Resource = [
+          "${local.artifacts_objects}intent-attachments/committed/*",
+          "${local.artifacts_objects}discussion-attachments/committed/*",
+        ]
       },
     ], local.engine_data_optional_statements)
   })
@@ -176,12 +179,14 @@ module "engine_data_lambda" {
   # Neptune is VPC-only. The tools Lambda's security group already allows the
   # same egress (Neptune port inside the VPC, HTTPS for AWS APIs), and the
   # Gateway is a precondition of engine-data, so it is reused.
-  vpc_subnet_ids         = aws_subnet.agentcore[*].id
+  vpc_subnet_ids         = local.runtime_subnet_ids
   vpc_security_group_ids = [aws_security_group.mcp_tools[0].id]
 
   # runtime_mcp_credentials = gateway_only: responses carrying execution META
   # omit its stored direct MCP configuration (lambda/shared/runtime-mcp-policy.js).
   environment_variables = merge({
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     AWS_SDK_UA_APP_ID       = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME = var.powertools_service_name
     POWERTOOLS_LOG_LEVEL    = var.powertools_log_level

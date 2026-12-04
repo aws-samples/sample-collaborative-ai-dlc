@@ -31,8 +31,17 @@ vpc_block_public_access_exclusion = false
 
 # VPC flow logs (all traffic) to CloudWatch Logs. Off by default: ingestion is
 # billed per GB and grows with the traffic. Leave false when the account already
-# collects flow logs centrally.
+# collects flow logs centrally. Ignored with existing_vpc_id: no flow log is
+# created on an existing VPC.
 enable_vpc_flow_logs = false
+
+# Deploy into an existing VPC instead of creating one. Set both together; see
+# docs/getting-started/setup.md ("Deploy into an existing VPC"). The VPC needs
+# an internet gateway attached for the CloudFront VPC origin (no routes to it).
+# existing_vpc_id             = "vpc-0123456789abcdef0"
+# existing_private_subnet_ids = ["subnet-0123456789abcdef0", "subnet-0123456789abcdef1"]
+# Set to false when the VPC already has S3 and DynamoDB gateway endpoints.
+# enable_vpc_gateway_endpoints = true
 
 # Optional AWS WAF protection for CloudFront, API Gateway, and Cognito.
 enable_waf = false
@@ -41,7 +50,10 @@ enable_waf = false
 # kms_key_arn when it is set) that the core AgentCore runtime mounts at
 # /mnt/aidlc. Native intents are not released yet, so leave it off unless you
 # are testing them.
-# - Every session of the core runtime sees the mount.
+# - Every session of the core runtime gets the mount. The runtime hides it
+#   from every process it starts for an intent; a native intent sees its own
+#   workspace only. That does not cover the network: a process that runs
+#   outside the agent sandbox can reach the file system over NFS.
 # - A mount that fails makes every invocation of that runtime fail.
 # - A permissions boundary (iam_permissions_boundary_arn) has to allow the
 #   runtime role elasticfilesystem:ClientMount, ClientWrite,
@@ -51,6 +63,10 @@ enable_waf = false
 #   storage goes before the runtime stops asking for it. If the apply stops
 #   halfway, run it again.
 # enable_native_workspace_storage = true
+
+# Record the caller's Cognito user ID (sub) in the REST API access log.
+# Unset = enabled only when environment = "prod".
+# api_access_log_identity = true
 
 # Bedrock model pinning (for claude and opencode drivers)
 bedrock_model = "us.anthropic.claude-sonnet-4-6"
@@ -65,6 +81,9 @@ bedrock_model = "us.anthropic.claude-sonnet-4-6"
 # Claude Code is the only Bedrock agent CLI. See docs/using-the-platform/bedrock-gateway.md.
 # bedrock_gateway_url = "https://gateway.example.com"
 # bedrock_gateway_disable_content_type_guard = true
+# With or without a gateway, bedrock_model_aliases also pins the models of Claude
+# Code's background calls and subagents, except an opus, sonnet or haiku subagent in a
+# run on a model of the same family, which keeps the run's model. See docs/using-the-platform/bedrock-gateway.md#model-aliases.
 # bedrock_model_aliases = {
 #   opus   = "eu.anthropic.claude-opus-5-5"
 #   sonnet = "eu.anthropic.claude-sonnet-5-5"

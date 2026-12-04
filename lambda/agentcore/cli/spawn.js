@@ -21,6 +21,7 @@ import { randomUUID } from 'node:crypto';
 import { childEnvironment } from './environment.js';
 import { currentCredentialSession } from '../credential-session.js';
 import { currentSandbox, spawnSandbox } from '../sandbox/launcher.js';
+import { scopedCommand } from '../sandbox/workspace-scope.js';
 import { createCliToolLogSink } from '../output-normalizer.js';
 
 const logger = new Logger({ persistentKeys: { component: 'agentcore', module: 'spawn' } });
@@ -234,7 +235,7 @@ export const runChild = ({
       };
       child = sandboxEnabled
         ? spawnSandbox(command, args, options, { sandbox, spawnFn, invocationId })
-        : spawnFn(command, args, options);
+        : spawnFn(...scopedCommand(command, args), options);
     } catch (e) {
       // spawn() throws SYNCHRONOUSLY for E2BIG (argv/env too large) — it never
       // reaches child.on('error'). Log the code loudly, then reject so the
@@ -396,7 +397,7 @@ export const captureChild = ({
       };
       child = sandboxEnabled
         ? spawnSandbox(command, args, options, { sandbox, spawnFn, invocationId })
-        : spawnFn(command, args, options);
+        : spawnFn(...scopedCommand(command, args), options);
     } catch (e) {
       // E2BIG throws synchronously here too. Log + degrade (this path resolves
       // rather than rejects — the caller treats exitCode null as a soft failure).

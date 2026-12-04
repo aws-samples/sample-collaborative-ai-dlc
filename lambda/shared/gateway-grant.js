@@ -28,8 +28,9 @@ export const GATEWAY_GRANT_MODES = Object.freeze(['stage', 'discussion', 'confli
 // The grant modes that may open a built-in MCP tool session.
 export const MCP_GRANT_MODES = Object.freeze(['stage', 'discussion', 'conflict']);
 // Discussion assists have no execution/stage row to re-check per call, so their
-// grant must expire on its own, quickly.
-export const DISCUSSION_GRANT_TTL_SECONDS = 300;
+// grant must expire on its own, quickly. Ten minutes bounds setup, queueing,
+// a five-minute CLI response and the final message write.
+export const DISCUSSION_GRANT_TTL_SECONDS = 10 * 60;
 // A compose job (compose-plan-start) runs in the background after the runtime
 // accepts it and the control plane does not observe its end, so its grant must
 // also expire on its own: catalog and graph reads, one composer CLI call bounded

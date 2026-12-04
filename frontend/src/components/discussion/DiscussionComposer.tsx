@@ -1,0 +1,475 @@
+import { useEffect, useRef, useState } from 'react';
+import { RotateCcw, X } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { AttachmentUploadProgress } from '@/components/AttachmentUploadProgress';
+import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
+import { FileAttachmentMenu } from '@/components/FileAttachmentMenu';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { attachmentType } from '@/lib/attachment-policy';
+import {
+  discussionsService,
+  type DiscussionAttachment,
+  type DiscussionArtifact,
+  type DiscussionScope,
+} from '@/services/discussions';
+import { uploadDiscussionFile } from '@/services/discussion-uploads';
+import { ApiError } from '@/services/api';
+import { DiscussionInput } from './DiscussionInput';
+import { DiscussionAttachmentIcon } from './DiscussionAttachmentIcon';
+
+type InputProps = React.ComponentProps<typeof DiscussionInput>;
+interface Props extends Omit<InputProps, 'onSend'> {
+  scope: DiscussionScope;
+  discussionId: string;
+  onSend: (content: string, mentions: string[], attachments: DiscussionAttachment[]) => void;
+}
+type DraftFile = {
+  id: string;
+  filename: string;
+  mimeType: string;
+  size: number;
+  file?: File;
+  attachment?: DiscussionAttachment;
+  status: 'uploading' | 'ready' | 'failed';
+  progress: number;
+  error?: string;
+};
+
+export function DiscussionComposer({ scope, discussionId, onSend, ...inputProps }: Props) {
+  const [files, setFiles] = useState<DraftFile[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const controllers = useRef(new Map<string, AbortController>());
+  const unsentUploads = useRef(new Set<string>());
+  const [draftId, setDraftId] = useState(() => crypto.randomUUID());
+  const uploadQueue = useRef(Promise.resolve());
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    const active = controllers.current;
+    const unsent = unsentUploads.current;
+    return () => {
+      alive.current = false;
+      active.forEach((controller) => controller.abort());
+      for (const id of unsent) {
+        void discussionsService.removeAttachment(scope, discussionId, id).catch(() => {});
+      }
+      unsent.clear();
+    };
+  }, [scope, discussionId]);
+
+  const update = (id: string, value: Partial<DraftFile>) => {
+    if (alive.current)
+      setFiles((current) =>
+        current.map((entry) => (entry.id === id ? { ...entry, ...value } : entry)),
+      );
+  };
+  const upload = async (entry: DraftFile, controller: AbortController) => {
+    if (!entry.file) return;
+    try {
+      if (controller.signal.aborted || !alive.current) return;
+      const attachment = await uploadDiscussionFile(
+        scope,
+        discussionId,
+        entry.id,
+        entry.file,
+        controller.signal,
+        (progress) => update(entry.id, { progress }),
+      );
+      update(entry.id, {
+        attachment,
+        mimeType: attachment.mimeType,
+        status: 'ready',
+        progress: 100,
+      });
+    } catch (reason) {
+      if (controller.signal.aborted) {
+        // Reserve/commit can finish after cancellation. Its server-side owner
+        // still has to release the reservation when that response arrives.
+        await discussionsService.removeAttachment(scope, discussionId, entry.id).catch(() => {});
+      } else {
+        update(entry.id, {
+          status: 'failed',
+          error: reason instanceof Error ? reason.message : 'Upload failed',
+        });
+      }
+    } finally {
+      controllers.current.delete(entry.id);
+    }
+  };
+  const queueUpload = (entry: DraftFile) => {
+    unsentUploads.current.add(entry.id);
+    const controller = new AbortController();
+    controllers.current.set(entry.id, controller);
+    update(entry.id, { status: 'uploading', progress: 0, error: undefined });
+    // File reservations share one discussion quota row. Serialize all picks and
+    // retries so a multi-file selection does not race against its own uploads.
+    uploadQueue.current = uploadQueue.current.then(() => upload(entry, controller));
+  };
+  const pick = (selected: File[]) => {
+    if (inputProps.disabled) return;
+    setError(null);
+    const uploadedFiles = files.filter((entry) => entry.attachment?.kind !== 'artifact');
+    if (
+      files.length + selected.length > 20 ||
+      uploadedFiles.reduce((sum, entry) => sum + entry.size, 0) +
+        selected.reduce((sum, file) => sum + file.size, 0) >
+        10 * 1024 * 1024
+    ) {
+      setError('A message can hold at most 20 files and 10 MiB combined.');
+      return;
+    }
+    const entries = selected.map((file) => ({
+      id: `${draftId}.${crypto.randomUUID()}`,
+      filename: file.name,
+      mimeType: attachmentType(file) || file.type || 'Unknown format',
+      size: file.size,
+      file,
+      status: 'uploading' as const,
+      progress: 0,
+    }));
+    setFiles((current) => [...current, ...entries]);
+    entries.forEach(queueUpload);
+  };
+  const remove = async (entry: DraftFile) => {
+    setError(null);
+    const active = controllers.current.get(entry.id);
+    if (active) {
+      active.abort();
+      unsentUploads.current.delete(entry.id);
+      setFiles((current) => current.filter((file) => file.id !== entry.id));
+      await discussionsService.removeAttachment(scope, discussionId, entry.id).catch(() => {});
+      return;
+    }
+    if (entry.attachment?.kind !== 'artifact') {
+      try {
+        await discussionsService.removeAttachment(scope, discussionId, entry.id);
+      } catch (reason) {
+        if (
+          !(reason instanceof ApiError) ||
+          reason.status !== 409 ||
+          reason.message !== 'File is already attached to a message'
+        ) {
+          setError(reason instanceof Error ? reason.message : 'Could not remove file');
+          return;
+        }
+      }
+    }
+    unsentUploads.current.delete(entry.id);
+    setFiles((current) => current.filter((file) => file.id !== entry.id));
+  };
+  return (
+    <div
+      onDragOver={(event) => {
+        if (event.dataTransfer.types.includes('Files')) event.preventDefault();
+      }}
+      onDrop={(event) => {
+        if (!event.dataTransfer.files.length) return;
+        event.preventDefault();
+        pick([...event.dataTransfer.files]);
+      }}
+      onPaste={(event) => {
+        const images = [...event.clipboardData.files].filter((file) =>
+          file.type.startsWith('image/'),
+        );
+        if (!images.length) return;
+        event.preventDefault();
+        pick(images);
+      }}
+    >
+      <DiscussionInput
+        {...inputProps}
+        onSend={(content, mentions) => {
+          const attachments = files.flatMap((entry) =>
+            entry.attachment ? [entry.attachment] : [],
+          );
+          unsentUploads.current.clear();
+          onSend(content, mentions, attachments);
+          setDraftId(crypto.randomUUID());
+          setFiles([]);
+          setError(null);
+        }}
+        hasAttachments={files.some((entry) => entry.status === 'ready')}
+        sendBlocked={files.length > 20 || files.some((entry) => entry.status !== 'ready')}
+        attachmentControls={
+          <FileAttachmentMenu
+            onPick={pick}
+            disabled={inputProps.disabled || files.length >= 20}
+            inputLabel="Choose discussion"
+          >
+            <DropdownMenuItem onSelect={() => setPickerOpen(true)}>
+              <DiscussionAttachmentIcon type="artifact" /> Share existing artifact
+            </DropdownMenuItem>
+          </FileAttachmentMenu>
+        }
+        attachmentPreview={
+          (files.length > 0 || error) && (
+            <div className="px-3 pt-2 space-y-2">
+              <div className="max-h-48 overflow-y-auto space-y-2">
+                {files.map((entry) => (
+                  <div
+                    key={entry.id}
+                    className="rounded-md border p-2 text-xs"
+                    aria-label={`Attachment ${entry.filename}`}
+                  >
+                    <div className="flex items-start gap-2">
+                      <DiscussionAttachmentIcon
+                        type={
+                          entry.attachment?.kind === 'artifact'
+                            ? 'artifact'
+                            : entry.mimeType.startsWith('image/')
+                              ? 'image'
+                              : 'document'
+                        }
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate" title={entry.filename}>
+                          {entry.filename}
+                        </p>
+                        <p className="text-muted-foreground">
+                          {(entry.size / 1024).toFixed(1)} KiB
+                          {` · ${entry.mimeType}`}
+                        </p>
+                        {entry.status === 'uploading' && (
+                          <AttachmentUploadProgress
+                            value={entry.progress}
+                            label={`Uploading ${entry.filename}`}
+                          />
+                        )}
+                        {entry.error && (
+                          <p role="alert" className="text-destructive">
+                            {entry.error}
+                          </p>
+                        )}
+                      </div>
+                      {entry.status === 'failed' && entry.file && (
+                        <Button
+                          type="button"
+                          size="icon"
+                          variant="ghost"
+                          className="h-6 w-6"
+                          aria-label={`Retry ${entry.filename}`}
+                          onClick={() => queueUpload(entry)}
+                        >
+                          <RotateCcw className="h-3 w-3" />
+                        </Button>
+                      )}
+                      <Button
+                        type="button"
+                        size="icon"
+                        variant="ghost"
+                        className="h-6 w-6"
+                        aria-label={`${entry.status === 'uploading' ? 'Cancel' : 'Remove'} ${entry.filename}`}
+                        onClick={() => void remove(entry)}
+                      >
+                        <X className="h-3 w-3" />
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              {files.length > 20 && (
+                <p role="alert" className="text-xs text-destructive">
+                  A message can reference at most 20 attachments. Remove some before sending.
+                </p>
+              )}
+              {error && (
+                <p role="alert" className="text-xs text-destructive">
+                  {error}
+                </p>
+              )}
+            </div>
+          )
+        }
+      />
+      <ArtifactPicker
+        scope={scope}
+        discussionId={discussionId}
+        open={pickerOpen}
+        onOpenChange={setPickerOpen}
+        onPick={(attachment) => {
+          setFiles((current) =>
+            current.some(
+              (entry) =>
+                entry.attachment?.kind === 'artifact' &&
+                entry.attachment.versionId === attachment.versionId &&
+                (entry.attachment.logicalKey || entry.attachment.artifactId) ===
+                  (attachment.logicalKey || attachment.artifactId),
+            )
+              ? current
+              : [
+                  ...current,
+                  {
+                    id: crypto.randomUUID(),
+                    filename: attachment.title,
+                    mimeType: attachment.mimeType,
+                    size: attachment.size,
+                    attachment,
+                    status: 'ready',
+                    progress: 100,
+                  },
+                ],
+          );
+        }}
+      />
+    </div>
+  );
+}
+
+function ArtifactPicker({
+  scope,
+  discussionId,
+  open,
+  onOpenChange,
+  onPick,
+}: {
+  scope: DiscussionScope;
+  discussionId: string;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onPick: (attachment: DiscussionArtifact) => void;
+}) {
+  const [artifacts, setArtifacts] = useState<
+    Array<{ artifactId: string; logicalKey?: string; title: string }>
+  >([]);
+  const [artifactKey, setArtifactKey] = useState('');
+  const selectedArtifact = artifacts.find(
+    (row) => (row.logicalKey || row.artifactId) === artifactKey,
+  );
+  const [versions, setVersions] = useState<DiscussionArtifact[]>([]);
+  const [versionId, setVersionId] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    setError(null);
+    setArtifactKey('');
+    setVersionId('');
+    setVersions([]);
+    discussionsService
+      .listArtifacts(scope, discussionId)
+      .then((rows) => {
+        if (!cancelled) setArtifacts(rows);
+      })
+      .catch((reason) => {
+        if (!cancelled) setError(String(reason));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, scope, discussionId]);
+  useEffect(() => {
+    if (!selectedArtifact) return;
+    let cancelled = false;
+    discussionsService
+      .artifactVersions(
+        scope,
+        discussionId,
+        selectedArtifact.artifactId,
+        selectedArtifact.logicalKey,
+      )
+      .then((rows) => {
+        if (!cancelled) {
+          setVersions(rows);
+          setVersionId(rows[0]?.versionId || '');
+        }
+      })
+      .catch((reason) => {
+        if (!cancelled) setError(String(reason));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedArtifact, scope, discussionId]);
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Share existing artifact</DialogTitle>
+          <DialogDescription>
+            Choose the artifact version to reference in this discussion.
+          </DialogDescription>
+        </DialogHeader>
+        <label className="text-sm">
+          Artifact
+          <select
+            aria-label="Artifact"
+            className="mt-1 block w-full rounded-md border bg-background p-2"
+            value={artifactKey}
+            onChange={(event) => {
+              setArtifactKey(event.target.value);
+              setVersions([]);
+              setVersionId('');
+            }}
+          >
+            <option value="">Choose an artifact</option>
+            {artifacts.map((artifact) => (
+              <option
+                key={artifact.logicalKey || artifact.artifactId}
+                value={artifact.logicalKey || artifact.artifactId}
+              >
+                {artifact.title}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="text-sm">
+          Version
+          <select
+            aria-label="Artifact version"
+            className="mt-1 block w-full rounded-md border bg-background p-2"
+            value={versionId}
+            onChange={(event) => setVersionId(event.target.value)}
+            disabled={!versions.length}
+          >
+            <option value="">Choose a version</option>
+            {versions.map((version) => (
+              <option key={version.versionId} value={version.versionId}>
+                {version.versionId === 'current' ? 'Current' : 'Archived'} · generation{' '}
+                {version.generation}
+              </option>
+            ))}
+          </select>
+        </label>
+        {error && (
+          <p role="alert" className="text-sm text-destructive">
+            {error}
+          </p>
+        )}
+        <Button
+          disabled={!selectedArtifact || !versionId || busy}
+          onClick={async () => {
+            if (!selectedArtifact) return;
+            setBusy(true);
+            setError(null);
+            try {
+              onPick(
+                await discussionsService.pinArtifact(
+                  scope,
+                  discussionId,
+                  selectedArtifact.artifactId,
+                  versionId,
+                  selectedArtifact.logicalKey,
+                ),
+              );
+              onOpenChange(false);
+            } catch (reason) {
+              setError(String(reason));
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          Share version
+        </Button>
+      </DialogContent>
+    </Dialog>
+  );
+}

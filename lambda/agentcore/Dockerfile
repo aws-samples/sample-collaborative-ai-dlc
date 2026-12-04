@@ -74,9 +74,11 @@ RUN npm install -g @openai/codex@${CODEX_VERSION} \
 # They shell out to `bunx eslint`/`bunx tsc` against the workspace checkout, so
 # the binary must be on PATH for the script-kind sensor runner. Document-shape
 # sensors run in-process (no bun) — this is only for the code-quality axis.
-ARG BUN_VERSION=1.4.0
-ARG BUN_SHA256_ARM64=4b1a332ee861983eb93bcfe6f770fff94e3e31b2c388bdaea3c8ed35e58eed0e
-ARG BUN_SHA256_AMD64=2d03fb5fb83ac8b567aca0a281b2ce1a1a19d488f56c2968d88c3f25e92fe452
+# Keep it at 1.4.4 or newer: that is the minimum AI-DLC names for running its
+# tools from a copy install, and the first release without CVE-2026-111497.
+ARG BUN_VERSION=1.4.5
+ARG BUN_SHA256_ARM64=18656a3bf0ea5641f5796ae4213b75255579a70a0fded2f337933785568cdf84
+ARG BUN_SHA256_AMD64=94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb
 RUN if [ "$TARGETARCH" = "amd64" ]; then arch=x64 sha="$BUN_SHA256_AMD64"; else arch=aarch64 sha="$BUN_SHA256_ARM64"; fi \
     && mkdir -p /opt/bun/bin \
     && curl -fsSLo /tmp/bun.zip \

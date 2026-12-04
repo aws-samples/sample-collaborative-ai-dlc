@@ -4,6 +4,14 @@
 # CI is the enforcement layer; this hook is fast feedback for the author.
 set -e
 
+# Tests create temporary repositories. Git's hook environment must not make
+# their Git commands change this checkout's branch, index or configuration.
+run_tests() (
+  # shellcheck disable=SC2046 # Git returns environment variable names.
+  unset $(git rev-parse --local-env-vars)
+  "$@"
+)
+
 # Always-available checks (npm devDependencies).
 npx lint-staged
 
@@ -59,9 +67,9 @@ if [ -n "$staged_tf" ]; then
   fi
   # Tests that read Terraform as text import nothing `vitest --changed` can follow.
   # shellcheck disable=SC2046 # one test path per word
-  npx vitest run --passWithNoTests $(git grep -l 'terraform/' -- 'lambda/*/test/*.test.js')
+  run_tests npx vitest run --passWithNoTests $(git grep -l 'terraform/' -- 'lambda/*/test/*.test.js')
   # shellcheck disable=SC2046 # one test path per word
-  node --test $(git grep -l 'terraform/' -- 'scripts/test/*.test.mjs')
+  run_tests node --test $(git grep -l 'terraform/' -- 'scripts/test/*.test.mjs')
 fi
 
 # Optional inner-loop SAST preview. CodeQL in CI is the enforcement layer;
@@ -75,10 +83,10 @@ if [ -n "$staged_js" ]; then
   fi
 fi
 
-npx vitest run --changed --passWithNoTests
+run_tests npx vitest run --changed --passWithNoTests
 
 # scripts/test reads or runs the scripts it covers; `--changed` does not run it.
 staged_scripts=$(git diff --cached --name-only --diff-filter=ACMR | grep -E '^scripts/' || true)
 if [ -n "$staged_scripts" ]; then
-  npm run test:release
+  run_tests npm run test:release
 fi

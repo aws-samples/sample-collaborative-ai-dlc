@@ -11,7 +11,7 @@
   },
   "dependencies": {
     "@anthropic-ai/sandbox-runtime": "0.0.81",
-    "@aws-lambda-powertools/logger": "^2.35.0",
+    "@aws-lambda-powertools/logger": "^2.37.0",
     "@aws-sdk/client-bedrock": "^3.1133.0",
     "@aws-sdk/client-bedrock-agentcore": "^3.1133.0",
     "@aws-sdk/client-dynamodb": "^3.1133.0",

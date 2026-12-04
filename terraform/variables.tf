@@ -33,6 +33,12 @@ variable "powertools_log_event" {
   default     = false
 }
 
+variable "api_access_log_identity" {
+  description = "Record the caller's Cognito subject (sub, a pseudonymous personal identifier) and the access-token client_id in the REST API access log. Defaults to true when environment is \"prod\" and false otherwise."
+  type        = bool
+  default     = null
+}
+
 variable "kms_key_arn" {
   description = "Optional existing customer-managed KMS key ARN. Leave empty to use service-owned encryption."
   type        = string
@@ -111,6 +117,24 @@ variable "lambda_vpc_scope" {
   }
 }
 
+variable "existing_vpc_id" {
+  description = "ID of an existing VPC to deploy into instead of creating one (null or empty creates one). When set, the platform creates no VPC, subnets, internet or NAT gateways or route tables, and AgentCore uses existing_private_subnet_ids rather than carving its own subnets. The VPC must have an internet gateway attached, which CloudFront VPC origins require (no routes to it are needed); planning fails otherwise. Set together with existing_private_subnet_ids"
+  type        = string
+  default     = null
+}
+
+variable "existing_private_subnet_ids" {
+  description = "Private subnet IDs in existing_vpc_id, in at least two Availability Zones (both checked at plan time). Each needs an explicit route table association with internet egress (for example a NAT gateway); AgentCore uses up to two of them in its supported Availability Zones"
+  type        = list(string)
+  default     = []
+}
+
+variable "enable_vpc_gateway_endpoints" {
+  description = "Create the S3 and DynamoDB gateway VPC endpoints on the private route tables. Set to false when the VPC already has them (for example an existing_vpc_id whose owner provides them)"
+  type        = bool
+  default     = true
+}
+
 variable "vpc_block_public_access_exclusion" {
   description = "Exclude the private subnets (bidirectional) and the NAT gateway subnets (egress-only) from account-level VPC Block Public Access. Required when the account enables Block Public Access in either mode: CloudFront VPC origins cannot reach the internal Yjs ALB otherwise, and in bidirectional mode the NAT gateways lose internet egress."
   type        = bool
@@ -118,7 +142,7 @@ variable "vpc_block_public_access_exclusion" {
 }
 
 variable "enable_vpc_flow_logs" {
-  description = "Publish flow logs for all VPC traffic to a CloudWatch Logs group (7-day retention, 30 in prod). Off by default: log ingestion adds cost proportional to the traffic, and some accounts already collect flow logs centrally."
+  description = "Publish flow logs for all VPC traffic to a CloudWatch Logs group (7-day retention, 30 in prod). Off by default: log ingestion adds cost proportional to the traffic, and some accounts already collect flow logs centrally. Applies only to a VPC the platform creates: with existing_vpc_id no flow log is created, as the VPC owner may already capture its traffic."
   type        = bool
   default     = false
 }

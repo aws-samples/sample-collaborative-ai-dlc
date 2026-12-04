@@ -28,6 +28,16 @@ locals {
   # The image runs as `node` (lambda/agentcore/Dockerfile). The access point
   # makes every file operation run as that user.
   native_workspace_posix_id = 1000
+
+  # One mount target per Availability Zone of the runtime subnets. Two given
+  # subnets can share a zone, and EFS allows one mount target per zone, so
+  # take the first runtime subnet in each zone. The carved subnets are in
+  # distinct zones already.
+  native_workspace_mount_subnet_ids = local.use_provided_subnets ? [
+    for zone, ids in {
+      for id in local.runtime_subnet_ids : data.aws_subnet.provided[id].availability_zone_id => id...
+    } : ids[0]
+  ] : aws_subnet.agentcore[*].id
 }
 
 resource "terraform_data" "native_workspace_storage_requires_vpc" {
@@ -97,10 +107,10 @@ resource "aws_security_group" "native_workspace" {
 }
 
 resource "aws_efs_mount_target" "native_workspace" {
-  count = local.native_workspace_storage_enabled ? length(aws_subnet.agentcore) : 0
+  count = local.native_workspace_storage_enabled ? length(local.native_workspace_mount_subnet_ids) : 0
 
   file_system_id  = aws_efs_file_system.native_workspace[0].id
-  subnet_id       = aws_subnet.agentcore[count.index].id
+  subnet_id       = local.native_workspace_mount_subnet_ids[count.index]
   security_groups = [aws_security_group.native_workspace[0].id]
 }
 
