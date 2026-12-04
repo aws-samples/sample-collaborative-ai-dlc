@@ -8,6 +8,7 @@ import { humanizeStageId } from '@/components/intent/documentHelpers';
 import { withInferredFailure } from '@/components/intent/inferredFailure';
 import { displayStageName } from '@/lib/displayNames';
 import { getIntentStageSelection } from '@/lib/intentStageSelection';
+import { isNativeIntent } from '@/lib/nativeIntent';
 import type { IntentSection } from '@/lib/intentSectionPreference';
 
 export function detectSection(pathname: string): IntentSection {
@@ -132,6 +133,9 @@ export function IntentPhaseBreadcrumb({
   }, [phaseKey]);
 
   const intent = detail?.intent;
+  // A native intent has no workflow, so no plan ever arrives to end the
+  // placeholder below. Its phases are shown once its stages are synced.
+  if (isNativeIntent(intent)) return null;
   if (intent && (!compiled || !workflowPhases)) {
     return (
       <Skeleton

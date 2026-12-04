@@ -30,6 +30,7 @@ import { Button } from '@/components/ui/button';
 import { gateTabLabel } from '@/components/intent/PendingQuestionsTabs';
 import { displayStageName } from '@/lib/displayNames';
 import { describeFailure } from '@/lib/failureReasons';
+import { isNativeIntent } from '@/lib/nativeIntent';
 import { formatCost, summarizeCost } from '@/lib/metricAggregation';
 import { ageLabel, deriveIntentStatus, latestActivityAt } from '@/lib/statusModel';
 import { gitRepoSlug } from '@/services/gitProvider';
@@ -348,6 +349,10 @@ export function IntentOutcomeCallout({
 
   const currentStageId =
     intent.currentStage ?? stages.find((s) => s.state === 'RUNNING')?.stageId ?? null;
+  // A native intent has no stage rows yet, so no wording may place it at one.
+  const native = isNativeIntent(intent);
+  const beforeItRan = native ? 'the run started' : 'the first stage';
+  const failedEarly = native ? 'Failed' : 'Failed before the first stage';
 
   // Every attempt's metrics: the intent's spend so far, not one run's.
   const spentSoFar = summarizeCost(detail.metrics);
@@ -456,7 +461,7 @@ export function IntentOutcomeCallout({
             ? `Stalled${currentStageId ? ` at ${stageName(currentStageId)}` : ''} — no activity for ${age}`
             : intent.orchestratorStartedAt
               ? `Stalled while preparing the workspace — no activity for ${age}`
-              : `Stalled before the first stage — never picked up, no activity for ${age}`;
+              : `Stalled before ${beforeItRan} — never picked up, no activity for ${age}`;
         action = restartAction();
       } else if (intent.status === 'CREATED') {
         kind = 'created';
@@ -494,7 +499,7 @@ export function IntentOutcomeCallout({
         null;
       title = failedStageId
         ? `Failed at ${stageName(failedStageId)} — ${failure.sentence}`
-        : `Failed before the first stage — ${failure.sentence}`;
+        : `${failedEarly} — ${failure.sentence}`;
       action =
         restartAction() ?? (links.logs ? <LinkButton to={links.logs}>Open logs</LinkButton> : null);
       break;

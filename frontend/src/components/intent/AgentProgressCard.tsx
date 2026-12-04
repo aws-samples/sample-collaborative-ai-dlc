@@ -5,6 +5,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { latestProgressLine } from '@/components/agent-output/AgentOutputTranscript';
 import { displayStageName } from '@/lib/displayNames';
+import { isNativeIntent } from '@/lib/nativeIntent';
 
 // ---------------------------------------------------------------------------
 // Live progress card — calm "agent working" presence while running with no
@@ -74,8 +75,15 @@ export function AgentProgressCard() {
     : null;
   const phaseName = runningRow?.phase ? phaseNameOf(runningRow.phase) : null;
   const statusLabel = isWaiting && !activePendingGate ? 'Resuming' : 'Running';
+  // A native run has no stage event to quote. Until its agent prints, its
+  // workspace is being prepared or the agent is starting.
   const statusSummary =
-    lifecycleSummary ?? (isWaiting && !activePendingGate ? 'Resuming agent session...' : null);
+    lifecycleSummary ??
+    (isWaiting && !activePendingGate
+      ? 'Resuming agent session...'
+      : isRunning && isNativeIntent(intent)
+        ? 'Starting the agent…'
+        : null);
 
   if (isWaiting && activePendingGate) {
     return (

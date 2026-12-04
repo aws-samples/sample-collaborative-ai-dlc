@@ -10,6 +10,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useIntent } from '@/contexts/IntentContext';
+import { isNativeIntent } from '@/lib/nativeIntent';
 import { releaseVersionLabel } from '@/services/aidlcReleases';
 import { AGENT_CLI_METADATA, AGENT_CREDENTIAL_SOURCE_LABELS } from '@/lib/agentCli';
 import { formatBytes } from '@/lib/format';
@@ -29,6 +30,48 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { cn } from '@/lib/utils';
+
+// What a workflow adds to the configuration of an intent: its scope, and how
+// many of its stages are selected. A native intent has neither.
+function WorkflowSelection({
+  scope,
+  selection,
+  onReshape,
+}: {
+  scope: string | null;
+  selection: { selected: unknown[]; available: unknown[] } | null;
+  onReshape?: () => void;
+}) {
+  return (
+    <>
+      <Definition label="Scope" value={scope ?? 'Default'} />
+      <div className="min-w-0 space-y-1">
+        <dt className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+          Selected stages
+        </dt>
+        <dd className="flex items-center gap-2">
+          <span className="text-sm font-medium">
+            {selection
+              ? `${selection.selected.length} of ${selection.available.length}`
+              : 'Unavailable'}
+          </span>
+          {onReshape && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-7 gap-1.5 px-2.5 text-xs"
+              onClick={onReshape}
+            >
+              <GitBranch className="h-3.5 w-3.5" />
+              Reshape
+            </Button>
+          )}
+        </dd>
+      </div>
+    </>
+  );
+}
 
 interface IntentConfigurationDialogProps {
   open: boolean;
@@ -83,9 +126,12 @@ export function IntentConfigurationDialog({
 
   const intent = detail.intent;
   const release = intent.methodologyRelease;
+  // A native intent has no workflow, scope or stage selection to report.
+  const native = isNativeIntent(intent);
+  const workflowLabel = native ? 'Native' : intent.workflowId;
   const executionLabel = release
     ? `AI-DLC ${releaseVersionLabel({ ...release, upstreamVersion: release.upstreamVersion ?? null })}`
-    : intent.workflowId;
+    : workflowLabel;
   const environment = intent.environment;
   const selection = compiled
     ? getIntentStageSelection(intent, compiled, initializationPhasePaths)
@@ -214,34 +260,24 @@ export function IntentConfigurationDialog({
               </Badge>
             </div>
             <dl className="grid gap-x-6 gap-y-4 sm:grid-cols-2">
-              <Definition label="Scope" value={intent.scope ?? 'Default'} />
-              <div className="min-w-0 space-y-1">
-                <dt className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-                  Selected stages
-                </dt>
-                <dd className="flex items-center gap-2">
-                  <span className="text-sm font-medium">
-                    {selection
-                      ? `${selection.selected.length} of ${selection.available.length}`
-                      : 'Unavailable'}
-                  </span>
-                  {onOpenReshape && (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className="h-7 gap-1.5 px-2.5 text-xs"
-                      onClick={() => {
-                        onOpenChange(false);
-                        onOpenReshape();
-                      }}
-                    >
-                      <GitBranch className="h-3.5 w-3.5" />
-                      Reshape
-                    </Button>
-                  )}
-                </dd>
-              </div>
+              {native ? (
+                <Definition
+                  label="Primary repository"
+                  value={intent.primaryRepo ?? 'Not recorded'}
+                />
+              ) : (
+                <WorkflowSelection
+                  scope={intent.scope}
+                  selection={selection}
+                  onReshape={
+                    onOpenReshape &&
+                    (() => {
+                      onOpenChange(false);
+                      onOpenReshape();
+                    })
+                  }
+                />
+              )}
               <Definition
                 label="Agent"
                 value={intent.agentCli ? AGENT_CLI_METADATA[intent.agentCli].label : 'Default'}

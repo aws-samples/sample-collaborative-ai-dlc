@@ -43,6 +43,7 @@ import { useQuery } from '@tanstack/react-query';
 import { latestActivityAt } from '@/lib/statusModel';
 import { getIntentStageSelection } from '@/lib/intentStageSelection';
 import { intentCompiledQuery, intentDetailQuery } from '@/lib/intentEntry';
+import { isNativeIntent } from '@/lib/nativeIntent';
 import { workflowDetailQuery } from '@/lib/authoringQueries';
 import {
   applyArtifactContents,
@@ -1464,7 +1465,12 @@ export function IntentProvider({
 
   const stageNameOf = useCallback(
     (key: string) => {
-      if (key === INTENT_OUTPUT_KEY) return 'Workspace setup';
+      // Output without a stage is the workspace setup of a platform intent. A
+      // native intent has no stage for its output, so everything its agent
+      // prints is in this one pane.
+      if (key === INTENT_OUTPUT_KEY) {
+        return isNativeIntent(detail?.intent) ? 'Agent output' : 'Workspace setup';
+      }
       const row = detail?.stages.find((s) => s.stageInstanceId === key);
       return row?.stageId ?? key;
     },

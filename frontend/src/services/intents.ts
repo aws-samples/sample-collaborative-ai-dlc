@@ -105,7 +105,8 @@ export interface Intent {
   // Default code host for the intent's repos, used to build branch/PR web
   // links. Supported values are GitHub, GitLab and Bitbucket wire IDs.
   gitProvider?: string | null;
-  workflowId: string;
+  // null on a native intent, which has no workflow.
+  workflowId: string | null;
   workflowVersion: number | null;
   aidlcRepoRef?: string | null;
   // Per-intent AI-DLC release pin; null/absent on unpinned (legacy) intents.

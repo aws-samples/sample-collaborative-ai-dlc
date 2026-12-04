@@ -149,6 +149,88 @@ it.each([
   await expect(loadActor()).rejects.toMatchObject({ statusCode: 404 });
 });
 
+describe('native intents', () => {
+  // A native intent has no workflow: the row names none, at any status.
+  const nativeMeta = {
+    projectId: 'space',
+    engine: 'native',
+    status: 'WAITING',
+    workflowId: null,
+    workflowVersion: null,
+  };
+  const request = {
+    pathParameters: { projectId: 'space' },
+    queryStringParameters: { intentId: 'intent', actorAccess: 'true' },
+    requestContext: { authorizer: { claims: { sub: 'someone' } } },
+  };
+  const loadAs = (actorRole, over = request) =>
+    getStageResponsibilities({ event: over, g, ddb, store, resolveRoles, actorRole });
+  // Stage roles are enforced: neither the platform nor the space switched them off.
+  const enforced = (meta) =>
+    ddb.send.mockImplementation(async ({ input }) => {
+      if (!input.Key) return { Items: [] };
+      return { Item: input.Key.sk === 'META' ? meta : undefined };
+    });
+  const workflowReads = () =>
+    ddb.send.mock.calls.filter(([{ input }]) => input.TableName === 'blocks');
+
+  it.each([
+    ['owner', true],
+    ['member', true],
+    ['viewer', false],
+  ])(
+    'gives the %s the rights of the space while stage roles are enforced',
+    async (actorRole, write) => {
+      enforced(nativeMeta);
+      expect(await loadAs(actorRole)).toEqual({
+        workflowId: null,
+        workflowVersion: null,
+        previewOnly: true,
+        enforceStageRoles: true,
+        roles: expect.any(Array),
+        stages: [],
+        unattributedAccess: { edit: write, decide: write },
+      });
+      // No workflow is looked up, and no member is resolved.
+      expect(workflowReads()).toEqual([]);
+      expect(loadPlan).not.toHaveBeenCalled();
+      expect(store.listMembers).not.toHaveBeenCalled();
+    },
+  );
+
+  it('answers the same for a draft and for a finished intent', async () => {
+    for (const status of ['DRAFT', 'RUNNING', 'SUCCEEDED', 'FAILED', 'CANCELLED']) {
+      enforced({ ...nativeMeta, status });
+      expect(await loadAs('member')).toMatchObject({
+        stages: [],
+        unattributedAccess: { edit: true, decide: true },
+      });
+    }
+  });
+
+  it('lists no stage in the preview and reports no access there', async () => {
+    enforced(nativeMeta);
+    const preview = await loadAs('member', {
+      ...request,
+      queryStringParameters: { intentId: 'intent' },
+    });
+    expect(preview).toMatchObject({ previewOnly: true, stages: [] });
+    expect(preview).not.toHaveProperty('unattributedAccess');
+    expect(workflowReads()).toEqual([]);
+  });
+
+  it('still refuses a native intent of another space', async () => {
+    enforced({ ...nativeMeta, projectId: 'another-space' });
+    await expect(loadAs('owner')).rejects.toMatchObject({ statusCode: 404 });
+  });
+
+  it('keeps reading the workflow of a platform intent', async () => {
+    enforced({ projectId: 'space', status: 'WAITING', workflowId: 'flow', workflowVersion: 3 });
+    await expect(loadAs('member')).rejects.toThrow('Workflow version is unavailable');
+    expect(workflowReads()).not.toEqual([]);
+  });
+});
+
 describe('release-pinned intents', () => {
   const upstreamWorkflow = {
     id: 'aidlc-v2',

@@ -9,11 +9,14 @@ export const VIEW_ONLY_REASON = 'You have view-only access to this space.';
 /**
  * Why "Reshape remaining stages" is unavailable, undefined when it is offered.
  * One rule for Overview, Work and Audit: reshaping is a decision on a parked or
- * failed run, and an autonomous construction has no stages left to pick.
+ * failed run of a workflow, and an autonomous construction has no stages left
+ * to pick.
  */
 export function reshapeDisabledReason(
-  intent: Pick<Intent, 'status' | 'constructionAutonomyMode'>,
+  intent: Pick<Intent, 'status' | 'constructionAutonomyMode' | 'workflowId'>,
 ): string | undefined {
+  // A native intent has no workflow, so there are no stages to pick from.
+  if (!intent.workflowId) return 'Not available for an intent without a workflow';
   if (intent.constructionAutonomyMode === 'autonomous') {
     return 'Not available for autonomous construction';
   }

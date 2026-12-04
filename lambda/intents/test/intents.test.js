@@ -16721,6 +16721,67 @@ describe('native engine', () => {
   describe('with the flag enabled', () => {
     beforeEach(() => setNativeFlag('enabled'));
 
+    // A native intent has no workflow, so no stage of it carries roles. No
+    // native intent leaves the draft before the orchestrator loop exists, so
+    // the test puts the row where the loop will: waiting at a question that
+    // names no stage.
+    it('lets every Owner and Member answer and cancel while stage roles are enforced, and nobody else', async () => {
+      const owner = `u-${randomUUID()}`;
+      const member = `u-${randomUUID()}`;
+      const viewer = `u-${randomUUID()}`;
+      const stranger = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(owner);
+      await seedMembership(projectId, member, 'member');
+      await seedMembership(projectId, viewer, 'viewer');
+      const { id } = JSON.parse((await createNative(owner, projectId)).body);
+      procStore.set(keyOf('SETTINGS#STAGE_ROLES', 'CURRENT'), { enabled: true });
+      const gateKey = keyOf(`EXEC#${id}`, 'HUMAN#native-question');
+      const park = () => {
+        setStatus(id, { status: 'WAITING', pendingHumanTaskId: 'native-question' });
+        seedGate(id, 'native-question', { stageInstanceId: null });
+      };
+      park();
+      const room = {
+        action: 'realtime-permissions',
+        scope: `intent:${id}`,
+        docName: `intent-sq-${id}-native-question`,
+      };
+      const reply = { answer: { answers: [{ selectedOptions: [], freeText: 'the small plan' }] } };
+
+      // The draft of an answer, which members write together.
+      expect(await handler({ ...room, sub: owner })).toMatchObject({ read: true, write: true });
+      expect(await handler({ ...room, sub: member })).toMatchObject({ read: true, write: true });
+      expect(await handler({ ...room, sub: viewer })).toMatchObject({ read: true, write: false });
+      expect(await handler({ ...room, sub: stranger })).toMatchObject({
+        read: false,
+        write: false,
+      });
+
+      for (const sub of [viewer, stranger]) {
+        expect((await answerGate(sub, projectId, id, 'native-question', reply)).statusCode).toBe(
+          403,
+        );
+        expect((await request(sub, projectId, id, 'POST', '/cancel')).statusCode).toBe(403);
+      }
+      expect(procStore.get(gateKey)).toMatchObject({ status: 'pending', answer: null });
+      expect(metaOf(id).status).toBe('WAITING');
+
+      const answered = await answerGate(member, projectId, id, 'native-question', reply);
+      expect(answered.statusCode).toBe(200);
+      expect(procStore.get(gateKey)).toMatchObject({ status: 'answered', answeredBy: member });
+
+      park();
+      expect((await answerGate(owner, projectId, id, 'native-question', reply)).statusCode).toBe(
+        200,
+      );
+      expect(procStore.get(gateKey)).toMatchObject({ status: 'answered', answeredBy: owner });
+
+      park();
+      const cancelled = await request(member, projectId, id, 'POST', '/cancel');
+      expect(cancelled.statusCode).toBe(200);
+      expect(metaOf(id).status).toBe('CANCELLED');
+    });
+
     it('stores a native draft and reports the engine on every intent response', async () => {
       const sub = `u-${randomUUID()}`;
       const projectId = await seedV2Project(sub);
