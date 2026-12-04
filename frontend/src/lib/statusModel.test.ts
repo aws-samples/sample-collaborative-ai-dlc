@@ -6,6 +6,7 @@ import {
   deriveSensorStatus,
   getStatus,
   intentStatusLabel,
+  isOpenIntentStatus,
   isTerminalIntentStatus,
   latestActivityAt,
   statusFromDetail,
@@ -255,6 +256,19 @@ describe('status labels', () => {
     [undefined, false],
   ] as const)('isTerminalIntentStatus(%s) → %s', (status, expected) => {
     expect(isTerminalIntentStatus(status)).toBe(expected);
+  });
+
+  // A failed run ended, but someone still has to retry, rewind or delete it.
+  it.each([
+    ['RUNNING', true],
+    ['WAITING', true],
+    ['DRAFT', true],
+    ['FAILED', true],
+    ['SUCCEEDED', false],
+    ['CANCELLED', false],
+    [undefined, true],
+  ] as const)('isOpenIntentStatus(%s) → %s', (status, expected) => {
+    expect(isOpenIntentStatus(status)).toBe(expected);
   });
 });
 

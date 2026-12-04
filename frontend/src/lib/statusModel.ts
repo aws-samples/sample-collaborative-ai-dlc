@@ -633,6 +633,17 @@ export function isTerminalIntentStatus(status: string | null | undefined): boole
   return Boolean(status) && TERMINAL_INTENT_STATUSES.has(status!);
 }
 
+const FINISHED_INTENT_STATUSES: ReadonlySet<string> = new Set(['SUCCEEDED', 'CANCELLED']);
+
+/**
+ * Open work: an intent that still moves or waits, or that failed and awaits a
+ * retry or rewind. Only a succeeded or cancelled intent is finished. The one
+ * rule behind the lists of a space's open intents (sidebar, dashboard cards).
+ */
+export function isOpenIntentStatus(status: string | null | undefined): boolean {
+  return !status || !FINISHED_INTENT_STATUSES.has(status);
+}
+
 /**
  * The pill text for a derived intent status. Open states carry a duration:
  * "Waiting for input · 108 days", "Stalled · no activity for 4 months";
