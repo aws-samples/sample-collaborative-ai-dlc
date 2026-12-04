@@ -1,4 +1,5 @@
 import { attachmentType } from '@/lib/attachment-policy';
+import { ApiError } from '@/services/api';
 import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { useParams, useNavigate, useLocation } from 'react-router';
@@ -270,7 +271,40 @@ function IntentComposePageContent() {
         intentId,
         descriptors,
       );
-      await Promise.all(uploads.map((upload, index) => uploadFile(upload, selected[index])));
+      const results = await Promise.allSettled(
+        uploads.map((upload, index) => uploadFile(upload, selected[index])),
+      );
+      const failed = uploads.filter((_, index) => results[index].status === 'rejected');
+      if (failed.length) {
+        // Release the failed uploads' reservations so they don't block Start.
+        // One at a time: each release rewrites the same attachment record.
+        let unreleased = 0;
+        for (const upload of failed) {
+          try {
+            await intentsService.deleteAttachment(
+              projectId,
+              intentId,
+              upload.attachmentId,
+              attachmentRevision,
+            );
+          } catch (releaseError) {
+            // 404: nothing left to release.
+            if (!(releaseError instanceof ApiError && releaseError.status === 404)) unreleased += 1;
+          }
+        }
+        const rejected = results.find(
+          (result): result is PromiseRejectedResult => result.status === 'rejected',
+        );
+        const message =
+          rejected?.reason instanceof Error
+            ? rejected.reason.message
+            : 'Failed to upload attachments';
+        throw new Error(
+          unreleased
+            ? `${message}. Start may be refused for up to 5 minutes while the failed upload expires.`
+            : message,
+        );
+      }
       const expectedIds = new Set(uploads.map((upload) => upload.attachmentId));
       const deadline = Date.now() + ATTACHMENT_INGEST_TIMEOUT_MS;
       for (;;) {
