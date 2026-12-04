@@ -208,6 +208,8 @@ interface IntentContextValue {
   enforceStageRoles: boolean;
   firstNonAutomaticStageId: string | undefined;
   mayControlStage: (stageId?: string | null) => boolean;
+  /** The first read of the member's stage access has not answered yet. */
+  stageAccessLoading: boolean;
   stageAccess: (stageInstanceId: string | null) => StageResponsibility['access'];
   gateAccess: (gate: Pick<IntentGate, 'humanTaskId' | 'stageInstanceId'>) => {
     stage?: GateResponsibility;
@@ -302,6 +304,8 @@ const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const LIVE_POLL_MS = 8_000;
 const WAITING_POLL_MS = 30_000;
 const OUTPUT_CATCH_UP_MS = 8_000;
+// How soon a role granted by someone else reaches an open, untouched page.
+const STAGE_ACCESS_POLL_MS = 30_000;
 
 // Transcript retention (ARCH §B).
 const PANE_CAP_CHARS = 512 * 1024;
@@ -1404,39 +1408,33 @@ export function IntentProvider({
   const steering = useMemo(() => detail?.steering ?? [], [detail]);
 
   const { project } = useProjectCache(projectId);
-  const [loadedAccess, setLoadedAccess] = useState<{
-    key: string;
-    data: StageResponsibilities;
-  } | null>(null);
+  // One read per intent, shared by every consumer. It repeats while the page is
+  // visible, because someone else can grant a role while nothing here changes.
+  // A failed repeat keeps the last answer; a refusal clears it (queryClient).
+  const accessQuery = useQuery<StageResponsibilities>({
+    queryKey: qk.stageAccess(projectId, intentId),
+    queryFn: () => stageResponsibilitiesService.get(projectId, { intentId, actorAccess: true }),
+    enabled: Boolean(projectId && intentId),
+    refetchInterval: STAGE_ACCESS_POLL_MS,
+    refetchOnWindowFocus: true,
+  });
+  const { refetch: refetchAccess } = accessQuery;
   const accessKey = `${projectId}/${intentId}`;
   const gateIds = gates
     .map((gate) => gate.humanTaskId)
     .toSorted()
     .join('/');
+  // A new gate or stage instance needs its own entry, so a change asks again.
+  // The first detail of an intent is as recent as the read that started beside it.
+  const accessRevision = detail ? `${accessKey}|${gateIds}|${detail.intent.status}` : null;
+  const lastAccessRevision = useRef<string | null>(null);
   useEffect(() => {
-    if (!projectId || !intentId) return;
-    let generation = 0;
-    const refresh = () => {
-      const request = ++generation;
-      stageResponsibilitiesService
-        .get(projectId, { intentId, actorAccess: true })
-        .then((data) => {
-          if (request === generation) setLoadedAccess({ key: accessKey, data });
-        })
-        .catch(() => {
-          if (request === generation) setLoadedAccess(null);
-        });
-    };
-    refresh();
-    const timer = setInterval(refresh, 30_000);
-    window.addEventListener('focus', refresh);
-    return () => {
-      generation++;
-      clearInterval(timer);
-      window.removeEventListener('focus', refresh);
-    };
-  }, [projectId, intentId, accessKey, gateIds, detail?.intent.status]);
-  const currentAccess = loadedAccess?.key === accessKey ? loadedAccess.data : undefined;
+    if (accessRevision === null) return;
+    const previous = lastAccessRevision.current;
+    lastAccessRevision.current = accessRevision;
+    if (previous?.startsWith(`${accessKey}|`) && previous !== accessRevision) void refetchAccess();
+  }, [accessKey, accessRevision, refetchAccess]);
+  const currentAccess = accessQuery.data;
   // Planned placements can have no instance. They cannot identify an artifact or gate.
   const stageForInstance = (id: string | null) =>
     id ? currentAccess?.stages.find((stage) => stage.stageInstanceId === id) : undefined;
@@ -1514,6 +1512,7 @@ export function IntentProvider({
         mayControlStage: (id) =>
           project?.userRole === 'owner' ||
           !!accessFor(currentAccess?.stages.find((stage) => stage.stageId === id))?.decide,
+        stageAccessLoading: accessQuery.isLoading,
         stageAccess: (id) => accessFor(stageForInstance(id)),
         gateAccess: (gate) => {
           const stage =

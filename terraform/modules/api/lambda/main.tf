@@ -203,6 +203,12 @@ resource "aws_iam_role_policy" "users" {
         Resource = [var.blocks_table_arn, "${var.blocks_table_arn}/index/*", var.v2_executions_table_arn]
       },
       {
+        # An intent's pinned block versions are read in batches for its plan.
+        Effect   = "Allow"
+        Action   = ["dynamodb:BatchGetItem"]
+        Resource = [var.blocks_table_arn]
+      },
+      {
         Effect   = "Allow"
         Action   = ["s3:GetObject"]
         Resource = ["${var.artifacts_bucket_arn}/aidlc-releases/*", "${var.artifacts_bucket_arn}/aidlc-catalogs/*"]
@@ -1812,6 +1818,10 @@ module "users_lambda" {
   handler       = "index.handler"
   runtime       = "nodejs24.x"
   timeout       = 30
+  # Stage responsibilities load an intent's pinned plan and evaluate the
+  # workflow's Cedar policy, which is CPU-bound. Lambda CPU scales with memory,
+  # and the 128 MB default also ran at its memory limit.
+  memory_size = 1024
 
   source_path = [
     {
@@ -3603,10 +3613,11 @@ resource "aws_iam_role_policy" "intents" {
       },
       {
         # Blocks table: resolve a workflow's latest version to pin at create
-        # (GetItem on the META row) and validate the intent's scope against the
-        # pinned workflow snapshot (Query on the base table + GSI1).
+        # (GetItem on the META row), validate the intent's scope against the
+        # pinned workflow snapshot (Query on the base table + GSI1), and read
+        # the pinned block versions for the plan (BatchGetItem).
         Effect   = "Allow"
-        Action   = ["dynamodb:GetItem", "dynamodb:Query"]
+        Action   = ["dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:Query"]
         Resource = [var.blocks_table_arn, "${var.blocks_table_arn}/index/*"]
       },
       {
@@ -4124,8 +4135,9 @@ resource "aws_iam_role_policy" "v2_orchestrator" {
       },
       {
         # Blocks table: load the pinned workflow + block metadata for the plan.
+        # Pinned block versions are read in batches.
         Effect   = "Allow"
-        Action   = ["dynamodb:GetItem", "dynamodb:Query"]
+        Action   = ["dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:Query"]
         Resource = [var.blocks_table_arn, "${var.blocks_table_arn}/index/*"]
       },
       {

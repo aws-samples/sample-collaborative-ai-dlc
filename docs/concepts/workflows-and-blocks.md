@@ -37,7 +37,7 @@ A **workflow** composes blocks into an executable plan. It consists of:
 - One **placement** per stage — its home phase, Decision Maker/Contributor roles, and a **scope membership** map: for each scope, `EXECUTE` or `SKIP`.
 - **Rule references** per layer of the rule chain.
 
-Every mutation writes an immutable version snapshot. When an intent starts, it **pins the exact workflow version**, so a running intent is never affected by later edits. Stage responsibility defaults are copied into new placements; later block edits leave existing assignments unchanged.
+Every mutation writes an immutable version snapshot. When an intent starts, it **pins the exact workflow version**, so a running intent is never affected by later edits. Stage responsibility defaults are copied into new placements; later block edits leave existing assignments unchanged. Each version stores its responsibilities as a role-based policy: who may edit or decide depends on a member's space role and business roles, never on the individual member.
 
 See the [blocks and workflows data model](data-model.md#dynamodb-blocks-and-workflows-model)
 for the DynamoDB partition, versioning, and S3-reference structure.

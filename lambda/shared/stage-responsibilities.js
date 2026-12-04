@@ -15,6 +15,25 @@ action "decision-maker", "contribute", "decide" appliesTo {
 export const validateStagePolicies = (cedarPolicies) =>
   validateCedarPolicies(cedarPolicies, schema);
 
+// Stage policies are role-based (buildStagePolicies): a decision depends on the
+// stored policy text, the member's space role and business roles, the stage,
+// the action and the fallback, never on who the member is. Members with the
+// same roles therefore share one evaluation, and a warm Lambda keeps the
+// decisions for the policy it last used. Membership and roles are not kept:
+// callers read them for every request.
+const DECISION_LIMIT = 50_000;
+let decisionPolicies;
+let decisions = new Map();
+const decisionsFor = (cedarPolicies) => {
+  if (cedarPolicies !== decisionPolicies || decisions.size >= DECISION_LIMIT) {
+    decisionPolicies = cedarPolicies;
+    decisions = new Map();
+  }
+  return decisions;
+};
+const roleKey = (member) =>
+  JSON.stringify([member.membershipRole, member.effectiveRoles.toSorted()]);
+
 export const generateStagePolicies = (placements) => {
   const cedarPolicies = buildStagePolicies(placements);
   validateStagePolicies(cedarPolicies);
@@ -48,23 +67,32 @@ export const resolveStageResponsibilities = ({
   const hasPolicy = !allowLegacy || !predatesStagePermissions(workflow);
   if (hasPolicy) validateStagePolicies(workflow.cedarPolicies);
   const evaluatePolicy = hasPolicy ? createCedarPolicyEvaluator(workflow.cedarPolicies) : null;
-  const evaluate = (member, stageId, action, fallback = '') =>
-    evaluatePolicy({
-      principal: { type: 'User', id: member.userId },
-      action: { type: 'Action', id: action },
-      resource: { type: 'Stage', id: stageId },
-      context: { fallback },
-      entities: [
-        {
-          uid: { type: 'User', id: member.userId },
-          attrs: {
-            membershipRole: member.membershipRole,
-            roles: member.effectiveRoles,
-          },
-          parents: [],
-        },
-      ],
-    });
+  const known = hasPolicy ? decisionsFor(workflow.cedarPolicies) : null;
+  const roleKeys = new Map(members.map((member) => [member, roleKey(member)]));
+  const evaluate = (member, stageId, action, fallback = '') => {
+    const key = JSON.stringify([roleKeys.get(member), stageId, action, fallback]);
+    if (!known.has(key))
+      known.set(
+        key,
+        evaluatePolicy({
+          principal: { type: 'User', id: member.userId },
+          action: { type: 'Action', id: action },
+          resource: { type: 'Stage', id: stageId },
+          context: { fallback },
+          entities: [
+            {
+              uid: { type: 'User', id: member.userId },
+              attrs: {
+                membershipRole: member.membershipRole,
+                roles: member.effectiveRoles,
+              },
+              parents: [],
+            },
+          ],
+        }),
+      );
+    return known.get(key);
+  };
   return {
     workflowId: workflow.workflowId ?? workflow.id,
     workflowVersion: workflow.workflowVersion ?? workflow.version,
