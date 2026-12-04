@@ -763,6 +763,64 @@ describe('managed environment handler', () => {
     expect(store.publishRevision).not.toHaveBeenCalled();
   });
 
+  // A published revision is a runtime no capability discovery was made on yet.
+  describe('publishing a ready revision', () => {
+    const publish = (overrides = {}) => {
+      const store = {
+        ...storeBase(),
+        getEnvironment: vi.fn().mockResolvedValue({
+          environmentId: 'standard',
+          status: 'PUBLISHED',
+          currentRevisionId: 'core-2',
+          publishedRevisionId: 'core-1',
+        }),
+        getRevision: vi.fn().mockResolvedValue({
+          environmentId: 'standard',
+          revisionId: 'core-2',
+          status: 'READY',
+        }),
+        publishRevision: vi
+          .fn()
+          .mockResolvedValue({ environmentId: 'standard', status: 'PUBLISHED' }),
+        markDependentsUpdateAvailable: vi.fn().mockResolvedValue([]),
+      };
+      const fillCapabilities = vi.fn().mockResolvedValue();
+      const handler = createHandler({ store, fillCapabilities, ...overrides });
+      return {
+        store,
+        fillCapabilities: overrides.fillCapabilities ?? fillCapabilities,
+        response: handler({
+          httpMethod: 'POST',
+          path: '/environments/standard/revisions/core-2/publish',
+          body: '{}',
+          ...claims('platform-admin'),
+        }),
+      };
+    };
+
+    it('asks for the capability discovery of the environment after the publish', async () => {
+      const { store, fillCapabilities, response } = publish();
+
+      expect((await response).statusCode).toBe(200);
+      expect(store.publishRevision).toHaveBeenCalledOnce();
+      expect(fillCapabilities).toHaveBeenCalledExactlyOnceWith('standard');
+      expect(store.publishRevision.mock.invocationCallOrder[0]).toBeLessThan(
+        fillCapabilities.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('publishes the revision when the discovery cannot be asked for', async () => {
+      const fillCapabilities = vi.fn().mockRejectedValue(new Error('AccessDenied'));
+      const { store, response } = publish({ fillCapabilities });
+
+      const result = await response;
+
+      expect(result.statusCode).toBe(200);
+      expect(JSON.parse(result.body)).toMatchObject({ status: 'PUBLISHED', dependents: [] });
+      expect(store.publishRevision).toHaveBeenCalledOnce();
+    });
+  });
+
   it('records security findings acceptance for the status worker to continue', async () => {
     const environment = {
       environmentId: 'custom',
