@@ -18,10 +18,16 @@ const rowKey = ({ projectId, bindingKey }) => `${projectId}|${bindingKey}`;
 
 // Install the table on `ddbMock` under `tableName`. `otherBatchWrite` gets a
 // BatchWrite that is for another table, for a test file that fakes more than
-// this one. Returns `{ rows, rowsOf, put }`.
+// this one. Returns `{ rows, rowsOf, put, leaveUnprocessed }`.
+//
+// `leaveUnprocessed(pick, ...)` makes the next BatchWrite calls carry out only
+// a part, as DynamoDB does when it throttles: each `pick` is for one call,
+// gets its requests and returns those that are not carried out. They come back
+// as `UnprocessedItems`, and the call still succeeds.
 export const installBindingsTable = (ddbMock, tableName, { otherBatchWrite } = {}) => {
   const rows = new Map();
   const table = { TableName: tableName };
+  const unprocessed = [];
 
   ddbMock.on(GetCommand, table).callsFake(({ Key }) => ({ Item: rows.get(rowKey(Key)) }));
   ddbMock.on(QueryCommand, table).callsFake((input) => {
@@ -46,8 +52,12 @@ export const installBindingsTable = (ddbMock, tableName, { otherBatchWrite } = {
   ddbMock.on(BatchWriteCommand).callsFake((input) => {
     const requests = input.RequestItems[tableName];
     if (!requests) return otherBatchWrite ? otherBatchWrite(input) : {};
-    for (const { DeleteRequest } of requests) rows.delete(rowKey(DeleteRequest.Key));
-    return {};
+    const left = unprocessed.shift()?.(requests) ?? [];
+    for (const request of requests) {
+      if (!left.includes(request)) rows.delete(rowKey(request.DeleteRequest.Key));
+    }
+    // DynamoDB answers with an empty map when it carried out every request.
+    return { UnprocessedItems: left.length ? { [tableName]: left } : {} };
   });
   ddbMock.on(UpdateCommand, table).callsFake(({ Key, ExpressionAttributeValues: values }) => {
     const row = rows.get(rowKey(Key));
@@ -68,5 +78,6 @@ export const installBindingsTable = (ddbMock, tableName, { otherBatchWrite } = {
     rows,
     rowsOf: (projectId) => [...rows.values()].filter((row) => row.projectId === projectId),
     put: (row) => rows.set(rowKey(row), row),
+    leaveUnprocessed: (...picks) => unprocessed.push(...picks),
   };
 };

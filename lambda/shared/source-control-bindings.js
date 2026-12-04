@@ -263,19 +263,38 @@ const replaceProjectBindings = async (ddb, projectId, bindings, options = {}) =>
   return prepared;
 };
 
+// How often a batch of removals is sent again for what DynamoDB left of it,
+// and the pause before the first of these; each further pause is twice as long.
+const REMOVAL_RETRIES = 5;
+const REMOVAL_RETRY_PAUSE_MS = 100;
+
+// Remove these bindings of a space, in batches of 25 (the limit of the API).
+// DynamoDB can carry out a batch in part, when it throttles or has a fault of
+// its own. It then answers without an error and returns the rest as
+// `UnprocessedItems`. That rest is sent again, a limited number of times.
+// What is still there afterwards is an error, never a count: a binding that
+// stays keeps its credential, and a caller that reported it as removed would
+// hide that. Removing a key that is gone does nothing, so every retry is safe.
 const deleteBindings = async (ddb, projectId, bindings) => {
   for (let i = 0; i < bindings.length; i += 25) {
-    await ddb.send(
-      new BatchWriteCommand({
-        RequestItems: {
-          [tableName()]: bindings.slice(i, i + 25).map((binding) => ({
-            DeleteRequest: {
-              Key: { projectId, bindingKey: binding.bindingKey },
-            },
-          })),
-        },
-      }),
-    );
+    let requests = bindings.slice(i, i + 25).map((binding) => ({
+      DeleteRequest: { Key: { projectId, bindingKey: binding.bindingKey } },
+    }));
+    for (let attempt = 0; requests.length > 0; attempt += 1) {
+      if (attempt > REMOVAL_RETRIES) {
+        throw Object.assign(new Error('Source-control bindings could not be removed'), {
+          code: 'BINDING_REMOVAL_INCOMPLETE',
+        });
+      }
+      if (attempt > 0) {
+        const pause = REMOVAL_RETRY_PAUSE_MS * 2 ** (attempt - 1);
+        await new Promise((resolve) => setTimeout(resolve, pause));
+      }
+      const { UnprocessedItems } = await ddb.send(
+        new BatchWriteCommand({ RequestItems: { [tableName()]: requests } }),
+      );
+      requests = UnprocessedItems?.[tableName()] ?? [];
+    }
   }
   return bindings.length;
 };
@@ -405,6 +424,7 @@ const KNOWN_ERROR_CODES = Object.freeze([
   'APP_CREDENTIAL_FAILED',
   'APP_INSTALLATION_UNAVAILABLE',
   'BINDING_INVALID',
+  'BINDING_REMOVAL_INCOMPLETE',
   'BOARDS_ACCESS_DENIED',
   'BOARDS_DISABLED',
   'BOARDS_PROJECT_MISMATCH',

@@ -3662,6 +3662,8 @@ const methodologyService = () => {
       fails = how;
     },
     rowsOf: (projectId) => table.rowsOf(projectId),
+    // Make DynamoDB carry out the next batch of removals only in part.
+    leaveUnprocessed: (...picks) => table.leaveUnprocessed(...picks),
     install: () => {
       table = installBindingsTable(ddbMock, BINDINGS_TABLE, {
         // The delete cascade of a space drains other tables this way.
@@ -4544,6 +4546,38 @@ describe('Methodology setting of a space', () => {
       expect(cleared.statusCode).toBe(200);
       expect(JSON.parse(cleared.body).nativeMethodology).toEqual(DEFAULT_METHODOLOGY);
       expect(keysOf(id)).toEqual([]);
+    });
+
+    // From the review of the pull request: two plugins leave the setting, and
+    // DynamoDB carries out one of the two removals and leaves the other.
+    it('removes the connection DynamoDB left at first, so another Owner who names the plugin again delegates their own identity', async () => {
+      const { owner, id } = await newSpace();
+      const second = `u-${randomUUID()}`;
+      await addMember(id, second, 'owner');
+      const rules = { provider: 'github', repository: 'acme/rules' };
+      const ways = { [PLUGIN.repository]: 'github-oauth', [rules.repository]: 'github-oauth' };
+      await save(owner, id, { ...FORK, plugins: [PLUGIN, rules] }, { ways, confirm: true });
+      service.current.leaveUnprocessed((requests) =>
+        requests.filter(({ DeleteRequest }) =>
+          DeleteRequest.Key.bindingKey.endsWith(PLUGIN.repository),
+        ),
+      );
+
+      const fewer = await save(owner, id, FORK);
+
+      expect(fewer.statusCode).toBe(200);
+      expect(keysOf(id)).toEqual(['methodology#github#acme/aidlc-fork']);
+
+      service.current.verify.mockClear();
+      const added = await save(second, id, { ...FORK, plugins: [PLUGIN] }, { ways, confirm: true });
+      expect(added.statusCode).toBe(200);
+      expect(verified()).toEqual([
+        expect.objectContaining({ repo: PLUGIN.repository, userId: second }),
+      ]);
+      expect(JSON.parse(added.body).nativeMethodology.connections).toEqual([
+        active(FORK, 'github-app', { installationAccount: 'acme-org' }),
+        active(PLUGIN, 'github-oauth', { delegatedBy: `${second}@x` }),
+      ]);
     });
 
     it('gives the source and a plugin that are one repository one connection', async () => {

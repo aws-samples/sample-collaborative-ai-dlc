@@ -3,10 +3,15 @@
 // space's methodology. These tests run the module against a table that keeps
 // its rows, and hold that the two never replace, remove or stand in for each
 // other, and that what invalidates one invalidates the other.
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mockClient } from 'aws-sdk-client-mock';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { DynamoDBDocumentClient, QueryCommand, TransactWriteCommand } from '@aws-sdk/lib-dynamodb';
+import {
+  BatchWriteCommand,
+  DynamoDBDocumentClient,
+  QueryCommand,
+  TransactWriteCommand,
+} from '@aws-sdk/lib-dynamodb';
 import {
   METHODOLOGY,
   bindingKeyFor,
@@ -54,6 +59,9 @@ describe('the purpose of a source-control binding', () => {
     ddbMock.reset();
     vi.stubEnv('SOURCE_CONTROL_BINDINGS_TABLE', 'bindings');
     table = installBindingsTable(ddbMock, 'bindings');
+  });
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   it('keys a connection of the methodology apart from the binding of the same repository', () => {
@@ -245,6 +253,97 @@ describe('the purpose of a source-control binding', () => {
 
     expect(await pruneMethodologyBindings(ddb, SPACE, [])).toBe(1);
     expect(keys()).toEqual(['github#acme/fork', 'github#acme/plugin']);
+  });
+
+  describe('a removal that DynamoDB carries out only in part', () => {
+    // A batch answers without an error and returns what it left.
+    const sentKeys = () =>
+      ddbMock
+        .commandCalls(BatchWriteCommand)
+        .map(({ args: [{ input }] }) =>
+          input.RequestItems.bindings.map(({ DeleteRequest }) => DeleteRequest.Key.bindingKey),
+        );
+    const onlyThe = (repo) => (requests) =>
+      requests.filter(({ DeleteRequest }) => DeleteRequest.Key.bindingKey.endsWith(repo));
+
+    it('is sent again for what was left, for connections and for the bindings of the repositories', async () => {
+      await replaceProjectBindings(ddb, SPACE, [
+        delegated('acme/fork', 'owner-a'),
+        delegated('acme/plugin', 'owner-a'),
+      ]);
+      await putMethodologyBindings(ddb, SPACE, [
+        throughApp('acme/fork'),
+        throughApp('acme/plugin'),
+      ]);
+
+      table.leaveUnprocessed(onlyThe('acme/plugin'));
+      expect(await pruneMethodologyBindings(ddb, SPACE, [])).toBe(2);
+      expect(keys()).toEqual(['github#acme/fork', 'github#acme/plugin']);
+
+      table.leaveUnprocessed(onlyThe('acme/plugin'), onlyThe('acme/plugin'));
+      expect(await deleteProjectBindings(ddb, SPACE)).toBe(2);
+      expect(keys()).toEqual([]);
+
+      expect(sentKeys()).toEqual([
+        ['methodology#github#acme/fork', 'methodology#github#acme/plugin'],
+        ['methodology#github#acme/plugin'],
+        ['github#acme/fork', 'github#acme/plugin'],
+        ['github#acme/plugin'],
+        ['github#acme/plugin'],
+      ]);
+    });
+
+    it('waits twice as long before each new try, and fails when something is still left', async () => {
+      await putMethodologyBindings(ddb, SPACE, [
+        throughApp('acme/fork'),
+        throughApp('acme/plugin'),
+      ]);
+      const sends = () => ddbMock.commandCalls(BatchWriteCommand).length;
+      table.leaveUnprocessed(...Array.from({ length: 6 }, () => onlyThe('acme/plugin')));
+      vi.useFakeTimers();
+
+      const removal = pruneMethodologyBindings(ddb, SPACE, []);
+      const failed = expect(removal).rejects.toMatchObject({
+        code: 'BINDING_REMOVAL_INCOMPLETE',
+        message: 'Source-control bindings could not be removed',
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sends()).toBe(1);
+      for (const pause of [100, 200, 400, 800, 1600]) {
+        const before = sends();
+        await vi.advanceTimersByTimeAsync(pause - 1);
+        expect(sends()).toBe(before);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(sends()).toBe(before + 1);
+      }
+      await failed;
+
+      // Six sends and no seventh. What the batch did carry out is gone.
+      await vi.runAllTimersAsync();
+      expect(sends()).toBe(6);
+      expect(keys()).toEqual(['methodology#github#acme/plugin']);
+    });
+
+    it('goes on with the next batch only when the one before is carried out', async () => {
+      const repos = Array.from({ length: 30 }, (_, index) => `acme/repo-${index}`);
+      await replaceProjectBindings(
+        ddb,
+        SPACE,
+        repos.map((repo) => delegated(repo, 'owner-a')),
+      );
+      // The first batch of 25 is never carried out in full.
+      table.leaveUnprocessed(...Array.from({ length: 6 }, () => onlyThe('acme/repo-0')));
+      vi.useFakeTimers();
+
+      const failed = expect(deleteProjectBindings(ddb, SPACE)).rejects.toMatchObject({
+        code: 'BINDING_REMOVAL_INCOMPLETE',
+      });
+      await vi.runAllTimersAsync();
+      await failed;
+
+      expect(sentKeys().map((batch) => batch.length)).toEqual([25, 1, 1, 1, 1, 1]);
+      expect(keys()).toHaveLength(6);
+    });
   });
 
   it('invalidates the connections of a member who leaves the space, whatever they are for', async () => {

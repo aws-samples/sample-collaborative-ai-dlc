@@ -60,7 +60,8 @@ vi.mock('../../shared/git-providers.js', async (importOriginal) => {
 
 const { mockClient } = await import('aws-sdk-client-mock');
 const { DynamoDBClient } = await import('@aws-sdk/client-dynamodb');
-const { DynamoDBDocumentClient, TransactWriteCommand } = await import('@aws-sdk/lib-dynamodb');
+const { BatchWriteCommand, DynamoDBDocumentClient, TransactWriteCommand } =
+  await import('@aws-sdk/lib-dynamodb');
 const { SSMClient } = await import('@aws-sdk/client-ssm');
 const { STSClient } = await import('@aws-sdk/client-sts');
 const { Logger } = await import('@aws-lambda-powertools/logger');
@@ -89,6 +90,7 @@ beforeEach(() => {
   graph.connections = 0;
 });
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
@@ -434,6 +436,81 @@ describe('the connections of a methodology', () => {
       code: 'INVALID_REQUEST',
     });
   });
+
+  // DynamoDB can carry out a batch of removals in part and still answer
+  // without an error. A connection that stayed would be kept by a later save
+  // (D132), with the identity of the member who had removed it.
+  it('removes a connection DynamoDB left at first, so a member who names the repository again connects it themselves', async () => {
+    const own = { authType: 'github-oauth' };
+    await connect(
+      [
+        { ...FORK, ...own },
+        { ...PLUGIN, ...own },
+      ],
+      { confirmDelegation: true },
+    );
+    table.leaveUnprocessed((requests) =>
+      requests.filter(({ DeleteRequest }) => DeleteRequest.Key.bindingKey.endsWith('acme/plugin')),
+    );
+
+    expect(
+      await pruneMethodologyConnections({ projectId: SPACE, repositories: [] }, clients),
+    ).toEqual({ ok: true, removed: 2 });
+
+    expect(keys()).toEqual([]);
+    expect(ddbMock.commandCalls(BatchWriteCommand)).toHaveLength(2);
+
+    verify.mockClear();
+    expect(
+      await connect([{ ...PLUGIN, ...own }], {
+        userId: 'owner-b',
+        actorName: 'Bo Owner',
+        confirmDelegation: true,
+      }),
+    ).toEqual({ ok: true, connected: 1 });
+    expect(verified()).toEqual([
+      expect.objectContaining({
+        repo: PLUGIN.repository,
+        authType: 'github-oauth',
+        userId: 'owner-b',
+        confirmDelegation: true,
+      }),
+    ]);
+    expect(table.rowsOf(SPACE)).toEqual([
+      expect.objectContaining({
+        bindingKey: 'methodology#github#acme/plugin',
+        connectionUserId: 'owner-b',
+        connectionDisplayName: 'Bo Owner',
+        createdBy: 'owner-b',
+      }),
+    ]);
+  });
+
+  it('reports no removal when a connection is still there after the retries', async () => {
+    await connect([
+      { ...FORK, authType: 'github-app' },
+      { ...PLUGIN, authType: 'github-app' },
+    ]);
+    table.leaveUnprocessed(
+      ...Array.from(
+        { length: 6 },
+        () => (requests) =>
+          requests.filter(({ DeleteRequest }) =>
+            DeleteRequest.Key.bindingKey.endsWith('acme/plugin'),
+          ),
+      ),
+    );
+    vi.useFakeTimers();
+
+    const failed = expect(
+      pruneMethodologyConnections({ projectId: SPACE, repositories: [] }, clients),
+    ).rejects.toMatchObject({ code: 'BINDING_REMOVAL_INCOMPLETE' });
+    await vi.runAllTimersAsync();
+    await failed;
+
+    expect(ddbMock.commandCalls(BatchWriteCommand)).toHaveLength(6);
+    expect(keys()).toEqual(['methodology#github#acme/plugin']);
+  });
 });
 
 describe('the handler, for the connections of a methodology', () => {
@@ -612,6 +689,25 @@ describe('the handler, for the connections of a methodology', () => {
     expect(keys()).toEqual([]);
   });
 
+  it('answers a removal that DynamoDB does not carry out with its code, and the next one removes', async () => {
+    const prune = { action: 'prune-methodology', projectId: SPACE, repositories: [] };
+    await handler(connectEvent(), ALIAS);
+    table.leaveUnprocessed(...Array.from({ length: 6 }, () => (requests) => requests));
+    vi.useFakeTimers();
+
+    const answered = handler(prune, ALIAS);
+    await vi.runAllTimersAsync();
+
+    expect(await answered).toEqual({ ok: false, code: 'BINDING_REMOVAL_INCOMPLETE' });
+    expect(logged).toEqual([
+      ['methodology operation failed', { code: 'BINDING_REMOVAL_INCOMPLETE' }],
+    ]);
+    expect(keys()).toEqual([CONNECTION_KEY]);
+
+    expect(await handler(prune, ALIAS)).toEqual({ ok: true, removed: 1 });
+    expect(keys()).toEqual([]);
+  });
+
   describe('beside the repositories of the space', () => {
     const bind = () =>
       handler(apiEvent('PUT', { providers: { codecommit: { authType: 'codecommit-role' } } }), {});
@@ -661,6 +757,33 @@ describe('the handler, for the connections of a methodology', () => {
       graph.repos = [{ repo: TOOLS, provider: 'codecommit' }];
       await bind();
       expect((await handler(apiEvent('DELETE'), {})).statusCode).toBe(204);
+      expect(keys()).toEqual([CONNECTION_KEY]);
+    });
+
+    // "Remove bindings" uses the same removal: a binding that stayed would
+    // keep its credential usable while the space reads as unbound.
+    it('does not report the bindings of the space as removed while one is still there', async () => {
+      graph.repos = [{ repo: TOOLS, provider: 'codecommit' }];
+      await bind();
+      table.leaveUnprocessed(...Array.from({ length: 6 }, () => (requests) => requests));
+      vi.useFakeTimers();
+
+      const answered = handler(apiEvent('DELETE'), {});
+      await vi.runAllTimersAsync();
+      const res = await answered;
+
+      expect(res.statusCode).toBe(502);
+      expect(JSON.parse(res.body)).toEqual({
+        error: 'Source-control provider operation failed',
+        code: 'BINDING_REMOVAL_INCOMPLETE',
+      });
+      expect(keys()).toEqual([`codecommit#${TOOLS}`, CONNECTION_KEY]);
+
+      // Left once, and carried out when it is sent again.
+      table.leaveUnprocessed((requests) => requests);
+      const again = handler(apiEvent('DELETE'), {});
+      await vi.runAllTimersAsync();
+      expect((await again).statusCode).toBe(204);
       expect(keys()).toEqual([CONNECTION_KEY]);
     });
   });
