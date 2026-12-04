@@ -455,6 +455,21 @@ its Neptune `Intent` vertex exists. Starting the intent creates the graph
 anchor; subsequent stages update process state in DynamoDB and write knowledge
 artifacts to Neptune.
 
+The wizard creates a business draft with `draftOnly: true`. Its execution header
+contains the title, prompt, identity, timestamps, optional tracker source, and
+`configurationPending: true`; attachments use the existing attachment records.
+It has no workflow, runtime, environment, or Git snapshot yet. The AI-DLC step
+configures the same draft through `PATCH` with `configuration.kind: "aidlc"` and
+`ifDraftRevision`, capturing those settings without replacing its business data
+or attachments. While still in `DRAFT`, the same operation can change the AI-DLC
+release after validating the existing scope and stage selection against it.
+Only methodology fields change; the runtime snapshot and business data remain.
+Git overrides use `configuration.kind: "git"` while still in
+`DRAFT`. Both writes require the current revision. Start and Compose reject a
+draft whose initial configuration is pending. Existing API creation requests
+without `draftOnly` keep their configured-draft behavior; no data migration is
+required. Deploy this backend support before the wizard frontend.
+
 ### Lifecycle characteristics
 
 Different records have different update behavior:
@@ -526,7 +541,7 @@ The table has two ownership namespaces:
 - `default` contains user-created and forked definitions.
 
 A `default` definition shadows the `SYSTEM` definition with the same identifier.
-When an intent starts, its execution metadata pins a numbered workflow version,
+When an intent is configured, its execution metadata pins a numbered workflow version,
 so later workflow edits cannot change the running plan.
 
 The key schemes in `lambda/shared/blocks.js` and

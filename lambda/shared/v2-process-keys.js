@@ -425,15 +425,15 @@ const TRACKER_SYNC_TERMINAL_STATES = ['BLOCKED', 'COMPLETED'];
 // Every builder takes injected `now`/ids so callers/tests stay deterministic
 // (no hidden Date.now()/randomUUID here).
 
-const buildExecutionMeta = ({
+const buildConfiguredExecutionMeta = ({
   executionId,
   projectId,
   intentId,
   status = 'CREATED',
   // What runs the intent (shared/native-execution.js). null is the platform's
-  // stage engine; 'native' is AI-DLC itself. Written at create and never
-  // updated: the store's update takes no `engine`. Omitted from the row when
-  // unset, so a platform intent keeps exactly the attributes it always had.
+  // stage engine; 'native' is AI-DLC itself. Selected at create or during
+  // initial draft configuration, then locked by the intents API. Omitted from
+  // the row when unset, so a platform intent keeps its existing attributes.
   engine = null,
   workflowId,
   workflowVersion,
@@ -715,6 +715,31 @@ const buildExecutionMeta = ({
   failureReason: null,
   failure: null,
 });
+
+// A business draft is not an execution plan. Configuration is added explicitly
+// by the wizard; creating it must not resolve a workflow, runtime or repository.
+const buildExecutionMeta = (input) => {
+  if (!input.configurationPending) return buildConfiguredExecutionMeta(input);
+  const { executionId, projectId, intentId, title, prompt, source, startedBy, startedAt } = input;
+  return {
+    ...executionMetaKey(executionId),
+    ...projectStatusIndex({ projectId, status: 'DRAFT', startedAt, executionId }),
+    ...executionTypeStateIndex({ executionId, type: 'EXECUTION', state: 'DRAFT', id: META }),
+    type: 'Execution',
+    executionId,
+    projectId,
+    intentId,
+    status: 'DRAFT',
+    configurationPending: true,
+    draftRevision: 0,
+    title: title || null,
+    prompt: prompt || null,
+    ...(source ? { source } : {}),
+    startedBy,
+    startedAt,
+    updatedAt: startedAt,
+  };
+};
 
 const buildStageRow = ({
   executionId,
