@@ -51,6 +51,8 @@ export type ProjectIntentSummary = Pick<
   Intent,
   'id' | 'title' | 'status' | 'createdAt' | 'updatedAt' | 'completedAt' | 'scope'
 > & {
+  // Present on a native intent only, as on the intent itself.
+  engine?: Intent['engine'];
   pendingHumanTaskId?: string | null;
   orchestratorStartedAt?: string | null;
   // Store only whether a resume is needed; the callback identifiers belong in
@@ -160,6 +162,7 @@ function intentSummary(
     Intent,
     'id' | 'title' | 'status' | 'createdAt' | 'updatedAt' | 'completedAt' | 'scope'
   > & {
+    engine?: Intent['engine'];
     pendingHumanTaskId?: string | null;
     orchestratorStartedAt?: string | null;
     resumeRequired?: Intent['resumeRequired'] | boolean;
@@ -168,6 +171,7 @@ function intentSummary(
   return {
     id: intent.id,
     title: intent.title,
+    ...(intent.engine ? { engine: intent.engine } : {}),
     status: intent.status,
     createdAt: intent.createdAt,
     updatedAt: intent.updatedAt,
