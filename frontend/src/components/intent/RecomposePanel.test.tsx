@@ -46,7 +46,7 @@ const stageRow = (stageId: string, state: string): IntentStage =>
 const renderPanel = (over: Partial<Parameters<typeof RecomposePanel>[0]> = {}) =>
   render(
     <RecomposePanel
-      mayControlStage={() => true}
+      mayReshapeStages={() => true}
       open
       onOpenChange={vi.fn()}
       projectId="p1"
@@ -136,7 +136,7 @@ describe('RecomposePanel', () => {
     expect(compiled).not.toHaveBeenCalled();
     view.rerender(
       <RecomposePanel
-        mayControlStage={() => true}
+        mayReshapeStages={() => true}
         open
         onOpenChange={onOpenChange}
         projectId="p1"
@@ -236,6 +236,16 @@ describe('RecomposePanel', () => {
       }),
     );
     expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it('disables Apply when the member may not decide a stage the new grid removes', async () => {
+    const user = userEvent.setup();
+    const mayReshapeStages = vi.fn((stageIds: string[]) => !stageIds.includes('build'));
+    renderPanel({ mayReshapeStages });
+    await screen.findByTestId('stage-grid-editor');
+    await user.click(screen.getByTestId('grid-stage-build').querySelector('input')!);
+    expect(mayReshapeStages).toHaveBeenLastCalledWith(['init', 'build']);
+    expect(screen.getByTestId('recompose-apply-manual')).toBeDisabled();
   });
 
   it('locks earlier phases while preserving their skipped values', async () => {

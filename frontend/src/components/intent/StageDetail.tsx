@@ -193,12 +193,14 @@ function RestartDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
-  const { rewindIntent } = useIntent();
+  const { rewindIntent, mayRewindStage } = useIntent();
   const [guidance, setGuidance] = useState('');
   const [busy, setBusy] = useState(false);
   const returnFocus = useReturnFocus(open);
   const [error, setError] = useState<string | null>(null);
   const stageName = displayStageName(row.stageId);
+  // A note also clears the commits a later stage kept from an earlier attempt.
+  const isNoteRefused = guidance.trim() !== '' && !mayRewindStage(row.stageId, { guided: true });
 
   const close = (next: boolean) => {
     if (busy) return;
@@ -250,6 +252,16 @@ function RestartDialog({
             Without a note, the stage simply runs again with the same inputs.
           </p>
         </div>
+        {isNoteRefused && (
+          <p
+            id={`restart-note-refused-${row.stageId}`}
+            role="status"
+            className="text-xs text-agent-error-fg"
+          >
+            You cannot restart with a note here: it would also reset a later stage you do not
+            decide. Clear the note to restart with the same inputs.
+          </p>
+        )}
         {error && (
           <p role="alert" className="text-xs text-agent-error-fg">
             {error}
@@ -258,7 +270,8 @@ function RestartDialog({
         <AlertDialogFooter>
           <AlertDialogCancel disabled={busy}>Keep current run</AlertDialogCancel>
           <AlertDialogAction
-            disabled={busy}
+            disabled={busy || isNoteRefused}
+            aria-describedby={isNoteRefused ? `restart-note-refused-${row.stageId}` : undefined}
             onClick={(e) => {
               e.preventDefault();
               void confirm();
@@ -306,7 +319,8 @@ export function StageDetail({
     focusOutput,
     openArtifactPreview,
     rewindIntent,
-    mayControlStage,
+    mayRewindStage,
+    mayRetryFailedStage,
     gateAccess,
   } = useIntent();
   const { readOnly } = useSpacePermissions();
@@ -319,23 +333,20 @@ export function StageDetail({
   const detailsRequestSeq =
     stageDetailsRequest?.rowKey === stageRowKey(row) ? stageDetailsRequest.seq : undefined;
   const canRewind =
-    mayControlStage(row.stageId) &&
+    mayRewindStage(row.stageId) &&
     row.planned &&
     REWINDABLE_STATUSES.has(detail?.intent.status ?? '') &&
     row.state !== 'PENDING' &&
     row.state !== 'SKIPPED';
   // One-click retry for a FAILED stage: same reset + relaunch as a rewind,
   // no guidance — the fastest path out of a transient failure.
-  // Any writer may retry a FAILED run (recovery); otherwise retry is a
-  // stage decision.
+  // A recovery retry of a FAILED run needs decide only on pending questions;
+  // otherwise it is a rewind (mayRetryFailedStage).
   const canRetry =
     row.state === 'FAILED' &&
-    (canRewind ||
-      (!readOnly &&
-        row.planned &&
-        detail?.intent.status === 'FAILED' &&
-        detail.intent.failure?.code !== 'section_aborted' &&
-        REWINDABLE_STATUSES.has(detail.intent.status)));
+    row.planned &&
+    REWINDABLE_STATUSES.has(detail?.intent.status ?? '') &&
+    mayRetryFailedStage(row.stageId);
 
   const handleRetry = async () => {
     setRetrying(true);

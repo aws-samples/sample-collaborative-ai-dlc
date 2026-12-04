@@ -33,7 +33,7 @@ interface Props {
   intentId: string;
   intent: Intent;
   stageRows: IntentStage[];
-  mayControlStage: (id?: string) => boolean;
+  mayReshapeStages: (stageIds: string[]) => boolean;
   workflowVersion?: number;
   /** Reload the intent detail after a successful relaunch. */
   onRelaunched: () => Promise<void> | void;
@@ -49,7 +49,7 @@ export function RecomposePanel({
   intentId,
   intent,
   stageRows,
-  mayControlStage,
+  mayReshapeStages,
   workflowVersion,
   onRelaunched,
 }: Props) {
@@ -245,7 +245,11 @@ export function RecomposePanel({
         !rows.length || rows.some((row) => row.state !== 'SUCCEEDED' && row.state !== 'SKIPPED')
       );
     });
-    return !!next && mayControlStage(next.stageId);
+    if (!next) return false;
+    const reshapedStageIds = orderedNodes
+      .map(({ stageId }) => stageId)
+      .filter((stageId) => (selected[stageId] === 'EXECUTE') !== (baseline[stageId] === 'EXECUTE'));
+    return mayReshapeStages([next.stageId, ...reshapedStageIds]);
   };
   const applyAndRelaunch = async (
     applyGrid: Record<string, 'EXECUTE' | 'SKIP'>,
