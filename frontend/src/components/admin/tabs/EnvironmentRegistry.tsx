@@ -372,6 +372,7 @@ export function EnvironmentRegistry() {
         ...(form.environmentId.trim() ? { environmentId: form.environmentId.trim() } : {}),
         name: form.name.trim(),
         description: form.description.trim(),
+        shareWithAgents: form.shareWithAgents,
         baseEnvironmentId: form.baseEnvironmentId,
         ...(isDefaultCompute(form.compute) ? {} : { compute: form.compute }),
         recipe: recipeFromForm(form),
@@ -844,6 +845,7 @@ export function EnvironmentRegistry() {
                                 environmentsService.update(environment.environmentId, {
                                   name: form.name.trim(),
                                   description: form.description.trim(),
+                                  shareWithAgents: form.shareWithAgents,
                                   baseEnvironmentId: form.baseEnvironmentId,
                                   recipe: recipeFromForm(form),
                                 }),

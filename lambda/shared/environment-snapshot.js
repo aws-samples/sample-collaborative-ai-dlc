@@ -116,6 +116,11 @@ export const resolvePublishedEnvironment = async ({
     compatibilityVersion,
     verification: revision.verification ?? null,
     tools: revision.flattenedRecipe?.resolvedTools ?? [],
+    // Opt-in per environment: the description reaches the stage prompt only
+    // when an administrator chose to share it with agents.
+    ...(environment.shareWithAgents === true
+      ? { agentContext: { description: environment.description ?? '' } }
+      : {}),
     ...(revision.verification?.sandboxEnforcement === true ? { sandboxEnforcement: true } : {}),
     ...(revision.verification?.agentAuthProtocol
       ? {

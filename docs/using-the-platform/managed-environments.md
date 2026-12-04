@@ -621,7 +621,9 @@ not a restriction. Any published version shown by the selector can be chosen.
 Open **Admin -> Environments -> Environments** and choose **New environment**.
 
 1. Enter a name and description. Optionally provide a stable environment ID;
-   otherwise one is generated from the name.
+   otherwise one is generated from the name. Turn on **Share with agents** to
+   tell agents about the environment (see
+   [Describe the environment to agents](#describe-the-environment-to-agents)).
 2. Select a published **Base environment**. Use Standard unless the new
    environment intentionally extends another published custom environment.
 3. Review the protected Node.js and Python versions and any tools inherited
@@ -643,6 +645,35 @@ Open **Admin -> Environments -> Environments** and choose **New environment**.
 Environment variables and build commands cannot replace protected runtime
 behavior, inject secrets, change the runtime user, entrypoint, command, port,
 or health contract, or overwrite protected platform variables.
+
+### Describe the environment to agents
+
+Agents do not discover installed tools on their own: a CLI on `PATH` that the
+stage prose never mentions is usually not tried. **Share with agents** (off by
+default) adds a **Runtime environment** section to every stage prompt of
+intents that run in the environment. It holds the environment name, its
+description (up to 2000 characters), and each installed tool with its version
+and commands, for example:
+
+```markdown
+## Runtime environment
+
+This stage runs in the **Team tools** environment, set by a platform administrator.
+
+Use `glab` for merge request work; it is already signed in.
+
+Installed tools (on `PATH`):
+
+- GitLab CLI 1.133.0 (`glab`)
+```
+
+Write the description for the agent: what the environment is for and how to
+use its tools. Platform administrators own it, and it reaches agents as
+instructions, so review it as you would a custom rule.
+
+An intent pins its environment when it is created, so changing the setting or
+the description affects only intents created afterwards. Saving either one
+creates a new revision, like any other definition change.
 
 ### Compute types: microVMs and Instances
 

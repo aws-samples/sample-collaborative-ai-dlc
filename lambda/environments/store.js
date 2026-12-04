@@ -118,6 +118,7 @@ export const createEnvironmentStore = ({ ddb, tableName, clock, ids } = {}) => {
     environmentId,
     name,
     description = '',
+    shareWithAgents = false,
     baseEnvironmentId = 'standard',
     recipe,
     flattenedRecipe = recipe,
@@ -135,6 +136,7 @@ export const createEnvironmentStore = ({ ddb, tableName, clock, ids } = {}) => {
       environmentId,
       name,
       description,
+      shareWithAgents,
       system,
       status: 'DRAFT',
       baseEnvironmentId,
@@ -275,6 +277,7 @@ export const createEnvironmentStore = ({ ddb, tableName, clock, ids } = {}) => {
     const allowed = {
       name: '#name',
       description: 'description',
+      shareWithAgents: 'shareWithAgents',
       status: '#status',
       baseEnvironmentId: 'baseEnvironmentId',
       currentRevisionId: 'currentRevisionId',

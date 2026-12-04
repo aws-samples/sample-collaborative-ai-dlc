@@ -386,6 +386,21 @@ describe('environment registry store', () => {
     });
   });
 
+  it('saves whether an environment is shared with agents', async () => {
+    const ddb = { send: vi.fn().mockResolvedValue({ Attributes: { environmentId: 'custom' } }) };
+    const store = createEnvironmentStore({
+      ddb,
+      tableName: 'registry',
+      clock: () => '2026-08-10T00:00:00.000Z',
+    });
+
+    await store.updateEnvironment('custom', { shareWithAgents: true });
+
+    const { input } = ddb.send.mock.calls[0][0];
+    expect(input.UpdateExpression).toContain('shareWithAgents = :shareWithAgents');
+    expect(input.ExpressionAttributeValues[':shareWithAgents']).toBe(true);
+  });
+
   it('only sends expression-name aliases that an environment update uses', async () => {
     const ddb = {
       send: vi.fn().mockResolvedValue({

@@ -29,6 +29,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
+import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import type {
   ComputeCapability,
@@ -443,6 +444,23 @@ export function EnvironmentBuilder({
                   placeholder="What this environment is for and who should use it."
                   disabled={disabled}
                   className="min-h-20 resize-y text-sm"
+                />
+              </div>
+              <div className="flex items-start justify-between gap-4 sm:col-span-2">
+                <div>
+                  <Label htmlFor="environment-share-with-agents" className="text-xs">
+                    Share with agents
+                  </Label>
+                  <p className="mt-1 text-[11px] text-muted-foreground">
+                    Adds the description and installed tools to each stage prompt. Applies to
+                    intents created after the change.
+                  </p>
+                </div>
+                <Switch
+                  id="environment-share-with-agents"
+                  checked={form.shareWithAgents}
+                  onCheckedChange={(checked) => onChange({ ...form, shareWithAgents: checked })}
+                  disabled={disabled}
                 />
               </div>
             </div>
