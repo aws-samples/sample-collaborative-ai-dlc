@@ -2020,8 +2020,8 @@ describe('bitbucket provider — listRepos performance', () => {
     const expectOrdered = (repos, workspaces = ['acme'], pages = 3) => {
       expect(repos.map((r) => r.name)).toEqual(
         workspaces.flatMap((ws) =>
-          Array.from({ length: pages }, (_, p) =>
-            Array.from({ length: 100 }, (_, i) => `r${ws}-${p + 1}-${i}`),
+          Array.from({ length: pages }, (_page, p) =>
+            Array.from({ length: 100 }, (_repo, i) => `r${ws}-${p + 1}-${i}`),
           ).flat(),
         ),
       );
