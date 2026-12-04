@@ -42,6 +42,23 @@ describe('intentRowMeta', () => {
     expect(bare.time).toEqual({ value: daysAgo(2), prefix: 'Failed' });
   });
 
+  it('keeps the failure time when later updates change the run record', () => {
+    const failed = intent('FAILED', {
+      currentStage: 'deployment-pipeline',
+      completedAt: daysAgo(5),
+      updatedAt: daysAgo(1),
+    });
+
+    expect(intentRowMeta(failed, { now: NOW }).time).toEqual({
+      value: daysAgo(5),
+      prefix: '',
+    });
+    expect(intentRowMetaText(failed, { now: NOW })).toEqual([
+      'Failed at Deployment Pipeline',
+      '5 days ago',
+    ]);
+  });
+
   it('says what waits on a pending question before the stage: the gate kinds when known, the stage alone otherwise', () => {
     const waiting = intent('WAITING', {
       currentStage: 'requirements-analysis',
@@ -77,7 +94,7 @@ describe('intentRowMeta', () => {
         currentStage: 'feasibility-assessment',
         pendingHumanTaskId: 'g1',
         updatedAt: daysAgo(10),
-        resumeRequired: { humanTaskId: 'g1', callbackId: 'cb', answeredAt: null },
+        resumeRequired: { humanTaskId: 'g1', answeredAt: null },
       }),
       { now: NOW },
     );

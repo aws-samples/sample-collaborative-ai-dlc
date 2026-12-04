@@ -21,7 +21,7 @@ variable "vpc_block_public_access_exclusion" {
 }
 
 variable "enable_vpc_flow_logs" {
-  description = "Publish flow logs for all VPC traffic to a CloudWatch Logs group"
+  description = "Publish flow logs for all VPC traffic to a CloudWatch Logs group. Only for a VPC this module creates: with existing_vpc_id no flow log is created"
   type        = bool
   default     = false
 }
@@ -36,4 +36,16 @@ variable "iam_permissions_boundary_arn" {
   description = "Permissions boundary for the IAM roles this module creates. Empty sets none."
   type        = string
   default     = ""
+}
+
+variable "existing_vpc_id" {
+  description = "ID of an existing VPC to deploy into instead of creating one (null or empty creates one). When set, no VPC, subnets, internet or NAT gateways or route tables are created; only the default security group is created in this VPC. The VPC must have an internet gateway attached, which CloudFront VPC origins require (no routes to it are needed); planning fails otherwise"
+  type        = string
+  default     = null
+}
+
+variable "existing_private_subnet_ids" {
+  description = "Private subnet IDs in existing_vpc_id, in at least two Availability Zones (both checked at plan time), each with an explicit route table association that provides internet egress (for example through a NAT gateway). Required when existing_vpc_id is set"
+  type        = list(string)
+  default     = []
 }

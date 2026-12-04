@@ -369,10 +369,16 @@ const describeOneShotFailure = (out) => {
 // In-flight recompose: frozen stages (completed / in-progress /
 // already-skipped, supplied by the dispatcher) must survive verbatim —
 // enforce here so a hallucinated flip of the past can never validate.
-const pinFrozenStages = (frozenGrid, proposal) => {
+// `requiredStageIds` are the frozen entries pinned only because stage
+// skipping is off for the intent: name that reason when one is dropped.
+const pinFrozenStages = (frozenGrid, proposal, requiredStageIds = null) => {
   if (!frozenGrid || !proposal.grid) return null;
+  const required = new Set(requiredStageIds ?? []);
   for (const [stageId, value] of Object.entries(frozenGrid)) {
     if (proposal.grid[stageId] !== undefined && proposal.grid[stageId] !== value) {
+      if (required.has(stageId)) {
+        return `proposal drops required stage "${stageId}": stage skipping is off for this intent`;
+      }
       return `proposal flips frozen stage "${stageId}" (${value} → ${proposal.grid[stageId]})`;
     }
     proposal.grid[stageId] = value;
@@ -427,6 +433,7 @@ export const createComposePlanStart = ({
       reportExcerpt = null,
       progressContext = null,
       frozenGrid = null,
+      requiredStageIds = null,
       requestedCli: explicitlyRequestedCli = null,
       cliModels: explicitlySelectedModels = null,
     } = payload;
@@ -595,7 +602,7 @@ export const createComposePlanStart = ({
           await finish({ state: 'FAILED', fields: { failureReason: parseError } });
           return;
         }
-        const frozenFlip = pinFrozenStages(frozenGrid, proposal);
+        const frozenFlip = pinFrozenStages(frozenGrid, proposal, requiredStageIds);
         if (frozenFlip) {
           await finish({ state: 'FAILED', fields: { failureReason: frozenFlip } });
           return;

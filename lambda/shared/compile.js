@@ -13,6 +13,8 @@
 // consumes, requires, blocksOn, sensors, reviewer, humanValidation), keyed by
 // stageId.
 
+import { stageSkipBlockReason } from './stage-skip.js';
+
 const UNIT_FOR_EACH = 'unit-of-work';
 
 // ── Scope grid ──
@@ -104,6 +106,10 @@ const compileStageGraph = (placements, stagesById, artifactsById = null) => {
       order: p.order ?? 0,
       forEach,
       execution: stage?.execution ?? null,
+      // stageSkipBlockReason for the stage (null = the policy lets it be
+      // skipped), so a client applies the server's rule instead of restating
+      // it. Recompose enforces it only when the run's stage skipping is off.
+      skipBlockReason: stageSkipBlockReason(stage),
       branch:
         forEach == null
           ? null

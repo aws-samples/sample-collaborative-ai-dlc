@@ -10,7 +10,12 @@
 // AI-DLC is the only methodology. Its settings are the AI-DLC source
 // (shared/aidlc-source.js), and any other id is refused. There is no registry
 // to add a methodology to: a second one adds its id and its rules here.
-import { describeAidlcSource, normalizeAidlcSource } from './aidlc-source.js';
+import {
+  aidlcSourceRepositories,
+  aidlcSourceRepositoryPaths,
+  describeAidlcSource,
+  normalizeAidlcSource,
+} from './aidlc-source.js';
 
 export const AIDLC_METHODOLOGY = 'aidlc';
 
@@ -83,3 +88,37 @@ export const describeNativeMethodology = (value) => ({
   id: value?.id ?? DEFAULT_NATIVE_METHODOLOGY,
   settings: describeAidlcSource(value?.settings ?? null),
 });
+
+// The methodology an intent was started with, as its execution row holds it
+// (`nativeMethodology`): `{ id, settings }`, where `settings` is `null` for the
+// default of that methodology. Start captures it from the space, and the row is
+// what a native intent works from afterwards (D85). Returns `{ value }`, or
+// `{ value: null, invalid: true }` for a row without one and for one that does
+// not pass the rules. A captured setting always names its methodology: an
+// empty id is no default here. The value reaches `git`, so it is checked again here and
+// never taken on trust; a reader refuses an invalid one, as for the space.
+export const parseCapturedNativeMethodology = (captured) => {
+  if (!isPlainObject(captured) || typeof captured.id !== 'string' || captured.id === '') {
+    return { value: null, invalid: true };
+  }
+  const { valid, value } = normalizeNativeMethodology(captured);
+  if (!valid) return { value: null, invalid: true };
+  return { value: { id: captured.id, settings: value?.settings ?? null }, invalid: false };
+};
+
+// Every repository the setting of an intent names, in the order its
+// methodology fetches them: `{ provider?, repository, ref }`. `setting` is a
+// value that passed the rules above.
+export const nativeMethodologyRepositories = (setting) =>
+  aidlcSourceRepositories(setting?.settings ?? null);
+
+// The same repositories, each with the `path` of the field of the setting that
+// names it. The host connects the ones that have a provider, and a save that
+// it refuses for one of them names that field.
+export const nativeMethodologyRepositoryFields = (setting) => {
+  const paths = aidlcSourceRepositoryPaths(setting?.settings ?? null);
+  return nativeMethodologyRepositories(setting).map((repository, index) => ({
+    ...repository,
+    path: `settings.${paths[index]}`,
+  }));
+};

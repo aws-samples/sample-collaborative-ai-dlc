@@ -184,6 +184,7 @@ const withAuthenticatedRemote = async (
     repo,
     projectId,
     executionId,
+    stageCallbackId = null,
     gitProvider,
     requiredAccess,
     urls = {},
@@ -215,6 +216,7 @@ const withAuthenticatedRemote = async (
       // `origin` set to this URL; the credential is released to its host only.
       directory: dir,
       remoteUrl: urls.clean ?? cleanRemoteUrl(repo, gitProvider),
+      ...(stageCallbackId ? { stageCallbackId } : {}),
     },
     ({ env }) => operation(env),
   );
@@ -223,6 +225,7 @@ const withAuthenticatedRemote = async (
 const resolveCommitterFor = async ({
   projectId,
   executionId,
+  stageCallbackId = null,
   gitProvider,
   repo,
   urls = {},
@@ -234,6 +237,7 @@ const resolveCommitterFor = async ({
     projectId,
     provider: gitProvider,
     repository: repo,
+    ...(stageCallbackId ? { stageCallbackId } : {}),
   });
 };
 
@@ -549,6 +553,10 @@ export const commitAll = async ({
 // would wrongly make IT the default. No-op when HEAD exists (`not_empty`).
 //   { seeded: true,  sha, baseBranch }      — base seeded + intent forked off it
 //   { seeded: false, reason: 'not_empty' }  — HEAD exists; nothing to do
+//   { seeded: false, reason: 'remote_not_empty' | 'remote_unknown', detail? }
+//                                           — HEAD is unborn but the remote has
+//                                             a branch (or could not be asked);
+//                                             seeding would push unrelated history
 //   { seeded: false, reason, detail }       — a git step failed
 export const seedInitialCommit = async ({
   dir,
@@ -558,9 +566,25 @@ export const seedInitialCommit = async ({
   author = null,
   committer = null,
   git = runGit,
+  // Consulted only when HEAD does not resolve. An unborn local HEAD is a
+  // genuinely empty repository only when the remote has no branch at all: a
+  // clone killed during its fetch also leaves one, and seeding there would
+  // push a history unrelated to the repository. Returns
+  // `{ empty: true|false }`, or `{ empty: null, detail }` when it could not
+  // ask. The default refuses: a caller that wants a first commit must prove
+  // the remote has no branch.
+  remoteIsEmpty = async () => ({ empty: null }),
 }) => {
   const head = await git(['rev-parse', '--verify', 'HEAD'], { cwd: dir });
   if (head.exitCode === 0) return { seeded: false, reason: 'not_empty' };
+  const remote = await remoteIsEmpty();
+  if (remote?.empty !== true) {
+    return {
+      seeded: false,
+      reason: remote?.empty === false ? 'remote_not_empty' : 'remote_unknown',
+      ...(remote?.detail ? { detail: remote.detail } : {}),
+    };
+  }
   const base = baseBranch || 'main';
   // Root the history on the BASE branch so it — not the intent branch — becomes
   // the remote default. `checkout -B` (re)points the current unborn HEAD at the
@@ -783,6 +807,7 @@ export const pushBranch = async ({
   gitProvider,
   projectId,
   executionId,
+  stageCallbackId = null,
   attempts = 3,
   urls = {},
   git = runGit,
@@ -804,6 +829,7 @@ export const pushBranch = async ({
         repo,
         projectId,
         executionId,
+        stageCallbackId,
         gitProvider,
         requiredAccess: 'write',
         urls,
@@ -877,16 +903,17 @@ export { repoTargetDir };
 // Authenticated fetch — lane branching and merge-back need current remote refs.
 //   { fetched: true }                    — remote refs are current
 //   { fetched: false, reason, detail }   — set-url or fetch failure
-// Does <branch> exist on the remote? Authenticated `ls-remote` in the same
-// broker credential scope as fetchOrigin. Returns:
+// Authenticated `ls-remote --heads` in the same broker credential scope as
+// fetchOrigin. With `branch` it asks about that one branch; without it, about
+// any branch at all. Returns:
 //   { exists: true|false }               — definitive answer
 //   { exists: null, reason, detail }     — could not determine (set-url / ls-remote failed)
 // A null result lets the caller decide (init-ws treats "unknown" as "try the
 // push" so a genuinely-missing branch is still established).
-export const remoteBranchExists = async ({
+const queryRemoteHeads = async ({
   dir,
   repo,
-  branch,
+  branch = null,
   gitProvider,
   projectId,
   executionId,
@@ -894,7 +921,6 @@ export const remoteBranchExists = async ({
   git = runGit,
   withGitCredential = defaultWithGitCredential,
 }) => {
-  if (!branch) return { exists: null, reason: 'no_branch' };
   try {
     return await withAuthenticatedRemote(
       {
@@ -909,7 +935,9 @@ export const remoteBranchExists = async ({
         withGitCredential,
       },
       async (env) => {
-        const ls = await git(['ls-remote', '--heads', 'origin', branch], { cwd: dir, env });
+        const args = ['ls-remote', '--heads', 'origin'];
+        if (branch) args.push(branch);
+        const ls = await git(args, { cwd: dir, env });
         if (ls.exitCode !== 0) {
           return {
             exists: null,
@@ -928,6 +956,17 @@ export const remoteBranchExists = async ({
     };
   }
 };
+
+// Does <branch> exist on the remote?
+export const remoteBranchExists = async (options) => {
+  if (!options.branch) return { exists: null, reason: 'no_branch' };
+  return queryRemoteHeads(options);
+};
+
+// Does the remote have ANY branch? Used before seeding a first commit: an
+// unborn local HEAD is only a genuinely empty repository when the remote has
+// no branch at all.
+export const remoteHasBranches = async (options) => queryRemoteHeads(options);
 
 export const fetchOrigin = async ({
   dir,
@@ -1743,6 +1782,7 @@ const preserveRefusedState = async ({
   gitProvider,
   projectId,
   executionId,
+  stageCallbackId = null,
   urls,
   git,
   withGitCredential,
@@ -1779,6 +1819,7 @@ const preserveRefusedState = async ({
         repo,
         projectId,
         executionId,
+        stageCallbackId,
         gitProvider,
         requiredAccess: 'write',
         urls,
@@ -1815,6 +1856,9 @@ export const commitAndPushAll = async ({
   repoProviders = null,
   projectId,
   executionId,
+  // The attempt pushing. A grant-less runtime declares it so the broker can
+  // serve the park-exit push (docs/concepts/execution.md, Source control).
+  stageCallbackId = null,
   message,
   messages = null, // { [repoUrl]: message } — overrides `message` for those repos
   author = null,
@@ -1842,6 +1886,7 @@ export const commitAndPushAll = async ({
       const committer = await resolveCommitterFor({
         projectId,
         executionId,
+        stageCallbackId,
         gitProvider: provider,
         repo: url,
         urls,
@@ -1879,6 +1924,7 @@ export const commitAndPushAll = async ({
                 gitProvider: provider,
                 projectId,
                 executionId,
+                stageCallbackId,
                 urls,
                 git,
                 withGitCredential,
@@ -1917,6 +1963,7 @@ export const commitAndPushAll = async ({
         gitProvider: provider,
         projectId,
         executionId,
+        stageCallbackId,
         urls,
         git,
         withGitCredential,

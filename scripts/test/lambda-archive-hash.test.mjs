@@ -65,6 +65,7 @@ test('only aliases and image builds are left out of the bundled Lambda packages'
       .map(({ id }) => id)
       .toSorted(),
     [
+      'terraform/modules/api/lambda:source_control_methodology_alias',
       'terraform/modules/api/lambda:source_control_runtime_alias',
       'terraform/modules/api/lambda:v2_orchestrator_alias',
       'terraform/modules/compute/agentcore:agentcore_docker_build',

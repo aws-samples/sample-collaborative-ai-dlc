@@ -349,6 +349,52 @@ describe('a recommended loop-back the human accepts', () => {
     deps.store.getHumanTask = gateScript([{ decision: 'loop-back' }, { decision: 'approve' }]);
   });
 
+  it('supplies the loop-back instruction’s files to the restarted target and following stage', async () => {
+    const original = { attachmentId: 'creation-file' };
+    const meta = { ...META, attachments: [original], answerAttachments: [] };
+    const savedGates = new Map();
+    deps.store.getExecution.mockImplementation(async () => ({ ...meta }));
+    deps.store.updateExecution.mockImplementation(async (input) => Object.assign(meta, input));
+    deps.store.createHumanTask.mockImplementation(async (input) => {
+      savedGates.set(input.humanTaskId, {
+        ...input,
+        orchestratorRunId: meta.orchestratorRunId,
+        createdAt: new Date().toISOString(),
+      });
+      return { ...input, status: 'pending' };
+    });
+    const readGate = deps.store.getHumanTask;
+    deps.store.getHumanTask = vi.fn(async (...args) => {
+      const answer = await readGate(...args);
+      if (!answer) return null;
+      const gate = { ...savedGates.get(answer.humanTaskId), ...answer };
+      savedGates.set(gate.humanTaskId, gate);
+      if (gate.answer?.decision === 'loop-back') {
+        meta.answerAttachments = [
+          { attachmentId: 'loop-back-file', humanTaskId: gate.humanTaskId, stageAttempt: 0 },
+        ];
+      }
+      return gate;
+    });
+    deps.store.getApprovalGuidanceRecords = vi.fn(async () => ({
+      stages: await Promise.all(['si-cg', 'si-bt'].map((id) => deps.store.getStage('i1', id))),
+      humanTasks: [...savedGates.values()],
+    }));
+    await run();
+    expect(stageRuns).toEqual([
+      'code-generation',
+      'build-and-test',
+      'code-generation',
+      'build-and-test',
+    ]);
+    for (const payload of dispatches.slice(2))
+      expect(payload.attachments.map((file) => file.attachmentId)).toEqual([
+        'creation-file',
+        'loop-back-file',
+      ]);
+    expect(dispatches[2].resumeFrom).toBe(meta.answerAttachments[0].humanTaskId);
+  });
+
   it('offers the option naming the computed target, with the remaining budget', async () => {
     await run();
     const gate = gates()[0];

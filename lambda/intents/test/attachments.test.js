@@ -5,9 +5,73 @@ import {
   attachmentStagingKey,
   createAttachmentCleanupService,
   validateAttachmentDescriptor,
+  resolveGateAttachments,
+  attachmentCapacityError,
+  attachmentQuestionIndexError,
 } from '../attachments.js';
 
 describe('intent attachments', () => {
+  it('validates question positions against the stored gate and preserves batch-wide files', () => {
+    const gate = {
+      kind: 'question',
+      questions: JSON.stringify([{ text: 'First' }, { text: 'Second' }]),
+    };
+    for (const index of [undefined, null, 0, 1])
+      expect(attachmentQuestionIndexError(gate, index)).toBeNull();
+    for (const index of [-1, 2, 0.5, '0', false, {}, []])
+      expect(attachmentQuestionIndexError(gate, index)).toBeTruthy();
+    for (const invalid of [
+      null,
+      { ...gate, questions: 'bad JSON' },
+      { ...gate, questions: '{}' },
+      { ...gate, kind: 'validation' },
+    ]) {
+      expect(attachmentQuestionIndexError(invalid, 0)).toBeTruthy();
+    }
+    expect(attachmentQuestionIndexError(null, null)).toBeNull();
+  });
+
+  it('accepts committed files from any uploader for the addressed gate', () => {
+    const file = {
+      attachmentId: 'a1',
+      humanTaskId: 'h1',
+      uploadedBy: 'u1',
+      uploadedAt: new Date().toISOString(),
+      s3VersionId: 'v1',
+    };
+    const meta = { pendingGateAttachments: [file] };
+    expect(resolveGateAttachments(meta, 'h1', ['a1'])).toEqual([file]);
+    for (const [gate, ids] of [
+      ['h2', ['a1']],
+      ['h1', ['missing']],
+      ['h1', ['a1', 'a1']],
+      ['h1', [{ s3Key: 'forged' }]],
+    ])
+      expect(() => resolveGateAttachments(meta, gate, ids)).toThrow();
+    expect(() =>
+      resolveGateAttachments(
+        {
+          pendingGateAttachments: [{ ...file, uploadedAt: '2000-01-01T00:00:00Z' }],
+        },
+        'h1',
+        ['a1'],
+      ),
+    ).toThrow();
+  });
+
+  it('counts creation, accepted answers and unsent files against one intent budget', () => {
+    const file = { size: 5 * 1024 * 1024 };
+    expect(
+      attachmentCapacityError(
+        {
+          attachments: [file, file],
+          answerAttachments: [file],
+          pendingGateAttachments: [file, file],
+        },
+        [{ size: 1 }],
+      ),
+    ).toBe('Attachments cannot exceed 25 MB in total');
+  });
   it('validates supported descriptors and rejects prompt-breaking filenames', () => {
     expect(
       validateAttachmentDescriptor({ filename: 'notes.md', mimeType: 'text/markdown', size: 1 }),
@@ -113,5 +177,140 @@ describe('intent attachments', () => {
       pendingAttachmentDeletions: [{ s3Key: 'denied' }],
     });
     expect(result.attachmentRevision).toBe(3);
+  });
+
+  it('leaves expired gate files intact after a revision race and purges them on a later retry', async () => {
+    const expired = {
+      attachmentId: 'expired',
+      s3Key: 'committed/i1/expired.md',
+      s3VersionId: 'v1',
+      uploadedAt: '2000-01-01T00:00:00Z',
+    };
+    const meta = {
+      executionId: 'i1',
+      attachmentRevision: 3,
+      pendingGateAttachments: [expired],
+    };
+    const tombstoned = {
+      ...meta,
+      attachmentRevision: 4,
+      pendingGateAttachments: [],
+      pendingAttachmentDeletions: [expired],
+    };
+    const cleared = { ...tombstoned, pendingAttachmentDeletions: [] };
+    const updateExecution = vi
+      .fn()
+      .mockRejectedValueOnce(
+        Object.assign(new Error('revision changed'), { name: 'ConditionalCheckFailedException' }),
+      )
+      .mockResolvedValueOnce(tombstoned)
+      .mockResolvedValueOnce(cleared);
+    const send = vi
+      .fn()
+      .mockResolvedValueOnce({
+        Versions: [{ Key: expired.s3Key, VersionId: expired.s3VersionId }],
+        IsTruncated: false,
+      })
+      .mockResolvedValueOnce({});
+    const cleanup = createAttachmentCleanupService({
+      s3: { send },
+      store: { updateExecution },
+      bucket: 'bucket',
+    });
+    expect(await cleanup.retryPendingDeletions(meta)).toBe(meta);
+    expect(send).not.toHaveBeenCalled();
+    expect(meta.pendingGateAttachments).toEqual([expired]);
+
+    expect(await cleanup.retryPendingDeletions(meta)).toBe(cleared);
+    expect(updateExecution).toHaveBeenNthCalledWith(2, {
+      executionId: 'i1',
+      ifAttachmentRevision: 3,
+      pendingGateAttachments: [],
+      pendingAttachmentDeletions: [expired],
+    });
+    expect(updateExecution).toHaveBeenNthCalledWith(3, {
+      executionId: 'i1',
+      ifAttachmentRevision: 4,
+      pendingAttachmentDeletions: [],
+    });
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it('cleans up a superseded gate without removing another lane’s pending files', async () => {
+    const old = {
+      attachmentId: 'old',
+      humanTaskId: 'old-gate',
+      s3Key: 'committed/i1/old.pdf',
+      uploadedAt: new Date().toISOString(),
+      s3VersionId: 'old-version',
+    };
+    const sibling = { ...old, attachmentId: 'sibling', humanTaskId: 'sibling-gate' };
+    const meta = {
+      executionId: 'i1',
+      attachmentRevision: 3,
+      pendingGateAttachments: [old, sibling],
+    };
+    const tombstoned = {
+      ...meta,
+      attachmentRevision: 4,
+      pendingGateAttachments: [sibling],
+      pendingAttachmentDeletions: [old],
+    };
+    const updateExecution = vi.fn().mockResolvedValue(tombstoned);
+    const getHumanTask = vi.fn(async (_executionId, humanTaskId) => ({
+      humanTaskId,
+      status: humanTaskId === 'old-gate' ? 'superseded' : 'pending',
+    }));
+    // S3 may be temporarily unavailable; the old file still leaves active quota.
+    const send = vi.fn().mockRejectedValue(new Error('S3 unavailable'));
+    const cleanup = createAttachmentCleanupService({
+      s3: { send },
+      store: { updateExecution, getHumanTask },
+      bucket: 'bucket',
+    });
+    expect(await cleanup.retryPendingDeletions(meta)).toEqual(tombstoned);
+    expect(updateExecution).toHaveBeenCalledWith({
+      executionId: 'i1',
+      ifAttachmentRevision: 3,
+      pendingGateAttachments: [sibling],
+      pendingAttachmentDeletions: [old],
+    });
+    expect(getHumanTask).toHaveBeenCalledWith('i1', 'old-gate', { consistentRead: true });
+  });
+
+  it('releases a superseded gate’s upload reservations without removing current uploads', async () => {
+    const upload = { attachmentId: 'old', humanTaskId: 'old-gate' };
+    const sibling = { attachmentId: 'sibling', humanTaskId: 'sibling-gate' };
+    const creation = { attachmentId: 'creation' };
+    const meta = {
+      executionId: 'i1',
+      attachmentRevision: 3,
+      pendingAttachmentUploads: [upload, sibling, creation],
+    };
+    const cleaned = {
+      ...meta,
+      attachmentRevision: 4,
+      pendingAttachmentUploads: [sibling, creation],
+    };
+    const updateExecution = vi.fn().mockResolvedValue(cleaned);
+    const getHumanTask = vi.fn(async (_executionId, humanTaskId) => ({
+      humanTaskId,
+      status: humanTaskId === 'old-gate' ? 'superseded' : 'pending',
+    }));
+    const send = vi.fn();
+    const cleanup = createAttachmentCleanupService({
+      s3: { send },
+      store: { updateExecution, getHumanTask },
+      bucket: 'bucket',
+    });
+    expect(await cleanup.retryPendingDeletions(meta)).toEqual(cleaned);
+    expect(updateExecution).toHaveBeenCalledWith({
+      executionId: 'i1',
+      ifAttachmentRevision: 3,
+      pendingGateAttachments: [],
+      pendingAttachmentDeletions: [],
+      pendingAttachmentUploads: [sibling, creation],
+    });
+    expect(send).not.toHaveBeenCalled();
   });
 });

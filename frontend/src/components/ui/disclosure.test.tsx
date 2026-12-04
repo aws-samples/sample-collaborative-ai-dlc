@@ -45,6 +45,9 @@ describe('Disclosure', () => {
     trigger.focus();
     await user.keyboard('{Enter}');
     expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    expect(document.getElementById(trigger.getAttribute('aria-controls')!)).toHaveAttribute(
+      'hidden',
+    );
   });
 
   it('does not mount children while closed (default)', async () => {

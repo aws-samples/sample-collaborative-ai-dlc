@@ -1,5 +1,13 @@
+import { ApiError } from '@/services/api';
+import { uploadAttachment } from '@/services/attachment-upload';
+import {
+  attachmentType,
+  MAX_ATTACHMENTS,
+  MAX_ATTACHMENT_BYTES,
+  MAX_ATTACHMENT_TOTAL_BYTES,
+} from '@/lib/attachment-policy';
 import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
-import { useState, useEffect, useMemo, useRef } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { useParams, useNavigate, useLocation } from 'react-router';
 import { useAuth } from '@/contexts/AuthContext';
 import { useIntent } from '@/contexts/IntentContext';
@@ -33,6 +41,7 @@ import {
   type AidlcSettingValue,
 } from '@/lib/aidlcSettings';
 import { TrackerAttachmentImport } from '@/components/intent/TrackerAttachmentImport';
+import { AttachmentPicker } from '@/components/intent/AttachmentPicker';
 import { StageGridEditor } from '@/components/intent/StageGridEditor';
 import { CachedModelListNote } from '@/components/settings/CachedModelListNote';
 import { UnpricedModelNote } from '@/components/settings/UnpricedModelNote';
@@ -57,8 +66,6 @@ import {
   KeyRound,
   Loader2,
   MousePointerClick,
-  Paperclip,
-  Trash2,
   TriangleAlert,
   Users,
   X,
@@ -73,24 +80,6 @@ type ScopeSummary = {
   outOfScopeStages: number;
 };
 
-const ATTACHMENT_TYPES: Record<string, string> = {
-  txt: 'text/plain',
-  md: 'text/markdown',
-  csv: 'text/csv',
-  html: 'text/html',
-  pdf: 'application/pdf',
-  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  png: 'image/png',
-  jpg: 'image/jpeg',
-  jpeg: 'image/jpeg',
-  webp: 'image/webp',
-  svg: 'image/svg+xml',
-};
-const attachmentType = (file: File) =>
-  ATTACHMENT_TYPES[file.name.split('.').pop()?.toLowerCase() ?? ''];
-const formatBytes = (bytes: number) =>
-  `${(bytes / 1024 / 1024).toFixed(bytes >= 1024 * 1024 ? 1 : 2)} MB`;
 const ATTACHMENT_INGEST_POLL_MS = 500;
 const ATTACHMENT_INGEST_TIMEOUT_MS = 30_000;
 
@@ -140,7 +129,6 @@ function IntentComposePageContent() {
   const [capabilitiesLoading, setCapabilitiesLoading] = useState(true);
   const [capabilitiesError, setCapabilitiesError] = useState<string | null>(null);
   const [selectedCli, setSelectedCli] = useState<AgentCli | null>(null);
-  const attachmentInput = useRef<HTMLInputElement>(null);
   const releaseSelectionFallback = (location.state as { releaseSelectionFallback?: boolean } | null)
     ?.releaseSelectionFallback;
 
@@ -232,34 +220,21 @@ function IntentComposePageContent() {
   }, [projectId, intentId, intent]);
 
   const uploadFile = (upload: { url: string; fields: Record<string, string> }, file: File) =>
-    new Promise<void>((resolve, reject) => {
-      const request = new XMLHttpRequest();
-      request.open('POST', upload.url);
-      request.upload.onprogress = (event) => {
-        if (event.lengthComputable)
-          setUploadProgress(Math.round((event.loaded / event.total) * 100));
-      };
-      request.onerror = () => reject(new Error(`Failed to upload ${file.name}`));
-      request.onload = () =>
-        request.status >= 200 && request.status < 300
-          ? resolve()
-          : reject(new Error(`Failed to upload ${file.name}`));
-      const form = new FormData();
-      for (const [name, value] of Object.entries(upload.fields)) form.append(name, value);
-      form.append('file', file);
-      request.send(form);
-    });
+    uploadAttachment(upload, file, new AbortController().signal, setUploadProgress).catch(
+      (cause) => {
+        throw new Error(`Failed to upload ${file.name}`, { cause });
+      },
+    );
 
-  const handleAttachmentPick = async (files: FileList | null) => {
-    if (!projectId || !intentId || !draftReady || !files?.length) return;
+  const handleAttachmentPick = async (selected: File[]) => {
+    if (!projectId || !intentId || !draftReady || !selected.length) return;
     setAttachmentError(null);
-    const selected = [...files];
-    if (attachments.length + selected.length > 50) {
+    if (attachments.length + selected.length > MAX_ATTACHMENTS) {
       setAttachmentError('Attach up to 50 files.');
       return;
     }
     const invalid = selected.find(
-      (file) => !attachmentType(file) || file.size < 1 || file.size > 5 * 1024 * 1024,
+      (file) => !attachmentType(file) || file.size < 1 || file.size > MAX_ATTACHMENT_BYTES,
     );
     if (invalid) {
       setAttachmentError(`${invalid.name} is unsupported or larger than 5 MB.`);
@@ -268,7 +243,7 @@ function IntentComposePageContent() {
     if (
       attachments.reduce((sum, attachment) => sum + attachment.size, 0) +
         selected.reduce((sum, file) => sum + file.size, 0) >
-      25 * 1024 * 1024
+      MAX_ATTACHMENT_TOTAL_BYTES
     ) {
       setAttachmentError('Attachments cannot exceed 25 MB in total.');
       return;
@@ -285,7 +260,40 @@ function IntentComposePageContent() {
         intentId,
         descriptors,
       );
-      await Promise.all(uploads.map((upload, index) => uploadFile(upload, selected[index])));
+      const results = await Promise.allSettled(
+        uploads.map((upload, index) => uploadFile(upload, selected[index])),
+      );
+      const failed = uploads.filter((_, index) => results[index].status === 'rejected');
+      if (failed.length) {
+        // Release the failed uploads' reservations so they don't block Start.
+        // One at a time: each release rewrites the same attachment record.
+        let unreleased = 0;
+        for (const upload of failed) {
+          try {
+            await intentsService.deleteAttachment(
+              projectId,
+              intentId,
+              upload.attachmentId,
+              attachmentRevision,
+            );
+          } catch (releaseError) {
+            // 404: nothing left to release.
+            if (!(releaseError instanceof ApiError && releaseError.status === 404)) unreleased += 1;
+          }
+        }
+        const rejected = results.find(
+          (result): result is PromiseRejectedResult => result.status === 'rejected',
+        );
+        const message =
+          rejected?.reason instanceof Error
+            ? rejected.reason.message
+            : 'Failed to upload attachments';
+        throw new Error(
+          unreleased
+            ? `${message}. Start may be refused for up to 5 minutes while the failed upload expires.`
+            : message,
+        );
+      }
       const expectedIds = new Set(uploads.map((upload) => upload.attachmentId));
       const deadline = Date.now() + ATTACHMENT_INGEST_TIMEOUT_MS;
       for (;;) {
@@ -305,8 +313,6 @@ function IntentComposePageContent() {
     } catch (e) {
       setUploadProgress(null);
       setAttachmentError(e instanceof Error ? e.message : 'Failed to upload attachments');
-    } finally {
-      if (attachmentInput.current) attachmentInput.current.value = '';
     }
   };
 
@@ -873,59 +879,22 @@ function IntentComposePageContent() {
             />
           </div>
 
-          <div className="space-y-2">
-            <div className="flex items-center justify-between gap-3">
-              <Label className="text-sm font-medium">Attachments</Label>
-              <input
-                ref={attachmentInput}
-                type="file"
-                className="hidden"
-                data-testid="attachment-picker"
-                accept=".txt,.md,.csv,.html,.pdf,.docx,.xlsx,.png,.jpg,.jpeg,.webp,.svg"
-                multiple
-                disabled={
-                  readOnly ||
-                  !draftReady ||
-                  starting ||
-                  uploadProgress !== null ||
-                  trackerImportBusy
-                }
-                onChange={(event) => handleAttachmentPick(event.target.files)}
-              />
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={
-                  readOnly ||
-                  !draftReady ||
-                  starting ||
-                  uploadProgress !== null ||
-                  trackerImportBusy ||
-                  attachments.length >= 50
-                }
-                onClick={() => attachmentInput.current?.click()}
-              >
-                <Paperclip className="mr-1.5 h-3.5 w-3.5" />
-                Attach files
-              </Button>
-            </div>
-            <p className="text-xs text-muted-foreground">
-              PDF, DOCX, XLSX, text, Markdown, CSV, HTML, or images (PNG, JPEG, WebP, SVG). Up to 50
-              files, 5 MB each, 25 MB total.
-            </p>
-            {uploadProgress !== null && (
-              <div
-                className="h-1.5 overflow-hidden rounded bg-muted"
-                data-testid="attachment-progress"
-              >
-                <div
-                  className="h-full bg-primary transition-all"
-                  style={{ width: `${uploadProgress}%` }}
-                />
-              </div>
-            )}
-            {attachmentError && <p className="text-xs text-destructive">{attachmentError}</p>}
+          <AttachmentPicker
+            files={attachments.map((attachment) => ({
+              ...attachment,
+              description: attachment.source ? 'From source issue' : undefined,
+            }))}
+            disabled={readOnly || !draftReady || starting || trackerImportBusy}
+            busy={uploadProgress !== null}
+            progress={uploadProgress}
+            removingId={removingAttachmentId}
+            error={attachmentError}
+            onPick={handleAttachmentPick}
+            getFileUrl={(attachmentId, preview) =>
+              intentsService.attachmentDownload(projectId!, intentId!, attachmentId, preview)
+            }
+            onRemove={removeAttachment}
+          >
             {intent?.source && projectId && intentId && (
               <TrackerAttachmentImport
                 key={intentId}
@@ -956,48 +925,7 @@ function IntentComposePageContent() {
                 }}
               />
             )}
-            {attachments.length > 0 && (
-              <ul className="divide-y rounded-md border" data-testid="attachment-list">
-                {attachments.map((attachment) => (
-                  <li
-                    key={attachment.attachmentId}
-                    className="flex items-center gap-3 px-3 py-2 text-sm"
-                  >
-                    <Paperclip className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                    <span className="min-w-0 flex-1 truncate">
-                      {attachment.filename}
-                      {attachment.source && (
-                        <span className="ml-2 text-xs text-muted-foreground">
-                          From source issue
-                        </span>
-                      )}
-                    </span>
-                    <span className="text-xs text-muted-foreground">
-                      {formatBytes(attachment.size)}
-                    </span>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className="h-7 w-7"
-                      disabled={
-                        readOnly ||
-                        !draftReady ||
-                        starting ||
-                        uploadProgress !== null ||
-                        trackerImportBusy ||
-                        removingAttachmentId === attachment.attachmentId
-                      }
-                      onClick={() => removeAttachment(attachment.attachmentId)}
-                      aria-label={`Remove ${attachment.filename}`}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </Button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
+          </AttachmentPicker>
 
           <div className="space-y-2">
             <div className="flex items-center gap-2">

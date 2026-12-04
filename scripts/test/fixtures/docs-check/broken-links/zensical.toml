@@ -1,0 +1,2 @@
+site_name = "Broken links fixture"
+nav = ["index.md", "other.md"]
