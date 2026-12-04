@@ -969,6 +969,28 @@ describe('DELETE /projects/{id}/intents/{intentId}/attachments/{attachmentId}', 
     expect(procStore.get(metaKey).attachmentRevision).toBe(7);
   });
 
+  it('409s when another removal lands between the read and the write', async () => {
+    const { sub, projectId, id, metaKey } = await seedDraft(['keep', 'gone'], 5);
+    // The route's access check and then the handler read revision 5 (two
+    // consistent reads); right after the handler's read, another collaborator
+    // removes "gone" and the stored revision becomes 6, the one this caller named.
+    let consistentReads = 0;
+    ddbMock.on(GetCommand, { Key: { pk: `EXEC#${id}`, sk: 'META' } }).callsFake(async (input) => {
+      const read = structuredClone(procStore.get(metaKey));
+      if (input.ConsistentRead) consistentReads += 1;
+      if (consistentReads === 2) {
+        procStore.set(metaKey, { ...read, attachments: [file(id, 'keep')], attachmentRevision: 6 });
+      }
+      return { Item: read };
+    });
+    const res = await remove(sub, projectId, id, 'keep', 6);
+    expect(consistentReads).toBeGreaterThanOrEqual(2);
+    expect(res.statusCode).toBe(409);
+    // The other removal is not undone.
+    expect(procStore.get(metaKey).attachments.map((a) => a.attachmentId)).toEqual(['keep']);
+    expect(procStore.get(metaKey).attachmentRevision).toBe(6);
+  });
+
   it('409s a revision that does not exist yet and leaves the list alone', async () => {
     const { sub, projectId, id, metaKey } = await seedDraft(['keep', 'other'], 5);
     const res = await remove(sub, projectId, id, 'keep', 6);
