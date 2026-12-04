@@ -1072,3 +1072,81 @@ describe('why a native intent failed', () => {
     expect(screen.queryByRole('button', { name: 'Technical details' })).toBeNull();
   });
 });
+
+describe('Cancel while a native intent runs', () => {
+  const STOPS_THE_AGENT =
+    'The running agent will be stopped and "Health endpoint" will end as cancelled. What the agent wrote stays in the workspace and is not delivered.';
+  const openActions = async () => {
+    await screen.findByRole('heading', { name: 'Health endpoint' });
+    await userEvent.click(screen.getByRole('button', { name: 'Intent actions' }));
+    return screen.findByRole('menuitem', { name: /Cancel run/ });
+  };
+
+  it.each(['Work', 'Overview'] as const)(
+    'stops the running agent from %s after a confirmation that says what happens',
+    async (section) => {
+      space.role = 'member';
+      get.mockResolvedValue(nativeDetail('RUNNING'));
+      renderSection(section);
+
+      const item = await openActions();
+      expect(item).not.toHaveAttribute('aria-disabled');
+      expect(item).not.toHaveTextContent('The engine still reports this run as running.');
+      await userEvent.click(item);
+
+      const dialog = within(await screen.findByRole('alertdialog'));
+      expect(dialog.getByText('Cancel this run?')).toBeInTheDocument();
+      expect(dialog.getByText(STOPS_THE_AGENT)).toBeInTheDocument();
+      expect(cancel).not.toHaveBeenCalled();
+      await userEvent.click(dialog.getByRole('button', { name: 'Cancel run' }));
+
+      await waitFor(() => expect(cancel).toHaveBeenCalledTimes(1));
+      expect(cancel).toHaveBeenCalledWith('p1', 'i1');
+    },
+  );
+
+  it.each(['Work', 'Overview'] as const)(
+    'still refuses a running platform intent on %s, with the reason',
+    async (section) => {
+      space.role = 'member';
+      // A stage that runs, so the page is past its setup.
+      get.mockResolvedValue(platformDetail('RUNNING'));
+      renderSection(section);
+
+      const item = await openActions();
+      expect(item).toHaveAttribute('aria-disabled', 'true');
+      expect(item).toHaveTextContent('The engine still reports this run as running.');
+      await userEvent.click(item);
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+      expect(cancel).not.toHaveBeenCalled();
+    },
+  );
+
+  it('keeps the confirmation of a native intent that waits, where no agent runs', async () => {
+    space.role = 'member';
+    get.mockResolvedValue(waiting());
+    renderSection('Work');
+
+    await userEvent.click(await openActions());
+
+    const dialog = within(await screen.findByRole('alertdialog'));
+    expect(
+      dialog.getByText(
+        '"Health endpoint" will stop and its pending questions will be retired. History and documents are preserved.',
+      ),
+    ).toBeInTheDocument();
+    expect(dialog.queryByText(STOPS_THE_AGENT)).toBeNull();
+  });
+
+  it('offers a viewer no Cancel on a running native intent', async () => {
+    space.role = 'viewer';
+    get.mockResolvedValue(nativeDetail('RUNNING'));
+    renderSection('Work');
+    await screen.findByRole('heading', { name: 'Health endpoint' });
+
+    await userEvent.click(screen.getByRole('button', { name: 'Intent actions' }));
+
+    expect(await screen.findByRole('menuitem', { name: 'Intent configuration' })).toBeVisible();
+    expect(screen.queryByRole('menuitem', { name: /Cancel run/ })).toBeNull();
+  });
+});
