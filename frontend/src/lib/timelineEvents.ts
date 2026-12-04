@@ -427,71 +427,39 @@ function dissentRoundSuffix(event: IntentActivityEvent): string {
     : ` (round ${round})`;
 }
 
-function describeCore(
+type TimelineContent = Pick<TimelineEventDescription, 'label' | 'category'> &
+  Partial<Pick<TimelineEventDescription, 'excerpt' | 'groupKey' | 'runLevel'>>;
+
+function describeStageEvent(
   event: IntentActivityEvent,
   ctx: TimelineContext,
-): Omit<TimelineEventDescription, 'technical' | 'tone'> & { tone?: TimelineTone } {
+  stageId: string | null,
+): TimelineContent | null {
   const { type } = event;
   const summary = event.summary ?? '';
-  const stageId =
-    stageIdFromSummary(summary) ??
-    (type === 'v2.stage.failed' ? (describeFailure(undefined, summary).stageId ?? null) : null);
-  const base = { excerpt: null, groupKey: null, runLevel: false, stageId };
   const named = stageLabel(event, ctx, stageId);
   const stage = (verb: string) => (named ? `Stage ${named} ${verb}` : `A stage ${verb}`);
-  const actorName = (raw = event.actor) => displayActor(raw, ctx);
-
-  if (type in AGENT_NOTE_TYPES) {
-    return {
-      ...base,
-      label: AGENT_NOTE_TYPES[type],
-      excerpt: boundedExcerpt(summary) || null,
-      category: 'note',
-    };
-  }
-
-  if (type === 'v2.artifact.edited') {
-    const match =
-      /^.*? edited "(.+)"(?: — (\d+) downstream artifact\(s\) marked possibly stale)?$/.exec(
-        summary,
-      );
-    const who = actorName();
-    if (match && who) {
-      const stale = match[2] ? Number(match[2]) : 0;
-      return {
-        ...base,
-        label: `${capitalizeFirst(who)} edited ${match[1]}`,
-        excerpt: stale ? `${count(stale, 'downstream document')} may be out of date` : null,
-        category: 'document',
-      };
-    }
-  }
-
   switch (type) {
     case 'v2.stage.running':
     case 'v2.stage.started':
-      return { ...base, label: stage('started'), category: 'stage' };
+      return { label: stage('started'), category: 'stage' };
     case 'v2.stage.succeeded':
-      return { ...base, label: stage('completed'), category: 'stage' };
+      return { label: stage('completed'), category: 'stage' };
     case 'v2.stage.validated':
-      return { ...base, label: stage('approved'), category: 'stage' };
+      return { label: stage('approved'), category: 'stage' };
     case 'v2.stage.parked':
       return {
-        ...base,
         label: stage('is waiting for your answer'),
         category: 'question',
       };
     case 'v2.stage.skipped':
-      return { ...base, label: stage('skipped'), category: 'stage' };
+      return { label: stage('skipped'), category: 'stage' };
     case 'v2.stage.resumed':
-      return { ...base, label: stage('resumed'), category: 'stage', groupKey: 'resume' };
+      return { label: stage('resumed'), category: 'stage', groupKey: 'resume' };
     case 'v2.stage.resuming':
-      return { ...base, label: 'Resuming agent session', category: 'stage', groupKey: 'resume' };
-    case 'v2.workspace.restoring':
-      return { ...base, label: 'Restoring workspace', category: 'stage', groupKey: 'resume' };
+      return { label: 'Resuming agent session', category: 'stage', groupKey: 'resume' };
     case 'v2.stage.reset':
       return {
-        ...base,
         label: stage('reset for retry'),
         category: 'run',
         groupKey: 'stage-reset',
@@ -499,16 +467,26 @@ function describeCore(
       };
     case 'v2.stage.failed':
       return {
-        ...base,
         label: stage('failed'),
         excerpt: failureSentence(undefined, summary),
         category: 'error',
       };
+  }
+  return null;
+}
+
+function describeRunEvent(
+  event: IntentActivityEvent,
+  ctx: TimelineContext,
+): TimelineContent | null {
+  const { type } = event;
+  const summary = event.summary ?? '';
+  const actorName = (raw = event.actor) => displayActor(raw, ctx);
+  switch (type) {
     case 'v2.execution.failed': {
       const failure = describeFailure(undefined, summary);
       const where = failure.stageId ? ` in ${displayStageName(failure.stageId)}` : '';
       return {
-        ...base,
         label: `Run failed${where}`,
         excerpt: failureSentence(undefined, summary),
         category: 'error',
@@ -516,11 +494,10 @@ function describeCore(
       };
     }
     case 'v2.execution.succeeded':
-      return { ...base, label: 'Run completed', category: 'run', runLevel: true };
+      return { label: 'Run completed', category: 'run', runLevel: true };
     case 'v2.execution.cancelled': {
       const who = actorName();
       return {
-        ...base,
         label: who ? `Run cancelled by ${who}` : 'Run cancelled',
         category: 'run',
         runLevel: true,
@@ -534,7 +511,6 @@ function describeCore(
       const who = actorName();
       const from = match?.[4] ? ` from ${displayStageName(match[4])}` : '';
       return {
-        ...base,
         label: `${who ? capitalizeFirst(who) : 'Someone'} reshaped the run${from}`,
         excerpt: match
           ? `${match[1]} of ${match[2]} stages · ${humanizeSlug(match[3])} scope`
@@ -549,7 +525,6 @@ function describeCore(
         .replace(/scope "([^"]+)"/, (_m, scope: string) => `the ${humanizeSlug(scope)} scope`)
         .replace(/a custom grid \("[^"]*"\)/, 'a custom plan');
       return {
-        ...base,
         label: isCleanSummary(proposed) ? proposed : 'Composer proposed a plan',
         category: 'run',
       };
@@ -563,30 +538,65 @@ function describeCore(
         docs ? `${docs} documents superseded` : null,
       ].filter(Boolean);
       return {
-        ...base,
         label: from ? `Run retried from ${displayStageName(from)}` : 'Run retried',
         excerpt: parts.length ? parts.join(', ') : null,
         category: 'run',
         runLevel: true,
       };
     }
+  }
+  return null;
+}
+
+function describeQuestionEvent(
+  event: IntentActivityEvent,
+  ctx: TimelineContext,
+): TimelineContent | null {
+  const { type } = event;
+  const summary = event.summary ?? '';
+  switch (type) {
     case 'v2.question.asked': {
       const n = Number(/(\d+) question/.exec(summary)?.[1] ?? 1);
-      return { ...base, label: `Agent asked ${count(n, 'question')}`, category: 'question' };
+      return { label: `Agent asked ${count(n, 'question')}`, category: 'question' };
     }
     case 'v2.question.answered': {
       const answeredBy = event.answeredBy ?? event.actor;
       const who = displayActor(answeredBy, ctx, event.answeredByName);
       return {
-        ...base,
         label: who ? `${capitalizeFirst(who)} answered` : 'Question answered',
         category: 'question',
       };
     }
+  }
+  return null;
+}
+
+function describeArtifactEvent(
+  event: IntentActivityEvent,
+  ctx: TimelineContext,
+): TimelineContent | null {
+  const { type } = event;
+  const summary = event.summary ?? '';
+  const actorName = (raw = event.actor) => displayActor(raw, ctx);
+  if (type === 'v2.artifact.edited') {
+    const match =
+      /^.*? edited "(.+)"(?: — (\d+) downstream artifact\(s\) marked possibly stale)?$/.exec(
+        summary,
+      );
+    const who = actorName();
+    if (match && who) {
+      const stale = match[2] ? Number(match[2]) : 0;
+      return {
+        label: `${capitalizeFirst(who)} edited ${match[1]}`,
+        excerpt: stale ? `${count(stale, 'downstream document')} may be out of date` : null,
+        category: 'document',
+      };
+    }
+  }
+  switch (type) {
     case 'v2.artifact.created': {
       const title = summary.replace(/^Artifact created:\s*/i, '').trim();
       return {
-        ...base,
         label: title ? `Document created: ${title}` : 'Document created',
         category: 'document',
         groupKey: 'documents-created',
@@ -598,7 +608,6 @@ function describeCore(
         isCleanSummary(candidate) && !candidate.includes('@') ? candidate : 'a document';
       const who = actorName();
       return {
-        ...base,
         label: who
           ? `${capitalizeFirst(who)} verified ${title}`
           : `Document verified${title === 'a document' ? '' : `: ${title}`}`,
@@ -614,7 +623,6 @@ function describeCore(
       const title =
         isCleanSummary(candidate) && !candidate.includes('@') ? sentenceCaseSlug(candidate) : null;
       return {
-        ...base,
         label: title ? `Document written: ${title}` : 'Document written',
         excerpt: match ? capitalizeFirst(match[2]) : null,
         category: 'document',
@@ -626,7 +634,6 @@ function describeCore(
       const title = summary.replace(/^Artifact \w+:\s*/i, '').trim();
       const verb = humanizeSlug(type.split('.').pop() ?? 'updated').toLowerCase();
       return {
-        ...base,
         label: title ? `Document ${verb}: ${title}` : `Document ${verb}`,
         category: 'document',
         groupKey: 'documents-updated',
@@ -635,30 +642,39 @@ function describeCore(
     case 'v2.derive.completed':
     case 'v2.derive.partial':
     case 'v2.derive.enrichment_skipped':
-      return { ...base, label: 'Knowledge graph updated', category: 'other', groupKey: 'graph' };
+      return { label: 'Knowledge graph updated', category: 'other', groupKey: 'graph' };
     case 'v2.derive.failed':
-      return { ...base, label: 'Knowledge graph update failed', category: 'error' };
+      return { label: 'Knowledge graph update failed', category: 'error' };
+  }
+  return null;
+}
+
+function describeReviewEvent(
+  event: IntentActivityEvent,
+  ctx: TimelineContext,
+): TimelineContent | null {
+  const { type } = event;
+  const summary = event.summary ?? '';
+  const actorName = (raw = event.actor) => displayActor(raw, ctx);
+  switch (type) {
     case 'v2.sensor.flagged': {
       const match = /^Sensor ([\w.-]+) \((\w+)\)/.exec(summary);
       const name = match ? humanizeSlug(match[1]) : 'check';
       const mode = match?.[2]?.toLowerCase();
       if (mode === 'advisory') {
         return {
-          ...base,
           label: `Advisory check flagged: ${name}`,
           category: 'review',
           groupKey: 'advisory-sensor',
         };
       }
       return {
-        ...base,
         label: `${mode === 'blocking' ? 'Blocking' : 'Required'} check flagged: ${name}`,
         category: 'review',
       };
     }
     case 'v2.sensor.gate':
       return {
-        ...base,
         label: 'Gate sensors',
         excerpt: boundedExcerpt(summary) || null,
         category: 'review',
@@ -666,7 +682,6 @@ function describeCore(
     case 'v2.review.running': {
       const who = actorName();
       return {
-        ...base,
         label:
           who === 'you' ? 'You are reviewing' : who ? `${who} is reviewing` : 'Review in progress',
         category: 'review',
@@ -687,34 +702,57 @@ function describeCore(
               ? 'inconclusive'
               : 'failed';
       return {
-        ...base,
         label: `${who === 'you' ? 'Your' : who} review: ${outcome}`,
         category: type === 'v2.review.failed' ? 'error' : 'review',
       };
     }
     case 'v2.review.cross_unit':
       return {
-        ...base,
         label: 'Findings for other units',
         excerpt: boundedExcerpt(summary) || null,
         category: 'review',
       };
     case 'v2.review.advisory':
       return {
-        ...base,
         label: 'Advisory review',
         excerpt: boundedExcerpt(summary) || null,
         category: 'review',
       };
+    case 'v2.plan.warnings': {
+      const [head, codes] = summary.split(/:\s*/, 2);
+      return {
+        label: pluralizeCounts(head || 'Plan resolved with warnings'),
+        excerpt: planWarningSentences(codes),
+        category: 'review',
+      };
+    }
+  }
+  if (type.startsWith('v2.persona.')) {
+    const who = actorName();
+    const role = `${PERSONA_LABELS[type] ?? 'Persona session'}${dissentRoundSuffix(event)}`;
+    return {
+      label: who ? `${role} — ${who}` : role,
+      excerpt: boundedExcerpt(summary) || null,
+      category: type === 'v2.persona.question_withdrawn' ? 'question' : 'review',
+    };
+  }
+  return null;
+}
+
+function describeDeliveryEvent(
+  event: IntentActivityEvent,
+  ctx: TimelineContext,
+): TimelineContent | null {
+  const { type } = event;
+  const summary = event.summary ?? '';
+  switch (type) {
     case 'v2.git.pushed':
       return {
-        ...base,
         label: `Work pushed to ${repoTarget(summary, 'the repository')}`,
         category: 'delivery',
       };
     case 'v2.git.push_failed':
       return {
-        ...base,
         label: `Push to ${repoTarget(summary, 'the repository')} failed`,
         excerpt: failureSentence('push_failed', summary),
         category: 'error',
@@ -724,7 +762,6 @@ function describeCore(
       const unit = event.unitSlug ? `Unit ${unitName(ctx, event.unitSlug)}` : 'Work';
       const suffix = repos.length ? ` (${count(repos.length, 'repository', 'repositories')})` : '';
       return {
-        ...base,
         label: `${unit} merged into the intent branch${suffix}`,
         category: 'delivery',
       };
@@ -732,14 +769,12 @@ function describeCore(
     case 'v2.git.merge_failed': {
       const repo = /failed: ([\w.-]+\/)?([\w.-]+) conflicts/.exec(summary)?.[2];
       return {
-        ...base,
         label: repo ? `Merge failed: conflicts in ${repo}` : 'Merge failed',
         category: 'error',
       };
     }
     case 'v2.unit.conflict':
       return {
-        ...base,
         label: event.unitSlug
           ? `Unit ${unitName(ctx, event.unitSlug)} has merge conflicts`
           : 'Unit has merge conflicts',
@@ -747,7 +782,6 @@ function describeCore(
       };
     case 'v2.conflict.resolving':
       return {
-        ...base,
         label: event.unitSlug
           ? `Resolving conflicts for unit ${unitName(ctx, event.unitSlug)}`
           : 'Resolving conflicts',
@@ -755,7 +789,6 @@ function describeCore(
       };
     case 'v2.conflict.resolved':
       return {
-        ...base,
         label: event.unitSlug
           ? `Conflicts resolved for unit ${unitName(ctx, event.unitSlug)}`
           : 'Conflicts resolved',
@@ -763,17 +796,33 @@ function describeCore(
       };
     case 'v2.conflict.unresolved':
       return {
-        ...base,
         label: event.unitSlug
           ? `Conflicts unresolved for unit ${unitName(ctx, event.unitSlug)}`
           : 'Conflicts unresolved',
         category: 'error',
       };
+    case 'v2.tracker.closed':
+    case 'v2.tracker.commented':
+    case 'v2.tracker.merged_commented':
+    case 'v2.tracker.failed':
+    case 'v2.tracker.blocked':
+      return {
+        label: isCleanSummary(summary) ? summary : humanizeType(type),
+        excerpt: isCleanSummary(summary) ? null : sanitizedExcerpt(summary),
+        category: type === 'v2.tracker.failed' ? 'error' : 'delivery',
+      };
+  }
+  return null;
+}
+
+function describePullRequestEvent(event: IntentActivityEvent): TimelineContent | null {
+  const { type } = event;
+  const summary = event.summary ?? '';
+  switch (type) {
     case 'v2.pr.opened':
     case 'v2.pr.recorded': {
       const n = /#(\d+)/.exec(summary)?.[1];
       return {
-        ...base,
         label: n
           ? `PR #${n} ${type === 'v2.pr.opened' ? 'opened' : 'recorded'}`
           : 'Pull request opened',
@@ -783,7 +832,6 @@ function describeCore(
     case 'v2.pr.failed':
     case 'v2.pr.record_failed':
       return {
-        ...base,
         label: 'Pull request could not be opened',
         excerpt: sanitizedExcerpt(summary),
         category: 'error',
@@ -791,22 +839,30 @@ function describeCore(
     case 'v2.pr.skipped': {
       const repo = skippedRepo(summary);
       return {
-        ...base,
         label: repo ? `Pull request skipped for ${repo}` : 'Pull request skipped',
         excerpt: sanitizedExcerpt(capitalizeFirst(summary.replace(/^No PR for [\w./-]+:\s*/, ''))),
         category: 'delivery',
         groupKey: 'pr-skipped',
       };
     }
+  }
+  return null;
+}
+
+function describeUnitEvent(
+  event: IntentActivityEvent,
+  ctx: TimelineContext,
+): TimelineContent | null {
+  const { type } = event;
+  const summary = event.summary ?? '';
+  switch (type) {
     case 'v2.unit.started':
       return {
-        ...base,
         label: event.unitSlug ? `Unit ${unitName(ctx, event.unitSlug)} started` : 'Unit started',
         category: 'stage',
       };
     case 'v2.unit.lane_ready':
       return {
-        ...base,
         label: event.unitSlug
           ? `Workspace ready for unit ${unitName(ctx, event.unitSlug)}`
           : 'Unit workspace ready',
@@ -814,28 +870,80 @@ function describeCore(
       };
     case 'v2.unit.merged':
       return {
-        ...base,
         label: event.unitSlug ? `Unit ${unitName(ctx, event.unitSlug)} merged` : 'Unit merged',
         category: 'delivery',
       };
     case 'v2.unit.failed':
       return {
-        ...base,
         label: event.unitSlug ? `Unit ${unitName(ctx, event.unitSlug)} failed` : 'Unit failed',
         excerpt: sanitizedExcerpt(summary),
         category: 'error',
       };
     case 'v2.unit.blocked':
       return {
-        ...base,
         label: event.unitSlug ? `Unit ${unitName(ctx, event.unitSlug)} blocked` : 'Unit blocked',
         excerpt: sanitizedExcerpt(summary),
         category: 'delivery',
       };
+    case 'v2.units.fanout_approved': {
+      const section = /section (\d+)/.exec(summary)?.[1];
+      return {
+        label: section ? `Fan-out approved for section ${section}` : 'Fan-out approved',
+        excerpt: sanitizedExcerpt(summary.replace(/^Fan-out approved for section \d+:\s*/, '')),
+        category: 'stage',
+      };
+    }
+    case 'v2.units.section_started': {
+      const section = /^Section (\d+)/.exec(summary)?.[1];
+      return {
+        label: section ? `Section ${section} started` : 'Section started',
+        excerpt: unitsAndWaves(summary),
+        category: 'stage',
+      };
+    }
+    case 'v2.units.plan_ready':
+    case 'v2.units.promoted':
+      return {
+        label: type === 'v2.units.plan_ready' ? 'Unit plan ready' : 'Unit plan promoted',
+        excerpt: unitsAndWaves(summary),
+        category: 'stage',
+      };
+    case 'v2.units.autonomy_set': {
+      const mode = /:\s*([a-z-]+)\s*$/i.exec(summary)?.[1];
+      return {
+        label: mode ? `Construction autonomy set to ${mode}` : 'Construction autonomy set',
+        category: 'run',
+      };
+    }
+    case 'v2.units.skeleton_approved':
+      return {
+        label: event.unitSlug
+          ? `Walking skeleton ${unitName(ctx, event.unitSlug)} approved`
+          : 'Walking skeleton approved',
+        category: 'stage',
+      };
+    case 'v2.units.fan_in': {
+      const section = /^Section (\d+)/.exec(summary)?.[1];
+      const merged = /(\d+)\/(\d+) unit/.exec(summary);
+      return {
+        label: section ? `Section ${section} complete` : 'Section complete',
+        excerpt: merged ? `${merged[1]} of ${merged[2]} units merged` : null,
+        category: 'stage',
+      };
+    }
+  }
+  return null;
+}
+
+function describeWorkspaceEvent(event: IntentActivityEvent): TimelineContent | null {
+  const { type } = event;
+  const summary = event.summary ?? '';
+  switch (type) {
+    case 'v2.workspace.restoring':
+      return { label: 'Restoring workspace', category: 'stage', groupKey: 'resume' };
     case 'v2.workspace.initializing': {
       const repos = /(\d+) repo/.exec(summary)?.[1];
       return {
-        ...base,
         label: repos
           ? `Preparing workspace (${count(Number(repos), 'repository', 'repositories')})`
           : 'Preparing workspace',
@@ -846,112 +954,60 @@ function describeCore(
     }
     case 'v2.workspace.initialized':
       return {
-        ...base,
         label: 'Workspace ready',
         category: 'workspace',
         groupKey: 'workspace',
         runLevel: !event.stageInstanceId,
       };
     case 'v2.workspace.restored':
-      return { ...base, label: 'Workspace restored', category: 'workspace', groupKey: 'resume' };
-    case 'v2.units.fanout_approved': {
-      const section = /section (\d+)/.exec(summary)?.[1];
-      return {
-        ...base,
-        label: section ? `Fan-out approved for section ${section}` : 'Fan-out approved',
-        excerpt: sanitizedExcerpt(summary.replace(/^Fan-out approved for section \d+:\s*/, '')),
-        category: 'stage',
-      };
-    }
-    case 'v2.units.section_started': {
-      const section = /^Section (\d+)/.exec(summary)?.[1];
-      return {
-        ...base,
-        label: section ? `Section ${section} started` : 'Section started',
-        excerpt: unitsAndWaves(summary),
-        category: 'stage',
-      };
-    }
-    case 'v2.units.plan_ready':
-    case 'v2.units.promoted':
-      return {
-        ...base,
-        label: type === 'v2.units.plan_ready' ? 'Unit plan ready' : 'Unit plan promoted',
-        excerpt: unitsAndWaves(summary),
-        category: 'stage',
-      };
-    case 'v2.units.autonomy_set': {
-      const mode = /:\s*([a-z-]+)\s*$/i.exec(summary)?.[1];
-      return {
-        ...base,
-        label: mode ? `Construction autonomy set to ${mode}` : 'Construction autonomy set',
-        category: 'run',
-      };
-    }
-    case 'v2.units.skeleton_approved':
-      return {
-        ...base,
-        label: event.unitSlug
-          ? `Walking skeleton ${unitName(ctx, event.unitSlug)} approved`
-          : 'Walking skeleton approved',
-        category: 'stage',
-      };
-    case 'v2.units.fan_in': {
-      const section = /^Section (\d+)/.exec(summary)?.[1];
-      const merged = /(\d+)\/(\d+) unit/.exec(summary);
-      return {
-        ...base,
-        label: section ? `Section ${section} complete` : 'Section complete',
-        excerpt: merged ? `${merged[1]} of ${merged[2]} units merged` : null,
-        category: 'stage',
-      };
-    }
-    case 'v2.plan.warnings': {
-      const [head, codes] = summary.split(/:\s*/, 2);
-      return {
-        ...base,
-        label: pluralizeCounts(head || 'Plan resolved with warnings'),
-        excerpt: planWarningSentences(codes),
-        category: 'review',
-      };
-    }
-    case 'v2.tracker.closed':
-    case 'v2.tracker.commented':
-    case 'v2.tracker.merged_commented':
-    case 'v2.tracker.failed':
-    case 'v2.tracker.blocked':
-      return {
-        ...base,
-        label: isCleanSummary(summary) ? summary : humanizeType(type),
-        excerpt: isCleanSummary(summary) ? null : sanitizedExcerpt(summary),
-        category: type === 'v2.tracker.failed' ? 'error' : 'delivery',
-      };
-    default:
-      break;
+      return { label: 'Workspace restored', category: 'workspace', groupKey: 'resume' };
   }
+  return null;
+}
 
-  if (type.startsWith('v2.persona.')) {
-    const who = actorName();
-    const role = `${PERSONA_LABELS[type] ?? 'Persona session'}${dissentRoundSuffix(event)}`;
+function describeOtherEvent(event: IntentActivityEvent, ctx: TimelineContext): TimelineContent {
+  const { type } = event;
+  const summary = event.summary ?? '';
+  if (type in AGENT_NOTE_TYPES) {
     return {
-      ...base,
-      label: who ? `${role} — ${who}` : role,
+      label: AGENT_NOTE_TYPES[type],
       excerpt: boundedExcerpt(summary) || null,
-      category: type === 'v2.persona.question_withdrawn' ? 'question' : 'review',
+      category: 'note',
     };
   }
-
   const tone = timelineTone(event);
   const category: TimelineCategory =
     tone === 'error' ? 'error' : type.startsWith('v2.gate.') ? 'question' : 'other';
   const readable = personalized(event, summary, ctx);
-  if (isCleanSummary(readable)) return { ...base, label: pluralizeCounts(readable), category };
+  if (isCleanSummary(readable)) return { label: pluralizeCounts(readable), category };
   return {
-    ...base,
     label: humanizeType(type),
     excerpt: readable ? sanitizedExcerpt(readable) : null,
     category,
   };
+}
+
+function describeCore(
+  event: IntentActivityEvent,
+  ctx: TimelineContext,
+): Omit<TimelineEventDescription, 'technical' | 'tone'> {
+  const stageId =
+    stageIdFromSummary(event.summary) ??
+    (event.type === 'v2.stage.failed'
+      ? (describeFailure(undefined, event.summary ?? '').stageId ?? null)
+      : null);
+  const content =
+    describeStageEvent(event, ctx, stageId) ??
+    describeRunEvent(event, ctx) ??
+    describeQuestionEvent(event, ctx) ??
+    describeArtifactEvent(event, ctx) ??
+    describeReviewEvent(event, ctx) ??
+    describeDeliveryEvent(event, ctx) ??
+    describePullRequestEvent(event) ??
+    describeUnitEvent(event, ctx) ??
+    describeWorkspaceEvent(event) ??
+    describeOtherEvent(event, ctx);
+  return { excerpt: null, groupKey: null, runLevel: false, stageId, ...content };
 }
 
 function skippedRepo(summary: string | null | undefined): string | null {
