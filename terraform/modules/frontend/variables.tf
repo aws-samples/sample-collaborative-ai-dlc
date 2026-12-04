@@ -18,6 +18,34 @@ variable "access_logs_bucket_domain_name" {
   description = "Domain name of the shared access logging S3 bucket"
   type        = string
 }
+
+variable "access_logs_bucket_name" {
+  description = "Name of the shared access logging S3 bucket that receives the frontend bucket's S3 server access logs"
+  type        = string
+}
+
+variable "noncurrent_version_expiration_days" {
+  description = "Days after an object version becomes noncurrent before the frontend bucket deletes it"
+  type        = number
+  default     = 30
+
+  validation {
+    condition     = var.noncurrent_version_expiration_days >= 1 && floor(var.noncurrent_version_expiration_days) == var.noncurrent_version_expiration_days
+    error_message = "noncurrent_version_expiration_days must be a whole number of at least 1."
+  }
+}
+
+variable "abort_incomplete_multipart_upload_days" {
+  description = "Days after a multipart upload starts before the frontend bucket aborts it if it is still incomplete"
+  type        = number
+  default     = 7
+
+  validation {
+    condition     = var.abort_incomplete_multipart_upload_days >= 1 && floor(var.abort_incomplete_multipart_upload_days) == var.abort_incomplete_multipart_upload_days
+    error_message = "abort_incomplete_multipart_upload_days must be a whole number of at least 1."
+  }
+}
+
 variable "yjs_alb_arn" {
   description = "ARN of the Yjs ALB (used for VPC Origin)"
   type        = string
