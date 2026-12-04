@@ -685,6 +685,42 @@ describe('github provider — repo browse + PR + comments', () => {
     expect(fetchImpl.calls[0].url).toContain('?ref=feature%2F%2342%2B%26');
   });
 
+  it('getFileContents encodes each path segment so the name cannot end the path', async () => {
+    const fetchImpl = makeFetch([
+      [
+        '/contents/',
+        {
+          json: {
+            path: 'docs/a#b?ref=x.md',
+            sha: 's',
+            size: 1,
+            content: Buffer.from('x').toString('base64'),
+          },
+        },
+      ],
+    ]);
+    await gh.getFileContents({ token: 't', fetchImpl }, 'o/r', 'docs/a#b?ref=x.md', 'main');
+    expect(fetchImpl.calls[0].url).toContain('/contents/docs/a%23b%3Fref%3Dx.md?ref=main');
+  });
+
+  it('getFileContents encodes percent signs, spaces and accents in the path', async () => {
+    const fetchImpl = makeFetch([
+      [
+        '/contents/',
+        {
+          json: {
+            path: 'docs/100% ação.md',
+            sha: 's',
+            size: 1,
+            content: Buffer.from('x').toString('base64'),
+          },
+        },
+      ],
+    ]);
+    await gh.getFileContents({ token: 't', fetchImpl }, 'o/r', 'docs/100% ação.md', 'main');
+    expect(fetchImpl.calls[0].url).toContain('/contents/docs/100%25%20a%C3%A7%C3%A3o.md?ref=main');
+  });
+
   it('listBranchesPage reads one page per call, so branch 101 is on page 2', async () => {
     const branch = (n) => ({ name: `b${n}` });
     const fetchImpl = makeFetch([
