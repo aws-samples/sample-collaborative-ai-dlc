@@ -8552,6 +8552,14 @@ describe('POST /rewind', () => {
       expect(lambdaMock.commandCalls(SendDurableExecutionCallbackSuccessCommand)).toHaveLength(0);
     });
 
+    it('denies a cancel while the current stage, with no live row, belongs to another role', async () => {
+      const { member, projectId, id } = await seedFencedRun({ memberDecides: ['design'] });
+      setStatus(id, { status: 'WAITING', currentStage: 'implement' });
+      seedStageRow(id, 'design', 'SUCCEEDED');
+      expectStageDenied(await cancelRun(member, projectId, id));
+      expect(procStore.get(keyOf(`EXEC#${id}`, 'META')).status).toBe('WAITING');
+    });
+
     it('lets a member who decides the gate and the first stage cancel a run that names no stage', async () => {
       const { member, projectId, id } = await seedFencedRun({
         memberDecides: ['design', 'implement'],
