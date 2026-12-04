@@ -59,7 +59,6 @@ export function AidlcSettingsPanel({
 
   return (
     <div className="space-y-2" data-testid="aidlc-settings">
-      <Label className="text-sm font-medium">AI-DLC settings</Label>
       <p className="text-xs text-muted-foreground">
         Chosen for this intent by anyone on the project, saved with the rest of the selection, and
         locked when the run starts. A setting the selected scope does not offer follows that

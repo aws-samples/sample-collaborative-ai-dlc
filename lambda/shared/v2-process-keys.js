@@ -425,7 +425,7 @@ const TRACKER_SYNC_TERMINAL_STATES = ['BLOCKED', 'COMPLETED'];
 // Every builder takes injected `now`/ids so callers/tests stay deterministic
 // (no hidden Date.now()/randomUUID here).
 
-const buildExecutionMeta = ({
+const buildConfiguredExecutionMeta = ({
   executionId,
   projectId,
   intentId,
@@ -715,6 +715,31 @@ const buildExecutionMeta = ({
   failureReason: null,
   failure: null,
 });
+
+// A business draft is not an execution plan. Configuration is added explicitly
+// by the wizard; creating it must not resolve a workflow, runtime or repository.
+const buildExecutionMeta = (input) => {
+  if (!input.configurationPending) return buildConfiguredExecutionMeta(input);
+  const { executionId, projectId, intentId, title, prompt, source, startedBy, startedAt } = input;
+  return {
+    ...executionMetaKey(executionId),
+    ...projectStatusIndex({ projectId, status: 'DRAFT', startedAt, executionId }),
+    ...executionTypeStateIndex({ executionId, type: 'EXECUTION', state: 'DRAFT', id: META }),
+    type: 'Execution',
+    executionId,
+    projectId,
+    intentId,
+    status: 'DRAFT',
+    configurationPending: true,
+    draftRevision: 0,
+    title: title || null,
+    prompt: prompt || null,
+    ...(source ? { source } : {}),
+    startedBy,
+    startedAt,
+    updatedAt: startedAt,
+  };
+};
 
 const buildStageRow = ({
   executionId,

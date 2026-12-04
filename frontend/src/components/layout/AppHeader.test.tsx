@@ -55,11 +55,11 @@ vi.mock('@/components/theme/ThemeToggle', () => ({ ThemeToggle: () => null }));
 
 import { AppHeader } from './AppHeader';
 
-function renderHeader(path: string) {
+function renderHeader(path: string, activityAvailable = true) {
   const header = (
     <AppHeader
       onToggleSidebar={() => {}}
-      onToggleActivity={() => {}}
+      onToggleActivity={activityAvailable ? () => {} : undefined}
       onOpenCommand={() => {}}
       sidebarCollapsed={false}
       activityPanelOpen={false}
@@ -134,8 +134,13 @@ describe('AppHeader intent crumb before the detail is known', () => {
 });
 
 describe('AppHeader activity toggle', () => {
+  it('hides the toggle when the shell disables activity during creation', () => {
+    renderHeader('/space/p1/intent/i1/compose', false);
+    expect(screen.queryByRole('button', { name: 'Toggle activity panel' })).toBeNull();
+  });
+
   it('announces whether the activity panel is open and which landmark it controls', () => {
-    renderHeader('/space/p1/intent/i1/compose');
+    renderHeader('/space/p1/intent/i1');
 
     const toggle = screen.getByRole('button', {
       name: 'Toggle activity panel',
