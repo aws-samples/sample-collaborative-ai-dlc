@@ -186,6 +186,12 @@ export const runChild = ({
   // spawns exactly as before.
   processGroup = false,
   timeoutMs = 0,
+  // Where the launch starts, when that is not where the command runs. The
+  // sandbox runtime guards some files in and near the directory it starts in,
+  // and puts a placeholder there for each one that is missing. A turn of a
+  // native intent therefore starts beside its repositories and runs in one of
+  // them (T49 of docs/development/native-execution-plan.md).
+  startIn = null,
   spawnFn = spawn,
   killProcessGroup = (pid, signal) => process.kill(pid, signal),
 }) =>
@@ -220,10 +226,20 @@ export const runChild = ({
       sandboxEnabled,
       logContext,
     });
+    // The tool log above reads the command itself; what is started may be a
+    // shell that changes to the command's directory first.
+    const launch =
+      startIn && startIn !== cwd
+        ? {
+            command: '/bin/sh',
+            args: ['-c', 'cd -- "$1" && shift && exec "$@"', 'sh', cwd, command, ...args],
+            cwd: startIn,
+          }
+        : { command, args, cwd };
     let child;
     try {
       const options = {
-        cwd,
+        cwd: launch.cwd,
         env: mergedEnv,
         shell: false,
         ...(detached ? { detached: true } : {}),
@@ -234,8 +250,8 @@ export const runChild = ({
         ],
       };
       child = sandboxEnabled
-        ? spawnSandbox(command, args, options, { sandbox, spawnFn, invocationId })
-        : spawnFn(...scopedCommand(command, args), options);
+        ? spawnSandbox(launch.command, launch.args, options, { sandbox, spawnFn, invocationId })
+        : spawnFn(...scopedCommand(launch.command, launch.args), options);
     } catch (e) {
       // spawn() throws SYNCHRONOUSLY for E2BIG (argv/env too large) — it never
       // reaches child.on('error'). Log the code loudly, then reject so the

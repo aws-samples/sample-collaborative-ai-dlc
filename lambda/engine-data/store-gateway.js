@@ -17,7 +17,9 @@
 //      (a workflow checkpoint may only pin the custom rules META lists; a
 //      native workspace record names exactly the repositories of a native
 //      execution; a native install record names the methodology a native
-//      execution was started with, once its workspace is recorded);
+//      execution was started with, once its workspace is recorded; a native
+//      conversation record names the CLI a native execution pinned, once its
+//      methodology is installed);
 //   5. every stage id that addresses a STAGE# row must resolve to a row of that
 //      execution;
 //   6. a stage grant reads the whole execution (prior stages' rows, receipts,
@@ -89,7 +91,7 @@ export const STORE_READ_METHODS = Object.freeze([
 ]);
 // The writes run-stage (and the ensemble runner it drives) makes. Everything
 // else (unit plans, compose, checkpoints, Quorum edits, execution seeding, the
-// native workspace and install records) is execution-grant work.
+// native workspace, install and conversation records) is execution-grant work.
 export const STAGE_WRITE_METHODS = Object.freeze([
   'appendEvent',
   'appendOutput',

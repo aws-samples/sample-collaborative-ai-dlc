@@ -41,20 +41,17 @@ import { runGitCommand, withUntouchedWorkspace } from '../git-runner.js';
 import { installMethodology } from '../native-install.js';
 import {
   ensureNativeWorkspace,
+  NATIVE_SCOPE_REFUSALS as SCOPE_REFUSALS,
   NATIVE_WORKSPACE_ROOT,
-  nativeWorkspaceAvailable,
-  nativeWorkspaceAvailableWithin,
+  nativeCheckouts,
+  nativeStorageAvailable,
   nativeWorkspaceDir,
 } from '../native-workspace.js';
-import { repoTargetDirs } from '../repo-paths.js';
 import { withSandbox } from '../sandbox/launcher.js';
 import { withWorkspaceScope } from '../sandbox/workspace-scope.js';
 import { createInitWsStart } from './init-ws-start.js';
 
 const logger = new Logger({ persistentKeys: { component: 'agentcore', module: 'native-prepare' } });
-
-// How long the storage may take to answer before prepare gives up on it.
-const STORAGE_CHECK_TIMEOUT_MS = 5000;
 
 // Git writes the files of a work tree one after the other, and the workspace
 // storage answers each of them in several round trips. A repository of 2,458
@@ -198,8 +195,8 @@ const freshCheckouts = async ({
 //
 // A check and then a write. That holds while no process of the intent runs
 // beside prepare. A native process ends with its launch (the sandbox's process
-// namespace). That prepare never runs beside a turn of its intent is for the
-// code that starts turns to keep; nothing here enforces it.
+// namespace), and prepare shares its reservation with a turn of the intent
+// (NATIVE_PREPARE_JOB below), so neither runs beside the other in a session.
 const refuseLinkedAttachmentsPath = async (workspace) => {
   if ((await realDirectory(workspace, path.normalize(ATTACHMENTS_DIR))) === false) {
     throw Object.assign(new Error('The place of the attachments is not a directory'), {
@@ -220,12 +217,7 @@ const capturedSandbox = (meta) => {
   return sandbox;
 };
 
-// What the workspace scope refuses to enter, and why.
-const SCOPE_REFUSALS = new Set([
-  'native_storage_unavailable',
-  'native_workspace_invalid',
-  'native_scope_active',
-]);
+// What the workspace scope refuses to enter is answered as a refusal of prepare.
 const refused = (error, codes) => {
   if (!codes.has(error.code)) throw error;
   return failure(error.code, error.message);
@@ -241,13 +233,10 @@ const methodologyInstalled = async ({
   intentId,
   executionId,
   workspace,
-  targets,
+  primary,
   enterScope,
   install,
 }) => {
-  const primary = meta.primaryRepo
-    ? targets.find(({ url }) => url === meta.primaryRepo)
-    : targets[0];
   if (!primary) {
     return failure(
       'native_repository_required',
@@ -279,10 +268,7 @@ export const nativePrepare = async ({ projectId, intentId, executionId }, deps) 
     git = runGitCommand,
     // `root`, and the two that follow from it, are for tests.
     root = NATIVE_WORKSPACE_ROOT,
-    storageAvailable = () =>
-      nativeWorkspaceAvailableWithin(STORAGE_CHECK_TIMEOUT_MS, () =>
-        nativeWorkspaceAvailable({ root }),
-      ),
+    storageAvailable = () => nativeStorageAvailable({ root }),
     enterScope = (ids, operation) => withWorkspaceScope(ids, operation, { root }),
     install = (context) => installMethodology(context, { store, git, root }),
   } = deps;
@@ -314,8 +300,9 @@ export const nativePrepare = async ({ projectId, intentId, executionId }, deps) 
     return refused(error, new Set(['native_workspace_invalid']));
   }
   let targets;
+  let primary;
   try {
-    targets = repoTargetDirs({ repos: meta.repos, workspaceDir: workspace, nested: true });
+    ({ targets, primary } = nativeCheckouts({ meta, workspace }));
   } catch (error) {
     // An id that is no repository path, or two repositories in one directory.
     return failure('checkout_failed', error.message);
@@ -357,7 +344,7 @@ export const nativePrepare = async ({ projectId, intentId, executionId }, deps) 
     intentId,
     executionId,
     workspace,
-    targets,
+    primary,
     enterScope,
     install,
   });
@@ -375,10 +362,14 @@ export const nativePrepare = async ({ projectId, intentId, executionId }, deps) 
 
 // native-prepare-start — the job of init-ws-start (accepted in milliseconds,
 // run in the background, its verdict sent through the orchestrator's durable
-// callback) with native-prepare inside, under names of its own.
+// callback) with native-prepare inside, under names of its own. It shares its
+// reservation with native-turn-start (commands/native-turn.js): prepare removes
+// and clones, and never does so beside a turn of the same execution.
 export const NATIVE_PREPARE_JOB = Object.freeze({
   name: 'native-prepare',
+  reserves: 'native-workspace',
   alreadyRunning: 'native_prepare_already_running',
+  busy: 'native_workspace_busy',
   heartbeatFailed: 'native_prepare_callback_heartbeat_failed',
   crashed: 'native_prepare_job_crashed',
   noResult: 'native_prepare_no_result',
