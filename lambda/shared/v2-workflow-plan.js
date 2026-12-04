@@ -10,7 +10,7 @@
 // Ownership shadowing matches the rest of the app: a `default` (user) block/
 // workflow shadows the `SYSTEM` baseline of the same id.
 
-import { GetCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
+import { BatchGetCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
 import { blockPk, catalogGsi1Pk, LATEST, versionSk } from './blocks.js';
 import { workflowPk, workflowVersionPrefix } from './workflows.js';
 import { DEFAULT_TENANT, SYSTEM_TENANT } from './tenant.js';
@@ -62,6 +62,49 @@ const listMergedBlocks = async (ddb, tableName, type) => {
   return [...byId.values()];
 };
 
+// BatchGetItem accepts at most 100 keys and rejects a key that appears twice.
+const BATCH_GET_MAX_KEYS = 100;
+// DynamoDB may answer a batch partially (throttling, or a response over 16 MB)
+// and expects the caller to retry the rest with backoff.
+const BATCH_GET_MAX_ATTEMPTS = 6;
+const BATCH_GET_BACKOFF_MS = 50;
+
+const blockKeyId = ({ pk, sk }) => `${pk}\u0000${sk}`;
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Read block rows whose keys are already known. One GetItem per pinned block
+// meant hundreds of requests for every plan; the same rows fit in a few batches.
+// Returns a Map from blockKeyId(key) to the row; an absent row has no entry.
+const batchGetBlocks = async (ddb, tableName, keys) => {
+  const unique = [...new Map(keys.map((key) => [blockKeyId(key), key])).values()];
+  const chunks = [];
+  for (let offset = 0; offset < unique.length; offset += BATCH_GET_MAX_KEYS) {
+    chunks.push(unique.slice(offset, offset + BATCH_GET_MAX_KEYS));
+  }
+  const blocks = new Map();
+  await Promise.all(
+    chunks.map(async (chunk) => {
+      let pending = chunk;
+      for (let attempt = 1; pending.length > 0; attempt += 1) {
+        const result = await ddb.send(
+          new BatchGetCommand({ RequestItems: { [tableName]: { Keys: pending } } }),
+        );
+        for (const item of result.Responses?.[tableName] ?? []) {
+          blocks.set(blockKeyId(item), item);
+        }
+        pending = result.UnprocessedKeys?.[tableName]?.Keys ?? [];
+        if (pending.length === 0) break;
+        // Never report a pinned block as missing because its read was deferred.
+        if (attempt === BATCH_GET_MAX_ATTEMPTS) {
+          throw new Error(`Block reads were not completed after ${attempt} attempts`);
+        }
+        await wait(BATCH_GET_BACKOFF_MS * 2 ** (attempt - 1));
+      }
+    }),
+  );
+  return blocks;
+};
+
 const blockPin = (block) => ({
   tenantId: block.tenantId,
   version: Number(block.version),
@@ -82,20 +125,12 @@ const pinsForBlocks = (blocks) =>
 
 const loadPinnedBlocks = async (ddb, tableName, type, pins) => {
   const entries = Object.entries(pins ?? {});
-  const blocks = await Promise.all(
-    entries.map(async ([blockId, pin]) => {
-      const result = await ddb.send(
-        new GetCommand({
-          TableName: tableName,
-          Key: {
-            pk: blockPk(pin.tenantId, type, blockId),
-            sk: versionSk(Number(pin.version)),
-          },
-        }),
-      );
-      return result.Item ?? null;
-    }),
-  );
+  const keys = entries.map(([blockId, pin]) => ({
+    pk: blockPk(pin.tenantId, type, blockId),
+    sk: versionSk(Number(pin.version)),
+  }));
+  const found = await batchGetBlocks(ddb, tableName, keys);
+  const blocks = keys.map((key) => found.get(blockKeyId(key)) ?? null);
   const missing = entries.filter((_, index) => blocks[index] == null).map(([blockId]) => blockId);
   if (missing.length) {
     throw new Error(`Pinned ${type} block versions are unavailable: ${missing.join(', ')}`);
@@ -112,39 +147,34 @@ const loadPlacedStages = async (ddb, tableName, placements, stagePins = null) =>
   const legacyPlacements = placements.filter(
     (placement) => !placement.stageTenant && !stagePins?.[placement.stageId],
   );
-  const legacyStages = legacyPlacements.length
-    ? await listMergedBlocks(ddb, tableName, 'STAGE')
-    : [];
+  // The row a placement names, or null when it resolves through the catalog.
+  const keyOf = (placement) => {
+    if (placement.stageTenant) {
+      return {
+        pk: blockPk(placement.stageTenant, 'STAGE', placement.stageId),
+        sk: placement.pinnedVersion == null ? LATEST : versionSk(Number(placement.pinnedVersion)),
+      };
+    }
+    const pin = stagePins?.[placement.stageId];
+    if (!pin) return null;
+    return {
+      pk: blockPk(pin.tenantId, 'STAGE', placement.stageId),
+      sk: versionSk(Number(pin.version)),
+    };
+  };
+  const keys = placements.map(keyOf);
+  const [legacyStages, found] = await Promise.all([
+    legacyPlacements.length ? listMergedBlocks(ddb, tableName, 'STAGE') : [],
+    batchGetBlocks(ddb, tableName, keys.filter(Boolean)),
+  ]);
   const legacyById = new Map(legacyStages.map((stage) => [stage.id ?? stage.blockId, stage]));
-  const stages = await Promise.all(
-    placements.map(async (placement) => {
-      const pin = stagePins?.[placement.stageId];
-      if (!placement.stageTenant && pin) {
-        const result = await ddb.send(
-          new GetCommand({
-            TableName: tableName,
-            Key: {
-              pk: blockPk(pin.tenantId, 'STAGE', placement.stageId),
-              sk: versionSk(Number(pin.version)),
-            },
-          }),
-        );
-        return result.Item ?? null;
-      }
-      if (!placement.stageTenant) return legacyById.get(placement.stageId) ?? null;
-      const tenant = placement.stageTenant;
-      const sk =
-        placement.pinnedVersion == null ? LATEST : versionSk(Number(placement.pinnedVersion));
-      const result = await ddb.send(
-        new GetCommand({
-          TableName: tableName,
-          Key: { pk: blockPk(tenant, 'STAGE', placement.stageId), sk },
-        }),
-      );
-      return result.Item ?? null;
-    }),
-  );
-  return stages.filter(Boolean);
+  return placements
+    .map((placement, index) =>
+      keys[index]
+        ? (found.get(blockKeyId(keys[index])) ?? null)
+        : (legacyById.get(placement.stageId) ?? null),
+    )
+    .filter(Boolean);
 };
 
 // Load the pinned workflow's version snapshot rows (default shadows SYSTEM).
