@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor, within } from '@/test/query';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, Routes, Route } from 'react-router';
+import { Link, MemoryRouter, Routes, Route } from 'react-router';
 import { formatTimelineTimestamp } from '@/lib/timeAgo';
 import { invalidateIntentGraph } from '@/hooks/useIntentGraph';
 
@@ -2640,6 +2640,39 @@ describe('IntentView — tabs overflow and roving tabindex', () => {
       'aria-selected',
       'true',
     );
+  });
+
+  it('follows changed gate links after the user has manually selected another question', async () => {
+    getResponsibilities.mockResolvedValue({
+      unattributedAccess: { decide: true, edit: true },
+      stages: [],
+    });
+    get.mockResolvedValue(makeGates(3, 'h2'));
+    render(
+      <MemoryRouter initialEntries={['/space/p1/intent/i1?gate=h2']}>
+        <Link to="/space/p1/intent/i1?gate=h3">Open question 3</Link>
+        <Link to="/space/p1/intent/i1">Open current question</Link>
+        <Routes>
+          <Route
+            path="/space/:projectId/intent/:intentId"
+            element={
+              <IntentProvider>
+                <IntentView />
+              </IntentProvider>
+            }
+          />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByTestId('gate-panel-h2')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('tab', { name: 'Question 1?' }));
+    expect(screen.getByTestId('gate-panel-h1')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('link', { name: 'Open question 3' }));
+    expect(await screen.findByTestId('gate-panel-h3')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('tab', { name: 'Question 1?' }));
+    await userEvent.click(screen.getByRole('link', { name: 'Open current question' }));
+    expect(await screen.findByTestId('gate-panel-h2')).toBeInTheDocument();
   });
 });
 

@@ -183,6 +183,10 @@ export default function IntentView() {
   const [reshapeOpen, setReshapeOpen] = useState(false);
   const returnFocusAfterRepair = useReturnFocus(confirmRepair);
   const [focusedGateId, setFocusedGateId] = useState<string | null>(null);
+  // A newly opened question link takes precedence over the previous tab choice.
+  useEffect(() => {
+    setFocusedGateId(null);
+  }, [projectId, intentId, requestedGateId]);
   const [actionError, setActionError] = useState<string | null>(null);
   const [dismissedError, setDismissedError] = useState<string | null>(null);
   const [pinningEnabled, setPinningEnabled] = useState(false);
