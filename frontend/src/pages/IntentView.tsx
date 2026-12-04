@@ -122,6 +122,15 @@ function GateReviewIntro({
   );
 }
 
+// When Work shows the card of the running agent. A platform intent gets it
+// with its first stage row. A native intent has no stage row to wait for: the
+// card shows from the start of the run, also while its workspace is prepared,
+// which takes a minute or two and has nothing else on the page.
+function showsAgentProgress(intent: IntentDetail['intent'], hasStageRows: boolean): boolean {
+  if (isNativeIntent(intent)) return ['CREATED', 'RUNNING', 'WAITING'].includes(intent.status);
+  return hasStageRows && (intent.status === 'RUNNING' || intent.status === 'WAITING');
+}
+
 const COMPLETION_NOTICE = {
   incomplete: {
     title: 'Incomplete work',
@@ -821,12 +830,9 @@ export default function IntentView() {
           )}
 
           {/* A stalled run must not look live: the header pill says it stalled,
-              so the pulsing progress card stays out. A native intent never has
-              a stage row to wait for: its agent's progress shows from the start
-              of the run. */}
+              so the pulsing progress card stays out. */}
           {pendingGates.length === 0 &&
-            (native || !noStageRowsYet) &&
-            isActive &&
+            showsAgentProgress(intent, !noStageRowsYet) &&
             !fanoutActive &&
             !derived.stalled && <AgentProgressCard />}
 
