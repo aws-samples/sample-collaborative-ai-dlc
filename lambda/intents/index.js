@@ -3167,6 +3167,110 @@ const handleQuorumEditDecision = async ({
   return response(200, mapQuorumEdit(updated));
 };
 
+// Upper bounds on a saved draft: each text field, and the whole draft, which
+// keeps the gate row well inside DynamoDB's item size limit.
+const GATE_DRAFT_TEXT_MAX = 20_000;
+const GATE_DRAFT_TOTAL_MAX = 100_000;
+// Validate a draft against the gate's own questions. Like a submitted answer, an
+// entry may carry text fields besides `selectedOptions` (`freeText` today); each
+// is kept if it is text within the bound. Returns the draft to store, or an error.
+const validGateDraft = (data, questionCount) => {
+  const answers = data?.answers;
+  if (!Array.isArray(answers) || answers.length !== questionCount) {
+    return { error: `answers must list one entry for each of the ${questionCount} questions` };
+  }
+  const stored = [];
+  for (const entry of answers) {
+    const { selectedOptions, ...texts } = entry ?? {};
+    if (
+      !Array.isArray(selectedOptions) ||
+      !selectedOptions.every((i) => Number.isInteger(i) && i >= 0)
+    ) {
+      return { error: 'selectedOptions must be a list of option indexes' };
+    }
+    const kept = { selectedOptions };
+    for (const [field, value] of Object.entries(texts)) {
+      if (value === undefined || value === null || value === '') continue;
+      if (typeof value !== 'string' || value.length > GATE_DRAFT_TEXT_MAX) {
+        return { error: `${field} must be text of at most ${GATE_DRAFT_TEXT_MAX} characters` };
+      }
+      kept[field] = value;
+    }
+    stored.push(kept);
+  }
+  const agentNote = data.agentNote ?? '';
+  if (typeof agentNote !== 'string' || agentNote.length > GATE_DRAFT_TEXT_MAX) {
+    return { error: `agentNote must be text of at most ${GATE_DRAFT_TEXT_MAX} characters` };
+  }
+  const draft = { answers: stored, ...(agentNote ? { agentNote } : {}) };
+  if (JSON.stringify(draft).length > GATE_DRAFT_TOTAL_MAX) {
+    return { error: `The draft must be at most ${GATE_DRAFT_TOTAL_MAX} characters in total` };
+  }
+  return { draft };
+};
+
+// PUT /projects/{projectId}/intents/{intentId}/gates/{humanTaskId}/draft
+// Saves the shared, unsubmitted answer to a pending question, so it is restored
+// when the collaboration document is no longer held in memory. Anyone who may
+// edit the answer may save it; submitting still needs the decision.
+const handleGateDraft = async ({
+  event,
+  body,
+  projectId,
+  intentId,
+  humanTaskId,
+  role,
+  response,
+}) => {
+  let data;
+  try {
+    data = body ? JSON.parse(body) : {};
+  } catch {
+    return response(400, { error: 'Invalid JSON body' });
+  }
+  const gate = await store.getHumanTask(intentId, humanTaskId);
+  if (!gate) return response(404, { error: 'Gate not found' });
+  const meta = await store.getExecution(intentId);
+  if (!meta || meta.projectId !== projectId) {
+    return response(404, { error: 'Intent not found' });
+  }
+  let questions;
+  try {
+    questions = gate.questions ? JSON.parse(gate.questions) : null;
+  } catch {
+    questions = null;
+  }
+  if (gate.kind !== 'question' || !Array.isArray(questions) || questions.length === 0) {
+    return response(400, { error: 'Only questions have draft answers', code: 'gate_not_question' });
+  }
+  if (gate.status !== 'pending') {
+    return response(409, { error: 'Gate already answered or not pending' });
+  }
+  const responder = getResponder(event);
+  if (
+    !(await mayActOnGate({
+      meta,
+      intentId,
+      gate,
+      userId: responder.sub,
+      role,
+      action: 'edit',
+    }))
+  )
+    throw stageForbidden();
+  const { draft, error } = validGateDraft(data, questions.length);
+  if (error) return response(400, { error, code: 'invalid_gate_draft' });
+  const saved = await store.saveHumanTaskDraft({
+    executionId: intentId,
+    humanTaskId,
+    draft,
+    savedBy: responder.sub,
+    savedByName: responder.displayName,
+  });
+  if (!saved) return response(409, { error: 'Gate already answered or not pending' });
+  return response(200, mapHumanTask(saved));
+};
+
 // POST /projects/{projectId}/intents/{intentId}/gates/{humanTaskId}/answer
 const handleGateAnswer = async ({
   event,
@@ -8186,6 +8290,17 @@ export const handler = async (event, context) => {
       });
     }
 
+    if (intentId && humanTaskId && httpMethod === 'PUT' && path?.endsWith('/draft')) {
+      return await handleGateDraft({
+        event,
+        body,
+        projectId,
+        intentId,
+        humanTaskId,
+        role: auth.role,
+        response,
+      });
+    }
     if (intentId && !humanTaskId && httpMethod === 'POST' && path?.endsWith('/resume')) {
       return await handleResumeIntent({ event, projectId, intentId, response });
     }
@@ -9270,6 +9385,8 @@ const mapHumanTask = (h) => ({
   // keep its generic labels instead of falsely claiming "Complete workflow".
   ...('nextStageId' in h ? { nextStageId: h.nextStageId ?? null } : {}),
   questions: h.questions ?? null,
+  // The shared, unsubmitted answer (and note), only while it can still be used.
+  draftAnswer: h.status === 'pending' ? (h.draftAnswer ?? null) : null,
   answer: h.answer ?? null,
   answeredBy: h.answeredBy ?? null,
   answeredByName: h.answeredByName ?? null,

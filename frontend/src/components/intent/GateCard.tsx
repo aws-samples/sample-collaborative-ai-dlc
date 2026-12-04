@@ -2,9 +2,9 @@ import { useCollaborativeReviewFeedback } from '@/hooks/useCollaborativeReviewFe
 import { CollaborativeTextarea } from '@/components/CollaborativeTextarea';
 import { StagePermissionNotice } from './StagePermissionNotice';
 import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import { useNavigate } from 'react-router';
-import type { GateAnswer, IntentGate } from '@/services/intents';
+import { intentsService, type GateAnswer, type IntentGate } from '@/services/intents';
 import { useIntent } from '@/contexts/IntentContext';
 import QuestionEditor, { type QuestionReferences } from '@/components/QuestionEditor';
 import { useIntentGraph } from '@/hooks/useIntentGraph';
@@ -13,8 +13,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
-import { Textarea } from '@/components/ui/textarea';
-import { ClipboardCheck, Compass } from 'lucide-react';
+import { ClipboardCheck } from 'lucide-react';
 import { buildUnitBranchItems, type UnitBranchItem } from '@/components/intent/CodeSection';
 import { UnitBranchEntry } from '@/components/intent/UnitBranchEntry';
 
@@ -69,10 +68,6 @@ export function GateCard({ gate, projectId, intentId, userName, onAnswer }: Gate
   // Shared graph cache: lets references such as FR2.4 or dec-session-tokens in a question
   // link to the matching artifact or derived-item preview.
   const { derivedItems } = useIntentGraph(projectId, intentId);
-  // Steering (docs/v2-steering.md): an optional course correction riding the
-  // answer — injected into the resumed agent conversation right after it, so
-  // the human can redirect the agent's direction while answering.
-  const [steering, setSteering] = useState('');
   // Free-text feedback for engine gates offering 'request-changes' (skeleton /
   // batch revision loops): sent as { decision, feedback } so the engine
   // re-runs the increment with it and re-asks.
@@ -101,6 +96,7 @@ export function GateCard({ gate, projectId, intentId, userName, onAnswer }: Gate
       questions: parsed,
       sprintId: '',
       createdAt: gate.createdAt ?? '',
+      ...(gate.draftAnswer ? { draftAnswer: gate.draftAnswer } : {}),
     };
   }, [gate]);
   const artifacts = detail?.artifacts;
@@ -334,29 +330,24 @@ export function GateCard({ gate, projectId, intentId, userName, onAnswer }: Gate
         references={references}
         scope={{ kind: 'intent', id: intentId, projectId }}
         userName={userName}
-        onAnswer={(structuredAnswer) =>
+        // Steering (docs/v2-steering.md): an optional course correction riding the
+        // answer, injected into the resumed agent conversation right after it.
+        // Edited with the answer and saved in its draft.
+        agentNoteField={{
+          label: 'Add a note to the agent (optional)',
+          placeholder:
+            "Redirect the agent if it is heading the wrong way — e.g. 'Stop building the REST layer; integrate with the existing event bus instead.' Sent with your answer and overrides the agent's current plan.",
+        }}
+        onAnswer={(structuredAnswer, agentNote) =>
           onAnswer(gate, {
             answer: structuredAnswer,
-            ...(steering.trim() ? { steering: steering.trim() } : {}),
+            ...(agentNote ? { steering: agentNote } : {}),
           })
         }
+        onAutoSave={async (draft) => {
+          await intentsService.saveGateDraft(projectId, intentId, gate.humanTaskId, draft);
+        }}
       />
-      {/* Optional course correction delivered WITH the answer — collapsed so
-          the primary path (answer → submit) stays unambiguous. */}
-      <details open className="mt-1.5 rounded-md border border-dashed px-3 py-2">
-        <summary className="flex cursor-pointer list-none items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
-          <Compass className="h-3 w-3" />
-          Add a note to the agent (optional)
-        </summary>
-        <Textarea
-          disabled={readOnly}
-          value={steering}
-          onChange={(e) => setSteering(e.target.value)}
-          placeholder="Redirect the agent if it is heading the wrong way — e.g. 'Stop building the REST layer; integrate with the existing event bus instead.' Sent with your answer and overrides the agent's current plan."
-          rows={2}
-          className="mt-1.5 text-xs"
-        />
-      </details>
     </div>
   );
 }

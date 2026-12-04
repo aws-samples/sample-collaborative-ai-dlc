@@ -8,8 +8,9 @@ import {
 } from '../hooks/useCollaborativeStructuredAnswer';
 import { CollaborativeTextarea } from './CollaborativeTextarea';
 import { Button } from '@/components/ui/button';
+import { Label } from '@/components/ui/label';
 import { cn } from '@/lib/utils';
-import { Loader2, Send } from 'lucide-react';
+import { Compass, Loader2, Send } from 'lucide-react';
 import { DiscussButton } from '@/components/discussion';
 import {
   ArtifactMarkdown,
@@ -19,6 +20,7 @@ import {
   type OpenArtifact,
 } from '@/components/intent/ArtifactMarkdown';
 import type {
+  DraftAnswer,
   Question,
   StructuredQuestion,
   StructuredAnswer,
@@ -43,8 +45,13 @@ interface Props {
   references?: QuestionReferences;
   scope: CollabScope;
   userName: string;
-  onAnswer: (structuredAnswer: StructuredAnswer) => Promise<void>;
-  onAutoSave?: (draftAnswer: StructuredAnswer) => Promise<void>;
+  /**
+   * A shared note to the agent sent with the answer. When given, it is edited
+   * with the answer and saved in its draft.
+   */
+  agentNoteField?: { label: string; placeholder: string };
+  onAnswer: (structuredAnswer: StructuredAnswer, agentNote: string) => Promise<void>;
+  onAutoSave?: (draftAnswer: DraftAnswer) => Promise<void>;
   onFocus?: () => void;
   onBlur?: () => void;
 }
@@ -54,6 +61,7 @@ export default function QuestionEditor({
   references,
   scope,
   userName,
+  agentNoteField,
   onAnswer,
   onAutoSave,
   canEdit = true,
@@ -74,6 +82,8 @@ export default function QuestionEditor({
     awareness,
     remoteUsers,
     documentReadOnly,
+    agentNote,
+    getAgentNoteText,
     initFromDraft,
     toStructuredAnswer,
   } = useCollaborativeStructuredAnswer(
@@ -106,7 +116,7 @@ export default function QuestionEditor({
     setSubmitting(true);
     setError(null);
     try {
-      await onAnswer(answer);
+      await onAnswer(answer, agentNoteField ? agentNote.trim() : '');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to submit answer');
       setSubmitting(false);
@@ -177,6 +187,33 @@ export default function QuestionEditor({
           />
         ))}
       </div>
+
+      {agentNoteField && (
+        <div className="mt-3 rounded-md border border-dashed px-3 py-2">
+          <Label
+            htmlFor={`question-agent-note-${question.id}`}
+            className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground"
+          >
+            <Compass className="h-3 w-3" />
+            {agentNoteField.label}
+          </Label>
+          <CollaborativeTextarea
+            id={`question-agent-note-${question.id}`}
+            yText={getAgentNoteText()}
+            awareness={awareness}
+            value={agentNote}
+            placeholder={agentNoteField.placeholder}
+            className="mt-1.5 w-full rounded-md border border-border bg-background px-2 py-1 text-xs"
+            rows={2}
+            disabled={documentReadOnly || readOnly || !canEdit || submitting || !synced}
+            onFocus={() => {
+              addContributor();
+              onFocus?.();
+            }}
+            onBlur={onBlur}
+          />
+        </div>
+      )}
 
       <Button
         onClick={handleSubmit}
