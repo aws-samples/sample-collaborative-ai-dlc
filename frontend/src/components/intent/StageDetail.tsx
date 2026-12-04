@@ -122,8 +122,11 @@ function gateNoun(gates: IntentGate[]): string {
   return nouns.size === 1 ? [...nouns][0] : 'decision';
 }
 
-/** One line about open gates, addressed to the reader only when they can decide. */
-export function openGateLine(gates: IntentGate[], canAnswer: boolean): string {
+/**
+ * "1 question waiting for you" — the one line a stage shows about its open
+ * gates; "… waiting for an answer" for a reader who cannot answer them.
+ */
+export function openGateLine(gates: IntentGate[], canAnswer = true): string {
   return `${plural(gates.length, gateNoun(gates))} waiting for ${canAnswer ? 'you' : 'an answer'}`;
 }
 
@@ -467,14 +470,10 @@ export function StageDetail({
             <MessageCircleQuestion aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
             {openGateLine(canAnswer ? answerableGates : openGates, canAnswer)}
           </p>
-          <Button asChild size="xs">
-            <Link
-              to={
-                nextGate.kind === 'validation'
-                  ? `${workPath}/review/${encodeURIComponent(nextGate.humanTaskId)}`
-                  : `${workPath}?gate=${encodeURIComponent(nextGate.humanTaskId)}`
-              }
-            >
+          <Button asChild size="xs" variant={canAnswer ? 'default' : 'outline'}>
+            {/* This stage's own gate: with two lanes waiting, the bare Work
+                page would open whichever question it selects first. */}
+            <Link to={`${workPath}/review/${encodeURIComponent(nextGate.humanTaskId)}`}>
               {canAnswer ? GATE_VERB[nextGate.kind] : 'View'}
             </Link>
           </Button>

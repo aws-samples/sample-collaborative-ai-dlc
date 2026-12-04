@@ -413,7 +413,7 @@ describe('overview question permissions', () => {
       const links = screen.getAllByRole('link', { name: new RegExp(`^${action}(?::|$)`) });
       expect(links).toHaveLength(2);
       for (const link of links) {
-        expect(link).toHaveAttribute('href', '/space/p1/intent/i1?gate=question-1');
+        expect(link).toHaveAttribute('href', '/space/p1/intent/i1/review/question-1');
       }
       if (action === 'View') {
         expect(screen.queryByRole('link', { name: 'Answer' })).not.toBeInTheDocument();
