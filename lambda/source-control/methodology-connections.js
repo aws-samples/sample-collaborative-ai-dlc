@@ -12,7 +12,16 @@
 // actions through that alias and through no other entry: other callers hold
 // the unqualified function, among them, until runtime grants are enforced,
 // the agent runtime.
+//
+// The intents service asks which connections a setting has before it starts a
+// native intent (methodologyConnectionStatus). That names no member and reads
+// stored state only, so it is served on the unqualified function.
 import { mapWithConcurrency } from '../shared/concurrency.js';
+import {
+  connectedRepositoryFields,
+  describeMethodologyConnections,
+} from '../shared/methodology-connections.js';
+import { parseCapturedNativeMethodology } from '../shared/native-methodology.js';
 import {
   ACTIVE,
   AUTH_TYPE_PROVIDER,
@@ -177,15 +186,62 @@ export const pruneMethodologyConnections = async (event, { ddb }) => {
   return { ok: true, removed: await pruneMethodologyBindings(ddb, projectId, kept) };
 };
 
+// The connections the space holds for the repositories of a methodology
+// setting, as they are stored: one entry per repository the setting names with
+// a provider, in the order of the setting. `setting` is a captured setting,
+// `{ id, settings }`. The intents service asks before it starts a native
+// intent, and refuses a start whose methodology has a repository without a
+// valid connection.
+//
+// Nothing is verified and no provider is contacted: this reads what a save of
+// the setting stored, and what an invalidation wrote since. It reports what
+// every member of the space sees of a connection, and nothing that only an
+// Owner sees. A setting without such a repository has none, and nothing is
+// read for it.
+export const methodologyConnectionStatus = async (event, { ddb }) => {
+  const { projectId, setting } = event;
+  if (!isText(projectId)) throw invalidRequest('projectId is required');
+  const captured = parseCapturedNativeMethodology(setting);
+  if (captured.invalid) throw invalidRequest('setting must be a captured methodology setting');
+  if (connectedRepositoryFields(captured.value).length === 0) return { ok: true, connections: [] };
+  const bindings = await listProjectBindings(ddb, projectId, {
+    purpose: METHODOLOGY,
+    consistent: true,
+  });
+  return {
+    ok: true,
+    connections: describeMethodologyConnections(captured.value, bindings, { privileged: false }),
+  };
+};
+
+const METHODOLOGY_STATUS_ACTION = 'methodology-status';
+
+// The answer to that question. It names no member and delegates no identity,
+// so it is served where the other internal actions are: on the unqualified
+// function, with IAM as the boundary.
+const serveMethodologyStatus = async (event, { clients, logger }) => {
+  try {
+    return await methodologyConnectionStatus(event, clients);
+  } catch (error) {
+    const code = loggableErrorCode(error, 'SOURCE_CONTROL_OPERATION_FAILED');
+    logger.error('methodology status failed', { code });
+    return { ok: false, code };
+  }
+};
+
 // The entry of the handler. Returns nothing for an invocation that is neither
-// through the alias nor one of the two actions: the handler goes on. Every
-// other invocation gets an answer here. The two actions are served through
-// the alias only, which nothing but the projects service may invoke, and the
-// alias serves nothing else: anything else is refused, before anything is
-// read or written. `logger` gets codes and the id of the space, never what a
-// provider said.
+// through the alias nor one of the actions of this module: the handler goes
+// on. Every other invocation gets an answer here. The two actions that make
+// and remove connections are served through the alias only, which nothing but
+// the projects service may invoke, and the alias serves nothing else: anything
+// else is refused, before anything is read or written. The status of the
+// connections is served without the alias, and so not through it. `logger`
+// gets codes and the id of the space, never what a provider said.
 export const serveMethodologyEntry = async (event, context, { clients, logger }) => {
   const throughAlias = isMethodologyAliasInvocation(context);
+  if (!throughAlias && event?.action === METHODOLOGY_STATUS_ACTION) {
+    return serveMethodologyStatus(event, { clients, logger });
+  }
   const known = METHODOLOGY_ACTIONS.includes(event?.action);
   if (!throughAlias && !known) return undefined;
   try {
