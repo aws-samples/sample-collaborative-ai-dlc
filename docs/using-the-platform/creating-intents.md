@@ -4,7 +4,10 @@ An **intent** is the unit of agent work: a title and a prompt, scoped to a space
 
 The **New Intent** wizard has three steps: **Intent definition**, **AI-DLC configuration**, and **Git (optional)**. Start with the business request; no workflow version, runtime, or Git settings are needed to save that draft. Once saved, teammates can edit the title, description, and plan with you live.
 
-The right activity panel is hidden throughout the wizard, including when you reopen a saved draft.
+The right panel stays hidden until you open a discussion. On a saved draft, use
+**Discuss** beside **Description** to open the intent's conversation, including
+existing messages from earlier sessions. The panel shows only the discussion
+during the wizard; closing it returns the form to its full width.
 
 ## Step 1: Intent definition
 
@@ -23,10 +26,13 @@ What you want built, in free-form text. This is the brief every stage receives, 
 - **Constraints** or technical decisions
 - **Scope** — what is in and what is out
 
-You can return to this step to refine the title and description with your teammates before starting.
+You can return to this step to refine the title and description with your teammates before starting. Click a previous step's circle or label in the wizard header to return directly to it; your inputs and selections are kept.
 
-**Cancel** on the first step returns to the space immediately and deletes the draft
-in the background if one has already been saved. If deletion fails, the draft remains available.
+**Cancel** on the first step returns to the space immediately. If you are a space owner
+and created the draft, it is deleted in the background, including when you reopen it
+in a later session. Drafts created by someone else, drafts whose creator cannot be
+determined, and drafts cancelled by members without deletion rights remain available.
+If background deletion fails, the draft also remains available.
 
 ### Import from tracker
 
@@ -142,6 +148,10 @@ Explicitly choose one of the CLIs available to you through your effective person
 ### AI-DLC version
 
 Shown when the platform offers selectable AI-DLC releases. Pick a release, or keep the default. The intent stays on the chosen version and is never migrated automatically. When the chosen release supports it, an **Autonomous construction** checkbox lets the remaining construction stages run without stopping for approval; the first construction stage, plan approvals, and failures still stop and ask.
+
+When editing a version, choosing a release without autonomy support or selecting
+**Platform default** saves gated construction instead. An existing autonomy choice is
+preserved when switching to another compatible release.
 
 ### Scope
 

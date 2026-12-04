@@ -23,6 +23,11 @@ const IntentActivityPanel = lazy(() =>
     default: m.IntentActivityPanel,
   })),
 );
+const DiscussionPanel = lazy(() =>
+  import('@/components/discussion/DiscussionPanel').then((m) => ({
+    default: m.DiscussionPanel,
+  })),
+);
 // Lazy: the v1 sprint bar (and its v1 services/hooks) only renders on sprint
 // routes; v2 pages must not pay for it in the shell chunk.
 const SprintPipelineBar = lazyWithPreload(() =>
@@ -32,7 +37,7 @@ const SprintPipelineBar = lazyWithPreload(() =>
 );
 import { StatusBar } from '@/components/layout/StatusBar';
 import { CommandPalette } from '@/components/layout/CommandPalette';
-import { DiscussionProvider } from '@/components/discussion/DiscussionProvider';
+import { DiscussionProvider, useDiscussions } from '@/components/discussion/DiscussionProvider';
 import { IntentProvider } from '@/contexts/IntentContext';
 import { useProjectSprintsCache, useProjectsCache } from '@/hooks/useProjectsCache';
 import { CreateProjectModal } from '@/components/CreateProjectModal';
@@ -148,6 +153,17 @@ const SIDEBAR_SIZING = {
   anchor: 'left',
 } as const;
 
+function DraftDiscussionPanel({ onClose }: { onClose: () => void }) {
+  const discussions = useDiscussions();
+  return (
+    <Suspense fallback={null}>
+      <div className="flex h-full w-full min-w-0 bg-sidebar">
+        <DiscussionPanel key={discussions?.activeDiscussion?.id} onClose={onClose} />
+      </div>
+    </Suspense>
+  );
+}
+
 export function AppShell() {
   const { sprintId, projectId, intentId } = useParams<{
     sprintId: string;
@@ -231,6 +247,7 @@ export function AppShell() {
       route: location.pathname,
     }),
   );
+  const [discussionOpen, setDiscussionOpen] = useState(false);
   const [desktopSidebarCollapsed, setDesktopSidebarCollapsed] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
@@ -272,7 +289,9 @@ export function AppShell() {
 
   const showSidebar = !sidebarCollapsed;
   const showActivity =
-    !creatingIntent && (inSprint || inIntent || onProjectPage) && activityPanelOpen;
+    (inSprint || inIntent || onProjectPage) &&
+    activityPanelOpen &&
+    (!creatingIntent || (inIntent && discussionOpen));
 
   const toggleSidebar = useCallback(() => {
     if (panelsInline) setDesktopSidebarCollapsed((prev) => !prev);
@@ -313,17 +332,16 @@ export function AppShell() {
   }, []);
   // Opening a discussion pops the activity panel (the thread renders there).
   const showActivityPanel = useCallback(() => {
-    if (creatingIntent) return;
-    if (!activityPanelOpen && !panelsInline) {
+    if (!showActivity && (creatingIntent || !panelsInline)) {
       const activeElement = document.activeElement;
       activityReturnFocusRef.current =
         activeElement instanceof HTMLElement && activeElement !== document.body
           ? activeElement
           : null;
-      shouldFocusActivityOverlayRef.current = true;
+      shouldFocusActivityOverlayRef.current = !panelsInline;
     }
     setActivityPanelOpen(true);
-  }, [activityPanelOpen, creatingIntent, panelsInline]);
+  }, [showActivity, creatingIntent, panelsInline]);
   const toggleActivity = useCallback(() => {
     if (panelsInline) writePersistedActivityPanelOpen(!activityPanelOpen);
     if (activityPanelOpen) closeActivityPanel();
@@ -335,7 +353,9 @@ export function AppShell() {
     const frame = window.requestAnimationFrame(() => {
       const overlay = activityOverlayRef.current;
       if (!overlay) return;
-      const closeButton = overlay.querySelector<HTMLElement>('[aria-label="Close activity panel"]');
+      const closeButton = overlay.querySelector<HTMLElement>(
+        '[aria-label="Close activity panel"], [aria-label="Close discussion"]',
+      );
       (closeButton ?? overlay).focus();
       shouldFocusActivityOverlayRef.current = false;
     });
@@ -369,7 +389,7 @@ export function AppShell() {
           IntentProvider is likewise always mounted (inert off intent routes)
           so the routed IntentView and the AppShell-hosted IntentActivityPanel
           share one fetch/realtime/output-buffer state. */}
-          <DiscussionProvider onDiscussionOpen={showActivityPanel}>
+          <DiscussionProvider onDiscussionOpen={showActivityPanel} onOpenChange={setDiscussionOpen}>
             <IntentProvider onAgentFocus={showActivityPanel}>
               <div className="flex h-screen flex-col bg-background">
                 <a
@@ -388,7 +408,7 @@ export function AppShell() {
                   onToggleActivity={creatingIntent ? undefined : toggleActivity}
                   onOpenCommand={() => setCommandOpen(true)}
                   sidebarCollapsed={sidebarCollapsed}
-                  activityPanelOpen={!creatingIntent && activityPanelOpen}
+                  activityPanelOpen={showActivity}
                 />
                 <SpacePermissionsNotice />
 
@@ -467,7 +487,9 @@ export function AppShell() {
                         onDoubleClick={activityPanel.resetWidth}
                         className={cn(RESIZE_HANDLE_CLASS, 'left-0')}
                       />
-                      {inIntent ? (
+                      {creatingIntent ? (
+                        <DraftDiscussionPanel onClose={closeActivityPanel} />
+                      ) : inIntent ? (
                         <Suspense fallback={null}>
                           <IntentActivityPanel onClose={closeActivityPanel} />
                         </Suspense>
@@ -513,7 +535,9 @@ export function AppShell() {
                       tabIndex={-1}
                       className="absolute inset-y-0 right-0 z-40 flex w-full max-w-md overflow-hidden bg-background shadow-2xl"
                     >
-                      {inIntent ? (
+                      {creatingIntent ? (
+                        <DraftDiscussionPanel onClose={closeActivityPanel} />
+                      ) : inIntent ? (
                         <Suspense fallback={null}>
                           <IntentActivityPanel onClose={closeActivityPanel} />
                         </Suspense>

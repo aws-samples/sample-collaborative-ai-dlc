@@ -55,7 +55,7 @@ const ENTITY_LABELS: Record<string, string> = {
   item: 'Item',
 };
 
-export function DiscussionPanel() {
+export function DiscussionPanel({ onClose }: { onClose?: () => void } = {}) {
   const ctx = useDiscussions();
   const { readOnly: accessReadOnly } = useSpacePermissions();
   // The discussion scope (sprint or intent) comes from the provider, derived
@@ -194,19 +194,30 @@ export function DiscussionPanel() {
 
   const title = discussion?.entityTitle || fallbackTitle || 'Discussion';
   const resolved = discussion?.status === 'resolved';
+  const closePanel = () => {
+    close();
+    onClose?.();
+  };
 
   return (
-    <div className="flex min-h-0 flex-1 w-full flex-col">
+    <div
+      className="flex min-h-0 flex-1 w-full flex-col"
+      onKeyDown={(event) => {
+        if (!onClose || event.key !== 'Escape' || event.defaultPrevented) return;
+        event.stopPropagation();
+        closePanel();
+      }}
+    >
       <div className="border-b px-3 py-2 space-y-1">
         <div className="flex items-center gap-2">
           <Button
             variant="ghost"
             size="icon"
             className="h-6 w-6 shrink-0"
-            onClick={close}
-            aria-label="Back to discussions"
+            onClick={closePanel}
+            aria-label={onClose ? 'Close discussion' : 'Back to discussions'}
           >
-            <ArrowLeft className="h-3 w-3" />
+            {onClose ? <X className="h-3 w-3" /> : <ArrowLeft className="h-3 w-3" />}
           </Button>
           {discussion && (
             <Badge variant="outline" className="text-2xs shrink-0">

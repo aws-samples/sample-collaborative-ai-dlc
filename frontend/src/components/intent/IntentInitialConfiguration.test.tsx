@@ -132,6 +132,53 @@ describe('AI-DLC wizard configuration', () => {
       constructionGateAutonomy: 'autonomous',
     });
   });
+  it.each(['candidate', 'Platform default'])(
+    'turns off autonomy when changing to %s without an available autonomy option',
+    async (version) => {
+      mocks.releases.mockResolvedValue({
+        releases: [release(), release('candidate', { constructionAutonomy: false })],
+      });
+      renderConfiguration({
+        intent: {
+          id: 'i1',
+          methodologyRelease: { releaseId: 'stable' },
+          constructionGateAutonomy: 'autonomous',
+        } as Intent,
+      });
+      const save = screen.getByRole('button', { name: 'Save version' });
+      await waitFor(() => expect(save).toBeEnabled());
+      expect(screen.getByRole('checkbox', { name: 'Autonomous construction' })).toBeChecked();
+      await userEvent.click(screen.getByLabelText('AI-DLC version'));
+      await userEvent.click(screen.getByRole('option', { name: version }));
+      expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+      await userEvent.click(save);
+      expect(mocks.configure.mock.calls[0][3]).toMatchObject({
+        methodologyReleaseId: version === 'candidate' ? 'candidate' : undefined,
+        constructionGateAutonomy: 'gated',
+      });
+      expect(mocks.configured).toHaveBeenCalledOnce();
+    },
+  );
+  it('preserves an existing autonomy grant when a contributor selects a compatible version', async () => {
+    mocks.role = 'contributor';
+    renderConfiguration({
+      intent: {
+        id: 'i1',
+        methodologyRelease: { releaseId: 'stable' },
+        constructionGateAutonomy: 'autonomous',
+      } as Intent,
+    });
+    const save = screen.getByRole('button', { name: 'Save version' });
+    await waitFor(() => expect(save).toBeEnabled());
+    await userEvent.click(screen.getByLabelText('AI-DLC version'));
+    await userEvent.click(screen.getByRole('option', { name: 'candidate' }));
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+    await userEvent.click(save);
+    expect(mocks.configure.mock.calls[0][3]).toMatchObject({
+      methodologyReleaseId: 'candidate',
+      constructionGateAutonomy: 'autonomous',
+    });
+  });
   it('does not silently unpin an existing version when selection is disabled', async () => {
     mocks.channels.mockResolvedValue({ pinningEnabled: false });
     renderConfiguration({

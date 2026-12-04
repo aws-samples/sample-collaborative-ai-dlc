@@ -1,18 +1,24 @@
 import { Check } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
-export function StepProgress({ step, steps }: { step: number; steps: readonly string[] }) {
+export function StepProgress({
+  step,
+  steps,
+  onStepClick,
+  disabled = false,
+}: {
+  step: number;
+  steps: readonly string[];
+  onStepClick?: (step: number) => void;
+  disabled?: boolean;
+}) {
   return (
     <ol aria-label="Steps" className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
       {steps.map((label, index) => {
         const n = index + 1;
         const state = step === n ? 'current' : step > n ? 'done' : 'todo';
-        return (
-          <li
-            key={label}
-            aria-current={state === 'current' ? 'step' : undefined}
-            className="flex items-center gap-2"
-          >
+        const content = (
+          <>
             <span
               aria-hidden="true"
               className={cn(
@@ -32,6 +38,26 @@ export function StepProgress({ step, steps }: { step: number; steps: readonly st
             >
               {label}
             </span>
+          </>
+        );
+        return (
+          <li
+            key={label}
+            aria-current={state === 'current' ? 'step' : undefined}
+            className="flex items-center gap-2"
+          >
+            {state === 'done' && onStepClick ? (
+              <button
+                type="button"
+                disabled={disabled}
+                onClick={() => onStepClick(n)}
+                className="flex items-center gap-2 rounded-md text-left no-underline transition-colors enabled:cursor-pointer enabled:hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:opacity-50"
+              >
+                {content}
+              </button>
+            ) : (
+              <span className="flex items-center gap-2">{content}</span>
+            )}
             {index < steps.length - 1 && (
               <span
                 aria-hidden="true"

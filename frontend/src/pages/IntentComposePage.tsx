@@ -20,12 +20,12 @@ import { uploadAttachment } from '@/services/attachment-upload';
 import {
   attachmentType,
   MAX_ATTACHMENTS,
-  MAX_ATTACHMENT_BYTES,
   MAX_ATTACHMENT_TOTAL_BYTES,
+  validateAttachmentFile,
 } from '@/lib/attachment-policy';
 import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
-import { trackersService, type TrackerIssue } from '@/services/trackers';
-import { buildSprintDescription } from '@/lib/buildSprintDescription';
+import type { TrackerIssue } from '@/services/trackers';
+import { importTrackerIssue } from '@/services/trackerIssueImport';
 import { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate, useLocation } from 'react-router';
 import { useAuth } from '@/contexts/AuthContext';
@@ -35,6 +35,7 @@ import { useCollaborativeIntentDraft } from '@/hooks/useCollaborativeIntentDraft
 import { intentsService, type Intent, type IntentAttachment } from '@/services/intents';
 import { agentsService, type AgentCapabilities } from '@/services/agents';
 import type { AgentCli, TrackerBinding } from '@/services/projects';
+import { DiscussButton } from '@/components/discussion/DiscussButton';
 import { useDiscussions } from '@/components/discussion/DiscussionProvider';
 import { CollaborativeTextarea } from '@/components/CollaborativeTextarea';
 import { AidlcSettingsPanel } from '@/components/AidlcSettingsPanel';
@@ -71,7 +72,7 @@ function IntentComposePageContent() {
   const setAssistAgentCli = useDiscussions()?.setAssistAgentCli;
   const userName = user?.displayName || user?.email || '';
   const { project, loading: projectLoading } = useProjectCache(projectId ?? null);
-  const { readOnly: spaceReadOnly } = useSpacePermissions();
+  const { readOnly: spaceReadOnly, role } = useSpacePermissions();
   const [advancing, setAdvancing] = useState(false);
   const [changingSource, setChangingSource] = useState(false);
   const readOnly = spaceReadOnly || advancing || changingSource;
@@ -157,15 +158,9 @@ function IntentComposePageContent() {
     setChangingSource(true);
     setError(null);
     try {
-      const [fullIssue, comments] = await Promise.all([
-        binding.provider === 'azure-boards' || binding.provider === 'jira-cloud'
-          ? trackersService.getIssue(projectId, binding.id, issue.resourceId)
-          : Promise.resolve(issue),
-        trackersService.listComments(projectId, binding.id, issue.resourceId).catch(() => []),
-      ]);
+      const { issue: fullIssue, prompt } = await importTrackerIssue(projectId, binding, issue);
       await draft.flushDraft();
       const { draftRevision } = await intentsService.draftEditState(projectId, intentId);
-      const prompt = buildSprintDescription(fullIssue, comments);
       const updated = await intentsService.update(projectId, intentId, {
         ifDraftRevision: draftRevision,
         title: fullIssue.title,
@@ -276,13 +271,22 @@ function IntentComposePageContent() {
 
   // Configuration is shared, including version changes made by another member.
   // Refresh after a lost response or when returning to this browser tab.
+  const loadedIntentId = intent?.id;
+  const intentDraftRevision = intent?.draftRevision ?? 0;
   useEffect(() => {
-    if (!projectId || !intentId) return;
+    if (!projectId || !intentId || !loadedIntentId) return;
     let cancelled = false;
     const refresh = () => {
       void intentsService
-        .get(projectId, intentId)
-        .then(({ intent: latest }) => {
+        .draftEditState(projectId, intentId)
+        .then(async (state) => {
+          if (cancelled) return;
+          if (state.status === 'DRAFT' && state.draftRevision <= intentDraftRevision) return;
+          if (state.status !== 'DRAFT') {
+            void navigate(`/space/${projectId}/intent/${intentId}`, { replace: true });
+            return;
+          }
+          const { intent: latest } = await intentsService.get(projectId, intentId);
           if (cancelled) return;
           if (latest.status !== 'DRAFT') {
             void navigate(`/space/${projectId}/intent/${intentId}`, {
@@ -291,7 +295,7 @@ function IntentComposePageContent() {
             return;
           }
           setIntent((current) =>
-            (latest.draftRevision ?? 0) >= (current?.draftRevision ?? 0) ? latest : current,
+            (latest.draftRevision ?? 0) > (current?.draftRevision ?? 0) ? latest : current,
           );
           if (configurationPending && !latest.configurationPending) {
             setGitSelection({
@@ -309,24 +313,29 @@ function IntentComposePageContent() {
       window.clearInterval(timer);
       window.removeEventListener('focus', refresh);
     };
-  }, [projectId, intentId, configurationPending, navigate]);
+  }, [projectId, intentId, loadedIntentId, intentDraftRevision, configurationPending, navigate]);
 
   // Attachments intentionally stay out of the Yjs document. Periodic REST
   // refresh makes the durable set converge for collaborators even if a
   // websocket reload hint is missed while a browser is reconnecting.
   useEffect(() => {
-    if (!projectId || !intentId || !intent) return;
+    if (!projectId || !intentId || !loadedIntentId) return;
+    let cancelled = false;
     const refresh = () =>
       intentsService
         .attachments(projectId, intentId)
         .then((result) => {
+          if (cancelled) return;
           setAttachments(result.attachments);
           setAttachmentRevision(result.attachmentRevision);
         })
         .catch(() => {});
     const timer = window.setInterval(refresh, 15_000);
-    return () => window.clearInterval(timer);
-  }, [projectId, intentId, intent]);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [projectId, intentId, loadedIntentId]);
 
   const uploadFile = (upload: { url: string; fields: Record<string, string> }, file: File) =>
     uploadAttachment(upload, file, new AbortController().signal, setUploadProgress).catch(
@@ -342,11 +351,10 @@ function IntentComposePageContent() {
       setAttachmentError('Attach up to 50 files.');
       return;
     }
-    const invalid = selected.find(
-      (file) => !attachmentType(file) || file.size < 1 || file.size > MAX_ATTACHMENT_BYTES,
-    );
-    if (invalid) {
-      setAttachmentError(`${invalid.name} is unsupported or larger than 5 MB.`);
+    try {
+      selected.forEach(validateAttachmentFile);
+    } catch (cause) {
+      setAttachmentError(cause instanceof Error ? cause.message : 'Could not attach files');
       return;
     }
     if (
@@ -568,7 +576,11 @@ function IntentComposePageContent() {
           }
         />
 
-        <IntentWizardProgress step={wizardStep} />
+        <IntentWizardProgress
+          step={wizardStep}
+          onStepClick={setWizardStep}
+          disabled={starting || advancing}
+        />
 
         {intent?.methodologyReleaseTest && (
           <p role="status" className="rounded-md border bg-muted p-3 text-sm">
@@ -656,6 +668,7 @@ function IntentComposePageContent() {
             <div>
               <div className="flex items-center gap-2">
                 <Label htmlFor="draft-prompt">Description</Label>
+                <DiscussButton entityType="intent" entityTitle={displayedTitle || 'Intent'} />
                 {changingSource && (
                   <span
                     role="status"
@@ -912,7 +925,13 @@ function IntentComposePageContent() {
             validationStartBlocked={validationStartBlocked}
             languageRejected={Boolean(draft.conversationLanguageRejection)}
             onCancel={() => {
-              if (!spaceReadOnly) {
+              if (
+                displayedIntent?.status === 'DRAFT' &&
+                user?.userId &&
+                displayedIntent.draftCreatorId === user.userId &&
+                role === 'owner' &&
+                !spaceReadOnly
+              ) {
                 // Leave immediately; listWrite refreshes the space when deletion finishes.
                 void intentsService.delete(projectId!, intentId!).catch(() => {});
               }

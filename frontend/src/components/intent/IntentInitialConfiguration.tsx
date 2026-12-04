@@ -98,10 +98,10 @@ export function IntentInitialConfiguration({
       cancelled = true;
     };
   }, [requestedReleaseId, testReleaseMode, editing, currentReleaseId]);
-  const offersAutonomy =
-    role === 'owner' &&
+  const supportsAutonomy =
     engine === 'platform' &&
     releases.find((release) => release.releaseId === selected)?.constructionAutonomy;
+  const offersAutonomy = role === 'owner' && supportsAutonomy;
   const save = async () => {
     if (
       editing &&
@@ -128,7 +128,7 @@ export function IntentInitialConfiguration({
                   : undefined,
               methodologyReleaseTest: testReleaseMode || undefined,
               constructionGateAutonomy:
-                (offersAutonomy || editing) && autonomous
+                supportsAutonomy && (role === 'owner' || editing) && autonomous
                   ? ('autonomous' as const)
                   : ('gated' as const),
             };

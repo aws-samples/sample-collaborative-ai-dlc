@@ -431,9 +431,9 @@ const buildConfiguredExecutionMeta = ({
   intentId,
   status = 'CREATED',
   // What runs the intent (shared/native-execution.js). null is the platform's
-  // stage engine; 'native' is AI-DLC itself. Written at create and never
-  // updated: the store's update takes no `engine`. Omitted from the row when
-  // unset, so a platform intent keeps exactly the attributes it always had.
+  // stage engine; 'native' is AI-DLC itself. Selected at create or during
+  // initial draft configuration, then locked by the intents API. Omitted from
+  // the row when unset, so a platform intent keeps its existing attributes.
   engine = null,
   workflowId,
   workflowVersion,
