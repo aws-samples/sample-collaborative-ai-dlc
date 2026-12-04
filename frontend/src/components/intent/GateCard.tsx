@@ -73,6 +73,8 @@ export function GateCard({ gate, projectId, intentId, userName, onAnswer }: Gate
   // answer — injected into the resumed agent conversation right after it, so
   // the human can redirect the agent's direction while answering.
   const [steering, setSteering] = useState('');
+  const [overrideDraft, setOverrideDraft] = useState({ humanTaskId: gate.humanTaskId, reason: '' });
+  const overrideReason = overrideDraft.humanTaskId === gate.humanTaskId ? overrideDraft.reason : '';
   // Free-text feedback for engine gates offering 'request-changes' (skeleton /
   // batch revision loops): sent as { decision, feedback } so the engine
   // re-runs the increment with it and re-asks.
@@ -245,6 +247,7 @@ export function GateCard({ gate, projectId, intentId, userName, onAnswer }: Gate
       ? gate.options.filter((o): o is string => typeof o === 'string')
       : [];
     const offersRevision = options.some((o) => /^request-changes/i.test(o));
+    const offersOverride = options.includes('override-and-approve');
     const prompt =
       walkingSkeletonBranch?.branch && gate.prompt
         ? gate.prompt.replace(` (branch ${walkingSkeletonBranch.branch})`, '')
@@ -286,11 +289,32 @@ export function GateCard({ gate, projectId, intentId, userName, onAnswer }: Gate
               />
             </div>
           )}
+          {offersOverride && (
+            <div className="space-y-1">
+              <Label htmlFor={`gate-override-${gate.humanTaskId}`}>
+                Override reason (required)
+              </Label>
+              <Textarea
+                id={`gate-override-${gate.humanTaskId}`}
+                value={overrideReason}
+                onChange={(event) =>
+                  setOverrideDraft({ humanTaskId: gate.humanTaskId, reason: event.target.value })
+                }
+                disabled={spaceReadOnly || role !== 'owner'}
+                maxLength={300}
+                placeholder="Why is it appropriate to accept this finding?"
+                rows={2}
+              />
+            </div>
+          )}
           <div className="flex flex-wrap gap-2">
             {options.length > 0 ? (
               options.map((opt) => (
                 <Button
-                  disabled={optionDisabled(opt)}
+                  disabled={
+                    optionDisabled(opt) ||
+                    (opt === 'override-and-approve' && !overrideReason.trim())
+                  }
                   key={opt}
                   size="sm"
                   variant={engineGateStatusFor(opt) === 'rejected' ? 'outline' : 'default'}
@@ -298,6 +322,9 @@ export function GateCard({ gate, projectId, intentId, userName, onAnswer }: Gate
                     onAnswer(gate, {
                       answer: {
                         decision: opt,
+                        ...(opt === 'override-and-approve'
+                          ? { reason: overrideReason.trim() }
+                          : {}),
                         ...(/^request-changes/i.test(opt) && getFeedback().trim()
                           ? { feedback: getFeedback().trim() }
                           : {}),
