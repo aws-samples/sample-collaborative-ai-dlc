@@ -845,7 +845,7 @@ describe('workspace checkout (mocked git runner)', () => {
     const cmds = [];
     const runner = async (command, args) => {
       cmds.push(args.join(' '));
-      if (args.join(' ') === 'checkout --end-of-options aidlc/i1--s0-unit-a') return { code: 1 };
+      if (args.join(' ') === 'checkout --end-of-options aidlc/i1--s0-unit-a --') return { code: 1 };
       if (args.join(' ') === 'checkout -b aidlc/i1--s0-unit-a origin/aidlc/i1') return { code: 1 };
       if (args.join(' ') === 'checkout -b aidlc/i1--s0-unit-a --end-of-options aidlc/i1')
         return { code: 0 };
