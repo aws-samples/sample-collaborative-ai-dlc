@@ -196,6 +196,18 @@ variable "instances_compute_enabled" {
   default     = false
 }
 
+variable "tool_releases_enabled" {
+  description = "Let platform administrators give tool families a release feed, so new minor and patch releases are drafted and built automatically"
+  type        = bool
+  default     = false
+}
+
+variable "tool_releases_schedule" {
+  description = "How often release feeds are read, as an EventBridge schedule expression"
+  type        = string
+  default     = "rate(1 hour)"
+}
+
 variable "core_image_uri_amd64" {
   description = "ECR repository URI of the amd64 core image (required for x86_64 environments)"
   type        = string
