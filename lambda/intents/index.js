@@ -4216,7 +4216,7 @@ const nativeDraftRefusal = async (meta, response) => {
 const resolveNativeStartAgent = async ({ startData, meta, projectId, sub, response }) => {
   const unsupported = nativeUnsupportedInputError(startData);
   if (unsupported) return { refused: response(400, unsupported) };
-  const agentCli = typeof startData.agentCli === 'string' ? startData.agentCli.trim() : '';
+  const agentCli = typeof startData?.agentCli === 'string' ? startData.agentCli.trim() : '';
   if (!agentCli) return { refused: response(400, START_AGENT_CLI_REQUIRED) };
   if (!NATIVE_AGENT_CLIS.includes(agentCli)) {
     return {

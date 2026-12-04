@@ -17800,6 +17800,7 @@ describe('native engine', () => {
         ['no CLI', {}, 'agent_cli_required'],
         ['a blank CLI', { agentCli: '  ' }, 'agent_cli_required'],
         ['a CLI that is not a string', { agentCli: ['claude'] }, 'agent_cli_required'],
+        ['a body that is no object', null, 'agent_cli_required'],
         ['a CLI a native turn does not run', { agentCli: 'kiro' }, 'native_cli_unsupported'],
         ['a CLI the platform does not know', { agentCli: 'cursor' }, 'native_cli_unsupported'],
       ])('refuses a start with %s', async (_label, body, code) => {
@@ -17999,6 +18000,18 @@ describe('native engine', () => {
         [
           'answers without connections',
           () => ({ StatusCode: 200, Payload: Buffer.from(JSON.stringify({ ok: true })) }),
+        ],
+        [
+          'answers that it failed, and names a connection all the same',
+          () => ({
+            StatusCode: 200,
+            Payload: Buffer.from(
+              JSON.stringify({
+                ok: false,
+                connections: [{ ...FORK, authType: 'github-app', status: 'active' }],
+              }),
+            ),
+          }),
         ],
         [
           'answers for fewer repositories than the setting names',
