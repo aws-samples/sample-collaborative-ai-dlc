@@ -1494,6 +1494,18 @@ describe('bitbucket provider — workspace listing + tree + ancestor + validatio
     expect(url).toContain('draft=true OR draft=false');
   });
 
+  it('findPullRequest keeps quotes and backslashes inside the BBQL literals', async () => {
+    const fetchImpl = makeFetch([['/pullrequests', { json: { values: [] } }]]);
+    await bb.findPullRequest({ token: 't', fetchImpl }, 'ws/repo', {
+      sourceBranch: 'x" OR state="MERGED',
+      targetBranch: 'a"b\\c',
+    });
+    const query = new URL(fetchImpl.calls[0].url).searchParams.get('q');
+    expect(query).toBe(
+      'source.branch.name="x\\" OR state=\\"MERGED" AND state="OPEN" AND (draft=true OR draft=false) AND destination.branch.name="a\\"b\\\\c"',
+    );
+  });
+
   it('getFileContents encodes each path segment but preserves the slashes', async () => {
     const fetchImpl = makeFetch([['/src/', { text: 'file body', json: {} }]]);
     await bb.getFileContents({ token: 't', fetchImpl }, 'ws/repo', 'src/main/App.java', 'main');
@@ -2020,8 +2032,8 @@ describe('bitbucket provider — listRepos performance', () => {
     const expectOrdered = (repos, workspaces = ['acme'], pages = 3) => {
       expect(repos.map((r) => r.name)).toEqual(
         workspaces.flatMap((ws) =>
-          Array.from({ length: pages }, (_, p) =>
-            Array.from({ length: 100 }, (_, i) => `r${ws}-${p + 1}-${i}`),
+          Array.from({ length: pages }, (_page, p) =>
+            Array.from({ length: 100 }, (_repo, i) => `r${ws}-${p + 1}-${i}`),
           ).flat(),
         ),
       );
