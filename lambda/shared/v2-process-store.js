@@ -284,6 +284,53 @@ const isPlainObject = (value) =>
 const hasOnlyKeys = (value, keys) =>
   isPlainObject(value) && Object.keys(value).every((key) => keys.includes(key));
 
+// The first launch of an intent (DRAFT to CREATED) and the rollback of that
+// launch: the only writes that capture a setting of the platform or the space
+// onto the row.
+const isFirstLaunchOrItsRollback = (status, fromStatus) =>
+  (status === 'CREATED' && fromStatus === 'DRAFT') ||
+  (status === 'DRAFT' && fromStatus === 'CREATED');
+
+// The methodology a native intent is started with, as the row holds it:
+// `{ id, settings }` with `settings: null` for the default of the methodology,
+// or null for none. Shape only; the rules are parseCapturedNativeMethodology
+// (native-methodology.js).
+const NATIVE_METHODOLOGY_KEYS = ['id', 'settings'];
+const isCapturedMethodologyShape = (value) =>
+  value === null ||
+  (hasOnlyKeys(value, NATIVE_METHODOLOGY_KEYS) &&
+    typeof value.id === 'string' &&
+    value.id !== '' &&
+    (value.settings === null || isPlainObject(value.settings)));
+
+// The part of an execution update that writes `nativeMethodology`, added to
+// the clauses of that update: SET for a value, and REMOVE for null, so that a
+// row without the field is a draft that follows its space. Throws for a write
+// that is not the first launch or its rollback, and for a value of another
+// shape, before anything is sent.
+const writeCapturedMethodology = (
+  { nativeMethodology, status, fromStatus },
+  { sets, values, removes },
+) => {
+  if (
+    !isFirstLaunchOrItsRollback(status, fromStatus) ||
+    !isCapturedMethodologyShape(nativeMethodology)
+  ) {
+    throw new Error(
+      'The methodology of a native intent can only be captured during the first conditional launch',
+    );
+  }
+  if (nativeMethodology === null) {
+    removes.push('nativeMethodology');
+    return;
+  }
+  sets.push('nativeMethodology = :nativeMethodology');
+  values[':nativeMethodology'] = {
+    id: nativeMethodology.id,
+    settings: nativeMethodology.settings,
+  };
+};
+
 const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
   if (!client) throw new Error('createProcessStore requires a DynamoDB DocumentClient');
   const ddb = rejectPhantomExecutionWrites(retryTransactionConflicts(client));
@@ -794,6 +841,11 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     agentCli,
     credentialBinding,
     agentSandbox,
+    // The methodology a native intent is started with, `{ id, settings }`
+    // (shared/native-methodology.js, which owns the rules; the store validates
+    // shape). Captured with the sandbox policy, under the same lifecycle rule.
+    // null REMOVEs it.
+    nativeMethodology,
     mcpServersByTier,
     constructionAutonomyMode,
     constructionGateAutonomy,
@@ -961,10 +1013,7 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     }
     if (agentSandbox !== undefined) {
       if (
-        !(
-          (status === 'CREATED' && fromStatus === 'DRAFT') ||
-          (status === 'DRAFT' && fromStatus === 'CREATED')
-        ) ||
+        !isFirstLaunchOrItsRollback(status, fromStatus) ||
         (agentSandbox !== null &&
           (typeof agentSandbox !== 'object' || typeof agentSandbox.enabled !== 'boolean'))
       ) {
@@ -974,6 +1023,12 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
       }
       sets.push('agentSandbox = :sandbox');
       values[':sandbox'] = agentSandbox;
+    }
+    if (nativeMethodology !== undefined) {
+      writeCapturedMethodology(
+        { nativeMethodology, status, fromStatus },
+        { sets, values, removes },
+      );
     }
     if (mcpServersByTier !== undefined) {
       if (status !== 'CREATED' || !fromStatus) {
