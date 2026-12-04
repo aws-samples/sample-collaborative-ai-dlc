@@ -27,9 +27,18 @@ const protectedTypes = new Set([
   'aws_dynamodb_table',
 ]);
 
-// Set by an operator who has decided to remove protected resources. It lifts
-// the refusal for the whole plan, so every resource it covers is listed.
+// Set by an operator who has decided to remove protected resources: the
+// comma-separated addresses of the resources this plan may destroy. Naming them
+// binds the decision to what the operator read, so a later plan that destroys
+// one more resource is refused again. An address with a comma in an instance
+// key cannot be named and stays refused.
 const OVERRIDE = 'AIDLC_ALLOW_DESTROY';
+const named = new Set(
+  (process.env[OVERRIDE] || '')
+    .split(',')
+    .map((address) => address.trim())
+    .filter(Boolean),
+);
 
 const expectedRetirement = (change) => {
   if (change.type !== 'aws_dynamodb_table') return false;
@@ -111,18 +120,20 @@ for (const change of expected) {
   console.log(`Allowed retired v1 resource removal: ${change.address}`);
 }
 if (rejected.length) {
-  const allowed = process.env[OVERRIDE] === '1';
+  const allowed = rejected.every((change) => named.has(change.address));
   const log = allowed ? console.log : console.error;
   log(
     allowed
-      ? `${OVERRIDE}=1 is set: these protected persistent resources will be destroyed:`
+      ? `${OVERRIDE} names these protected persistent resources; they will be destroyed:`
       : 'Refusing Terraform plan: protected persistent resources would be destroyed:',
   );
   for (const change of rejected) {
-    log(`  - ${change.address} (${change.change.actions.join(', ')})`);
+    const unnamed = named.size && !named.has(change.address) ? `, not named in ${OVERRIDE}` : '';
+    log(`  - ${change.address} (${change.change.actions.join(', ')}${unnamed})`);
   }
   if (!allowed) {
-    console.error(`To destroy them on purpose, set ${OVERRIDE}=1 for this run.`);
+    const addresses = [...new Set(rejected.map((change) => change.address))].join(',');
+    console.error(`To destroy them on purpose, set ${OVERRIDE}='${addresses}' for this run.`);
     process.exit(1);
   }
 }

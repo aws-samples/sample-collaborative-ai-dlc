@@ -1004,15 +1004,22 @@ deploy_v1() {
         protectedTypes.has(item.type) &&
         !(item.type === "aws_dynamodb_table" && /agent[_-]?pool/i.test(item.address))
       );
+      const named = new Set(
+        (process.env.AIDLC_ALLOW_DESTROY || "").split(",").map((address) => address.trim()).filter(Boolean)
+      );
       if (rejected.length) {
-        const allowed = process.env.AIDLC_ALLOW_DESTROY === "1";
+        const allowed = rejected.every((item) => named.has(item.address));
         const log = allowed ? console.log : console.error;
         log(allowed
-          ? "AIDLC_ALLOW_DESTROY=1 is set: these protected persistent resources will be destroyed:"
+          ? "AIDLC_ALLOW_DESTROY names these protected persistent resources; they will be destroyed:"
           : "Refusing Terraform plan: protected persistent resources would be destroyed:");
-        for (const item of rejected) log(`  - ${item.address} (${item.change.actions.join(", ")})`);
+        for (const item of rejected) {
+          const unnamed = named.size && !named.has(item.address) ? ", not named in AIDLC_ALLOW_DESTROY" : "";
+          log(`  - ${item.address} (${item.change.actions.join(", ")}${unnamed})`);
+        }
         if (!allowed) {
-          console.error("To destroy them on purpose, set AIDLC_ALLOW_DESTROY=1 for this run.");
+          const addresses = [...new Set(rejected.map((item) => item.address))].join(",");
+          console.error(`To destroy them on purpose, set AIDLC_ALLOW_DESTROY=\x27${addresses}\x27 for this run.`);
           process.exit(1);
         }
       }
