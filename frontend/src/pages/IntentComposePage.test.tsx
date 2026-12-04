@@ -124,6 +124,7 @@ vi.mock('@/hooks/useCollaborativeIntentDraft', () => ({
   }),
 }));
 
+import { ApiError } from '@/services/api';
 import IntentComposePage from './IntentComposePage';
 
 const baseProject = (over: Record<string, unknown> = {}) => ({
@@ -435,6 +436,56 @@ describe('IntentComposePage', () => {
       expect(await screen.findByText('Failed to upload diagram.svg')).toBeInTheDocument();
       expect(deleteAttachment).toHaveBeenCalledTimes(1);
       expect(deleteAttachment).toHaveBeenCalledWith('p1', 'i1', 'a0', expect.any(Number));
+    } finally {
+      open.mockRestore();
+      status.mockRestore();
+      send.mockRestore();
+    }
+  });
+
+  it('releases five failed uploads one at a time and says when one could not be released', async () => {
+    const files = Array.from({ length: 5 }, (_, index) => new File(['x'], `${index}.md`));
+    const uploads = files.map((_, index) => ({
+      attachmentId: `a${index}`,
+      url: `https://uploads.example.com/${index}`,
+      fields: { key: `staging/${index}` },
+    }));
+    attachmentUploadUrls.mockResolvedValue({ uploads });
+    let inFlight = 0;
+    let maxInFlight = 0;
+    deleteAttachment.mockImplementation(async (_p: string, _i: string, attachmentId: string) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      inFlight -= 1;
+      if (attachmentId === 'a3') throw new ApiError(500, 'Internal server error');
+      if (attachmentId === 'a4') throw new ApiError(404, 'Attachment not found');
+    });
+    const open = vi.spyOn(XMLHttpRequest.prototype, 'open').mockImplementation(() => {});
+    const status = vi.spyOn(XMLHttpRequest.prototype, 'status', 'get').mockReturnValue(403);
+    const send = vi.spyOn(XMLHttpRequest.prototype, 'send').mockImplementation(function (
+      this: XMLHttpRequest,
+    ) {
+      this.dispatchEvent(new ProgressEvent('load'));
+    });
+    try {
+      const user = userEvent.setup();
+      renderPage();
+      await user.upload(await screen.findByTestId('attachment-picker'), files);
+
+      expect(
+        await screen.findByText(
+          'Failed to upload 0.md. Start may be refused for up to 5 minutes while the failed upload expires.',
+        ),
+      ).toBeInTheDocument();
+      expect(deleteAttachment.mock.calls.map((call) => call[2])).toEqual([
+        'a0',
+        'a1',
+        'a2',
+        'a3',
+        'a4',
+      ]);
+      expect(maxInFlight).toBe(1);
     } finally {
       open.mockRestore();
       status.mockRestore();

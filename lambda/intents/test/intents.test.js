@@ -1036,6 +1036,36 @@ describe('POST /projects/{id}/intents/{intentId}/attachments/upload', () => {
     expect(procStore.get(keyOf(`EXEC#${intentId}`, 'META')).pendingAttachmentUploads).toEqual([]);
     expect((await start()).statusCode).toBe(202);
   });
+
+  it('releases five failed uploads in turn, then Start succeeds', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const { id: intentId } = JSON.parse((await createIntent(sub, projectId)).body);
+    const reserved = await upload(sub, projectId, intentId, documents([1, 2, 3, 4, 5]));
+    const { uploads } = JSON.parse(reserved.body);
+    expect(uploads).toHaveLength(5);
+
+    // The compose page releases them one at a time, as here.
+    for (const { attachmentId } of uploads) {
+      const released = await handler({
+        httpMethod: 'DELETE',
+        path: `/projects/${projectId}/intents/${intentId}/attachments/${attachmentId}`,
+        pathParameters: { projectId, intentId },
+        queryStringParameters: { attachmentRevision: '0' },
+        ...claims(sub),
+      });
+      expect(released.statusCode).toBe(200);
+    }
+    expect(procStore.get(keyOf(`EXEC#${intentId}`, 'META')).pendingAttachmentUploads).toEqual([]);
+    const started = await handler({
+      httpMethod: 'POST',
+      path: `/projects/${projectId}/intents/${intentId}/start`,
+      pathParameters: { projectId, intentId },
+      body: JSON.stringify({ agentCli: 'kiro' }),
+      ...claims(sub),
+    });
+    expect(started.statusCode).toBe(202);
+  });
 });
 
 describe('S3 attachment ingestion', () => {
