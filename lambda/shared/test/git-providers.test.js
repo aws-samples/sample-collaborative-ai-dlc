@@ -618,6 +618,36 @@ describe('github provider — repo browse + PR + comments', () => {
     ).toBe('conflict');
   });
 
+  it('getTree encodes branch path segments but preserves slashes', async () => {
+    const fetchImpl = makeFetch([['/git/trees/', { json: { tree: [] } }]]);
+    await gh.getTree({ token: 't', fetchImpl }, 'o/r', 'feature/#42+&');
+    expect(fetchImpl.calls[0].url).toContain('/git/trees/feature/%2342%2B%26?recursive=1');
+  });
+
+  it('getTree keeps a non-string branch in the URL instead of throwing', async () => {
+    const fetchImpl = makeFetch([['/git/trees/', { json: { tree: [] } }]]);
+    await gh.getTree({ token: 't', fetchImpl }, 'o/r', null);
+    expect(fetchImpl.calls[0].url).toContain('/git/trees/null?recursive=1');
+  });
+
+  it('getFileContents encodes the ref query parameter', async () => {
+    const fetchImpl = makeFetch([
+      [
+        '/contents/',
+        {
+          json: {
+            path: 'docs/a.txt',
+            sha: 's',
+            size: 1,
+            content: Buffer.from('x').toString('base64'),
+          },
+        },
+      ],
+    ]);
+    await gh.getFileContents({ token: 't', fetchImpl }, 'o/r', 'docs/a.txt', 'feature/#42+&');
+    expect(fetchImpl.calls[0].url).toContain('?ref=feature%2F%2342%2B%26');
+  });
+
   it('listBranchesPage reads one page per call, so branch 101 is on page 2', async () => {
     const branch = (n) => ({ name: `b${n}` });
     const fetchImpl = makeFetch([
