@@ -439,6 +439,7 @@ export default function IntentView() {
   // One stall rule for every surface (statusModel): a CREATED hand-off nobody
   // picked up gets "Restart workflow"; a stalled RUNNING run cannot be restarted
   // or cancelled until the engine parks or fails it, so the page offers nothing.
+  // A native intent is the exception for Cancel, which stops its running agent.
   const derived = deriveIntentStatus(intent, { lastActivityAt, gates });
   // The only runs this page puts a recovery line above the work for: a failed
   // one and a hand-off that never started.
