@@ -46,11 +46,11 @@ interface Props {
   scope: CollabScope;
   userName: string;
   /**
-   * A shared note sent with the answer. When given, it is edited with the
-   * answer and saved in its draft.
+   * A shared note to the agent sent with the answer. When given, it is edited
+   * with the answer and saved in its draft.
    */
   agentNoteField?: { label: string; placeholder: string };
-  onAnswer: (structuredAnswer: StructuredAnswer, note: string) => Promise<void>;
+  onAnswer: (structuredAnswer: StructuredAnswer, agentNote: string) => Promise<void>;
   onAutoSave?: (draftAnswer: DraftAnswer) => Promise<void>;
   onFocus?: () => void;
   onBlur?: () => void;

@@ -8,7 +8,7 @@ import type { DraftAnswer, Question, StructuredAnswer } from '@/services/questio
 interface EditorProps {
   question: Question;
   agentNoteField?: { label: string; placeholder: string };
-  onAnswer: (answer: StructuredAnswer, note: string) => Promise<void>;
+  onAnswer: (answer: StructuredAnswer, agentNote: string) => Promise<void>;
   onAutoSave?: (draft: DraftAnswer) => Promise<void>;
 }
 const editor = vi.hoisted(() => ({ props: null as EditorProps | null }));

@@ -338,10 +338,10 @@ export function GateCard({ gate, projectId, intentId, userName, onAnswer }: Gate
           placeholder:
             "Redirect the agent if it is heading the wrong way — e.g. 'Stop building the REST layer; integrate with the existing event bus instead.' Sent with your answer and overrides the agent's current plan.",
         }}
-        onAnswer={(structuredAnswer, note) =>
+        onAnswer={(structuredAnswer, agentNote) =>
           onAnswer(gate, {
             answer: structuredAnswer,
-            ...(note ? { steering: note } : {}),
+            ...(agentNote ? { steering: agentNote } : {}),
           })
         }
         onAutoSave={async (draft) => {
