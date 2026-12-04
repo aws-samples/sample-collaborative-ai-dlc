@@ -130,6 +130,9 @@ jobs:
       - name: Managed environments IAM and configuration tests (mock providers)
         run: terraform test -filter=tests/managed-environments.tftest.hcl
 
+      - name: S3 bucket access logging and lifecycle tests (mock providers)
+        run: terraform test -filter=tests/s3-buckets.tftest.hcl
+
       - name: Networking flow logs tests (mock providers)
         run: terraform test -filter=tests/networking.tftest.hcl
 
@@ -145,6 +148,9 @@ jobs:
 
       - name: Native workspace storage on the core runtime (mock providers)
         run: terraform test -filter=tests/native-workspace-storage.tftest.hcl
+
+      - name: Methodology connections alias and its grant (mock providers)
+        run: terraform test -filter=tests/methodology-connections.tftest.hcl
 
       - name: Lambda packaging on clean runners (mock AWS)
         run: terraform test -filter=tests/lambda-packaging.tftest.hcl -parallelism=2

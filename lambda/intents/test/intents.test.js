@@ -998,6 +998,74 @@ describe('POST /projects/{id}/intents/{intentId}/attachments/upload', () => {
     expect(JSON.parse(result.body).error).toBe(error);
     expect(meta.pendingAttachmentUploads).toHaveLength(pending.length);
   });
+
+  it('releases the reservation of a failed upload so it no longer blocks Start', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const { id: intentId } = JSON.parse((await createIntent(sub, projectId)).body);
+    const reserved = await upload(sub, projectId, intentId, documents([100, 200]));
+    const [failed, kept] = JSON.parse(reserved.body).uploads;
+    const start = () =>
+      handler({
+        httpMethod: 'POST',
+        path: `/projects/${projectId}/intents/${intentId}/start`,
+        pathParameters: { projectId, intentId },
+        body: JSON.stringify({ agentCli: 'kiro' }),
+        ...claims(sub),
+      });
+    const release = (attachmentId) =>
+      handler({
+        httpMethod: 'DELETE',
+        path: `/projects/${projectId}/intents/${intentId}/attachments/${attachmentId}`,
+        pathParameters: { projectId, intentId },
+        // The browser's revision predates the reservation; release ignores it.
+        queryStringParameters: { attachmentRevision: '0' },
+        ...claims(sub),
+      });
+    expect((await start()).statusCode).toBe(409);
+
+    const released = await release(failed.attachmentId);
+    expect(released.statusCode).toBe(200);
+    const meta = procStore.get(keyOf(`EXEC#${intentId}`, 'META'));
+    expect(meta.pendingAttachmentUploads.map((entry) => entry.attachmentId)).toEqual([
+      kept.attachmentId,
+    ]);
+    expect((await release(failed.attachmentId)).statusCode).toBe(404);
+
+    expect((await release(kept.attachmentId)).statusCode).toBe(200);
+    expect(procStore.get(keyOf(`EXEC#${intentId}`, 'META')).pendingAttachmentUploads).toEqual([]);
+    expect((await start()).statusCode).toBe(202);
+  });
+
+  it('releases five failed uploads in turn, then Start succeeds', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const { id: intentId } = JSON.parse((await createIntent(sub, projectId)).body);
+    const reserved = await upload(sub, projectId, intentId, documents([1, 2, 3, 4, 5]));
+    const { uploads } = JSON.parse(reserved.body);
+    expect(uploads).toHaveLength(5);
+
+    // The compose page releases them one at a time, as here.
+    for (const { attachmentId } of uploads) {
+      const released = await handler({
+        httpMethod: 'DELETE',
+        path: `/projects/${projectId}/intents/${intentId}/attachments/${attachmentId}`,
+        pathParameters: { projectId, intentId },
+        queryStringParameters: { attachmentRevision: '0' },
+        ...claims(sub),
+      });
+      expect(released.statusCode).toBe(200);
+    }
+    expect(procStore.get(keyOf(`EXEC#${intentId}`, 'META')).pendingAttachmentUploads).toEqual([]);
+    const started = await handler({
+      httpMethod: 'POST',
+      path: `/projects/${projectId}/intents/${intentId}/start`,
+      pathParameters: { projectId, intentId },
+      body: JSON.stringify({ agentCli: 'kiro' }),
+      ...claims(sub),
+    });
+    expect(started.statusCode).toBe(202);
+  });
 });
 
 describe('S3 attachment ingestion', () => {
@@ -1077,6 +1145,162 @@ describe('S3 attachment ingestion', () => {
         s3VersionId: 'committed-version',
       }),
     ]);
+    expect(s3Mock.commandCalls(HeadObjectCommand)).toHaveLength(1);
+    expect(
+      s3Mock.commandCalls(CopyObjectCommand).map((call) => call.args[0].input.CopySource),
+    ).toEqual(Array(2).fill(`artifacts-test/${key}?versionId=staging-version`));
+  });
+
+  const stagedUpload = ({ gate = false } = {}) => {
+    const intentId = `intent-${randomUUID()}`;
+    const key = `intent-attachments/staging/${intentId}/file.md`;
+    const metaKey = keyOf(`EXEC#${intentId}`, 'META');
+    const allocation = {
+      attachmentId: 'file',
+      filename: 'notes.md',
+      mimeType: 'text/markdown',
+      size: 42,
+      s3Key: key,
+      expiresAt: '2000-01-01T00:00:00Z',
+      ...(gate ? { humanTaskId: 'h1', orchestratorRunId: 'run-1' } : {}),
+    };
+    procStore.set(metaKey, {
+      executionId: intentId,
+      pk: `EXEC#${intentId}`,
+      sk: 'META',
+      projectId: 'p1',
+      status: gate ? 'WAITING' : 'DRAFT',
+      orchestratorRunId: 'run-1',
+      attachmentRevision: 0,
+      attachments: [],
+      pendingAttachmentUploads: [allocation],
+    });
+    if (gate) {
+      seedGate(intentId, 'h1');
+      procStore.get(keyOf(`EXEC#${intentId}`, 'HUMAN#h1')).orchestratorRunId = 'run-1';
+    }
+    s3Mock.on(HeadObjectCommand).resolves({
+      ContentType: 'text/markdown',
+      ContentLength: 42,
+      VersionId: 'staged/+version',
+    });
+    s3Mock.on(CopyObjectCommand).resolves({ VersionId: 'copied-version' });
+    s3Mock.on(DeleteObjectCommand).resolves({});
+    const ingest = () =>
+      handler({
+        source: 'aws.s3',
+        detail: {
+          bucket: { name: 'artifacts-test' },
+          object: { key, 'version-id': 'staged/+version' },
+        },
+      });
+    return { intentId, key, metaKey, allocation, ingest };
+  };
+
+  it.each([
+    { status: 'answered', orchestratorRunId: 'run-1' },
+    { status: 'superseded', orchestratorRunId: 'run-1' },
+    { status: 'pending', orchestratorRunId: 'run-2' },
+  ])('ignores an upload for a stale gate: %j', async (gate) => {
+    const { intentId, metaKey, ingest } = stagedUpload({ gate: true });
+    Object.assign(procStore.get(keyOf(`EXEC#${intentId}`, 'HUMAN#h1')), gate);
+    const before = structuredClone(procStore.get(metaKey));
+
+    await expect(ingest()).resolves.toEqual({ ok: true });
+
+    if (gate.status === 'superseded') {
+      expect(procStore.get(metaKey)).toMatchObject({
+        ...before,
+        attachmentRevision: 1,
+        pendingAttachmentUploads: [],
+      });
+    } else {
+      expect(procStore.get(metaKey)).toEqual(before);
+    }
+    expect(s3Mock.commandCalls(HeadObjectCommand)).toHaveLength(0);
+    expect(s3Mock.commandCalls(CopyObjectCommand)).toHaveLength(0);
+  });
+
+  it.each([
+    { ContentType: 'text/html', ContentLength: 42, VersionId: 'staged/+version' },
+    { ContentType: 'text/markdown', ContentLength: 43, VersionId: 'staged/+version' },
+    { ContentType: 'text/markdown', ContentLength: 42 },
+  ])('refuses bytes that do not match a versioned reservation: %j', async (head) => {
+    const { key, metaKey, allocation, ingest } = stagedUpload();
+    s3Mock.on(HeadObjectCommand).resolves(head);
+
+    await expect(ingest()).rejects.toThrow('Attachment upload did not match reservation');
+
+    expect(s3Mock.commandCalls(HeadObjectCommand)[0].args[0].input).toEqual({
+      Bucket: 'artifacts-test',
+      Key: key,
+      VersionId: 'staged/+version',
+    });
+    expect(s3Mock.commandCalls(CopyObjectCommand)).toHaveLength(0);
+    expect(procStore.get(metaKey).pendingAttachmentUploads).toEqual([allocation]);
+  });
+
+  it('rolls back the copy and stops retrying when the gate closes during promotion', async () => {
+    const { intentId, key, metaKey, allocation, ingest } = stagedUpload({ gate: true });
+    // Simulate DynamoDB rejecting the pending-gate condition atomically. The
+    // general process-store fake above does not evaluate ConditionCheck items.
+    ddbMock.on(TransactWriteCommand).callsFake((input) => {
+      const update = input.TransactItems.find((item) => item.Update).Update;
+      expect(update.ConditionExpression).toContain(':ifOrid');
+      expect(update.ExpressionAttributeValues[':ifOrid']).toBe('run-1');
+      expect(update.ExpressionAttributeValues[':ifAttachmentRevision']).toBe(0);
+      expect(input.TransactItems).toContainEqual({
+        ConditionCheck: {
+          TableName: 'v2-proc-test',
+          Key: { pk: `EXEC#${intentId}`, sk: 'HUMAN#h1' },
+          ConditionExpression: '#status = :pending',
+          ExpressionAttributeNames: { '#status': 'status' },
+          ExpressionAttributeValues: { ':pending': 'pending' },
+        },
+      });
+      procStore.get(keyOf(`EXEC#${intentId}`, 'HUMAN#h1')).status = 'answered';
+      throw Object.assign(new Error('Gate closed'), { name: 'ConditionalCheckFailedException' });
+    });
+
+    await expect(ingest()).resolves.toEqual({ ok: true });
+
+    expect(s3Mock.commandCalls(CopyObjectCommand)).toHaveLength(1);
+    expect(s3Mock.commandCalls(CopyObjectCommand)[0].args[0].input.CopySource).toBe(
+      `artifacts-test/${key}?versionId=staged%2F%2Bversion`,
+    );
+    expect(s3Mock.commandCalls(DeleteObjectCommand).map((call) => call.args[0].input)).toEqual([
+      {
+        Bucket: 'artifacts-test',
+        Key: `intent-attachments/committed/${intentId}/file.md`,
+        VersionId: 'copied-version',
+      },
+    ]);
+    expect(procStore.get(metaKey).pendingAttachmentUploads).toEqual([allocation]);
+    expect(procStore.get(metaKey).attachments).toEqual([]);
+    expect(procStore.get(metaKey).pendingGateAttachments).toBeUndefined();
+  });
+
+  it('cleans every losing copy and preserves the staging version when retries are exhausted', async () => {
+    const { intentId, metaKey, allocation, ingest } = stagedUpload();
+    let copies = 0;
+    s3Mock.on(CopyObjectCommand).callsFake(() => ({ VersionId: `copy-${++copies}` }));
+    beforeMetaUpdate = () => {
+      procStore.get(metaKey).attachmentRevision++;
+    };
+
+    await expect(ingest()).rejects.toMatchObject({ name: 'ConditionalCheckFailedException' });
+
+    expect(s3Mock.commandCalls(HeadObjectCommand)).toHaveLength(1);
+    expect(copies).toBe(4);
+    expect(s3Mock.commandCalls(DeleteObjectCommand).map((call) => call.args[0].input)).toEqual(
+      [1, 2, 3, 4].map((attempt) => ({
+        Bucket: 'artifacts-test',
+        Key: `intent-attachments/committed/${intentId}/file.md`,
+        VersionId: `copy-${attempt}`,
+      })),
+    );
+    expect(procStore.get(metaKey).pendingAttachmentUploads).toEqual([allocation]);
+    expect(procStore.get(metaKey).attachments).toEqual([]);
   });
 });
 
@@ -3320,9 +3544,9 @@ describe('composed grids + DRAFT PATCH', () => {
       )
       .map((row) => row.summary);
     expect(languageEvents).toEqual([
-      'Conversation language set to Korean (한국어) for this intent',
-      'Conversation language set to Japanese (日本語) for this intent',
-      'Conversation language override removed (was Japanese (日本語))',
+      'Conversation language set to "Korean — 한국어" for this intent',
+      'Conversation language set to "Japanese — 日本語" for this intent',
+      'Conversation language override removed (was "Japanese — 日本語")',
     ]);
   });
 
@@ -4036,6 +4260,9 @@ describe('POST /recompose — in-flight reshape', () => {
       status,
       agentCli: 'kiro',
       credentialBinding: { provider: 'kiro', source: 'platform' },
+      // Dropping a required stage needs the run's stage-skipping snapshot; the
+      // tests of the disabled policy override it.
+      stageSkipping: 'enabled',
       ...metaOver,
     });
     for (const row of rows) {
@@ -4078,6 +4305,276 @@ describe('POST /recompose — in-flight reshape', () => {
     );
     expect(procStore.get(key)).toEqual(before);
     expect(orchestratorInvokes()).toHaveLength(0);
+  });
+
+  describe('stage skipping policy', () => {
+    const park = async (metaOver) => {
+      const sub = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(sub);
+      seedRecomposeFixtures();
+      const intent = await seedRun(sub, projectId, {
+        rows: [{ stageInstanceId: 'si-analyze', stageId: 'analyze', state: 'SUCCEEDED' }],
+        metaOver,
+      });
+      return { sub, projectId, intent };
+    };
+    const dropBuild = { analyze: 'EXECUTE', optional: 'EXECUTE', build: 'SKIP' };
+
+    it.each([
+      ['disabled', { stageSkipping: 'disabled' }],
+      ['not recorded (a run created before the setting)', { stageSkipping: undefined }],
+    ])('refuses to drop a required stage when stage skipping is %s', async (_label, metaOver) => {
+      const { sub, projectId, intent } = await park(metaOver);
+      const key = keyOf(`EXEC#${intent.id}`, 'META');
+      const before = structuredClone(procStore.get(key));
+      const res = await recomposeReq(sub, projectId, intent.id, { composedGrid: dropBuild });
+      expect(res.statusCode).toBe(400);
+      const body = JSON.parse(res.body);
+      expect(body.code).toBe('stage_skipping_disabled');
+      expect(body.error).toMatch(/build/);
+      expect(procStore.get(key)).toEqual(before);
+      expect(archiveArtifactsSpy).not.toHaveBeenCalled();
+      expect(orchestratorInvokes()).toHaveLength(0);
+    });
+
+    it('still lets a disabled run reshape without dropping a required stage', async () => {
+      const { sub, projectId, intent } = await park({ stageSkipping: 'disabled' });
+      const res = await recomposeReq(sub, projectId, intent.id, {
+        composedGrid: { analyze: 'EXECUTE', optional: 'SKIP', build: 'EXECUTE' },
+      });
+      expect(res.statusCode).toBe(202);
+    });
+
+    // Intended: with skipping on, recompose edits the grid like creation does
+    // (v2-execution-plan validateComposedGrid). The gate-time delta still refuses
+    // the same stage (v2-orchestrator/test/stage-skip.test.js).
+    it('lets a run with stage skipping enabled drop a required stage, as the grid at creation can', async () => {
+      const { sub, projectId, intent } = await park({ stageSkipping: 'enabled' });
+      expect(
+        (await recomposeReq(sub, projectId, intent.id, { composedGrid: dropBuild })).statusCode,
+      ).toBe(202);
+    });
+  });
+
+  describe('stage fences', () => {
+    // analyze and build are decided by the product owner, optional by the
+    // member's business role.
+    const seedFenced = async () => {
+      const owner = randomUUID();
+      const member = randomUUID();
+      const projectId = await seedV2Project(owner);
+      seedRecomposeFixtures();
+      await seedMembership(projectId, member, 'member');
+      for (const [userId, role] of [
+        [owner, 'product-owner'],
+        [member, 'business-analyst'],
+      ])
+        await membershipStore.changeLocalRoles({
+          spaceId: projectId,
+          userId,
+          actorId: owner,
+          localRoles: [role],
+        });
+      const decidedBy = (role) => ({ decisionMakerRoles: [role], contributorRoles: [] });
+      seedStagePolicies([
+        { stageId: 'analyze', permissions: decidedBy('product-owner') },
+        { stageId: 'optional', permissions: decidedBy('business-analyst') },
+        { stageId: 'build', permissions: decidedBy('product-owner') },
+      ]);
+      return { owner, member, projectId };
+    };
+    const allExecute = { analyze: 'EXECUTE', optional: 'EXECUTE', build: 'EXECUTE' };
+
+    it('denies a member who decides only the relaunch stage while the run is parked elsewhere', async () => {
+      const { member, projectId } = await seedFenced();
+      const intent = await seedRun(member, projectId, {
+        rows: [
+          { stageInstanceId: 'si-analyze', stageId: 'analyze', state: 'SUCCEEDED' },
+          { stageInstanceId: 'si-build', stageId: 'build', state: 'WAITING_FOR_HUMAN' },
+        ],
+      });
+      const key = keyOf(`EXEC#${intent.id}`, 'META');
+      seedGate(intent.id, 'h1', { callbackId: 'cb-h1', stageInstanceId: 'si-build' });
+      setStatus(intent.id, { currentStage: 'build', pendingHumanTaskId: 'h1' });
+      const before = structuredClone(procStore.get(key));
+      expectStageDenied(
+        await recomposeReq(member, projectId, intent.id, { composedGrid: allExecute }),
+      );
+      expect(procStore.get(key)).toEqual(before);
+      expect(procStore.get(keyOf(`EXEC#${intent.id}`, 'HUMAN#h1')).status).toBe('pending');
+      expect(procStore.get(keyOf(`EXEC#${intent.id}`, 'STAGE#si-build')).state).toBe(
+        'WAITING_FOR_HUMAN',
+      );
+      expect(archiveArtifactsSpy).not.toHaveBeenCalled();
+      expect(orchestratorInvokes()).toHaveLength(0);
+    });
+
+    it('denies a member who does not decide a stage the new grid drops', async () => {
+      const { member, projectId } = await seedFenced();
+      const intent = await seedRun(member, projectId, {
+        rows: [
+          { stageInstanceId: 'si-analyze', stageId: 'analyze', state: 'SUCCEEDED' },
+          { stageInstanceId: 'si-optional', stageId: 'optional', state: 'WAITING_FOR_HUMAN' },
+        ],
+        metaOver: { currentStage: 'optional', stageSkipping: 'enabled' },
+      });
+      const key = keyOf(`EXEC#${intent.id}`, 'META');
+      const before = structuredClone(procStore.get(key));
+      expectStageDenied(
+        await recomposeReq(member, projectId, intent.id, {
+          composedGrid: { ...allExecute, build: 'SKIP' },
+        }),
+      );
+      expect(procStore.get(key)).toEqual(before);
+      expect(orchestratorInvokes()).toHaveLength(0);
+    });
+
+    it('denies before the skipping policy when the member does not decide a dropped required stage', async () => {
+      const { member, projectId } = await seedFenced();
+      const intent = await seedRun(member, projectId, {
+        rows: [
+          { stageInstanceId: 'si-analyze', stageId: 'analyze', state: 'SUCCEEDED' },
+          { stageInstanceId: 'si-optional', stageId: 'optional', state: 'WAITING_FOR_HUMAN' },
+        ],
+        metaOver: { currentStage: 'optional', stageSkipping: 'disabled' },
+      });
+      const key = keyOf(`EXEC#${intent.id}`, 'META');
+      const before = structuredClone(procStore.get(key));
+      const res = await recomposeReq(member, projectId, intent.id, {
+        composedGrid: { ...allExecute, build: 'SKIP' },
+      });
+      expectStageDenied(res);
+      expect(res.body).not.toMatch(/build/);
+      expect(procStore.get(key)).toEqual(before);
+      expect(orchestratorInvokes()).toHaveLength(0);
+    });
+
+    it('denies before the frozen-state check, without naming the stage that ran', async () => {
+      // analyze ran and is decided by the product owner: dropping it is a
+      // frozen violation, but the business analyst gets the 403 first.
+      const { member, projectId } = await seedFenced();
+      const intent = await seedRun(member, projectId, {
+        rows: [
+          { stageInstanceId: 'si-analyze', stageId: 'analyze', state: 'SUCCEEDED' },
+          { stageInstanceId: 'si-optional', stageId: 'optional', state: 'WAITING_FOR_HUMAN' },
+        ],
+        metaOver: { currentStage: 'optional', stageSkipping: 'enabled' },
+      });
+      const res = await recomposeReq(member, projectId, intent.id, {
+        composedGrid: { ...allExecute, analyze: 'SKIP' },
+      });
+      expectStageDenied(res);
+      expect(res.body).not.toMatch(/analyze/);
+      expect(orchestratorInvokes()).toHaveLength(0);
+    });
+
+    it('denies a grid with a stage outside the workflow before the plan errors', async () => {
+      const { member, projectId } = await seedFenced();
+      const intent = await seedRun(member, projectId, {
+        rows: [
+          { stageInstanceId: 'si-analyze', stageId: 'analyze', state: 'SUCCEEDED' },
+          { stageInstanceId: 'si-optional', stageId: 'optional', state: 'WAITING_FOR_HUMAN' },
+        ],
+        metaOver: { currentStage: 'optional' },
+      });
+      const res = await recomposeReq(member, projectId, intent.id, {
+        composedGrid: { ...allExecute, ghost: 'EXECUTE' },
+      });
+      expectStageDenied(res);
+      expect(res.body).not.toMatch(/ghost/);
+    });
+
+    it('lets a member who decides the first stage retry a run that failed before any stage started', async () => {
+      const { owner, projectId } = await seedFenced();
+      const decider = randomUUID();
+      await seedMembership(projectId, decider, 'member');
+      await membershipStore.changeLocalRoles({
+        spaceId: projectId,
+        userId: decider,
+        actorId: owner,
+        localRoles: ['product-owner', 'business-analyst'],
+      });
+      const intent = await seedRun(decider, projectId, {
+        status: 'FAILED',
+        metaOver: { currentStage: undefined },
+      });
+      const res = await recomposeReq(decider, projectId, intent.id, { composedGrid: allExecute });
+      expect(res.statusCode).toBe(202);
+    });
+
+    it('still reports the frozen state to a member who decides every stage', async () => {
+      const { owner, projectId } = await seedFenced();
+      const decider = randomUUID();
+      await seedMembership(projectId, decider, 'member');
+      await membershipStore.changeLocalRoles({
+        spaceId: projectId,
+        userId: decider,
+        actorId: owner,
+        localRoles: ['product-owner', 'business-analyst'],
+      });
+      const intent = await seedRun(decider, projectId, {
+        rows: [
+          { stageInstanceId: 'si-analyze', stageId: 'analyze', state: 'SUCCEEDED' },
+          { stageInstanceId: 'si-optional', stageId: 'optional', state: 'WAITING_FOR_HUMAN' },
+        ],
+        metaOver: { currentStage: 'optional', stageSkipping: 'enabled' },
+      });
+      const res = await recomposeReq(decider, projectId, intent.id, {
+        composedGrid: { ...allExecute, analyze: 'SKIP' },
+      });
+      expect(res.statusCode).toBe(409);
+      expect(JSON.parse(res.body).violations.join(' ')).toMatch(/analyze/);
+    });
+
+    it('still refuses a member who decides every stage when the grid drops a required one', async () => {
+      const { owner, projectId } = await seedFenced();
+      const decider = randomUUID();
+      await seedMembership(projectId, decider, 'member');
+      await membershipStore.changeLocalRoles({
+        spaceId: projectId,
+        userId: decider,
+        actorId: owner,
+        localRoles: ['product-owner', 'business-analyst'],
+      });
+      const intent = await seedRun(decider, projectId, {
+        rows: [
+          { stageInstanceId: 'si-analyze', stageId: 'analyze', state: 'SUCCEEDED' },
+          { stageInstanceId: 'si-optional', stageId: 'optional', state: 'WAITING_FOR_HUMAN' },
+        ],
+        metaOver: { currentStage: 'optional', stageSkipping: 'disabled' },
+      });
+      const res = await recomposeReq(decider, projectId, intent.id, {
+        composedGrid: { ...allExecute, build: 'SKIP' },
+      });
+      expect(res.statusCode).toBe(400);
+      expect(JSON.parse(res.body).code).toBe('stage_skipping_disabled');
+      expect(orchestratorInvokes()).toHaveLength(0);
+    });
+
+    it('lets the member reshape a stage they decide while the run is parked on it', async () => {
+      const { member, projectId } = await seedFenced();
+      const intent = await seedRun(member, projectId, {
+        rows: [
+          { stageInstanceId: 'si-analyze', stageId: 'analyze', state: 'SUCCEEDED' },
+          { stageInstanceId: 'si-optional', stageId: 'optional', state: 'WAITING_FOR_HUMAN' },
+        ],
+        metaOver: { currentStage: 'optional' },
+      });
+      const res = await recomposeReq(member, projectId, intent.id, { composedGrid: allExecute });
+      expect(res.statusCode).toBe(202);
+    });
+
+    it('lets the space owner reshape a run parked on a stage another role decides', async () => {
+      const { owner, projectId } = await seedFenced();
+      const intent = await seedRun(owner, projectId, {
+        rows: [
+          { stageInstanceId: 'si-analyze', stageId: 'analyze', state: 'SUCCEEDED' },
+          { stageInstanceId: 'si-build', stageId: 'build', state: 'WAITING_FOR_HUMAN' },
+        ],
+      });
+      const res = await recomposeReq(owner, projectId, intent.id, { composedGrid: allExecute });
+      expect(res.statusCode).toBe(202);
+    });
   });
 
   it('replaces the projection, relaunches at the first not-yet-done stage, pins the grid', async () => {
@@ -4400,6 +4897,100 @@ describe('POST /recompose — in-flight reshape', () => {
     } finally {
       delete process.env.AGENTCORE_RUNTIME_ARN;
     }
+  });
+
+  describe('in-flight compose frozen grid', () => {
+    const inflightCompose = async ({ rows, metaOver }) => {
+      const sub = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(sub);
+      seedRecomposeFixtures();
+      const intent = await seedRun(sub, projectId, { rows, metaOver });
+      const res = await handler({
+        httpMethod: 'POST',
+        path: `/projects/${projectId}/intents/${intent.id}/compose`,
+        pathParameters: { projectId, intentId: intent.id },
+        body: JSON.stringify({ mode: 'inflight' }),
+        ...claims(sub),
+      });
+      const calls = agentcoreMock.commandCalls(InvokeAgentRuntimeCommand);
+      const payload = calls.length
+        ? JSON.parse(Buffer.from(calls[0].args[0].input.payload).toString())
+        : null;
+      return { res, payload, intent };
+    };
+    const analyzeRan = { stageInstanceId: 'si-analyze', stageId: 'analyze', state: 'SUCCEEDED' };
+
+    beforeEach(() => {
+      process.env.AGENTCORE_RUNTIME_ARN = 'arn:aws:bedrock-agentcore:eu:1:runtime/x';
+      agentcoreMock.on(InvokeAgentRuntimeCommand).resolves({
+        response: { transformToString: async () => JSON.stringify({ ok: true }) },
+      });
+    });
+    afterEach(() => {
+      delete process.env.AGENTCORE_RUNTIME_ARN;
+    });
+
+    it('leaves a stage whose row has not run yet free to flip', async () => {
+      // A reset leaves a PENDING row behind; POST /recompose lets the grid
+      // drop that stage, so the composer must not see it pinned SKIP.
+      const { res, payload } = await inflightCompose({
+        rows: [
+          analyzeRan,
+          { stageInstanceId: 'si-optional', stageId: 'optional', state: 'PENDING' },
+        ],
+      });
+      expect(res.statusCode).toBe(202);
+      expect(payload.frozenGrid).toEqual({ analyze: 'EXECUTE' });
+      expect(payload.progressContext).toContain('optional: PENDING');
+    });
+
+    it.each([
+      ['has no row yet', []],
+      [
+        'has a PENDING row (a reset)',
+        [{ stageInstanceId: 'si-build', stageId: 'build', state: 'PENDING' }],
+      ],
+    ])(
+      'pins a pending required stage that %s when stage skipping is off',
+      async (_label, buildRows) => {
+        const { res, payload } = await inflightCompose({
+          rows: [analyzeRan, ...buildRows],
+          metaOver: { stageSkipping: 'disabled' },
+        });
+        expect(res.statusCode).toBe(202);
+        // build is required: pinned. optional is CONDITIONAL: left to the
+        // composer, as POST /recompose allows dropping it.
+        expect(payload.frozenGrid).toEqual({ analyze: 'EXECUTE', build: 'EXECUTE' });
+        expect(payload.requiredStageIds).toEqual(['build']);
+        expect(payload.progressContext).toContain('build: required, keep EXECUTE');
+        expect(payload.progressContext).toContain('Stage skipping is off for this intent');
+      },
+    );
+
+    it('does not pin required stages when stage skipping is enabled', async () => {
+      const { res, payload } = await inflightCompose({
+        rows: [analyzeRan],
+        metaOver: { stageSkipping: 'enabled' },
+      });
+      expect(res.statusCode).toBe(202);
+      expect(payload.frozenGrid).toEqual({ analyze: 'EXECUTE' });
+      expect(payload).not.toHaveProperty('requiredStageIds');
+      expect(payload.progressContext).not.toContain('required');
+    });
+
+    it('answers 409 without composing when the plan cannot be resolved', async () => {
+      const { res, payload, intent } = await inflightCompose({
+        rows: [analyzeRan],
+        metaOver: { stageSkipping: 'disabled', workflowVersion: 999 },
+      });
+      expect(res.statusCode).toBe(409);
+      expect(JSON.parse(res.body).error).toBe('Execution plan cannot be resolved');
+      expect(payload).toBeNull();
+      const composes = [...procStore.keys()].filter(
+        (k) => k.includes(`EXEC#${intent.id}`) && k.includes('COMPOSE#'),
+      );
+      expect(composes).toEqual([]);
+    });
   });
 
   it('in-flight compose refuses a DRAFT and an autonomous run', async () => {
@@ -7892,6 +8483,160 @@ describe('POST /rewind', () => {
     expect(archiveArtifactsSpy).not.toHaveBeenCalled();
     expect(orchestratorInvokes()).toHaveLength(0);
     expect((await rewind(owner, projectId, id, { fromStageId: 'implement' })).statusCode).toBe(202);
+  });
+
+  describe('stage fences on a restart', () => {
+    // `design` is decided by the member's business role, `implement` by the
+    // product owner (or the other way round when `memberDecides` says so).
+    const seedFencedRun = async ({ memberDecides }) => {
+      const owner = randomUUID();
+      const member = randomUUID();
+      const projectId = await seedV2Project(owner);
+      seedPlan();
+      const { id } = JSON.parse((await createIntent(owner, projectId)).body);
+      await seedMembership(projectId, member, 'member');
+      for (const [userId, role] of [
+        [owner, 'product-owner'],
+        [member, 'business-analyst'],
+      ])
+        await membershipStore.changeLocalRoles({
+          spaceId: projectId,
+          userId,
+          actorId: owner,
+          localRoles: [role],
+        });
+      const permissions = (stageId) => ({
+        decisionMakerRoles: [
+          memberDecides.includes(stageId) ? 'business-analyst' : 'product-owner',
+        ],
+        contributorRoles: [],
+      });
+      seedStagePolicies([
+        { stageId: 'design', permissions: permissions('design') },
+        { stageId: 'implement', permissions: permissions('implement') },
+      ]);
+      return { owner, member, projectId, id };
+    };
+
+    const expectRunUntouched = (id, gateId) => {
+      expect(procStore.get(keyOf(`EXEC#${id}`, `HUMAN#${gateId}`)).status).toBe('pending');
+      expect(procStore.get(keyOf(`EXEC#${id}`, 'META')).status).toBe('WAITING');
+      expect(archiveArtifactsSpy).not.toHaveBeenCalled();
+      expect(orchestratorInvokes()).toHaveLength(0);
+    };
+
+    it('denies restarting at a stage the member decides while the run is parked on another', async () => {
+      const { member, projectId, id } = await seedFencedRun({ memberDecides: ['implement'] });
+      setStatus(id, { status: 'WAITING', currentStage: 'design', pendingHumanTaskId: 'h1' });
+      seedStageRow(id, 'design', 'WAITING_FOR_HUMAN');
+      seedGate(id, 'h1', { callbackId: 'cb-h1', stageInstanceId: siOf('design') });
+      expectStageDenied(await rewind(member, projectId, id, { fromStageId: 'implement' }));
+      expect(procStore.get(keyOf(`EXEC#${id}`, `STAGE#${siOf('design')}`)).state).toBe(
+        'WAITING_FOR_HUMAN',
+      );
+      expectRunUntouched(id, 'h1');
+    });
+
+    it('denies a rewind whose reset reaches a stage the member does not decide', async () => {
+      const { member, projectId, id } = await seedFencedRun({ memberDecides: ['design'] });
+      setStatus(id, { status: 'WAITING', currentStage: 'design', pendingHumanTaskId: 'h1' });
+      seedStageRow(id, 'design', 'WAITING_FOR_HUMAN');
+      seedGate(id, 'h1', { callbackId: 'cb-h1', stageInstanceId: siOf('design') });
+      expectStageDenied(await rewind(member, projectId, id, { fromStageId: 'design' }));
+      expectRunUntouched(id, 'h1');
+    });
+
+    it('denies a rewind while a pending gate belongs to a stage the member does not decide', async () => {
+      const { member, projectId, id } = await seedFencedRun({ memberDecides: ['implement'] });
+      // No stage row is live; only the gate records where the run is parked.
+      setStatus(id, { status: 'WAITING', pendingHumanTaskId: 'h1' });
+      seedStageRow(id, 'design', 'SUCCEEDED');
+      seedGate(id, 'h1', { callbackId: 'cb-h1', stageInstanceId: siOf('design') });
+      expectStageDenied(await rewind(member, projectId, id, { fromStageId: 'implement' }));
+      expectRunUntouched(id, 'h1');
+    });
+
+    it('denies a rewind while a lane waits without a gate on a stage the member does not decide', async () => {
+      const { member, projectId, id } = await seedFencedRun({ memberDecides: ['implement'] });
+      // An orphaned wait: the lane row is parked, no gate, and currentStage
+      // names another stage.
+      setStatus(id, { status: 'WAITING', currentStage: 'implement' });
+      seedStageRow(id, 'design', 'WAITING_FOR_HUMAN');
+      seedStageRow(id, 'implement', 'SUCCEEDED');
+      expectStageDenied(await rewind(member, projectId, id, { fromStageId: 'implement' }));
+      expect(procStore.get(keyOf(`EXEC#${id}`, `STAGE#${siOf('design')}`)).state).toBe(
+        'WAITING_FOR_HUMAN',
+      );
+      expect(procStore.get(keyOf(`EXEC#${id}`, `STAGE#${siOf('implement')}`)).attempt).toBe(0);
+      expect(orchestratorInvokes()).toHaveLength(0);
+    });
+
+    it('denies the recovery retry of a FAILED run while a pending gate belongs to a stage the member does not decide', async () => {
+      const { member, projectId, id } = await seedFencedRun({ memberDecides: [] });
+      setStatus(id, { status: 'FAILED' });
+      seedStageRow(id, 'design', 'SUCCEEDED');
+      seedStageRow(id, 'implement', 'FAILED');
+      seedGate(id, 'h1', { callbackId: 'cb-h1', stageInstanceId: siOf('design') });
+      expectStageDenied(await rewind(member, projectId, id, { fromStageId: 'implement' }));
+      expect(procStore.get(keyOf(`EXEC#${id}`, 'HUMAN#h1')).status).toBe('pending');
+      expect(procStore.get(keyOf(`EXEC#${id}`, 'META')).status).toBe('FAILED');
+      expect(orchestratorInvokes()).toHaveLength(0);
+    });
+
+    const cancelRun = (sub, projectId, intentId) =>
+      handler({
+        httpMethod: 'POST',
+        path: `/projects/${projectId}/intents/${intentId}/cancel`,
+        pathParameters: { projectId, intentId },
+        ...claims(sub),
+      });
+
+    it('denies a cancel while a pending gate belongs to a stage the member does not decide', async () => {
+      const { member, projectId, id } = await seedFencedRun({ memberDecides: ['design'] });
+      // No live row and no currentStage: the fallback names the first stage,
+      // which the member decides; only the gate belongs to another role.
+      setStatus(id, { status: 'WAITING', pendingHumanTaskId: 'h1' });
+      seedStageRow(id, 'design', 'SUCCEEDED');
+      seedStageRow(id, 'implement', 'SUCCEEDED');
+      seedGate(id, 'h1', { callbackId: 'cb-h1', stageInstanceId: siOf('implement') });
+      expectStageDenied(await cancelRun(member, projectId, id));
+      expect(procStore.get(keyOf(`EXEC#${id}`, 'HUMAN#h1')).status).toBe('pending');
+      expect(procStore.get(keyOf(`EXEC#${id}`, 'META')).status).toBe('WAITING');
+      expect(lambdaMock.commandCalls(SendDurableExecutionCallbackSuccessCommand)).toHaveLength(0);
+    });
+
+    it('lets a member who decides the gate and the first stage cancel a run that names no stage', async () => {
+      const { member, projectId, id } = await seedFencedRun({
+        memberDecides: ['design', 'implement'],
+      });
+      setStatus(id, { status: 'WAITING', pendingHumanTaskId: 'h1' });
+      seedStageRow(id, 'implement', 'SUCCEEDED');
+      seedGate(id, 'h1', { callbackId: 'cb-h1', stageInstanceId: siOf('implement') });
+      const res = await cancelRun(member, projectId, id);
+      expect(res.statusCode).toBe(200);
+      expect(procStore.get(keyOf(`EXEC#${id}`, 'HUMAN#h1')).status).toBe('superseded');
+    });
+
+    it('lets a member who decides every affected stage restart the run', async () => {
+      const { member, projectId, id } = await seedFencedRun({
+        memberDecides: ['design', 'implement'],
+      });
+      setStatus(id, { status: 'WAITING', currentStage: 'design', pendingHumanTaskId: 'h1' });
+      seedStageRow(id, 'design', 'WAITING_FOR_HUMAN');
+      seedGate(id, 'h1', { callbackId: 'cb-h1', stageInstanceId: siOf('design') });
+      expect((await rewind(member, projectId, id, { fromStageId: 'design' })).statusCode).toBe(202);
+      expect(procStore.get(keyOf(`EXEC#${id}`, 'HUMAN#h1')).status).toBe('superseded');
+    });
+
+    it('lets the space owner restart a run parked on a stage another role decides', async () => {
+      const { owner, projectId, id } = await seedFencedRun({ memberDecides: ['implement'] });
+      setStatus(id, { status: 'WAITING', currentStage: 'design', pendingHumanTaskId: 'h1' });
+      seedStageRow(id, 'design', 'WAITING_FOR_HUMAN');
+      seedGate(id, 'h1', { callbackId: 'cb-h1', stageInstanceId: siOf('design') });
+      expect((await rewind(owner, projectId, id, { fromStageId: 'implement' })).statusCode).toBe(
+        202,
+      );
+    });
   });
 
   it('rejects HTTP before stopping a parked runtime or resetting work, then accepts corrected settings', async () => {
@@ -13752,11 +14497,47 @@ describe('gate resume recovery — POST /projects/{p}/intents/{i}/resume', () =>
       pathParameters: { projectId, intentId: intent.id },
       ...claims(sub),
     });
-    expect(JSON.parse(detail.body).intent.resumeRequired).toMatchObject({
+    // The callback id is run-control authority: it stays in META and never
+    // reaches a reader of the DTO.
+    expect(JSON.parse(detail.body).intent.resumeRequired).toEqual({
       humanTaskId: 'h1',
-      callbackId: 'cb-h1',
+      answeredAt: expect.any(String),
     });
-    expect(procStore.get(metaKey).resumeRequired).not.toBeNull();
+    expect(detail.body).not.toContain('cb-h1');
+    expect(procStore.get(metaKey).resumeRequired).toMatchObject({ callbackId: 'cb-h1' });
+  });
+
+  it('keeps the callback id out of the plain and the paged intent lists', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const { intent, metaKey } = await parkedOnGate(sub, projectId);
+    lambdaMock
+      .on(SendDurableExecutionCallbackSuccessCommand)
+      .rejectsOnce(Object.assign(new Error('throttled'), { name: 'TooManyRequestsException' }));
+    await answerGate(sub, projectId, intent.id, 'h1');
+    expect(procStore.get(metaKey).resumeRequired).toMatchObject({ callbackId: 'cb-h1' });
+
+    const list = (queryStringParameters) =>
+      handler({
+        httpMethod: 'GET',
+        path: `/projects/${projectId}/intents`,
+        pathParameters: { projectId },
+        queryStringParameters,
+        ...claims(sub),
+      });
+    const plain = await list({});
+    const paged = await list({ paged: '1' });
+    for (const res of [plain, paged]) {
+      expect(res.statusCode).toBe(200);
+      expect(res.body).not.toContain('cb-h1');
+    }
+    const rows = [JSON.parse(plain.body), JSON.parse(paged.body).items];
+    for (const items of rows) {
+      expect(items.find((row) => row.id === intent.id).resumeRequired).toEqual({
+        humanTaskId: 'h1',
+        answeredAt: expect.any(String),
+      });
+    }
   });
 
   it('is idempotent: nothing to resume is a 200, and a second resume is harmless', async () => {
@@ -14158,6 +14939,43 @@ describe('gate resume recovery — POST /projects/{p}/intents/{i}/resume', () =>
 });
 
 describe('GET intent — timeline event fields', () => {
+  it.each([
+    [
+      { artifactId: 'requirements', authorizationId: 'private-receipt', content: 'body' },
+      { artifactId: 'requirements' },
+    ],
+    [{ artifactId: { unexpected: 'object' } }, undefined],
+    [{ artifactId: '' }, undefined],
+  ])(
+    'forwards only a usable document reference from the event detail: %j',
+    async (detail, expected) => {
+      const sub = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(sub);
+      const intent = JSON.parse((await createIntent(sub, projectId)).body);
+      procStore.set(keyOf(`EXEC#${intent.id}`, 'EVENT#T#doc'), {
+        pk: `EXEC#${intent.id}`,
+        sk: 'EVENT#T#doc',
+        type: 'Event',
+        executionId: intent.id,
+        eventId: 'doc',
+        eventType: 'v2.artifact.stamped',
+        stageInstanceId: 'si-req',
+        timestamp: 'T2',
+        detail,
+      });
+      const res = await handler({
+        httpMethod: 'GET',
+        path: `/projects/${projectId}/intents/${intent.id}`,
+        pathParameters: { projectId, intentId: intent.id },
+        ...claims(sub),
+      });
+      expect(res.statusCode).toBe(200);
+      expect(JSON.parse(res.body).events.find((row) => row.eventId === 'doc').detail).toEqual(
+        expected,
+      );
+    },
+  );
+
   it('forwards only the dissent counters from the event detail', async () => {
     const sub = `u-${randomUUID()}`;
     const projectId = await seedV2Project(sub);
@@ -16747,5 +17565,818 @@ describe('native engine', () => {
         expect(metaOf(id)).toEqual(before);
       });
     });
+  });
+});
+
+describe('files supplied with a human answer', () => {
+  const enableGateAttachments = (intentId) => {
+    const meta = procStore.get(keyOf(`EXEC#${intentId}`, 'META'));
+    meta.orchestratorRunId ||= 'attachment-run';
+    meta.gateAttachmentsRunId = meta.orchestratorRunId;
+    for (const gate of procStore.values()) {
+      if (gate.pk !== `EXEC#${intentId}` || !gate.sk.startsWith('HUMAN#') || !gate.stageInstanceId)
+        continue;
+      const stageKey = keyOf(gate.pk, `STAGE#${gate.stageInstanceId}`);
+      gate.createdAt ??= new Date().toISOString();
+      if (!procStore.has(stageKey))
+        procStore.set(stageKey, {
+          pk: gate.pk,
+          sk: `STAGE#${gate.stageInstanceId}`,
+          stageInstanceId: gate.stageInstanceId,
+          attempt: 0,
+          startedAt: gate.createdAt,
+        });
+    }
+  };
+  it.each(
+    ['pending', 'answered', 'superseded'].flatMap((gateStatus) =>
+      [false, true].map((steering) => ({ gateStatus, steering })),
+    ),
+  )(
+    'reports a revision race as retryable only while the gate is pending ($gateStatus, steering: $steering)',
+    async ({ gateStatus, steering }) => {
+      const sub = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(sub);
+      const { id } = JSON.parse((await createIntent(sub, projectId)).body);
+      seedGate(id, 'h1');
+      const metaKey = keyOf(`EXEC#${id}`, 'META');
+      const gateKey = keyOf(`EXEC#${id}`, 'HUMAN#h1');
+      const file = {
+        attachmentId: 'a1',
+        humanTaskId: 'h1',
+        uploadedBy: sub,
+        uploadedAt: new Date().toISOString(),
+        s3VersionId: 'v1',
+      };
+      Object.assign(procStore.get(metaKey), {
+        status: 'WAITING',
+        attachmentRevision: 0,
+        pendingGateAttachments: [file],
+      });
+      enableGateAttachments(id);
+      let raced = false;
+      ddbMock.on(TransactWriteCommand).callsFake(async (input) => {
+        if (input.TransactItems.some((item) => item.Update?.Key.sk === 'HUMAN#h1')) {
+          // Land another attachment write after the handler read META and
+          // before DynamoDB evaluates the answer transaction's conditions.
+          if (!raced) {
+            procStore.get(metaKey).attachmentRevision++;
+            procStore.get(gateKey).status = gateStatus;
+            raced = true;
+          }
+          const failed = input.TransactItems.some(
+            ({ Update }) =>
+              Update?.ConditionExpression &&
+              !conditionCheckPasses(Update, procStore.get(keyOf(Update.Key.pk, Update.Key.sk))),
+          );
+          if (failed) {
+            throw Object.assign(new Error('transaction cancelled'), {
+              name: 'TransactionCanceledException',
+              CancellationReasons: [{ Code: 'ConditionalCheckFailed' }],
+            });
+          }
+        }
+        return procTransact(input);
+      });
+      const answer = {
+        answer: { freeText: 'Use this design' },
+        attachmentIds: [file.attachmentId],
+        ...(steering ? { steering: 'Use the attached spec' } : {}),
+      };
+      const result = await answerGate(sub, projectId, id, 'h1', answer);
+      expect(result.statusCode).toBe(409);
+      expect(procStore.get(metaKey).answerAttachments).toBeUndefined();
+      expect(procStore.get(metaKey).pendingGateAttachments).toEqual([file]);
+      expect([...procStore.values()].filter((row) => row.sk?.startsWith('STEER#'))).toEqual([]);
+      if (gateStatus === 'pending') {
+        expect(JSON.parse(result.body)).toMatchObject({
+          code: 'gate_answer_conflict',
+          retryable: true,
+        });
+        expect((await answerGate(sub, projectId, id, 'h1', answer)).statusCode).toBe(200);
+        expect(procStore.get(gateKey).status).toBe('answered');
+        expect(procStore.get(metaKey).answerAttachments).toEqual([{ ...file, stageAttempt: 0 }]);
+      } else {
+        expect(JSON.parse(result.body)).toEqual({ error: 'Gate already answered or not pending' });
+      }
+    },
+  );
+  it('cannot exceed the intent limit when a delayed upload finishes after its reservation expired', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const { id } = JSON.parse((await createIntent(sub, projectId)).body);
+    seedGate(id, 'h1');
+    const meta = procStore.get(keyOf(`EXEC#${id}`, 'META'));
+    meta.status = 'WAITING';
+    meta.pendingGateAttachments = Array.from({ length: 50 }, (_, index) => ({
+      attachmentId: `existing-${index}`,
+      size: 1,
+      uploadedAt: new Date().toISOString(),
+    }));
+    const key = `intent-attachments/staging/${id}/late.pdf`;
+    meta.pendingAttachmentUploads = [
+      {
+        attachmentId: 'late',
+        filename: 'late.pdf',
+        mimeType: 'application/pdf',
+        size: 42,
+        humanTaskId: 'h1',
+        orchestratorRunId: null,
+        s3Key: key,
+        uploadedBy: sub,
+        expiresAt: '2000-01-01T00:00:00Z',
+      },
+    ];
+    s3Mock.on(HeadObjectCommand).resolves({
+      ContentType: 'application/pdf',
+      ContentLength: 42,
+      VersionId: 'staged',
+    });
+    await expect(
+      handler({
+        source: 'aws.s3',
+        detail: {
+          bucket: { name: 'artifacts-test' },
+          object: { key, 'version-id': 'staged' },
+        },
+      }),
+    ).rejects.toThrow('Maximum 50 attachments per intent');
+    expect(s3Mock.commandCalls(CopyObjectCommand)).toHaveLength(0);
+  });
+  const reserve = (sub, projectId, intentId, humanTaskId, name = sub, questionIndex) =>
+    handler({
+      httpMethod: 'POST',
+      path: `/projects/${projectId}/intents/${intentId}/attachments/upload`,
+      pathParameters: { projectId, intentId },
+      ...claims(sub),
+      requestContext: { authorizer: { claims: { sub, name } } },
+      body: JSON.stringify({
+        humanTaskId,
+        questionIndex,
+        attachments: [{ filename: 'design.pdf', mimeType: 'application/pdf', size: 42 }],
+      }),
+    });
+  const list = (sub, projectId, intentId, queryStringParameters) =>
+    handler({
+      httpMethod: 'GET',
+      path: `/projects/${projectId}/intents/${intentId}/attachments`,
+      pathParameters: { projectId, intentId },
+      queryStringParameters,
+      ...claims(sub),
+    });
+  it.each([null, '2026-12-01T12:00:00Z'])(
+    'reclaims old answer quota, preserves other lanes, and keeps historical downloads after a reset (%s)',
+    async (startedAt) => {
+      const sub = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(sub);
+      const { id } = JSON.parse((await createIntent(sub, projectId)).body);
+      seedGate(id, 'h1');
+      seedGate(id, 'old-gate', { status: 'answered', stageInstanceId: 'old-stage' });
+      seedGate(id, 'sibling-gate', { status: 'answered', stageInstanceId: 'sibling-stage' });
+      for (const [stageInstanceId, start] of [
+        ['si-req', '2026-12-01T10:00:00Z'],
+        ['sibling-stage', '2026-12-01T10:00:00Z'],
+        ['old-stage', startedAt],
+      ]) {
+        procStore.set(keyOf(`EXEC#${id}`, `STAGE#${stageInstanceId}`), {
+          pk: `EXEC#${id}`,
+          sk: `STAGE#${stageInstanceId}`,
+          stageInstanceId,
+          startedAt: start,
+        });
+      }
+      for (const humanTaskId of ['h1', 'old-gate', 'sibling-gate'])
+        procStore.get(keyOf(`EXEC#${id}`, `HUMAN#${humanTaskId}`)).createdAt =
+          '2026-12-01T10:30:00Z';
+      const descriptor = {
+        filename: 'design.pdf',
+        mimeType: 'application/pdf',
+        s3Key: `intent-attachments/committed/${id}/old.pdf`,
+        s3VersionId: 'saved-version',
+        size: 1,
+      };
+      const original = { ...descriptor, attachmentId: 'original' };
+      const sibling = { ...descriptor, attachmentId: 'sibling', humanTaskId: 'sibling-gate' };
+      const oldFiles = Array.from({ length: 5 }, (_, index) => ({
+        ...descriptor,
+        attachmentId: `old-${index}`,
+        humanTaskId: 'old-gate',
+        size: 5 * 1024 * 1024,
+      }));
+      const metaKey = keyOf(`EXEC#${id}`, 'META');
+      Object.assign(procStore.get(metaKey), {
+        status: 'WAITING',
+        attachments: [original],
+        answerAttachments: [...oldFiles, sibling],
+      });
+      procStore.get(keyOf(`EXEC#${id}`, 'HUMAN#old-gate')).attachments = oldFiles;
+      procStore.get(keyOf(`EXEC#${id}`, 'HUMAN#sibling-gate')).attachments = [sibling];
+      enableGateAttachments(id);
+
+      const detail = await handler({
+        httpMethod: 'GET',
+        path: `/projects/${projectId}/intents/${id}`,
+        pathParameters: { projectId, intentId: id },
+        ...claims(sub),
+      });
+      expect(JSON.parse(detail.body).intent.attachments.map((file) => file.attachmentId)).toEqual([
+        'original',
+        'sibling',
+      ]);
+      expect(JSON.parse((await list(sub, projectId, id)).body).attachments).toEqual([
+        original,
+        sibling,
+      ]);
+      const reserved = await reserve(sub, projectId, id, 'h1');
+      expect(reserved.statusCode).toBe(200);
+      const upload = JSON.parse(reserved.body).uploads[0];
+      expect(procStore.get(metaKey).answerAttachments).toEqual([sibling]);
+
+      // A delayed S3 notification can be the first write after a reset too.
+      procStore.get(metaKey).answerAttachments = [...oldFiles, sibling];
+      s3Mock
+        .on(HeadObjectCommand)
+        .resolves({ ContentType: 'application/pdf', ContentLength: 42, VersionId: 'staged' });
+      s3Mock.on(CopyObjectCommand).resolves({ VersionId: 'committed' });
+      s3Mock.on(DeleteObjectCommand).resolves({});
+      await handler({
+        source: 'aws.s3',
+        detail: {
+          bucket: { name: 'artifacts-test' },
+          object: { key: upload.s3Key, 'version-id': 'staged' },
+        },
+      });
+      expect(procStore.get(metaKey).answerAttachments).toEqual([sibling]);
+      const [file] = procStore.get(metaKey).pendingGateAttachments;
+
+      // Answering an already uploaded question must perform the same pruning.
+      procStore.get(metaKey).answerAttachments = [...oldFiles, sibling];
+      expect(
+        (
+          await answerGate(sub, projectId, id, 'h1', {
+            answer: 'Use the new file',
+            attachmentIds: [file.attachmentId],
+          })
+        ).statusCode,
+      ).toBe(200);
+      expect(procStore.get(metaKey).answerAttachments).toEqual([
+        sibling,
+        { ...file, stageAttempt: 0 },
+      ]);
+      expect(procStore.get(metaKey).attachments).toEqual([original]);
+      expect(procStore.get(keyOf(`EXEC#${id}`, 'HUMAN#old-gate')).attachments).toEqual(oldFiles);
+      const download = await list(sub, projectId, id, { download: 'old-0' });
+      expect(download.statusCode).toBe(200);
+      expect(new URL(JSON.parse(download.body).url).searchParams.get('versionId')).toBe(
+        'saved-version',
+      );
+      expect((await list('outsider', projectId, id, { download: 'old-0' })).statusCode).toBe(403);
+      const otherProject = await seedV2Project(sub);
+      expect((await list(sub, otherProject, id, { download: 'old-0' })).statusCode).toBe(404);
+    },
+  );
+  it.each([null, false, ''])(
+    'refuses an invalid gate ID instead of allocating draft uploads (%j)',
+    async (humanTaskId) => {
+      const sub = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(sub);
+      const { id } = JSON.parse((await createIntent(sub, projectId)).body);
+      const metaKey = keyOf(`EXEC#${id}`, 'META');
+      const before = structuredClone(procStore.get(metaKey));
+
+      const result = await reserve(sub, projectId, id, humanTaskId);
+
+      expect(result.statusCode).toBe(409);
+      expect(JSON.parse(result.body).error).toBe('Gate is no longer pending');
+      expect(procStore.get(metaKey)).toEqual(before);
+    },
+  );
+  it('releases a superseded gate’s pending-file quota while preserving a current question', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const { id } = JSON.parse((await createIntent(sub, projectId)).body);
+    seedGate(id, 'h1');
+    seedGate(id, 'old-gate', { status: 'superseded', stageInstanceId: 'old-stage' });
+    const oldFiles = Array.from({ length: 5 }, (_, index) => ({
+      attachmentId: `old-${index}`,
+      humanTaskId: 'old-gate',
+      s3Key: `intent-attachments/committed/${id}/old-${index}.pdf`,
+      s3VersionId: 'old-version',
+      uploadedAt: new Date().toISOString(),
+      size: 5 * 1024 * 1024,
+    }));
+    const current = { ...oldFiles[0], attachmentId: 'current', humanTaskId: 'h1', size: 1 };
+    const metaKey = keyOf(`EXEC#${id}`, 'META');
+    Object.assign(procStore.get(metaKey), {
+      status: 'WAITING',
+      pendingGateAttachments: [...oldFiles, current],
+    });
+    enableGateAttachments(id);
+    s3Mock.on(ListObjectVersionsCommand).rejects(new Error('S3 unavailable'));
+    const result = await reserve(sub, projectId, id, 'h1');
+    expect(result.statusCode).toBe(200);
+    expect(procStore.get(metaKey).pendingGateAttachments).toEqual([current]);
+    expect(procStore.get(metaKey).pendingAttachmentDeletions).toEqual(oldFiles);
+  });
+  it.each(['section', 'loop-back'])(
+    'keeps %s answer files in the current run’s quota and prunes them only after a new run',
+    async (kind) => {
+      const sub = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(sub);
+      const { id } = JSON.parse((await createIntent(sub, projectId)).body);
+      seedGate(id, 'h1');
+      seedGate(id, 'saved-gate', {
+        status: 'answered',
+        stageInstanceId: kind === 'section' ? null : 'review-stage',
+      });
+      const savedGate = procStore.get(keyOf(`EXEC#${id}`, 'HUMAN#saved-gate'));
+      Object.assign(savedGate, {
+        createdAt: '2026-12-01T10:00:00Z',
+        orchestratorRunId: 'run1',
+        ...(kind === 'loop-back'
+          ? { loopBackTarget: 'build', answer: { decision: 'loop-back' } }
+          : {}),
+      });
+      const files = Array.from({ length: 5 }, (_, index) => ({
+        attachmentId: `saved-${index}`,
+        humanTaskId: 'saved-gate',
+        filename: 'design.pdf',
+        mimeType: 'application/pdf',
+        s3Key: `intent-attachments/committed/${id}/saved-${index}.pdf`,
+        s3VersionId: 'saved-version',
+        size: 5 * 1024 * 1024,
+      }));
+      savedGate.attachments = files;
+      const metaKey = keyOf(`EXEC#${id}`, 'META');
+      Object.assign(procStore.get(metaKey), {
+        status: 'WAITING',
+        orchestratorRunId: 'run1',
+        answerAttachments: files,
+      });
+      enableGateAttachments(id);
+      expect(JSON.parse((await list(sub, projectId, id)).body).attachments).toEqual(files);
+      expect((await reserve(sub, projectId, id, 'h1')).statusCode).toBe(400);
+      expect(procStore.get(metaKey).answerAttachments).toEqual(files);
+
+      procStore.get(metaKey).orchestratorRunId = 'run2';
+      enableGateAttachments(id);
+      expect((await reserve(sub, projectId, id, 'h1')).statusCode).toBe(200);
+      expect(procStore.get(metaKey).answerAttachments).toEqual([]);
+      const download = await list(sub, projectId, id, { download: 'saved-0' });
+      expect(download.statusCode).toBe(200);
+      expect(new URL(JSON.parse(download.body).url).searchParams.get('versionId')).toBe(
+        'saved-version',
+      );
+    },
+  );
+  it.each([null, '2026-12-01T10:00:00Z'])(
+    'preserves accepted files when a pre-agent gate or lost conversation starts fresh (%s)',
+    async (startedAt) => {
+      const sub = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(sub);
+      const { id } = JSON.parse((await createIntent(sub, projectId)).body);
+      seedGate(id, 'h1');
+      enableGateAttachments(id);
+      const stage = procStore.get(keyOf(`EXEC#${id}`, 'STAGE#si-req'));
+      Object.assign(stage, { attempt: 3, startedAt });
+      const file = {
+        attachmentId: 'answer-file',
+        humanTaskId: 'h1',
+        uploadedAt: new Date().toISOString(),
+        s3VersionId: 'saved-version',
+        size: 1,
+      };
+      const metaKey = keyOf(`EXEC#${id}`, 'META');
+      Object.assign(procStore.get(metaKey), {
+        status: 'WAITING',
+        pendingGateAttachments: [file],
+      });
+      expect(
+        (
+          await answerGate(sub, projectId, id, 'h1', {
+            answer: 'Continue with this file',
+            attachmentIds: [file.attachmentId],
+          })
+        ).statusCode,
+      ).toBe(200);
+      const accepted = { ...file, stageAttempt: 3 };
+      expect(procStore.get(metaKey).answerAttachments).toEqual([accepted]);
+      // The worker starts a fresh conversation without resetting the stage attempt.
+      stage.startedAt = '2027-01-01T00:00:00Z';
+      expect(JSON.parse((await list(sub, projectId, id)).body).attachments).toEqual([accepted]);
+      // A real reset increments the attempt even before the new conversation starts.
+      Object.assign(stage, { attempt: 4, startedAt: null });
+      expect(JSON.parse((await list(sub, projectId, id)).body).attachments).toEqual([]);
+    },
+  );
+  it.each([-1, 1, 0.5, '0', false])(
+    'rejects an invalid question position before reserving storage (%j)',
+    async (questionIndex) => {
+      const sub = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(sub);
+      const { id } = JSON.parse((await createIntent(sub, projectId)).body);
+      seedGate(id, 'h1', { questions: JSON.stringify([{ text: 'Architecture?' }]) });
+      enableGateAttachments(id);
+      const before = structuredClone(procStore.get(keyOf(`EXEC#${id}`, 'META')));
+      expect((await reserve(sub, projectId, id, 'h1', sub, questionIndex)).statusCode).toBe(400);
+      expect(procStore.get(keyOf(`EXEC#${id}`, 'META'))).toEqual(before);
+    },
+  );
+  it.each([undefined, null, 'retired-run'])(
+    'rejects unsupported uploads and file answers before saving (%s)',
+    async (confirmation) => {
+      const sub = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(sub);
+      const { id } = JSON.parse((await createIntent(sub, projectId)).body);
+      seedGate(id, 'h1');
+      const meta = procStore.get(keyOf(`EXEC#${id}`, 'META'));
+      Object.assign(meta, {
+        status: 'WAITING',
+        orchestratorRunId: 'active-run',
+        gateAttachmentsRunId: confirmation,
+        pendingGateAttachments: [
+          {
+            attachmentId: 'a1',
+            humanTaskId: 'h1',
+            filename: 'design.pdf',
+            uploadedAt: new Date().toISOString(),
+            s3Key: `intent-attachments/committed/${id}/a1.pdf`,
+            s3VersionId: 'v1',
+          },
+        ],
+      });
+      const before = structuredClone(meta);
+      const upload = await reserve(sub, projectId, id, 'h1');
+      expect(upload.statusCode).toBe(409);
+      expect(JSON.parse(upload.body).code).toBe('gate_attachments_unsupported');
+      const answer = await answerGate(sub, projectId, id, 'h1', {
+        answer: 'Use this file',
+        attachmentIds: ['a1'],
+      });
+      expect(answer.statusCode).toBe(409);
+      expect(JSON.parse(answer.body).code).toBe('gate_attachments_unsupported');
+      expect(procStore.get(keyOf(`EXEC#${id}`, 'META'))).toEqual(before);
+      expect(procStore.get(keyOf(`EXEC#${id}`, 'HUMAN#h1')).status).toBe('pending');
+      const detail = await handler({
+        httpMethod: 'GET',
+        path: `/projects/${projectId}/intents/${id}`,
+        pathParameters: { projectId, intentId: id },
+        ...claims(sub),
+      });
+      expect(JSON.parse(detail.body).intent.gateAttachmentsSupported).toBe(false);
+      expect(
+        (await answerGate(sub, projectId, id, 'h1', { answer: 'Continue without files' }))
+          .statusCode,
+      ).toBe(200);
+    },
+  );
+  it('shares uploads from two collaborators, accepts them from a third, and tombstones late files', async () => {
+    const a = `a-${randomUUID()}`,
+      b = `b-${randomUUID()}`,
+      c = `c-${randomUUID()}`;
+    const projectId = await seedV2Project(a);
+    await seedMembership(projectId, b, 'owner');
+    await seedMembership(projectId, c, 'owner');
+    const { id } = JSON.parse((await createIntent(a, projectId)).body);
+    seedGate(id, 'h1', {
+      questions: JSON.stringify([{ text: 'Architecture?' }, { text: 'Availability?' }]),
+    });
+    const metaKey = keyOf(`EXEC#${id}`, 'META');
+    procStore.get(metaKey).status = 'WAITING';
+    enableGateAttachments(id);
+    s3Mock
+      .on(HeadObjectCommand)
+      .resolves({ ContentType: 'application/pdf', ContentLength: 42, VersionId: 'staged' });
+    s3Mock.on(CopyObjectCommand).resolves({ VersionId: 'committed' });
+    s3Mock.on(DeleteObjectCommand).resolves({});
+    for (const [user, name, questionIndex] of [
+      [a, 'Ada', 0],
+      [b, 'Ben', null],
+    ]) {
+      const reserved = await reserve(user, projectId, id, 'h1', name, questionIndex);
+      expect(reserved.statusCode).toBe(200);
+      const upload = JSON.parse(reserved.body).uploads[0];
+      await handler({
+        source: 'aws.s3',
+        detail: {
+          bucket: { name: 'artifacts-test' },
+          object: { key: upload.s3Key, 'version-id': 'staged' },
+        },
+      });
+    }
+    const files = JSON.parse(
+      (await list(c, projectId, id, { humanTaskId: 'h1' })).body,
+    ).attachments;
+    expect(files.map((file) => file.uploadedByName)).toEqual(['Ada', 'Ben']);
+    expect(files.map((file) => file.questionIndex)).toEqual([0, null]);
+    const late = { ...files[0], attachmentId: 'late', s3Key: 'late' };
+    procStore.get(metaKey).pendingGateAttachments.push(late);
+    expect(
+      (
+        await answerGate(c, projectId, id, 'h1', {
+          answer: 'Thanks',
+          attachmentIds: files.map((file) => file.attachmentId),
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect(procStore.get(metaKey).answerAttachments).toEqual(
+      files.map((file) => ({ ...file, stageAttempt: 0 })),
+    );
+    expect(procStore.get(metaKey).pendingGateAttachments).toEqual([]);
+    expect(procStore.get(metaKey).pendingAttachmentDeletions).toContainEqual(late);
+    expect(
+      procStore.get(keyOf(`EXEC#${id}`, 'HUMAN#h1')).attachments.map((file) => file.uploadedByName),
+    ).toEqual(['Ada', 'Ben']);
+  });
+  it('lets another decision maker remove a gate file but refuses readers, other projects and closed gates', async () => {
+    const a = `a-${randomUUID()}`,
+      b = `b-${randomUUID()}`,
+      reader = `r-${randomUUID()}`;
+    const projectId = await seedV2Project(a);
+    await seedMembership(projectId, b, 'owner');
+    await seedMembership(projectId, reader, 'viewer');
+    const { id } = JSON.parse((await createIntent(a, projectId)).body);
+    seedGate(id, 'h1');
+    const meta = procStore.get(keyOf(`EXEC#${id}`, 'META'));
+    meta.pendingGateAttachments = [
+      {
+        attachmentId: 'a1',
+        humanTaskId: 'h1',
+        uploadedBy: a,
+        s3Key: 'ready',
+        uploadedAt: new Date().toISOString(),
+      },
+    ];
+    const remove = (user, project = projectId) =>
+      handler({
+        httpMethod: 'DELETE',
+        path: `/projects/${project}/intents/${id}/attachments/a1`,
+        pathParameters: { projectId: project, intentId: id },
+        queryStringParameters: { humanTaskId: 'h1', attachmentRevision: '0' },
+        ...claims(user),
+      });
+    expect((await remove(reader)).statusCode).toBe(403);
+    const other = await seedV2Project(b);
+    expect([403, 404]).toContain((await remove(b, other)).statusCode);
+    expect((await remove(b)).statusCode).toBe(200);
+    expect(procStore.get(keyOf(`EXEC#${id}`, 'META')).pendingGateAttachments).toEqual([]);
+    procStore.get(keyOf(`EXEC#${id}`, 'HUMAN#h1')).status = 'answered';
+    expect((await remove(b)).statusCode).toBe(409);
+  });
+  it.each(['pendingGateAttachments', 'pendingAttachmentDeletions'])(
+    'cannot remove another gate’s file from %s',
+    async (field) => {
+      const sub = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(sub);
+      const { id } = JSON.parse((await createIntent(sub, projectId)).body);
+      seedGate(id, 'h1');
+      const metaKey = keyOf(`EXEC#${id}`, 'META');
+      Object.assign(procStore.get(metaKey), {
+        status: 'WAITING',
+        [field]: [
+          {
+            attachmentId: 'other-file',
+            humanTaskId: 'h2',
+            s3Key: `intent-attachments/committed/${id}/other-file.pdf`,
+            s3VersionId: 'v1',
+            uploadedAt: new Date().toISOString(),
+          },
+        ],
+      });
+      const before = structuredClone(procStore.get(metaKey));
+
+      const result = await handler({
+        httpMethod: 'DELETE',
+        path: `/projects/${projectId}/intents/${id}/attachments/other-file`,
+        pathParameters: { projectId, intentId: id },
+        queryStringParameters: { humanTaskId: 'h1', attachmentRevision: '0' },
+        ...claims(sub),
+      });
+
+      expect(result.statusCode).toBe(404);
+      expect(procStore.get(metaKey)).toEqual(before);
+      expect(s3Mock.commandCalls(ListObjectVersionsCommand)).toHaveLength(0);
+    },
+  );
+  it('retries the gate file purge after its metadata was already removed', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const { id } = JSON.parse((await createIntent(sub, projectId)).body);
+    seedGate(id, 'h1');
+    const metaKey = keyOf(`EXEC#${id}`, 'META');
+    const s3Key = `intent-attachments/committed/${id}/removed-file.pdf`;
+    Object.assign(procStore.get(metaKey), {
+      status: 'WAITING',
+      attachmentRevision: 1,
+      pendingGateAttachments: [],
+      pendingAttachmentDeletions: [
+        { attachmentId: 'removed-file', humanTaskId: 'h1', s3Key, s3VersionId: 'v1' },
+      ],
+    });
+
+    const result = await handler({
+      httpMethod: 'DELETE',
+      path: `/projects/${projectId}/intents/${id}/attachments/removed-file`,
+      pathParameters: { projectId, intentId: id },
+      queryStringParameters: { humanTaskId: 'h1', attachmentRevision: '0' },
+      ...claims(sub),
+    });
+
+    expect(result.statusCode).toBe(200);
+    expect(JSON.parse(result.body)).toEqual({ attachments: [], attachmentRevision: 1 });
+    expect(procStore.get(metaKey).pendingAttachmentDeletions).toEqual([]);
+    expect(s3Mock.commandCalls(ListObjectVersionsCommand)[0].args[0].input).toMatchObject({
+      Prefix: s3Key,
+    });
+  });
+  it('rejects expired downloads when cleanup loses a revision race and retries cleanup on the next list', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const { id } = JSON.parse((await createIntent(sub, projectId)).body);
+    const metaKey = keyOf(`EXEC#${id}`, 'META');
+    const expired = {
+      attachmentId: 'expired',
+      humanTaskId: 'h1',
+      uploadedBy: sub,
+      uploadedAt: '2000-01-01T00:00:00Z',
+      s3Key: `intent-attachments/committed/${id}/expired.pdf`,
+      s3VersionId: 'v1',
+    };
+    Object.assign(procStore.get(metaKey), {
+      attachmentRevision: 0,
+      pendingGateAttachments: [expired],
+    });
+    beforeMetaUpdate = () => {
+      procStore.get(metaKey).attachmentRevision++;
+      beforeMetaUpdate = null;
+    };
+    expect((await list(sub, projectId, id, { download: expired.attachmentId })).statusCode).toBe(
+      404,
+    );
+    expect(procStore.get(metaKey).pendingGateAttachments).toEqual([expired]);
+    expect(s3Mock.commandCalls(ListObjectVersionsCommand)).toHaveLength(0);
+
+    const retry = await list(sub, projectId, id, { humanTaskId: 'h1' });
+    expect(retry.statusCode).toBe(200);
+    expect(JSON.parse(retry.body).attachments).toEqual([]);
+    expect(procStore.get(metaKey).pendingGateAttachments).toEqual([]);
+    expect(procStore.get(metaKey).pendingAttachmentDeletions).toEqual([]);
+  });
+  it('allows authorized downloads before submission but keeps uploads out of agent inputs until accepted', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const { id } = JSON.parse((await createIntent(sub, projectId)).body);
+    seedGate(id, 'h1');
+    procStore.get(keyOf(`EXEC#${id}`, 'META')).status = 'WAITING';
+    enableGateAttachments(id);
+    const reserved = await reserve(sub, projectId, id, 'h1');
+    expect(reserved.statusCode).toBe(200);
+    const upload = JSON.parse(reserved.body).uploads[0];
+    s3Mock.on(HeadObjectCommand).resolves({
+      ContentType: 'application/pdf',
+      ContentLength: 42,
+      VersionId: 'staged',
+    });
+    s3Mock.on(CopyObjectCommand).resolves({ VersionId: 'committed' });
+    s3Mock.on(DeleteObjectCommand).resolves({});
+    await handler({
+      source: 'aws.s3',
+      detail: {
+        bucket: { name: 'artifacts-test' },
+        object: { key: upload.s3Key, 'version-id': 'staged' },
+      },
+    });
+    const metaKey = keyOf(`EXEC#${id}`, 'META');
+    expect(procStore.get(metaKey).attachments).toEqual([]);
+    expect(
+      JSON.parse((await list(sub, projectId, id, { humanTaskId: 'h1' })).body).attachments,
+    ).toEqual([
+      expect.objectContaining({ attachmentId: upload.attachmentId, s3VersionId: 'committed' }),
+    ]);
+    const pendingDownload = await list(sub, projectId, id, { download: upload.attachmentId });
+    expect(pendingDownload.statusCode).toBe(200);
+    expect(JSON.parse(pendingDownload.body).url).toContain('versionId=committed');
+    expect(
+      (await list('outsider', projectId, id, { download: upload.attachmentId })).statusCode,
+    ).toBe(403);
+    const otherProject = await seedV2Project(sub);
+    expect((await list(sub, otherProject, id, { download: upload.attachmentId })).statusCode).toBe(
+      404,
+    );
+    expect(
+      (
+        await answerGate(sub, projectId, id, 'h1', {
+          answer: { freeText: 'Use this design' },
+          attachmentIds: [upload.attachmentId],
+        })
+      ).statusCode,
+    ).toBe(200);
+    const meta = procStore.get(metaKey);
+    expect(meta.attachments).toEqual([]);
+    expect(meta.answerAttachments).toEqual([expect.objectContaining({ s3VersionId: 'committed' })]);
+    expect(procStore.get(keyOf(`EXEC#${id}`, 'HUMAN#h1')).attachments).toEqual(
+      meta.answerAttachments,
+    );
+    // Previously accepted files remain downloadable even when support is no
+    // longer confirmed for this execution (for example, after a relaunch).
+    meta.gateAttachmentsRunId = null;
+    const download = await list(sub, projectId, id, { download: upload.attachmentId });
+    expect(download.statusCode).toBe(200);
+    expect(JSON.parse(download.body).url).toContain('versionId=committed');
+    expect(
+      (await list('outsider', projectId, id, { download: upload.attachmentId })).statusCode,
+    ).toBe(403);
+  });
+  it.each([
+    ['pendingGateAttachments', 'image/png', 'image/png', 'inline'],
+    ['pendingGateAttachments', 'image/jpeg', 'image/jpeg', 'inline'],
+    ['pendingGateAttachments', 'image/webp', 'image/webp', 'inline'],
+    ['pendingGateAttachments', 'image/svg+xml', 'image/svg+xml', 'attachment'],
+    ['pendingGateAttachments', 'text/html', 'application/octet-stream', 'attachment'],
+    ['pendingGateAttachments', 'application/pdf', 'application/octet-stream', 'attachment'],
+    ['attachments', 'image/png', 'image/png', 'inline'],
+    ['answerAttachments', 'image/png', 'image/png', 'inline'],
+    ['attachments', 'image/svg+xml', 'image/svg+xml', 'attachment'],
+    ['answerAttachments', 'image/svg+xml', 'image/svg+xml', 'attachment'],
+  ])(
+    'serves %s %s with the permitted content disposition',
+    async (field, mimeType, contentType, disposition) => {
+      const sub = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(sub);
+      const { id } = JSON.parse((await createIntent(sub, projectId)).body);
+      const file = {
+        attachmentId: 'a1',
+        humanTaskId: 'h1',
+        questionIndex: 0,
+        filename: "reference's diagram",
+        mimeType,
+        uploadedAt: new Date().toISOString(),
+        s3Key: `intent-attachments/committed/${id}/a1`,
+        s3VersionId: 'immutable-version',
+      };
+      procStore.get(keyOf(`EXEC#${id}`, 'META'))[field] = [file];
+      const result = await list(sub, projectId, id, { download: 'a1', preview: 'true' });
+      expect(result.statusCode).toBe(200);
+      const url = new URL(JSON.parse(result.body).url);
+      expect(decodeURIComponent(url.pathname)).toContain(file.s3Key);
+      expect(url.searchParams.get('versionId')).toBe(file.s3VersionId);
+      expect(url.searchParams.get('response-content-type')).toBe(contentType);
+      expect(url.searchParams.get('response-content-disposition')).toBe(
+        `${disposition}; filename*=UTF-8''reference%27s%20diagram`,
+      );
+      expect(url.searchParams.get('response-cache-control')).toBe('private, no-store');
+      expect(url.searchParams.get('X-Amz-Expires')).toBe('300');
+
+      const download = await list(sub, projectId, id, { download: 'a1' });
+      const downloadUrl = new URL(JSON.parse(download.body).url);
+      expect(downloadUrl.searchParams.get('response-content-type')).toBe(
+        'application/octet-stream',
+      );
+      expect(downloadUrl.searchParams.get('response-content-disposition')).toMatch(/^attachment;/);
+    },
+  );
+  it('does not expose unfinished or deleted gate uploads through download or preview', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const { id } = JSON.parse((await createIntent(sub, projectId)).body);
+    const file = {
+      attachmentId: 'a1',
+      humanTaskId: 'h1',
+      filename: 'design.png',
+      mimeType: 'image/png',
+      uploadedAt: new Date().toISOString(),
+      s3Key: `intent-attachments/staging/${id}/a1.png`,
+    };
+    const meta = procStore.get(keyOf(`EXEC#${id}`, 'META'));
+    meta.pendingAttachmentUploads = [file];
+    meta.pendingGateAttachments = [file]; // Missing a committed immutable version.
+    for (const download of ['a1', 'removed']) {
+      expect((await list(sub, projectId, id, { download, preview: 'true' })).statusCode).toBe(404);
+    }
+  });
+  it('rejects another gate’s file, pending files, duplicate IDs and closed gates', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const { id } = JSON.parse((await createIntent(sub, projectId)).body);
+    seedGate(id, 'h1');
+    const meta = procStore.get(keyOf(`EXEC#${id}`, 'META'));
+    meta.pendingGateAttachments = [
+      {
+        attachmentId: 'a1',
+        humanTaskId: 'h2',
+        uploadedBy: sub,
+        uploadedAt: new Date().toISOString(),
+        s3VersionId: 'v1',
+      },
+    ];
+    for (const attachmentIds of [['a1'], ['pending'], ['a1', 'a1']]) {
+      expect(
+        (await answerGate(sub, projectId, id, 'h1', { attachmentIds })).statusCode,
+      ).toBeGreaterThanOrEqual(400);
+      expect(procStore.get(keyOf(`EXEC#${id}`, 'HUMAN#h1')).status).toBe('pending');
+    }
+    expect((await reserve('outsider', projectId, id, 'h1')).statusCode).toBe(403);
+    procStore.get(keyOf(`EXEC#${id}`, 'HUMAN#h1')).status = 'superseded';
+    expect((await reserve(sub, projectId, id, 'h1')).statusCode).toBe(409);
   });
 });

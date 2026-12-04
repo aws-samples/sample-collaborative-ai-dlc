@@ -1,6 +1,8 @@
 import { api, type ApiGetOptions } from './api';
 import type { GitProvider } from './gitProvider';
 import type { ProjectEnvironmentAssignment } from './environments';
+// Types only: sourceControl.ts takes `ProjectRepo` from here, also as a type.
+import type { SourceControlAuthType, SourceControlBindingState } from './sourceControl';
 
 export type ProjectRole = 'owner' | 'member' | 'viewer';
 export interface SpaceStageRoleEnforcement {
@@ -123,6 +125,10 @@ export interface Project {
 export interface NativeMethodology {
   id: 'aidlc';
   settings: AidlcSource;
+  // The connection of each repository of the settings that has a provider, in
+  // their order: the source, then the plugins. A backend that predates the
+  // connections reports none.
+  connections?: MethodologyConnection[];
 }
 
 // What a save sends. It replaces the whole setting. `id` left out means
@@ -130,13 +136,48 @@ export interface NativeMethodology {
 export interface NativeMethodologyInput {
   id?: 'aidlc';
   settings?: AidlcSourceInput | null;
+  // How the save connects each repository of the settings that has a provider,
+  // in their order. A repository that has a valid connection made this way
+  // keeps it.
+  connections?: MethodologyConnectionInput[];
+  // The member who saves agrees that the space uses their own identity for the
+  // repositories the save connects with an OAuth `authType`.
+  confirmDelegation?: boolean;
+}
+
+// The read-only connection the space has to one repository of its methodology.
+// It belongs to the reference of the settings with the same `provider` and
+// `repository`.
+export interface MethodologyConnection {
+  provider: GitProvider;
+  repository: string;
+  // How the connection was made; `null` while there is none (`unbound`).
+  authType: SourceControlAuthType | null;
+  status: SourceControlBindingState;
+  invalidReason: string | null;
+  verifiedAt: string | null;
+  // Reported to Owners only: the member who delegated their identity (OAuth),
+  // the account of the App installation (GitHub App), the role (CodeCommit).
+  delegatedBy?: string | null;
+  installationAccount?: string | null;
+  roleArn?: string | null;
+  region?: string | null;
+}
+
+// The connection a save asks for: `provider` and `repository` as the reference
+// of the settings has them.
+export interface MethodologyConnectionInput {
+  provider: GitProvider;
+  repository: string;
+  authType: SourceControlAuthType;
 }
 
 // One Git repository and ref. With `provider`, `repository` is a repository id
 // as a space repository has it (`owner/name`, `gitlab:<host>/<path>`, a
-// CodeCommit ARN), reached through the space's connection to that provider.
-// Without `provider`, it is a public HTTPS URL. An empty `ref` means the newest
-// stable release tag of that repository.
+// CodeCommit ARN), reached through a connection the space has to it
+// (`MethodologyConnection`). Without `provider`, it is a public HTTPS URL. An
+// empty `ref` means the newest stable release tag of that repository, and its
+// default branch where it has none.
 export interface AidlcSourceReference {
   provider?: GitProvider;
   repository: string;

@@ -22,7 +22,7 @@ describe('ConversationLanguageField', () => {
   it('commits the tag of a language picked by name', async () => {
     const onChange = vi.fn();
     render(<ConversationLanguageField value={null} onChange={onChange} />);
-    await choose(/^Portuguese — português \(Brasil\)/);
+    await choose(/^Portuguese \(Brazil\) — português \(Brasil\)/);
     expect(onChange).toHaveBeenCalledWith('pt-BR');
   });
 
@@ -44,7 +44,7 @@ describe('ConversationLanguageField', () => {
     render(<ConversationLanguageField value="pt-BR" onChange={vi.fn()} />);
     expect(
       screen.getByText(
-        'Agents write artifacts, questions and summaries in Portuguese — português (Brasil); code and commit messages stay in English.',
+        'Agents write artifacts, questions and summaries in Portuguese (Brazil) — português (Brasil); code and commit messages stay in English.',
       ),
     ).toBeTruthy();
     expect(screen.queryByText(/Brazilian/)).toBeNull();

@@ -806,6 +806,49 @@ when diagnosing deployed infrastructure or routing behavior.
 The credentialed E2E is intentionally local and manual; it is not a GitHub
 Actions workflow.
 
+## Question and gate attachments
+
+The deterministic suites cover upload validation and promotion, answer/file
+transactions (including competing answers and stale run/stage ownership),
+engine-data reads, and resumed agent context. For a deployed-stack check:
+
+1. Start an intent and wait for an agent question. Attach a PDF and an image,
+   wait for processing, then submit the answer. Verify their names and downloads
+   in question history and that the resumed agent can read both files.
+2. At a stage review, attach a file and request changes. Repeat with **Approve**
+   and feedback at a later review; verify the next invocation can read the file.
+   Use a stage with collaborators and a reviewer, and verify their fresh sessions
+   receive the file paths and can read the references as well as the lead.
+3. Upload and remove a file without answering. Verify it never becomes an input.
+   Switch between parallel questions and verify files stay with their question.
+4. Try an unsupported format, an empty file, and a file larger than 5 MB.
+   Verify an unauthorized user cannot upload or download the files.
+5. Have two users attach files to the same question. Verify both see the full
+   list and uploader names, and a third decision maker can submit both files.
+   Remove another person's file as a decision maker; verify a reader cannot.
+6. Approve a stage review with feedback and files. Verify the next stage and
+   each unit lane receive the approval guidance on their next start. Repeat
+   with override-and-approve and grant-autonomy. Verify request-changes and
+   loop-back still return feedback to the stage being revised.
+7. Rewind past that approval. Verify its guidance is absent until the stage
+   runs and is reviewed again. Approve the new review without feedback and
+   verify the old text does not return.
+8. Open an execution started before gate-file support was confirmed. Its
+   question and review attachment pickers must be hidden, while text answers
+   and existing file downloads still work. Direct upload reservations and
+   file-bearing answers must return `gate_attachments_unsupported`. Restart
+   onto an updated orchestrator and runtime and verify the pickers appear.
+
+Deploy the intents, orchestrator, and MCP tools Lambdas, AgentCore image,
+engine-data Lambda (when enabled), and frontend together for this feature.
+It adds optional persisted fields and
+uses existing attachment routes, bucket prefixes, and permissions; no migration
+or orchestrator replay-step changes are needed. No credentialed E2E is required
+for the deterministic checks above.
+Approval guidance is derived from existing HUMAN and STAGE rows. Executions
+already in progress whose old UI did not send approval feedback need no data
+migration. Construction engine approval feedback is outside this change.
+
 ## Frontend design-system guards
 
 Two deterministic tests in the frontend suite (`npm --prefix frontend test`)

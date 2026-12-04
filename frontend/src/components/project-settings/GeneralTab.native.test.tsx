@@ -72,6 +72,35 @@ describe('GeneralTab AI-DLC source', () => {
     ).toBeTruthy();
   });
 
+  it('hands the connections of the setting to the card', async () => {
+    getSpace.mockResolvedValue(space('enabled'));
+    renderTab({
+      ...project,
+      nativeMethodology: {
+        id: 'aidlc',
+        settings: {
+          provider: 'github',
+          repository: 'acme/aidlc',
+          ref: '',
+          isDefault: false,
+          plugins: [],
+        },
+        connections: [
+          {
+            provider: 'github',
+            repository: 'acme/aidlc',
+            authType: 'github-app',
+            status: 'active',
+            invalidReason: null,
+            verifiedAt: '2026-12-03T10:00:00.000Z',
+          },
+        ],
+      },
+    });
+
+    expect(await screen.findByText('Connected through the GitHub App')).toBeInTheDocument();
+  });
+
   it.each([
     ['disabled', space('disabled')],
     ['not reported', space()],

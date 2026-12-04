@@ -117,6 +117,9 @@ export const discussionMessageDto = (v) => ({
   mentions: parseJsonArray(firstValue(v, 'mentions')),
   attachments: parseJsonArray(firstValue(v, 'attachments')),
   redacted: firstValue(v, 'redacted') === 'true' || firstValue(v, 'redacted') === true,
+  redactedBy: firstValue(v, 'redacted_by') || undefined,
+  redactedByName: firstValue(v, 'redacted_by_name') || undefined,
+  redactedAt: firstValue(v, 'redacted_at') || undefined,
   createdAt: firstValue(v, 'created_at'),
   updatedAt: firstValue(v, 'updated_at'),
   discussionId: firstValue(v, 'discussion_id'),
@@ -287,6 +290,14 @@ const discussionMessageAt = (g, { intentId, discussionId, messageId }) =>
 export const discussionMessageInIntent = async (g, { intentId, discussionId, messageId }) =>
   Boolean(await fetchDiscussion(g, intentId, discussionId)) &&
   (await discussionMessageAt(g, { intentId, discussionId, messageId }).hasNext());
+
+// The stored message of a discussion in the intent (the wire shape every
+// reader gets), or null when the discussion or the message is not there.
+export const readDiscussionMessage = async (g, { intentId, discussionId, messageId }) => {
+  if (!(await fetchDiscussion(g, intentId, discussionId))) return null;
+  const row = await discussionMessageAt(g, { intentId, discussionId, messageId }).valueMap().next();
+  return row.done ? null : discussionMessageDto(row.value);
+};
 
 // `scope` is the trusted scope engine-data rebuilt from the grant (or the
 // runtime's own scope in local mode): { projectId, intentId, executionId,

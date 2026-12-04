@@ -41,6 +41,7 @@ import type { ConnectionStatus } from '@/services/realtime';
 import type {
   Intent,
   IntentGate,
+  IntentSensorRun,
   IntentStage,
   IntentStatus,
   StageState,
@@ -632,6 +633,17 @@ export function isTerminalIntentStatus(status: string | null | undefined): boole
   return Boolean(status) && TERMINAL_INTENT_STATUSES.has(status!);
 }
 
+const FINISHED_INTENT_STATUSES: ReadonlySet<string> = new Set(['SUCCEEDED', 'CANCELLED']);
+
+/**
+ * Open work: an intent that still moves or waits, or that failed and awaits a
+ * retry or rewind. Only a succeeded or cancelled intent is finished. The one
+ * rule behind the lists of a space's open intents (sidebar, dashboard cards).
+ */
+export function isOpenIntentStatus(status: string | null | undefined): boolean {
+  return !status || !FINISHED_INTENT_STATUSES.has(status);
+}
+
 /**
  * The pill text for a derived intent status. Open states carry a duration:
  * "Waiting for input · 108 days", "Stalled · no activity for 4 months";
@@ -675,6 +687,26 @@ export function statusLabel<K extends StatusKind>(
   const label = (compact && COMPACT_LABELS[`${kind}:${status}`]) || getStatus(kind, status).label;
   if (!age) return label;
   return TERMINAL_STATUSES[kind]?.has(status) ? `${label} ${age} ago` : `${label} · ${age}`;
+}
+
+/**
+ * Sensor verdict → display key. Only a held (blocking) verdict is red; an
+ * advisory miss stays neutral.
+ */
+export function deriveSensorStatus(
+  run: Pick<IntentSensorRun, 'result' | 'severity' | 'held'>,
+): SensorStatusKey {
+  if (run.held) return 'blocking';
+  switch (run.result) {
+    case 'PASS':
+      return 'passed';
+    case 'FAIL':
+      return 'advisory';
+    case 'INCONCLUSIVE':
+      return 'inconclusive';
+    default:
+      return 'not_run';
+  }
 }
 
 // ── One status per intent, on every surface ──────────────────────────────────
