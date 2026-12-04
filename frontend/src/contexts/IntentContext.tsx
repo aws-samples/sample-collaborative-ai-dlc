@@ -206,10 +206,20 @@ interface IntentContextValue {
   outputRows: Map<string, IntentOutput[]>;
   outputVersion: number;
   enforceStageRoles: boolean;
-  firstNonAutomaticStageId: string | undefined;
   mayControlStage: (stageId?: string | null) => boolean;
   /** The first read of the member's stage access has not answered yet. */
   stageAccessLoading: boolean;
+  /**
+   * Restart controls follow the backend fence (`restartAccess`): a restart
+   * also needs decide on every live stage, every pending question and, for a
+   * rewind, every later stage whose result it resets. Without stage-role
+   * enforcement the space role decides, as for `mayControlStage`.
+   */
+  mayRewindStage: (stageId: string | null | undefined, options?: { guided?: boolean }) => boolean;
+  mayCancelRun: () => boolean;
+  /** Retry without guidance: a recovery retry on a FAILED run, else a rewind. */
+  mayRetryFailedStage: (stageId: string) => boolean;
+  mayReshapeStages: (stageIds: string[]) => boolean;
   stageAccess: (stageInstanceId: string | null) => StageResponsibility['access'];
   gateAccess: (gate: Pick<IntentGate, 'humanTaskId' | 'stageInstanceId'>) => {
     stage?: GateResponsibility;
@@ -1227,11 +1237,11 @@ export function IntentProvider({
     select: (workflow) => workflow.phases,
     enabled: Boolean(unpinnedWorkflowId),
   });
-  const workflowPhases = unpinnedWorkflowId
-    ? (unpinnedPhases.data ?? null)
-    : detail?.intent.methodologyRelease && compiled
-      ? (compiled.phases ?? [])
-      : null;
+  const isReleasePinned = Boolean(detail?.intent.methodologyRelease);
+  const workflowPhases = useMemo(() => {
+    if (unpinnedWorkflowId) return unpinnedPhases.data ?? null;
+    return isReleasePinned && compiled ? (compiled.phases ?? []) : null;
+  }, [unpinnedWorkflowId, unpinnedPhases.data, isReleasePinned, compiled]);
 
   const initializationPhasePaths = useMemo<Set<string>>(() => {
     if (!workflowPhases) return new Set();
@@ -1440,6 +1450,19 @@ export function IntentProvider({
     id ? currentAccess?.stages.find((stage) => stage.stageInstanceId === id) : undefined;
   const accessFor = (stage?: GateResponsibility) =>
     stage?.access ?? currentAccess?.unattributedAccess;
+  const isOwner = project?.userRole === 'owner';
+  const enforceStageRoles = currentAccess?.enforceStageRoles !== false;
+  const restartAccess = currentAccess?.restartAccess;
+  const mayControlStage = (id?: string | null) =>
+    isOwner || !!accessFor(currentAccess?.stages.find((stage) => stage.stageId === id))?.decide;
+  // Without enforcement the endpoint sends only the space role, as unattributedAccess.
+  const mayRestart = (allowedByFence: boolean | undefined) =>
+    isOwner || (enforceStageRoles ? !!allowedByFence : !!currentAccess?.unattributedAccess?.decide);
+  const mayRewindStage = (id: string | null | undefined, options?: { guided?: boolean }) =>
+    mayRestart(restartAccess?.rewind[id ?? '']?.[options?.guided ? 'guided' : 'restart']);
+  // The API's recovery retry: a FAILED run a human did not abort, retried without guidance.
+  const isRecoveryRetry =
+    detail?.intent.status === 'FAILED' && detail.intent.failure?.code !== 'section_aborted';
   const sensorsByStage = useMemo(() => {
     const map = new Map<string, IntentSensorRun[]>();
     for (const s of detail?.sensorRuns ?? []) {
@@ -1505,13 +1528,14 @@ export function IntentProvider({
         phaseNameOf,
         initializationPhasePaths,
         currentPhasePath,
-        enforceStageRoles: currentAccess?.enforceStageRoles !== false,
-        firstNonAutomaticStageId: currentAccess?.stages.find(
-          (stage) => !stage.permissions?.automatic,
-        )?.stageId,
-        mayControlStage: (id) =>
-          project?.userRole === 'owner' ||
-          !!accessFor(currentAccess?.stages.find((stage) => stage.stageId === id))?.decide,
+        enforceStageRoles,
+        mayControlStage,
+        mayRewindStage,
+        mayCancelRun: () => mayRestart(restartAccess?.cancel),
+        mayRetryFailedStage: (id) =>
+          isRecoveryRetry ? mayRestart(restartAccess?.recoveryRetry) : mayRewindStage(id),
+        mayReshapeStages: (stageIds) =>
+          mayRestart(restartAccess?.reshape && stageIds.every(mayControlStage)),
         stageAccessLoading: accessQuery.isLoading,
         stageAccess: (id) => accessFor(stageForInstance(id)),
         gateAccess: (gate) => {
