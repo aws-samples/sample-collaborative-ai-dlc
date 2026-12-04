@@ -414,7 +414,7 @@ describe('managed environment handler', () => {
         .fn()
         .mockResolvedValue([toolVersion('tv-go-arm', 'arm64'), toolVersion('tv-go-x86', 'x86_64')]),
     };
-    const create = (toolVersionIds) => {
+    const create = (toolVersionIds, extra = {}) => {
       const store = {
         ...storeBase(),
         getEnvironment: vi
@@ -434,6 +434,7 @@ describe('managed environment handler', () => {
             name: 'Go x86',
             compute: { type: 'instances', architecture: 'x86_64' },
             recipe: { ...CATALOG_RECIPE, toolVersionIds },
+            ...extra,
           }),
           ...claims('platform-admin'),
         }),
@@ -462,6 +463,60 @@ describe('managed environment handler', () => {
       expect(flattenedRecipe.resolvedTools).toEqual([
         expect.objectContaining({ versionId: 'tv-go-x86' }),
       ]);
+    });
+
+    it.each([
+      [{}, false],
+      [{ shareWithAgents: false }, false],
+      [{ shareWithAgents: 'yes' }, false],
+      [{ shareWithAgents: true }, true],
+    ])('stores the share-with-agents choice %o as %s', async (extra, expected) => {
+      const { store, response } = create(['tv-go-x86'], extra);
+      expect((await response).statusCode).toBe(201);
+      expect(store.createEnvironment.mock.calls[0][0].shareWithAgents).toBe(expected);
+    });
+
+    it.each([
+      [{ shareWithAgents: true }, { shareWithAgents: true }],
+      [{ shareWithAgents: false }, { shareWithAgents: false }],
+      [{}, {}],
+    ])('saves the share-with-agents choice %o on update', async (extra, expected) => {
+      const environment = {
+        environmentId: 'go-x86',
+        name: 'Go x86',
+        status: 'PUBLISHED',
+        baseEnvironmentId: 'standard',
+        currentRevisionId: 'r-1',
+        compute: { type: 'instances', architecture: 'x86_64' },
+      };
+      const store = {
+        ...storeBase(),
+        getEnvironment: vi
+          .fn()
+          .mockImplementation(async (id) => (id === 'standard' ? standard : environment)),
+        getRevision: vi.fn().mockResolvedValue(standardRevision),
+        createRevision: vi.fn().mockResolvedValue({ revisionId: 'r-2' }),
+        updateEnvironment: vi.fn().mockImplementation(async (_id, patch) => ({
+          ...environment,
+          ...patch,
+        })),
+      };
+      const response = await createHandler({ store, toolStore })({
+        httpMethod: 'PUT',
+        path: '/environments/go-x86',
+        body: JSON.stringify({
+          baseEnvironmentId: 'standard',
+          recipe: { ...CATALOG_RECIPE, toolVersionIds: ['tv-go-x86'] },
+          ...extra,
+        }),
+        ...claims('platform-admin'),
+      });
+      expect(response.statusCode).toBe(200);
+      const [, patch] = store.updateEnvironment.mock.calls[0];
+      expect(patch.shareWithAgents).toBe(expected.shareWithAgents);
+      expect(Object.hasOwn(patch, 'shareWithAgents')).toBe(
+        Object.hasOwn(expected, 'shareWithAgents'),
+      );
     });
 
     it('rejects an arm64 tool build with an actionable error', async () => {

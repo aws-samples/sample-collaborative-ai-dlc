@@ -30,9 +30,9 @@ const revision = {
   },
 };
 
-const ddb = (revisionValue = revision) => ({
+const ddb = (revisionValue = revision, environmentValue = environment) => ({
   send: async (command) =>
-    command.input.Key.sk === 'META' ? { Item: environment } : { Item: revisionValue },
+    command.input.Key.sk === 'META' ? { Item: environmentValue } : { Item: revisionValue },
 });
 
 describe('environment snapshots', () => {
@@ -56,6 +56,26 @@ describe('environment snapshots', () => {
       });
       expect(snapshot.sandboxEnforcement).toBe(supported ? true : undefined);
     }
+  });
+
+  it('carries agent context only when the environment shares it with agents', async () => {
+    const resolve = (environmentValue) =>
+      resolveEnvironmentSnapshot({
+        ddb: ddb(revision, environmentValue),
+        tableName: 'registry',
+        environmentId: 'custom',
+        fallback: { compatibilityVersion: '2' },
+      });
+    const described = { ...environment, description: 'GitLab CLI is signed in.' };
+
+    expect((await resolve(described)).agentContext).toBeUndefined();
+    expect((await resolve({ ...described, shareWithAgents: false })).agentContext).toBeUndefined();
+    expect((await resolve({ ...described, shareWithAgents: true })).agentContext).toEqual({
+      description: 'GitLab CLI is signed in.',
+    });
+    expect((await resolve({ ...environment, shareWithAgents: true })).agentContext).toEqual({
+      description: '',
+    });
   });
 
   it('returns immutable image and runtime fields from the published revision', async () => {

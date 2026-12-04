@@ -139,6 +139,68 @@ describe('buildStagePrompt', () => {
     expect(buildStagePrompt(shared)).not.toContain('Conversation language');
   });
 
+  const sharedEnvironment = {
+    environmentId: 'gitlab-tools',
+    name: 'GitLab tools',
+    tools: [
+      {
+        toolId: 'glab',
+        name: 'GitLab CLI',
+        version: '1.133.0',
+        executables: [{ name: 'glab', path: 'bin/glab' }],
+      },
+      { toolId: 'node', name: 'Node.js', version: '24.11.0' },
+    ],
+    agentContext: { description: 'Use `glab` for merge requests; it is signed in.' },
+  };
+
+  it('describes the runtime environment after the intent when it is shared with agents', () => {
+    const prompt = buildStagePrompt({
+      stage: stage(),
+      intent: { title: 'Build the thing', prompt: 'Make it work', scope: 'full' },
+      environment: sharedEnvironment,
+      stageBody: 'x',
+    });
+    expect(prompt).toContain('## Runtime environment');
+    expect(prompt).toContain('GitLab tools');
+    expect(prompt).toContain('Use `glab` for merge requests; it is signed in.');
+    expect(prompt).toContain('- GitLab CLI 1.133.0 (`glab`)');
+    expect(prompt).toContain('- Node.js 24.11.0');
+    expect(prompt.indexOf('## Runtime environment')).toBeGreaterThan(
+      prompt.indexOf('## The intent (originating request)'),
+    );
+    expect(prompt.indexOf('## Runtime environment')).toBeLessThan(
+      prompt.indexOf('## Stage instructions'),
+    );
+  });
+
+  it('lists the tools when a shared environment has no description', () => {
+    const prompt = buildStagePrompt({
+      stage: stage(),
+      environment: { ...sharedEnvironment, agentContext: { description: '' } },
+      stageBody: 'x',
+    });
+    expect(prompt).toContain('## Runtime environment');
+    expect(prompt).toContain('- GitLab CLI 1.133.0 (`glab`)');
+  });
+
+  it('caps a long environment description', () => {
+    const prompt = buildStagePrompt({
+      stage: stage(),
+      environment: { ...sharedEnvironment, agentContext: { description: 'a'.repeat(5000) } },
+      stageBody: 'x',
+    });
+    expect(prompt).not.toContain('a'.repeat(2001));
+    expect(prompt).toContain(`${'a'.repeat(2000)}…`);
+  });
+
+  it('keeps the prompt byte-identical when the environment is not shared with agents', () => {
+    const shared = { stage: stage(), stageBody: 'x' };
+    const { agentContext: _omitted, ...unshared } = sharedEnvironment;
+    expect(buildStagePrompt({ ...shared, environment: unshared })).toBe(buildStagePrompt(shared));
+    expect(buildStagePrompt({ ...shared, environment: null })).toBe(buildStagePrompt(shared));
+  });
+
   it('renders "none" for empty inputs/outputs and omits optional sections', () => {
     const prompt = buildStagePrompt({
       stage: stage({ inputArtifacts: [], outputArtifacts: [], humanValidation: 'none' }),
@@ -469,6 +531,28 @@ describe('materializeStage (workspace write)', () => {
     const nativePath = path.join(ws, nativeRule);
     expect((await lstat(nativePath)).isSymbolicLink()).toBe(true);
     expect(await readFile(nativePath, 'utf8')).toBe('RULES');
+  });
+
+  it('passes a shared environment into the stage prompt', async () => {
+    const ws = await mkdtemp(path.join(tmpdir(), 'aidlc-ws-'));
+    const out = await materializeStage({
+      workspaceDir: ws,
+      stage: stage(),
+      stageBody: 'do it',
+      agentPersona: 'persona',
+      knowledge: '',
+      rulesDoc: 'RULES',
+      mcpEntry: '/opt/agentcore/mcp/index.js',
+      scope: { executionId: 'e1', intentId: 'i1', projectId: 'p1', stageInstanceId: 'si1' },
+      env: { V2_PROCESS_TABLE: 'proc' },
+      environment: {
+        name: 'GitLab tools',
+        tools: [{ name: 'GitLab CLI', version: '1.133.0', executables: [{ name: 'glab' }] }],
+        agentContext: { description: 'glab is signed in.' },
+      },
+    });
+    expect(out.prompt).toContain('## Runtime environment');
+    expect(out.prompt).toContain('glab is signed in.');
   });
 
   it('merges custom servers and writes custom rules into the driver rules dir (claude)', async () => {
