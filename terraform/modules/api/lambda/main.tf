@@ -61,6 +61,7 @@ locals {
   source_control_function_arn      = "arn:${local.partition}:lambda:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:function:${var.project_name}-source-control-${var.environment}"
   credential_broker_function_arn   = "arn:${local.partition}:lambda:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:function:${var.project_name}-credential-broker-${var.environment}"
   credential_metadata_function_arn = "arn:${local.partition}:lambda:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:function:${var.project_name}-credential-metadata-${var.environment}"
+  agents_function_arn              = "arn:${local.partition}:lambda:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:function:${var.project_name}-agents-${var.environment}"
   managed_agentcore_runtime_arn    = "arn:${local.partition}:bedrock-agentcore:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:runtime/*"
 
   # Reusable assume-role policy for Lambda services
@@ -572,8 +573,8 @@ resource "aws_iam_role_policy" "agents_orchestrator" {
           # with project-level entries at intent-create).
           "arn:${local.partition}:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:parameter/${var.project_name}/${var.environment}/custom-mcp-servers",
           # Token→USD price table, refreshed from the Price List API on a
-          # schedule and on model discovery, read by the intents lambda to
-          # compute cost.
+          # schedule (and by a model picker while no table exists), read by the
+          # intents lambda to compute cost.
           "arn:${local.partition}:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:parameter/${var.project_name}/${var.environment}/model-pricing",
         ]
       },
@@ -604,6 +605,14 @@ resource "aws_iam_role_policy" "agents_orchestrator" {
         Effect   = "Allow"
         Action   = ["lambda:InvokeFunction"]
         Resource = local.credential_metadata_function_arn
+      },
+      {
+        # The function sends itself `refresh-capabilities` events: a stored
+        # capability discovery that is due is read again in an invocation of
+        # its own, not by the request that found it.
+        Effect   = "Allow"
+        Action   = ["lambda:InvokeFunction"]
+        Resource = local.agents_function_arn
       },
       {
         # Sign short-lived, binding-scoped grants for AgentCore capability

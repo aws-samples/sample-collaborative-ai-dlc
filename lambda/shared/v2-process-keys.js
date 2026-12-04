@@ -41,6 +41,10 @@
 //     (sparse maintenance index for live execution and integration work)
 //   PK = MAINTENANCE#<sweep>  SK = CURSOR
 //     (where a scheduled sweep over one GSI3 partition resumes; not indexed)
+//   PK = CAPABILITIES#<key>  SK = DISCOVERY
+//     (what a runtime offers with one set of credentials, keyed by the
+//     revisions of its inputs; written by lambda/agents/capabilities-store.js,
+//     not indexed, removed by the table's TTL when nothing reads it any more)
 
 const META = 'META';
 const WORKFLOW_CHECKPOINT = 'CHECKPOINT';

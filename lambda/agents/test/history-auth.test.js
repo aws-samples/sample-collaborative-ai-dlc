@@ -1,10 +1,16 @@
 import { seedMembership } from '../../../test/seed-membership.js';
-import { beforeAll, beforeEach, afterAll, describe, expect, it, vi } from 'vitest';
+import { beforeAll, beforeEach, afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import gremlin from 'gremlin';
 import { PartitionStrategy } from 'gremlin/lib/process/traversal-strategy.js';
-import { DynamoDBDocumentClient, GetCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
+import {
+  DynamoDBDocumentClient,
+  GetCommand,
+  PutCommand,
+  QueryCommand,
+  UpdateCommand,
+} from '@aws-sdk/lib-dynamodb';
 import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
 import {
   BedrockAgentCoreClient,
@@ -559,6 +565,378 @@ describe('picker models and prices', () => {
 
     expect(await fresh({ action: 'refresh-model-pricing' })).toEqual({ refreshed: false });
     expect(ssmMock.commandCalls(PutParameterCommand)).toHaveLength(0);
+  });
+});
+
+// A capability discovery is stored once per set of inputs and read back from
+// the process table (capabilities-store.js). Each test loads its own handler,
+// as a new container would, over one in-memory copy of that table's records.
+describe('stored capability discoveries', () => {
+  const FUNCTION = 'agents-test';
+  const HOUR = 60 * 60 * 1000;
+  const model = (id) => ({ id, name: id, description: null });
+  const profile = (id) => ({ inferenceProfileId: id, inferenceProfileName: id, status: 'ACTIVE' });
+  let fresh;
+  let records;
+  let refreshEvents;
+  let keyRevisions;
+
+  const loadHandler = async () => {
+    vi.resetModules();
+    ({ handler: fresh } = await import('../index.js'));
+  };
+  const runtimeAnswers = (clis, codexModels = { source: 'catalog', models: [] }) =>
+    agentcoreMock.on(InvokeAgentRuntimeCommand).resolves({
+      response: {
+        transformToString: async () =>
+          JSON.stringify({
+            ok: true,
+            clis: clis.map((cli) => ({ cli, installed: true, authed: true, available: true })),
+            kiroModels: { models: [], default: null, source: 'catalog' },
+            codexModels,
+          }),
+      },
+    });
+  const probes = () => agentcoreMock.commandCalls(InvokeAgentRuntimeCommand).length;
+  const member = async () => {
+    const caller = `u-${randomUUID()}`;
+    const { projectId } = await seedProject(caller);
+    return {
+      ...event({ path: `/projects/${projectId}/agent-capabilities`, projectId, sub: caller }),
+      queryStringParameters: { models: '1' },
+    };
+  };
+  const read = async (request) => {
+    const response = await fresh(request);
+    return { status: response.statusCode, ...JSON.parse(response.body) };
+  };
+
+  beforeEach(async () => {
+    vi.stubEnv('BEDROCK_REGION', 'us-east-1');
+    vi.stubEnv('CORE_RUNTIME_VERSION', '19');
+    vi.stubEnv('AWS_LAMBDA_FUNCTION_NAME', FUNCTION);
+    await loadHandler();
+    records = new Map();
+    const stored = (pk) => String(pk).startsWith('CAPABILITIES#');
+    ddbMock.on(GetCommand).callsFake(async (input) => ({ Item: records.get(input.Key.pk) }));
+    ddbMock.on(PutCommand).callsFake(async (input) => {
+      if (stored(input.Item.pk)) records.set(input.Item.pk, input.Item);
+      return {};
+    });
+    ddbMock.on(UpdateCommand).callsFake(async (input) => {
+      const item = records.get(input.Key.pk);
+      const values = input.ExpressionAttributeValues ?? {};
+      if (!item || (':seen' in values && item.retryAt !== values[':seen'])) {
+        throw Object.assign(new Error('The conditional request failed'), {
+          name: 'ConditionalCheckFailedException',
+        });
+      }
+      const next = { ...item };
+      if (':next' in values) {
+        next.retryAt = values[':next'];
+        next.refreshingUntil = values[':until'];
+      } else {
+        delete next.refreshingUntil;
+      }
+      records.set(input.Key.pk, next);
+      return {};
+    });
+    keyRevisions = { bedrock: '1:1700000000000', kiro: '1:1700000000000' };
+    credentialMetadataHandler = () => ({
+      ok: true,
+      bindings: {
+        bedrock: { provider: 'bedrock', source: 'platform' },
+        kiro: { provider: 'kiro', source: 'platform' },
+      },
+      revisions: keyRevisions,
+    });
+    refreshEvents = [];
+    lambdaMock.on(InvokeCommand).callsFake((input) => {
+      const request = JSON.parse(Buffer.from(input.Payload).toString());
+      if (input.InvocationType === 'Event') {
+        expect(input.FunctionName).toBe(FUNCTION);
+        refreshEvents.push(request);
+        return { StatusCode: 202 };
+      }
+      return { Payload: Buffer.from(JSON.stringify(credentialMetadataHandler(request))) };
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.stubEnv('CORE_RUNTIME_VERSION', undefined);
+    vi.stubEnv('AWS_LAMBDA_FUNCTION_NAME', undefined);
+    vi.stubEnv('ENVIRONMENT_REGISTRY_TABLE', undefined);
+  });
+
+  it('probes the runtime once; a new container answers from what was stored', async () => {
+    bedrockMock
+      .on(ListInferenceProfilesCommand)
+      .resolves({ inferenceProfileSummaries: [profile('us.anthropic.claude-sonnet-4-6')] });
+    runtimeAnswers(['claude', 'codex'], {
+      source: 'catalog',
+      models: [model('openai.gpt-6.1-terra')],
+    });
+    const request = await member();
+
+    const first = await read(request);
+    await loadHandler();
+    const second = await read(request);
+
+    expect(first.status).toBe(200);
+    expect(first.available).toEqual(['claude', 'codex']);
+    expect(first.models.claude.map((m) => m.id)).toEqual(['us.anthropic.claude-sonnet-4-6']);
+    expect(first.models.codex.map((m) => m.id)).toEqual(['openai.gpt-6.1-terra']);
+    expect(second).toEqual(first);
+    expect(first.refreshing).toBeUndefined();
+    // Neither the runtime nor the Claude model list was asked a second time.
+    expect(probes()).toBe(1);
+    expect(bedrockMock.commandCalls(ListInferenceProfilesCommand)).toHaveLength(1);
+  });
+
+  it('answers another space on the same runtime and platform keys from the same discovery', async () => {
+    runtimeAnswers(['claude']);
+
+    const [first, second] = [await read(await member()), await read(await member())];
+
+    expect(second.available).toEqual(first.available);
+    expect(probes()).toBe(1);
+    expect(records.size).toBe(1);
+  });
+
+  it('never answers from a discovery made before a key was saved again', async () => {
+    runtimeAnswers(['claude']);
+    const request = await member();
+    expect((await read(request)).available).toEqual(['claude']);
+
+    keyRevisions = { ...keyRevisions, kiro: '2:1700000900000' };
+    runtimeAnswers(['claude', 'kiro']);
+
+    expect((await read(request)).available).toEqual(['claude', 'kiro']);
+    expect(probes()).toBe(2);
+  });
+
+  it('never answers from a discovery made on an older runtime version', async () => {
+    runtimeAnswers(['claude']);
+    const request = await member();
+    await read(request);
+
+    vi.stubEnv('CORE_RUNTIME_VERSION', '20');
+    runtimeAnswers(['claude', 'codex']);
+
+    expect((await read(request)).available).toEqual(['claude', 'codex']);
+    expect(probes()).toBe(2);
+  });
+
+  it('returns a discovery older than an hour and has it read again once, in the background', async () => {
+    const start = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    runtimeAnswers(['claude']);
+    const request = await member();
+    await read(request);
+
+    clock.mockReturnValue(start + HOUR - 1);
+    expect((await read(request)).refreshing).toBeUndefined();
+    expect(refreshEvents).toEqual([]);
+
+    clock.mockReturnValue(start + HOUR);
+    const due = await read(request);
+    const again = await read(request);
+
+    // What is stored is returned at once; the runtime is not probed by the request.
+    expect(due).toMatchObject({ status: 200, available: ['claude'], refreshing: true });
+    expect(again).toMatchObject({ available: ['claude'], refreshing: true });
+    expect(probes()).toBe(1);
+    expect(refreshEvents).toHaveLength(1);
+    expect(refreshEvents[0]).toMatchObject({
+      action: 'refresh-capabilities',
+      key: expect.stringMatching(/^[0-9a-f]{64}$/),
+      runtimeTarget: { agentRuntimeArn: 'arn:aws:bedrock-agentcore:eu:1:runtime/test' },
+      credentialBindings: { bedrock: { provider: 'bedrock', source: 'platform' } },
+    });
+
+    // The event this function sent itself reads the runtime and stores the answer.
+    runtimeAnswers(['claude', 'codex']);
+    expect(await fresh(refreshEvents[0])).toEqual({ refreshed: true });
+    expect(probes()).toBe(2);
+    const after = await read(request);
+    expect(after.available).toEqual(['claude', 'codex']);
+    expect(after.refreshing).toBeUndefined();
+    expect(refreshEvents).toHaveLength(1);
+  });
+
+  it('reads a discovery with a failed lookup again after five minutes, not after an hour', async () => {
+    const start = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    runtimeAnswers(['codex'], { source: 'error', models: [] });
+    const request = await member();
+    expect((await read(request)).models.codexSource).toBe('error');
+
+    clock.mockReturnValue(start + 5 * 60 * 1000 - 1);
+    expect((await read(request)).refreshing).toBeUndefined();
+
+    clock.mockReturnValue(start + 5 * 60 * 1000);
+    expect((await read(request)).refreshing).toBe(true);
+    expect(refreshEvents).toHaveLength(1);
+    expect(probes()).toBe(1);
+  });
+
+  it('keeps answering from what is stored when the background read cannot be started', async () => {
+    const start = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    runtimeAnswers(['claude']);
+    const request = await member();
+    await read(request);
+    lambdaMock.on(InvokeCommand, { InvocationType: 'Event' }).rejects(new Error('AccessDenied'));
+
+    clock.mockReturnValue(start + HOUR);
+    const due = await read(request);
+
+    expect(due).toMatchObject({ status: 200, available: ['claude'] });
+    // Nothing is running, so the page is not told to wait for newer lists.
+    expect(due.refreshing).toBeUndefined();
+    expect((await read(request)).refreshing).toBeUndefined();
+  });
+
+  it('does not store a probe the runtime did not answer', async () => {
+    agentcoreMock.on(InvokeAgentRuntimeCommand).rejects(new Error('runtime unreachable'));
+    const request = await member();
+
+    expect(await read(request)).toMatchObject({ status: 200, available: [] });
+    expect(records.size).toBe(0);
+
+    runtimeAnswers(['claude']);
+    expect((await read(request)).available).toEqual(['claude']);
+  });
+
+  it('probes as before when the stored discovery cannot be read', async () => {
+    runtimeAnswers(['claude']);
+    const request = await member();
+    ddbMock.on(GetCommand).callsFake(async (input) => {
+      if (String(input.Key.pk).startsWith('CAPABILITIES#')) throw new Error('Throttled');
+      return {};
+    });
+
+    expect(await read(request)).toMatchObject({ status: 200, available: ['claude'] });
+    expect(await read(request)).toMatchObject({ status: 200, available: ['claude'] });
+    expect(probes()).toBe(2);
+  });
+
+  it.each([
+    [
+      'the deployment does not say what the runtime serves',
+      () => vi.stubEnv('CORE_RUNTIME_VERSION', undefined),
+    ],
+    [
+      'the metadata broker reports no key revisions',
+      () => {
+        keyRevisions = undefined;
+      },
+    ],
+  ])('probes on every request and stores nothing while %s', async (_label, arrange) => {
+    arrange();
+    runtimeAnswers(['claude']);
+    const request = await member();
+
+    expect((await read(request)).available).toEqual(['claude']);
+    expect((await read(request)).available).toEqual(['claude']);
+
+    expect(probes()).toBe(2);
+    expect(records.size).toBe(0);
+  });
+
+  it('fills the discovery a new runtime version leads to, so the first member finds it', async () => {
+    runtimeAnswers(['claude', 'kiro']);
+
+    // A deployment only queues the read: its apply must not wait for a probe.
+    expect(await fresh({ action: 'refresh-capabilities', defer: true })).toEqual({ queued: true });
+    expect(probes()).toBe(0);
+    expect(refreshEvents).toEqual([{ action: 'refresh-capabilities' }]);
+
+    expect(await fresh(refreshEvents[0])).toEqual({ refreshed: true });
+    expect(probes()).toBe(1);
+
+    // A space on the core runtime with the platform's keys reads that discovery.
+    expect(await read(await member())).toMatchObject({
+      status: 200,
+      available: ['claude', 'kiro'],
+    });
+    expect(probes()).toBe(1);
+  });
+
+  it('fills the discovery of a published environment, which a space on it then reads', async () => {
+    const managedRuntime = 'arn:aws:bedrock-agentcore:eu:1:runtime/managed';
+    const registry = {
+      META: {
+        environmentId: 'env-1',
+        name: 'Managed environment',
+        status: 'PUBLISHED',
+        publishedRevisionId: 'r-1',
+      },
+      'REV#r-1': {
+        revisionId: 'r-1',
+        status: 'PUBLISHED',
+        runtimeArn: managedRuntime,
+        runtimeEndpoint: 'r-1',
+        imageDigest: 'sha256:managed',
+        runtimeCompatibilityVersion: '1',
+        verification: { status: 'PASSED' },
+      },
+    };
+    vi.stubEnv('ENVIRONMENT_REGISTRY_TABLE', 'environment-registry');
+    ddbMock
+      .on(GetCommand)
+      .callsFake(async (input) =>
+        input.Key.pk === 'ENV#env-1'
+          ? { Item: registry[input.Key.sk] }
+          : { Item: records.get(input.Key.pk) },
+      );
+    runtimeAnswers(['claude']);
+
+    // Sent by the environments function after a publish.
+    expect(await fresh({ action: 'refresh-capabilities', environmentId: 'env-1' })).toEqual({
+      refreshed: true,
+    });
+    expect(agentcoreMock.commandCalls(InvokeAgentRuntimeCommand)[0].args[0].input).toMatchObject({
+      agentRuntimeArn: managedRuntime,
+      qualifier: 'r-1',
+    });
+
+    const request = await member();
+    await g
+      .V()
+      .has('Project', 'id', request.pathParameters.projectId)
+      .property('environment_id', 'env-1')
+      .next();
+    expect(await read(request)).toMatchObject({ status: 200, available: ['claude'] });
+    expect(probes()).toBe(1);
+  });
+
+  it('reports a fill that fails without throwing, and keeps what is stored', async () => {
+    runtimeAnswers(['claude']);
+    const request = await member();
+    await read(request);
+    agentcoreMock.on(InvokeAgentRuntimeCommand).rejects(new Error('runtime unreachable'));
+
+    expect(await fresh({ action: 'refresh-capabilities' })).toEqual({ refreshed: false });
+
+    expect((await read(request)).available).toEqual(['claude']);
+  });
+
+  it('tells a caller who is not a member nothing and probes nothing', async () => {
+    runtimeAnswers(['claude']);
+    const request = await member();
+    await read(request);
+    const outsider = {
+      ...request,
+      requestContext: { authorizer: { claims: { sub: `u-${randomUUID()}` } } },
+    };
+
+    const response = await fresh(outsider);
+
+    expect(response.statusCode).toBe(403);
+    expect(JSON.parse(response.body)).toEqual({ error: 'Not a project member' });
+    expect(probes()).toBe(1);
   });
 });
 
