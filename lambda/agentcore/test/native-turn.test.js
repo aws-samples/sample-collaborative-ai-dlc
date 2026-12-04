@@ -2,7 +2,16 @@
 // test's own and a scripted stand-in for Claude Code: a real process, started
 // through the runtime's own launch code, with no model behind it. Nothing here
 // names AI-DLC: the host works for any methodology (D83).
-import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -137,7 +146,10 @@ const asking = (run, seen = []) =>
   );
 
 beforeEach(async () => {
-  root = await mkdtemp(join(tmpdir(), 'native-turn-'));
+  // As the system names it: the stand-in records the directory it runs in with
+  // every link resolved, and the temporary directory of macOS is reached
+  // through one.
+  root = await realpath(await mkdtemp(join(tmpdir(), 'native-turn-')));
   workspace = join(root, 'spaces', 'p1', 'intents', 'i1');
   await mkdir(join(workspace, 'acme', 'app', '.git'), { recursive: true });
   row = nativeMeta();
@@ -177,6 +189,20 @@ describe('a turn of a native intent', () => {
     // stage prompt, and no system prompt the adapter did not ask for.
     expect(run.args).not.toContain('--append-system-prompt');
     expect(run.args.join(' ')).not.toContain('begin:');
+  });
+
+  // The scope of a turn refuses a workspace that is reached through a link
+  // (workspace-scope.test.js), so the host gets none in the runtime. A test
+  // can hand it one, as every temporary directory of macOS is: the CLI then
+  // runs in the same checkout, and the adapter reads what it wrote there.
+  it('runs the CLI in the same checkout when the workspace is reached through a link', async () => {
+    await symlink(join(root, 'spaces'), join(root, 'linked'));
+    claude = await scriptedClaude([waits()]);
+    const answer = await turnWith({ workspace: join(root, 'linked', 'p1', 'intents', 'i1') });
+    // The adapter read, through the link, the state the CLI wrote.
+    expect(answer).toMatchObject({ ok: true, result: 'waiting' });
+    const [run] = await claude.runs();
+    expect(run.cwd).toBe(join(workspace, 'acme', 'app'));
   });
 
   it("hands the adapter's instructions to the CLI beside the input, also when it resumes", async () => {
@@ -623,6 +649,16 @@ describe('a run that is held to a schema', () => {
     const [run] = await claude.runs();
     expect(run.args).not.toContain('--json-schema');
     expect(free.seen).toEqual([{ message: 'Done.', report: null }]);
+  });
+
+  // More than a pipe holds (64 KiB on Linux, less on macOS), so the output of
+  // the CLI reaches the host in parts.
+  it('answers the whole report of a run whose output is larger than a pipe holds', async () => {
+    const report = { state: 'waiting', message: 'x'.repeat(200_000) };
+    claude = await scriptedClaude([{ say: 'I looked at the repository.', report }]);
+    const held = asking({ schema: SCHEMA });
+    expect(await turnWith({}, { adapter: () => held })).toMatchObject({ ok: true });
+    expect(held.seen).toEqual([{ message: 'I looked at the repository.', report }]);
   });
 
   it('takes the last text of the main loop for the message, not that of a helper', async () => {

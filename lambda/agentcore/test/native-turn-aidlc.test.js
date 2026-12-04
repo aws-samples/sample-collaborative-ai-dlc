@@ -2,7 +2,7 @@
 // adapter. The model is scripted: a stand-in for Claude Code leaves, at the end
 // of each run, the records AI-DLC 2.11.5 had left at that point of a real run
 // (fixtures/aidlc-records), and says what the script gives it.
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -58,7 +58,9 @@ const turn = (requested) =>
   );
 
 beforeEach(async () => {
-  root = await mkdtemp(join(tmpdir(), 'native-turn-aidlc-'));
+  // As the system names it: the stand-in records the directory it runs in with
+  // every link resolved (native-turn.test.js).
+  root = await realpath(await mkdtemp(join(tmpdir(), 'native-turn-aidlc-')));
   workspace = join(root, 'spaces', 'p1', 'intents', 'i1');
   await mkdir(join(workspace, 'acme', 'app', '.git'), { recursive: true });
   row = {
