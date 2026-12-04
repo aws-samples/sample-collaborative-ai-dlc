@@ -67,7 +67,8 @@ import { createProcessStore } from '../shared/v2-process-store.js';
 import { eventTypeOf } from '../shared/v2-process-keys.js';
 import { loadExecutionPlan } from '../shared/v2-workflow-plan.js';
 import { intentMethodologyOptions, planProjectionOptions } from '../shared/intent-methodology.js';
-import { isNativeExecution } from '../shared/native-execution.js';
+import { isNativeExecution, readNativeExecution } from '../shared/native-execution.js';
+import { runNativeExecution } from './native.js';
 import {
   planSegments,
   stageInstanceId as planStageInstanceId,
@@ -337,6 +338,13 @@ const defaultDeps = () => ({
   deleteUnusedBranches: (meta, { until } = {}) =>
     deleteUnusedIntentBranches({ meta, operation: defaultSourceControlOperation, logger, until }),
   invokeRuntime: defaultInvokeRuntime,
+  // The flag of native execution, read before every turn of a native intent.
+  // A read that fails counts as disabled, and says why in the log.
+  readNativeExecution: () =>
+    readNativeExecution(ssm, process.env.AGENT_SETTINGS_SSM_PREFIX, {
+      onError: (error) =>
+        logger.error('native execution flag could not be read', { error: error?.name ?? 'Error' }),
+    }),
   issueAgentCredentialGrant: (claims) => issueAgentCredentialGrant(ssm, claims),
   issueGatewayGrant: gatewayGrantIssuer,
   // Execution grants are signed only when they have a reader: engine data.
@@ -677,16 +685,6 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
       : null;
   });
   if (!meta) return { ok: false, reason: 'execution_not_found' };
-  // A native intent is not run by this stage engine, and the intents API
-  // refuses to start one. Fail closed if one arrives anyway: before the run is
-  // claimed, the workspace is initialized or a stage plan is loaded, and
-  // without writing to the execution.
-  if (isNativeExecution(meta)) {
-    logger.error('refusing to run a native execution on the stage engine', {
-      status: meta.status,
-    });
-    return { ok: false, reason: 'native_engine_unsupported' };
-  }
   const runtimeTarget = resolveRuntimeTarget(meta, RUNTIME_ARN());
   const stopIntentSession = (sessionId) => stopSession(sessionId, runtimeTarget);
 
@@ -812,6 +810,21 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
     typeof deps.issueGatewayGrant === 'function' && typeof deps.retireGatewayGrant === 'function'
       ? { retireGatewayGrant: deps.retireGatewayGrant, store, executionId }
       : null;
+
+  // A native intent is not run by this stage engine: it has no workflow and no
+  // stage plan. Its own loop takes it from here (native.js), before the run is
+  // claimed or anything is written, so no step of the stage engine below runs
+  // for it. Everything above only defines how a command reaches the runtime.
+  if (isNativeExecution(meta)) {
+    return runNativeExecution({
+      ctx,
+      deps,
+      meta,
+      invokeRuntime: invokeIntentRuntime,
+      stopSession: stopIntentSession,
+      grantRetirement,
+    });
+  }
 
   // One synchronous engine command whose payload carries a Gateway grant: the
   // jti is memoized in its own step (a re-driven invoke re-signs the same jti),

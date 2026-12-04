@@ -1,0 +1,271 @@
+// The loop of a native intent on the REAL durable runner: checkpoints,
+// suspension and replay, with the production process store on DynamoDB Local.
+//
+// native-loop.test.js drives the control flow with a context that never
+// replays. Here every job reports after the execution has suspended, and a
+// member answers after it has suspended again, so each step forward is a new
+// invocation of the handler that replays what came before. What must hold
+// under replay: each job is dispatched once, one answer starts one turn, each
+// event and each terminal write happens once, and the timer that marks a long
+// turn as alive races the turn's callback as the loop expects.
+//
+// WHEN A CALLBACK IS COMPLETED HERE. Seen on this runner (SDK 2.2.0, testing
+// 1.1.3) with a callback that is raced against a timer, for a success as for a
+// failure: completed in the moment the invocation suspends, right after the
+// timer started, it is not picked up, and nothing invokes the handler again
+// before the timer fires. Completed before the wait begins, or once the
+// execution has suspended, it is. So every completion in this file comes after
+// a pause (`world.delayMs`, `suspended`), never in that moment. The loop
+// itself looks again at every mark, so such a completion would be taken ten
+// minutes late and not be lost.
+
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { withDurableExecution } from '@aws/durable-execution-sdk-js';
+import {
+  LocalDurableTestRunner,
+  WaitingOperationStatus,
+} from '@aws/durable-execution-sdk-js-testing';
+import { __durableHandler } from '../index.js';
+import {
+  PREPARED,
+  carryOn,
+  createNativeStore,
+  done,
+  eventually,
+  freeText,
+  nativeWorld,
+  waiting,
+} from './fixtures/native-world.js';
+
+const accepted = (payload) => ({ ok: true, accepted: true, callbackId: payload.callbackId });
+
+// Run the handler on the runner, and complete callbacks the way production
+// does: by the durable operation, with a JSON body.
+const PAUSE_MS = 300;
+const pause = (ms = PAUSE_MS) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const startOnRunner = (world) => {
+  // Long enough for the execution to suspend before a job reports and before
+  // the member answers.
+  world.delayMs = PAUSE_MS;
+  const handler = withDurableExecution((event, ctx) => __durableHandler(event, ctx, world.deps));
+  const runner = new LocalDurableTestRunner({ handlerFunction: handler });
+  // The execution waits on the named timer and has suspended behind it.
+  world.suspended = async (timer) => {
+    await runner.getOperation(timer).waitForData(WaitingOperationStatus.STARTED);
+    await pause();
+  };
+  const operation = async (callbackId) => {
+    const name = await eventually(() => world.callbackNames.get(callbackId));
+    return runner.getOperation(name).waitForData(WaitingOperationStatus.STARTED);
+  };
+  world.deliver = async (callbackId, body) =>
+    (await operation(callbackId)).sendCallbackSuccess(body);
+  world.failCallback = async (callbackId, message) =>
+    (await operation(callbackId)).sendCallbackFailure({
+      ErrorType: 'TimeoutError',
+      ErrorMessage: message,
+    });
+  const execution = runner.run({
+    payload: { action: 'start', intentId: world.executionId, executionId: world.executionId },
+  });
+  return { runner, execution };
+};
+
+const operationNames = (execution) =>
+  execution
+    .getOperations()
+    .map((operation) => operation.getOperationData()?.Name)
+    .filter(Boolean);
+
+describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)(
+  'the loop of a native intent on the durable runner',
+  () => {
+    let store;
+    let destroy;
+
+    beforeAll(async () => {
+      await LocalDurableTestRunner.setupTestEnvironment();
+      ({ store, destroy } = await createNativeStore());
+    }, 60_000);
+
+    afterAll(async () => {
+      await destroy?.();
+      await LocalDurableTestRunner.teardownTestEnvironment();
+    });
+
+    it('runs from the start to the end across suspensions, with every side effect once', async () => {
+      const world = await nativeWorld(store, {
+        jobs: [PREPARED, waiting('Which plan should this run?'), carryOn(), done()],
+        answers: [freeText('the small plan')],
+      });
+      const { execution } = startOnRunner(world);
+      const finished = await execution;
+
+      expect(finished.getResult()).toEqual({ ok: true, intentId: world.executionId, turns: 3 });
+      // The handler was invoked again after each suspension, and replayed.
+      expect(finished.getInvocations().length).toBeGreaterThan(1);
+
+      // Each job once, and the answer in exactly one turn.
+      expect(world.commands()).toEqual([
+        'native-prepare-start',
+        'native-turn-start',
+        'native-turn-start',
+        'native-turn-start',
+      ]);
+      expect(world.turns()).toEqual([
+        { kind: 'start' },
+        { kind: 'answer', reply: 'the small plan' },
+        { kind: 'continue' },
+      ]);
+      // Each dispatch carried the real callback of its own durable operation.
+      const callbackIds = world.invokes.map(({ payload }) => payload.callbackId);
+      expect(new Set(callbackIds).size).toBe(4);
+
+      // Each event once, in order.
+      expect((await world.events()).map((event) => event.type)).toEqual([
+        'v2.workspace.initializing',
+        'v2.workspace.initialized',
+        'v2.native.installed',
+        'v2.question.asked',
+        'v2.execution.succeeded',
+      ]);
+      expect(world.gates).toHaveLength(1);
+      expect(await world.gate(world.gates[0])).toMatchObject({
+        status: 'answered',
+        answeredBy: 'u-member',
+      });
+      expect(await world.row()).toMatchObject({ status: 'SUCCEEDED', pendingHumanTaskId: null });
+
+      // The operations the execution recorded are the loop's own.
+      const names = operationNames(finished);
+      expect(names[0]).toBe('load-meta');
+      expect(names.slice(1).every((name) => name.includes('native-'))).toBe(true);
+      expect(names).toEqual(
+        expect.arrayContaining([
+          'native-claim',
+          'native-prepare-cb',
+          'native-prepare-dispatch',
+          'native-mark-running',
+          'native-begin-0',
+          'native-turn-0-cb',
+          'native-turn-0-dispatch',
+          'gate-open-native-gate-0',
+          'native-begin-1',
+          'native-turn-1-dispatch',
+          'native-begin-2',
+          'native-turn-2-dispatch',
+          'native-finish',
+        ]),
+      );
+      for (const once of ['native-claim', 'native-mark-running', 'native-finish']) {
+        expect(names.filter((name) => name === once)).toHaveLength(1);
+      }
+    }, 60_000);
+
+    it('marks a long turn as alive on a timer that races its callback, and still takes the result', async () => {
+      const world = await nativeWorld(store, { jobs: [PREPARED, accepted, done()] });
+      // One second in the place of ten minutes.
+      world.deps.nativeAliveSeconds = 1;
+      const { execution } = startOnRunner(world);
+
+      await eventually(() => world.turns().length === 1);
+      const before = await world.row();
+      // The turn outlives two marks, and reports while the third timer runs.
+      await world.suspended('native-turn-0-timer-2');
+      const marked = await world.row();
+      expect(Date.parse(marked.updatedAt)).toBeGreaterThan(Date.parse(before.updatedAt));
+      expect({ ...marked, updatedAt: before.updatedAt }).toEqual(before);
+
+      await world.deliver(world.invokes[1].payload.callbackId, JSON.stringify(carryOn()));
+      const finished = await execution;
+      expect(finished.getResult()).toEqual({ ok: true, intentId: world.executionId, turns: 2 });
+      // The turn that was waited for ran once, and its result started the next.
+      expect(world.turns()).toEqual([{ kind: 'start' }, { kind: 'continue' }]);
+      const alive = operationNames(finished).filter((name) =>
+        name.startsWith('native-turn-0-alive-'),
+      );
+      expect(alive.length).toBeGreaterThanOrEqual(2);
+      expect(new Set(alive).size).toBe(alive.length);
+    }, 60_000);
+
+    it('ends without a write when the intent is cancelled while a turn runs', async () => {
+      const world = await nativeWorld(store, { jobs: [PREPARED, accepted] });
+      world.deps.nativeAliveSeconds = 1;
+      const { execution } = startOnRunner(world);
+
+      await eventually(() => world.turns().length === 1);
+      const cancelled = await world.cancel();
+      const finished = await execution;
+
+      expect(finished.getResult()).toEqual({
+        ok: false,
+        reason: 'retired',
+        intentId: world.executionId,
+      });
+      expect(await world.row()).toEqual(cancelled);
+      expect(world.turns()).toEqual([{ kind: 'start' }]);
+    }, 60_000);
+
+    it('fails the intent once when the callback of a turn times out, and stops the session once', async () => {
+      const world = await nativeWorld(store, { jobs: [PREPARED, accepted] });
+      const { execution } = startOnRunner(world);
+
+      await eventually(() => world.turns().length === 1);
+      await world.suspended('native-turn-0-timer-0');
+      await world.failCallback(world.invokes[1].payload.callbackId, 'Callback timed out');
+      const finished = await execution;
+
+      expect(finished.getResult()).toMatchObject({
+        ok: false,
+        reason: 'native_turn_callback_failed',
+      });
+      expect(world.stops).toEqual([world.sessionId]);
+      expect(await world.row()).toMatchObject({
+        status: 'FAILED',
+        failure: { code: 'native_turn_callback_failed' },
+      });
+      expect(
+        (await world.events()).filter((event) => event.type === 'v2.execution.failed'),
+      ).toHaveLength(1);
+    }, 60_000);
+
+    it('fails the turn whose callback is completed without a body, and does not go round', async () => {
+      const world = await nativeWorld(store, { jobs: [PREPARED, accepted] });
+      const { execution } = startOnRunner(world);
+
+      await eventually(() => world.turns().length === 1);
+      await world.suspended('native-turn-0-timer-0');
+      await world.deliver(world.invokes[1].payload.callbackId);
+      const finished = await execution;
+
+      expect(finished.getResult()).toMatchObject({
+        ok: false,
+        reason: 'native_turn_result_invalid',
+      });
+      expect(
+        operationNames(finished).filter((name) => name.startsWith('native-turn-0-alive-')),
+      ).toEqual([]);
+      expect(await world.row()).toMatchObject({ status: 'FAILED' });
+    }, 60_000);
+
+    it('ends without a write when the intent is cancelled at a gate', async () => {
+      const world = await nativeWorld(store, {
+        jobs: [PREPARED, waiting('Approve the plan?')],
+        answers: [async (_gate, w) => w.cancel()],
+      });
+      const { execution } = startOnRunner(world);
+      const finished = await execution;
+
+      expect(finished.getResult()).toEqual({
+        ok: false,
+        reason: 'retired',
+        intentId: world.executionId,
+      });
+      // The cancel wakes the loop before it writes the row, as the route does.
+      await eventually(async () => (await world.row()).status === 'CANCELLED');
+      expect(await world.row()).toMatchObject({ status: 'CANCELLED', pendingHumanTaskId: null });
+      expect(await world.gate(world.gates[0])).toMatchObject({ status: 'superseded' });
+    }, 60_000);
+  },
+);
