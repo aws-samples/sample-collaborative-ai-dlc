@@ -13,6 +13,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useIntent } from '@/contexts/IntentContext';
 import { useProjectCache } from '@/hooks/useProjectsCache';
 import { useCollaborativeIntentDraft } from '@/hooks/useCollaborativeIntentDraft';
+import { useProjectCapabilities } from '@/hooks/useProjectCapabilities';
 import {
   intentsService,
   type Intent,
@@ -20,7 +21,7 @@ import {
   type IntentAttachment,
 } from '@/services/intents';
 import { workflowsService, type CompiledWorkflow, type PhaseNode } from '@/services/workflows';
-import { agentsService, type AgentCapabilities, type AgentModel } from '@/services/agents';
+import type { AgentCapabilities, AgentModel } from '@/services/agents';
 import type { AgentCli } from '@/services/projects';
 import {
   AGENT_CLIS,
@@ -125,9 +126,16 @@ function IntentComposePageContent() {
   const [trackerImportBusy, setTrackerImportBusy] = useState(false);
   useEffect(() => setTrackerImportBusy(false), [intentId]);
   const [removingAttachmentId, setRemovingAttachmentId] = useState<string | null>(null);
-  const [agentCapabilities, setAgentCapabilities] = useState<AgentCapabilities | null>(null);
-  const [capabilitiesLoading, setCapabilitiesLoading] = useState(true);
-  const [capabilitiesError, setCapabilitiesError] = useState<string | null>(null);
+  // The shared capability read; the New Intent page usually started it already.
+  const capabilities = useProjectCapabilities(projectId);
+  const agentCapabilities: AgentCapabilities | null = capabilities.data ?? null;
+  // "No answer yet" — a re-read in the background keeps showing the last one.
+  const capabilitiesLoading = capabilities.isPending;
+  const capabilitiesError = capabilities.error
+    ? capabilities.error instanceof Error
+      ? capabilities.error.message
+      : 'Failed to load agent CLIs'
+    : null;
   const [selectedCli, setSelectedCli] = useState<AgentCli | null>(null);
   const releaseSelectionFallback = (location.state as { releaseSelectionFallback?: boolean } | null)
     ?.releaseSelectionFallback;
@@ -142,32 +150,8 @@ function IntentComposePageContent() {
   const { initFromIntent } = draft;
   const draftReady = draft.synced && draft.hydrated;
 
-  useEffect(() => {
-    if (!projectId) return;
-    let cancelled = false;
-    setSelectedCli(null);
-    setCapabilitiesLoading(true);
-    setCapabilitiesError(null);
-    agentsService
-      .getProjectCapabilities(projectId, true)
-      .then((result) => {
-        if (!cancelled) setAgentCapabilities(result);
-      })
-      .catch((cause) => {
-        if (!cancelled) {
-          setAgentCapabilities(null);
-          setCapabilitiesError(
-            cause instanceof Error ? cause.message : 'Failed to load agent CLIs',
-          );
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setCapabilitiesLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [projectId]);
+  // A CLI selection belongs to one space's capabilities.
+  useEffect(() => setSelectedCli(null), [projectId]);
 
   // A native draft has one CLI, so there is nothing to choose: it is selected
   // as soon as the runtime reports it available.

@@ -201,6 +201,10 @@ export interface AgentCapabilities {
   credentialSources?: Partial<Record<'bedrock' | 'kiro', AgentCredentialSource | null>>;
   /** CLIs a platform admin disabled for selection (excluded from `available`). */
   disabledClis?: AgentCli[];
+  /** True while the backend answered from stored model lists older than its
+   *  limit and is re-reading them; CLI availability is already exact. Absent
+   *  from backends that probe on every request. */
+  refreshing?: boolean;
   /** Present only with `?models=1`: selectable models per CLI. Claude/OpenCode
    *  are region-valid Bedrock inference profiles; Kiro uses its own namespace. */
   models?: Partial<Record<AgentCli, AgentModel[]>> & {
@@ -355,14 +359,24 @@ const SETTINGS_STALE_MS = 30_000;
 
 const invalidateSettings = () => refreshAfterWrite(qk.agentsSettings());
 
+const spaceViewKeys = (view: string) =>
+  queryClient
+    .getQueryCache()
+    .findAll({ predicate: ({ queryKey }) => queryKey[0] === 'project' && queryKey[2] === view })
+    .map((query) => query.queryKey);
+
 // Space credential views embed the platform fallback and every view carries
 // the platform authentication mode, so platform writes reach all of them.
 // Like the views' own saves, they restart a read that began before the write.
 function invalidateAllCredentials(): void {
-  const spaceViews = queryClient.getQueryCache().findAll({
-    predicate: ({ queryKey }) => queryKey[0] === 'project' && queryKey[2] === 'agent-credentials',
-  });
-  refreshAfterWrite(qk.personalCredentials(), ...spaceViews.map((view) => view.queryKey));
+  refreshAfterWrite(qk.personalCredentials(), ...spaceViewKeys('agent-credentials'));
+}
+
+// Which CLIs a space can run follows the member's effective credential (their
+// own, the space's, the platform's) and the platform agent settings, so a
+// platform or personal write reaches the capabilities of every space.
+function invalidateAllCapabilities(): void {
+  refreshAfterWrite(...spaceViewKeys('agent-capabilities'));
 }
 
 // A failed PUT may still have been applied; rereading is always safe.
@@ -370,10 +384,11 @@ const afterSettingsWrite = <T>(write: Promise<T>): Promise<T> =>
   write.finally(() => {
     invalidateSettings();
     invalidateAllCredentials();
+    invalidateAllCapabilities();
   });
 
 const thenInvalidateSettings = <T>(write: Promise<T>): Promise<T> =>
-  afterWrite(write, qk.agentsSettings());
+  afterWrite(write, qk.agentsSettings()).finally(invalidateAllCapabilities);
 
 export const agentsService = {
   // Agent CLI capabilities — which CLIs are installed in the current image.
@@ -424,7 +439,7 @@ export const agentsService = {
     return afterWrite(
       api.put<{ saved: boolean }>('/users/me/agent-credentials', update),
       qk.personalCredentials(),
-    );
+    ).finally(invalidateAllCapabilities);
   },
 
   async getProjectCredentials(
@@ -441,6 +456,7 @@ export const agentsService = {
     return afterWrite(
       api.put<{ saved: boolean }>(`/projects/${projectId}/agent-credentials`, update),
       qk.projectCredentials(projectId),
+      qk.projectCapabilities(projectId),
     );
   },
 

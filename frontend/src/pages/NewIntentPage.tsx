@@ -2,6 +2,7 @@ import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams, useNavigate, useLocation, useSearchParams } from 'react-router';
 import { useProjectCache } from '@/hooks/useProjectsCache';
+import { useProjectCapabilities } from '@/hooks/useProjectCapabilities';
 import { intentsService, type CreateIntentInput, type Intent } from '@/services/intents';
 import {
   aidlcReleasesService,
@@ -65,6 +66,10 @@ export default function NewIntentPage() {
   const [releaseRequestError, setReleaseRequestError] = useState<string | null>(null);
   const { projectId } = useParams<{ projectId: string }>();
   const { project, loading: projectLoading } = useProjectCache(projectId ?? null);
+  // Nothing here shows it: the compose page this form leads to needs the CLI
+  // list at once, and a cold backend takes seconds to answer. Starting the
+  // read here lets that wait pass while the form is filled in.
+  useProjectCapabilities(projectId);
 
   // Opt-in migration (issue #482): "?fromIntent=<id>" (or route state) seeds
   // this page from an existing intent. Nothing is migrated — the source intent
