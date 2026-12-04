@@ -223,6 +223,9 @@ const trackerSyncIndex = ({ executionId, scheduledAt }) => ({
 // (shared/native-execution.js, which adds the flag and the request rules).
 const NATIVE_ENGINE = 'native';
 const isNativeExecution = (meta) => meta?.engine === NATIVE_ENGINE;
+// The coding CLIs a turn of a native intent runs. Claude Code is the first
+// (D8). Start refuses any other, and the runtime refuses a row that pinned one.
+const NATIVE_AGENT_CLIS = Object.freeze(['claude']);
 
 // Execution-level status (the run as a whole). DRAFT is the pre-Start state:
 // the intent's META row exists (config captured) but init-ws/run-stage have not
@@ -1471,6 +1474,7 @@ const buildTrackerSyncRow = ({
 export {
   META,
   NATIVE_ENGINE,
+  NATIVE_AGENT_CLIS,
   isNativeExecution,
   eventTypeOf,
   WORKFLOW_CHECKPOINT,
