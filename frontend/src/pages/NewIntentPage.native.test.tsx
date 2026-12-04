@@ -3,7 +3,7 @@
 // polls, so these tests render the real provider over a mocked space response.
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@/test/query';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Routes, Route, useLocation } from 'react-router';
 import { ApiError } from '@/services/api';
@@ -60,6 +60,17 @@ vi.mock('@/services/trackers', () => ({
     listIssuePages: (...a: unknown[]) => listIssuePages(...a),
   },
 }));
+
+// The page starts the space's capability read for the compose page it leads to.
+const getProjectCapabilities = vi.fn();
+vi.mock('@/services/agents', () => ({
+  agentsService: {
+    getProjectCapabilities: (...a: unknown[]) => getProjectCapabilities(...a),
+  },
+}));
+beforeEach(() => {
+  getProjectCapabilities.mockReset().mockResolvedValue({ available: [] });
+});
 
 import NewIntentPage from './NewIntentPage';
 import { SpacePermissionsProvider } from '@/contexts/SpacePermissionsContext';

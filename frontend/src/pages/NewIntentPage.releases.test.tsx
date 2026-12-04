@@ -2,7 +2,7 @@ vi.mock('@/contexts/SpacePermissionsContext', () => ({
   useSpacePermissions: () => ({ readOnly: false, role: 'owner' }),
 }));
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@/test/query';
 import userEvent from '@testing-library/user-event';
 import { Link, MemoryRouter, Routes, Route, useLocation } from 'react-router';
 
@@ -42,6 +42,17 @@ vi.mock('@/services/aidlcReleases', async (importOriginal) => ({
     sharedChannels: (...a: unknown[]) => listChannels(...a),
   },
 }));
+
+// The page starts the space's capability read for the compose page it leads to.
+const getProjectCapabilities = vi.fn();
+vi.mock('@/services/agents', () => ({
+  agentsService: {
+    getProjectCapabilities: (...a: unknown[]) => getProjectCapabilities(...a),
+  },
+}));
+beforeEach(() => {
+  getProjectCapabilities.mockReset().mockResolvedValue({ available: [] });
+});
 
 import NewIntentPage from './NewIntentPage';
 

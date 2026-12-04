@@ -128,6 +128,53 @@ describe('capabilities command', () => {
     expect(byCli.kiro).toMatchObject({ installed: false, available: false });
   });
 
+  it('does not start kiro-cli when Kiro has no credential for the invocation', async () => {
+    const capture = vi.fn(async () => ({ stdout: KIRO_LIST_JSON }));
+    const res = await capabilities(
+      {},
+      {
+        discoverInstalledClis: async () => ['claude', 'kiro'],
+        captureChild: capture,
+        // The invocation leased a Bedrock credential only.
+        authenticatedProviders: ['bedrock'],
+        env: { AWS_BEARER_TOKEN_BEDROCK: 't' },
+      },
+    );
+    // Without a credential the CLI only fails after trying to sign in.
+    expect(capture).not.toHaveBeenCalled();
+    // Nothing was looked up, so "no models" is an answer, not a failed lookup.
+    expect(res.kiroModels).toEqual({ models: [], default: null, source: 'catalog' });
+    const byCli = Object.fromEntries(res.clis.map((c) => [c.cli, c]));
+    expect(byCli.kiro).toMatchObject({ installed: true, authed: false, available: false });
+  });
+
+  it("runs the Kiro listing and the providers' lookups together", async () => {
+    // The Kiro listing only returns once the providers' lookup has started: a
+    // probe that ran them one after the other would never finish.
+    let contributionsStarted;
+    const started = new Promise((resolve) => {
+      contributionsStarted = resolve;
+    });
+    const res = await capabilities(
+      {},
+      {
+        discoverInstalledClis: async () => ['kiro'],
+        authenticatedProviders: ['kiro'],
+        captureChild: async () => {
+          await started;
+          return { stdout: KIRO_LIST_JSON };
+        },
+        capabilityContributions: async () => {
+          contributionsStarted();
+          return { codexModels: { source: 'catalog', models: [] } };
+        },
+        env: { KIRO_API_KEY: 'k' },
+      },
+    );
+    expect(res.kiroModels.source).toBe('catalog');
+    expect(res.codexModels).toEqual({ source: 'catalog', models: [] });
+  });
+
   it('degrades to no CLIs when discovery throws', async () => {
     const res = await capabilities(
       {},

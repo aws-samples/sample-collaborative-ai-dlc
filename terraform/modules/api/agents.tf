@@ -69,13 +69,18 @@ module "agents_lambda" {
     AGENT_CREDENTIAL_GRANT_SECRET_PARAM = var.agent_credential_grant_secret_param_name
     CREDENTIAL_BROKER_ROLE_ARN          = var.credential_broker_role_arn
     CORS_ALLOWED_ORIGINS                = var.cors_allowed_origins
-    # v2 model discovery: lets GET /agents/capabilities?models=1 invoke the
-    # runtime's `capabilities` command for Kiro's model list + auth state.
+    # v2 model discovery: lets the agents Lambda invoke the runtime's
+    # `capabilities` command for Kiro's model list + auth state when it has no
+    # stored discovery for the request's inputs.
     AGENTCORE_RUNTIME_ARN         = var.agentcore_runtime_arn
     BEDROCK_REGION                = var.bedrock_region
     BEDROCK_GATEWAY_URL           = var.bedrock_gateway_url
     ENVIRONMENT_REGISTRY_TABLE    = var.environment_registry_table_name
     RUNTIME_COMPATIBILITY_VERSION = var.runtime_compatibility_version
+    # What the core runtime serves: part of the key of a stored capability
+    # discovery (lambda/agents/capabilities-store.js), so a discovery made on
+    # an older runtime version is never read after an update.
+    CORE_RUNTIME_VERSION = var.core_runtime_version
     }, var.enable_engine_data ? { ENGINE_DATA_ENABLED = "true" } : {},
     # Set only in the strict profile (lambda/shared/runtime-mcp-policy.js).
   var.runtime_mcp_credentials == "gateway_only" ? { RUNTIME_MCP_CREDENTIALS = "gateway_only" } : {})

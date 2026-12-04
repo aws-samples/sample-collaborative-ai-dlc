@@ -129,7 +129,7 @@ The intent detail query starts loading the compiled workflow as soon as the deta
 
 Never load these early:
 
-- capability checks and composer previews of how a workflow will run (the page asks for these itself, when it needs them);
+- capability checks and composer previews of how a workflow will run (a page asks for these itself; the one page that asks ahead is described below);
 - OAuth callbacks and verification links;
 - saves of any kind;
 - realtime tokens;
@@ -138,9 +138,11 @@ Never load these early:
 
 The graph and the audit log are never loaded while the browser is idle.
 
+The New Intent page is the one place that asks for a capability check ahead of the page that shows it. The compose page it leads to needs the list of agent CLIs at once, and a backend that has been idle takes seconds to answer, so the New Intent page starts the read when it opens. Both pages read `projectCapabilitiesQuery` (`hooks/useProjectCapabilities.ts`), so the compose page uses the request the New Intent page started instead of sending its own. This query does not pass the `signal` on: TanStack cancels a request that used the signal when its last reader unmounts, and that would drop a request still running while the compose page loads. Saving an agent credential or an agent setting invalidates it.
+
 ## Polling
 
-To reload data on a timer, set `refetchInterval` on the query that owns it. Leave `refetchIntervalInBackground` off, so polling pauses while the tab is hidden. The interval can depend on the data: a running intent reloads every 8 seconds, a waiting intent every 30 seconds, and a finished intent stops. Realtime events are the main way data stays current; polling only catches events that were missed.
+To reload data on a timer, set `refetchInterval` on the query that owns it. Leave `refetchIntervalInBackground` off, so polling pauses while the tab is hidden. The interval can depend on the data: a running intent reloads every 8 seconds, a waiting intent every 30 seconds, and a finished intent stops. The capability check reloads every 3 seconds while its response says the backend is still refreshing its model lists (`refreshing`), and stops when it no longer does. Realtime events are the main way data stays current; polling only catches events that were missed.
 
 `useVisiblePoll` is only for work that is not a query, such as catching up the transcript panes that are on screen. Do not add another timer to refresh an ordinary query.
 

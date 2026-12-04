@@ -2,6 +2,7 @@ import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { S3Client } from '@aws-sdk/client-s3';
 import { CodeBuildClient, StartBuildCommand } from '@aws-sdk/client-codebuild';
+import { LambdaClient } from '@aws-sdk/client-lambda';
 import { Logger } from '@aws-lambda-powertools/logger';
 import { buildResponse } from '../shared/response.js';
 import { logSafeEventIfEnabled } from '../shared/safe-event-logger.js';
@@ -43,16 +44,31 @@ import {
 import { runtimeBackendFor } from './runtime-backends/index.js';
 import { STANDARD_ENVIRONMENT_ID } from '../shared/environment-default.js';
 import { isEnvironmentResolutionError } from '../shared/environment-snapshot.js';
+import { requestCapabilitiesRefresh } from '../shared/capabilities-refresh.js';
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const s3 = new S3Client({});
 const codebuild = new CodeBuildClient({});
+// Used once, after a publish, for a request nothing waits on: one short attempt.
+const lambda = new LambdaClient({
+  maxAttempts: 1,
+  requestHandler: { connectionTimeout: 2_000, requestTimeout: 3_000 },
+});
 // Only read during seeding: a slow ECR call must not hold up a cold start.
 const ecr = createScanReadClient();
 const defaultStore = createEnvironmentStore({ ddb });
 const defaultToolStore = createToolStore({ ddb });
 
 const logger = new Logger({ persistentKeys: { component: 'environments' } });
+
+// A newly published revision is a runtime no capability discovery was made on.
+// Ask the agents function to make the one for the platform's credentials, so
+// the first member of a space on this environment finds it (see
+// shared/capabilities-refresh.js). Skipped where the function is not named.
+const requestCapabilitiesFill = async (environmentId) => {
+  const functionName = process.env.AGENTS_FUNCTION_NAME;
+  if (functionName) await requestCapabilitiesRefresh(lambda, functionName, { environmentId });
+};
 
 const configuredCore = () => ({
   coreImageUri: process.env.CORE_IMAGE_URI,
@@ -399,6 +415,7 @@ export const createHandler = ({
   codebuildClient = codebuild,
   ecrClient = ecr,
   eventLogger = logger,
+  fillCapabilities = requestCapabilitiesFill,
 } = {}) => {
   const deps = { s3: s3Client, codebuild: codebuildClient };
   const initialize = createRetryableInitializer(() => ensureSeeded(store, { ecrClient }));
@@ -839,6 +856,13 @@ export const createHandler = ({
         const dependents = await store.markDependentsUpdateAvailable(
           environmentId,
           revision.revisionId,
+        );
+        // Best-effort: the revision is published whether or not this is sent.
+        await fillCapabilities(environmentId).catch((error) =>
+          logger.warn('Capability discovery for the published revision was not requested', {
+            environmentId,
+            error: error?.message ?? String(error),
+          }),
         );
         return response(200, { ...published, dependents });
       }

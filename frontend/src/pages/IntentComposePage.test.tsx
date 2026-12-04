@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor } from '@/test/query';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { act } from 'react';
@@ -126,6 +126,8 @@ vi.mock('@/hooks/useCollaborativeIntentDraft', () => ({
 
 import { ApiError } from '@/services/api';
 import IntentComposePage from './IntentComposePage';
+import { projectCapabilitiesQuery } from '@/hooks/useProjectCapabilities';
+import { queryClient } from '@/lib/queryClient';
 
 const baseProject = (over: Record<string, unknown> = {}) => ({
   id: 'p1',
@@ -876,6 +878,83 @@ describe('IntentComposePage', () => {
     expect(await screen.findByTestId('agent-cli-kiro')).toBeInTheDocument();
     expect(screen.queryByTestId('agent-cli-loader')).not.toBeInTheDocument();
     expect(screen.queryByTestId('agent-cli-placeholders')).not.toBeInTheDocument();
+  });
+
+  it('shows the CLIs at once from a capability read the New Intent page already finished', async () => {
+    await queryClient.prefetchQuery(projectCapabilitiesQuery('p1'));
+    expect(getProjectCapabilities).toHaveBeenCalledTimes(1);
+
+    renderPage();
+
+    expect(await screen.findByTestId('agent-cli-kiro')).toBeInTheDocument();
+    expect(screen.queryByTestId('agent-cli-loader')).not.toBeInTheDocument();
+    await screen.findByTestId('start-intent');
+    expect(getProjectCapabilities).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads the capabilities again while the model lists are being refreshed, and stops once they are', async () => {
+    const answer = (refreshing?: boolean) => ({
+      available: ['kiro'],
+      runtimeClis: [
+        { cli: 'kiro', installed: true, authed: true, available: true, credentialSource: 'user' },
+      ],
+      ...(refreshing === undefined ? {} : { refreshing }),
+    });
+    getProjectCapabilities
+      .mockReset()
+      .mockResolvedValueOnce(answer(true))
+      .mockResolvedValueOnce(answer(true))
+      .mockResolvedValue(answer(false));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      renderPage();
+      expect(await screen.findByTestId('agent-cli-kiro')).toBeInTheDocument();
+      expect(getProjectCapabilities).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3_000);
+      });
+      expect(getProjectCapabilities).toHaveBeenCalledTimes(2);
+      // A re-read keeps the list on screen instead of falling back to the loader.
+      expect(screen.getByTestId('agent-cli-kiro')).toBeInTheDocument();
+      expect(screen.queryByTestId('agent-cli-loader')).not.toBeInTheDocument();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3_000);
+      });
+      expect(getProjectCapabilities).toHaveBeenCalledTimes(3);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(9_000);
+      });
+      expect(getProjectCapabilities).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not read again for an answer without the refresh flag', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      renderPage();
+      expect(await screen.findByTestId('agent-cli-kiro')).toBeInTheDocument();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(9_000);
+      });
+      expect(getProjectCapabilities).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('shows why the CLIs could not be loaded', async () => {
+    getProjectCapabilities.mockRejectedValue(new Error('Failed to resolve agent credentials'));
+
+    renderPage();
+
+    expect(await screen.findByText('Failed to resolve agent credentials')).toBeInTheDocument();
+    expect(screen.queryByTestId('agent-cli-loader')).not.toBeInTheDocument();
+    expect(screen.getByTestId('start-intent')).toBeDisabled();
   });
 
   it('shows a Stages loader while the compiled workflow is loading', async () => {

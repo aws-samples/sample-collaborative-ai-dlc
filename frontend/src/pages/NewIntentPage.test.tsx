@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@/test/query';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Routes, Route } from 'react-router';
 
@@ -42,7 +42,19 @@ vi.mock('@/services/trackers', () => ({
   },
 }));
 
+// The page starts the space's capability read for the compose page it leads to.
+const getProjectCapabilities = vi.fn();
+vi.mock('@/services/agents', () => ({
+  agentsService: {
+    getProjectCapabilities: (...a: unknown[]) => getProjectCapabilities(...a),
+  },
+}));
+beforeEach(() => {
+  getProjectCapabilities.mockReset().mockResolvedValue({ available: [] });
+});
+
 import NewIntentPage from './NewIntentPage';
+import { useProjectCapabilities } from '@/hooks/useProjectCapabilities';
 
 const baseProject = (over: Record<string, unknown> = {}) => ({
   id: 'p1',
@@ -246,6 +258,46 @@ describe('NewIntentPage — DRAFT-first creation', () => {
     await waitFor(() => expect(submit).toBeEnabled());
     await user.click(submit);
     await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+  });
+
+  it('starts the capability read of the space as soon as the page opens', async () => {
+    renderPage();
+    await screen.findByLabelText('Prompt');
+    expect(getProjectCapabilities).toHaveBeenCalledTimes(1);
+    expect(getProjectCapabilities).toHaveBeenCalledWith('p1', true);
+  });
+
+  it('hands a capability read that is still running to the compose page instead of repeating it', async () => {
+    // A cold backend: the answer arrives only after the draft was created.
+    let answer: (value: unknown) => void = () => {};
+    getProjectCapabilities.mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+    const ComposePage = () => {
+      const { data } = useProjectCapabilities('p1');
+      return <div data-testid="compose-page">{data?.available.join(',') ?? 'loading'}</div>;
+    };
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter initialEntries={['/space/p1/intent/new']}>
+        <Routes>
+          <Route path="/space/:projectId/intent/new" element={<NewIntentPage />} />
+          <Route path="/space/:projectId/intent/:intentId/compose" element={<ComposePage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    await user.type(await screen.findByLabelText('Prompt'), 'Build X');
+    const submit = screen.getByRole('button', { name: /continue to compose/i });
+    await waitFor(() => expect(submit).toBeEnabled());
+    await user.click(submit);
+    expect(await screen.findByTestId('compose-page')).toHaveTextContent('loading');
+
+    await act(async () => answer({ available: ['kiro'] }));
+
+    await waitFor(() => expect(screen.getByTestId('compose-page')).toHaveTextContent('kiro'));
+    expect(getProjectCapabilities).toHaveBeenCalledTimes(1);
   });
 });
 

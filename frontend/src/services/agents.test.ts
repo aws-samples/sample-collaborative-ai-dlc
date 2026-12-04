@@ -12,6 +12,7 @@ vi.mock('./api', () => ({
 }));
 
 import { agentsService } from './agents';
+import { projectCapabilitiesQuery } from '@/hooks/useProjectCapabilities';
 import { queryClient } from '@/lib/queryClient';
 import { qk } from '@/lib/queryKeys';
 
@@ -153,4 +154,74 @@ describe('agentsService credential writes', () => {
       expect(get).toHaveBeenCalledTimes(2);
     },
   );
+});
+
+// Which CLIs a space can run follows the reader's effective credential and the
+// platform agent settings, so the pages' shared capability answer must not
+// outlive a write to any of them.
+describe('agentsService capability answers after a write', () => {
+  const before = { available: [] };
+  const after = { available: ['kiro'] };
+  const read = (projectId = 'p1') => queryClient.fetchQuery(projectCapabilitiesQuery(projectId));
+
+  beforeEach(() => {
+    get.mockReset();
+    put.mockReset().mockResolvedValue({ saved: true });
+  });
+
+  it.each([
+    ['a personal key save', () => agentsService.updatePersonalCredentials({ kiroApiKey: 'k' })],
+    [
+      'a key save in the space',
+      () => agentsService.updateProjectCredentials('p1', { kiroApiKey: 'k' }),
+    ],
+    ['a platform settings save', () => agentsService.updateSettings({ disabledClis: ['codex'] })],
+    ['an authentication change', () => agentsService.applyAuthenticationChange('review-1')],
+    [
+      'a sandbox change',
+      () => agentsService.updateSandbox({ expectedRevision: 1, action: 'toggle', enabled: true }),
+    ],
+  ] as const)('%s makes the next reader ask again', async (_change, write) => {
+    get.mockResolvedValueOnce(before).mockResolvedValue(after);
+
+    await expect(read()).resolves.toEqual(before);
+    await expect(read()).resolves.toEqual(before);
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(get).toHaveBeenCalledWith('/projects/p1/agent-capabilities?models=1');
+
+    await write();
+
+    await expect(read()).resolves.toEqual(after);
+  });
+
+  it('a key save in another space leaves the answer in place', async () => {
+    get.mockResolvedValue(before);
+    await read();
+
+    await agentsService.updateProjectCredentials('p2', { kiroApiKey: 'k' });
+
+    await expect(read()).resolves.toEqual(before);
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+
+  it('a read started before a key save cannot bring the old answer back', async () => {
+    let answerOldRead: (value: unknown) => void = () => {};
+    get
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            answerOldRead = resolve;
+          }),
+      )
+      .mockResolvedValue(after);
+
+    const early = read();
+    await agentsService.updatePersonalCredentials({ kiroApiKey: 'k' });
+    answerOldRead(before);
+
+    await expect(early).resolves.toEqual(after);
+    await vi.waitFor(() =>
+      expect(queryClient.getQueryData(qk.projectCapabilities('p1'))).toEqual(after),
+    );
+  });
 });

@@ -831,12 +831,12 @@ describe('dispatchInvocation on a runtime role without data access', () => {
     });
   });
 
-  // Managed-environment qualification sends the platform policy; the real
-  // capabilities command then launches kiro-cli --list-models under it.
+  // A standalone capabilities probe carries the platform policy; with a Kiro
+  // credential the real command launches kiro-cli --list-models under it.
   it.each([
     ['inside SRT when the platform enables the sandbox', enabledPolicy, '/usr/bin/unshare'],
     ['directly when the platform disables it', disabledPolicy, 'kiro-cli'],
-  ])('qualification runs Kiro %s', async (_case, policy, launcher) => {
+  ])('a capabilities probe runs Kiro %s', async (_case, policy, launcher) => {
     const { ddb, invoke } = wiring();
     const prepareSandbox = createSandboxPreparation({
       store: {},
@@ -867,6 +867,7 @@ describe('dispatchInvocation on a runtime role without data access', () => {
           capabilities(payload, {
             env: {},
             discoverInstalledClis: async () => ['kiro'],
+            authenticatedProviders: ['kiro'],
             captureChild: (options) => captureChild({ ...options, spawnFn }),
           }),
       },
