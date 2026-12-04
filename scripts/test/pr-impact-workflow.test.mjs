@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import yaml from 'js-yaml';
 
@@ -59,6 +63,73 @@ test('write tokens are limited to dependency-free trusted publishers with a shar
     same.steps.find((s) => s.uses?.startsWith('actions/checkout@')).with.ref,
     '${{ github.event.repository.default_branch }}',
   );
+});
+
+test('publish downloads and binds the review signals of the attempt that uploaded them', () => {
+  const { analyze, publish } = load('pr-impact.yml').jobs;
+  const upload = analyze.steps.find((s) => s.uses?.startsWith('actions/upload-artifact@'));
+  assert.equal(upload.with.name, 'review-signals-${{ github.run_attempt }}');
+  const lookup = publish.steps.find((s) => s.id === 'signals');
+  assert.match(lookup.with.script, /reviewSignalsArtifact\(/);
+  assert.match(lookup.with.script, /GITHUB_RUN_ATTEMPT/);
+  assert.equal(publish.permissions.actions, 'read');
+  const download = publish.steps.find((s) => s.with?.path === 'review-report');
+  assert.ok(publish.steps.indexOf(lookup) < publish.steps.indexOf(download));
+  assert.equal(download.with.name, '${{ steps.signals.outputs.artifact }}');
+  const publisher = publish.steps.find((s) => s.with?.script?.includes('publishReviewSignals'));
+  assert.equal(publisher.env.SIGNALS_ATTEMPT, '${{ steps.signals.outputs.attempt }}');
+  assert.match(publisher.with.script, /attempt: Number\(process\.env\.SIGNALS_ATTEMPT\)/);
+});
+
+const AsyncFunction = (async () => {}).constructor;
+const runScript = (script, args) =>
+  new AsyncFunction(...Object.keys(args), script)(...Object.values(args));
+
+test('the attempt found by the lookup step reaches the publisher on a publish-only rerun', async (t) => {
+  const { publish } = load('pr-impact.yml').jobs;
+  const lookup = publish.steps.find((s) => s.id === 'signals');
+  const publisher = publish.steps.find((s) => s.with?.script?.includes('publishReviewSignals'));
+  const saved = { ...process.env };
+  t.after(() => {
+    for (const key of ['GITHUB_WORKSPACE', 'GITHUB_RUN_ATTEMPT', 'SIGNALS_ATTEMPT'])
+      if (saved[key] === undefined) delete process.env[key];
+      else process.env[key] = saved[key];
+  });
+
+  // Lookup step: the real script and module, with the run's artifacts from the API.
+  process.env.GITHUB_WORKSPACE = fileURLToPath(new URL('../..', import.meta.url));
+  process.env.GITHUB_RUN_ATTEMPT = '2';
+  const outputs = {};
+  await runScript(lookup.with.script, {
+    github: {
+      rest: { actions: { listWorkflowRunArtifacts: 'artifacts' } },
+      paginate: async () => [{ name: 'review-signals-1', expired: false }],
+    },
+    context: { repo: { owner: 'example', repo: 'project' }, runId: 123 },
+    core: {
+      setOutput: (name, value) => {
+        outputs[name] = value;
+      },
+      warning: () => {},
+    },
+  });
+  assert.deepEqual(outputs, { artifact: 'review-signals-1', attempt: 1 });
+
+  // Publisher step: its env maps the output, and the script passes it as the attempt.
+  assert.equal(publisher.env.SIGNALS_ATTEMPT, '${{ steps.signals.outputs.attempt }}');
+  const workspace = await mkdtemp(join(tmpdir(), 'pr-impact-workflow-'));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  await mkdir(join(workspace, 'scripts/pr-impact'), { recursive: true });
+  await writeFile(
+    join(workspace, 'scripts/pr-impact/publish.mjs'),
+    'export async function publishReviewSignals(args) { globalThis.publishedWith = args; }\n',
+  );
+  process.env.GITHUB_WORKSPACE = workspace;
+  process.env.SIGNALS_ATTEMPT = String(outputs.attempt);
+  await runScript(publisher.with.script, { github: {}, context: {}, core: { warning: () => {} } });
+  assert.equal(globalThis.publishedWith.attempt, 1);
+  assert.equal(globalThis.publishedWith.reportDirectory, `${workspace}/review-report`);
+  delete globalThis.publishedWith;
 });
 
 test('fork tests retain their pull_request trigger and read-token execution boundary', () => {
