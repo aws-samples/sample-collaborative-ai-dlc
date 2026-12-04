@@ -151,8 +151,9 @@ on a failed run, **Retry** when Collab asks about failed units, **Repair
 execution**, and retrying or checking pull requests. Retrying with guidance,
 Skip, Abort, approvals and other decisions keep their stage permissions.
 
-With enforcement on, rewinding or reshaping a run needs decide on every stage
-it resets or reshapes. All three of rewind, reshape and cancel also need decide
+With enforcement on, rewinding needs decide on the stage it restarts from and
+on every later stage whose result it resets; reshaping needs decide on every
+stage it adds or removes. All three of rewind, reshape and cancel also need decide
 on the stage the run is parked on and on every pending question, because the
 run's open questions are withdrawn. A **Retry** of a
 failed run without guidance still needs decide on every pending question. An

@@ -267,6 +267,26 @@ const hasOnlyKeys = (value, keys) =>
   !Array.isArray(value) &&
   Object.keys(value).every((key) => keys.includes(key));
 
+// Bounded-repair counters (checkpoint-ladder.md): a per-STAGE# ADD accumulator
+// per checkpoint, enforcing at most one repair turn per checkpoint per attempt.
+// Shared by `raiseStageCounter`, `resetStageRow` and `isCleanPendingStage`.
+// Adding a new bounded-repair counter (a new checkpoint stream) means adding
+// its field name HERE — both the bump allowlist and the rewind/retry reset
+// then cover it automatically.
+const STAGE_COUNTER_FIELDS = ['summaryRepairAttempts', 'planApprovalRepairAttempts'];
+
+// A clean PENDING row is one a reset would not change: no attempt has started
+// on it and nothing of a previous attempt is left to clear. resetStageRow
+// short-circuits on it, and a rewind uses the same test to tell the later
+// stages it would really reset from those that never ran.
+const isCleanPendingStage = (row, { preservePendingCodeCommitRefs = false } = {}) =>
+  row.state === 'PENDING' &&
+  row.startedAt == null &&
+  row.cliSessionId == null &&
+  row.runtimeError == null &&
+  (preservePendingCodeCommitRefs || row.pendingCodeCommitRefs == null) &&
+  STAGE_COUNTER_FIELDS.every((field) => Number(row[field] ?? 0) === 0);
+
 const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
   if (!client) throw new Error('createProcessStore requires a DynamoDB DocumentClient');
   const ddb = rejectPhantomExecutionWrites(retryTransactionConflicts(client));
@@ -2220,15 +2240,6 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     }
   };
 
-  // Bounded-repair counters (checkpoint-ladder.md): a per-STAGE# ADD accumulator
-  // per checkpoint, enforcing at most one repair turn per checkpoint per attempt.
-  // Declared here (rather than beside `raiseStageCounter`, its other consumer) so
-  // `resetStageRow` can zero every counter this platform names without either
-  // function reaching past the other's definition. Adding a new bounded-repair
-  // counter (a new checkpoint stream) means adding its field name HERE — both
-  // the bump allowlist and the rewind/retry reset then cover it automatically.
-  const STAGE_COUNTER_FIELDS = ['summaryRepairAttempts', 'planApprovalRepairAttempts'];
-
   // Reset a stage row for a rewind/retry: back to PENDING with attempt+1,
   // conversation handle + terminal fields cleared. Plain retries preserve compact
   // commit refs until successful CodeFile projection; corrective rewinds clear
@@ -2287,15 +2298,7 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     // A previous rewind attempt may have reset this row before its caller
     // timed out. Treat a clean PENDING row as already reset so replay does not
     // inflate the attempt counter or duplicate reset events.
-    if (
-      !loopBackId &&
-      existing.state === 'PENDING' &&
-      existing.startedAt == null &&
-      existing.cliSessionId == null &&
-      existing.runtimeError == null &&
-      (preservePendingCodeCommitRefs || existing.pendingCodeCommitRefs == null) &&
-      STAGE_COUNTER_FIELDS.every((field) => Number(existing[field] ?? 0) === 0)
-    ) {
+    if (!loopBackId && isCleanPendingStage(existing, { preservePendingCodeCommitRefs })) {
       return null;
     }
     const ts = now();
@@ -2794,7 +2797,7 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
   // exactly one repair turn: the cap must be persisted, not held in process
   // memory, because the stage runner can be re-invoked (resume, redrive), and the
   // conditional write means two concurrent claims cannot both succeed. The field
-  // is allowlisted (STAGE_COUNTER_FIELDS, declared beside resetStageRow above)
+  // is allowlisted (STAGE_COUNTER_FIELDS, declared at module scope)
   // because it is interpolated into the update expression.
   const raiseStageCounter = async ({ executionId, stageInstanceId, field, to }) => {
     if (!STAGE_COUNTER_FIELDS.includes(field)) {
@@ -4557,5 +4560,11 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
   };
 };
 
-export { createProcessStore, isTransactionConflict, GIT_OBJECT_ID, NATIVE_INSTALL_LIMITS };
+export {
+  createProcessStore,
+  isCleanPendingStage,
+  isTransactionConflict,
+  GIT_OBJECT_ID,
+  NATIVE_INSTALL_LIMITS,
+};
 export default { createProcessStore };

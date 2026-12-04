@@ -15,6 +15,7 @@ import {
 import { executionMetaKey, executionPk, unitPlanKey } from '../shared/v2-process-keys.js';
 import { stageInstanceId } from '../shared/v2-execution-plan.js';
 import { unitStageSkipReason } from '../shared/unit-kind-pruning.js';
+import { laterStagesARewindChanges, liveStageIds } from '../shared/restart-fence.js';
 import {
   responsiblePeople,
   actorStageAccess,
@@ -209,8 +210,9 @@ const loadActorStages = async (context) => {
   const { params, meta, workflow } = context;
   let stages;
   let sectionGates = [];
+  let execution;
   if (params.intentId && meta.status !== 'DRAFT') {
-    const execution = await loadExecutionStages(context);
+    execution = await loadExecutionStages(context);
     const { instances, gates, planStages, unitPlan } = execution;
     stages = execution.stages;
     // Answer history still refers to its original instance after a reshape.
@@ -233,7 +235,7 @@ const loadActorStages = async (context) => {
   // available to execution controls even before it has an instance.
   const selected = new Set(stages.map((stage) => stage.stageId));
   stages.push(...workflow.placements.filter((stage) => !selected.has(stage.stageId)));
-  return { stages, sectionGates };
+  return { stages, sectionGates, execution };
 };
 
 const loadMembers = async ({ projectId, store, resolveRoles, g }) => {
@@ -264,7 +266,79 @@ const loadMembers = async ({ projectId, store, resolveRoles, g }) => {
   return members;
 };
 
-const withActorAccess = ({ result, workflow, members, userId, sectionGates }) => {
+// Whether the actor may decide a stage, as actorStageAccess resolved it.
+// A legacy workflow has no stage roles: the space role (unattributedAccess) decides.
+const stageDecider = (result, isOwner) => {
+  const decideById = new Map(result.stages.map((stage) => [stage.stageId, !!stage.access?.decide]));
+  const legacyDecide = !!result.unattributedAccess?.decide;
+  return (stageId) => isOwner || (decideById.get(stageId) ?? legacyDecide);
+};
+
+// The pending gates a restart supersedes (requirePendingGateDecisions in intents).
+const decidesPendingGates = ({ result, rows, gates, decides, isOwner }) =>
+  gates
+    .filter((gate) => gate.status === 'pending')
+    .every((gate) =>
+      isSectionGate(gate)
+        ? isOwner || !!result.sectionGates[gate.humanTaskId]?.access.decide
+        : decides(rows.find((row) => row.sk === `STAGE#${gate.stageInstanceId}`)?.stageId),
+    );
+
+// For each plan stage, whether a plain and a guided rewind from it are allowed:
+// the stage itself and every later stage the reset would change.
+const rewindAccess = ({ order, rows, decides, mayRetire }) => {
+  const changedStageIds = (preservePendingCodeCommitRefs) =>
+    new Set(
+      laterStagesARewindChanges({ rows, laterStageIds: order, preservePendingCodeCommitRefs }),
+    );
+  const changedByRestart = changedStageIds(true);
+  const changedByGuided = changedStageIds(false);
+  const mayRewindFrom = (index, changed) =>
+    mayRetire &&
+    decides(order[index]) &&
+    order
+      .slice(index + 1)
+      .filter((stageId) => changed.has(stageId))
+      .every(decides);
+  return Object.fromEntries(
+    order.map((stageId, index) => [
+      stageId,
+      {
+        restart: mayRewindFrom(index, changedByRestart),
+        guided: mayRewindFrom(index, changedByGuided),
+      },
+    ]),
+  );
+};
+
+// What the actor may restart, by the rule the intents API enforces
+// (requireRestartStageDecisions, on the helpers of shared/restart-fence.js):
+// decide on the stages a restart names, on every live stage and on every
+// pending gate. Owners skip that fence, so they may do everything here.
+const restartAccessFor = ({ result, meta, execution, actor }) => {
+  const { instances: rows, gates, planStages } = execution;
+  const isOwner = actor?.membershipRole === 'owner';
+  const decides = stageDecider(result, isOwner);
+  const gatesDecided =
+    spacePermissions(actor?.membershipRole).write &&
+    decidesPendingGates({ result, rows, gates, decides, isOwner });
+  const live = liveStageIds({ meta, rows });
+  const mayRetire = gatesDecided && live.every(decides);
+  const firstDecidableStageId = planStages.find((stage) => !stage.permissions?.automatic)?.stageId;
+  return {
+    cancel: mayRetire && (live.length > 0 || decides(firstDecidableStageId)),
+    recoveryRetry: gatesDecided,
+    reshape: mayRetire,
+    rewind: rewindAccess({
+      order: planStages.map((stage) => stage.stageId),
+      rows,
+      decides,
+      mayRetire,
+    }),
+  };
+};
+
+const withActorAccess = ({ result, workflow, members, userId, sectionGates, meta, execution }) => {
   const actor = members.find((member) => member.userId === userId);
   const legacy = predatesStagePermissions(workflow);
   if (legacy)
@@ -297,6 +371,7 @@ const withActorAccess = ({ result, workflow, members, userId, sectionGates }) =>
       ];
     }),
   );
+  if (execution) result.restartAccess = restartAccessFor({ result, meta, execution, actor });
   return result;
 };
 
@@ -327,7 +402,7 @@ export const getStageResponsibilities = async ({
   }
   const context = await loadResponsibilityContext({ meta, ddb, params });
   const { workflow } = context;
-  let { stages, sectionGates } = actorAccess
+  let { stages, sectionGates, execution } = actorAccess
     ? await loadActorStages(context)
     : { stages: await loadPreviewStages(context) };
   if (params.stageInstanceId) {
@@ -349,5 +424,8 @@ export const getStageResponsibilities = async ({
     members,
     userId: event.requestContext.authorizer.claims.sub,
     sectionGates,
+    meta,
+    // A single-instance lookup lacks the other stages the restart rule needs.
+    execution: params.stageInstanceId ? undefined : execution,
   });
 };
