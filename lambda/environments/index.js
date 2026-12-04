@@ -505,6 +505,7 @@ export const createHandler = ({
           environmentId: id,
           name: data.name.trim(),
           description: String(data.description ?? '').trim(),
+          shareWithAgents: data.shareWithAgents === true,
           baseEnvironmentId,
           recipe: prepared.recipe,
           flattenedRecipe: prepared.flattenedRecipe,
@@ -634,6 +635,9 @@ export const createHandler = ({
           ...(data.name?.trim() ? { name: data.name.trim() } : {}),
           ...(data.description !== undefined
             ? { description: String(data.description).trim() }
+            : {}),
+          ...(data.shareWithAgents !== undefined
+            ? { shareWithAgents: data.shareWithAgents === true }
             : {}),
         });
         return response(200, { environment: updated, revision });
