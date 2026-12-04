@@ -55,21 +55,31 @@ export const resolveConversationLanguage = (
   return { value: { tag, englishName, nativeName } };
 };
 
+// A runtime without `languageDisplay` support (older browsers) names a variant
+// by its dialect (`Brazilian Portuguese`), which would sort away from its
+// language; it gets the language alone and the native part names the variant.
+const englishLabelName = (tag: string, storedName?: string): string => {
+  const language = displayName(tag.split('-')[0], 'en') ?? storedName ?? tag;
+  const withVariant = displayName(tag, 'en', 'standard');
+  return withVariant?.startsWith(language) ? withVariant : language;
+};
+
 // `Language — native name`, the label the picker offers and the text shown for
-// a saved value, so one language reads the same everywhere. The first part
-// names the language alone (`Portuguese`) and the native part carries the
-// variant (`português (Brasil)`), which keeps the variants of a language
-// together when sorted. A runtime without `languageDisplay` support (older
-// browsers) still groups under the language but names the variant by its
-// dialect (`português europeu`). Collapses to `English` when both names agree.
-// `names` fills in whichever part this runtime cannot name.
+// a saved value, so one language reads the same everywhere. Both parts name
+// the variant in the standard form (`Portuguese (Brazil) — português
+// (Brasil)`): the English part starts with the language, which keeps the
+// variants of a language together when sorted, and names the region too, so
+// two variants differ at a glance. Collapses to `English` when both names
+// agree. `names` fills in whichever part this runtime cannot name. The
+// timeline names a per-intent change with the same label
+// (`pickerLanguageLabel` in lambda/shared/conversation-language.js).
 export const languageLabel = (
   tag: string,
   names?: { englishName?: string; nativeName?: string },
 ): string => {
-  const language = displayName(tag.split('-')[0], 'en') ?? names?.englishName ?? tag;
+  const english = englishLabelName(tag, names?.englishName);
   const native = displayName(tag, tag, 'standard') ?? names?.nativeName;
-  return native && native !== language ? `${language} — ${native}` : language;
+  return native && native !== english ? `${english} — ${native}` : english;
 };
 
 export const conversationLanguageLabel = (

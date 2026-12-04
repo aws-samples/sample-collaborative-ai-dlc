@@ -373,7 +373,7 @@ function buildBreadcrumbs(
       crumbs.push({ label: INTENT_NOT_FOUND_CRUMB });
     } else if (pathname.endsWith('/observability')) {
       crumbs.push({ label: intentLabel, href: intentHref });
-      crumbs.push({ label: 'Overview' });
+      crumbs.push({ label: 'Execution' });
     } else if (pathname.endsWith('/audit')) {
       crumbs.push({ label: intentLabel, href: intentHref });
       crumbs.push({ label: 'Audit' });
@@ -388,7 +388,7 @@ function buildBreadcrumbs(
       crumbs.push({ label: 'Review' });
     } else {
       crumbs.push({ label: intentLabel, href: intentHref });
-      crumbs.push({ label: 'Work' });
+      crumbs.push({ label: 'Workspace' });
     }
     return crumbs;
   }

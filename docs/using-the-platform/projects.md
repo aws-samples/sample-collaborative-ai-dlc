@@ -15,15 +15,19 @@ A space is the workspace where intents run. It represents a product, service, or
 
 ## Finding your way
 
-You land on the **Spaces** dashboard after signing in. It shows your spaces as cards (switch to a table from the view buttons; the choice is remembered): each card names the repository, what needs someone, and folds its active intents behind one line. Space owners delete a space from the card's menu.
+You land on the **Spaces** dashboard after signing in. Each card shows what needs someone and puts the activity date beside the expandable list of active intents. Switch to the table to see repositories. The dashboard remembers your chosen view. Space owners delete a space from the card's menu.
 
 On large screens the sidebar has a **My work** entry and two sections:
 
 - **My work** lists every intent that needs you, across your spaces: questions and resumes first, then failed runs, then runs that have stalled. Each row says what it waits on and in which space, and opens the intent where you are needed. Spaces where you are a Viewer are not listed.
 - **Pinned** appears once you **Pin** a space from its row; the pin is remembered for your account in this browser.
-- **Spaces** lists the rest of your spaces. Its label opens the Spaces dashboard; click it again there to fold or unfold the list. The chevron next to the label folds or unfolds the list without leaving the page you are on. The right end of the row holds the sort menu and **New space**. Expand a space to see its active intents, most recent first, five at a time with **Show more**; finished intents stay on the space page. Hover a space for its work status counts.
+- **Spaces** lists the rest of your spaces. Its label opens the Spaces dashboard; click it again there to fold or unfold the list. The chevron next to the label folds or unfolds the list without leaving the page you are on. The right end of the row holds the sort menu and **New space**. Expand a space to see its active intents and its failed runs, most recent first, five at a time with **Show more**; completed and cancelled intents stay on the space page. Hover a space for its work status counts.
 
 On narrow screens the drawer offers **My work**, **Spaces**, and the intents that need you or are running.
+
+Open a space to see its intents in one list ordered by what to do next: failures come first, then decisions and runs that need resuming, then running work, then finished intents. The list shows 20 at a time. Select anywhere on an intent row to open it; **New intent** sits by the list. Use the filters or the search for a narrower list; the filter, the search and the page are kept in the address, so Back returns to them and a link shares them. An intent in an automatic wait does not ask for your input. **Activity & cost** counts the intents and the average time to completion from the list; owners can compute the total and average tokens and cost, a read of every run that can take up to a minute.
+
+When the space returns 100 intents, the page also checks for additional waiting runs. Loaded intents stay visible while the check runs. If it fails, select **Retry** to check again.
 
 ## Creating a space
 
@@ -147,12 +151,19 @@ on a failed run, **Retry** when Collab asks about failed units, **Repair
 execution**, and retrying or checking pull requests. Retrying with guidance,
 Skip, Abort, approvals and other decisions keep their stage permissions.
 
+With enforcement on, rewinding or reshaping a run needs decide on every stage
+it resets or reshapes. All three of rewind, reshape and cancel also need decide
+on the stage the run is parked on and on every pending question, because the
+run's open questions are withdrawn. A **Retry** of a
+failed run without guidance still needs decide on every pending question. An
+Owner is not affected.
+
 ### Agent
 
 - **Space Agent Credentials** — optional shared Bedrock and Kiro credentials for members without personal credentials. Personal credentials take precedence; platform credentials remain the fallback.
 - **Recommended CLI** — marks **Kiro**, **Claude Code**, **OpenCode**, or **Codex** as the space recommendation on the intent compose page. Each user still explicitly selects an available CLI for every new intent. CLIs a platform admin disabled in [Admin → Agents → Agent CLIs](platform-settings.md#agents) cannot be chosen. A new space recommends Kiro, or the first enabled CLI when Kiro is disabled.
 - **Model Override** — pin a specific model per CLI for this space. When unset, the platform-wide default model from **Admin → Agents → Default Models** applies. Space overrides take precedence over the stage/agent-level model hints in the workflow.
-- **Output Language** — the natural language agents use for prose: artifact content, gate questions and answer options, summaries and review findings. Pick a language from the list (each is shown in English and in itself, for example `Korean — 한국어`), or choose **Other** to enter any other BCP 47 tag (for example `ca` or `pt-AO`); the field previews the resolved name (`Korean (한국어)`). Code, identifiers, file paths, branch names, commit messages, keys and ids in structured YAML/JSON blocks, and upstream's preserved literals (answer tags and options, sentinels, the headings sensors and templates match, register tags, reviewer verdicts) stay in English so machine-parsed structure is unchanged. Unset (the default) keeps the current behaviour — no language instruction, so agents infer the language from the intent text (releases from v2.6.18 also consult project memory first). The value is snapshotted onto each intent at create and can be overridden per intent on the compose page while the intent is a draft; it locks when the run starts. Release-authored script sensors that match English prose may need checking before adopting a non-English language for a space.
+- **Output Language** — the natural language agents use for prose: artifact content, gate questions and answer options, summaries and review findings. Pick a language from the list (each is shown in English and in itself, for example `Korean — 한국어`; a regional variant names the region in both, for example `Portuguese (Brazil) — português (Brasil)`), or choose **Other** to enter any other BCP 47 tag (for example `ca` or `pt-AO`); the field previews the resolved name the same way, and the intent timeline uses that name when an intent overrides the language. Code, identifiers, file paths, branch names, commit messages, keys and ids in structured YAML/JSON blocks, and upstream's preserved literals (answer tags and options, sentinels, the headings sensors and templates match, register tags, reviewer verdicts) stay in English so machine-parsed structure is unchanged. Unset (the default) keeps the current behaviour — no language instruction, so agents infer the language from the intent text (releases from v2.6.18 also consult project memory first). The value is snapshotted onto each intent at create and can be overridden per intent on the compose page while the intent is a draft; it locks when the run starts. Release-authored script sensors that match English prose may need checking before adopting a non-English language for a space.
 
 ### Environment
 

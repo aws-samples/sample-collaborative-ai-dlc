@@ -22,6 +22,7 @@ import {
 import { LOOP_BACK_LIMIT } from './stage-loopback.js';
 import {
   META,
+  NATIVE_ENGINE,
   deliveryKey,
   maintenanceCursorKey,
   executionMetaKey,
@@ -237,6 +238,34 @@ const invalidListCursor = () =>
   Object.assign(new Error('Intent list cursor is outside its project/status scope'), {
     statusCode: 400,
   });
+
+// A full Git object id in lower-case hex: 40 characters (SHA-1) or 64 (SHA-256).
+const GIT_OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
+// The record of a native intent's methodology install (recordNativeInstall).
+// The row keeps it for the life of the intent and members are shown the
+// version, so every part is bounded and the shown text holds no control
+// character.
+const NATIVE_INSTALL_KEYS = ['id', 'version', 'sources'];
+const NATIVE_INSTALL_SOURCE_KEYS = ['provider', 'repository', 'ref', 'commit'];
+// The bounds, which the engine-data gateway holds a call to as well.
+const NATIVE_INSTALL_LIMITS = Object.freeze({
+  id: /^[a-z0-9-]{1,64}$/,
+  versionLength: 100,
+  sources: 50,
+  repositoryLength: 500,
+  refLength: 255,
+  controlCharacter: /\p{Cc}/u,
+  whitespaceOrControlCharacter: /[\s\p{Cc}]/u,
+});
+
+// An object whose keys are all among `keys`. A record that is written once is
+// not given a key nobody reads.
+const hasOnlyKeys = (value, keys) =>
+  value !== null &&
+  typeof value === 'object' &&
+  !Array.isArray(value) &&
+  Object.keys(value).every((key) => keys.includes(key));
 
 const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
   if (!client) throw new Error('createProcessStore requires a DynamoDB DocumentClient');
@@ -707,18 +736,22 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
   // `ifOrchestratorRunId` (optional) additionally requires META to still carry
   // that ownership token — a retired orchestrator run (cancel/rewind relaunch)
   // fails the condition instead of clobbering the new run's state.
+  // `ifActiveOrchestratorRunId` also applies the worker ownership status check:
+  // the run must still be RUNNING or WAITING.
   const updateExecution = async ({
     executionId,
     projectId,
     status,
     fromStatus = null,
     ifOrchestratorRunId = null,
+    ifActiveOrchestratorRunId = null,
     ifUpdatedAt,
     ifUnitPlan,
     ifPendingHumanTaskId,
     ownership = null,
     additionalWrites = [],
     orchestratorRunId,
+    gateAttachmentsRunId,
     durableExecutionName,
     durableExecutionArn,
     orchestratorStartedAt,
@@ -781,6 +814,8 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     scope,
     planWarnings,
     attachments,
+    answerAttachments,
+    pendingGateAttachments,
     pendingAttachmentUploads,
     pendingAttachmentDeletions,
     ifAttachmentRevision = null,
@@ -934,6 +969,10 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     if (orchestratorRunId !== undefined) {
       sets.push('orchestratorRunId = :orid');
       values[':orid'] = orchestratorRunId;
+    }
+    if (gateAttachmentsRunId !== undefined) {
+      sets.push('gateAttachmentsRunId = :garid');
+      values[':garid'] = gateAttachmentsRunId;
     }
     if (durableExecutionName !== undefined) {
       sets.push('durableExecutionName = :den');
@@ -1102,10 +1141,22 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
       sets.push('planWarnings = :pwn');
       values[':pwn'] = Array.isArray(planWarnings) && planWarnings.length ? planWarnings : null;
     }
-    if (attachments !== undefined) {
-      if (!Array.isArray(attachments)) throw new Error('attachments must be an array');
-      sets.push('attachments = :att');
-      values[':att'] = attachments;
+    if (
+      attachments !== undefined ||
+      answerAttachments !== undefined ||
+      pendingGateAttachments !== undefined
+    ) {
+      for (const [field, value] of Object.entries({
+        attachments,
+        answerAttachments,
+        pendingGateAttachments,
+      })) {
+        if (value === undefined) continue;
+        if (!Array.isArray(value)) throw new Error(`${field} must be an array`);
+        const placeholder = field === 'attachments' ? ':att' : `:${field}`;
+        sets.push(`${field} = ${placeholder}`);
+        values[placeholder] = value;
+      }
       if (!Number.isInteger(ifAttachmentRevision) || ifAttachmentRevision < 0) {
         throw new Error(
           'ifAttachmentRevision must be a non-negative integer when updating attachments',
@@ -1178,6 +1229,18 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
       conditions.push('orchestratorRunId = :ifOrid');
       params.ExpressionAttributeValues[':ifOrid'] = ifOrchestratorRunId;
     }
+    if (ifActiveOrchestratorRunId) {
+      const { ownsRun } = ownershipConditions({
+        executionId,
+        orchestratorRunId: ifActiveOrchestratorRunId,
+      });
+      conditions.push(ownsRun.ConditionExpression);
+      params.ExpressionAttributeNames = {
+        ...params.ExpressionAttributeNames,
+        ...ownsRun.ExpressionAttributeNames,
+      };
+      Object.assign(values, ownsRun.ExpressionAttributeValues);
+    }
     if (ifUpdatedAt !== undefined) {
       conditions.push('updatedAt = :ifUpdatedAt');
       params.ExpressionAttributeValues[':ifUpdatedAt'] = ifUpdatedAt;
@@ -1192,6 +1255,7 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     }
     if (ifAttachmentRevision !== null) {
       conditions.push(
+        'attribute_exists(pk)',
         '(attribute_not_exists(attachmentRevision) OR attachmentRevision = :ifAttachmentRevision)',
       );
       params.ExpressionAttributeValues[':ifAttachmentRevision'] = ifAttachmentRevision;
@@ -1880,12 +1944,14 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     answeredBy,
     answeredByName,
     answeredAt,
+    attachments,
   }) => ({
     TableName: table(),
     Key: humanTaskKey(executionId, humanTaskId),
     ConditionExpression: '#status = :pending',
     UpdateExpression:
-      'SET #status = :status, answer = :answer, answeredBy = :by, answeredByName = :byName, answeredAt = :ts, GSI2SK = :g2sk',
+      'SET #status = :status, answer = :answer, answeredBy = :by, answeredByName = :byName, answeredAt = :ts, GSI2SK = :g2sk' +
+      (attachments?.length ? ', attachments = :attachments' : ''),
     ExpressionAttributeNames: { '#status': 'status' },
     ExpressionAttributeValues: {
       ':pending': 'pending',
@@ -1894,6 +1960,7 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
       ':by': answeredBy ?? null,
       ':byName': answeredByName ?? null,
       ':ts': answeredAt,
+      ...(attachments?.length ? { ':attachments': attachments } : {}),
       ':g2sk': executionTypeStateIndex({
         executionId,
         type: 'HUMAN',
@@ -1903,22 +1970,35 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     },
   });
 
-  const humanTaskAnswerOwnershipChecks = ({
-    executionId,
-    ifOrchestratorRunId,
-    ifStageCallbackId,
-    stageInstanceId,
-  }) => {
-    if (!ifOrchestratorRunId) return [];
+  const humanTaskAnswerOwnershipChecks = (
+    { executionId, ifOrchestratorRunId, ifStageCallbackId, ifStageAttempt, stageInstanceId },
+    { includeRun = true } = {},
+  ) => {
+    if (!ifOrchestratorRunId && ifStageAttempt === undefined) return [];
     const { ownsRun, ownsStage } = ownershipConditions({
       executionId,
       orchestratorRunId: ifOrchestratorRunId,
       stageInstanceId,
       stageCallbackId: ifStageCallbackId,
     });
+    if (ifStageAttempt !== undefined && stageInstanceId) {
+      const attemptCondition =
+        ifStageAttempt === 0
+          ? '(attribute_not_exists(attempt) OR attempt = :ownedAttempt)'
+          : 'attempt = :ownedAttempt';
+      ownsStage.ConditionExpression = ifStageCallbackId
+        ? `${ownsStage.ConditionExpression} AND ${attemptCondition}`
+        : `attribute_exists(pk) AND ${attemptCondition}`;
+      ownsStage.ExpressionAttributeValues = {
+        ...(ifStageCallbackId ? ownsStage.ExpressionAttributeValues : {}),
+        ':ownedAttempt': ifStageAttempt,
+      };
+    }
     return [
-      { ConditionCheck: ownsRun },
-      ...(ifStageCallbackId && stageInstanceId ? [{ ConditionCheck: ownsStage }] : []),
+      ...(ifOrchestratorRunId && includeRun ? [{ ConditionCheck: ownsRun }] : []),
+      ...((ifStageCallbackId || ifStageAttempt !== undefined) && stageInstanceId
+        ? [{ ConditionCheck: ownsStage }]
+        : []),
     ];
   };
 
@@ -1927,6 +2007,20 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
   const answerHumanTask = async (input) => {
     try {
       const update = humanTaskAnswerUpdate({ ...input, answeredAt: now() });
+      if (input.attachmentUpdate) {
+        // The META update checks active run ownership; retain only the
+        // stage check so the transaction never targets META twice.
+        await updateExecution({
+          executionId: input.executionId,
+          ...input.attachmentUpdate,
+          ifActiveOrchestratorRunId: input.ifOrchestratorRunId,
+          additionalWrites: [
+            ...humanTaskAnswerOwnershipChecks(input, { includeRun: false }),
+            { Update: update },
+          ],
+        });
+        return getHumanTask(input.executionId, input.humanTaskId, { consistentRead: true });
+      }
       if (input.ifOrchestratorRunId) {
         await transact([...humanTaskAnswerOwnershipChecks(input), { Update: update }]);
         // Transactions have no ALL_NEW. Read the committed callback, which may
@@ -1958,8 +2052,7 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
       now: ts,
     });
     try {
-      await transact([
-        ...humanTaskAnswerOwnershipChecks(answerInput),
+      const writes = [
         { Update: humanTaskAnswerUpdate({ ...answerInput, answeredAt: ts }) },
         {
           Put: {
@@ -1968,7 +2061,20 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
             ConditionExpression: 'attribute_not_exists(pk) AND attribute_not_exists(sk)',
           },
         },
-      ]);
+      ];
+      if (answerInput.attachmentUpdate) {
+        await updateExecution({
+          executionId: answerInput.executionId,
+          ...answerInput.attachmentUpdate,
+          ifActiveOrchestratorRunId: answerInput.ifOrchestratorRunId,
+          additionalWrites: [
+            ...humanTaskAnswerOwnershipChecks(answerInput, { includeRun: false }),
+            ...writes,
+          ],
+        });
+      } else {
+        await transact([...humanTaskAnswerOwnershipChecks(answerInput), ...writes]);
+      }
       return {
         answered: await getHumanTask(answerInput.executionId, answerInput.humanTaskId, {
           consistentRead: true,
@@ -3191,6 +3297,138 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     return Attributes;
   };
 
+  // The commit each repository of a native intent starts on, recorded when its
+  // workspace has been prepared. Delivery counts the intent's local work from
+  // these commits, and the record is the mark that the checkout is complete.
+  // It is written once: a second preparation must not move a starting point
+  // that work was already counted from. `startCommit` is null for a repository
+  // without any commit. Refused with ConditionalCheckFailedException when the
+  // execution is missing, is not native, or already has the record.
+  const recordNativeWorkspace = async ({ executionId, repos }) => {
+    if (!Array.isArray(repos) || repos.length === 0) {
+      throw new Error('repos must be a non-empty array of { repo, startCommit }');
+    }
+    const named = new Set();
+    const recorded = repos.map((entry) => {
+      const { repo, startCommit } = entry ?? {};
+      if (typeof repo !== 'string' || !repo) throw new Error('repo must be a non-empty string');
+      if (named.has(repo)) throw new Error(`repo ${repo} must be named once`);
+      named.add(repo);
+      if (
+        startCommit !== null &&
+        (typeof startCommit !== 'string' || !GIT_OBJECT_ID.test(startCommit))
+      ) {
+        throw new Error('startCommit must be a full lower-case Git object id or null');
+      }
+      return { repo, startCommit };
+    });
+    const ts = now();
+    const { Attributes } = await ddb.send(
+      new UpdateCommand({
+        TableName: table(),
+        Key: executionMetaKey(executionId),
+        UpdateExpression: 'SET nativeWorkspace = :workspace, updatedAt = :ts',
+        ConditionExpression:
+          'attribute_exists(pk) AND #engine = :native AND attribute_not_exists(nativeWorkspace)',
+        ExpressionAttributeNames: { '#engine': 'engine' },
+        ExpressionAttributeValues: {
+          ':workspace': { repos: recorded, preparedAt: ts },
+          ':native': NATIVE_ENGINE,
+          ':ts': ts,
+        },
+        ReturnValues: 'ALL_NEW',
+      }),
+    );
+    return Attributes;
+  };
+
+  // What the prepare step of a native intent installed of its methodology:
+  // the methodology, what it calls its version, and the commit each repository
+  // was taken at, the methodology's own first. `ref` is null where the setting
+  // named a commit. The record is the mark that the install is complete:
+  // prepare installs when it is absent and touches nothing when it is present,
+  // so it is written once. The install comes after the checkouts, so the row
+  // must already hold `nativeWorkspace`. Refused with
+  // ConditionalCheckFailedException when the execution is missing, is not
+  // native, has no `nativeWorkspace`, or already has the record.
+  const recordNativeInstall = async ({ executionId, install }) => {
+    if (!hasOnlyKeys(install, NATIVE_INSTALL_KEYS)) {
+      throw new Error('install must be { id, version, sources } and nothing else');
+    }
+    const { id, version, sources } = install;
+    if (typeof id !== 'string' || !NATIVE_INSTALL_LIMITS.id.test(id)) {
+      throw new Error('id must be 1 to 64 lower-case letters, digits or "-"');
+    }
+    if (
+      typeof version !== 'string' ||
+      !version ||
+      version.length > NATIVE_INSTALL_LIMITS.versionLength ||
+      NATIVE_INSTALL_LIMITS.controlCharacter.test(version)
+    ) {
+      throw new Error(
+        `version must be 1 to ${NATIVE_INSTALL_LIMITS.versionLength} characters, none a control character`,
+      );
+    }
+    if (
+      !Array.isArray(sources) ||
+      sources.length === 0 ||
+      sources.length > NATIVE_INSTALL_LIMITS.sources
+    ) {
+      throw new Error(`sources must be a list of 1 to ${NATIVE_INSTALL_LIMITS.sources} entries`);
+    }
+    const recorded = sources.map((entry) => {
+      if (!hasOnlyKeys(entry, NATIVE_INSTALL_SOURCE_KEYS)) {
+        throw new Error('source must be { provider?, repository, ref, commit } and nothing else');
+      }
+      const { provider, repository, ref, commit } = entry;
+      if (provider !== undefined && (typeof provider !== 'string' || !provider)) {
+        throw new Error('provider must be a non-empty string or absent');
+      }
+      if (
+        typeof repository !== 'string' ||
+        !repository ||
+        repository.length > NATIVE_INSTALL_LIMITS.repositoryLength
+      ) {
+        throw new Error(
+          `repository must be 1 to ${NATIVE_INSTALL_LIMITS.repositoryLength} characters`,
+        );
+      }
+      if (
+        ref !== null &&
+        (typeof ref !== 'string' ||
+          !ref ||
+          ref.length > NATIVE_INSTALL_LIMITS.refLength ||
+          NATIVE_INSTALL_LIMITS.whitespaceOrControlCharacter.test(ref))
+      ) {
+        throw new Error(
+          `ref must be null or 1 to ${NATIVE_INSTALL_LIMITS.refLength} characters, none whitespace or a control character`,
+        );
+      }
+      if (typeof commit !== 'string' || !GIT_OBJECT_ID.test(commit)) {
+        throw new Error('commit must be a full lower-case Git object id');
+      }
+      return { ...(provider === undefined ? {} : { provider }), repository, ref, commit };
+    });
+    const ts = now();
+    const { Attributes } = await ddb.send(
+      new UpdateCommand({
+        TableName: table(),
+        Key: executionMetaKey(executionId),
+        UpdateExpression: 'SET nativeInstall = :install, updatedAt = :ts',
+        ConditionExpression:
+          'attribute_exists(pk) AND #engine = :native AND attribute_exists(nativeWorkspace) AND attribute_not_exists(nativeInstall)',
+        ExpressionAttributeNames: { '#engine': 'engine' },
+        ExpressionAttributeValues: {
+          ':install': { id, version, sources: recorded, installedAt: ts },
+          ':native': NATIVE_ENGINE,
+          ':ts': ts,
+        },
+        ReturnValues: 'ALL_NEW',
+      }),
+    );
+    return Attributes;
+  };
+
   // ── Unit-of-work promotion (docs/v2-parallel.md WP3) ──
   // UNITPLAN is the frozen scheduling snapshot. A plain put: promotion after a
   // rewind of units-generation legitimately replaces the snapshot (UNIT rows
@@ -4179,6 +4417,20 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     return Attributes ?? null;
   };
 
+  // Approval guidance needs only stage lifetimes and gate decisions. Bound the
+  // reads by key so dispatch cost does not grow with tool reads or event history.
+  const getApprovalGuidanceRecords = async (executionId) => {
+    const read = (prefix) =>
+      queryAll(ddb, {
+        TableName: table(),
+        KeyConditionExpression: 'pk = :pk AND begins_with(sk, :p)',
+        ExpressionAttributeValues: { ':pk': executionPk(executionId), ':p': prefix },
+        ConsistentRead: true,
+      });
+    const [stages, humanTasks] = await Promise.all([read('STAGE#'), read('HUMAN#')]);
+    return { stages, humanTasks };
+  };
+
   // Read every record for an execution, grouped by type (for the resume lambda /
   // admin / restore-on-reload). Fully paginated — see queryAll.
   //
@@ -4357,6 +4609,8 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     getMaintenanceCursor,
     moveMaintenanceCursor,
     patchExecutionConfig,
+    recordNativeWorkspace,
+    recordNativeInstall,
     putUnitPlan,
     getUnitPlan,
     getUnit,
@@ -4391,8 +4645,9 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     claimTrackerSync,
     updateTrackerSync,
     getExecutionRecords,
+    getApprovalGuidanceRecords,
   };
 };
 
-export { createProcessStore, isTransactionConflict };
+export { createProcessStore, isTransactionConflict, GIT_OBJECT_ID, NATIVE_INSTALL_LIMITS };
 export default { createProcessStore };

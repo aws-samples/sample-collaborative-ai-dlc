@@ -9,6 +9,12 @@ import { fileURLToPath } from 'node:url';
 import { childEnvironment } from '../cli/environment.js';
 import { ENGINE_PRIVATE_DIRECTORY } from '../engine-private.js';
 import { DEFAULT_SANDBOX_CONFIG } from '../../shared/sandbox-settings.js';
+import {
+  currentWorkspaceScope,
+  scopedCommand,
+  storageMounts,
+  storageNetworkDenies,
+} from './workspace-scope.js';
 
 export { DEFAULT_SANDBOX_CONFIG };
 export { resolveInvocationSandbox } from '../../shared/sandbox-settings.js';
@@ -36,7 +42,20 @@ export const withSandbox = (
   );
 };
 
-export const currentSandbox = () => context.getStore() ?? DEFAULT_SANDBOX_CONFIG;
+// A native workspace is isolated only while its processes are sandboxed: the
+// workspace scope hides the rest of the storage, and the sandbox's network
+// namespace closes the way round it. So inside a workspace scope the sandbox is
+// on, with the starter settings, even when the invocation selected it off.
+export const currentSandbox = () => {
+  const sandbox = context.getStore() ?? DEFAULT_SANDBOX_CONFIG;
+  if (sandbox.enabled || !currentWorkspaceScope()) return sandbox;
+  return {
+    ...sandbox,
+    enabled: true,
+    version: null,
+    settings: structuredClone(DEFAULT_SANDBOX_CONFIG.settings),
+  };
+};
 
 const isInside = (path, directory) => path === directory || path.startsWith(directory + sep);
 
@@ -98,7 +117,7 @@ const reopensEngineDirectory = (entry, cwd) => {
 // The file rules a command runs under: the policy's, and the engine's own. No
 // policy opens the engine's files to the command: the helper that hands out a
 // Git credential, and the Git directory that command runs in.
-const filesystemRules = ({ filesystem = {} }, { scratch, cwd }) => {
+const filesystemRules = ({ filesystem = {} }, { scratch, cwd, workspace }) => {
   if ((filesystem.allowRead ?? []).some((entry) => reopensEngineDirectory(entry, cwd))) {
     throw new Error("A read exception of the sandbox policy reaches the engine's own files");
   }
@@ -110,6 +129,8 @@ const filesystemRules = ({ filesystem = {} }, { scratch, cwd }) => {
     allowWrite: [
       ...(filesystem.disabled === true ? ['/'] : (filesystem.allowWrite ?? [])),
       scratch,
+      // The workspace of a native intent, whatever the policy names.
+      ...(workspace ? [workspace] : []),
     ],
     denyRead: [...(filesystem.denyRead ?? []), ENGINE_PRIVATE_DIRECTORY],
     denyWrite: [...(filesystem.denyWrite ?? []), ENGINE_PRIVATE_DIRECTORY],
@@ -128,25 +149,37 @@ export const spawnSandbox = (
   const cleanup = () => rmSync(scratch, { recursive: true, force: true });
   let child;
   let filesystem;
+  let mounts;
   try {
-    filesystem = filesystemRules(sandbox.settings, { scratch, cwd: options.cwd ?? process.cwd() });
+    const scope = currentWorkspaceScope();
+    mounts = storageMounts({ root: scope?.root });
+    filesystem = filesystemRules(sandbox.settings, {
+      scratch,
+      cwd: options.cwd ?? process.cwd(),
+      workspace: scope?.workspace,
+    });
     // AgentCore mounts /proc/sys read-only. SRT's bwrap --disable-userns
     // needs a writable sysctl in its own user namespace. Give the worker a
     // private /proc first; host mounts and namespace limits stay unchanged.
     // Keep the caller's uid, and kill the worker if its supervisor exits.
+    // The workspace scope goes round the worker as well, so that nothing the
+    // sandbox policy allows can name the storage.
     child = spawnFn(
-      '/usr/bin/unshare',
-      [
-        '--user',
-        '--map-current-user',
-        '--mount',
-        '--pid',
-        '--fork',
-        '--kill-child',
-        '--mount-proc',
-        process.execPath,
-        workerPath,
-      ],
+      ...scopedCommand(
+        '/usr/bin/unshare',
+        [
+          '--user',
+          '--map-current-user',
+          '--mount',
+          '--pid',
+          '--fork',
+          '--kill-child',
+          '--mount-proc',
+          process.execPath,
+          workerPath,
+        ],
+        { scope, mounts },
+      ),
       {
         ...options,
         // The worker does not inherit platform/model credentials or loader hooks.
@@ -206,7 +239,23 @@ export const spawnSandbox = (
         command,
         args,
         env: { ...options.env, TMPDIR: scratch, CLAUDE_CODE_TMPDIR: scratch },
-        settings: { ...sandbox.settings, filesystem },
+        settings: {
+          ...sandbox.settings,
+          // With the storage mounted, the proxy refuses the ports that lead to
+          // the file system itself, whatever the policy allows.
+          ...(mounts.length > 0
+            ? {
+                network: {
+                  ...sandbox.settings.network,
+                  deniedDomains: [
+                    ...(sandbox.settings.network?.deniedDomains ?? []),
+                    ...storageNetworkDenies(mounts),
+                  ],
+                },
+              }
+            : {}),
+          filesystem,
+        },
         invocationId,
         observeFileWrites: sandbox.observeFileWrites,
       },

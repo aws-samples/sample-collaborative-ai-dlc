@@ -88,11 +88,14 @@ export interface IntentStageRow {
   planned: boolean;
 }
 
-// The stable per-row identity: the deterministic stage-instance id when the
-// row exists (unique per unit instance), else the plan stageId (a PENDING
-// plan stage has exactly one row, so stageId is unique among those).
-export const stageRowKey = (row: Pick<IntentStageRow, 'stageId' | 'stageInstanceId'>): string =>
-  row.stageInstanceId ?? row.stageId;
+// Recorded rows keep their instance id. Planned unit rows need separate UI
+// keys before the backend creates their stage instances.
+export const stageRowKey = (
+  row: Pick<IntentStageRow, 'stageId' | 'stageInstanceId'> &
+    Partial<Pick<IntentStageRow, 'unitSlug' | 'sectionIndex'>>,
+): string =>
+  row.stageInstanceId ??
+  (row.unitSlug ? `planned:${row.sectionIndex ?? ''}:${row.stageId}:${row.unitSlug}` : row.stageId);
 
 export interface StageEdge {
   from: string;
@@ -114,6 +117,12 @@ export type ActivityTab = 'agent' | 'timeline' | 'discussions' | 'preview';
 // the same tab distinct so each click re-opens it.
 export interface ActivityTabRequest {
   tab: ActivityTab;
+  seq: number;
+}
+
+export interface StageDetailsRequest {
+  rowKey: string;
+  /** A repeated click must reopen Details even if the reader closed it. */
   seq: number;
 }
 
@@ -163,6 +172,7 @@ interface OutputPane {
 }
 
 interface IntentContextValue {
+  attachmentVersion: number;
   projectId: string;
   intentId: string;
   detail: IntentDetail | null;
@@ -198,6 +208,8 @@ interface IntentContextValue {
   enforceStageRoles: boolean;
   firstNonAutomaticStageId: string | undefined;
   mayControlStage: (stageId?: string | null) => boolean;
+  /** The first read of the member's stage access has not answered yet. */
+  stageAccessLoading: boolean;
   stageAccess: (stageInstanceId: string | null) => StageResponsibility['access'];
   gateAccess: (gate: Pick<IntentGate, 'humanTaskId' | 'stageInstanceId'>) => {
     stage?: GateResponsibility;
@@ -237,6 +249,9 @@ interface IntentContextValue {
   // two unit instances of one stage select independently).
   selectedStageId: string | null;
   setSelectedStageId: Dispatch<SetStateAction<string | null>>;
+  stageDetailsRequest: StageDetailsRequest | null;
+  /** Select a stage instance and expand its Details section. */
+  openStageDetails: (rowKey: string) => void;
   agentFocus: AgentFocusRequest | null;
   /** Focus the sidebar Agent tab on a stage's output (null → run-level). */
   focusOutput: (stageInstanceId: string | null) => void;
@@ -289,6 +304,8 @@ const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const LIVE_POLL_MS = 8_000;
 const WAITING_POLL_MS = 30_000;
 const OUTPUT_CATCH_UP_MS = 8_000;
+// How soon a role granted by someone else reaches an open, untouched page.
+const STAGE_ACCESS_POLL_MS = 30_000;
 
 // Transcript retention (ARCH §B).
 const PANE_CAP_CHARS = 512 * 1024;
@@ -414,6 +431,7 @@ export function IntentProvider({
   // Live agent.question gates accumulated by humanTaskId (D3 multi-gate).
   // Seeded from the assembled detail, then upserted on each agent.question.
   const [liveGates, setLiveGates] = useState<Map<string, IntentGate>>(new Map());
+  const [attachmentVersion, setAttachmentVersion] = useState(0);
 
   // Live streamed output appended per stage instance; durable history is
   // seeded lazily per pane (see ensureOutputs). `outputBufRef` holds the
@@ -425,6 +443,11 @@ export function IntentProvider({
   const [outputVersion, setOutputVersion] = useState(0);
 
   const [selectedStageId, setSelectedStageId] = useState<string | null>(null);
+  const [stageDetailsRequest, setStageDetailsRequest] = useState<StageDetailsRequest | null>(null);
+  const openStageDetails = useCallback((rowKey: string) => {
+    setSelectedStageId(rowKey);
+    setStageDetailsRequest((previous) => ({ rowKey, seq: (previous?.seq ?? 0) + 1 }));
+  }, []);
   const [agentFocus, setAgentFocus] = useState<AgentFocusRequest | null>(null);
   const focusSeq = useRef(0);
   const { activityTabRequest, openActivityTab, openTimeline } = useActivityTabRequest(onAgentFocus);
@@ -590,6 +613,7 @@ export function IntentProvider({
     appliedRef.current = null;
     setOutputVersion(0);
     setSelectedStageId(null);
+    setStageDetailsRequest(null);
     setAgentFocus(null);
     setError(null);
     setErrorStatus(null);
@@ -617,6 +641,7 @@ export function IntentProvider({
       panesRef.current.clear();
       setOutputVersion((version) => version + 1);
       setSelectedStageId(null);
+      setStageDetailsRequest(null);
       setAgentFocus(null);
       setPreviewArtifactId(null);
       setPreviewItemId(null);
@@ -953,7 +978,10 @@ export function IntentProvider({
   useEffect(
     () =>
       realtimeService.onStatusChange((status) => {
-        if (status === 'connected') catchUpSeededOutputs();
+        if (status === 'connected') {
+          catchUpSeededOutputs();
+          setAttachmentVersion((version) => version + 1);
+        }
       }),
     [catchUpSeededOutputs],
   );
@@ -1064,6 +1092,7 @@ export function IntentProvider({
         scheduleLoad();
         return;
       }
+      if (evt.action === 'intent.attachments') setAttachmentVersion((version) => version + 1);
       // Stage/execution/metric/note/steering/unit transitions → refetch the
       // assembled DTO (debounced — lane bursts coalesce into one fetch).
       if (
@@ -1256,31 +1285,27 @@ export function IntentProvider({
       .toSorted((a, b) => (a.order ?? 0) - (b.order ?? 0));
     const planIds = new Set(planNodes.map((n) => n.stageId));
     const rows: IntentStageRow[] = planNodes.flatMap((n, i): IntentStageRow[] => {
-      const instances = byStageId.get(n.stageId);
-      if (!instances || instances.length === 0) {
-        return [
-          {
-            stageId: n.stageId,
-            phase: n.phasePath ?? null,
-            state: 'PENDING' as StageState,
-            stageInstanceId: null,
-            unitSlug: null,
-            sectionIndex: null,
-            runtimeError: null,
-            startedAt: null,
-            completedAt: null,
-            waitMs: 0,
-            parkedAt: null,
-            pendingHumanTaskId: null,
-            attempt: 0,
-            cli: null,
-            resolvedModel: null,
-            order: n.order ?? i,
-            planned: true,
-          },
-        ];
-      }
-      return instances.map((row) => ({
+      const instances = byStageId.get(n.stageId) ?? [];
+      const pending: IntentStageRow = {
+        stageId: n.stageId,
+        phase: n.phasePath ?? null,
+        state: 'PENDING',
+        stageInstanceId: null,
+        unitSlug: null,
+        sectionIndex: null,
+        runtimeError: null,
+        startedAt: null,
+        completedAt: null,
+        waitMs: 0,
+        parkedAt: null,
+        pendingHumanTaskId: null,
+        attempt: 0,
+        cli: null,
+        resolvedModel: null,
+        order: n.order ?? i,
+        planned: true,
+      };
+      const recorded: IntentStageRow[] = instances.map((row) => ({
         stageId: n.stageId,
         // Live rows carry the backend phaseId ('ideation'), the plan carries
         // the phasePath ('01') — mixing them splits one phase into two groups.
@@ -1302,6 +1327,28 @@ export function IntentProvider({
         order: n.order ?? i,
         planned: true,
       }));
+      // A dependent unit has no stage record until it reaches the stage.
+      // Include every planned lane, then let recorded results win over the plan.
+      if (n.forEach === 'unit-of-work') {
+        for (const unit of detail?.unitPlan?.units ?? []) {
+          if (instances.some((row) => row.unitSlug === unit.slug)) continue;
+          const skipped =
+            n.execution === 'CONDITIONAL' &&
+            detail?.unitPlan?.skipMatrix?.[unit.slug]?.includes(n.stageId);
+          recorded.push({
+            ...pending,
+            unitSlug: unit.slug,
+            sectionIndex: n.branch?.section ?? n.section ?? null,
+            state: skipped ? 'SKIPPED' : 'PENDING',
+          });
+        }
+        recorded.sort(
+          (a, b) =>
+            rankOf(a.unitSlug) - rankOf(b.unitSlug) ||
+            (a.unitSlug ?? '').localeCompare(b.unitSlug ?? ''),
+        );
+      }
+      return recorded.length > 0 ? recorded : [pending];
     });
     // Live rows outside the plan (plan unavailable or diverged) still render.
     // Their phase field is the backend phaseId — map it to the workflow path
@@ -1361,39 +1408,33 @@ export function IntentProvider({
   const steering = useMemo(() => detail?.steering ?? [], [detail]);
 
   const { project } = useProjectCache(projectId);
-  const [loadedAccess, setLoadedAccess] = useState<{
-    key: string;
-    data: StageResponsibilities;
-  } | null>(null);
+  // One read per intent, shared by every consumer. It repeats while the page is
+  // visible, because someone else can grant a role while nothing here changes.
+  // A failed repeat keeps the last answer; a refusal clears it (queryClient).
+  const accessQuery = useQuery<StageResponsibilities>({
+    queryKey: qk.stageAccess(projectId, intentId),
+    queryFn: () => stageResponsibilitiesService.get(projectId, { intentId, actorAccess: true }),
+    enabled: Boolean(projectId && intentId),
+    refetchInterval: STAGE_ACCESS_POLL_MS,
+    refetchOnWindowFocus: true,
+  });
+  const { refetch: refetchAccess } = accessQuery;
   const accessKey = `${projectId}/${intentId}`;
   const gateIds = gates
     .map((gate) => gate.humanTaskId)
     .toSorted()
     .join('/');
+  // A new gate or stage instance needs its own entry, so a change asks again.
+  // The first detail of an intent is as recent as the read that started beside it.
+  const accessRevision = detail ? `${accessKey}|${gateIds}|${detail.intent.status}` : null;
+  const lastAccessRevision = useRef<string | null>(null);
   useEffect(() => {
-    if (!projectId || !intentId) return;
-    let generation = 0;
-    const refresh = () => {
-      const request = ++generation;
-      stageResponsibilitiesService
-        .get(projectId, { intentId, actorAccess: true })
-        .then((data) => {
-          if (request === generation) setLoadedAccess({ key: accessKey, data });
-        })
-        .catch(() => {
-          if (request === generation) setLoadedAccess(null);
-        });
-    };
-    refresh();
-    const timer = setInterval(refresh, 30_000);
-    window.addEventListener('focus', refresh);
-    return () => {
-      generation++;
-      clearInterval(timer);
-      window.removeEventListener('focus', refresh);
-    };
-  }, [projectId, intentId, accessKey, gateIds, detail?.intent.status]);
-  const currentAccess = loadedAccess?.key === accessKey ? loadedAccess.data : undefined;
+    if (accessRevision === null) return;
+    const previous = lastAccessRevision.current;
+    lastAccessRevision.current = accessRevision;
+    if (previous?.startsWith(`${accessKey}|`) && previous !== accessRevision) void refetchAccess();
+  }, [accessKey, accessRevision, refetchAccess]);
+  const currentAccess = accessQuery.data;
   // Planned placements can have no instance. They cannot identify an artifact or gate.
   const stageForInstance = (id: string | null) =>
     id ? currentAccess?.stages.find((stage) => stage.stageInstanceId === id) : undefined;
@@ -1451,6 +1492,7 @@ export function IntentProvider({
   return (
     <IntentContext.Provider
       value={{
+        attachmentVersion,
         projectId,
         intentId,
         detail,
@@ -1470,6 +1512,7 @@ export function IntentProvider({
         mayControlStage: (id) =>
           project?.userRole === 'owner' ||
           !!accessFor(currentAccess?.stages.find((stage) => stage.stageId === id))?.decide,
+        stageAccessLoading: accessQuery.isLoading,
         stageAccess: (id) => accessFor(stageForInstance(id)),
         gateAccess: (gate) => {
           const stage =
@@ -1498,6 +1541,8 @@ export function IntentProvider({
         openGates: pendingGates,
         selectedStageId,
         setSelectedStageId,
+        stageDetailsRequest,
+        openStageDetails,
         agentFocus,
         focusOutput,
         activityTabRequest,

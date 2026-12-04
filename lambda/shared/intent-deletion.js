@@ -2,14 +2,13 @@
 // and the projects lambda (project delete, which cascades into every child
 // intent). Purges, in a deliberate retry-safe order, everything an intent owns:
 //
-//   Yjs realtime docs  →  Neptune subgraph (two-pass, intent_id-guarded)  →
+//   Yjs realtime docs  →  versioned files  →  Neptune subgraph (two-pass)  →
 //   the entire EXEC#<id> DynamoDB partition (META, STAGE#, EVENT#, HUMAN#,
 //   METRIC#, OUTPUT#, SENSOR#, STEER#, UNITPLAN, UNIT#) LAST.
 //
 // DynamoDB META goes last so that until it succeeds the intent still lists and
 // the whole delete can simply be re-run. Metrics are METRIC# rows inside that
-// partition, so they are removed with it — there is no separate metric store
-// and no S3 in the intent data path.
+// partition and are removed with it.
 //
 // The cross-intent guards (`.has('intent_id', intentId)`) mirror the fix in
 // commit c8ef5ec: an artifact/section vertex a SIBLING intent owns (same
@@ -18,7 +17,10 @@
 import gremlin from 'gremlin';
 import { Logger } from '@aws-lambda-powertools/logger';
 import { SendDurableExecutionCallbackSuccessCommand } from '@aws-sdk/client-lambda';
-import { DeleteObjectsCommand, ListObjectVersionsCommand, S3Client } from '@aws-sdk/client-s3';
+import { S3Client } from '@aws-sdk/client-s3';
+import { UpdateCommand } from '@aws-sdk/lib-dynamodb';
+import { executionMetaKey } from './v2-process-keys.js';
+import { purgeAttachmentObjects } from './attachment-storage.js';
 import { revokeYjsScope } from './yjs-revocation.js';
 import { resolveRuntimeTarget } from './runtime-target.js';
 import { releaseSessions } from './runtime-session.js';
@@ -36,29 +38,7 @@ const s3 = new S3Client({});
 
 const purgeAttachmentPrefix = async (bucket, prefix) => {
   if (!bucket) return;
-  let KeyMarker;
-  let VersionIdMarker;
-  do {
-    const versions = await s3.send(
-      new ListObjectVersionsCommand({ Bucket: bucket, Prefix: prefix, KeyMarker, VersionIdMarker }),
-    );
-    const objects = [...(versions.Versions ?? []), ...(versions.DeleteMarkers ?? [])].map(
-      (version) => ({ Key: version.Key, VersionId: version.VersionId }),
-    );
-    if (objects.length) {
-      const deleted = await s3.send(
-        new DeleteObjectsCommand({ Bucket: bucket, Delete: { Objects: objects } }),
-      );
-      if (deleted.Errors?.length) {
-        throw new Error(
-          `S3 rejected ${deleted.Errors.length} attachment object deletion(s) under ${prefix}`,
-        );
-      }
-    }
-    KeyMarker = versions.NextKeyMarker;
-    VersionIdMarker = versions.NextVersionIdMarker;
-    if (!versions.IsTruncated) break;
-  } while (KeyMarker);
+  await purgeAttachmentObjects({ s3, bucket, prefix });
 };
 
 // Session-id conventions live in shared/runtime-session-ids.js, the module the
@@ -228,6 +208,17 @@ const deleteIntentCascade = async ({
   // First, before any deletion: any status can hold live grants (a DRAFT's
   // composer, a finished run's derive), and a forced delete stops a live run.
   if (typeof retireExecutionGrants === 'function') await retireExecutionGrants('deleted');
+  if (artifactsBucket && ddb && meta) {
+    await ddb.send(
+      new UpdateCommand({
+        TableName: process.env.V2_PROCESS_TABLE,
+        Key: executionMetaKey(intentId),
+        UpdateExpression: 'SET discussionAttachmentsClosed = :closed',
+        ConditionExpression: 'attribute_exists(pk)',
+        ExpressionAttributeValues: { ':closed': true },
+      }),
+    );
+  }
 
   await revokeYjsScope({
     ddb,
@@ -240,6 +231,8 @@ const deleteIntentCascade = async ({
   await Promise.all([
     purgeAttachmentPrefix(artifactsBucket, `intent-attachments/committed/${intentId}/`),
     purgeAttachmentPrefix(artifactsBucket, `intent-attachments/staging/${intentId}/`),
+    purgeAttachmentPrefix(artifactsBucket, `discussion-attachments/committed/${intentId}/`),
+    purgeAttachmentPrefix(artifactsBucket, `discussion-attachments/staging/${intentId}/`),
     purgeAttachmentPrefix(artifactsBucket, `workflow-exports/${intentId}/`),
   ]);
 

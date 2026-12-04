@@ -124,6 +124,9 @@ export interface CompiledWorkflow {
       order: number;
       forEach?: string | null;
       execution?: string | null;
+      // stageSkipBlockReason (null = skippable); recompose enforces it only
+      // when the run's stage skipping is off.
+      skipBlockReason?: string | null;
       branch?: { forEach: string; supported: boolean; section: number | null } | null;
       section?: number | null;
     }[];

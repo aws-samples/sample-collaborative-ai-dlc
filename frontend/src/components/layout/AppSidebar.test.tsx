@@ -529,7 +529,7 @@ describe('AppSidebar expanded space', () => {
       updatedAt: ago(index + 1),
     }));
 
-  it('lists only active intents, by last activity, and leaves finished ones to the space page', () => {
+  it('lists active and failed intents, by last activity, and leaves finished ones to the space page', () => {
     mockProjects.projects = [
       v2Space('p1', 'Space', [
         {
@@ -579,14 +579,40 @@ describe('AppSidebar expanded space', () => {
     // Nested under their space, rows don't repeat its name.
     for (const row of rows) expect(row).not.toHaveTextContent('Space');
     const links = rows.map((link) => link.getAttribute('href'));
+    // A failed run still needs a retry or a rewind: listed like the dashboard card does.
     expect(links).toEqual([
+      '/space/p1/intent/broken/observability',
       '/space/p1/intent/new/observability',
       '/space/p1/intent/draft/observability',
       '/space/p1/intent/old/observability',
     ]);
+    expect(
+      within(rows[0])
+        .getByText(/^Failed/)
+        .closest('[data-tone]'),
+    ).toHaveAttribute('data-tone', 'danger');
     expect(screen.queryByText('Shipped')).toBeNull();
-    expect(screen.queryByText('Broken')).toBeNull();
     expect(screen.queryByText('Dropped')).toBeNull();
+  });
+
+  it('lists the failed run the space tooltip counts instead of saying there are no active intents', async () => {
+    mockProjects.projects = [
+      v2Space('p1', 'Space', [
+        { id: 'broken', title: 'Broken', status: 'FAILED', updatedAt: ago(3) },
+        { id: 'done', title: 'Shipped', status: 'SUCCEEDED', updatedAt: ago(1) },
+      ]),
+    ];
+    renderSidebar();
+    const space = screen.getByRole('link', { name: 'Space' });
+    fireEvent.pointerMove(space);
+    fireEvent.focus(space);
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('1 failed');
+    expandSpace('Space');
+    expect(screen.getByRole('link', { name: /broken/i })).toHaveAttribute(
+      'href',
+      '/space/p1/intent/broken/observability',
+    );
+    expect(screen.queryByText('No active intents')).toBeNull();
   });
 
   it('shows five intents, "Show more" adds five each time, and collapsing resets to five', () => {
@@ -811,6 +837,41 @@ describe('AppSidebar drawer (narrow screens)', () => {
     expect(intentHrefs()).toEqual(['/space/pv/intent/vq', '/space/p1/intent/r/observability']);
   });
 
+  it("lists a failed run with the intents that need the reader, but does not rank a Viewer's first", () => {
+    const failed = { id: 'f', title: 'Broken', status: 'FAILED', updatedAt: ago(5) };
+    const running = { id: 'r', title: 'Running fine', status: 'RUNNING', updatedAt: ago(0) };
+    const failedSpace = (role: string) =>
+      v2Space('pf', 'Platform', [failed], {
+        project: {
+          id: 'pf',
+          name: 'Platform',
+          kind: 'v2',
+          createdAt: '2024-01-01',
+          userRole: role,
+        },
+      });
+    const intentHrefs = () =>
+      screen
+        .getAllByRole('link')
+        .filter((link) => link.getAttribute('href')?.includes('/intent/'))
+        .map((link) => link.getAttribute('href'));
+
+    mockProjects.projects = [v2Space('p1', 'Retail', [running]), failedSpace('member')];
+    const { unmount } = renderSidebar('/dashboard', { variant: 'drawer' });
+    expect(intentHrefs()).toEqual([
+      '/space/pf/intent/f/observability',
+      '/space/p1/intent/r/observability',
+    ]);
+    unmount();
+
+    mockProjects.projects = [v2Space('p1', 'Retail', [running]), failedSpace('viewer')];
+    renderSidebar('/dashboard', { variant: 'drawer' });
+    expect(intentHrefs()).toEqual([
+      '/space/p1/intent/r/observability',
+      '/space/pf/intent/f/observability',
+    ]);
+  });
+
   it('keeps the open intent highlighted with its section tabs in the drawer', () => {
     mockProjects.projects = [v2Space('p1', 'Retail', [])];
     mockIntentCtx.value = {
@@ -851,10 +912,10 @@ describe('AppSidebar IntentSectionTabs density', () => {
     expect(nav).toBeInTheDocument();
     expect(nav.className).toContain('py-1');
     expect(nav.className).toContain('gap-px');
-    const overviewBtn = within(nav).getByRole('link', { name: /overview/i });
+    const executionLink = within(nav).getByRole('link', { name: /execution/i });
     // Dense, but never under the 24 px target floor.
-    expect(overviewBtn.className).toContain('py-1');
-    expect(overviewBtn.className).toContain('min-h-6');
+    expect(executionLink.className).toContain('py-1');
+    expect(executionLink.className).toContain('min-h-6');
   });
 
   it('keeps a selected intent visible when it falls beyond the five visible rows', () => {
@@ -1180,7 +1241,7 @@ describe('AppSidebar intent entry and prefetch', () => {
     mockProjects.projects = [v2Space('p1', 'Space', list)];
   }
 
-  it('opens Work when a human action waits and Overview otherwise', () => {
+  it('opens Workspace when a human action waits and Execution otherwise', () => {
     setupRows();
     renderSidebar('/space/p1');
     fireEvent.click(screen.getByRole('link', { name: /question pending/i }));
@@ -1191,20 +1252,55 @@ describe('AppSidebar intent entry and prefetch', () => {
     );
   });
 
-  // The Overview / Work / Graph targets were 22.5 px tall
+  // The intent section targets were 22.5 px tall
   // with a 1 px gap, failing WCAG 2.5.8 without the spacing exemption.
-  it('gives every intent section target at least 24 px of height', () => {
-    setupRows();
-    renderSidebar('/space/p1/intent/int-r');
-    const nav = screen.getByRole('navigation', { name: 'Intent sections' });
-    const targets = within(nav).getAllByRole('link');
-    expect(targets.map((b) => b.textContent)).toEqual(['Overview', 'Work', 'Graph']);
-    for (const target of targets) {
-      expect(target).toHaveClass('min-h-6', 'py-1', 'text-2xs');
-      expect(target.className).not.toMatch(/py-\[3px\]|text-\[11px\]/);
-    }
-    expect(within(nav).getByRole('link', { name: 'Work' })).toHaveAttribute('aria-current', 'page');
-  });
+  it.each(['inline', 'drawer'] as const)(
+    'orders intent sections with accessible targets and highlights only the open section (%s)',
+    (variant) => {
+      setupRows();
+      renderSidebar('/space/p1/intent/int-r', { variant });
+      const nav = screen.getByRole('navigation', { name: 'Intent sections' });
+      const targets = within(nav).getAllByRole('link');
+      expect(targets.map((b) => b.textContent)).toEqual(['Workspace', 'Execution', 'Graph']);
+      expect(targets.map((link) => link.getAttribute('href'))).toEqual([
+        '/space/p1/intent/int-r',
+        '/space/p1/intent/int-r/observability',
+        '/space/p1/intent/int-r/graph',
+      ]);
+      for (const target of targets) {
+        expect(target).toHaveClass('min-h-6', 'py-1', 'text-2xs');
+        expect(target.className).not.toMatch(/py-\[3px\]|text-\[11px\]/);
+      }
+      expect(within(nav).getByRole('link', { name: 'Workspace' })).toHaveAttribute(
+        'aria-current',
+        'page',
+      );
+      for (const label of ['Workspace', 'Execution', 'Graph']) {
+        fireEvent.click(screen.getByRole('link', { name: label }));
+        const sectionLinks = within(
+          screen.getByRole('navigation', { name: 'Intent sections' }),
+        ).getAllByRole('link');
+        expect(
+          sectionLinks.filter((link) => link.classList.contains('bg-sidebar-foreground/6')),
+        ).toEqual([screen.getByRole('link', { name: label })]);
+        expect(screen.getByRole('link', { name: /running fine/i })).not.toHaveClass(
+          'bg-sidebar-accent',
+        );
+        if (variant === 'inline') {
+          expect(
+            screen.getByRole('link', { name: /^SpaceAgent running$/ }).parentElement,
+          ).not.toHaveClass('bg-sidebar-foreground/6');
+        }
+      }
+      if (variant === 'inline') {
+        fireEvent.click(screen.getByRole('button', { name: 'Collapse Space' }));
+        expect(
+          screen.getByRole('link', { name: /^SpaceAgent running$/ }).parentElement,
+        ).toHaveClass('bg-sidebar-foreground/6', 'dark:bg-sidebar-accent');
+        expect(screen.queryByRole('navigation', { name: 'Intent sections' })).toBeNull();
+      }
+    },
+  );
 
   it('warms the intent page through the delegated listener after a 200 ms hover', () => {
     vi.useFakeTimers();
@@ -1347,7 +1443,7 @@ describe('AppSidebar section tabs on Audit', () => {
       </MemoryRouter>,
     );
     const nav = screen.getByRole('navigation', { name: 'Intent sections' });
-    for (const name of ['Overview', 'Work', 'Graph']) {
+    for (const name of ['Workspace', 'Execution', 'Graph']) {
       expect(within(nav).getByRole('link', { name })).not.toHaveAttribute('aria-current');
     }
     expect(screen.getByRole('link', { name: /audited/i })).toHaveAttribute('aria-current', 'true');

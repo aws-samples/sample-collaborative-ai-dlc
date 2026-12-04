@@ -4,8 +4,9 @@ import { SendHorizontal, AtSign, Bot } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import type { Member } from '@/services/projects';
 import { generateColor } from '@/utils/colors';
-import { mentionedUserIds } from '@/lib/discussion';
+import { discussionSlashCommand, mentionedUserIds } from '@/lib/discussion';
 import type { AssistCommand } from '@/services/discussions';
+import type { ReactNode } from 'react';
 
 // DiscussionInput: auto-growing textarea, Enter = send,
 // Shift+Enter = newline, typing awareness, and the @-mention combobox over
@@ -18,6 +19,10 @@ interface Props {
   onTyping: (typing: boolean) => void;
   members: Member[];
   disabled?: boolean;
+  attachmentControls?: ReactNode;
+  attachmentPreview?: ReactNode;
+  hasAttachments?: boolean;
+  sendBlocked?: boolean;
 }
 
 const memberLabel = (m: Member): string => m.email?.split('@')[0] || m.userId.slice(0, 8);
@@ -32,13 +37,17 @@ const suggestionKey = (s: MentionSuggestion): string =>
 const suggestionRole = (s: MentionSuggestion): string =>
   s.kind === 'quorum' ? 'AI' : s.member.role;
 
-const slashCommand = (text: string): { command: AssistCommand; instructions: string } | null => {
-  const match = /^\/(summarize|explain|brainstorm|ask)(?:\s+([\s\S]*))?$/i.exec(text.trim());
-  if (!match) return null;
-  return { command: match[1].toLowerCase() as AssistCommand, instructions: match[2]?.trim() || '' };
-};
-
-export function DiscussionInput({ onSend, onAssist, onTyping, members, disabled }: Props) {
+export function DiscussionInput({
+  onSend,
+  onAssist,
+  onTyping,
+  members,
+  disabled,
+  attachmentControls,
+  attachmentPreview,
+  hasAttachments = false,
+  sendBlocked = false,
+}: Props) {
   const [value, setValue] = useState('');
   const [mentioned, setMentioned] = useState<Map<string, string>>(new Map()); // userId → label
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
@@ -104,9 +113,9 @@ export function DiscussionInput({ onSend, onAssist, onTyping, members, disabled 
 
   const send = useCallback(() => {
     const trimmed = value.trim();
-    if (!trimmed || disabled) return;
-    const assist = slashCommand(trimmed);
-    if (assist && onAssist) {
+    if ((!trimmed && !hasAttachments) || disabled || sendBlocked) return;
+    const assist = discussionSlashCommand(trimmed);
+    if (assist && onAssist && !hasAttachments) {
       onAssist(assist.command, assist.instructions);
       onTyping(false);
       setValue('');
@@ -125,13 +134,23 @@ export function DiscussionInput({ onSend, onAssist, onTyping, members, disabled 
     setMentioned(new Map());
     setMentionQuery(null);
     requestAnimationFrame(autoGrow);
-  }, [value, disabled, mentioned, onSend, onAssist, onTyping, autoGrow]);
+  }, [
+    value,
+    disabled,
+    mentioned,
+    onSend,
+    onAssist,
+    onTyping,
+    autoGrow,
+    hasAttachments,
+    sendBlocked,
+  ]);
 
   return (
     <div className="relative border-t">
       {suggestions.length > 0 && (
         <div className="absolute bottom-full left-3 mb-1 w-64 rounded-md border bg-popover shadow-md z-10 py-1">
-          <p className="px-2 py-0.5 text-[10px] text-muted-foreground flex items-center gap-1">
+          <p className="px-2 py-0.5 text-2xs text-muted-foreground flex items-center gap-1">
             <AtSign className="h-2.5 w-2.5" /> Mention a member
           </p>
           {suggestions.map((suggestion, i) => (
@@ -154,14 +173,14 @@ export function DiscussionInput({ onSend, onAssist, onTyping, members, disabled 
                 </span>
               ) : (
                 <span
-                  className="h-4 w-4 rounded-full flex items-center justify-center text-[9px] font-semibold text-white shrink-0"
+                  className="h-4 w-4 rounded-full flex items-center justify-center text-2xs font-semibold text-white shrink-0"
                   style={{ backgroundColor: generateColor(suggestion.member.userId) }}
                 >
                   {suggestionLabel(suggestion).slice(0, 1).toUpperCase()}
                 </span>
               )}
               <span className="truncate">{suggestionLabel(suggestion)}</span>
-              <span className="ml-auto text-[9px] text-muted-foreground">
+              <span className="ml-auto text-2xs text-muted-foreground">
                 {suggestionRole(suggestion)}
               </span>
             </button>
@@ -169,62 +188,69 @@ export function DiscussionInput({ onSend, onAssist, onTyping, members, disabled 
         </div>
       )}
 
+      {attachmentPreview}
       <div className="flex items-end gap-2 p-3">
-        <textarea
-          ref={textareaRef}
-          rows={1}
-          value={value}
-          disabled={disabled}
-          placeholder="Write a message..."
-          className={cn(
-            'flex-1 resize-none rounded-md border bg-background px-3 py-2 text-sm leading-5',
-            'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
-            'disabled:opacity-50 min-h-10 max-h-40',
+        <div className="relative min-w-0 flex-1">
+          {attachmentControls && (
+            <div className="absolute bottom-1 left-1">{attachmentControls}</div>
           )}
-          onChange={(e) => {
-            setValue(e.target.value);
-            onTyping(e.target.value.length > 0);
-            updateMentionQuery(e.target.value, e.target.selectionStart ?? e.target.value.length);
-            autoGrow();
-          }}
-          onKeyDown={(e) => {
-            if (suggestions.length > 0) {
-              if (e.key === 'ArrowDown') {
+          <textarea
+            ref={textareaRef}
+            rows={1}
+            value={value}
+            disabled={disabled}
+            placeholder="Write a message..."
+            className={cn(
+              'block w-full min-w-0 resize-none rounded-md border bg-background px-3 py-2 text-sm leading-5',
+              'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
+              'disabled:opacity-50 min-h-10 max-h-40',
+              attachmentControls && 'pl-11',
+            )}
+            onChange={(e) => {
+              setValue(e.target.value);
+              onTyping(e.target.value.length > 0);
+              updateMentionQuery(e.target.value, e.target.selectionStart ?? e.target.value.length);
+              autoGrow();
+            }}
+            onKeyDown={(e) => {
+              if (suggestions.length > 0) {
+                if (e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  setHighlight((h) => (h + 1) % suggestions.length);
+                  return;
+                }
+                if (e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  setHighlight((h) => (h - 1 + suggestions.length) % suggestions.length);
+                  return;
+                }
+                if (e.key === 'Enter' || e.key === 'Tab') {
+                  e.preventDefault();
+                  insertMention(suggestions[highlight]);
+                  return;
+                }
+                if (e.key === 'Escape') {
+                  setMentionQuery(null);
+                  return;
+                }
+              }
+              if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
-                setHighlight((h) => (h + 1) % suggestions.length);
-                return;
+                send();
               }
-              if (e.key === 'ArrowUp') {
-                e.preventDefault();
-                setHighlight((h) => (h - 1 + suggestions.length) % suggestions.length);
-                return;
-              }
-              if (e.key === 'Enter' || e.key === 'Tab') {
-                e.preventDefault();
-                insertMention(suggestions[highlight]);
-                return;
-              }
-              if (e.key === 'Escape') {
-                setMentionQuery(null);
-                return;
-              }
-            }
-            if (e.key === 'Enter' && !e.shiftKey) {
-              e.preventDefault();
-              send();
-            }
-          }}
-          onBlur={() => {
-            onTyping(false);
-            // Delay so a click on a suggestion lands first (mousedown).
-            setTimeout(() => setMentionQuery(null), 100);
-          }}
-        />
+            }}
+            onBlur={() => {
+              onTyping(false);
+              // Delay so a click on a suggestion lands first (mousedown).
+              setTimeout(() => setMentionQuery(null), 100);
+            }}
+          />
+        </div>
         <Button
           size="icon"
           className="h-10 w-10 shrink-0"
           onClick={send}
-          disabled={disabled || !value.trim()}
+          disabled={disabled || sendBlocked || (!value.trim() && !hasAttachments)}
           aria-label="Send message"
         >
           <SendHorizontal className="h-4 w-4" />

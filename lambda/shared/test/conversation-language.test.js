@@ -160,16 +160,41 @@ describe('describeConversationLanguageChange', () => {
 
   it('describes a set and a change', () => {
     expect(describeConversationLanguageChange({ previous: null, next: ko })).toEqual([
-      'Conversation language set to Korean (한국어) for this intent',
+      'Conversation language set to "Korean — 한국어" for this intent',
     ]);
     expect(describeConversationLanguageChange({ previous: ko, next: ja })).toEqual([
-      'Conversation language set to Japanese (日本語) for this intent',
+      'Conversation language set to "Japanese — 日本語" for this intent',
+    ]);
+  });
+
+  it('names a regional variant the way the picker labels it', () => {
+    const ptPT = {
+      tag: 'pt-PT',
+      englishName: 'European Portuguese',
+      nativeName: 'português europeu',
+    };
+    expect(describeConversationLanguageChange({ previous: null, next: ptPT })).toEqual([
+      'Conversation language set to "Portuguese (Portugal) — português (Portugal)" for this intent',
+    ]);
+  });
+
+  it('names a variant once when its English and native names agree', () => {
+    const enGB = { tag: 'en-GB', englishName: 'British English', nativeName: 'British English' };
+    expect(describeConversationLanguageChange({ previous: null, next: enGB })).toEqual([
+      'Conversation language set to "English (United Kingdom)" for this intent',
+    ]);
+  });
+
+  it('falls back to the stored names for a tag the runtime cannot name', () => {
+    const unnamed = { tag: 'qaa', englishName: 'Stored', nativeName: 'Gespeichert' };
+    expect(describeConversationLanguageChange({ previous: null, next: unnamed })).toEqual([
+      'Conversation language set to "Stored — Gespeichert" for this intent',
     ]);
   });
 
   it('describes a clear with the value it removed', () => {
     expect(describeConversationLanguageChange({ previous: ko, next: null })).toEqual([
-      'Conversation language override removed (was Korean (한국어))',
+      'Conversation language override removed (was "Korean — 한국어")',
     ]);
   });
 });

@@ -60,7 +60,10 @@ import {
   runEnsembleSessions,
 } from '../ensemble-runner.js';
 import { fetchCustomRules as defaultFetchCustomRules } from '../custom-rules.js';
-import { materializeAttachments } from '../attachments.js';
+import {
+  materializeAttachments as defaultMaterializeAttachments,
+  attachmentPromptManifest,
+} from '../attachments.js';
 import { toMcpServerMap, validateMcpServers } from '../../shared/mcp-validator.js';
 import {
   computeSurvivors,
@@ -126,6 +129,7 @@ import { createCliOutputSink, stripTerminalControls } from '../output-normalizer
 import {
   buildExecutionPlan,
   stageInstanceId as planStageInstanceId,
+  UNIT_DAG_ARTIFACT,
   UNIT_FOR_EACH,
 } from '../../shared/v2-execution-plan.js';
 import { humanTaskMatchesOwner, isHumanTaskAnswerStatus } from '../../shared/v2-process-keys.js';
@@ -469,15 +473,133 @@ const renderReviewerReadScope = ({ unit, contracts }) => {
   ].join('\n');
 };
 
+// PURE — a unit lane's reviewer records findings owned by other units apart, so
+// they reach the human without failing a lane whose author may not act on them
+// (its unit scope forbids modifying other units). '' outside a unit lane.
+const renderCrossUnitFindings = ({ unit }) => {
+  if (!unit?.slug) return '';
+  const deps = Array.isArray(unit.dependsOn) && unit.dependsOn.length ? unit.dependsOn : null;
+  return [
+    '## Findings for other units',
+    '',
+    `The author of this stage may change only the unit **${unit.slug}**. Other units, including`,
+    `the ones it depends on${deps ? ` (${deps.join(', ')})` : ''}, and the shared contracts are read-only to it.`,
+    'Judge it on what it can change here:',
+    '',
+    `- Put in \`findings\` only what the author can fix within **${unit.slug}**, including`,
+    '  how the unit records, works around or depends on a gap elsewhere.',
+    '- Put a finding whose required action is a change to another unit or to a shared',
+    '  contract in `crossUnitFindings` instead, naming the owner (unit or contract) of each.',
+    '  These go to the human. They do not count towards your verdict and are not sent to',
+    '  the author.',
+    '- Decide READY or NOT-READY on `findings` alone. When every finding is for another',
+    '  unit, the verdict is READY.',
+  ].join('\n');
+};
+
+// The resolved plan is the authority for scope shortcuts, including a composed
+// grid and later skip overlays. A missing graph mapping is not a defect when
+// this run deliberately omits the stage that would produce it.
+const renderReviewerScope = ({
+  scope,
+  absentInputs,
+  skippedStageIds,
+  storiesSkipped,
+  unitsSkipped,
+}) => {
+  if (!skippedStageIds.length && !absentInputs.length && !unitsSkipped) return '';
+  return [
+    '## Selected scope and review applicability',
+    '',
+    ...(scope ? [`Selected scope: ${scope}`] : []),
+    `Stages not executed in this scope: ${skippedStageIds.join(', ') || 'none'}`,
+    `Input artifacts not produced in this scope: ${absentInputs.join(', ') || 'none'}`,
+    'These omissions are by design. Do not require artifacts produced only by skipped stages,',
+    'fabricate their content, or treat their absence as a Critical/Major defect.',
+    'You may record scope-only findings as INFO (scope), with no required repair.',
+    'Exclude scope-only findings from the READY / NOT-READY evaluation. Submit READY when',
+    'no applicable defects remain, even when informational scope findings are recorded.',
+    ...(storiesSkipped
+      ? [
+          '',
+          'Story-producing stages are skipped: requirement-to-story coverage from get_coverage',
+          'is not applicable. Requirements reported as uncovered solely because there are no',
+          'stories are informational scope findings, not evidence of missing implementation.',
+          'Story-to-unit mappings that depend on those absent stories are also not applicable.',
+        ]
+      : []),
+    ...(unitsSkipped
+      ? [
+          '',
+          'This scope omits unit planning; this stage runs once for the intent without a unit.',
+          'Story-to-unit coverage and unit-scoped traceability.json evidence edges are not',
+          'applicable. Absence of those mappings and edges, including a typed traceability',
+          'graph with no such edges, must not lower the verdict.',
+        ]
+      : []),
+    ...(storiesSkipped || unitsSkipped
+      ? [
+          '',
+          'Assess traceability using the in-scope requirement IDs cited in the plan and summary,',
+          'and verify those claims against the produced artifacts, code, and tests.',
+        ]
+      : []),
+    '',
+    'Expected in-scope inputs, required stage outputs, and actual correctness, security,',
+    'and requirement-implementation defects still count toward the verdict.',
+    'Only absence caused by skipped producers is exempt; a missing or incorrect implementation',
+    'of an in-scope requirement remains an actionable finding.',
+  ].join('\n');
+};
+
 // Everything the reviewer prompt says EXCEPT the persona/knowledge tail —
 // that tail is generic across persona roles and lives in
 // composePersonaPrompt (persona-dispatch.js). Split out from
 // buildReviewerPrompt so runReviewer can hand this, alone, to dispatchPersona
 // as `brief` — the blindness seam (persona-dispatch.js) — while
 // buildReviewerPrompt keeps rendering the exact same full prompt below.
-const buildReviewerBrief = ({ stage, unit = null, reviewerAgent, round }) => {
+const buildReviewerBrief = ({
+  stage,
+  plan = null,
+  library = null,
+  unit = null,
+  reviewerAgent,
+  round,
+}) => {
   const outputs = (stage.outputArtifacts ?? []).map((o) => o.artifact ?? o).filter(Boolean);
-  const inputs = (stage.inputArtifacts ?? []).map((i) => i.artifact ?? i).filter(Boolean);
+  const skipped = new Set([
+    ...(plan?.outOfScopeStageIds ?? []),
+    ...(plan?.skippedStages ?? []).map((s) => s.stageId),
+  ]);
+  const producedArtifacts = new Set(
+    (plan?.stages ?? []).flatMap((s) => (s.outputArtifacts ?? []).map((o) => o.artifact ?? o)),
+  );
+  // The planner allows optional/gated consumes before annotating expectedAbsent.
+  // Classify their known skipped producers for review; another selected producer
+  // keeps the input applicable.
+  const skippedArtifacts = new Set(
+    [...skipped].flatMap((id) => {
+      const producer = library?.stagesById?.[id];
+      return [...(producer?.produces ?? []), ...(producer?.optionalProduces ?? [])];
+    }),
+  );
+  const absent = (artifact) => skippedArtifacts.has(artifact) && !producedArtifacts.has(artifact);
+  const notProduced = (input) => input.expectedAbsent || absent(input.artifact ?? input);
+  const inputs = (stage.inputArtifacts ?? [])
+    .filter((i) => !notProduced(i))
+    .map((i) => i.artifact ?? i)
+    .filter(Boolean);
+  const absentInputs = (stage.inputArtifacts ?? [])
+    .filter(notProduced)
+    .map((i) => i.artifact ?? i)
+    .filter(Boolean);
+  const scope = renderReviewerScope({
+    scope: plan?.scope,
+    absentInputs,
+    skippedStageIds: [...skipped],
+    storiesSkipped: absent('stories'),
+    unitsSkipped: !unit?.slug && (stage.forEachDegraded || absent(UNIT_DAG_ARTIFACT)),
+  });
   // `review_artifact` (≥2.7.0) names the ONE canonical output under review. The
   // other produced artifacts stay listed as context — narrowing the verdict
   // target must not narrow what the reviewer may read to reach it.
@@ -492,13 +614,14 @@ const buildReviewerBrief = ({ stage, unit = null, reviewerAgent, round }) => {
     unit,
     contracts: contracts.length ? contracts : inputs,
   });
+  const crossUnitBlock = renderCrossUnitFindings({ unit });
   return [
     `# Clean-room review: ${stage.stageId}`,
     '',
     `You are ${reviewerAgent}, the independent reviewer for this stage.`,
     'Do not modify artifacts. Use only read tools to inspect the intent graph, inputs, and produced artifacts.',
     'When done, call submit_review exactly once with verdict READY or NOT-READY and concrete findings.',
-    'Number every finding, starting at 1, and give each one its required action, so the human',
+    'Number every finding, starting at 1, and give each actionable finding its required action, so the human',
     'can refer to findings by number when they ask for changes.',
     // Upstream §12a identity marker: the first finding line names the reviewer
     // verbatim so the audit trail records which reviewer ran. The runtime also
@@ -532,11 +655,15 @@ const buildReviewerBrief = ({ stage, unit = null, reviewerAgent, round }) => {
         ]
       : []),
     ...(readScope ? ['', readScope] : []),
+    ...(crossUnitBlock ? ['', crossUnitBlock] : []),
+    ...(scope ? ['', scope] : []),
   ].join('\n');
 };
 
 const buildReviewerPrompt = ({
   stage,
+  plan = null,
+  library = null,
   unit = null,
   reviewerAgent,
   reviewerPersona,
@@ -545,12 +672,14 @@ const buildReviewerPrompt = ({
   // Forwarded like runReviewer's dispatchPersona call does, so this renders
   // the exact prompt the reviewer runs with when a language is set (#784).
   conversationLanguage = null,
+  attachments = [],
 }) =>
   composePersonaPrompt({
-    brief: buildReviewerBrief({ stage, unit, reviewerAgent, round }),
+    brief: buildReviewerBrief({ stage, plan, library, unit, reviewerAgent, round }),
     persona: reviewerPersona,
     knowledge,
     conversationLanguage,
+    attachments,
     role: 'reviewer',
     stageId: stage.stageId,
     // The reviewer's MCP role carries neither checkpoint tool and no
@@ -607,6 +736,8 @@ const latestReviewerVerdict = async ({ store, executionId, stageInstanceId, revi
 // the generic dispatcher.
 const runReviewer = async ({
   stage,
+  plan,
+  library,
   unit = null,
   reviewerAgent,
   reviewerBlock,
@@ -642,8 +773,9 @@ const runReviewer = async ({
   // Conversation language from the intent META (#784); review findings follow
   // it like every other persona's prose.
   conversationLanguage = null,
+  attachments = [],
 }) => {
-  const brief = buildReviewerBrief({ stage, unit, reviewerAgent, round });
+  const brief = buildReviewerBrief({ stage, plan, library, unit, reviewerAgent, round });
   await store
     .appendEvent({
       executionId,
@@ -669,6 +801,7 @@ const runReviewer = async ({
     knowledge,
     brief,
     conversationLanguage,
+    attachments,
     cli,
     cliModels,
     tierModels,
@@ -1498,10 +1631,19 @@ const renderStructuredAnswers = (gate) => {
       .map((choice) => options[choice]?.label ?? options[choice])
       .filter((label) => typeof label === 'string' && label);
     const note = typeof entry?.freeText === 'string' ? entry.freeText.trim() : '';
-    if (!labels.length && !note) return;
+    const hasFiles = (gate.attachments ?? []).some(
+      (file) =>
+        file.questionIndex === index || (file.questionIndex == null && questions.length === 1),
+    );
+    if (!labels.length && !note && !hasFiles) return;
     const asked = question.text ?? question.question ?? `Question ${index + 1}`;
-    const chosen = labels.length ? labels.map((label) => `"${label}"`).join(', ') : '(no option)';
-    lines.push(`- ${asked}: ${chosen}${note ? `\n  They added: ${note}` : ''}`);
+    const chosen = labels.length
+      ? labels.map((label) => `"${label}"`).join(', ')
+      : hasFiles && !note
+        ? '(see attached files)'
+        : '(no option)';
+    const prefix = hasFiles ? `Question ${index + 1}. ` : '';
+    lines.push(`- ${prefix}${asked}: ${chosen}${note ? `\n  They added: ${note}` : ''}`);
   });
   if (!lines.length) return null;
   return lines.length === 1 && gate.answer.answers.length === 1
@@ -1898,6 +2040,7 @@ const runStageAttempt = async (
     // META and forwarded by the orchestrator. Absent = none.
     laneSyncPolicy = null,
     attachments = [],
+    approvalGuidance = [],
     workspaceDir,
     // Clone inputs, forwarded by the orchestrator so a stage can self-heal a wiped
     // source checkout (see ensureWorkspaceSource). Same values init-ws used; empty
@@ -1957,6 +2100,7 @@ const runStageAttempt = async (
     loadBlockScript = async () => '',
     loadConductor = async () => '',
     materializeStage,
+    materializeAttachments = defaultMaterializeAttachments,
     materializeMcpConfig = defaultMaterializeMcpConfig,
     materializeKiroAgent = defaultMaterializeKiroAgent,
     materializeOpenCodeConfig = defaultMaterializeOpenCodeConfig,
@@ -3703,9 +3847,31 @@ const runStageAttempt = async (
     const mcpKwargs = await materializeCliMcp();
     // The resume message = the human's answer, plus any pending steering (a
     // course correction riding the answer, or revisions queued while parked).
+    const answerFileIds = new Set((resumeGate?.attachments ?? []).map((file) => file.attachmentId));
+    const answerFiles = answerFileIds.size
+      ? [
+          attachmentPromptManifest(
+            attachmentRefs.filter((file) => answerFileIds.has(file.id)),
+            {
+              heading: 'Files supplied with this answer',
+              description:
+                'The following files accompanied this answer. questionIndex is the zero-based position in the questions just answered; null means reference material for all those questions.',
+            },
+          ),
+          attachmentPromptManifest(
+            attachmentRefs.filter((file) => !answerFileIds.has(file.id)),
+            {
+              heading: 'Other available files',
+              description: 'These additional files are available for reference.',
+            },
+          ),
+        ]
+          .filter(Boolean)
+          .join('\n\n')
+      : '';
     invocation = driver.buildResumeInvocation({
       sessionId: cliSessionId,
-      answerMessage: [resumeAnswer, steeringMessage].filter(Boolean).join('\n\n'),
+      answerMessage: [resumeAnswer, answerFiles, steeringMessage].filter(Boolean).join('\n\n'),
       model,
       ...mcpKwargs,
     });
@@ -3865,6 +4031,22 @@ const runStageAttempt = async (
       maxTurns: methodologyRelease ? (agentBlock?.maxTurns ?? null) : null,
     });
     prompt = materialized.prompt;
+    if (approvalGuidance.length) {
+      const entries = approvalGuidance.map((entry) =>
+        [
+          `### Approved stage: ${neutralizeTokens(entry.stageId)}`,
+          `Approved by ${neutralizeTokens(entry.approvedBy)} at ${neutralizeTokens(entry.answeredAt)}`,
+          entry.feedback ? `Feedback:\n${neutralizeTokens(entry.feedback)}` : '',
+          entry.filenames?.length
+            ? `Files supplied with this approval: ${neutralizeTokens(entry.filenames.join(', '))}`
+            : '',
+          entry.truncated ? '[Approval guidance truncated]' : '',
+        ]
+          .filter(Boolean)
+          .join('\n\n'),
+      );
+      prompt += `\n\n## Reviewer guidance from approvals\n\n${entries.join('\n\n')}`;
+    }
     // Native ensemble sessions: the lead's own role in the topology, appended so
     // a stage without one keeps its prompt untouched.
     if (ensemble) {
@@ -4476,6 +4658,7 @@ const runStageAttempt = async (
         cliModels,
         tierModels,
         conversationLanguage,
+        attachments: attachmentRefs,
         env,
         redirectEnv,
         workspaceDir,
@@ -4731,6 +4914,9 @@ const runStageAttempt = async (
     repoProviders,
     projectId,
     executionId,
+    // A park exit pushes after META is WAITING; the broker serves that push
+    // only to the attempt that owns the parked gate.
+    stageCallbackId,
     author: gitAuthor,
     refusedRefPrefix,
     // Commit message carries the unit dimension on lane runs (docs/v2-parallel.md
@@ -5286,6 +5472,8 @@ const runStageAttempt = async (
     for (let round = 1; round <= maxIterations; round += 1) {
       verdict = await runReviewer({
         stage,
+        plan,
+        library,
         unit,
         reviewerAgent,
         reviewerBlock,
@@ -5294,6 +5482,7 @@ const runStageAttempt = async (
         knowledge: reviewerMethodology,
         round,
         conversationLanguage,
+        attachments: attachmentRefs,
         cli,
         cliModels,
         tierModels,

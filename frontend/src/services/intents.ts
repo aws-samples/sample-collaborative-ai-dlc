@@ -74,7 +74,6 @@ export interface MethodologyReleasePin {
 
 export interface IntentResumeRequired {
   humanTaskId: string;
-  callbackId: string;
   answeredAt: string | null;
 }
 
@@ -183,6 +182,7 @@ export interface Intent {
   planWarnings?: PlanWarning[] | null;
   attachments?: IntentAttachment[];
   attachmentRevision?: number;
+  gateAttachmentsSupported?: boolean;
   createdAt: string | null;
   updatedAt: string | null;
   completedAt: string | null;
@@ -193,12 +193,16 @@ export interface Intent {
 
 export interface IntentAttachment {
   attachmentId: string;
+  humanTaskId?: string;
+  /** Position in the owning gate's questions; omitted/null means the whole gate. */
+  questionIndex?: number | null;
   filename: string;
   mimeType: string;
   size: number;
   s3Key: string;
   s3VersionId: string;
   uploadedBy: string;
+  uploadedByName?: string | null;
   uploadedAt: string;
   source?: IntentSource & {
     attachmentId: string;
@@ -380,6 +384,7 @@ export interface GateFinding {
 // JSON string when kind === 'question' — parsed into the QuestionEditor shape
 // by the IntentView.
 export interface IntentGate {
+  attachments?: IntentAttachment[];
   humanTaskId: string;
   stageInstanceId: string | null;
   // Unit lane attribution (docs/v2-parallel.md WP4); null outside lanes.
@@ -568,6 +573,10 @@ export interface SensorDetail {
   files?: SensorFileDiagnostic[];
   filesOmitted?: number;
   omissionReason?: string;
+  // A unit-lane reviewer's findings owned by other units or a shared contract.
+  // Recorded in full here (the timeline event carries only a bounded excerpt);
+  // not counted towards the verdict and never sent to the author.
+  crossUnitFindings?: string;
   [key: string]: unknown;
 }
 
@@ -783,6 +792,7 @@ export interface IntentActivityEvent {
   timestamp: string;
   humanTaskId?: string;
   questions?: string | null;
+  attachments?: IntentAttachment[];
   answer?: unknown;
   answeredBy?: string | null;
   answeredByName?: string | null;
@@ -791,7 +801,11 @@ export interface IntentActivityEvent {
   // fields the timeline renders. Kept to a whitelist rather than the whole
   // object: `detail` carries agent text and ids the feed has no business
   // shipping to the browser.
-  detail?: { round?: number | null; maxRounds?: number | null } | null;
+  detail?: {
+    round?: number | null;
+    maxRounds?: number | null;
+    artifactId?: string;
+  } | null;
 }
 
 // Unit lanes (docs/v2-parallel.md WP4): the promoted UNITPLAN scheduling
@@ -1046,6 +1060,7 @@ export interface CreateIntentInput {
 // formatResumeAnswer parses. `steering` optionally rides a course correction on
 // the answer — injected into the resumed conversation right after it.
 export interface GateAnswer {
+  attachmentIds?: string[];
   status?: 'answered' | 'approved' | 'rejected';
   answer?: unknown;
   steering?: string;
@@ -1377,6 +1392,19 @@ export const intentsService = {
     type Result = { attachments: IntentAttachment[]; attachmentRevision: number };
     return options ? api.get<Result>(path, options) : api.get<Result>(path);
   },
+  gateAttachments: (projectId: string, intentId: string, humanTaskId: string) =>
+    api.get<{ attachments: IntentAttachment[]; attachmentRevision: number }>(
+      `/projects/${projectId}/intents/${intentId}/attachments?humanTaskId=${encodeURIComponent(humanTaskId)}`,
+    ),
+  attachmentDownload: (
+    projectId: string,
+    intentId: string,
+    attachmentId: string,
+    preview = false,
+  ) =>
+    api.get<{ url: string }>(
+      `/projects/${projectId}/intents/${intentId}/attachments?download=${encodeURIComponent(attachmentId)}${preview ? '&preview=true' : ''}`,
+    ),
   trackerAttachments: (projectId: string, intentId: string) =>
     api.get<{ attachments?: TrackerAttachmentCandidate[]; reason?: string }>(
       `/projects/${projectId}/intents/${intentId}/attachments/import`,
@@ -1390,19 +1418,26 @@ export const intentsService = {
     projectId: string,
     intentId: string,
     attachments: Array<{ filename: string; mimeType: string; size: number }>,
+    humanTaskId?: string,
+    questionIndex?: number | null,
   ) =>
     api.post<{ uploads: IntentAttachmentUpload[] }>(
       `/projects/${projectId}/intents/${intentId}/attachments/upload`,
-      { attachments },
+      {
+        attachments,
+        ...(humanTaskId ? { humanTaskId } : {}),
+        ...(questionIndex != null ? { questionIndex } : {}),
+      },
     ),
   deleteAttachment: (
     projectId: string,
     intentId: string,
     attachmentId: string,
     attachmentRevision: number,
+    humanTaskId?: string,
   ) =>
     api.delete(
-      `/projects/${projectId}/intents/${intentId}/attachments/${encodeURIComponent(attachmentId)}?attachmentRevision=${attachmentRevision}`,
+      `/projects/${projectId}/intents/${intentId}/attachments/${encodeURIComponent(attachmentId)}?attachmentRevision=${attachmentRevision}${humanTaskId ? `&humanTaskId=${encodeURIComponent(humanTaskId)}` : ''}`,
     ),
   // In-flight reshape: replace the run's projection with a new composed grid
   // and relaunch at the first not-yet-done stage. Accepted only while the run

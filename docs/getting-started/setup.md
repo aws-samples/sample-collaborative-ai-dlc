@@ -95,6 +95,7 @@ For managed installations, set the deployment name, AWS Region, application doma
 | [`aidlc_custom_source_gitlab_url`](#aidlc_custom_source_gitlab_url)                           | GitLab origin for importing custom methodology releases.                                   |
 | [`aidlc_release_pinning`](#aidlc_release_pinning)                                             | Enable methodology-version selection for new intents.                                      |
 | [`aidlc_repo_ref`](#aidlc_repo_ref)                                                           | Upstream methodology ref used by the baseline seed and runtime.                            |
+| [`api_access_log_identity`](#api_access_log_identity)                                         | Record the caller's Cognito user ID in the REST API access log.                            |
 | [`app_domain`](#app_domain)                                                                   | Canonical custom application hostname.                                                     |
 | [`app_domain_aliases`](#app_domain_aliases)                                                   | Additional hostnames served by the application distribution.                               |
 | [`auth_access_token_validity_minutes`](#auth_access_token_validity_minutes)                   | Lifetime of newly issued Cognito access tokens.                                            |
@@ -727,10 +728,22 @@ By default, the installer stores these files in your home directory (`~`):
 
 - **Downloaded releases:** `~/.local/share/collaborative-ai-dlc/releases/`, with a separate folder for each fixed release version.
 - **Terraform settings:** `~/.config/collaborative-ai-dlc/terraform/environments/`, reused across updates.
+- **Terraform providers:** `~/.local/share/collaborative-ai-dlc/terraform-plugin-cache/`, shared by the release folders so an update does not download them again.
 
 The installer keeps a `current` shortcut to the last successfully installed release. It changes that shortcut only after the AWS infrastructure, administrator setup, and frontend deployment all succeed. If an update fails, the shortcut still points to the previous release; AWS changes already applied are not automatically rolled back.
 
 If you have set the environment variables `XDG_DATA_HOME` or `XDG_CONFIG_HOME`, they replace `~/.local/share` or `~/.config`, respectively, in these paths. Otherwise, use the default paths shown here.
+
+Set `TF_PLUGIN_CACHE_DIR` to keep the Terraform providers in another directory. Do not share that directory with Terraform runs that happen at the same time. The installer does not remove old provider versions from it.
+
+The deployed release folder links its providers from this cache. After you delete the cache, the installer cannot read that folder's Terraform outputs. Before the next installer command, initialize the folder again with the AWS credentials of the installation (leave out `AWS_PROFILE` when the installation uses the default credentials, and use your own directory if you set `TF_PLUGIN_CACHE_DIR`):
+
+```bash
+data="${XDG_DATA_HOME:-$HOME/.local/share}/collaborative-ai-dlc"
+mkdir -p "$data/terraform-plugin-cache"
+AWS_PROFILE=<aws-profile> TF_PLUGIN_CACHE_DIR="$data/terraform-plugin-cache" \
+  terraform -chdir="$(readlink "$data/current")/terraform" init
+```
 
 ### Update a manual installation
 
@@ -964,7 +977,7 @@ Example: `environment = "prod"` for production; `environment = "test"` for a dis
 
 !!! warning "A production environment must be named exactly `prod`"
 
-    Terraform selects production behaviour by comparing `environment` to the literal string `prod`. That single value controls, among others: two NAT gateways for high availability instead of one, 30-day CloudWatch log retention instead of 7, larger default Yjs collaboration containers, 90-day S3 lifecycle rules, `force_destroy = false` on every bucket, a required final Neptune snapshot, and the refusal of `scripts/destroy.sh` to run. DynamoDB, Neptune and Cognito deletion protection is controlled separately by [deletion_protection](#deletion_protection), which defaults to `true` in every environment.
+    Terraform selects production behaviour by comparing `environment` to the literal string `prod`. That single value controls, among others: two NAT gateways for high availability instead of one, 30-day CloudWatch log retention instead of 7, the caller's Cognito user ID in the REST API access log (see [api_access_log_identity](#api_access_log_identity)), larger default Yjs collaboration containers, 90-day S3 lifecycle rules, `force_destroy = false` on every bucket, a required final Neptune snapshot, and the refusal of `scripts/destroy.sh` to run. DynamoDB, Neptune and Cognito deletion protection is controlled separately by [deletion_protection](#deletion_protection), which defaults to `true` in every environment.
 
     A near-miss name such as `production`, `prd`, or `prod-us` is treated as **non-production**: the hardening is silently disabled and the buckets become force-destroyable. Name the production environment `prod` and nothing else.
 
@@ -988,6 +1001,40 @@ Example: `lambda_vpc_scope = "public-egress"`. Allowlist every NAT address print
 
 `false` creates no VPC Block Public Access exclusions. `true` creates bidirectional exclusions for the two private subnets used by the Yjs origin and egress-only exclusions for the public NAT subnets. For example, use `vpc_block_public_access_exclusion = true` when account-level Block Public Access prevents CloudFront from reaching the internal Yjs ALB or prevents NAT egress. The account must allow exclusions; this setting does not override an organization policy. Subnet routing and security groups still apply. See [troubleshooting](#troubleshooting) for recovery after a failed VPC Origin create.
 
+#### Deploy into an existing VPC
+
+By default the platform creates its own VPC, with public and private subnets, an internet gateway, NAT gateways and route tables. To deploy into a VPC you already manage instead, for example one provisioned by an account vending process whose policies deny creating VPCs or gateways, set:
+
+```hcl
+# terraform/environments/dev.tfvars
+existing_vpc_id             = "vpc-0123456789abcdef0"
+existing_private_subnet_ids = ["subnet-0123456789abcdef0", "subnet-0123456789abcdef1"]
+
+# Only if the VPC already has S3 and DynamoDB gateway endpoints on these
+# subnets' route tables; a second one on the same route table fails.
+enable_vpc_gateway_endpoints = false
+```
+
+The platform then creates no VPC, subnets, gateways or route tables. It creates its security groups in the given VPC and places Neptune, the Yjs service and its internal load balancer, and VPC-attached Lambdas in the given private subnets. The AgentCore runtime uses up to two of them in AgentCore-supported Availability Zones instead of carving subnets of its own (`agentcore_supported_az_ids` overrides the supported list).
+
+The VPC must have an internet gateway attached. CloudFront serves the Yjs service through a [VPC origin](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-vpc-origins.html#vpc-origin-prerequisites), which requires one to mark the VPC as able to receive internet traffic. Nothing routes through it, so the private subnets' route tables need no route to it. Planning fails if no internet gateway is attached to the VPC (the lookup reports `no matching EC2 Internet Gateway found`).
+
+The private subnets must:
+
+- be in at least two Availability Zones, with at least one in an [AgentCore-supported Availability Zone](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/agentcore-vpc.html);
+- each have an explicit route table association, with a route to the internet through a NAT gateway or equivalent, so the platform can reach AWS APIs, model providers and your Git and tracker providers;
+- have room for the ENIs of the VPC-attached Lambdas, the Yjs tasks and the AgentCore runtime.
+
+Planning fails if any of the subnets is not in `existing_vpc_id`, or if together they cover fewer than two Availability Zones.
+
+The subnets can be in the VPC's primary IPv4 CIDR or any associated secondary one: Neptune's security group admits all of the VPC's associated CIDRs.
+
+The deployment summary's NAT addresses (`nat_egress_public_ips`) are the public IPs of the NAT gateways that the given private subnets' default routes (`0.0.0.0/0`) point to, not of every NAT gateway in the VPC: each gateway's primary and secondary Elastic IPs, or a regional NAT gateway's addresses. A private NAT gateway contributes none. When the default route is not a NAT gateway in this VPC, for example a Transit Gateway to a central egress VPC, `nat_egress_public_ips` is empty and the allowlists must use the egress VPC's addresses instead. With `vpc_block_public_access_exclusion = true`, exclusions are created for the given private subnets only; exclusions for the subnets holding the VPC's NAT gateways are the VPC owner's to manage.
+
+`enable_vpc_flow_logs` creates no flow log on an existing VPC; capturing its traffic is left to the VPC's owner.
+
+Moving an existing deployment from its own VPC to an existing VPC replaces every VPC-attached resource, including the Neptune cluster. Plan it as a new deployment with a data migration, not an in-place change.
+
 #### `cors_allow_localhost`
 
 **Type:** bool. **Default:** `true`.
@@ -997,6 +1044,19 @@ Example: `lambda_vpc_scope = "public-egress"`. Allowlist every NAT address print
 Example: `cors_allow_localhost = false` is recommended for production deployments that do not need local frontend development.
 
 ### Logging, encryption, and data protection
+
+#### `api_access_log_identity`
+
+**Type:** bool. **Default:** `null` (enabled when `environment` is `prod`).
+
+API Gateway writes one JSON line per REST API request to the CloudWatch Logs group `/aws/apigateway/<project_name>-rest-api-<environment>`, kept for 30 days in `prod` and 7 days elsewhere. The default fields are the request ID, source IP, IAM caller and user, request time, method, resource path, status, protocol and response length. The user who made a request is not among them.
+
+Set `api_access_log_identity = true` to add two fields from the Cognito authorizer:
+
+- `sub`: the caller's Cognito user ID, a pseudonymous personal identifier. It links a request to a user without a second log source.
+- `clientId`: the app client of an access token, for API clients that use one. It is empty (`-`) for the ID tokens the web application sends, and for routes without the Cognito authorizer.
+
+Leaving it unset enables it when `environment` is `prod` and disables it otherwise, so updating an existing `prod` deployment starts recording `sub`. Set it to `false` to keep the previous format. The flag never adds email addresses, usernames or tokens. The log group uses CloudWatch Logs default encryption, and any principal allowed to read CloudWatch Logs in the account can read it: restrict that access and apply your personal-data retention rules to it.
 
 <span id="vpc-flow-logs"></span>
 
@@ -1012,7 +1072,7 @@ enable_vpc_flow_logs = true
 
 For a managed installation, add it to the environment `.tfvars` file and deploy it with `update --reapply`, as described in [Change settings on a managed installation](#change-settings-on-a-managed-installation).
 
-The log group keeps records for 7 days (30 in `prod`). CloudWatch Logs bills the ingestion per GB and the stored records until they expire, and the volume grows with the number of flows: a lightly used test deployment produced about 0.08 GB per day, and busier deployments produce more. Review [CloudWatch pricing](https://aws.amazon.com/cloudwatch/pricing/) (vended logs) before enabling it. Leave it disabled when the account already collects flow logs centrally. Setting it back to `false` removes the flow log, its delivery role and its log group, including the records already delivered.
+The log group keeps records for 7 days (30 in `prod`). CloudWatch Logs bills the ingestion per GB and the stored records until they expire, and the volume grows with the number of flows: a lightly used test deployment produced about 0.08 GB per day, and busier deployments produce more. Review [CloudWatch pricing](https://aws.amazon.com/cloudwatch/pricing/) (vended logs) before enabling it. Leave it disabled when the account already collects flow logs centrally. It applies only to a VPC the platform creates: with [`existing_vpc_id`](#deploy-into-an-existing-vpc) no flow log is created, since the VPC's owner may already capture its traffic. Setting it back to `false` removes the flow log, its delivery role and its log group, including the records already delivered.
 
 #### `powertools_log_level`
 
