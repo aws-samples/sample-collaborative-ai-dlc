@@ -31,8 +31,8 @@ import { UnitLaneBoard, isFanoutActive } from '@/components/intent/UnitLaneBoard
 import { AgentProgressCard } from '@/components/intent/AgentProgressCard';
 import { IntentOutcomeCallout } from '@/components/intent/IntentOutcomeCallout';
 import { IntentPageHeader } from '@/components/intent/IntentPageHeader';
+import { NativeFailureDetails } from '@/components/intent/NativeFailureDetails';
 import { isNativeIntent } from '@/lib/nativeIntent';
-import { describeFailure } from '@/lib/failureReasons';
 import { aidlcReleasesService } from '@/services/aidlcReleases';
 import { GateCard } from '@/components/intent/GateCard';
 import { StageReviewPanel } from '@/components/intent/StageReviewPanel';
@@ -119,26 +119,6 @@ function GateReviewIntro({
         {native ? NATIVE_GATE_REVIEW_INTRO.needs : intro.needs}
       </p>
     </div>
-  );
-}
-
-// A failed stage keeps the recorded reason in its detail. A native intent has
-// no stage, so the reason goes below the line that reports the failure.
-function NativeFailureDetails({ intent }: { intent: IntentDetail['intent'] }) {
-  if (!isNativeIntent(intent) || intent.status !== 'FAILED') return null;
-  const failure = describeFailure(
-    intent.failure?.code,
-    intent.failure?.message ?? intent.failureReason,
-  );
-  if (!failure.technical) return null;
-  return (
-    <TechnicalDetails
-      className="-mt-4"
-      items={[
-        { label: 'Error', value: failure.technical, copy: true },
-        ...(failure.code ? [{ label: 'Code', value: failure.code }] : []),
-      ]}
-    />
   );
 }
 
