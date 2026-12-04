@@ -394,7 +394,7 @@ describe('IntentOutcomeCallout — WAITING', () => {
       detail: makeDetail({
         intent: makeIntent({
           status: 'WAITING',
-          resumeRequired: { humanTaskId: 'q-1', callbackId: 'cb-1', answeredAt: daysAgo(1) },
+          resumeRequired: { humanTaskId: 'q-1', answeredAt: daysAgo(1) },
         }),
         gates: [makeGate({ status: 'answered', resumeAvailable: true, answeredAt: daysAgo(1) })],
       }),
@@ -416,7 +416,7 @@ describe('IntentOutcomeCallout — WAITING', () => {
           intent: makeIntent({
             status: 'WAITING',
             pendingHumanTaskId: 'q-2',
-            resumeRequired: { humanTaskId: 'q-1', callbackId: 'cb-1', answeredAt: daysAgo(1) },
+            resumeRequired: { humanTaskId: 'q-1', answeredAt: daysAgo(1) },
           }),
           stages: [
             makeStage({ stageId: 'build-unit', unitSlug: 'badge-ui', stageInstanceId: 'si-ui' }),
