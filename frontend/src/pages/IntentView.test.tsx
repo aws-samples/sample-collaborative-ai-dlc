@@ -74,7 +74,8 @@ vi.mock('@/hooks/useProjectsCache', () => ({
 const sharedChannels = vi.fn();
 const pinningOff = () => sharedChannels.mockReset().mockResolvedValue({ pinningEnabled: false });
 pinningOff();
-vi.mock('@/services/aidlcReleases', () => ({
+vi.mock('@/services/aidlcReleases', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/services/aidlcReleases')>()),
   aidlcReleasesService: { sharedChannels: (...a: unknown[]) => sharedChannels(...a) },
 }));
 
@@ -491,10 +492,15 @@ describe('IntentView', () => {
 
     renderAt();
 
-    const retry = await screen.findByRole('button', { name: 'Retry Units Generation' });
+    const retry = await screen.findByRole('button', { name: 'Restart from Units Generation' });
     expect(retry).toBeEnabled();
     await userEvent.click(retry);
-    expect(rewind).toHaveBeenCalled();
+    const dialog = await screen.findByRole('alertdialog', {
+      name: 'Restart from Units Generation?',
+    });
+    expect(rewind).not.toHaveBeenCalled();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Restart from this stage' }));
+    expect(rewind).toHaveBeenCalledWith('p1', 'i1', { fromStageId: 'units-generation' });
   });
 
   it('keeps retrying an aborted run a stage decision for members', async () => {
@@ -531,7 +537,9 @@ describe('IntentView', () => {
 
     renderAt();
 
-    expect(await screen.findByRole('button', { name: 'Retry Units Generation' })).toBeDisabled();
+    expect(
+      await screen.findByRole('button', { name: 'Restart from Units Generation' }),
+    ).toBeDisabled();
   });
 
   it('restarts the workflow when a failed run has no failed stage row', async () => {
@@ -1484,7 +1492,7 @@ describe('IntentView', () => {
   });
 
   it('selects the validation gate when the badge is clicked while a question tab is open', async () => {
-    Element.prototype.scrollIntoView = vi.fn();
+    HTMLElement.prototype.scrollIntoView = vi.fn();
     const gate = (kind: string, humanTaskId: string, unitSlug: string) => ({
       humanTaskId,
       stageInstanceId: 'si-a',
@@ -1513,7 +1521,7 @@ describe('IntentView', () => {
     await userEvent.click(badge);
     expect(screen.getByText('Review required')).toBeInTheDocument();
     expect(screen.getByTestId('validation-gate-card')).toBeInTheDocument();
-    expect(Element.prototype.scrollIntoView).toHaveBeenCalledTimes(1);
+    expect(HTMLElement.prototype.scrollIntoView).toHaveBeenCalledTimes(1);
   });
 
   it('opens a validation gate review page and approves the stage', async () => {
@@ -2922,8 +2930,7 @@ describe('IntentView — resume after a failed gate callback', () => {
     expect(resume).toHaveBeenCalledWith('p1', 'i1');
   });
 
-  // #838: Resume re-sends a decision, so it follows the stage's permissions.
-  it('disables Resume for a member who may not decide the stage', async () => {
+  it('lets a member without stage decision rights resume a recorded answer', async () => {
     projectCacheMock.role = 'member';
     getResponsibilities.mockResolvedValue({
       stages: [{ stageInstanceId: 'si-1', access: { edit: true, decide: false } }],
@@ -2935,7 +2942,10 @@ describe('IntentView — resume after a failed gate callback', () => {
     renderAt();
 
     await waitFor(() => expect(getResponsibilities).toHaveBeenCalled());
-    expect(await screen.findByRole('button', { name: 'Resume run' })).toBeDisabled();
+    const button = await screen.findByRole('button', { name: 'Resume run' });
+    expect(button).toBeEnabled();
+    await userEvent.click(button);
+    expect(resume).toHaveBeenCalledWith('p1', 'i1');
   });
 
   it('does not offer it once the intent is no longer waiting', async () => {
@@ -3515,8 +3525,7 @@ describe('IntentView — Work header, recovery line and actions', () => {
     expect(rewind).toHaveBeenCalledWith('p1', 'i1', { fromStageId: 'reverse-engineering' });
   });
 
-  // #838: the recovery line keeps the rule of the failure box it replaces.
-  it('disables the restart for a member who may not decide the failed stage', async () => {
+  it('lets a member without stage decision rights restart a failed stage from the recovery line', async () => {
     projectCacheMock.role = 'member';
     getResponsibilities.mockResolvedValue({
       stages: [
@@ -3547,7 +3556,7 @@ describe('IntentView — Work header, recovery line and actions', () => {
     await waitFor(() => expect(getResponsibilities).toHaveBeenCalled());
     expect(
       await screen.findByRole('button', { name: 'Restart from Reverse Engineering' }),
-    ).toBeDisabled();
+    ).toBeEnabled();
   });
 
   // The failing stage never got a row — the only FAILED row has

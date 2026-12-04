@@ -101,7 +101,11 @@ export function PendingQuestionsTabs({
   const selectedId = selectedGate.humanTaskId;
 
   const heading = <QuestionsHeading id={headingId} gate={selectedGate} />;
-  const regionProps = { id: PENDING_GATES_ANCHOR_ID, role: 'region' as const, 'aria-label': 'Pending questions' };
+  const regionProps = {
+    id: PENDING_GATES_ANCHOR_ID,
+    role: 'region' as const,
+    'aria-label': 'Pending questions',
+  };
 
   if (gates.length === 1) {
     return (

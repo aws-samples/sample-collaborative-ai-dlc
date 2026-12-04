@@ -56,17 +56,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
-import {
-  KeyRound,
-  Loader2,
-  Play,
-  RotateCcw,
-  TriangleAlert,
-  Wrench,
-  X,
-  XCircle,
-} from 'lucide-react';
+import { KeyRound, Loader2, Play, TriangleAlert, Wrench, X, XCircle } from 'lucide-react';
 
 // The v2 intent page — main-pane content only. All fetch/realtime/output state
 // lives in IntentProvider (mounted by AppShell, shared with the right-hand
@@ -416,7 +406,6 @@ export default function IntentView() {
         : null
     : null;
   const workPath = `/space/${projectId}/intent/${intentId}`;
-  const newVersionPath = `/space/${projectId}/intent/new?fromIntent=${encodeURIComponent(intentId)}`;
   const recoveryActions = {
     restartFromStage: failedStage
       ? {
@@ -450,7 +439,8 @@ export default function IntentView() {
                 data-testid="waiting-for-review-badge"
                 onClick={() => {
                   setRevealValidationSignal((signal) => signal + 1);
-                  document.getElementById(PENDING_GATES_ANCHOR_ID)
+                  document
+                    .getElementById(PENDING_GATES_ANCHOR_ID)
                     ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
                 }}
               >
@@ -459,27 +449,27 @@ export default function IntentView() {
             )}
             <DiscussButton entityType="intent" entityTitle={intent.title || 'Intent'} />
             <IntentActionsMenu
-            intent={intent}
-            onConfiguration={() => setConfigurationOpen(true)}
-            onReshape={() => setReshapeOpen(true)}
-            reshapeDisabledReason={reshapeBlockedReason}
-            onExport={() => {
-              setActionError(null);
-              workspaceExport.open();
-            }}
-            exportDisabledReason={workspaceExport.disabledReason}
-            onAudit={() => navigate(`/space/${projectId}/intent/${intentId}/audit`)}
-            onNewVersion={
-              pinningEnabled
-                ? () =>
-                    navigate(
-                      `/space/${projectId}/intent/new?fromIntent=${encodeURIComponent(intentId)}`,
-                    )
-                : undefined
-            }
-            onCancel={canCancel ? handleCancel : undefined}
-            onDelete={canDelete ? handleDelete : undefined}
-          />
+              intent={intent}
+              onConfiguration={() => setConfigurationOpen(true)}
+              onReshape={() => setReshapeOpen(true)}
+              reshapeDisabledReason={reshapeBlockedReason}
+              onExport={() => {
+                setActionError(null);
+                workspaceExport.open();
+              }}
+              exportDisabledReason={workspaceExport.disabledReason}
+              onAudit={() => navigate(`/space/${projectId}/intent/${intentId}/audit`)}
+              onNewVersion={
+                pinningEnabled
+                  ? () =>
+                      navigate(
+                        `/space/${projectId}/intent/new?fromIntent=${encodeURIComponent(intentId)}`,
+                      )
+                  : undefined
+              }
+              onCancel={canCancel ? handleCancel : undefined}
+              onDelete={canDelete ? handleDelete : undefined}
+            />
           </>
         }
       />

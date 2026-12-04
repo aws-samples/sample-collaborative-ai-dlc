@@ -233,7 +233,15 @@ const renderPage = (withWorkbench = false, initialEntry = '/space/p1/intent/i1/o
         />
         <Route
           path="/space/:projectId/intent/:intentId/review/:humanTaskId"
-          element={<div data-testid="review-page" />}
+          element={
+            withWorkbench ? (
+              <IntentProvider>
+                <IntentView />
+              </IntentProvider>
+            ) : (
+              <div data-testid="review-page" />
+            )
+          }
         />
       </Routes>
     </MemoryRouter>,
@@ -867,14 +875,12 @@ describe('IntentObservabilityPage — outcome callout (answer first)', () => {
     expect(screen.queryByText(/Open workbench/)).not.toBeInTheDocument();
     await userEvent.click(links[0]);
     expect(
-      await screen.findByRole('tab', {
-        name: /Which pilot teams are in scope for the MVP/,
-        selected: true,
-      }),
+      await screen.findByRole('heading', { name: 'Scope Definition — question' }),
     ).toBeInTheDocument();
-    expect(screen.getByRole('tabpanel')).toHaveTextContent(
-      'Which pilot teams are in scope for the MVP?',
-    );
+    expect(screen.getByText('Which pilot teams are in scope for the MVP?')).toBeInTheDocument();
+    expect(
+      screen.queryByText('What existing internal systems must the gateway integrate with?'),
+    ).not.toBeInTheDocument();
   });
 
   it('a stage parked beside an open question is neither counted nor listed', async () => {

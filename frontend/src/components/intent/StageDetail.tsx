@@ -20,7 +20,6 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { cn } from '@/lib/utils';
 import { useIntent, stageRowKey, type IntentStageRow } from '@/contexts/IntentContext';
-import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
 import { stageDurations, useTick } from '@/components/intent/stageStyle';
 import {
   SensorChips,
