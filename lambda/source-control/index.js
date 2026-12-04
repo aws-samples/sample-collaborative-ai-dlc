@@ -43,6 +43,7 @@ import { mapWithConcurrency } from '../shared/concurrency.js';
 import { parseAzureBoardsProject } from '../shared/git-providers/azure-boards-project.js';
 import { parseAzureRepo } from '../shared/git-providers/azure-devops-repo.js';
 import { isAzureBoardsOperation, operateAzureBoards } from './azure-boards.js';
+import { serveMethodologyEntry } from './methodology-connections.js';
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const ssm = new SSMClient({});
@@ -556,6 +557,14 @@ export const handler = async (event, context) => {
       return { ok: false, code };
     }
   }
+  // The connections of a space's methodology, for the projects service when
+  // the methodology setting is saved. They have an entry of their own
+  // (methodology-connections.js), and open no graph connection.
+  const methodology = await serveMethodologyEntry(event, context, {
+    clients: { ddb, ssm, secrets, sts },
+    logger,
+  });
+  if (methodology) return methodology;
   // Internal Lambda-only API. IAM is the authentication boundary.
   if (event?.action === 'validate-project' || event?.action === 'operate') {
     let conn;
