@@ -44,6 +44,15 @@ const effectiveRules = (ruleLib: Block[]): Block[] => {
   return [...byId.values()];
 };
 
+// A rule from the selected AI-DLC release opens in that release's closure, the
+// body the workflow runs; the live library may hold a different SYSTEM body
+// under the same id, or none. A library rule (including an override) opens as
+// before.
+const blockEditorPath = (block: Block): string =>
+  block.source === 'release' && typeof block.releaseId === 'string'
+    ? `/blocks/rule/${encodeURIComponent(block.id)}?release=${encodeURIComponent(block.releaseId)}`
+    : `/blocks/rule/${block.id}`;
+
 // Why a library rule cannot be attached right now, or null when it can.
 const attachBlocker = (block: Block, attached: boolean): string | null => {
   if (attached) return 'Already attached to this workflow.';
@@ -127,7 +136,7 @@ export function RuleStack({
                         className="flex items-center gap-2 rounded-md border bg-card p-2 text-sm"
                       >
                         <span className="truncate font-medium">{block?.name ?? ref.ruleId}</span>
-                        <Badge variant="outline" className="h-4 shrink-0 px-1 text-[8px]">
+                        <Badge variant="outline" className="h-4 shrink-0 px-1 text-2xs">
                           {(block ? block.tenantId : ref.ruleTenant) === 'SYSTEM'
                             ? 'SYSTEM'
                             : 'library'}
@@ -139,7 +148,7 @@ export function RuleStack({
                           </span>
                         )}
                         {misfiled && (
-                          <span className="shrink-0 text-xs text-amber-600">
+                          <span className="shrink-0 text-xs text-warning-fg">
                             filed under {ref.layer}; applies at its block&apos;s layer
                           </span>
                         )}
@@ -190,17 +199,17 @@ export function RuleStack({
                 <div className="flex items-center gap-1.5">
                   <span className="truncate font-medium">{block.name}</span>
                   {block.readOnly && (
-                    <Badge variant="outline" className="h-4 shrink-0 px-1 text-[8px]">
+                    <Badge variant="outline" className="h-4 shrink-0 px-1 text-2xs">
                       SYSTEM
                     </Badge>
                   )}
                   {layer && (
-                    <Badge variant="secondary" className="h-4 shrink-0 px-1 text-[8px]">
+                    <Badge variant="secondary" className="h-4 shrink-0 px-1 text-2xs">
                       {layer}
                     </Badge>
                   )}
                   {attached && (
-                    <Badge variant="secondary" className="h-4 shrink-0 px-1 text-[8px]">
+                    <Badge variant="secondary" className="h-4 shrink-0 px-1 text-2xs">
                       attached
                     </Badge>
                   )}
@@ -211,7 +220,7 @@ export function RuleStack({
                       className="h-5 w-5 opacity-0 transition-opacity group-hover:opacity-100"
                       title="Open in Block Library"
                       aria-label={`Open ${block.name} in Block Library`}
-                      onClick={() => navigate(`/blocks/rule/${block.id}`)}
+                      onClick={() => navigate(blockEditorPath(block))}
                     >
                       <Pencil className="h-3 w-3" />
                     </Button>
@@ -229,12 +238,12 @@ export function RuleStack({
                   </span>
                 </div>
                 {typeof block.description === 'string' && block.description && (
-                  <p className="mt-0.5 line-clamp-1 text-[10px] text-muted-foreground">
+                  <p className="mt-0.5 line-clamp-1 text-2xs text-muted-foreground">
                     {block.description}
                   </p>
                 )}
                 {blocker && !attached && (
-                  <p className="mt-0.5 text-[10px] text-amber-600">{blocker}</p>
+                  <p className="mt-0.5 text-2xs text-warning-fg">{blocker}</p>
                 )}
               </div>
             );

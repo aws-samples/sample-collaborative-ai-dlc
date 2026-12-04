@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, within } from '@testing-library/react';
-import { MemoryRouter } from 'react-router';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { RuleStack } from './RuleStack';
 import type { Workflow } from '@/services/workflows';
 import type { Block } from '@/services/blocks';
@@ -147,5 +147,67 @@ describe('RuleStack', () => {
     expect(
       screen.getByRole('button', { name: 'Attach Team Language to the workflow' }),
     ).toBeDisabled();
+  });
+
+  describe('Open in Block Library', () => {
+    const LocationProbe = () => {
+      const location = useLocation();
+      return <div data-testid="location">{`${location.pathname}${location.search}`}</div>;
+    };
+    const openFrom = (lib: Block[], name: string) => {
+      render(
+        <MemoryRouter initialEntries={['/workflows/wf']}>
+          <Routes>
+            <Route
+              path="/workflows/wf"
+              element={
+                <RuleStack
+                  workflow={workflow([])}
+                  ruleLib={lib}
+                  unresolved={[]}
+                  readOnly={false}
+                  onAddRule={vi.fn()}
+                  onRemoveRule={vi.fn()}
+                />
+              }
+            />
+            <Route path="/blocks/rule/:id" element={<LocationProbe />} />
+          </Routes>
+        </MemoryRouter>,
+      );
+      fireEvent.click(screen.getByRole('button', { name: `Open ${name} in Block Library` }));
+      return screen.getByTestId('location').textContent;
+    };
+
+    it('opens a rule from the selected release in that release', () => {
+      const releaseRule = rule({
+        id: 'release-only',
+        name: 'Release Only',
+        layer: 'org',
+        source: 'release',
+        releaseId: 'aidlc:abc 1',
+      });
+      expect(openFrom([releaseRule], 'Release Only')).toBe(
+        '/blocks/rule/release-only?release=aidlc%3Aabc%201',
+      );
+    });
+
+    it('opens a user-library override in the live library', () => {
+      const override = rule({
+        id: 'aidlc-org',
+        name: 'Org Override',
+        layer: 'org',
+        tenantId: 'default',
+        readOnly: false,
+      });
+      const releaseCopy = rule({
+        id: 'aidlc-org',
+        name: 'Org',
+        layer: 'org',
+        source: 'release',
+        releaseId: 'aidlc:abc',
+      });
+      expect(openFrom([releaseCopy, override], 'Org Override')).toBe('/blocks/rule/aidlc-org');
+    });
   });
 });
