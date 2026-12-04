@@ -795,7 +795,11 @@ export interface IntentActivityEvent {
   // fields the timeline renders. Kept to a whitelist rather than the whole
   // object: `detail` carries agent text and ids the feed has no business
   // shipping to the browser.
-  detail?: { round?: number | null; maxRounds?: number | null } | null;
+  detail?: {
+    round?: number | null;
+    maxRounds?: number | null;
+    artifactId?: string;
+  } | null;
 }
 
 // Unit lanes (docs/v2-parallel.md WP4): the promoted UNITPLAN scheduling
