@@ -552,6 +552,43 @@ describe('github provider — repo browse + PR + comments', () => {
     ).toEqual({ status: 'identical', aheadBy: 0, base: 'main' });
   });
 
+  it('compareBranches encodes base and head path segments', async () => {
+    const fetchImpl = makeFetch([
+      ['/compare/feature/%2342...release%2B1.2', { json: { status: 'ahead', ahead_by: 1 } }],
+    ]);
+    expect(
+      await gh.compareBranches({ token: 't', fetchImpl }, 'o/r', {
+        base: 'feature/#42',
+        head: 'release+1.2',
+      }),
+    ).toEqual({ status: 'ahead', aheadBy: 1, base: 'feature/#42' });
+    expect(fetchImpl.calls[0].url).toContain('/compare/feature/%2342...release%2B1.2');
+
+    const missing = makeFetch([
+      ['/compare/', { status: 404, json: { message: 'Not Found' } }],
+      ['/git/ref/heads/feature/%2342', { json: { ref: 'refs/heads/feature/#42' } }],
+    ]);
+    expect(
+      await gh.compareBranches({ token: 't', fetchImpl: missing }, 'o/r', {
+        base: 'main',
+        head: 'feature/#42',
+      }),
+    ).toEqual({ status: 'missing_base', base: 'main' });
+    expect(missing.calls[1].url).toContain('/git/ref/heads/feature/%2342');
+
+    const missingHead = makeFetch([
+      ['/compare/', { status: 404, json: { message: 'Not Found' } }],
+      ['/git/ref/heads/feature/%2342%25off', { status: 404, json: { message: 'Not Found' } }],
+    ]);
+    expect(
+      await gh.compareBranches({ token: 't', fetchImpl: missingHead }, 'o/r', {
+        base: 'main',
+        head: 'feature/#42%off',
+      }),
+    ).toEqual({ status: 'missing_head', base: 'main' });
+    expect(missingHead.calls[1].url).toContain('/git/ref/heads/feature/%2342%25off');
+  });
+
   it('compareBranches distinguishes a missing head from a missing base on a compare 404', async () => {
     const headGone = makeFetch([
       ['/compare/', { status: 404, json: { message: 'Not Found' } }],
@@ -2020,8 +2057,8 @@ describe('bitbucket provider — listRepos performance', () => {
     const expectOrdered = (repos, workspaces = ['acme'], pages = 3) => {
       expect(repos.map((r) => r.name)).toEqual(
         workspaces.flatMap((ws) =>
-          Array.from({ length: pages }, (_, p) =>
-            Array.from({ length: 100 }, (_, i) => `r${ws}-${p + 1}-${i}`),
+          Array.from({ length: pages }, (_page, p) =>
+            Array.from({ length: 100 }, (_repo, i) => `r${ws}-${p + 1}-${i}`),
           ).flat(),
         ),
       );
