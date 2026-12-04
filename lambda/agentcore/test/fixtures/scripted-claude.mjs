@@ -40,7 +40,12 @@ import { dirname, join } from 'node:path';
 const here = process.env.SCRIPTED_CLAUDE_HOME;
 const args = process.argv.slice(2);
 const valueOf = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : null);
-const emit = (event) => process.stdout.write(`${JSON.stringify(event)}\n`);
+// Every write is awaited before the next thing happens. A pipe takes what fits
+// (64 KiB on Linux, less on macOS) and Node writes the rest later; a
+// `process.exit` before that ends the process without it, and the reader gets
+// a line that is cut off.
+const written = (stream, text) => new Promise((resolve) => stream.write(text, resolve));
+const emit = (event) => written(process.stdout, `${JSON.stringify(event)}\n`);
 
 let prompt = '';
 for await (const chunk of process.stdin) prompt += chunk;
@@ -64,8 +69,8 @@ appendFileSync(
 
 if (resumed && !existsSync(conversation)) {
   const error = `No conversation found with session ID: ${sessionId}`;
-  process.stderr.write(`${error}\n`);
-  emit({
+  await written(process.stderr, `${error}\n`);
+  await emit({
     type: 'result',
     subtype: 'error_during_execution',
     is_error: true,
@@ -96,7 +101,7 @@ for (const [model, usage] of Object.entries(step.usage ?? {})) {
 mkdirSync(dirname(conversation), { recursive: true });
 writeFileSync(conversation, JSON.stringify(kept));
 
-emit({ type: 'system', subtype: 'init', session_id: sessionId, model: valueOf('--model') });
+await emit({ type: 'system', subtype: 'init', session_id: sessionId, model: valueOf('--model') });
 for (const [file, text] of Object.entries(step.write ?? {})) {
   mkdirSync(dirname(join(process.cwd(), file)), { recursive: true });
   writeFileSync(join(process.cwd(), file), text);
@@ -109,16 +114,16 @@ if (step.run) {
   appendFileSync(join(here, 'ran.jsonl'), `${JSON.stringify(ran)}\n`);
 }
 if (step.sleepMs) await new Promise((resolve) => setTimeout(resolve, step.sleepMs));
-if (step.stderr) process.stderr.write(step.stderr);
+if (step.stderr) await written(process.stderr, step.stderr);
 if (step.say !== undefined) {
-  emit({
+  await emit({
     type: 'assistant',
     session_id: sessionId,
     message: { role: 'assistant', content: [{ type: 'text', text: step.say }] },
   });
 }
 if (step.result !== null) {
-  emit({
+  await emit({
     type: 'result',
     subtype: 'success',
     is_error: false,
