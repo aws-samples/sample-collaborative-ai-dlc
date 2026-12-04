@@ -64,6 +64,7 @@ import {
   methodologyReleasePinFromManifest,
 } from '../../shared/release-resolver.js';
 import { conditionCheckPasses } from '../../shared/test/ddb-condition-eval.js';
+import { intentSessionIdFor } from '../../shared/runtime-session-ids.js';
 
 const RELEASE_PROFILE = 'current-stable';
 
@@ -126,6 +127,9 @@ const s3Mock = mockClient(S3Client);
 let attachmentUpdateConflict = null;
 let transactWriteBarrier = null;
 let sourceControlOperationHandler = null;
+// Answers the source-control service's `methodology-status` (the connections
+// of a methodology setting); a test of a native start sets it.
+let methodologyStatusHandler = null;
 let credentialMetadataHandler = null;
 let failResumeMarkerWrites = 0;
 // The process-table TransactWriteCommand fake, kept so a test that routes the
@@ -221,6 +225,10 @@ const installDdbFakes = () => {
         const [lhs, rhs] = clause.split('=').map((part) => part.trim());
         const field = names[lhs] ?? lhs;
         if (field && rhs in values) next[field] = values[rhs];
+      }
+      const removeMatch = / REMOVE (.+)$/.exec(update.UpdateExpression || '');
+      for (const raw of removeMatch?.[1].split(',') ?? []) {
+        delete next[names[raw.trim()] ?? raw.trim()];
       }
       procStore.set(k, next);
     }
@@ -487,6 +495,9 @@ const installDdbFakes = () => {
     }
     if (input.FunctionName === 'source-control-test') {
       const request = JSON.parse(Buffer.from(input.Payload).toString());
+      if (request.action === 'methodology-status' && methodologyStatusHandler) {
+        return methodologyStatusHandler(request);
+      }
       const response =
         request.action === 'validate-project'
           ? sourceControlValidationResponse
@@ -629,6 +640,7 @@ beforeEach(() => {
   sourceControlReviewComments = [];
   sourceControlValidationResponse = { ready: true, repositories: [] };
   sourceControlOperationHandler = null;
+  methodologyStatusHandler = null;
   credentialMetadataHandler = null;
   ssmMock.reset();
   ssmMock
@@ -16694,6 +16706,7 @@ describe('native engine', () => {
       setNativeFlag('enabled');
       const { id } = JSON.parse((await createNative(sub, projectId)).body);
       setNativeFlag('disabled');
+      const before = structuredClone(metaOf(id));
 
       const detail = await request(sub, projectId, id, 'GET');
       expect(detail.statusCode).toBe(200);
@@ -16708,8 +16721,15 @@ describe('native engine', () => {
       const started = await request(sub, projectId, id, 'POST', '/start', {
         body: JSON.stringify({ agentCli: 'claude' }),
       });
+      // No new start while the flag is off: nothing is written or handed off.
       expect(started.statusCode).toBe(409);
-      expect(JSON.parse(started.body).code).toBe('native_start_unavailable');
+      expect(JSON.parse(started.body)).toEqual({
+        error: 'Native execution is disabled',
+        code: 'native_execution_disabled',
+      });
+      expect(metaOf(id)).toEqual(before);
+      expect(orchestratorInvokes()).toHaveLength(0);
+      expect(agentcoreMock.calls()).toHaveLength(0);
       const composed = await request(sub, projectId, id, 'POST', '/compose', {
         body: JSON.stringify({ agentCli: 'kiro' }),
       });
@@ -17502,23 +17522,6 @@ describe('native engine', () => {
         expect((await request(sub, projectId, id, 'GET')).statusCode).toBe(404);
       });
 
-      it('refuses to start a native draft and hands nothing to the orchestrator', async () => {
-        const sub = `u-${randomUUID()}`;
-        const projectId = await seedV2Project(sub);
-        const { id } = JSON.parse((await createNative(sub, projectId)).body);
-        const before = structuredClone(metaOf(id));
-
-        const res = await request(sub, projectId, id, 'POST', '/start', {
-          body: JSON.stringify({ agentCli: 'claude' }),
-        });
-
-        expect(res.statusCode).toBe(409);
-        expect(JSON.parse(res.body).code).toBe('native_start_unavailable');
-        expect(metaOf(id)).toEqual(before);
-        expect(orchestratorInvokes()).toHaveLength(0);
-        expect(agentcoreMock.calls()).toHaveLength(0);
-      });
-
       it('refuses to compose a native draft, in every mode, before the composer runs', async () => {
         process.env.AGENTCORE_RUNTIME_ARN = 'arn:aws:bedrock-agentcore:eu:1:runtime/x';
         try {
@@ -17564,6 +17567,1049 @@ describe('native engine', () => {
       });
     });
 
+    // A native draft starts once. The orchestrator loop then prepares its
+    // workspace and runs turns of the coding CLI; none of that is here.
+    describe('start', () => {
+      const RUNTIME = {
+        runtimeArn: 'arn:aws:bedrock-agentcore:eu-west-1:123:runtime/native',
+        runtimeEndpoint: 'revision_r_3',
+      };
+      const FORK = { provider: 'github', repository: 'acme/aidlc-fork' };
+      const PUBLIC = { repository: 'https://example.com/acme/public', ref: '' };
+      // A setting of the space as the space settings store it.
+      const SETTING = { id: 'aidlc', settings: { ...FORK, ref: 'v3', plugins: [PUBLIC] } };
+      const start = (sub, projectId, intentId, body = { agentCli: 'claude' }) =>
+        request(sub, projectId, intentId, 'POST', '/start', { body: JSON.stringify(body) });
+      // What the runtime answers to `capabilities`.
+      const runtimeAnswers = (answer) =>
+        agentcoreMock.on(InvokeAgentRuntimeCommand).resolves({
+          response: { transformToString: async () => JSON.stringify(answer) },
+        });
+      const runtimeCalls = () =>
+        agentcoreMock.commandCalls(InvokeAgentRuntimeCommand).map((call) => call.args[0].input);
+      // A native draft in a space whose runtime has the workspace storage.
+      const seedDraft = async (over = {}) => {
+        const sub = `u-${randomUUID()}`;
+        const projectId = await seedV2Project(sub);
+        const { id } = JSON.parse((await createNative(sub, projectId, over)).body);
+        setStatus(id, { environment: RUNTIME });
+        runtimeAnswers({ ok: true, nativeWorkspace: true });
+        return { sub, projectId, id };
+      };
+      const saveMethodology = (projectId, stored) =>
+        g
+          .V()
+          .has('Project', 'id', projectId)
+          .property(gremlin.process.cardinality.single, 'native_methodology', stored)
+          .next();
+      const lambdaAnswer = (body, more = {}) => ({
+        StatusCode: 200,
+        Payload: Buffer.from(JSON.stringify(body)),
+        ...more,
+      });
+      // The source-control service, answering for the connections of SETTING.
+      const connectionsAre = (...connections) => {
+        const asked = [];
+        methodologyStatusHandler = (payload) => {
+          asked.push(payload);
+          return lambdaAnswer({ ok: true, connections });
+        };
+        return asked;
+      };
+      const connection = (fields = {}) => ({
+        ...FORK,
+        authType: 'github-app',
+        status: 'active',
+        invalidReason: null,
+        verifiedAt: '2026-12-03T10:00:00.000Z',
+        ...fields,
+      });
+      // A refusal writes nothing and hands nothing to the orchestrator.
+      const expectRefused = (res, statusCode, code) => {
+        expect(JSON.parse(res.body).code, res.body).toBe(code);
+        expect(res.statusCode).toBe(statusCode);
+        expect(orchestratorInvokes()).toHaveLength(0);
+      };
+
+      it('captures what the turns run with and hands the intent to the orchestrator once', async () => {
+        const { sub, projectId, id } = await seedDraft();
+        const asked = connectionsAre();
+
+        const res = await start(sub, projectId, id);
+
+        expect(res.statusCode).toBe(202);
+        expect(JSON.parse(res.body)).toMatchObject({
+          id,
+          engine: 'native',
+          status: 'CREATED',
+          agentCli: 'claude',
+          credentialSource: 'platform',
+        });
+        const meta = metaOf(id);
+        expect(meta).toMatchObject({
+          engine: 'native',
+          status: 'CREATED',
+          agentCli: 'claude',
+          credentialBinding: { provider: 'bedrock', source: 'platform' },
+          agentSandbox: { enabled: false, version: null },
+          mcpServersByTier: { global: {}, project: {} },
+          // A space that set nothing: the default methodology with its default settings.
+          nativeMethodology: { id: 'aidlc', settings: null },
+          startedBy: sub,
+          failureReason: null,
+          failure: null,
+        });
+        const invokes = orchestratorInvokes().map((call) => call.args[0].input);
+        expect(invokes).toHaveLength(1);
+        expect(JSON.parse(Buffer.from(invokes[0].Payload).toString())).toEqual({
+          action: 'start',
+          intentId: id,
+          executionId: id,
+        });
+        expect(invokes[0].InvocationType).toBe('Event');
+        expect(invokes[0].DurableExecutionName).toMatch(new RegExp(`^intent-${id}-[0-9a-f]{16}$`));
+        expect(meta.durableExecutionName).toBe(invokes[0].DurableExecutionName);
+        // The storage was asked for in the intent's own session, which is the
+        // one the workspace is prepared in, with the policy the start captured.
+        const calls = runtimeCalls();
+        expect(calls).toHaveLength(1);
+        expect(calls[0]).toMatchObject({
+          agentRuntimeArn: RUNTIME.runtimeArn,
+          qualifier: RUNTIME.runtimeEndpoint,
+          runtimeSessionId: intentSessionIdFor(id),
+        });
+        expect(JSON.parse(Buffer.from(calls[0].payload).toString())).toEqual({
+          command: 'capabilities',
+          agentSandbox: meta.agentSandbox,
+        });
+        // The default methodology names no repository of a provider.
+        expect(asked).toEqual([]);
+
+        // It starts once.
+        const again = await start(sub, projectId, id);
+        expect(again.statusCode).toBe(409);
+        expect(JSON.parse(again.body).code).toBe('native_restart_unavailable');
+        expect(orchestratorInvokes()).toHaveLength(1);
+        expect(runtimeCalls()).toHaveLength(1);
+      });
+
+      it('captures the methodology the space saved, once its repositories are connected', async () => {
+        const { sub, projectId, id } = await seedDraft();
+        await saveMethodology(projectId, JSON.stringify(SETTING));
+        const asked = connectionsAre(connection());
+
+        const res = await start(sub, projectId, id);
+
+        expect(res.statusCode).toBe(202);
+        expect(metaOf(id).nativeMethodology).toEqual(SETTING);
+        // One question, for the setting as it is captured.
+        expect(asked).toEqual([{ action: 'methodology-status', projectId, setting: SETTING }]);
+        expect(orchestratorInvokes()).toHaveLength(1);
+
+        // The intent keeps what it captured when the space changes its setting.
+        await saveMethodology(projectId, '');
+        expect(metaOf(id).nativeMethodology).toEqual(SETTING);
+      });
+
+      it('captures the sandbox policy that is switched on, and asks the runtime with it', async () => {
+        const { sub, projectId, id } = await seedDraft();
+        const settings = {
+          network: { strictAllowlist: true, allowedDomains: ['example.com'], deniedDomains: [] },
+          filesystem: { disabled: true, allowWrite: [], denyRead: [], denyWrite: [] },
+        };
+        procStore.set(keyOf('SETTINGS#SANDBOX', 'CURRENT'), {
+          enabled: true,
+          applied: { version: 9, settings },
+        });
+        const before = structuredClone(metaOf(id));
+
+        // A runtime that has the storage and does not enforce a sandbox.
+        const refused = await start(sub, projectId, id);
+        expectRefused(refused, 409, 'AGENT_SANDBOX_RUNTIME_UNSUPPORTED');
+        expect(metaOf(id)).toEqual(before);
+
+        runtimeAnswers({ ok: true, nativeWorkspace: true, sandboxEnforcement: true });
+        expect((await start(sub, projectId, id)).statusCode).toBe(202);
+        const pinned = { enabled: true, version: 9, settings };
+        expect(metaOf(id).agentSandbox).toEqual(pinned);
+        const probe = runtimeCalls().find(
+          (input) => input.runtimeSessionId === intentSessionIdFor(id),
+        );
+        expect(JSON.parse(Buffer.from(probe.payload).toString()).agentSandbox).toEqual(pinned);
+      });
+
+      it.each(['FAILED', 'CREATED', 'RUNNING', 'WAITING', 'SUCCEEDED', 'CANCELLED'])(
+        'refuses an intent that is %s, before it reads the flag',
+        async (status) => {
+          const { sub, projectId, id } = await seedDraft();
+          setStatus(id, { status });
+          const before = structuredClone(metaOf(id));
+          const reads = flagReads().length;
+
+          const res = await start(sub, projectId, id);
+
+          expectRefused(res, 409, 'native_restart_unavailable');
+          expect(JSON.parse(res.body).error).toBe(`Intent is ${status}, cannot start`);
+          expect(metaOf(id)).toEqual(before);
+          expect(flagReads()).toHaveLength(reads);
+          expect(agentcoreMock.calls()).toHaveLength(0);
+        },
+      );
+
+      it('refuses a draft that is not complete, as a platform draft', async () => {
+        const { sub, projectId, id } = await seedDraft();
+        setStatus(id, {
+          pendingAttachmentUploads: [
+            { attachmentId: 'a1', expiresAt: new Date(Date.now() + 60_000).toISOString() },
+          ],
+        });
+        let before = structuredClone(metaOf(id));
+        const uploading = await start(sub, projectId, id);
+        expect(uploading.statusCode).toBe(409);
+        expect(JSON.parse(uploading.body).error).toMatch(/uploads are still being processed/);
+        expect(metaOf(id)).toEqual(before);
+
+        setStatus(id, { pendingAttachmentUploads: [], prompt: null });
+        before = structuredClone(metaOf(id));
+        const promptless = await start(sub, projectId, id);
+        expect(promptless.statusCode).toBe(400);
+        expect(JSON.parse(promptless.body).error).toMatch(/no prompt/);
+        expect(metaOf(id)).toEqual(before);
+        expect(orchestratorInvokes()).toHaveLength(0);
+        expect(agentcoreMock.calls()).toHaveLength(0);
+      });
+
+      it.each([
+        ['composedGrid', { build: 'EXECUTE' }],
+        ['skipStageIds', ['build']],
+        ['skipStageIds', []],
+        ['composedGrid', null],
+      ])('refuses the plan input %s of a platform start', async (field, value) => {
+        const { sub, projectId, id } = await seedDraft();
+        const before = structuredClone(metaOf(id));
+
+        const res = await start(sub, projectId, id, { agentCli: 'claude', [field]: value });
+
+        expectRefused(res, 400, 'native_input_not_supported');
+        expect(JSON.parse(res.body).fields).toEqual([field]);
+        expect(metaOf(id)).toEqual(before);
+        expect(agentcoreMock.calls()).toHaveLength(0);
+      });
+
+      it.each([
+        ['no CLI', {}, 'agent_cli_required'],
+        ['a blank CLI', { agentCli: '  ' }, 'agent_cli_required'],
+        ['a CLI that is not a string', { agentCli: ['claude'] }, 'agent_cli_required'],
+        ['a CLI a native turn does not run', { agentCli: 'kiro' }, 'native_cli_unsupported'],
+        ['a CLI the platform does not know', { agentCli: 'cursor' }, 'native_cli_unsupported'],
+      ])('refuses a start with %s', async (_label, body, code) => {
+        const { sub, projectId, id } = await seedDraft();
+        const before = structuredClone(metaOf(id));
+
+        const res = await start(sub, projectId, id, body);
+
+        expectRefused(res, 400, code);
+        if (code === 'native_cli_unsupported') {
+          expect(JSON.parse(res.body).error).toBe(
+            `A native intent does not run the CLI "${body.agentCli}"`,
+          );
+        }
+        expect(metaOf(id)).toEqual(before);
+        expect(agentcoreMock.calls()).toHaveLength(0);
+      });
+
+      it('refuses a CLI the Admin disabled, where a platform start refuses it', async () => {
+        const { sub, projectId, id } = await seedDraft();
+        ssmMock
+          .on(GetParameterCommand, { Name: '/collab/dev/disabled-clis' })
+          .resolves({ Parameter: { Value: '["claude"]' } });
+        const before = structuredClone(metaOf(id));
+
+        const res = await start(sub, projectId, id);
+
+        expectRefused(res, 400, 'agent_cli_disabled');
+        expect(metaOf(id)).toEqual(before);
+        expect(agentcoreMock.calls()).toHaveLength(0);
+      });
+
+      it('refuses a start without a credential for the CLI', async () => {
+        const { sub, projectId, id } = await seedDraft();
+        credentialMetadataHandler = () => ({ ok: true, bindings: {} });
+        const before = structuredClone(metaOf(id));
+
+        const res = await start(sub, projectId, id);
+
+        expectRefused(res, 409, 'agent_credential_required');
+        expect(metaOf(id)).toEqual(before);
+        expect(agentcoreMock.calls()).toHaveLength(0);
+      });
+
+      it.each([
+        ['is no JSON', '{"id":"aidlc","settings":{"repository":"acme/secret-fork"'],
+        ['names a methodology the platform does not know', JSON.stringify({ id: 'other' })],
+        [
+          'no longer passes the rules',
+          JSON.stringify({ id: 'aidlc', settings: { repository: 'http://example.com/acme/x' } }),
+        ],
+      ])(
+        'refuses a space whose stored setting %s, and starts nothing on the default',
+        async (_label, stored) => {
+          const { sub, projectId, id } = await seedDraft();
+          await saveMethodology(projectId, stored);
+          const asked = connectionsAre();
+          const before = structuredClone(metaOf(id));
+
+          const res = await start(sub, projectId, id);
+
+          expectRefused(res, 409, 'native_methodology_setting_invalid');
+          // Nothing of the stored value comes back.
+          expect(res.body).not.toMatch(/acme|example\.com|other/);
+          expect(metaOf(id)).toEqual(before);
+          expect(asked).toEqual([]);
+          expect(agentcoreMock.calls()).toHaveLength(0);
+        },
+      );
+
+      it('refuses while a repository of the space is not ready, as a platform start', async () => {
+        const { sub, projectId, id } = await seedDraft();
+        await saveMethodology(projectId, JSON.stringify(SETTING));
+        const asked = connectionsAre(connection());
+        sourceControlValidationResponse = {
+          ready: false,
+          repositories: [
+            {
+              provider: 'github',
+              repo: 'owner/repo',
+              authType: null,
+              ready: false,
+              code: 'UNBOUND',
+            },
+          ],
+        };
+        const before = structuredClone(metaOf(id));
+
+        const res = await start(sub, projectId, id);
+
+        expectRefused(res, 409, 'SOURCE_CONTROL_NOT_READY');
+        expect(JSON.parse(res.body).repositories).toEqual([
+          expect.objectContaining({ repo: 'owner/repo', code: 'UNBOUND' }),
+        ]);
+        expect(metaOf(id)).toEqual(before);
+        // The repositories of the space come first.
+        expect(asked).toEqual([]);
+        expect(agentcoreMock.calls()).toHaveLength(0);
+      });
+
+      it.each([
+        [
+          'has no connection',
+          {
+            authType: null,
+            status: 'unbound',
+            invalidReason: 'binding_required',
+            verifiedAt: null,
+          },
+          'binding_required',
+          'The space has no connection for this repository.',
+        ],
+        [
+          'has a connection whose member left the space',
+          { authType: 'github-oauth', status: 'invalid', invalidReason: 'delegator_removed' },
+          'delegator_removed',
+          'The member whose identity the connection used has left the space.',
+        ],
+        [
+          'has a connection that is not valid for a reason without words of its own',
+          { status: 'invalid', invalidReason: 'provider_forbidden' },
+          'provider_forbidden',
+          'The repository could not be read through this connection. It may not exist, or the connection may not reach it.',
+        ],
+        [
+          'has a connection that is not valid and gives no reason',
+          { status: 'invalid', invalidReason: null },
+          'credential_invalid',
+          'The repository could not be read through this connection. It may not exist, or the connection may not reach it.',
+        ],
+      ])(
+        'refuses while a repository of the methodology %s',
+        async (_label, fields, code, message) => {
+          const { sub, projectId, id } = await seedDraft();
+          await saveMethodology(projectId, JSON.stringify(SETTING));
+          connectionsAre(connection(fields));
+          const before = structuredClone(metaOf(id));
+
+          const res = await start(sub, projectId, id);
+
+          expectRefused(res, 409, 'native_methodology_source_not_connected');
+          expect(JSON.parse(res.body)).toEqual({
+            error:
+              'A repository of the methodology has no valid connection. An Owner has to save the methodology setting of the space again.',
+            code: 'native_methodology_source_not_connected',
+            // The field of the setting, a code and fixed words: no name of a repository.
+            issues: [{ path: 'settings.repository', code, message }],
+          });
+          expect(res.body).not.toMatch(/acme|fork/i);
+          expect(metaOf(id)).toEqual(before);
+          expect(agentcoreMock.calls()).toHaveLength(0);
+        },
+      );
+
+      it('names every repository of the methodology that is not connected', async () => {
+        const { sub, projectId, id } = await seedDraft();
+        const plugin = { provider: 'gitlab', repository: 'acme/rules' };
+        const setting = {
+          id: 'aidlc',
+          settings: { ...FORK, ref: '', plugins: [PUBLIC, { ...plugin, ref: '' }] },
+        };
+        await saveMethodology(projectId, JSON.stringify(setting));
+        connectionsAre(
+          connection({ status: 'invalid', invalidReason: 'github_app_uninstalled' }),
+          connection({
+            ...plugin,
+            authType: null,
+            status: 'unbound',
+            invalidReason: 'binding_required',
+          }),
+        );
+
+        const res = await start(sub, projectId, id);
+
+        expectRefused(res, 409, 'native_methodology_source_not_connected');
+        expect(JSON.parse(res.body).issues.map(({ path, code }) => [path, code])).toEqual([
+          ['settings.repository', 'github_app_uninstalled'],
+          ['settings.plugins[1].repository', 'binding_required'],
+        ]);
+      });
+
+      it.each([
+        ['cannot be invoked', () => Promise.reject(new Error('ServiceException'))],
+        [
+          'fails',
+          () => ({ StatusCode: 200, FunctionError: 'Unhandled', Payload: Buffer.from('{}') }),
+        ],
+        [
+          'answers that it could not read',
+          () => ({
+            StatusCode: 200,
+            Payload: Buffer.from(
+              JSON.stringify({ ok: false, code: 'SOURCE_CONTROL_OPERATION_FAILED' }),
+            ),
+          }),
+        ],
+        [
+          'answers without connections',
+          () => ({ StatusCode: 200, Payload: Buffer.from(JSON.stringify({ ok: true })) }),
+        ],
+        [
+          'answers for fewer repositories than the setting names',
+          () => ({
+            StatusCode: 200,
+            Payload: Buffer.from(JSON.stringify({ ok: true, connections: [] })),
+          }),
+        ],
+        [
+          'does not know the question',
+          () => ({
+            StatusCode: 200,
+            Payload: Buffer.from(JSON.stringify({ statusCode: 401, body: '{}' })),
+          }),
+        ],
+      ])('refuses while the source-control service %s', async (_label, answer) => {
+        const { sub, projectId, id } = await seedDraft();
+        await saveMethodology(projectId, JSON.stringify(SETTING));
+        methodologyStatusHandler = answer;
+        const before = structuredClone(metaOf(id));
+
+        const res = await start(sub, projectId, id);
+
+        expectRefused(res, 503, 'native_methodology_connection_unavailable');
+        expect(JSON.parse(res.body).error).toBe(
+          'The connections of the methodology could not be checked',
+        );
+        expect(metaOf(id)).toEqual(before);
+        expect(agentcoreMock.calls()).toHaveLength(0);
+      });
+
+      it('refuses MCP settings that cannot be launched, as a platform start', async () => {
+        const { sub, projectId, id } = await seedDraft();
+        await g
+          .V()
+          .has('Project', 'id', projectId)
+          .property(
+            gremlin.process.cardinality.single,
+            'custom_mcp_servers',
+            JSON.stringify({ tool: { type: 'http', url: 'http://legacy.example/mcp' } }),
+          )
+          .next();
+        const before = structuredClone(metaOf(id));
+
+        const res = await start(sub, projectId, id);
+
+        expectRefused(res, 400, 'mcp_config_error');
+        expect(metaOf(id)).toEqual(before);
+        expect(agentcoreMock.calls()).toHaveLength(0);
+      });
+
+      it.each([
+        ['an image from before the storage', { ok: true }],
+        ['a runtime without the mount', { ok: true, nativeWorkspace: false }],
+        ['a runtime that refuses the question', { ok: false, nativeWorkspace: true }],
+      ])('refuses a space whose runtime answers as %s', async (_label, answer) => {
+        const { sub, projectId, id } = await seedDraft();
+        runtimeAnswers(answer);
+        const before = structuredClone(metaOf(id));
+
+        const res = await start(sub, projectId, id);
+
+        expectRefused(res, 409, 'native_storage_unavailable');
+        expect(JSON.parse(res.body).error).toBe(
+          'The runtime of this space has no workspace storage for native intents',
+        );
+        expect(metaOf(id)).toEqual(before);
+        expect(runtimeCalls()).toHaveLength(1);
+      });
+
+      it.each([
+        ['on the Instances compute type', { ...RUNTIME, capacityProviderArn: 'arn:aws:cp/1' }],
+        ['without a runtime', { environmentId: 'default' }],
+      ])('refuses a space %s without asking a runtime', async (_label, environment) => {
+        const { sub, projectId, id } = await seedDraft();
+        setStatus(id, { environment });
+        const before = structuredClone(metaOf(id));
+
+        const res = await start(sub, projectId, id);
+
+        expectRefused(res, 409, 'native_storage_unavailable');
+        expect(metaOf(id)).toEqual(before);
+        expect(agentcoreMock.calls()).toHaveLength(0);
+      });
+
+      it.each([
+        [
+          'cannot be reached',
+          () =>
+            agentcoreMock
+              .on(InvokeAgentRuntimeCommand)
+              .rejects(Object.assign(new Error('throttled'), { name: 'ThrottlingException' })),
+        ],
+        [
+          'answers what cannot be read',
+          () =>
+            agentcoreMock.on(InvokeAgentRuntimeCommand).resolves({
+              response: { transformToString: async () => '<html>Bad Gateway</html>' },
+            }),
+        ],
+      ])('asks to retry when the runtime %s', async (_label, arrange) => {
+        const { sub, projectId, id } = await seedDraft();
+        arrange();
+        const before = structuredClone(metaOf(id));
+
+        const res = await start(sub, projectId, id);
+
+        expectRefused(res, 503, 'native_storage_check_failed');
+        expect(JSON.parse(res.body)).toEqual({
+          error: 'The workspace storage of the runtime could not be checked',
+          code: 'native_storage_check_failed',
+          retryable: true,
+        });
+        expect(metaOf(id)).toEqual(before);
+
+        // The same draft starts once the runtime answers.
+        runtimeAnswers({ ok: true, nativeWorkspace: true });
+        expect((await start(sub, projectId, id)).statusCode).toBe(202);
+      });
+
+      it('asks to retry, without asking the runtime, when the time of the request is used up', async () => {
+        const { sub, projectId, id } = await seedDraft();
+        await saveMethodology(projectId, JSON.stringify(SETTING));
+        const before = structuredClone(metaOf(id));
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+          // A check before the storage check takes 26 of the request's seconds.
+          methodologyStatusHandler = () => {
+            vi.setSystemTime(Date.now() + 26_000);
+            return lambdaAnswer({ ok: true, connections: [connection()] });
+          };
+
+          const res = await start(sub, projectId, id);
+
+          expectRefused(res, 503, 'native_storage_check_failed');
+          expect(JSON.parse(res.body).retryable).toBe(true);
+          // A start that went on now would begin after the member saw an error.
+          expect(runtimeCalls()).toEqual([]);
+          expect(metaOf(id)).toEqual(before);
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
+      it('gives the storage check the time that is left of the request, at most twenty seconds', async () => {
+        const { sub, projectId, id } = await seedDraft();
+        await saveMethodology(projectId, JSON.stringify(SETTING));
+        const timeout = vi.spyOn(AbortSignal, 'timeout');
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+          methodologyStatusHandler = () => {
+            vi.setSystemTime(Date.now() + 18_000);
+            return lambdaAnswer({ ok: true, connections: [connection()] });
+          };
+
+          expect((await start(sub, projectId, id)).statusCode).toBe(202);
+
+          // Twenty-five seconds for the request, eighteen of them gone.
+          expect(timeout).toHaveBeenLastCalledWith(7_000);
+
+          const fresh = await seedDraft();
+          expect((await start(fresh.sub, fresh.projectId, fresh.id)).statusCode).toBe(202);
+          expect(timeout).toHaveBeenLastCalledWith(20_000);
+        } finally {
+          vi.useRealTimers();
+          timeout.mockRestore();
+        }
+      });
+
+      it('fences a loop that began although the hand-off threw, so the draft stays a draft', async () => {
+        const { sub, projectId, id } = await seedDraft();
+        // The invoke fails for the caller, and the orchestrator took it all the
+        // same: its loop has claimed the run by the time of the rollback.
+        lambdaMock.on(InvokeCommand, { FunctionName: 'orchestrator-test' }).callsFakeOnce(() => {
+          setStatus(id, { orchestratorRunId: 'run-early' });
+          throw new Error('invoke timed out');
+        });
+
+        expect((await start(sub, projectId, id)).statusCode).toBe(500);
+
+        // Every write of that loop is conditional on the id it claimed.
+        expect(metaOf(id).status).toBe('DRAFT');
+        expect(metaOf(id).orchestratorRunId).toBeNull();
+      });
+
+      it('goes back to a draft that follows its space when the orchestrator cannot be invoked', async () => {
+        const { sub, projectId, id } = await seedDraft();
+        await saveMethodology(projectId, JSON.stringify(SETTING));
+        connectionsAre(connection());
+        lambdaMock
+          .on(InvokeCommand, { FunctionName: 'orchestrator-test' })
+          .rejectsOnce(new Error('invoke failed'));
+
+        const failed = await start(sub, projectId, id);
+
+        expect(failed.statusCode).toBe(500);
+        const meta = metaOf(id);
+        expect(meta).toMatchObject({
+          status: 'DRAFT',
+          agentCli: null,
+          credentialBinding: null,
+          agentSandbox: null,
+        });
+        expect(meta).not.toHaveProperty('nativeMethodology');
+        expect(JSON.parse((await request(sub, projectId, id, 'GET')).body).intent).toMatchObject({
+          status: 'DRAFT',
+          agentCli: null,
+          credentialSource: null,
+        });
+
+        // The space changes its setting; the retry captures the new one.
+        await saveMethodology(projectId, '');
+        expect((await start(sub, projectId, id)).statusCode).toBe(202);
+        expect(metaOf(id)).toMatchObject({
+          status: 'CREATED',
+          agentCli: 'claude',
+          nativeMethodology: { id: 'aidlc', settings: null },
+        });
+        expect(orchestratorInvokes()).toHaveLength(2);
+      });
+
+      it('leaves the start of a platform draft as it was', async () => {
+        const sub = `u-${randomUUID()}`;
+        const projectId = await seedV2Project(sub);
+        await saveMethodology(projectId, '{not json');
+        const { id } = JSON.parse((await createIntent(sub, projectId)).body);
+
+        // No flag, no methodology, no workspace storage: none of it is asked.
+        setNativeFlag('disabled');
+        const res = await start(sub, projectId, id, { agentCli: 'kiro', skipStageIds: [] });
+
+        expect(res.statusCode).toBe(202);
+        expect(metaOf(id)).toMatchObject({ status: 'CREATED', agentCli: 'kiro' });
+        expect(metaOf(id)).not.toHaveProperty('nativeMethodology');
+        expect(agentcoreMock.calls()).toHaveLength(0);
+        expect(orchestratorInvokes()).toHaveLength(1);
+      });
+    });
+
+    // Cancel during a turn: the coding CLI runs in the intent's runtime
+    // session, and the orchestrator loop is awake.
+    describe('cancel', () => {
+      const RUNTIME = {
+        runtimeArn: 'arn:aws:bedrock-agentcore:eu-west-1:123:runtime/native',
+        runtimeEndpoint: 'revision_r_3',
+      };
+      const cancel = (sub, projectId, intentId) =>
+        request(sub, projectId, intentId, 'POST', '/cancel');
+      const running = async (create = createNative) => {
+        const sub = `u-${randomUUID()}`;
+        const projectId = await seedV2Project(sub);
+        const { id } = JSON.parse((await create(sub, projectId)).body);
+        setStatus(id, { status: 'RUNNING', orchestratorRunId: 'run-7', environment: RUNTIME });
+        return { sub, projectId, id };
+      };
+      const eventsOf = (intentId) =>
+        [...procStore.values()].filter(
+          (row) => row.pk === `EXEC#${intentId}` && String(row.sk).startsWith('EVENT#'),
+        );
+
+      it('cancels a native intent during a turn: stops its session and fences its loop', async () => {
+        const { sub, projectId, id } = await running();
+
+        const res = await cancel(sub, projectId, id);
+
+        expect(res.statusCode).toBe(200);
+        expect(JSON.parse(res.body)).toMatchObject({ id, engine: 'native', status: 'CANCELLED' });
+        const meta = metaOf(id);
+        expect(meta.status).toBe('CANCELLED');
+        expect(meta.completedAt).toEqual(expect.any(String));
+        // Every write of the loop is conditional on this id.
+        expect(meta.orchestratorRunId).toBeNull();
+        // Stopping the session is what stops the CLI.
+        const stops = agentcoreMock
+          .commandCalls(StopRuntimeSessionCommand)
+          .map((call) => call.args[0].input);
+        expect(stops).toHaveLength(1);
+        expect(stops[0]).toMatchObject({
+          agentRuntimeArn: RUNTIME.runtimeArn,
+          qualifier: RUNTIME.runtimeEndpoint,
+          runtimeSessionId: intentSessionIdFor(id),
+        });
+        // A native prepare pushes no branch, so none is cleaned up.
+        expect(orchestratorInvokes()).toHaveLength(0);
+        expect(eventsOf(id).map((event) => event.eventType ?? event.type)).toContain(
+          'v2.execution.cancelled',
+        );
+      });
+
+      it('takes the run id off a native intent that is cancelled while it waits', async () => {
+        const { sub, projectId, id } = await running();
+        setStatus(id, { status: 'WAITING', pendingHumanTaskId: 'native-question' });
+        seedGate(id, 'native-question', { stageInstanceId: null, callbackId: 'cb-native' });
+
+        const res = await cancel(sub, projectId, id);
+
+        expect(res.statusCode).toBe(200);
+        expect(metaOf(id)).toMatchObject({ status: 'CANCELLED', pendingHumanTaskId: null });
+        expect(metaOf(id).orchestratorRunId).toBeNull();
+        expect(procStore.get(keyOf(`EXEC#${id}`, 'HUMAN#native-question')).status).toBe(
+          'superseded',
+        );
+        const woken = lambdaMock.commandCalls(SendDurableExecutionCallbackSuccessCommand);
+        expect(woken.map((call) => call.args[0].input.CallbackId)).toEqual(['cb-native']);
+        expect(orchestratorInvokes()).toHaveLength(0);
+      });
+
+      it('still cancels a native intent whose run fails between the read and the write', async () => {
+        const { sub, projectId, id } = await running();
+        // The turn fails, and the loop writes it, before the CANCELLED write.
+        beforeMetaUpdate = () => {
+          beforeMetaUpdate = null;
+          setStatus(id, { status: 'FAILED', failureReason: 'native_turn_failed' });
+        };
+
+        const res = await cancel(sub, projectId, id);
+
+        expect(res.statusCode).toBe(200);
+        expect(metaOf(id).status).toBe('CANCELLED');
+        expect(metaOf(id).orchestratorRunId).toBeNull();
+      });
+
+      it('still cancels a native intent whose turn ends at a question between the read and the write', async () => {
+        const { sub, projectId, id } = await running();
+        // The loop opens the gate of the turn's question before the CANCELLED write.
+        beforeMetaUpdate = () => {
+          beforeMetaUpdate = null;
+          setStatus(id, { status: 'WAITING', pendingHumanTaskId: 'native-question' });
+          seedGate(id, 'native-question', { stageInstanceId: null, callbackId: 'cb-late' });
+        };
+
+        const res = await cancel(sub, projectId, id);
+
+        expect(res.statusCode).toBe(200);
+        expect(metaOf(id)).toMatchObject({ status: 'CANCELLED', pendingHumanTaskId: null });
+        expect(metaOf(id).orchestratorRunId).toBeNull();
+        // The gate that came in between is retired with the run.
+        expect(procStore.get(keyOf(`EXEC#${id}`, 'HUMAN#native-question')).status).toBe(
+          'superseded',
+        );
+        const woken = lambdaMock.commandCalls(SendDurableExecutionCallbackSuccessCommand);
+        expect(woken.map((call) => call.args[0].input.CallbackId)).toEqual(['cb-late']);
+      });
+
+      it('still cancels a native intent whose answer starts a turn between the read and the write', async () => {
+        const { sub, projectId, id } = await running();
+        setStatus(id, { status: 'WAITING', pendingHumanTaskId: 'native-question' });
+        seedGate(id, 'native-question', { stageInstanceId: null, status: 'answered' });
+        // The loop takes the answer and marks the intent running again.
+        beforeMetaUpdate = () => {
+          beforeMetaUpdate = null;
+          setStatus(id, { status: 'RUNNING', pendingHumanTaskId: null });
+        };
+
+        const res = await cancel(sub, projectId, id);
+
+        expect(res.statusCode).toBe(200);
+        expect(metaOf(id).status).toBe('CANCELLED');
+        expect(metaOf(id).orchestratorRunId).toBeNull();
+      });
+
+      it('leaves a platform intent that moved on meanwhile refused, as before', async () => {
+        const { sub, projectId, id } = await running(createIntent);
+        setStatus(id, { status: 'WAITING' });
+        beforeMetaUpdate = () => {
+          beforeMetaUpdate = null;
+          setStatus(id, { status: 'RUNNING' });
+        };
+
+        const res = await cancel(sub, projectId, id);
+
+        expect(res.statusCode).toBe(409);
+        expect(JSON.parse(res.body)).toEqual({ error: 'Intent is RUNNING, cannot cancel' });
+        expect(metaOf(id)).toMatchObject({ status: 'RUNNING', orchestratorRunId: 'run-7' });
+      });
+
+      it.each([
+        ['another run took the intent over', { status: 'FAILED', orchestratorRunId: 'run-8' }],
+        ['the intent ended', { status: 'SUCCEEDED' }],
+      ])('does not cancel a native intent when %s meanwhile', async (_label, patch) => {
+        const { sub, projectId, id } = await running();
+        beforeMetaUpdate = () => {
+          beforeMetaUpdate = null;
+          setStatus(id, patch);
+        };
+
+        const res = await cancel(sub, projectId, id);
+
+        expect(res.statusCode).toBe(409);
+        expect(metaOf(id)).toMatchObject({ orchestratorRunId: 'run-7', ...patch });
+      });
+
+      it.each(['DRAFT', 'SUCCEEDED', 'CANCELLED'])(
+        'does not cancel a native intent that is %s',
+        async (status) => {
+          const { sub, projectId, id } = await running();
+          setStatus(id, { status });
+          const before = structuredClone(metaOf(id));
+
+          const res = await cancel(sub, projectId, id);
+
+          expect(res.statusCode).toBe(409);
+          expect(JSON.parse(res.body).error).toBe(`Intent is ${status}, cannot cancel`);
+          expect(metaOf(id)).toEqual(before);
+          expect(agentcoreMock.calls()).toHaveLength(0);
+        },
+      );
+
+      it('still refuses to cancel a platform intent while it is running', async () => {
+        const { sub, projectId, id } = await running(createIntent);
+        const before = structuredClone(metaOf(id));
+
+        const res = await cancel(sub, projectId, id);
+
+        expect(res.statusCode).toBe(409);
+        expect(JSON.parse(res.body)).toEqual({ error: 'Intent is RUNNING, cannot cancel' });
+        expect(metaOf(id)).toEqual(before);
+        expect(agentcoreMock.calls()).toHaveLength(0);
+      });
+
+      it('leaves the cancel of a parked platform intent as it was', async () => {
+        const { sub, projectId, id } = await running(createIntent);
+        setStatus(id, { status: 'WAITING' });
+
+        const res = await cancel(sub, projectId, id);
+
+        expect(res.statusCode).toBe(200);
+        // The run id stays, and the orchestrator is asked to clean up branches.
+        expect(metaOf(id)).toMatchObject({ status: 'CANCELLED', orchestratorRunId: 'run-7' });
+        const cleanups = orchestratorInvokes().map((call) =>
+          JSON.parse(Buffer.from(call.args[0].input.Payload).toString()),
+        );
+        expect(cleanups).toEqual([
+          expect.objectContaining({ action: 'cleanup-branches', intentId: id, runId: 'run-7' }),
+        ]);
+      });
+    });
+
+    // The answer to the question of a turn starts the next turn.
+    describe('the answer to a question', () => {
+      const GATE = 'native-question';
+      const REPLY = { answers: [{ selectedOptions: [], freeText: 'Take the small plan.' }] };
+      // A native intent waiting at the question of a turn, as the loop leaves it.
+      const waiting = async () => {
+        const owner = `u-${randomUUID()}`;
+        const projectId = await seedV2Project(owner);
+        const { id } = JSON.parse((await createNative(owner, projectId)).body);
+        setStatus(id, { status: 'WAITING', pendingHumanTaskId: GATE, orchestratorRunId: 'run-7' });
+        seedGate(id, GATE, { stageInstanceId: null, callbackId: 'cb-native' });
+        const gateKey = keyOf(`EXEC#${id}`, `HUMAN#${GATE}`);
+        // A question without options: the answer is free text.
+        procStore.get(gateKey).questions = JSON.stringify([
+          { text: 'Which plan do you want?', type: 'single', options: [] },
+        ]);
+        return { owner, projectId, id, gateKey };
+      };
+      const callbacks = () =>
+        lambdaMock
+          .commandCalls(SendDurableExecutionCallbackSuccessCommand)
+          .map((call) => call.args[0].input);
+      const expectStillPending = (gateKey, before) => {
+        expect(procStore.get(gateKey)).toEqual(before);
+        expect(procStore.get(gateKey)).toMatchObject({ status: 'pending', answer: null });
+        expect(callbacks()).toHaveLength(0);
+      };
+
+      it('records a free-text answer with the member who gave it and completes the callback of the gate', async () => {
+        const { owner, projectId, id, gateKey } = await waiting();
+        const member = `u-${randomUUID()}`;
+        await seedMembership(projectId, member, 'member');
+
+        const res = await answerGate(member, projectId, id, GATE, { answer: REPLY });
+
+        expect(res.statusCode).toBe(200);
+        expect(JSON.parse(res.body)).toMatchObject({ status: 'answered', answer: REPLY });
+        expect(procStore.get(gateKey)).toMatchObject({
+          status: 'answered',
+          answer: REPLY,
+          answeredBy: member,
+          answeredByName: `${member}@x`,
+        });
+        expect(procStore.get(gateKey).answeredBy).not.toBe(owner);
+        // One answer, one callback: the loop starts one turn from it.
+        const sent = callbacks();
+        expect(sent).toHaveLength(1);
+        expect(sent[0].CallbackId).toBe('cb-native');
+        expect(JSON.parse(Buffer.from(sent[0].Result).toString())).toEqual({ answer: REPLY });
+
+        // A second submit finds the gate answered and completes nothing.
+        const again = await answerGate(owner, projectId, id, GATE, { answer: REPLY });
+        expect(again.statusCode).toBe(409);
+        expect(procStore.get(gateKey).answeredBy).toBe(member);
+        expect(callbacks()).toHaveLength(1);
+      });
+
+      it('takes no answer while native execution is switched off, and leaves the gate pending', async () => {
+        const { owner, projectId, id, gateKey } = await waiting();
+        const viewer = `u-${randomUUID()}`;
+        await seedMembership(projectId, viewer, 'viewer');
+        const before = structuredClone(procStore.get(gateKey));
+        setNativeFlag('disabled');
+
+        const res = await answerGate(owner, projectId, id, GATE, { answer: REPLY });
+
+        expect(res.statusCode).toBe(409);
+        expect(JSON.parse(res.body)).toEqual({
+          error: 'Native execution is disabled',
+          code: 'native_execution_disabled',
+        });
+        expectStillPending(gateKey, before);
+        expect(metaOf(id).status).toBe('WAITING');
+        // Who may answer is decided first, whatever the flag says.
+        const reads = flagReads().length;
+        for (const sub of [viewer, `stranger-${randomUUID()}`]) {
+          expect((await answerGate(sub, projectId, id, GATE, { answer: REPLY })).statusCode).toBe(
+            403,
+          );
+        }
+        expect(flagReads()).toHaveLength(reads);
+
+        // Switched on again, the same gate takes the answer.
+        setNativeFlag('enabled');
+        expect((await answerGate(owner, projectId, id, GATE, { answer: REPLY })).statusCode).toBe(
+          200,
+        );
+        expect(callbacks()).toHaveLength(1);
+      });
+
+      it('takes no note to the agent beside the answer', async () => {
+        const { owner, projectId, id, gateKey } = await waiting();
+        const before = structuredClone(procStore.get(gateKey));
+
+        const res = await answerGate(owner, projectId, id, GATE, {
+          answer: REPLY,
+          steering: 'Use the other repository.',
+        });
+
+        expect(res.statusCode).toBe(409);
+        expect(JSON.parse(res.body)).toEqual({
+          error: 'A note to the agent is not supported for a native intent',
+          code: 'not_supported_for_native',
+        });
+        expectStillPending(gateKey, before);
+        expect(
+          [...procStore.values()].filter(
+            (row) => row.pk === `EXEC#${id}` && String(row.sk).startsWith('STEER#'),
+          ),
+        ).toEqual([]);
+
+        // A blank note is none.
+        const blank = await answerGate(owner, projectId, id, GATE, {
+          answer: REPLY,
+          steering: '   ',
+        });
+        expect(blank.statusCode).toBe(200);
+      });
+
+      it.each(['approved', 'rejected'])('takes no answer with the status %s', async (status) => {
+        const { owner, projectId, id, gateKey } = await waiting();
+        const before = structuredClone(procStore.get(gateKey));
+
+        const res = await answerGate(owner, projectId, id, GATE, { status, answer: REPLY });
+
+        expect(res.statusCode).toBe(400);
+        expect(JSON.parse(res.body).code).toBe('invalid_gate_status');
+        expect(JSON.parse(res.body).error).toMatch(/must be answered/);
+        expectStillPending(gateKey, before);
+      });
+
+      it.each([
+        ['no answer', undefined],
+        ['an answer in the form of a stage decision', { decision: 'approve' }],
+        ['a reply without words', { answers: [{ selectedOptions: [], freeText: '   ' }] }],
+        ['an option the question does not have', { answers: [{ selectedOptions: [0] }] }],
+        ['more answers than questions', { answers: [REPLY.answers[0], REPLY.answers[0]] }],
+        [
+          'a reply that is too long for a turn',
+          { answers: [{ selectedOptions: [], freeText: 'x'.repeat(100_001) }] },
+        ],
+      ])('takes no answer that a turn cannot be given: %s', async (_label, answer) => {
+        const { owner, projectId, id, gateKey } = await waiting();
+        const before = structuredClone(procStore.get(gateKey));
+
+        const res = await answerGate(owner, projectId, id, GATE, { answer });
+
+        expect(res.statusCode).toBe(400);
+        expect(JSON.parse(res.body).code).toBe('native_answer_invalid');
+        expectStillPending(gateKey, before);
+      });
+
+      it('leaves the answer to a gate of a platform intent as it was', async () => {
+        const sub = `u-${randomUUID()}`;
+        const projectId = await seedV2Project(sub);
+        const { id } = JSON.parse((await createIntent(sub, projectId)).body);
+        setStatus(id, { status: 'WAITING', pendingHumanTaskId: 'h1' });
+        seedGate(id, 'h1', { callbackId: 'cb-h1' });
+        setNativeFlag('disabled');
+        const reads = flagReads().length;
+
+        // The flag is not read, and an answer of any form with a status is taken.
+        const res = await answerGate(sub, projectId, id, 'h1', {
+          status: 'approved',
+          answer: { decision: 'approve' },
+        });
+
+        expect(res.statusCode).toBe(200);
+        expect(flagReads()).toHaveLength(reads);
+        expect(callbacks().map((input) => input.CallbackId)).toEqual(['cb-h1']);
+      });
+    });
+
     describe('authorization', () => {
       it('refuses a native create from someone who is not a member', async () => {
         const sub = `u-${randomUUID()}`;
@@ -17604,6 +18650,49 @@ describe('native engine', () => {
         expect(res.statusCode).toBe(403);
         expect(JSON.parse(res.body).code).toBe('SPACE_WRITE_FORBIDDEN');
         expect(metaOf(id)).toEqual(before);
+      });
+
+      it('lets only an Owner or a Member of the space start a native draft', async () => {
+        const owner = `u-${randomUUID()}`;
+        const projectId = await seedV2Project(owner);
+        const otherProjectId = await seedV2Project(owner);
+        const member = `u-${randomUUID()}`;
+        const viewer = `viewer-${randomUUID()}`;
+        await seedMembership(projectId, member, 'member');
+        await seedMembership(projectId, viewer, 'viewer');
+        const { id } = JSON.parse((await createNative(owner, projectId)).body);
+        setStatus(id, {
+          environment: {
+            runtimeArn: 'arn:aws:bedrock-agentcore:eu-west-1:123:runtime/native',
+            runtimeEndpoint: 'revision_r_3',
+          },
+        });
+        agentcoreMock.on(InvokeAgentRuntimeCommand).resolves({
+          response: {
+            transformToString: async () => JSON.stringify({ ok: true, nativeWorkspace: true }),
+          },
+        });
+        const before = structuredClone(metaOf(id));
+        const reads = flagReads().length;
+        const start = (sub, space = projectId) =>
+          request(sub, space, id, 'POST', '/start', {
+            body: JSON.stringify({ agentCli: 'claude' }),
+          });
+
+        const asViewer = await start(viewer);
+        expect(asViewer.statusCode).toBe(403);
+        expect(JSON.parse(asViewer.body).code).toBe('SPACE_WRITE_FORBIDDEN');
+        expect((await start(`stranger-${randomUUID()}`)).statusCode).toBe(403);
+        // An intent of another space is not found there.
+        expect((await start(owner, otherProjectId)).statusCode).toBe(404);
+        expect(metaOf(id)).toEqual(before);
+        expect(flagReads()).toHaveLength(reads);
+        expect(orchestratorInvokes()).toHaveLength(0);
+        expect(agentcoreMock.calls()).toHaveLength(0);
+
+        // The same request from a Member starts it.
+        expect((await start(member)).statusCode).toBe(202);
+        expect(metaOf(id)).toMatchObject({ status: 'CREATED', startedBy: member });
       });
 
       it('hides a native draft from a non-member and from another space', async () => {
