@@ -87,3 +87,49 @@ export const qualifyAgentAuthRuntime = async (
     );
   }
 };
+
+// Whether the runtime of an environment has the workspace storage of native
+// intents mounted (agentcore/native-workspace.js). Only the runtime knows: it
+// reads the mount itself, and no environment snapshot records it. True only
+// when the runtime answers `capabilities` with `ok` and `nativeWorkspace: true`.
+//
+// The call is made in the session the caller names, and not in a fresh one as
+// the qualification above: a start probes in the intent's own session, which
+// is the session the workspace is then prepared in. The probe carries the
+// sandbox policy for the same reason as above.
+//
+// No runtime, and a runtime on the Instances compute type, have none: the
+// storage is an EFS access point, which that compute type does not take. No
+// call is made for either. A call that fails, or an answer that cannot be
+// read, throws: that is no verdict on the runtime.
+//
+// The answer is waited for a bounded time. A cold session answers in about ten
+// seconds, a mount that fails only after thirty, and the caller is a request
+// of the API, which is answered within 29 seconds or not at all: a start that
+// went on after its request had timed out would begin behind the member's back.
+const NATIVE_WORKSPACE_PROBE_MS = 20_000;
+export const probeNativeWorkspace = async (
+  environment,
+  {
+    runtime = client,
+    env = process.env,
+    sandbox,
+    sessionId,
+    timeoutMs = NATIVE_WORKSPACE_PROBE_MS,
+  },
+) => {
+  const resolved = resolveRuntimeTarget({ environment }, env.AGENTCORE_RUNTIME_ARN || '');
+  if (!resolved.agentRuntimeArn || resolved.capacityProviderArn) return false;
+  const result = await runtime.send(
+    new InvokeAgentRuntimeCommand({
+      ...runtimeSdkInput(resolved),
+      runtimeSessionId: sessionId,
+      contentType: 'application/json',
+      accept: 'application/json',
+      payload: Buffer.from(JSON.stringify({ command: 'capabilities', agentSandbox: sandbox })),
+    }),
+    { abortSignal: AbortSignal.timeout(timeoutMs) },
+  );
+  const value = JSON.parse(await result.response.transformToString());
+  return value?.ok === true && value.nativeWorkspace === true;
+};

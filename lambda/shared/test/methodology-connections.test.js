@@ -271,6 +271,39 @@ describe('methodologyConnectionIssues', () => {
     }
   });
 
+  // A start is refused with the reason a connection of the space reports.
+  it('has words for the reasons a stored connection is not valid, and for a repository without one', () => {
+    const wordsFor = (code) =>
+      methodologyConnectionIssues(SETTING, [{ ...FORK, code }]).map((issue) => issue.message)[0];
+    const unreadable = wordsFor('VERIFICATION_FAILED');
+    const reasons = [
+      'binding_required',
+      'delegator_removed',
+      'oauth_disconnected',
+      'oauth_connection_unavailable',
+      'oauth_refresh_failed',
+      'oauth_scopes_missing',
+      'github_app_uninstalled',
+      'repository_access_revoked',
+      'codecommit_role_denied',
+    ];
+
+    for (const code of reasons) {
+      const words = wordsFor(code);
+      expect(words, code).not.toBe(unreadable);
+      expect(words, code).not.toMatch(/acme|fork/i);
+      // The member who reads them need not be the one who made the connection.
+      expect(words, code).not.toMatch(/\byou(r)?\b/i);
+    }
+    expect(new Set(reasons.map(wordsFor)).size).toBe(reasons.length);
+    // A reason without words of its own keeps its code.
+    expect(
+      methodologyConnectionIssues(SETTING, [{ ...FORK, code: 'provider_forbidden' }]),
+    ).toStrictEqual([
+      { path: 'settings.repository', code: 'provider_forbidden', message: unreadable },
+    ]);
+  });
+
   it('gives no issue for a failure of a repository the setting does not name', () => {
     expect(
       methodologyConnectionIssues(SETTING, [

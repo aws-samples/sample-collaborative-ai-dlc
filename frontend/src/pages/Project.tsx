@@ -367,6 +367,8 @@ function IntentsView({
   const settingsPath = `/space/${projectId}/settings`;
   const cancelCopy = cancelConfirmationCopy({
     status: confirmCancelIntent?.status ?? 'WAITING',
+    // Cancel stops the running agent of a native intent, and the dialog says so.
+    engine: confirmCancelIntent?.engine,
     title: confirmCancelIntent ? intentRowTitle(confirmCancelIntent) : null,
   });
   const rowActions = (intent: Intent) => (

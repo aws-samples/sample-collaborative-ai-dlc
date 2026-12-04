@@ -11,10 +11,10 @@
 // created with, and an existing native intent stays readable while the flag is
 // off.
 import { GetParameterCommand } from '@aws-sdk/client-ssm';
-import { NATIVE_ENGINE, isNativeExecution } from './v2-process-keys.js';
+import { NATIVE_AGENT_CLIS, NATIVE_ENGINE, isNativeExecution } from './v2-process-keys.js';
 
 // Defined with the execution row, so that code without the SSM client can ask.
-export { NATIVE_ENGINE, isNativeExecution };
+export { NATIVE_AGENT_CLIS, NATIVE_ENGINE, isNativeExecution };
 
 export const nativeExecutionParameterName = (prefix) => `${prefix}/native-execution`;
 

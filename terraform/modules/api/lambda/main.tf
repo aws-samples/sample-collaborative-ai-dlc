@@ -4160,6 +4160,14 @@ resource "aws_iam_role_policy" "v2_orchestrator" {
         Effect   = "Allow"
         Action   = ["ssm:GetParameter"]
         Resource = var.agent_credential_grant_secret_param_arn
+      },
+      {
+        # Native-execution flag (shared/native-execution.js): read before every
+        # turn of a native intent, so that no new turn starts once the flag is
+        # switched off. The parameter is not managed here; unset means off.
+        Effect   = "Allow"
+        Action   = ["ssm:GetParameter"]
+        Resource = ["arn:${local.partition}:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:parameter/${var.project_name}/${var.environment}/native-execution"]
       }
     ]
   })
@@ -4220,6 +4228,9 @@ module "v2_orchestrator_lambda" {
     AGENTCORE_RUNTIME_ARN               = var.agentcore_runtime_arn
     SOURCE_CONTROL_FUNCTION             = module.source_control_lambda.lambda_function_name
     AGENT_CREDENTIAL_GRANT_SECRET_PARAM = var.agent_credential_grant_secret_param_name
+    # Where the native-execution flag lives; the loop of a native intent reads
+    # it before every turn (lambda/v2-orchestrator/native.js).
+    AGENT_SETTINGS_SSM_PREFIX = "/${var.project_name}/${var.environment}"
     # Live realtime fan-out (lambda/shared/ws-fanout.js) — the orchestrator emits
     # execution/workspace lifecycle events on the intent:<id> channel itself, since
     # it is the only component that owns those transitions (the runtime broadcasts

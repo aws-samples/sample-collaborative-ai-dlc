@@ -62,4 +62,24 @@ describe('TechnicalDetails', () => {
     expect(screen.getByText('—')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Copy/ })).not.toBeInTheDocument();
   });
+
+  it('keeps the line breaks of a value that asks for it, and of no other', async () => {
+    const user = userEvent.setup();
+    const printed = 'step 3 of 5 failed\nexit code 1';
+    render(
+      <TechnicalDetails
+        items={[
+          { label: 'Error', value: printed, multiline: true },
+          { label: 'Summary', value: 'one line\nand another' },
+        ]}
+      />,
+    );
+    await user.click(screen.getByRole('button', { name: 'Technical details' }));
+
+    // The value itself, and not the cell around it.
+    const valueWith = (text: string) =>
+      screen.getByText((_content, element) => element?.textContent === text, { selector: 'span' });
+    expect(valueWith(printed)).toHaveClass('whitespace-pre-wrap');
+    expect(valueWith('one line\nand another')).not.toHaveClass('whitespace-pre-wrap');
+  });
 });
