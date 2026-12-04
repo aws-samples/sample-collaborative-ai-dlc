@@ -55,6 +55,65 @@ describe('checkout path collisions', () => {
   it('does not treat the same repository listed twice as a collision', () => {
     expect(findCheckoutPathCollision([ARN, ARN])).toBeNull();
   });
+  it('detects a parent directory listed after the repository nested in it', () => {
+    expect(findCheckoutPathCollision(['team/app/sub', 'octo/hello', 'team/app'])).toEqual({
+      first: 'team/app/sub',
+      second: 'team/app',
+    });
+  });
+  it('reports the earliest colliding repository when several collide with one url', () => {
+    expect(
+      findCheckoutPathCollision(['team/app/sub/deep', 'team/app/sub', 'octo/hello', 'team/app']),
+    ).toEqual({ first: 'team/app/sub/deep', second: 'team/app/sub' });
+    expect(findCheckoutPathCollision(['team/app/x', 'team/app/y', 'team/app'])).toEqual({
+      first: 'team/app/x',
+      second: 'team/app',
+    });
+    expect(findCheckoutPathCollision(['team/app', 'team/app', 'team/app/sub'])).toEqual({
+      first: 'team/app',
+      second: 'team/app/sub',
+    });
+  });
+  it('does not treat a shared name prefix without a separator as nesting', () => {
+    expect(findCheckoutPathCollision(['team/app', 'team/app-web', 'team/apps/x'])).toBeNull();
+  });
+  it('matches a pairwise comparison of every earlier repository', () => {
+    // Reference: compare each url with every earlier one, in order.
+    const pairwise = (urls) => {
+      const seen = [];
+      for (const url of urls) {
+        const rel = repoCheckoutPath(url);
+        if (typeof rel !== 'string') continue;
+        for (const prior of seen) {
+          if (prior.url === url) continue;
+          const nested = rel.startsWith(`${prior.rel}/`) || prior.rel.startsWith(`${rel}/`);
+          if (prior.rel === rel || nested) return { first: prior.url, second: url };
+        }
+        seen.push({ url, rel });
+      }
+      return null;
+    };
+    // Small deterministic generator so the batches are reproducible.
+    let state = 7;
+    const next = (n) => {
+      state = (state * 1103515245 + 12345) % 2147483648;
+      // The low bits of this generator repeat quickly; use the high ones.
+      return Math.floor(state / 65536) % n;
+    };
+    const segments = ['a', 'b', 'a-b', 'codecommit', 'aws'];
+    let collisions = 0;
+    for (let round = 0; round < 500; round += 1) {
+      const urls = Array.from({ length: 1 + next(6) }, () => {
+        if (next(8) === 0) return ARN;
+        return Array.from({ length: 1 + next(3) }, () => segments[next(segments.length)]).join('/');
+      });
+      const expected = pairwise(urls);
+      if (expected) collisions += 1;
+      expect(findCheckoutPathCollision(urls), urls.join(' ')).toEqual(expected);
+    }
+    // Guard against a generator that stops producing colliding batches.
+    expect(collisions).toBeGreaterThan(100);
+  });
   it('throws a typed error for a colliding batch', () => {
     expect(() => assertUniqueCheckoutPaths(['codecommit/aws/eu-west-1', ARN])).toThrow(
       expect.objectContaining({ code: 'REPOSITORY_PATH_COLLISION' }),
