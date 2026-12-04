@@ -29,7 +29,7 @@ describe('intentGroup', () => {
     expect(
       intentGroup(
         intent('r', 'WAITING', hoursAgo(1), {
-          resumeRequired: { humanTaskId: 't', callbackId: 'c', answeredAt: null },
+          resumeRequired: { humanTaskId: 't', answeredAt: null },
         }),
       ),
     ).toBe('attention');

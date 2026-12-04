@@ -120,7 +120,11 @@ import {
 } from '../shared/stage-responsibilities.js';
 import { mayActOnStages } from '../shared/intent-stage-permissions.js';
 import { createIntentMethodologyLoader } from '../shared/intent-methodology.js';
-import { effectiveStageSkipping, normalizeSkipStageIds } from '../shared/stage-skip.js';
+import {
+  effectiveStageSkipping,
+  normalizeSkipStageIds,
+  stageSkipBlockReason,
+} from '../shared/stage-skip.js';
 import {
   NATIVE_ENGINE,
   isNativeExecution,
@@ -4805,6 +4809,7 @@ const handleComposeIntent = async ({ event, body, projectId, intentId, sub, resp
   // rejects any proposal flipping it); `progressContext` grounds the
   // composer in the live state instead of letting it guess.
   let frozenGrid = null;
+  let requiredStageIds = null;
   let progressContext = null;
   if (mode === 'inflight') {
     const records = await store.getExecutionRecords(intentId, { includeOutputs: false });
@@ -4820,8 +4825,38 @@ const handleComposeIntent = async ({ event, body, projectId, intentId, sub, resp
       const ran = ['SUCCEEDED', 'RUNNING', 'WAITING_FOR_HUMAN', 'FAILED'].some((s) =>
         states.has(s),
       );
-      frozenGrid[stageId] = ran ? 'EXECUTE' : 'SKIP';
+      // Frozen = what POST /recompose refuses to change: a stage that ran, or
+      // one skipped earlier. A row that is only PENDING or QUEUED (a reset,
+      // a fan-out) has not happened yet and stays the composer's to flip.
+      if (ran) frozenGrid[stageId] = 'EXECUTE';
+      else if (states.has('SKIPPED')) frozenGrid[stageId] = 'SKIP';
       lines.push(`- ${stageId}: ${[...states].join('/')}`);
+    }
+    // With stage skipping off, POST /recompose refuses a grid that drops a
+    // required stage of the current plan (stageSkipBlockReason): pin those as
+    // EXECUTE too, so the composer is told and a proposal dropping one fails
+    // in the compose job (pinFrozenStages), not at Apply.
+    if (meta.stageSkipping !== 'enabled') {
+      const currentPlan = await intentMethodology.loadPlan(meta);
+      if (!currentPlan.valid || !currentPlan.plan) {
+        return response(409, {
+          error: 'Execution plan cannot be resolved',
+          errors: currentPlan.errors,
+        });
+      }
+      const pinned = currentPlan.plan.stages.filter(
+        (stage) => !frozenGrid[stage.stageId] && stageSkipBlockReason(stage) !== null,
+      );
+      if (pinned.length > 0) {
+        lines.push(
+          'Stage skipping is off for this intent: every stage marked "required" below must stay EXECUTE.',
+        );
+      }
+      if (pinned.length > 0) requiredStageIds = pinned.map((stage) => stage.stageId);
+      for (const stage of pinned) {
+        frozenGrid[stage.stageId] = 'EXECUTE';
+        lines.push(`- ${stage.stageId}: required, keep EXECUTE`);
+      }
     }
     progressContext = lines.length ? lines.join('\n') : '(no stage has run yet)';
   }
@@ -4889,6 +4924,7 @@ const handleComposeIntent = async ({ event, body, projectId, intentId, sub, resp
             ...(repoSignals ? { repoSignals } : {}),
             ...(reportExcerpt ? { reportExcerpt } : {}),
             ...(frozenGrid && Object.keys(frozenGrid).length ? { frozenGrid } : {}),
+            ...(requiredStageIds ? { requiredStageIds } : {}),
             ...(progressContext ? { progressContext } : {}),
             ...(meta.methodologyRelease ? { methodologyRelease: meta.methodologyRelease } : {}),
             // The settings this intent already runs with, and the scope
@@ -6705,6 +6741,36 @@ const handleRecomposeIntent = async ({ event, body, projectId, intentId, g, resp
       .filter(([id, v]) => v === 'EXECUTE' && !skipOverlay.has(id))
       .map(([id]) => id),
   );
+  // Stage decisions come before any check that answers with detail about the
+  // run's rows or plan (frozen violations, plan errors, the skipping policy):
+  // a member who may not decide the stages this grid changes, or the ones the
+  // run is executing or parked on, gets the 403 first. The changed stages come
+  // straight off the grid here; the relaunch stage is checked below, once the
+  // new plan resolves.
+  const stageRolesEnforced = role !== 'owner' && (await enforceStageRoles(projectId));
+  const currentPlanResult = await intentMethodology.loadPlan(meta);
+  // A grid that changes no stage leaves nothing to check here (and an empty
+  // list would deny); the check below covers the relaunch stage.
+  if (stageRolesEnforced) {
+    const currentIds = new Set(
+      (currentPlanResult.valid ? (currentPlanResult.plan?.stages ?? []) : []).map(
+        (stage) => stage.stageId,
+      ),
+    );
+    const changedIds = [
+      ...[...currentIds].filter((id) => !newStageIds.has(id)),
+      ...[...newStageIds].filter((id) => !currentIds.has(id)),
+    ];
+    if (changedIds.length > 0)
+      await requireRestartStageDecisions({
+        event,
+        meta,
+        intentId,
+        role,
+        records: await readFenceRecords(intentId),
+        stageIds: changedIds,
+      });
+  }
 
   // Frozen-past enforcement, from the run's own stage rows: a stage that
   // ran (or is running/parked) must stay EXECUTE; a stage the run already
@@ -6732,11 +6798,11 @@ const handleRecomposeIntent = async ({ event, body, projectId, intentId, g, resp
   // scheduled state — their membership can only change via rewind.
   const unitPlan = await store.getUnitPlan(intentId).catch(() => null);
   if (unitPlan) {
-    const currentPlanResult = await intentMethodology.loadPlan(meta, {
+    const prunedPlanResult = await intentMethodology.loadPlan(meta, {
       skipStageIds: priorSkipIds,
     });
     const currentSectionIds = new Set(
-      (currentPlanResult.plan?.stages ?? [])
+      (prunedPlanResult.plan?.stages ?? [])
         .filter((s) => s.parallelSection != null)
         .map((s) => s.stageId),
     );
@@ -6786,7 +6852,6 @@ const handleRecomposeIntent = async ({ event, body, projectId, intentId, g, resp
   }
   // The stages whose membership the new grid changes, the relaunch point, and
   // (inside the helper) everything the run is executing or parked on.
-  const currentPlanResult = await intentMethodology.loadPlan(meta);
   if (!currentPlanResult.valid || !currentPlanResult.plan) {
     return response(409, {
       error: 'Execution plan cannot be resolved',
@@ -6799,7 +6864,7 @@ const handleRecomposeIntent = async ({ event, body, projectId, intentId, g, resp
     ...[...currentPlanIds].filter((id) => !newPlanIds.has(id)),
     ...[...newPlanIds].filter((id) => !currentPlanIds.has(id)),
   ];
-  if (role !== 'owner' && (await enforceStageRoles(projectId)))
+  if (stageRolesEnforced)
     await requireRestartStageDecisions({
       event,
       meta,
@@ -6808,6 +6873,25 @@ const handleRecomposeIntent = async ({ event, body, projectId, intentId, g, resp
       records: await readFenceRecords(intentId),
       stageIds: [fromStage.stageId, ...reshapedStageIds],
     });
+  // Mid-run stage skipping is the run's snapshotted policy (shared/stage-skip.js):
+  // with it off, the grid may not drop a stage the methodology requires. A run
+  // without the snapshot (created before the setting) counts as off, like the
+  // other skip routes. With it on, the grid may drop a required stage, as the
+  // composed grid at creation can (validateComposedGrid only keeps
+  // initialization); the gate-time skips stay CONDITIONAL-only either way.
+  // Checked after the stage decisions, so a member who may not decide the
+  // reshaped stages gets the 403 rather than the policy 400.
+  if (meta.stageSkipping !== 'enabled') {
+    const dropped = currentPlanResult.plan.stages.filter(
+      (stage) => !newPlanIds.has(stage.stageId) && stageSkipBlockReason(stage) !== null,
+    );
+    if (dropped.length > 0) {
+      return response(400, {
+        error: `Stage skipping is disabled for this intent — required stages cannot be skipped: ${dropped.map((stage) => stage.stageId).join(', ')}`,
+        code: 'stage_skipping_disabled',
+      });
+    }
+  }
   const responder = getResponder(event);
   const sourceControlBlocked = await sourceControlLaunchGuard(meta, response);
   if (sourceControlBlocked) return sourceControlBlocked;
