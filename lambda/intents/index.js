@@ -1974,7 +1974,11 @@ const stageDocumentPermissions = async (g, { sub, scope, docName }) => {
   const denied = { read: false, write: false, manage: false };
   const doc = parseStageDocument(docName);
   if (!doc?.target || scope !== `intent:${doc.intentId}` || !sub) return denied;
-  const { kind, intentId, target } = doc;
+  const { kind, intentId } = doc;
+  // The browser percent-encodes the room name into the upgrade path
+  // (realtime.ts getYjsUrl) and the Yjs service forwards that path unchanged.
+  const target = decodeRoomTarget(doc.target);
+  if (target === null) return denied;
   const meta = await store.getExecution(intentId, { consistentRead: true });
   if (!meta) return denied;
   const role = await fetchMembershipRole(g, meta.projectId, sub);
@@ -2023,6 +2027,17 @@ const stageDocumentPermissions = async (g, { sub, scope, docName }) => {
     membershipRole: role,
   });
   return access;
+};
+
+// Accept only the canonical spelling the browser sends: the raw name is the
+// room identity, so another spelling of the same target would be another room.
+const decodeRoomTarget = (value) => {
+  try {
+    const decoded = decodeURIComponent(value);
+    return encodeURIComponent(decoded) === value ? decoded : null;
+  } catch {
+    return null;
+  }
 };
 
 const methodologyRefsMatch = (planResult, expectedRef) => {
