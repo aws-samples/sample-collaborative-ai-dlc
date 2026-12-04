@@ -11,6 +11,7 @@ import { CollaborativeTextarea } from './CollaborativeTextarea';
 import { CollaborationStatusAlert } from '@/components/collab/CollaborationStatusAlert';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
+import { Send } from 'lucide-react';
 import { DiscussButton } from '@/components/discussion';
 import {
   ArtifactMarkdown,
@@ -54,8 +55,6 @@ interface Props {
   onAutoSave?: (draftAnswer: StructuredAnswer) => Promise<void>;
   onFocus?: () => void;
   onBlur?: () => void;
-  /** Rendered inside the card, between the questions and the submit bar. */
-  extra?: React.ReactNode;
   /**
    * A parent that owns the live-collaboration state (one alert for several
    * editors) passes it here; otherwise the editor reads its own document.
@@ -82,7 +81,6 @@ export default function QuestionEditor({
   canSubmit = true,
   onFocus,
   onBlur,
-  extra,
   connection: connectionProp,
   onRetry,
   hideConnectionAlert = false,
@@ -246,8 +244,6 @@ export default function QuestionEditor({
         {children}
       </div>
 
-      {extra && <div className="mt-3">{extra}</div>}
-
       {/* `-bottom-6` matches the page scroller's `pb-6` (AppShell): sticky
           offsets are measured from the scroller's content box, so `bottom-0`
           would float the bar 24 px above the edge with text showing below it. */}
@@ -273,6 +269,7 @@ export default function QuestionEditor({
           }
           loading={submitting}
         >
+          <Send aria-hidden="true" />
           {submitting ? 'Submitting…' : total > 1 ? 'Submit all answers' : 'Submit answer'}
         </Button>
       </div>

@@ -14,18 +14,18 @@ import type { Question } from '@/services/questions';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Disclosure } from '@/components/ui/disclosure';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
-import { ClipboardCheck } from 'lucide-react';
+import { ClipboardCheck, FilePenLine } from 'lucide-react';
 import { buildUnitBranchItems, type UnitBranchItem } from '@/components/intent/CodeSection';
 import { UnitBranchEntry } from '@/components/intent/UnitBranchEntry';
 import type { YjsConnection } from '@/hooks/useYjsDocument';
+import { humanizeStageId } from './documentHelpers';
 
 // Map a v2 HUMAN# gate to the right editor, keyed by the intent collaboration
 // scope. `question` gates render the structured QuestionEditor; approval and
-// review-verdict gates render prompt + options. NOTE: the runtime currently
-// only emits `question` gates — the other branches are forward-compat for the
-// schema-valid kinds (lambda/shared/v2-process-keys.js HUMAN_TASK_KINDS).
+// review-verdict gates render prompt + options, including engine batch reviews.
 // Engine-gate option → answer status (WP5 construction gates): reject-flavored
 // options retire the gate as 'rejected'; approve-flavored as 'approved'; the
 // rest (retry/skip/abort/autonomous/gated) are plain answers.
@@ -38,6 +38,9 @@ const engineGateStatusFor = (opt: string): GateAnswer['status'] =>
       /^(approve|accept-as-is|override-and-approve)/i.test(opt)
       ? 'approved'
       : 'answered';
+
+const gateOptionLabel = (option: string) =>
+  option.replace(/[-_]/g, ' ').replace(/^./, (first) => first.toUpperCase());
 
 export interface GateCardProps {
   gate: IntentGate;
@@ -100,7 +103,12 @@ export function GateCard({
     ['override-and-approve', 'grant-autonomy', 'autonomous'].includes(option)
       ? role !== 'owner'
       : readOnly && !recoveryRetry(option);
-  const notice = <StagePermissionNotice {...permission} />;
+  const resolvedStageName = gate.stageInstanceId ? gateStageNameOf(gate.stageInstanceId) : null;
+  const stageLabel =
+    resolvedStageName && resolvedStageName !== gate.stageInstanceId
+      ? humanizeStageId(resolvedStageName)
+      : null;
+  const notice = <StagePermissionNotice {...permission} stageLabel={stageLabel} />;
   // Shared graph cache: lets references such as FR2.4 or dec-session-tokens in a question
   // link to the matching artifact or derived-item preview.
   const { derivedItems } = useIntentGraph(projectId, intentId);
@@ -221,51 +229,53 @@ export function GateCard({
       ? gate.options.filter((o): o is string => typeof o === 'string')
       : [];
     return (
-      <Card>
-        <CardContent className="space-y-2 py-3">
-          {notice}
-          <p className="text-sm font-medium">{gate.prompt || 'Review verdict required'}</p>
-          {supportsAttachments && <GateAttachments upload={upload} disabled={readOnly} />}
-          <div className="flex flex-wrap gap-2">
-            {options.length > 0 ? (
-              options.map((opt) => (
-                <Button
-                  disabled={optionDisabled(opt) || (supportsAttachments && upload.busy)}
-                  key={opt}
-                  size="sm"
-                  variant="outline"
-                  onClick={() =>
-                    onAnswer(gate, {
-                      answer: opt,
-                      status: /reject/i.test(opt) ? 'rejected' : 'answered',
-                    })
-                  }
-                >
-                  {opt}
-                </Button>
-              ))
-            ) : (
-              <>
-                <Button
-                  disabled={readOnly}
-                  size="sm"
-                  onClick={() => onAnswer(gate, { answer: 'approve', status: 'approved' })}
-                >
-                  Approve
-                </Button>
-                <Button
-                  disabled={readOnly}
-                  size="sm"
-                  variant="outline"
-                  onClick={() => onAnswer(gate, { answer: 'reject', status: 'rejected' })}
-                >
-                  Reject
-                </Button>
-              </>
-            )}
-          </div>
-        </CardContent>
-      </Card>
+      <div>
+        <div className="pb-2">{notice}</div>
+        <Card className="border-agent-waiting/40 bg-agent-waiting/5 shadow-none">
+          <CardContent className="space-y-3 p-3">
+            <p className="text-sm font-medium">{gate.prompt || 'Review verdict required'}</p>
+            {supportsAttachments && <GateAttachments upload={upload} disabled={readOnly} />}
+            <div className="flex flex-wrap gap-2">
+              {options.length > 0 ? (
+                options.map((opt) => (
+                  <Button
+                    disabled={optionDisabled(opt) || (supportsAttachments && upload.busy)}
+                    key={opt}
+                    size="sm"
+                    variant="outline"
+                    onClick={() =>
+                      onAnswer(gate, {
+                        answer: opt,
+                        status: /reject/i.test(opt) ? 'rejected' : 'answered',
+                      })
+                    }
+                  >
+                    {gateOptionLabel(opt)}
+                  </Button>
+                ))
+              ) : (
+                <>
+                  <Button
+                    disabled={readOnly}
+                    size="sm"
+                    onClick={() => onAnswer(gate, { answer: 'approve', status: 'approved' })}
+                  >
+                    Approve
+                  </Button>
+                  <Button
+                    disabled={readOnly}
+                    size="sm"
+                    variant="outline"
+                    onClick={() => onAnswer(gate, { answer: 'reject', status: 'rejected' })}
+                  >
+                    Reject
+                  </Button>
+                </>
+              )}
+            </div>
+          </CardContent>
+        </Card>
+      </div>
     );
   }
 
@@ -285,79 +295,85 @@ export function GateCard({
       walkingSkeletonBranch?.branch && gate.prompt
         ? gate.prompt.replace(` (branch ${walkingSkeletonBranch.branch})`, '')
         : gate.prompt;
+    const displayPrompt = prompt?.replace(/\b[\w-]+\b/g, (word) =>
+      options.includes(word) ? gateOptionLabel(word) : word,
+    );
     return (
-      <Card>
-        <CardContent className="space-y-2 py-3">
-          {notice}
-          {gate.unitSlug && (
-            <Badge variant="outline" size="sm" className="font-normal">
-              unit {gate.unitSlug}
-            </Badge>
-          )}
-          <p className="whitespace-pre-line text-sm">{prompt || 'Approval required'}</p>
-          {walkingSkeletonBranch && (
-            <UnitBranchEntry
-              item={walkingSkeletonBranch}
-              className="border border-border/60 bg-muted/20"
-            />
-          )}
-          {offersRevision && (
-            <div className="space-y-1 rounded-md border border-dashed px-3 py-2">
-              <Label
-                htmlFor={`gate-feedback-${gate.humanTaskId}`}
-                className="text-2xs font-medium text-muted-foreground"
-              >
-                Request-changes feedback (optional)
-              </Label>
-              <CollaborativeTextarea
-                yText={feedbackText}
-                awareness={awareness}
-                disabled={cannotEdit || documentReadOnly || !synced}
-                id={`gate-feedback-${gate.humanTaskId}`}
-                value={feedback}
-                onChange={setFeedback}
-                placeholder="What should change? Sent with 'request-changes' — the engine runs the work again with this feedback."
-                rows={2}
-                className="text-xs"
-              />
-            </div>
-          )}
-          {supportsAttachments && <GateAttachments upload={upload} disabled={readOnly} />}
-          <div className="flex flex-wrap gap-2">
-            {options.length > 0 ? (
-              options.map((opt) => (
-                <Button
-                  disabled={optionDisabled(opt) || (supportsAttachments && upload.busy)}
-                  key={opt}
-                  size="sm"
-                  variant={engineGateStatusFor(opt) === 'rejected' ? 'outline' : 'default'}
-                  onClick={() =>
-                    onAnswer(gate, {
-                      answer: {
-                        decision: opt,
-                        ...(/^request-changes/i.test(opt) && getFeedback().trim()
-                          ? { feedback: getFeedback().trim() }
-                          : {}),
-                      },
-                      status: engineGateStatusFor(opt),
-                    })
-                  }
-                >
-                  {opt}
-                </Button>
-              ))
-            ) : (
-              <Button
-                disabled={readOnly}
-                size="sm"
-                onClick={() => onAnswer(gate, { answer: { approved: true }, status: 'approved' })}
-              >
-                Approve
-              </Button>
+      <div>
+        <div className="pb-2">{notice}</div>
+        <Card className="border-agent-waiting/40 bg-agent-waiting/5 shadow-none">
+          <CardContent className="space-y-3 p-3">
+            {gate.unitSlug && (
+              <Badge variant="outline" size="sm" className="font-normal">
+                unit {gate.unitSlug}
+              </Badge>
             )}
-          </div>
-        </CardContent>
-      </Card>
+            <p className="whitespace-pre-line text-sm">{displayPrompt || 'Approval required'}</p>
+            {walkingSkeletonBranch && (
+              <UnitBranchEntry
+                item={walkingSkeletonBranch}
+                className="border border-border/60 bg-muted/20"
+              />
+            )}
+            {offersRevision && (
+              <div className="space-y-3 rounded-md border bg-background/60 p-3">
+                <Label
+                  htmlFor={`gate-feedback-${gate.humanTaskId}`}
+                  className="text-sm font-medium"
+                >
+                  Feedback for requested changes (optional)
+                </Label>
+                <CollaborativeTextarea
+                  yText={feedbackText}
+                  awareness={awareness}
+                  disabled={cannotEdit || documentReadOnly || !synced}
+                  id={`gate-feedback-${gate.humanTaskId}`}
+                  aria-label="Feedback for requested changes (optional)"
+                  value={feedback}
+                  onChange={setFeedback}
+                  placeholder="Describe what should change. Sent when you choose “Request changes” so the agent can revise the work."
+                  rows={2}
+                  className="w-full rounded-md border border-border bg-background px-2 py-1 text-sm"
+                />
+              </div>
+            )}
+            {supportsAttachments && <GateAttachments upload={upload} disabled={readOnly} />}
+            <div className="flex flex-wrap gap-2">
+              {options.length > 0 ? (
+                options.map((opt) => (
+                  <Button
+                    disabled={optionDisabled(opt) || (supportsAttachments && upload.busy)}
+                    key={opt}
+                    size="sm"
+                    variant={engineGateStatusFor(opt) === 'rejected' ? 'outline' : 'default'}
+                    onClick={() =>
+                      onAnswer(gate, {
+                        answer: {
+                          decision: opt,
+                          ...(/^request-changes/i.test(opt) && getFeedback().trim()
+                            ? { feedback: getFeedback().trim() }
+                            : {}),
+                        },
+                        status: engineGateStatusFor(opt),
+                      })
+                    }
+                  >
+                    {gateOptionLabel(opt)}
+                  </Button>
+                ))
+              ) : (
+                <Button
+                  disabled={readOnly}
+                  size="sm"
+                  onClick={() => onAnswer(gate, { answer: { approved: true }, status: 'approved' })}
+                >
+                  Approve
+                </Button>
+              )}
+            </div>
+          </CardContent>
+        </Card>
+      </div>
     );
   }
 
@@ -409,24 +425,31 @@ export function GateCard({
         }
       >
         <div className="space-y-3 rounded-md border bg-background/60 p-3">
-          <div className="space-y-2">
-            <Label
-              htmlFor={`gate-note-${gate.humanTaskId}`}
-              className="text-sm font-normal text-foreground"
-            >
-              Add a note to the agent (optional)
-            </Label>
+          <Disclosure
+            variant="inline"
+            className="block [&>[data-slot=disclosure-header]]:px-1"
+            contentClassName="space-y-3 px-1 pb-1"
+            title={
+              <span className="flex items-center gap-2 text-sm font-medium text-foreground">
+                <span className="inline-flex size-5 shrink-0 items-center justify-center rounded bg-primary/10 text-primary">
+                  <FilePenLine aria-hidden="true" className="size-3.5" />
+                </span>
+                Add a note to the agent (optional)
+              </span>
+            }
+          >
             <Textarea
               id={`gate-note-${gate.humanTaskId}`}
+              aria-label="Add a note to the agent (optional)"
               disabled={readOnly}
               value={steering}
               onChange={(e) => setSteering(e.target.value)}
               placeholder="Redirect the agent if it is heading the wrong way — e.g. 'Stop building the REST layer; integrate with the existing event bus instead.' Sent with your answer and overrides the agent's current plan."
               rows={4}
-              className="text-sm"
+              className="bg-background text-sm"
             />
-          </div>
-          {supportsAttachments && <GateAttachments upload={upload} disabled={readOnly} />}
+            {supportsAttachments && <GateAttachments upload={upload} disabled={readOnly} />}
+          </Disclosure>
         </div>
       </QuestionEditor>
     </div>

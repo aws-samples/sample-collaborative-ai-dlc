@@ -2219,9 +2219,9 @@ describe('IntentView — WP7 construction UI', () => {
     const questions = await screen.findByRole('region', { name: 'Pending questions' });
     expect(within(questions).getByText(/Lane failure in section 1/)).toBeInTheDocument();
     expect(screen.getByText('unit billing')).toBeInTheDocument();
-    const retry = screen.getByRole('button', { name: 'retry' });
-    expect(screen.getByRole('button', { name: 'skip' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'abort' })).toBeInTheDocument();
+    const retry = screen.getByRole('button', { name: 'Retry' });
+    expect(screen.getByRole('button', { name: 'Skip' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Abort' })).toBeInTheDocument();
     // Clicking an option submits the { decision } shape the orchestrator parses.
     await userEvent.click(retry);
     expect(answerGate).toHaveBeenCalledWith(
@@ -2285,9 +2285,9 @@ describe('IntentView — WP7 construction UI', () => {
       'https://bitbucket.org/acme/repo/src/aidlc/i1--s1-unit-auth',
     );
     expect(branchLink).toHaveAttribute('target', '_blank');
-    const feedback = await screen.findByPlaceholderText(/What should change/);
+    const feedback = await screen.findByPlaceholderText(/Describe what should change/);
     await userEvent.type(feedback, 'wire real auth');
-    await userEvent.click(screen.getByRole('button', { name: 'request-changes' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Request changes' }));
     expect(answerGate).toHaveBeenCalledWith(
       'p1',
       'i1',
@@ -2412,6 +2412,55 @@ describe('IntentView — pending questions tabs', () => {
     get.mockResolvedValue(makeGates(1));
     renderAt();
     expect(await screen.findByTestId('question-editor')).toBeInTheDocument();
+  });
+
+  it('labels tabs by unit and follows the selected stage in the permission row', async () => {
+    getResponsibilities.mockResolvedValue({
+      unattributedAccess: { decide: true, edit: true },
+      stages: [],
+    });
+    const detail = makeGates(2);
+    get.mockResolvedValue({
+      ...detail,
+      stages: [
+        {
+          stageInstanceId: 'si-1',
+          stageId: 'functional-design',
+          unitSlug: 'bookstore-ui',
+          state: 'WAITING_FOR_HUMAN',
+          phase: 'construction',
+        },
+        {
+          stageInstanceId: 'si-2',
+          stageId: 'infrastructure-design',
+          unitSlug: 'bookstore-api',
+          state: 'WAITING_FOR_HUMAN',
+          phase: 'construction',
+        },
+      ],
+      gates: detail.gates.map((g, index) => ({
+        ...g,
+        unitSlug: index === 0 ? 'bookstore-ui' : 'bookstore-api',
+      })),
+    });
+    renderAt();
+    const uiTab = await screen.findByRole('tab', { name: 'bookstore-ui' });
+    const apiTab = screen.getByRole('tab', { name: 'bookstore-api' });
+    expect(uiTab).toHaveAttribute('title', 'Functional Design');
+    expect(apiTab).toHaveAttribute('title', 'Infrastructure Design');
+    expect(screen.getAllByRole('tablist', { name: 'Pending questions' })).toHaveLength(1);
+    let notice = within(screen.getByTestId('gate-panel-h1')).getByText(
+      'You can edit and submit answers.',
+    ).parentElement;
+    expect(notice).toHaveTextContent('Functional Design·You can edit and submit answers.');
+
+    await userEvent.click(apiTab);
+    notice = within(screen.getByTestId('gate-panel-h2')).getByText(
+      'You can edit and submit answers.',
+    ).parentElement;
+    expect(notice).toHaveTextContent('Infrastructure Design·You can edit and submit answers.');
+    expect(screen.queryByTestId('gate-panel-h1')).not.toBeInTheDocument();
+    expect(apiTab).toHaveAttribute('aria-selected', 'true');
   });
 });
 

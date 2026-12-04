@@ -266,6 +266,116 @@ describe('ProvenanceTree — document ordering', () => {
   });
 });
 
+describe('ProvenanceTree — grouping and ordering edge cases', () => {
+  it.each(['oldest-first', 'newest-first'] as const)(
+    'keeps Other last and unit ties deterministic with %s ordering',
+    (documentOrder) => {
+      const artifacts = [
+        doc({ id: 'unknown', title: 'Unknown document', createdByStageInstanceId: null }),
+        doc({ id: 'b', title: 'Backend document', createdByStageInstanceId: 'si-b' }),
+        doc({ id: 'a', title: 'API document', createdByStageInstanceId: 'si-a' }),
+        doc({ id: 'common', title: 'Common document', createdByStageInstanceId: 'si-common' }),
+        doc({ id: 'lost', title: 'Missing stage document', createdByStageInstanceId: 'gone' }),
+      ];
+      renderTree({
+        documentOrder,
+        detail: {
+          artifacts: documentOrder === 'newest-first' ? artifacts.toReversed() : artifacts,
+        } as IntentDetail,
+        stageRows: [
+          row({ stageInstanceId: 'si-b', phase: '02', unitSlug: 'backend' }),
+          row({ stageInstanceId: 'si-a', phase: '02', unitSlug: 'api' }),
+          row({ stageInstanceId: 'si-common', phase: '02' }),
+          row({ stageInstanceId: null, phase: '03' }),
+        ],
+      });
+
+      const ids = screen.getAllByRole('treeitem').map((element) => element.id);
+      expect(ids.filter((id) => id.startsWith('provenance-phase-'))).toEqual([
+        'provenance-phase-02',
+        'provenance-phase-__other__',
+      ]);
+      const lanes = ['__common__', 'api', 'backend'];
+      if (documentOrder === 'newest-first') lanes.reverse();
+      expect(ids.filter((id) => id.startsWith('provenance-stage-02/'))).toEqual(
+        lanes.map((lane) => `provenance-stage-02/design/${lane}`),
+      );
+      const general = screen.getByRole('button', { name: /^General/ });
+      if (general.getAttribute('aria-expanded') !== 'true') fireEvent.click(general);
+      expect(screen.getByText('Unknown document')).toBeInTheDocument();
+      expect(screen.getByText('Missing stage document')).toBeInTheDocument();
+    },
+  );
+
+  it('keeps an unnamed workflow phase separate from unassigned documents', () => {
+    renderTree({
+      detail: {
+        artifacts: [
+          doc({ id: 'known', title: 'Known stage document' }),
+          doc({ id: 'unknown', title: 'Unassigned document', createdByStageInstanceId: null }),
+        ],
+      } as IntentDetail,
+      stageRows: [row()],
+      phaseNameOf: () => '',
+    });
+    const phaseIds = screen
+      .getAllByRole('treeitem')
+      .map((element) => element.id)
+      .filter((id) => id.startsWith('provenance-phase-'));
+    expect(phaseIds).toEqual(['provenance-phase-01', 'provenance-phase-__other__']);
+    expect(screen.getAllByRole('button', { name: /^Other/ })).toHaveLength(2);
+  });
+
+  it('keeps the same unit in different sections separate', () => {
+    renderTree({
+      detail: {
+        artifacts: [
+          doc({ id: 's1', title: 'First section', createdByStageInstanceId: 'si-1' }),
+          doc({ id: 's2', title: 'Second section', createdByStageInstanceId: 'si-2' }),
+        ],
+      } as IntentDetail,
+      stageRows: [
+        row({ stageInstanceId: 'si-1', phase: '02', unitSlug: 'api', sectionIndex: 1 }),
+        row({ stageInstanceId: 'si-2', phase: '02', unitSlug: 'api', sectionIndex: 2 }),
+      ],
+    });
+
+    for (const [section, title] of [
+      [1, 'First section'],
+      [2, 'Second section'],
+    ] as const) {
+      const stage = document.getElementById(`provenance-stage-02/design/s${section}:api`)!;
+      const button = stage.querySelector('button')!;
+      if (button.getAttribute('aria-expanded') !== 'true') fireEvent.click(button);
+      expect(stage).toHaveTextContent(title);
+      expect(stage.querySelectorAll('[id^="artifact-"]')).toHaveLength(1);
+    }
+  });
+
+  it('opens the newest stage even when its first document has no timestamp', () => {
+    renderTree({
+      detail: {
+        artifacts: [
+          doc({ id: 'undated', title: 'Undated document', createdAt: null }),
+          doc({ id: 'newest', title: 'Newest document', createdAt: '2026-02-01T00:00:00Z' }),
+          doc({ id: 'older', title: 'Older document', createdAt: '2026-01-01T00:00:00Z' }),
+          doc({ id: 'invalid', title: 'Invalid date', createdAt: 'unknown' }),
+          doc({
+            id: 'other-stage',
+            title: 'Other stage document',
+            createdByStageInstanceId: 'si-b',
+            createdAt: '2026-01-15T00:00:00Z',
+          }),
+        ],
+      } as IntentDetail,
+      stageRows: [row(), row({ stageId: 'build', stageInstanceId: 'si-b', order: 2 })],
+    });
+    expect(screen.getByText('Newest document')).toBeInTheDocument();
+    expect(screen.getByText('Undated document')).toBeInTheDocument();
+    expect(screen.queryByText('Other stage document')).not.toBeInTheDocument();
+  });
+});
+
 describe('ProvenanceTree — item type legend', () => {
   it('lists each present derived-item type once, and hides with a single type', () => {
     const stageRows = [row({ stageId: 'design', stageInstanceId: 'si-a', phase: '01', order: 1 })];

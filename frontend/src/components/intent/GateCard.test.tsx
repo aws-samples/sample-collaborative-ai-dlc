@@ -64,7 +64,7 @@ beforeEach(() => {
   state.upload.busy = false;
 });
 
-const renderGate = (kind: IntentGate['kind']) => {
+const renderGate = (kind: IntentGate['kind'], overrides: Partial<IntentGate> = {}) => {
   const onAnswer = vi.fn(async (_gate: IntentGate, _answer: GateAnswer) => {});
   const gate = {
     humanTaskId: 'h1',
@@ -77,6 +77,7 @@ const renderGate = (kind: IntentGate['kind']) => {
             { text: 'Which design?', type: 'single', options: [{ label: 'Use the design' }] },
           ])
         : null,
+    ...overrides,
   } as IntentGate;
   render(
     <MemoryRouter>
@@ -95,16 +96,61 @@ it.each(['question', 'approval', 'review-verdict'] as const)(
     expect(screen.queryByRole('button', { name: 'Attach files' })).not.toBeInTheDocument();
     expect(useUploads).toHaveBeenCalledWith('p1', 'i1', 'h1', false, 0);
     await userEvent.click(
-      screen.getByRole('button', { name: kind === 'question' ? 'Submit answer' : 'approve' }),
+      screen.getByRole('button', { name: kind === 'question' ? 'Submit answer' : 'Approve' }),
     );
     expect(onAnswer).toHaveBeenCalledOnce();
     expect(onAnswer.mock.calls[0][1]).not.toHaveProperty('attachmentIds');
   },
 );
 
-it('shows the shared attachment picker when this execution supports it', () => {
+it.each(['approval', 'review-verdict'] as const)(
+  'formats %s action labels while submitting the original option values',
+  async (kind) => {
+    const options = [
+      ['approve', 'Approve'],
+      ['request-changes', 'Request changes'],
+      ['retry_stage', 'Retry stage'],
+    ];
+    const onAnswer = renderGate(kind, { options: options.map(([value]) => value) });
+    for (const [value, label] of options) {
+      await userEvent.click(screen.getByRole('button', { name: label }));
+      expect(onAnswer).toHaveBeenLastCalledWith(
+        expect.objectContaining({ kind }),
+        expect.objectContaining({
+          answer: kind === 'approval' ? { decision: value } : value,
+        }),
+      );
+    }
+  },
+);
+
+it('uses readable action names in the approval prompt without changing unit identifiers', () => {
+  renderGate('approval', {
+    prompt: 'Review [bookstore-api, bookstore-ui]. Choose approve or request-changes.',
+    options: ['approve', 'request-changes'],
+  });
+  expect(
+    screen.getByText('Review [bookstore-api, bookstore-ui]. Choose Approve or Request changes.'),
+  ).toBeVisible();
+  expect(
+    screen.getByRole('textbox', { name: 'Feedback for requested changes (optional)' }),
+  ).toHaveAttribute(
+    'placeholder',
+    'Describe what should change. Sent when you choose “Request changes” so the agent can revise the work.',
+  );
+});
+
+it('shows the supported shared attachment picker only while the note is expanded', async () => {
   renderGate('question');
+  expect(screen.queryByRole('button', { name: 'Attach files' })).not.toBeInTheDocument();
+  const toggle = screen.getByRole('button', { name: 'Add a note to the agent (optional)' });
+  await userEvent.click(toggle);
   expect(screen.getByRole('button', { name: 'Attach files' })).toBeEnabled();
+  expect(screen.getByText('Uploaded by Ada')).toBeInTheDocument();
+  await userEvent.click(toggle);
+  expect(screen.queryByRole('button', { name: 'Attach files' })).not.toBeInTheDocument();
+  expect(screen.queryByText('Uploaded by Ada')).not.toBeInTheDocument();
+  await userEvent.click(toggle);
   expect(screen.getByText('Uploaded by Ada')).toBeInTheDocument();
   expect(useUploads).toHaveBeenCalledWith('p1', 'i1', 'h1', true, 0);
 });
@@ -112,6 +158,12 @@ it('shows the shared attachment picker when this execution supports it', () => {
 it('keeps the optional note and attachments inside the question block before submission', async () => {
   const onAnswer = renderGate('question');
   const title = screen.getByText('Which design?');
+  const toggle = screen.getByRole('button', { name: 'Add a note to the agent (optional)' });
+  expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  expect(
+    screen.queryByRole('textbox', { name: 'Add a note to the agent (optional)' }),
+  ).not.toBeInTheDocument();
+  await userEvent.click(toggle);
   const note = screen.getByRole('textbox', { name: 'Add a note to the agent (optional)' });
   const attach = screen.getByRole('button', { name: 'Attach files' });
   const submit = screen.getByRole('button', { name: 'Submit answer' });
@@ -127,6 +179,12 @@ it('keeps the optional note and attachments inside the question block before sub
     "Redirect the agent if it is heading the wrong way — e.g. 'Stop building the REST layer; integrate with the existing event bus instead.' Sent with your answer and overrides the agent's current plan.",
   );
   await userEvent.type(note, '  Keep the existing event bus.  ');
+  await userEvent.click(toggle);
+  await userEvent.click(toggle);
+  expect(screen.getByRole('textbox', { name: 'Add a note to the agent (optional)' })).toHaveValue(
+    '  Keep the existing event bus.  ',
+  );
+  await userEvent.click(toggle);
   await userEvent.click(submit);
   expect(onAnswer).toHaveBeenCalledWith(
     expect.objectContaining({ humanTaskId: 'h1' }),
@@ -141,7 +199,7 @@ it('keeps the optional note and attachments inside the question block before sub
 it('blocks supported gate decisions while files are processing', () => {
   state.upload.busy = true;
   renderGate('approval');
-  expect(screen.getByRole('button', { name: 'approve' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled();
 });
 
 it('sends no steering when the optional note is empty', async () => {
@@ -150,12 +208,13 @@ it('sends no steering when the optional note is empty', async () => {
   expect(onAnswer.mock.calls[0][1]).not.toHaveProperty('steering');
 });
 
-it('keeps stage permissions: a contributor can edit answers but cannot submit or steer', () => {
+it('keeps stage permissions: a contributor can edit answers but cannot submit or steer', async () => {
   state.access.decide = false;
   renderGate('question');
   expect(screen.getByText('You can edit answers.')).toBeVisible();
   expect(screen.getByRole('radio', { name: 'Use the design' })).toBeEnabled();
   expect(screen.getByRole('button', { name: 'Submit answer' })).toBeDisabled();
+  await userEvent.click(screen.getByRole('button', { name: 'Add a note to the agent (optional)' }));
   expect(
     screen.getByRole('textbox', { name: 'Add a note to the agent (optional)' }),
   ).toBeDisabled();

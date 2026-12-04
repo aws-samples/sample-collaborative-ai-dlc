@@ -1,3 +1,8 @@
+import {
+  parseStructuredBlock,
+  type StructuredItem,
+  type StructuredValue,
+} from './structuredArtifactBlock';
 import { Fragment, useEffect, useId, useMemo, useState } from 'react';
 import { History, LoaderCircle } from 'lucide-react';
 import { useIntent } from '@/contexts/IntentContext';
@@ -279,9 +284,6 @@ type Segment =
   | { kind: 'markdown'; text: string }
   | { kind: 'block'; key: string; items: StructuredItem[] };
 
-type StructuredValue = string | string[] | Record<string, string>;
-type StructuredItem = Record<string, StructuredValue>;
-
 const FENCE_RE = /^```[ \t]*(\w+)?[ \t]*\r?\n([\s\S]*?)\r?\n```[ \t]*$/gm;
 const WIKI_LINK_RE = /\[\[([^\]\r\n]+)\]\]/g;
 
@@ -329,117 +331,6 @@ function splitStructuredBlocks(markdown: string): Segment[] {
   if (segments.length === 0) return [{ kind: 'markdown', text: markdown }];
   if (last < markdown.length) segments.push({ kind: 'markdown', text: markdown.slice(last) });
   return segments;
-}
-
-const KV_RE = /^([A-Za-z_][\w-]*):(?:\s+(.*))?$/;
-
-function unquote(raw: string): string {
-  const value = raw.trim();
-  if (value.length >= 2) {
-    const first = value[0];
-    const lastChar = value[value.length - 1];
-    if ((first === "'" && lastChar === "'") || (first === '"' && lastChar === '"')) {
-      return value.slice(1, -1).replace(first === "'" ? /''/g : /\\"/g, first);
-    }
-  }
-  return value;
-}
-
-function parseScalar(raw: string): StructuredValue | null {
-  const value = raw.trim();
-  if (value === '') return '';
-  if (value.startsWith('[') && value.endsWith(']')) {
-    return value
-      .slice(1, -1)
-      .split(',')
-      .map((part) => unquote(part))
-      .filter(Boolean)
-      .join(', ');
-  }
-  if (value === '|' || value === '>' || value.startsWith('{')) return null;
-  return unquote(value);
-}
-
-/**
- * Parses the subset of YAML the structure contracts emit: one top-level key
- * holding a list of flat mappings (scalars, inline lists, nested string lists
- * or one-level mappings). Anything else returns null so the raw block stays.
- */
-function parseStructuredBlock(source: string): { key: string; items: StructuredItem[] } | null {
-  const lines = source
-    .replace(/\r/g, '')
-    .split('\n')
-    .filter((line) => line.trim() !== '' && !line.trim().startsWith('#'));
-  const head = lines[0] ? KV_RE.exec(lines[0].trim()) : null;
-  if (!head || head[2] !== undefined || lines[0].search(/\S/) !== 0) return null;
-  const key = head[1];
-  const items: StructuredItem[] = [];
-  let item: StructuredItem | null = null;
-  let itemIndent = -1;
-  let fieldIndent = -1;
-  let pendingField: string | null = null;
-
-  const setField = (target: StructuredItem, k: string, raw: string): boolean => {
-    const value = parseScalar(raw ?? '');
-    if (value === null) return false;
-    target[k] = value;
-    pendingField = value === '' ? k : null;
-    return true;
-  };
-
-  for (const line of lines.slice(1)) {
-    const indent = line.search(/\S/);
-    const text = line.trim();
-    const isListEntry = text === '-' || text.startsWith('- ');
-    if (isListEntry && (itemIndent === -1 || indent === itemIndent)) {
-      itemIndent = indent;
-      item = {};
-      items.push(item);
-      pendingField = null;
-      fieldIndent = -1;
-      const rest = text.slice(1).trim();
-      if (rest) {
-        const kv = KV_RE.exec(rest);
-        if (!kv || !setField(item, kv[1], kv[2] ?? '')) return null;
-        fieldIndent = indent + 2;
-      }
-      continue;
-    }
-    if (!item) return null;
-    if (isListEntry) {
-      if (!pendingField || indent <= fieldIndent) return null;
-      const current = item[pendingField];
-      const value = unquote(text.slice(1).trim());
-      if (Array.isArray(current)) current.push(value);
-      else if (current === '') item[pendingField] = [value];
-      else return null;
-      continue;
-    }
-    const kv = KV_RE.exec(text);
-    if (!kv) return null;
-    if (fieldIndent === -1 && indent > itemIndent) fieldIndent = indent;
-    if (indent === fieldIndent) {
-      if (!setField(item, kv[1], kv[2] ?? '')) return null;
-      continue;
-    }
-    if (pendingField && indent > fieldIndent) {
-      const current = item[pendingField];
-      const nested =
-        typeof current === 'object' && !Array.isArray(current)
-          ? current
-          : current === ''
-            ? {}
-            : null;
-      if (!nested) return null;
-      const value = parseScalar(kv[2] ?? '');
-      if (typeof value !== 'string') return null;
-      nested[kv[1]] = value;
-      item[pendingField] = nested;
-      continue;
-    }
-    return null;
-  }
-  return items.length > 0 ? { key, items } : null;
 }
 
 const TITLE_FIELDS = ['title', 'name', 'label', 'summary'];

@@ -756,15 +756,13 @@ export default function IntentView() {
                 activeGateId={focusedGateId ?? requestedGateId ?? intent.pendingHumanTaskId}
                 onSelectGate={setFocusedGateId}
                 revealValidationSignal={revealValidationSignal}
-                gateContext={(gate) => {
+                gateStageName={(gate) => {
                   // stageNameOf falls back to the raw instance id when the stage
-                  // row is unknown — no prefix beats an opaque id on the tab.
+                  // row is unknown — keep opaque ids out of the tab and tooltip.
                   const resolved = gate.stageInstanceId ? stageNameOf(gate.stageInstanceId) : null;
-                  const stagePart =
-                    resolved && resolved !== gate.stageInstanceId
-                      ? humanizeStageId(resolved)
-                      : null;
-                  return [stagePart, gate.unitSlug ?? null].filter(Boolean).join(' · ') || null;
+                  return resolved && resolved !== gate.stageInstanceId
+                    ? humanizeStageId(resolved)
+                    : null;
                 }}
                 renderGateCard={(gate) => (
                   <GateCard

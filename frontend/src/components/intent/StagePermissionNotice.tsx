@@ -12,15 +12,23 @@ export function StagePermissionNotice({
   stage,
   review = false,
   access,
+  stageLabel,
 }: {
   stage?: GateResponsibility;
   access?: GateResponsibility['access'];
   review?: boolean;
+  stageLabel?: string | null;
 }) {
   const { projectId, intentId, enforceStageRoles } = useIntent();
   const noun = review ? 'feedback' : 'answers';
   return (
     <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+      {stageLabel && (
+        <>
+          <span className="font-medium text-foreground">{stageLabel}</span>
+          <span aria-hidden="true">·</span>
+        </>
+      )}
       <span>
         {!access
           ? 'Stage permissions unavailable.'

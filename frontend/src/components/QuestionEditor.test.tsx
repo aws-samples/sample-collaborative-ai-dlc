@@ -124,10 +124,10 @@ describe('QuestionEditor', () => {
       hasAttachments: true,
     };
     const { rerender } = render(<QuestionEditor {...props} attachmentsBusy />);
-    expect(screen.getByRole('button', { name: 'Submit Answer' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Submit answer' })).toBeDisabled();
     rerender(<QuestionEditor {...props} attachmentsBusy={false} />);
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Submit Answer' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Submit answer' }));
     });
     expect(onAnswer).toHaveBeenCalledTimes(1);
   });
@@ -218,11 +218,13 @@ describe('QuestionEditor', () => {
     const { rerender } = render(
       <QuestionEditor {...props} hasQuestionAttachments={(index) => index === 0} />,
     );
-    expect(screen.getByRole('button', { name: 'Submit All Answers' })).toBeDisabled();
+    expect(screen.getByText('1 of 2 answered')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Submit all answers' })).toBeDisabled();
     rerender(<QuestionEditor {...props} hasQuestionAttachments={() => true} attachmentsBusy />);
-    expect(screen.getByRole('button', { name: 'Submit All Answers' })).toBeDisabled();
+    expect(screen.getByText('2 of 2 answered')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Submit all answers' })).toBeDisabled();
     rerender(<QuestionEditor {...props} hasQuestionAttachments={() => true} />);
-    await userEvent.click(screen.getByRole('button', { name: 'Submit All Answers' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Submit all answers' }));
     expect(onAnswer).toHaveBeenCalledWith(answer.snapshot);
   });
 
@@ -533,23 +535,6 @@ describe('QuestionEditor progress and submit', () => {
 
     expect(screen.getByText('3 of 3 answered')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Submit all answers' })).toBeEnabled();
-  });
-
-  it('renders the extra slot inside the card above the submit bar', () => {
-    render(
-      <QuestionEditor
-        question={question}
-        scope={{ kind: 'intent', id: 'i', projectId: 'p' }}
-        userName="u"
-        onAnswer={vi.fn()}
-        extra={<div data-testid="note-field" />}
-      />,
-    );
-
-    const note = screen.getByTestId('note-field');
-    const submit = screen.getByRole('button', { name: 'Submit answer' });
-    expect(note.compareDocumentPosition(submit) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(note.closest('[data-slot="question-editor"]')).toContainElement(submit);
   });
 
   it('paints the sticky submit bar opaque, flush with the page scroller, as the last child', () => {

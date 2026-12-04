@@ -244,6 +244,36 @@ describe('ArtifactHistoryDrawer', () => {
     expect(screen.getByText('Context')).toBeInTheDocument();
   });
 
+  it('keeps unsupported YAML visible alongside parsed blocks and prose', async () => {
+    const user = userEvent.setup();
+    const raw = 'decisions:\n  - title: Original\n    context: |\n      Keep this complete.';
+    const content = [
+      'Before the blocks.',
+      '```yaml',
+      raw,
+      '```',
+      '```yml',
+      'decisions:',
+      '  - title: Supported decision',
+      '    ownership:',
+      '      team: Platform',
+      '      contact: Ada',
+      '```',
+      'After the blocks.',
+    ].join('\n');
+    render(<ArtifactHistoryDrawer artifact={{ ...artifact, content }} />);
+
+    await user.click(screen.getByRole('button', { name: 'History for Application design' }));
+    expect(await screen.findByText('Before the blocks.')).toBeInTheDocument();
+    expect(screen.getByText('After the blocks.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Supported decision' })).toBeInTheDocument();
+    expect(screen.getByText('Platform')).toBeInTheDocument();
+    expect(screen.getByText('Ada')).toBeInTheDocument();
+    expect(
+      [...document.querySelectorAll('pre')].some((element) => element.textContent?.includes(raw)),
+    ).toBe(true);
+  });
+
   it('shows the current body as loading until it arrives', async () => {
     const user = userEvent.setup();
     render(<ArtifactHistoryDrawer artifact={{ ...artifact, content: undefined }} />);

@@ -62,20 +62,39 @@ describe('gateTabLabel', () => {
   });
 });
 
-describe('PendingQuestionsTabs — gateContext prefix', () => {
-  it('renders the context prefix on tabs and overflow items', async () => {
-    renderTabs(makeGates(7), {
-      gateContext: (g: IntentGate) => `Stage ${g.humanTaskId.slice(1)}`,
-    });
-    const firstTab = screen.getByRole('tab', { name: /Question 1\?/ });
-    expect(within(firstTab).getByText('Stage 1')).toBeInTheDocument();
+describe('PendingQuestionsTabs — unit labels and stage tooltips', () => {
+  it('shows unit names on tabs and overflow items, with the stage on hover', async () => {
+    renderTabs(
+      makeGates(7).map((g, index) => ({ ...g, unitSlug: `unit-${index + 1}` })),
+      {
+        gateStageName: (g: IntentGate) => `Stage ${g.humanTaskId.slice(1)}`,
+      },
+    );
+    const firstTab = screen.getByRole('tab', { name: 'unit-1' });
+    expect(firstTab).toHaveAttribute('title', 'Stage 1');
+    expect(within(firstTab).queryByText('Stage 1')).not.toBeInTheDocument();
+    expect(firstTab).not.toHaveTextContent('Question 1?');
     await userEvent.click(screen.getByLabelText(/more questions/));
-    expect(await screen.findByText('Stage 7')).toBeInTheDocument();
+    const lastItem = await screen.findByRole('menuitem', { name: 'unit-7' });
+    expect(lastItem).toHaveAttribute('title', 'Stage 7');
+    await userEvent.click(lastItem);
+    expect(screen.getByRole('tab', { name: 'unit-7' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByTestId('gate-panel-h7')).toBeInTheDocument();
   });
 
-  it('omits the prefix when gateContext returns null', () => {
-    renderTabs(makeGates(3), { gateContext: () => null });
-    expect(screen.getByRole('tab', { name: 'Question 1?' })).toBeInTheDocument();
+  it('uses the stage name for gates outside unit lanes', () => {
+    renderTabs(makeGates(2), {
+      gateStageName: (g: IntentGate) => `Stage ${g.humanTaskId.slice(1)}`,
+    });
+    expect(screen.getByRole('tab', { name: 'Stage 1' })).toHaveAttribute('title', 'Stage 1');
+  });
+
+  it('keeps a unit label without substituting the first question for an unknown stage tooltip', () => {
+    renderTabs([gate({ unitSlug: 'bookstore-api' }), gate({ humanTaskId: 'h2' })], {
+      gateStageName: () => null,
+    });
+    expect(screen.getByRole('tab', { name: 'bookstore-api' })).not.toHaveAttribute('title');
+    expect(screen.getByRole('tab', { name: 'Question 1?' })).not.toHaveAttribute('title');
   });
 });
 
@@ -140,8 +159,7 @@ describe('PendingQuestionsTabs — header label', () => {
 });
 
 describe('PendingQuestionsTabs — heading', () => {
-  // The heading carries no number; the tabs and each card's "Q1 / 2" do.
-  it('names the section without counting questions or gates', () => {
+  it('totals individual questions across units without counting approval gates', () => {
     renderTabs([
       gate({
         humanTaskId: 'h1',
@@ -151,8 +169,23 @@ describe('PendingQuestionsTabs — heading', () => {
         ]),
       }),
       gate({ humanTaskId: 'h2', kind: 'approval', questions: null, prompt: 'Approve the plan' }),
+      gate({ humanTaskId: 'h3', questions: JSON.stringify([{ text: 'C?' }, { text: 'D?' }]) }),
     ]);
-    expect(screen.getByRole('heading', { name: 'Questions for you' })).toBeInTheDocument();
-    expect(screen.getAllByRole('tab')).toHaveLength(2);
+    const heading = screen.getByRole('heading', { name: 'Questions for you' });
+    expect(within(heading).getByText('4')).toBeVisible();
+    expect(heading).toHaveAccessibleDescription('4 questions');
+    expect(screen.getAllByRole('tab')).toHaveLength(3);
+  });
+
+  it('counts all questions when a single set is displayed without tabs', () => {
+    renderTabs([
+      gate({
+        questions: JSON.stringify([{ text: 'A?' }, { text: 'B?' }, { text: 'C?' }]),
+      }),
+    ]);
+    const heading = screen.getByRole('heading', { name: 'Questions for you' });
+    expect(within(heading).getByText('3')).toBeVisible();
+    expect(heading).toHaveAccessibleDescription('3 questions');
+    expect(screen.queryByRole('tablist')).not.toBeInTheDocument();
   });
 });

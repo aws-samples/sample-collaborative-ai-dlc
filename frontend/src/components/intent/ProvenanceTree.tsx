@@ -377,7 +377,6 @@ function TreeBranch({
   onToggle,
   children,
   id,
-  compact,
   unitSlug,
 }: {
   icon: React.ReactNode;
@@ -388,17 +387,13 @@ function TreeBranch({
   onToggle: () => void;
   children: React.ReactNode;
   id?: string;
-  compact?: boolean;
   unitSlug?: string | null;
 }) {
   return (
     <div id={id} role="treeitem" aria-expanded={expanded}>
       <button
         type="button"
-        className={cn(
-          'flex w-full items-center gap-1.5 rounded-md px-2 text-left transition-colors hover:bg-muted/50',
-          compact ? 'py-1' : 'py-1.5',
-        )}
+        className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-muted/50"
         onClick={onToggle}
         aria-expanded={expanded}
       >
@@ -408,7 +403,7 @@ function TreeBranch({
           <ChevronRight className="h-3 w-3 shrink-0 text-muted-foreground" />
         )}
         {icon}
-        <span className={cn('text-sm font-medium', compact && 'text-xs')}>{label}</span>
+        <span className="text-sm font-medium">{label}</span>
         {unitSlug && (
           <Badge variant="outline" size="sm" className="font-normal text-muted-foreground">
             {humanizeSlug(unitSlug)}
@@ -470,13 +465,12 @@ function StageBranch({
 
   return (
     <TreeBranch
-      icon={<Layers className="h-3 w-3 text-muted-foreground" />}
+      icon={<Layers className="h-3.5 w-3.5 text-muted-foreground" />}
       label={stage.stageLabel}
       folded={plural(stage.documents.length, 'document')}
       expanded={open}
       onToggle={() => onOpenChange(!open)}
       id={`provenance-stage-${stage.key}`}
-      compact
       unitSlug={stage.unitSlug}
     >
       <div className="space-y-0.5 pl-5">
@@ -642,6 +636,24 @@ const isCodeGenerationPlan = (artifact: IntentArtifact) =>
 const isCodeSummary = (artifact: IntentArtifact) =>
   artifactIdentity(artifact).includes('code-summary');
 
+function createStageNode(
+  key: string,
+  provenance: DocProvenance,
+  row: IntentStageRow | undefined,
+): StageNode {
+  return {
+    key,
+    stageId: provenance.stageId ?? '__none__',
+    stageLabel: provenance.stageId ? displayStageName(provenance.stageId) : 'General',
+    unitSlug: provenance.unitSlug,
+    sectionIndex: provenance.sectionIndex,
+    documents: [],
+    order: provenance.stageOrder,
+    active: row ? ACTIVE_STAGE_STATES.has(row.state) : false,
+    latestCreatedAt: null,
+  };
+}
+
 function buildPhaseTree(
   documents: IntentArtifact[],
   getProvenance: (a: IntentArtifact) => DocProvenance,
@@ -669,17 +681,7 @@ function buildPhaseTree(
       const row = doc.createdByStageInstanceId
         ? rowByInstance.get(doc.createdByStageInstanceId)
         : undefined;
-      stageNode = {
-        key: stageKey,
-        stageId: prov.stageId ?? '__none__',
-        stageLabel: prov.stageId ? displayStageName(prov.stageId) : 'General',
-        unitSlug: prov.unitSlug,
-        sectionIndex: prov.sectionIndex,
-        documents: [],
-        order: prov.stageOrder,
-        active: row ? ACTIVE_STAGE_STATES.has(row.state) : false,
-        latestCreatedAt: null,
-      };
+      stageNode = createStageNode(stageKey, prov, row);
       stageNodeMap.set(stageKey, stageNode);
       phases.get(phasePath)!.stages.push(stageNode);
     }
@@ -693,7 +695,14 @@ function buildPhaseTree(
     }
   }
 
-  for (const phase of phases.values()) {
+  return sortPhaseTree([...phases.values()], documentOrder);
+}
+
+function sortPhaseTree(
+  phases: PhaseNode[],
+  documentOrder: 'oldest-first' | 'newest-first',
+): PhaseNode[] {
+  for (const phase of phases) {
     phase.stages.sort((a, b) => {
       const stageOrder =
         a.order !== b.order
@@ -713,7 +722,7 @@ function buildPhaseTree(
   // Sort phases in workflow (AIDLC) order — earliest path first, __other__
   // always last. Codepoint comparison (not localeCompare) so '01' vs '10'
   // ordering never depends on the browser locale's collation rules.
-  return [...phases.values()].toSorted((a, b) => {
+  return phases.toSorted((a, b) => {
     if (a.phasePath === '__other__') return 1;
     if (b.phasePath === '__other__') return -1;
     const phaseOrder = codepointCompare(a.phasePath, b.phasePath);
