@@ -9,6 +9,8 @@ const service = vi.hoisted(() => ({
 vi.mock('@/services/projects', () => ({ projectsService: service }));
 
 import { AccessRequestsCard } from './AccessRequestsCard';
+import { queryClient } from '@/lib/queryClient';
+import { qk } from '@/lib/queryKeys';
 
 const onApproved = vi.fn();
 
@@ -34,6 +36,7 @@ beforeEach(() => {
   ]);
   service.decideAccessRequest.mockReset().mockResolvedValue({});
   onApproved.mockReset();
+  queryClient.clear();
 });
 
 describe('AccessRequestsCard', () => {
@@ -86,6 +89,16 @@ describe('AccessRequestsCard', () => {
     service.decideAccessRequest.mockRejectedValueOnce(new Error('Membership changed.'));
     await userEvent.click(screen.getByRole('button', { name: 'Decline other@example.com' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Membership changed.');
+  });
+
+  it('keeps the count on the space page current after a decision', async () => {
+    render(<AccessRequestsCard projectId="p1" onApproved={onApproved} />);
+    await screen.findByText('2 waiting');
+    const cached = () =>
+      queryClient.getQueryData<{ userId: string }[]>(qk.accessRequests('p1'))?.map((r) => r.userId);
+    expect(cached()).toEqual(['u1', 'u2']);
+    await userEvent.click(screen.getByRole('button', { name: 'Decline asker@example.com' }));
+    expect(cached()).toEqual(['u2']);
   });
 
   it('reloads when the member list changes', async () => {

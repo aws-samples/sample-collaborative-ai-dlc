@@ -34,10 +34,16 @@ vi.mock('@/services/intents', () => ({
     cancel: (...a: unknown[]) => cancelIntent(...a),
   },
 }));
-vi.mock('@/services/projects', () => ({ projectsService: {} }));
+const listAccessRequests = vi.fn().mockResolvedValue([]);
+vi.mock('@/services/projects', () => ({
+  projectsService: { listAccessRequests: (...a: unknown[]) => listAccessRequests(...a) },
+}));
 vi.mock('@/services/api', () => ({ api: { get: vi.fn() } }));
 vi.mock('@/App', () => ({ preloadRoute: vi.fn() }));
-const permissions = vi.hoisted(() => ({ readOnly: false }));
+const permissions = vi.hoisted(() => ({
+  readOnly: false,
+  canManage: undefined as boolean | undefined,
+}));
 vi.mock('@/contexts/SpacePermissionsContext', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/contexts/SpacePermissionsContext')>();
   return {
@@ -128,6 +134,8 @@ function setIntents(intents: unknown[] | undefined, extra: Partial<typeof spaceI
 
 beforeEach(() => {
   permissions.readOnly = false;
+  permissions.canManage = undefined;
+  listAccessRequests.mockReset().mockResolvedValue([]);
   useProjectCache.mockReset();
   list.mockReset().mockResolvedValue([]);
   deleteIntent.mockReset().mockResolvedValue(undefined);
@@ -725,5 +733,114 @@ describe('Project page — Intent row actions', () => {
     setIntents([]);
     renderProject();
     expect(screen.queryByRole('region', { name: /Activity/ })).not.toBeInTheDocument();
+  });
+});
+
+describe('Project page — access requests', () => {
+  const request = (userId: string) => ({
+    projectId: 'p1',
+    userId,
+    email: `${userId}@example.com`,
+    createdAt: hoursAgo(1),
+  });
+
+  beforeEach(() => {
+    permissions.canManage = true;
+  });
+
+  it('tells an Owner how many requests wait and links to Members settings', async () => {
+    useProjectCache.mockReturnValue({ project: V2_PROJECT, loading: false });
+    listAccessRequests.mockResolvedValue([request('a'), request('b')]);
+    renderProject();
+    const link = await screen.findByRole('link', { name: '2 access requests waiting' });
+    expect(link).toHaveAttribute('href', '/space/p1/settings?tab=members');
+    expect(listAccessRequests).toHaveBeenCalledWith('p1');
+    await userEvent.click(link);
+    expect(screen.getByTestId('location')).toHaveTextContent('/space/p1/settings?tab=members');
+  });
+
+  it('uses the singular for one request', async () => {
+    useProjectCache.mockReturnValue({ project: V2_PROJECT, loading: false });
+    listAccessRequests.mockResolvedValue([request('a')]);
+    renderProject();
+    expect(
+      await screen.findByRole('link', { name: '1 access request waiting' }),
+    ).toBeInTheDocument();
+  });
+
+  it('shows nothing to an Owner when no request is pending', async () => {
+    useProjectCache.mockReturnValue({ project: V2_PROJECT, loading: false });
+    renderProject();
+    await waitFor(() =>
+      expect(queryClient.getQueryState(qk.accessRequests('p1'))?.status).toBe('success'),
+    );
+    expect(listAccessRequests).toHaveBeenCalledWith('p1');
+    expect(
+      screen.queryByRole('link', { name: /access requests? waiting/ }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('does not ask for the requests on behalf of Members or Viewers', async () => {
+    permissions.canManage = false;
+    useProjectCache.mockReturnValue({
+      project: { ...V2_PROJECT, userRole: 'member' },
+      loading: false,
+    });
+    listAccessRequests.mockResolvedValue([request('a')]);
+    renderProject();
+    expect(await screen.findByRole('link', { name: 'View settings' })).toBeInTheDocument();
+    expect(listAccessRequests).not.toHaveBeenCalled();
+    expect(
+      screen.queryByRole('link', { name: /access requests? waiting/ }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('follows the space permissions over a cached Owner role', async () => {
+    permissions.canManage = false;
+    useProjectCache.mockReturnValue({ project: V2_PROJECT, loading: false });
+    listAccessRequests.mockResolvedValue([request('a')]);
+    renderProject();
+    expect(await screen.findByRole('link', { name: 'View settings' })).toBeInTheDocument();
+    expect(listAccessRequests).not.toHaveBeenCalled();
+  });
+
+  it('keeps the space page when the requests fail to load', async () => {
+    useProjectCache.mockReturnValue({ project: V2_PROJECT, loading: false });
+    listAccessRequests.mockRejectedValue(Object.assign(new Error('boom'), { status: 500 }));
+    renderProject();
+    // Past the one retry, so the page is checked in the failed state.
+    await waitFor(
+      () => expect(queryClient.getQueryState(qk.accessRequests('p1'))?.status).toBe('error'),
+      { timeout: 4000 },
+    );
+    expect(screen.getByRole('heading', { name: 'V2 Project' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Settings' })).toBeInTheDocument();
+    expect(
+      screen.queryByRole('link', { name: /access requests? waiting/ }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('reads the count again when the Owner comes back to the space page', async () => {
+    useProjectCache.mockReturnValue({ project: V2_PROJECT, loading: false });
+    listAccessRequests.mockResolvedValue([request('a'), request('b')]);
+    const first = renderProject();
+    expect(
+      await screen.findByRole('link', { name: '2 access requests waiting' }),
+    ).toBeInTheDocument();
+    first.unmount();
+    listAccessRequests.mockResolvedValue([request('b')]);
+    renderProject();
+    expect(
+      await screen.findByRole('link', { name: '1 access request waiting' }),
+    ).toBeInTheDocument();
+  });
+
+  it('shows the count Settings left in the cache on the first paint', async () => {
+    useProjectCache.mockReturnValue({ project: V2_PROJECT, loading: false });
+    listAccessRequests.mockReturnValue(new Promise(() => {}));
+    // What the Access requests card writes after an Owner declines one of two.
+    queryClient.setQueryData(qk.accessRequests('p1'), [request('b')]);
+    renderProject();
+    expect(screen.getByRole('link', { name: '1 access request waiting' })).toBeInTheDocument();
   });
 });
