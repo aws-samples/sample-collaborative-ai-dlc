@@ -192,3 +192,35 @@ run "control_reads_only_the_core_image_scan" {
     error_message = "The control lambda may read scan findings only from the core image repository."
   }
 }
+
+run "builds_sign_in_once_to_a_shared_registry" {
+  command = plan
+  module {
+    source = "./modules/compute/managed-environments"
+  }
+  assert {
+    condition = alltrue([
+      for p in [aws_codebuild_project.managed_environments, aws_codebuild_project.managed_tools] :
+      length(regexall("docker login", p.source[0].buildspec)) == 1
+    ])
+    error_message = "With the core image in the deployment's registry, builds must sign in once."
+  }
+}
+
+run "builds_sign_in_to_the_core_image_registry" {
+  command = plan
+  module {
+    source = "./modules/compute/managed-environments"
+  }
+  variables {
+    core_image_uri = "210987654321.dkr.ecr.us-east-1.amazonaws.com/shared/agentcore"
+  }
+  assert {
+    condition = alltrue([
+      for p in [aws_codebuild_project.managed_environments, aws_codebuild_project.managed_tools] :
+      strcontains(p.source[0].buildspec, "--password-stdin 210987654321.dkr.ecr.us-east-1.amazonaws.com") &&
+      strcontains(p.source[0].buildspec, "--password-stdin 123456789012.dkr.ecr.us-east-1.amazonaws.com")
+    ])
+    error_message = "Builds must also sign in to the registry holding the core image they build FROM."
+  }
+}
