@@ -850,6 +850,14 @@ const findPullRequest = async (
   const data = await res.json();
   return Array.isArray(data.values) && data.values.length > 0 ? data.values[0] : null;
 };
+// A pull request from a fork targets this repository too; delivery publishes
+// only from this repository.
+const isSameRepositoryPr = (row) => {
+  const source = row.source?.repository?.full_name;
+  const destination = row.destination?.repository?.full_name;
+  return !source || !destination || source.toLowerCase() === destination.toLowerCase();
+};
+
 // Every pull request from `sourceBranch` in any state, across all pages, for
 // final-delivery ownership checks. Strict: a failed, malformed or truncated
 // listing throws instead of reporting none. The description is requested
@@ -864,15 +872,8 @@ const listPullRequests = async (ctx, repoId, { sourceBranch }) => {
     if (!res.ok) throw new ProviderError(res.status, 'Pull-request lookup failed');
     const data = await res.json();
     if (!Array.isArray(data.values)) throw new ProviderError(502, 'Invalid pull-request lookup');
-    // A pull request from a fork targets this repository too; delivery
-    // publishes only from this repository.
-    const fromHere = (row) => {
-      const source = row.source?.repository?.full_name;
-      const destination = row.destination?.repository?.full_name;
-      return !source || !destination || source.toLowerCase() === destination.toLowerCase();
-    };
     for (const pr of data.values.filter(
-      (row) => row.source?.branch?.name === sourceBranch && fromHere(row),
+      (row) => row.source?.branch?.name === sourceBranch && isSameRepositoryPr(row),
     ))
       prs.push({
         number: pr.id,
