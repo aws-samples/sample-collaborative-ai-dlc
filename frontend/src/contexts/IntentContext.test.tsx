@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, act, waitFor } from '@/test/query';
 import { MemoryRouter, Routes, Route, useNavigate } from 'react-router';
 import { ArtifactEditControls } from '@/components/intent/ArtifactEditControls';
+import { StagePermissionNotice } from '@/components/intent/StagePermissionNotice';
 import { queryClient } from '@/lib/queryClient';
 import { renderHook } from '@/test/query';
 
@@ -408,6 +409,113 @@ describe('IntentContext', () => {
       }
     },
   );
+
+  describe('stage access reads', () => {
+    const gate = { humanTaskId: 'g1', status: 'pending', stageInstanceId: 'si-1' };
+    const waiting = (gates: unknown[] = [gate]) => ({ ...detail({ status: 'WAITING' }), gates });
+    const access = (decide: boolean) => ({
+      stages: [
+        {
+          stageId: 'code',
+          stageInstanceId: 'si-1',
+          reason: 'decision-makers',
+          decisionMakers: [],
+          contributors: [],
+          access: { edit: decide, decide },
+        },
+      ],
+    });
+    const failure = (status: number) => Object.assign(new Error('failed'), { status });
+    function AccessProbe() {
+      const { gateAccess } = useIntent();
+      return (
+        <div data-testid="notice">
+          <StagePermissionNotice {...gateAccess(gate)} />
+        </div>
+      );
+    }
+    const notice = () => screen.getByTestId('notice');
+    const pass = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms));
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      get.mockResolvedValue(waiting());
+    });
+
+    it('asks once while the intent loads and says that it is still checking', async () => {
+      let answer: (value: unknown) => void = () => {};
+      getResponsibilities.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            answer = resolve;
+          }),
+      );
+      renderProvider(<AccessProbe />);
+      await flush();
+
+      // The detail and its gate have arrived; the access read has not.
+      expect(notice()).toHaveTextContent('Checking stage permissions…');
+      await act(async () => {
+        answer(access(true));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(notice()).toHaveTextContent('You can edit and submit answers.');
+      expect(getResponsibilities).toHaveBeenCalledTimes(1);
+      expect(getResponsibilities).toHaveBeenCalledWith('p1', { intentId: 'i1', actorAccess: true });
+    });
+
+    it('asks again when a gate appears after the first answer', async () => {
+      get.mockResolvedValue(waiting([]));
+      renderProvider(<AccessProbe />);
+      await flush();
+      expect(getResponsibilities).toHaveBeenCalledTimes(1);
+
+      get.mockResolvedValue(waiting());
+      await lifecycleEvent();
+
+      expect(getResponsibilities).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps the last answer through a failed refresh and drops it once access is refused', async () => {
+      getResponsibilities.mockResolvedValue(access(true));
+      renderProvider(<AccessProbe />);
+      await flush();
+      expect(notice()).toHaveTextContent('You can edit and submit answers.');
+
+      getResponsibilities.mockRejectedValue(failure(503));
+      await pass(40_000);
+      expect(notice()).toHaveTextContent('You can edit and submit answers.');
+
+      getResponsibilities.mockRejectedValue(failure(403));
+      await pass(30_000);
+      expect(notice()).toHaveTextContent('Stage permissions unavailable.');
+    });
+
+    it('says the permissions are unavailable when the first read fails', async () => {
+      getResponsibilities.mockRejectedValue(failure(503));
+      renderProvider(<AccessProbe />);
+      await pass(10_000);
+
+      expect(notice()).toHaveTextContent('Stage permissions unavailable.');
+    });
+
+    it('does not ask while the tab is hidden and catches up when it shows again', async () => {
+      getResponsibilities.mockResolvedValue(access(false));
+      renderProvider(<AccessProbe />);
+      await flush();
+      expect(notice()).toHaveTextContent('You have read-only access to this stage.');
+
+      setHidden(true);
+      await pass(120_000);
+      expect(getResponsibilities).toHaveBeenCalledTimes(1);
+
+      getResponsibilities.mockResolvedValue(access(true));
+      setHidden(false);
+      await flush();
+      expect(getResponsibilities).toHaveBeenCalledTimes(2);
+      expect(notice()).toHaveTextContent('You can edit and submit answers.');
+    });
+  });
 
   it.each([false, true])(
     'uses only the legacy grant for an unattributed document (legacy=%s)',

@@ -17,13 +17,15 @@ export function StagePermissionNotice({
   access?: GateResponsibility['access'];
   review?: boolean;
 }) {
-  const { projectId, intentId, enforceStageRoles } = useIntent();
+  const { projectId, intentId, enforceStageRoles, stageAccessLoading } = useIntent();
   const noun = review ? 'feedback' : 'answers';
   return (
     <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
       <span>
         {!access
-          ? 'Stage permissions unavailable.'
+          ? stageAccessLoading
+            ? 'Checking stage permissions…'
+            : 'Stage permissions unavailable.'
           : access.decide
             ? review
               ? 'You can make this decision.'
