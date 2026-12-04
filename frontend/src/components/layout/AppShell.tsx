@@ -55,14 +55,18 @@ import { useIdleNext } from '@/hooks/useIdleNext';
 // Exported for testing.
 // ---------------------------------------------------------------------------
 
-const NON_WORK_SUFFIXES = ['/graph', '/audit', '/compose', '/observability'];
+const NON_WORK_SUFFIXES = ['/graph', '/audit', '/observability'];
+
+function isIntentCreationRoute(pathname: string): boolean {
+  return /\/intent\/(?:new|[^/]+\/compose)\/?$/.test(pathname);
+}
 
 /** True when the given pathname represents a "work" route where the panel opens. */
 export function shouldDefaultOpen(pathname: string): boolean {
   // Sprint routes are always work routes.
   if (/\/sprint\//.test(pathname)) return true;
   // Intent creation is a focused form, not an active intent workspace.
-  if (/\/intent\/new(?:\/|$)/.test(pathname)) return false;
+  if (isIntentCreationRoute(pathname)) return false;
   // Intent routes: open unless the path ends with a non-work section.
   if (/\/intent\//.test(pathname)) {
     return !NON_WORK_SUFFIXES.some((suffix) => pathname.endsWith(suffix));
@@ -171,6 +175,7 @@ export function AppShell() {
   // v2 intent pages get their own 3-tab activity panel (IntentActivityPanel),
   // mounted in the same slots as the sprint one and backed by IntentProvider.
   const inIntent = !!intentId;
+  const creatingIntent = isIntentCreationRoute(location.pathname);
   const onProjectPage = !!projectId && !inSprint && !inIntent;
   // Graph pages render a full-bleed canvas with their own toolbar: the shell's
   // content padding would float that toolbar mid-pane, so drop it there.
@@ -266,7 +271,8 @@ export function AppShell() {
   }, [location.pathname]);
 
   const showSidebar = !sidebarCollapsed;
-  const showActivity = (inSprint || inIntent || onProjectPage) && activityPanelOpen;
+  const showActivity =
+    !creatingIntent && (inSprint || inIntent || onProjectPage) && activityPanelOpen;
 
   const toggleSidebar = useCallback(() => {
     if (panelsInline) setDesktopSidebarCollapsed((prev) => !prev);
@@ -307,6 +313,7 @@ export function AppShell() {
   }, []);
   // Opening a discussion pops the activity panel (the thread renders there).
   const showActivityPanel = useCallback(() => {
+    if (creatingIntent) return;
     if (!activityPanelOpen && !panelsInline) {
       const activeElement = document.activeElement;
       activityReturnFocusRef.current =
@@ -316,7 +323,7 @@ export function AppShell() {
       shouldFocusActivityOverlayRef.current = true;
     }
     setActivityPanelOpen(true);
-  }, [activityPanelOpen, panelsInline]);
+  }, [activityPanelOpen, creatingIntent, panelsInline]);
   const toggleActivity = useCallback(() => {
     if (panelsInline) writePersistedActivityPanelOpen(!activityPanelOpen);
     if (activityPanelOpen) closeActivityPanel();
@@ -378,10 +385,10 @@ export function AppShell() {
                 {/* Header */}
                 <AppHeader
                   onToggleSidebar={toggleSidebar}
-                  onToggleActivity={toggleActivity}
+                  onToggleActivity={creatingIntent ? undefined : toggleActivity}
                   onOpenCommand={() => setCommandOpen(true)}
                   sidebarCollapsed={sidebarCollapsed}
-                  activityPanelOpen={activityPanelOpen}
+                  activityPanelOpen={!creatingIntent && activityPanelOpen}
                 />
                 <SpacePermissionsNotice />
 

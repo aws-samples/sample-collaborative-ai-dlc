@@ -35,6 +35,25 @@ vi.mock('@/components/discussion/DiscussionProvider', () => ({
 }));
 
 const get = vi.fn();
+const deleteIntent = vi.fn();
+const configure = vi.fn().mockResolvedValue({});
+const draftEditState = vi.fn().mockResolvedValue({ draftRevision: 0 });
+vi.mock('@/services/aidlcReleases', async (original) => ({
+  ...(await original<typeof import('@/services/aidlcReleases')>()),
+  aidlcReleasesService: {
+    sharedChannels: async () => ({ pinningEnabled: true, stable: { releaseId: 'release-new' } }),
+    list: async () => ({
+      releases: ['release-old', 'release-new'].map((releaseId) => ({
+        releaseId,
+        upstreamVersion: releaseId,
+        profileId: 'current-stable',
+        supportState: 'selectable',
+        visible: true,
+        runnable: true,
+      })),
+    }),
+  },
+}));
 const start = vi.fn();
 const update = vi.fn();
 const compose = vi.fn();
@@ -45,9 +64,22 @@ const attachmentUploadUrls = vi.fn();
 const deleteAttachment = vi.fn();
 const trackerAttachments = vi.fn();
 const importTrackerAttachment = vi.fn();
+const getIssue = vi.fn();
+const listComments = vi.fn();
+const listIssuePages = vi.fn();
+vi.mock('@/services/trackers', () => ({
+  trackersService: {
+    getIssue: (...a: unknown[]) => getIssue(...a),
+    listComments: (...a: unknown[]) => listComments(...a),
+    listIssuePages: (...a: unknown[]) => listIssuePages(...a),
+  },
+}));
 vi.mock('@/services/intents', () => ({
   intentsService: {
     get: (...a: unknown[]) => get(...a),
+    delete: (...a: unknown[]) => deleteIntent(...a),
+    draftEditState: (...a: unknown[]) => draftEditState(...a),
+    configure: (...a: unknown[]) => configure(...a),
     start: (...a: unknown[]) => start(...a),
     update: (...a: unknown[]) => update(...a),
     compose: (...a: unknown[]) => compose(...a),
@@ -62,6 +94,10 @@ vi.mock('@/services/intents', () => ({
 }));
 
 const getProjectCapabilities = vi.fn();
+const listBranches = vi.fn();
+vi.mock('@/services/sourceControl', () => ({
+  sourceControlService: { listBranches: (...a: unknown[]) => listBranches(...a) },
+}));
 vi.mock('@/services/agents', () => ({
   agentsService: {
     getProjectCapabilities: (...a: unknown[]) => getProjectCapabilities(...a),
@@ -93,6 +129,8 @@ const initFromIntent = vi.fn();
 const applyComposedSelection = vi.fn();
 const pruneAidlcSettings = vi.fn((..._a: unknown[]) => [] as string[]);
 const flushDraft = vi.fn();
+const setTitle = vi.fn();
+const setPrompt = vi.fn();
 vi.mock('@/hooks/useCollaborativeIntentDraft', () => ({
   useCollaborativeIntentDraft: () => ({
     title: (draftState.title as string) ?? '',
@@ -108,8 +146,8 @@ vi.mock('@/hooks/useCollaborativeIntentDraft', () => ({
     remoteUsers: new Map(),
     setCursor: vi.fn(),
     initFromIntent: (...a: unknown[]) => initFromIntent(...a),
-    setTitle: vi.fn(),
-    setPrompt: vi.fn(),
+    setTitle,
+    setPrompt,
     setScope: (...a: unknown[]) => setScope(...a),
     setComposedGrid: (...a: unknown[]) => setComposedGrid(...a),
     setSkipStageIds: (...a: unknown[]) => setSkipStageIds(...a),
@@ -168,6 +206,7 @@ const renderPage = (controls?: ReactNode, state?: Record<string, unknown>) =>
       {controls}
       <Routes>
         <Route path="/space/:projectId/intent/:intentId/compose" element={<IntentComposePage />} />
+        <Route path="/space/:projectId" element={<div data-testid="space-view" />} />
         <Route
           path="/space/:projectId/intent/:intentId"
           element={<div data-testid="intent-view" />}
@@ -185,6 +224,18 @@ const summaryPlan = (summary: Record<string, number>, stages: unknown[] = []) =>
 
 describe('IntentComposePage', () => {
   beforeEach(() => {
+    initFromIntent.mockReset();
+    deleteIntent.mockReset().mockResolvedValue(undefined);
+    getIssue.mockReset().mockResolvedValue({ title: 'Original issue', entityType: null });
+    listComments.mockReset().mockResolvedValue([]);
+    listIssuePages.mockReset();
+    setTitle.mockReset();
+    setPrompt.mockReset();
+    configure.mockReset().mockResolvedValue({});
+    draftEditState.mockReset().mockResolvedValue({ draftRevision: 0 });
+    listBranches
+      .mockReset()
+      .mockResolvedValue({ branches: ['main', 'release'], defaultBranch: 'main' });
     for (const k of Object.keys(draftState)) delete draftState[k];
     draftState.prompt = 'Build X';
     draftState.scope = 'feature';
@@ -281,6 +332,248 @@ describe('IntentComposePage', () => {
     useProjectCache.mockReturnValue({ project: baseProject(), loading: false });
   });
 
+  it('keeps the created issue visible through the intent read and draft hydration', async () => {
+    const createdIntent = draftIntent({
+      title: 'Imported title',
+      prompt: 'Imported description',
+      source: {
+        bindingId: 'jira',
+        provider: 'jira-cloud',
+        resourceId: 'PROJ-1',
+        resourceType: 'issue',
+        resourceUrl: 'https://example.test/PROJ-1',
+      },
+    }).intent;
+    let finishRead!: (detail: ReturnType<typeof draftIntent>) => void;
+    get.mockReturnValue(
+      new Promise((resolve) => {
+        finishRead = resolve;
+      }),
+    );
+    draftState.hydrated = false;
+    draftState.title = '';
+    draftState.prompt = '';
+    renderPage(undefined, { wizardStep: 1, createdIntent });
+    expect(screen.getByLabelText('Title')).toHaveValue('Imported title');
+    expect(screen.getByLabelText('Description')).toHaveValue('Imported description');
+    expect(screen.getByLabelText('Description')).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
+    expect(screen.queryByText('Write a description to continue')).not.toBeInTheDocument();
+    expect(initFromIntent).not.toHaveBeenCalled();
+
+    const latest = draftIntent({
+      ...createdIntent,
+      prompt: 'Persisted update',
+      draftRevision: 2,
+    });
+    await act(async () => finishRead(latest));
+    expect(screen.getByLabelText('Description')).toHaveValue('Persisted update');
+    expect(initFromIntent).toHaveBeenCalledWith(latest.intent);
+    expect(initFromIntent).not.toHaveBeenCalledWith(createdIntent);
+
+    draftState.hydrated = true;
+    draftState.title = 'Live title';
+    draftState.prompt = 'A collaborator edited this';
+    await userEvent.click(screen.getByRole('button', { name: 'Start from an issue' }));
+    expect(screen.getByLabelText('Title')).toHaveValue('Live title');
+    expect(screen.getByLabelText('Description')).toHaveValue('A collaborator edited this');
+    expect(screen.getByLabelText('Description')).toBeEnabled();
+    expect(setTitle).not.toHaveBeenCalled();
+    expect(setPrompt).not.toHaveBeenCalled();
+  });
+
+  it('does not display a created draft handed off for another intent', () => {
+    get.mockReturnValue(new Promise(() => {}));
+    renderPage(undefined, {
+      wizardStep: 1,
+      createdIntent: draftIntent({ id: 'another-intent', title: 'Wrong intent' }).intent,
+    });
+    expect(screen.queryByLabelText('Title')).not.toBeInTheDocument();
+    expect(screen.queryByDisplayValue('Wrong intent')).not.toBeInTheDocument();
+    expect(initFromIntent).not.toHaveBeenCalled();
+  });
+
+  it('returns to the space immediately while deleting the draft in the background', async () => {
+    let finishDelete!: () => void;
+    deleteIntent.mockReturnValue(
+      new Promise<void>((resolve) => {
+        finishDelete = resolve;
+      }),
+    );
+    renderPage(undefined, { wizardStep: 1 });
+    await userEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
+    expect(deleteIntent).toHaveBeenCalledExactlyOnceWith('p1', 'i1');
+    expect(await screen.findByTestId('space-view')).toBeInTheDocument();
+    await act(async () => finishDelete());
+    expect(await screen.findByTestId('space-view')).toBeInTheDocument();
+  });
+
+  it('returns to the space even if deleting the draft fails', async () => {
+    deleteIntent.mockRejectedValue(new Error('Could not delete draft'));
+    renderPage(undefined, { wizardStep: 1 });
+    await userEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
+    expect(deleteIntent).toHaveBeenCalledExactlyOnceWith('p1', 'i1');
+    expect(await screen.findByTestId('space-view')).toBeInTheDocument();
+  });
+
+  it('reopens the issue picker and replaces the source and brief on the same draft', async () => {
+    const source = {
+      bindingId: 'b1',
+      provider: 'github-issues',
+      resourceType: 'issue',
+      resourceId: '2',
+      resourceUrl: 'https://github.com/owner/repo/issues/2',
+    };
+    const issue = {
+      resourceId: '42',
+      resourceType: 'issue',
+      entityType: 'Task',
+      title: 'Add search',
+      body: 'Find books',
+      labels: [],
+      author: { handle: 'author' },
+      resourceUrl: 'https://github.com/owner/repo/issues/42',
+    };
+    useProjectCache.mockReturnValue({
+      loading: false,
+      project: baseProject({
+        trackers: [{ id: 'b1', provider: 'github-issues' }],
+      }),
+    });
+    get.mockResolvedValue(draftIntent({ source }));
+    trackerAttachments.mockReset().mockResolvedValue({ attachments: [] });
+    listIssuePages.mockImplementation(async function* () {
+      yield { items: [issue], done: true };
+    });
+    update.mockResolvedValue(
+      draftIntent({
+        source: { ...source, resourceId: '42', resourceUrl: issue.resourceUrl },
+        draftRevision: 1,
+      }).intent,
+    );
+    renderPage(undefined, {
+      wizardStep: 1,
+      sourceIssue: {
+        bindingId: 'b1',
+        resourceId: '2',
+        entityType: null,
+        title: 'Original issue',
+      },
+    });
+    await userEvent.click(await screen.findByRole('button', { name: 'Start from an issue' }));
+    expect(screen.getByRole('link', { name: 'Issue #2: Original issue' })).toHaveAttribute(
+      'href',
+      source.resourceUrl,
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Change source issue' }));
+    await userEvent.click(await screen.findByRole('button', { name: /#42 Add search/ }));
+    await waitFor(() => expect(setPrompt).toHaveBeenCalledWith('# Add search\n\nFind books'));
+    expect(setTitle).toHaveBeenCalledWith('Add search');
+    expect(update).toHaveBeenCalledExactlyOnceWith('p1', 'i1', {
+      ifDraftRevision: 0,
+      title: 'Add search',
+      prompt: '# Add search\n\nFind books',
+      source: {
+        bindingId: 'b1',
+        resourceId: '42',
+        resourceType: 'issue',
+        resourceUrl: issue.resourceUrl,
+      },
+    });
+    expect(flushDraft.mock.invocationCallOrder[0]).toBeLessThan(update.mock.invocationCallOrder[0]);
+    expect(screen.getByRole('button', { name: 'Start from an issue' })).toHaveAttribute(
+      'aria-expanded',
+      'false',
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Start from an issue' }));
+    expect(screen.getByRole('link', { name: 'Task #42: Add search' })).toHaveAttribute(
+      'href',
+      issue.resourceUrl,
+    );
+    await waitFor(() => expect(trackerAttachments).toHaveBeenCalledTimes(2));
+    expect(configure).not.toHaveBeenCalled();
+    expect(deleteIntent).not.toHaveBeenCalled();
+  });
+
+  it('keeps the old source and editable brief when changing the issue fails', async () => {
+    const source = {
+      bindingId: 'b1',
+      provider: 'github-issues',
+      resourceId: '2',
+      resourceUrl: 'https://github.com/owner/repo/issues/2',
+    };
+    useProjectCache.mockReturnValue({
+      loading: false,
+      project: baseProject({
+        trackers: [{ id: 'b1', provider: 'github-issues' }],
+      }),
+    });
+    get.mockResolvedValue(draftIntent({ source }));
+    trackerAttachments.mockReset().mockResolvedValue({ attachments: [] });
+    listIssuePages.mockImplementation(async function* () {
+      yield {
+        items: [
+          {
+            resourceId: '42',
+            resourceType: 'issue',
+            title: 'Add search',
+            body: 'Find books',
+            labels: [],
+            author: { handle: 'author' },
+          },
+        ],
+        done: true,
+      };
+    });
+    update.mockRejectedValue(new Error('Draft changed while saving'));
+    renderPage(undefined, { wizardStep: 1 });
+    await userEvent.click(await screen.findByRole('button', { name: 'Start from an issue' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Change source issue' }));
+    await userEvent.click(await screen.findByRole('button', { name: /#42 Add search/ }));
+    expect(await screen.findByText('Draft changed while saving')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Issue #2: Original issue' })).toHaveAttribute(
+      'href',
+      source.resourceUrl,
+    );
+    expect(setTitle).not.toHaveBeenCalled();
+    expect(setPrompt).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: /#42 Add search/ })).toBeEnabled();
+  });
+
+  it('reopens the version picker with the pen and reloads the stage catalog after saving', async () => {
+    get.mockResolvedValue(
+      draftIntent({
+        methodologyRelease: { releaseId: 'release-old', importerRevision: 2 },
+        draftRevision: 4,
+      }),
+    );
+    configure.mockResolvedValue(
+      draftIntent({
+        methodologyRelease: { releaseId: 'release-new', importerRevision: 3 },
+        draftRevision: 5,
+      }).intent,
+    );
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: 'Edit AI-DLC version' }));
+    const save = screen.getByRole('button', { name: 'Save version' });
+    await waitFor(() => expect(save).toBeEnabled());
+    expect(screen.getByLabelText('AI-DLC version')).toHaveTextContent('release-old');
+    expect(screen.getByRole('button', { name: /Next/ })).toBeDisabled();
+    await userEvent.click(screen.getByLabelText('AI-DLC version'));
+    await userEvent.click(screen.getByRole('option', { name: 'release-new (stable, default)' }));
+    await userEvent.click(save);
+    await screen.findByRole('button', { name: 'Edit AI-DLC version' });
+    expect(configure.mock.calls.at(-1)?.[3]).toMatchObject({ methodologyReleaseId: 'release-new' });
+    await waitFor(() =>
+      expect(compiled).toHaveBeenLastCalledWith('aidlc-v2', expect.anything(), 'release-new', 3, {
+        projectId: 'p1',
+        intentId: 'i1',
+      }),
+    );
+    expect(setScope).not.toHaveBeenCalled();
+    expect(setComposedGrid).not.toHaveBeenCalled();
+  });
+
   it('consumes automatic import state so reloading does not restore removed files', async () => {
     const source = { bindingId: 'b1', resourceId: '42', provider: 'github-issues' };
     get.mockResolvedValue(draftIntent({ source, attachments: [] }));
@@ -331,13 +624,77 @@ describe('IntentComposePage', () => {
     expect(importTrackerAttachment).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps business inputs on the first step and Git selections when navigating back', async () => {
+    const user = userEvent.setup();
+    get.mockResolvedValue(
+      draftIntent({
+        repos: ['owner/api'],
+        gitProvider: 'gitlab',
+        repoProviders: { 'owner/api': 'gitlab' },
+        attachments: [{ attachmentId: 'a1', filename: 'spec.pdf', size: 10 }],
+      }),
+    );
+    renderPage(undefined, { wizardStep: 1 });
+    expect(await screen.findByRole('button', { name: 'Remove spec.pdf' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Previous' })).not.toBeInTheDocument();
+    expect(screen.getByTestId('agent-cli-kiro')).not.toBeVisible();
+    expect(screen.getByTestId('start-intent')).not.toBeVisible();
+    expect(screen.queryByText('Select an agent CLI to continue')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    await user.click(screen.getByTestId('agent-cli-kiro'));
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    await user.click(await screen.findByRole('button', { name: 'Change owner/api' }));
+    const directories = screen.getByLabelText('Directories for owner/api');
+    expect(listBranches).toHaveBeenCalledWith('p1', 'gitlab', 'owner/api');
+    await user.type(directories, ' services/api \n\npackages/shared');
+    await user.click(screen.getByLabelText('Base branch for owner/api'));
+    await user.click(screen.getByRole('option', { name: 'release' }));
+    await user.click(screen.getByRole('button', { name: 'Save owner/api' }));
+    expect(screen.queryByLabelText('Directories for owner/api')).not.toBeInTheDocument();
+    expect(screen.getByText('release · services/api, packages/shared')).toBeVisible();
+    await user.click(screen.getByRole('button', { name: 'Previous' }));
+    await user.click(screen.getByRole('button', { name: 'Previous' }));
+    expect(screen.getByRole('button', { name: 'Remove spec.pdf' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Previous' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    expect(screen.getByText('release · services/api, packages/shared')).toBeVisible();
+    await user.click(screen.getByRole('button', { name: 'Change owner/api' }));
+    expect(screen.getByLabelText('Directories for owner/api')).toHaveValue(
+      ' services/api \n\npackages/shared',
+    );
+    expect(screen.getByLabelText('Base branch for owner/api')).toHaveTextContent('release');
+    draftEditState.mockResolvedValueOnce({ draftRevision: 12 });
+    await user.click(screen.getByRole('button', { name: 'Start Intent' }));
+    await screen.findByTestId('intent-view');
+    expect(configure).toHaveBeenCalledWith('p1', 'i1', 12, {
+      kind: 'git',
+      baseBranches: { 'owner/api': 'release' },
+      sparseCheckout: { 'owner/api': ['services/api', 'packages/shared'] },
+    });
+    expect(configure.mock.invocationCallOrder[0]).toBeLessThan(start.mock.invocationCallOrder[0]);
+  });
+
+  it('does not start when saving the Git selection conflicts with another edit', async () => {
+    const user = userEvent.setup();
+    configure.mockRejectedValueOnce(
+      new ApiError(409, 'Draft changed. Reload and retry.', { code: 'edit_conflict' }),
+    );
+    renderPage();
+    await user.click(await screen.findByTestId('agent-cli-kiro'));
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    await user.click(screen.getByRole('button', { name: 'Start Intent' }));
+    expect(await screen.findByText('Draft changed. Reload and retry.')).toBeVisible();
+    expect(start).not.toHaveBeenCalled();
+  });
+
   it('removes files using the current revision and keeps them visible if deletion fails', async () => {
     const first = { attachmentId: 'a1', filename: 'spec.pdf', size: 10 };
     const second = { attachmentId: 'a2', filename: 'notes.md', size: 20 };
     get.mockResolvedValue(draftIntent({ attachments: [first, second], attachmentRevision: 7 }));
     attachments.mockResolvedValue({ attachments: [second], attachmentRevision: 8 });
     const user = userEvent.setup();
-    renderPage();
+    renderPage(undefined, { wizardStep: 1 });
 
     await user.click(await screen.findByRole('button', { name: 'Remove spec.pdf' }));
     expect(deleteAttachment).toHaveBeenCalledWith('p1', 'i1', 'a1', 7);
@@ -418,7 +775,7 @@ describe('IntentComposePage', () => {
         expect(screen.getByText(file.name)).toBeInTheDocument();
       }
       expect(screen.queryByTestId('attachment-progress')).not.toBeInTheDocument();
-      expect(screen.getByRole('button', { name: 'Attach files' })).toBeDisabled();
+      expect(screen.getByRole('button', { name: 'Attach files', hidden: true })).toBeDisabled();
     } finally {
       open.mockRestore();
       status.mockRestore();
@@ -644,7 +1001,7 @@ describe('IntentComposePage', () => {
     renderPage();
     await screen.findByTestId('scope-summary');
     expect(screen.queryByText('Skip stages')).not.toBeInTheDocument();
-    expect(screen.getByTestId('grid-editor-toggle')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Customize stages' })).toBeInTheDocument();
   });
 
   it('disables draft-mutating controls until persisted state is hydrated', async () => {
@@ -654,15 +1011,16 @@ describe('IntentComposePage', () => {
     renderPage();
 
     expect(await screen.findByLabelText('Title')).toBeDisabled();
-    expect(screen.getByLabelText('Prompt')).toBeDisabled();
+    expect(screen.getByLabelText('Description')).toBeDisabled();
     expect(document.getElementById('draft-scope')).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: /AI-DLC options/ }));
     expect(screen.getByRole('combobox', { name: 'Output language' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Attach files' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Attach files', hidden: true })).toBeDisabled();
     expect(screen.getByTestId('compose-instructions')).toBeDisabled();
     expect(screen.getByTestId('compose-start')).toBeDisabled();
     expect(screen.getByTestId('start-intent')).toBeDisabled();
 
-    await user.click(await screen.findByTestId('grid-editor-toggle'));
+    await user.click(await screen.findByRole('button', { name: 'Customize stages' }));
     const designBox = (await screen.findByTestId('grid-stage-design')).querySelector(
       'input',
     ) as HTMLInputElement;
@@ -674,7 +1032,7 @@ describe('IntentComposePage', () => {
     // A draft created through the API with the old skip overlay.
     draftState.skipStageIds = ['design'];
     renderPage();
-    await user.click(await screen.findByTestId('grid-editor-toggle'));
+    await user.click(await screen.findByRole('button', { name: 'Customize stages' }));
     // The deselected stage shows unchecked even though the scope runs it.
     const designBox = screen
       .getByTestId('grid-stage-design')
@@ -1024,7 +1382,7 @@ describe('IntentComposePage', () => {
   it('customizing the stage grid materializes the scope projection with locked initialization', async () => {
     const user = userEvent.setup();
     renderPage();
-    await user.click(await screen.findByTestId('grid-editor-toggle'));
+    await user.click(await screen.findByRole('button', { name: 'Customize stages' }));
     // init is locked (initialization) — toggling it is a no-op.
     const initBox = screen
       .getByTestId('grid-stage-init')
@@ -1150,6 +1508,10 @@ describe('IntentComposePage — the per-intent AI-DLC settings', () => {
 
     renderPage();
 
+    const options = await screen.findByRole('button', { name: /AI-DLC options/ });
+    expect(options).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('combobox', { name: 'Guard Policy' })).not.toBeInTheDocument();
+    await userEvent.click(options);
     await screen.findByTestId('aidlc-settings');
     expect(screen.getByRole('combobox', { name: 'Guard Policy' })).toHaveTextContent('Off');
     expect(screen.queryByRole('combobox', { name: 'Project type' })).toBeNull();
@@ -1162,6 +1524,7 @@ describe('IntentComposePage — the per-intent AI-DLC settings', () => {
     const user = userEvent.setup();
 
     renderPage();
+    await user.click(await screen.findByRole('button', { name: /AI-DLC options/ }));
     await screen.findByTestId('aidlc-settings');
     await user.click(screen.getByRole('combobox', { name: 'Guard Policy' }));
     await user.click(screen.getByRole('option', { name: 'Strict' }));
@@ -1200,6 +1563,7 @@ describe('IntentComposePage — the per-intent AI-DLC settings', () => {
 
     renderPage();
 
+    await userEvent.click(await screen.findByRole('button', { name: /AI-DLC options/ }));
     await screen.findByTestId('aidlc-settings');
     expect(screen.queryByTestId('aidlc-settings-dropped')).not.toBeInTheDocument();
   });
@@ -1486,7 +1850,7 @@ describe('IntentComposePage — applying a composed plan with its settings', () 
     listComposes.mockReset().mockResolvedValue({ composes: [] });
 
     renderPage();
-    await user.click(await screen.findByTestId('grid-editor-toggle'));
+    await user.click(await screen.findByRole('button', { name: 'Customize stages' }));
     await user.click(screen.getByTestId('grid-stage-design').querySelector('input')!);
 
     expect(setComposedGrid).toHaveBeenCalledWith(
@@ -1507,7 +1871,7 @@ describe('IntentComposePage — applying a composed plan with its settings', () 
     draftState.composedGrid = { init: 'EXECUTE', design: 'EXECUTE', build: 'EXECUTE' };
 
     renderPage();
-    await user.click(await screen.findByTestId('grid-editor-toggle'));
+    await user.click(await screen.findByRole('button', { name: 'Customize stages' }));
     await user.click(screen.getByTestId('grid-stage-design').querySelector('input')!);
 
     expect(setComposedGrid).toHaveBeenCalledWith(
@@ -1667,7 +2031,7 @@ describe('IntentComposePage — applying a composed plan with its settings', () 
     validateGrid.mockReset().mockReturnValue(new Promise(() => {}));
 
     renderPage();
-    await user.click(await screen.findByTestId('grid-editor-toggle'));
+    await user.click(await screen.findByRole('button', { name: 'Customize stages' }));
     await user.click(screen.getByTestId('grid-stage-design').querySelector('input')!);
 
     expect(setComposedGrid).toHaveBeenCalledWith(
@@ -1687,7 +2051,7 @@ describe('IntentComposePage — applying a composed plan with its settings', () 
     draftState.composedGrid = null;
 
     renderPage();
-    await user.click(await screen.findByTestId('grid-editor-toggle'));
+    await user.click(await screen.findByRole('button', { name: 'Customize stages' }));
     await user.click(screen.getByTestId('grid-stage-design').querySelector('input')!);
 
     expect(setComposedGrid).toHaveBeenCalledWith(
@@ -1863,17 +2227,18 @@ describe('IntentComposePage — a native draft', () => {
     renderPage();
     await ready();
 
-    expect(screen.getByRole('heading', { name: 'Native AI-DLC Intent' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'New Intent' })).toBeInTheDocument();
     expect(screen.getByLabelText('Title')).toBeInTheDocument();
-    expect(screen.getByLabelText('Prompt')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /attach files/i })).toBeEnabled();
+    expect(screen.getByLabelText('Description')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /attach files/i, hidden: true })).toBeEnabled();
     expect(screen.getByLabelText('Model')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: /AI-DLC options/ }));
     expect(screen.getByTestId('conversation-language-field')).toBeInTheDocument();
 
     // No scope, no compose actions, no stage grid.
     expect(screen.queryByLabelText('Predefined')).not.toBeInTheDocument();
     expect(screen.queryByTestId('compose-panel')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('grid-editor-toggle')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Customize stages' })).not.toBeInTheDocument();
     expect(screen.queryByTestId('scope-summary')).not.toBeInTheDocument();
     expect(screen.queryByText('Pick a scope to continue')).not.toBeInTheDocument();
     // Nothing is left loading, because nothing of the plan was requested.
@@ -1916,7 +2281,7 @@ describe('IntentComposePage — a native draft', () => {
   it('shows one placeholder while the agent CLIs load', async () => {
     getProjectCapabilities.mockReturnValue(new Promise(() => {}));
     renderPage();
-    await screen.findByLabelText('Prompt');
+    await screen.findByLabelText('Description');
     expect(screen.getByTestId('agent-cli-placeholders').children).toHaveLength(1);
   });
 
@@ -2055,7 +2420,7 @@ describe('IntentComposePage — a native draft', () => {
   it('needs a prompt before Start', async () => {
     draftState.prompt = '';
     renderPage();
-    expect(await screen.findByText('Write a prompt to continue')).toBeInTheDocument();
+    expect(await screen.findByText('Write a description to continue')).toBeInTheDocument();
     await waitFor(() =>
       expect(screen.getByTestId('agent-cli-claude')).toHaveAttribute('aria-pressed', 'true'),
     );
@@ -2122,9 +2487,9 @@ describe('IntentComposePage — a platform draft next to native execution', () =
   it('keeps every CLI, no preselection and no model picker', async () => {
     renderPage();
     await screen.findByTestId('compose-panel');
-    await screen.findByTestId('grid-editor-toggle');
+    await screen.findByRole('button', { name: 'Customize stages' });
 
-    expect(screen.getByRole('heading', { name: 'Compose Intent' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'New Intent' })).toBeInTheDocument();
     for (const name of ['kiro', 'claude', 'opencode', 'codex']) {
       expect(screen.getByTestId(`agent-cli-${name}`)).toHaveAttribute('aria-pressed', 'false');
     }

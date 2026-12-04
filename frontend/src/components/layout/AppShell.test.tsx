@@ -188,7 +188,7 @@ vi.mock('@/components/layout/AppHeader', () => ({
     activityPanelOpen,
   }: {
     onToggleSidebar: () => void;
-    onToggleActivity: () => void;
+    onToggleActivity?: () => void;
     onOpenCommand: () => void;
     sidebarCollapsed: boolean;
     activityPanelOpen: boolean;
@@ -203,9 +203,11 @@ vi.mock('@/components/layout/AppHeader', () => ({
       >
         toggle sidebar
       </button>
-      <button data-testid="toggle-activity" onClick={onToggleActivity}>
-        toggle
-      </button>
+      {onToggleActivity && (
+        <button data-testid="toggle-activity" onClick={onToggleActivity}>
+          toggle
+        </button>
+      )}
       <span data-testid="panel-state">{activityPanelOpen ? 'open' : 'closed'}</span>
     </header>
   ),
@@ -290,6 +292,7 @@ function renderAtRoute(path: string) {
     <MemoryRouter initialEntries={[path]}>
       <Routes>
         <Route element={<AppShell />}>
+          <Route path="/space/:projectId/intent/new" element={<div>new intent</div>} />
           <Route
             path="/space/:projectId/intent/:intentId"
             element={
@@ -300,6 +303,7 @@ function renderAtRoute(path: string) {
                 <Link data-testid="navigate-dashboard" to="/dashboard">
                   Dashboard
                 </Link>
+                <Link to="/space/p1/intent/i1/compose">Edit draft</Link>
               </>
             }
           />
@@ -309,7 +313,10 @@ function renderAtRoute(path: string) {
           />
           <Route path="/space/:projectId/intent/:intentId/graph" element={<div>graph</div>} />
           <Route path="/space/:projectId/intent/:intentId/audit" element={<div>audit</div>} />
-          <Route path="/space/:projectId/intent/:intentId/compose" element={<div>compose</div>} />
+          <Route
+            path="/space/:projectId/intent/:intentId/compose"
+            element={<Link to="/space/p1/intent/i1">Open workspace</Link>}
+          />
           <Route
             path="/space/:projectId/intent/:intentId/observability"
             element={<div>observability</div>}
@@ -517,6 +524,49 @@ describe('AppShell panel default behavior', () => {
   it('closes panel on intent compose', () => {
     renderAtRoute('/space/p1/intent/i1/compose');
     expect(screen.getByTestId('panel-state').textContent).toBe('closed');
+  });
+
+  it.each([
+    '/space/p1/intent/new',
+    '/space/p1/intent/new/',
+    '/space/p1/intent/i1/compose',
+    '/space/p1/intent/i1/compose/',
+  ])('hides the activity panel and toggle throughout creation at %s', (path) => {
+    window.localStorage.setItem(ACTIVITY_PANEL_OPEN_STORAGE_KEY, 'true');
+    renderAtRoute(path);
+
+    const expectHidden = () => {
+      expect(screen.queryByRole('complementary', { name: 'Activity panel' })).toBeNull();
+      expect(screen.queryByRole('separator', { name: 'Resize activity panel' })).toBeNull();
+      expect(screen.queryByTestId('toggle-activity')).toBeNull();
+      expect(screen.getByTestId('panel-state')).toHaveTextContent('closed');
+    };
+    expectHidden();
+    expect(screen.getByRole('main').parentElement).toHaveStyle({
+      gridTemplateColumns: 'min(380px, 30vw) minmax(0, 1fr)',
+    });
+
+    act(() => shellTestState.onAgentFocus?.());
+    expectHidden();
+    setPanelsInline(false);
+    act(() => shellTestState.onAgentFocus?.());
+    expectHidden();
+    expect(window.localStorage.getItem(ACTIVITY_PANEL_OPEN_STORAGE_KEY)).toBe('true');
+  });
+
+  it('hides an open panel when entering the wizard and restores it in the workspace', async () => {
+    window.localStorage.setItem(ACTIVITY_PANEL_OPEN_STORAGE_KEY, 'true');
+    renderAtRoute('/space/p1/intent/i1');
+    expect(await screen.findByTestId('intent-activity-panel')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('link', { name: 'Edit draft' }));
+    expect(screen.queryByTestId('intent-activity-panel')).toBeNull();
+    expect(screen.queryByTestId('toggle-activity')).toBeNull();
+    expect(window.localStorage.getItem(ACTIVITY_PANEL_OPEN_STORAGE_KEY)).toBe('true');
+
+    await userEvent.click(screen.getByRole('link', { name: 'Open workspace' }));
+    expect(await screen.findByTestId('intent-activity-panel')).toBeInTheDocument();
+    expect(screen.getByTestId('toggle-activity')).toBeInTheDocument();
   });
 
   it('allows manual toggle on a closed-by-default route', async () => {
