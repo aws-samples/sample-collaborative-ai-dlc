@@ -3078,6 +3078,12 @@ describe('IntentView — /review deep link truth', () => {
   beforeEach(() => {
     clearIntentCache();
     get.mockReset();
+    getResponsibilities.mockReset().mockResolvedValue({
+      unattributedAccess: { decide: true, edit: true },
+      stages: [
+        { stageInstanceId: 'si-feas', reason: 'unmapped', access: { decide: true, edit: true } },
+      ],
+    });
     start.mockReset();
     answerGate.mockReset().mockResolvedValue({});
     graph.mockReset().mockResolvedValue({ nodes: [], edges: [] });
@@ -3086,7 +3092,7 @@ describe('IntentView — /review deep link truth', () => {
     yjsMock.docs.clear();
   });
 
-  const questionGate = (status: 'pending' | 'answered' = 'pending') => ({
+  const questionGate = (status: 'pending' | 'answered' | 'superseded' = 'pending') => ({
     humanTaskId: 'q-e8d7011b',
     stageInstanceId: 'si-feas',
     unitSlug: null,
@@ -3270,9 +3276,26 @@ describe('IntentView — /review deep link truth', () => {
     renderAt('/space/p1/intent/i1/review/q-e8d7011b');
 
     expect(await screen.findByText('This review is no longer pending')).toBeInTheDocument();
+    expect(screen.getByText(/It was answered by Ada\./)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /approve/i })).not.toBeInTheDocument();
     expect(screen.queryByTestId('question-editor')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Back to intent' })).toBeInTheDocument();
+  });
+
+  it('describes a superseded review as retired without an answer', async () => {
+    get.mockResolvedValue(withGate(questionGate('superseded'), 'CANCELLED'));
+    renderAt('/space/p1/intent/i1/review/q-e8d7011b');
+
+    expect(await screen.findByText('This review is no longer pending')).toBeInTheDocument();
+    expect(
+      screen.getByText(/It was retired without an answer when the run was cancelled or rewound\./),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/It was answered/)).not.toBeInTheDocument();
+    expect(screen.queryByTestId('question-editor')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /approve|resume run/i })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Back to intent' }));
+    expect(screen.queryByText('This review is no longer pending')).not.toBeInTheDocument();
+    expect(answerGate).not.toHaveBeenCalled();
   });
 
   it('treats an unknown task id the same way', async () => {

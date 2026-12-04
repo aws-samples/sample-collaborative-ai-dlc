@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   ChevronDown,
   ChevronRight,
@@ -51,6 +51,8 @@ interface ProvenanceTreeProps {
   documentOrder?: 'oldest-first' | 'newest-first';
   /** Case-insensitive text matched against document titles and stage names. */
   filter?: string;
+  /** Shown when no current documents, code or visible extracted items remain. */
+  emptyState?: ReactNode;
 }
 
 interface PhaseNode {
@@ -105,6 +107,7 @@ export function ProvenanceTree({
   openItemPreview,
   documentOrder = 'oldest-first',
   filter = '',
+  emptyState = null,
 }: ProvenanceTreeProps) {
   const activeArtifacts = detail.artifacts.filter((a) => !a.supersededAt);
   const documents = activeArtifacts.filter(isDocumentArtifact);
@@ -254,7 +257,7 @@ export function ProvenanceTree({
   useEffect(() => onWorkProductFocus((focus) => focusHandlerRef.current(focus)), []);
 
   if (tree.length === 0 && codeItems.length === 0 && unlinkedItems.length === 0) {
-    return null;
+    return emptyState;
   }
 
   const codeBranch =

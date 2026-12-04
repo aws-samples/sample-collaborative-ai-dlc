@@ -730,9 +730,11 @@ export default function IntentView() {
           size="section"
           title="This review is no longer pending"
           description={
-            reviewGate
-              ? `It was answered${reviewGate.answeredByName || reviewGate.answeredBy ? ` by ${reviewGate.answeredByName || reviewGate.answeredBy}` : ''}. The intent page shows where the work stands now.`
-              : 'It may have been retired by a cancel or rewind, or it belongs to another intent run.'
+            reviewGate?.status === 'superseded'
+              ? 'It was retired without an answer when the run was cancelled or rewound. The intent page shows where the work stands now.'
+              : reviewGate
+                ? `It was answered${reviewGate.answeredByName || reviewGate.answeredBy ? ` by ${reviewGate.answeredByName || reviewGate.answeredBy}` : ''}. The intent page shows where the work stands now.`
+                : 'It may have been retired by a cancel or rewind, or it belongs to another intent run.'
           }
           secondaryAction={
             <Button

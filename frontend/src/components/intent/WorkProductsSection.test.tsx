@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@/test/query';
-import type { IntentArtifact, IntentDetail } from '@/services/intents';
+import type { IntentArtifact, IntentDetail, IntentGraphNode } from '@/services/intents';
 import type { IntentStageRow } from '@/contexts/IntentContext';
 
 const stageRows: IntentStageRow[] = [
@@ -42,7 +42,10 @@ const stageRows: IntentStageRow[] = [
   },
 ];
 
-const ctx = vi.hoisted(() => ({ intentId: 'i1' }));
+const ctx = vi.hoisted(() => ({ intentId: 'i1', derivedItems: [] as IntentGraphNode[] }));
+beforeEach(() => {
+  ctx.derivedItems = [];
+});
 vi.mock('@/contexts/IntentContext', () => ({
   useIntent: () => ({
     openArtifactPreview: vi.fn(),
@@ -54,7 +57,11 @@ vi.mock('@/contexts/IntentContext', () => ({
   }),
 }));
 vi.mock('@/hooks/useIntentGraph', () => ({
-  useIntentGraph: () => ({ getNeighbors: () => [], derivedItems: [], itemsByArtifact: new Map() }),
+  useIntentGraph: () => ({
+    getNeighbors: () => [],
+    derivedItems: ctx.derivedItems,
+    itemsByArtifact: new Map(),
+  }),
 }));
 vi.mock('@/components/intent/HistorySection', () => ({ HistorySection: () => null }));
 vi.mock('@/components/discussion/DiscussButton', () => ({
@@ -185,6 +192,56 @@ describe('WorkProductsSection — nothing produced', () => {
       intent: { id: 'i1', status, scope: 'feature', planWarnings: [] },
       artifacts: [],
     } as unknown as Partial<IntentDetail>);
+
+  const superseded = {
+    ...doc('old', 'Old requirements', 'si-research', '2026-01-01T10:00:00Z'),
+    supersededAt: '2026-01-02T10:00:00Z',
+  };
+
+  it.each(['FAILED', 'CANCELLED', 'SUCCEEDED'])(
+    'shows an empty state for a %s run with only superseded documents',
+    (status) => {
+      render(
+        <WorkProductsSection detail={{ ...empty(status), artifacts: [superseded] }} gates={[]} />,
+      );
+      expect(screen.getByText('No current documents remain for this run.')).toBeInTheDocument();
+      expect(screen.queryByText('Old requirements')).not.toBeInTheDocument();
+    },
+  );
+
+  it('keeps code visible when all documents have been superseded', () => {
+    const data = empty('SUCCEEDED');
+    render(
+      <WorkProductsSection
+        detail={{
+          ...data,
+          intent: { ...data.intent, repos: ['owner/repo'], branch: 'aidlc/i1' },
+          artifacts: [superseded],
+          events: [
+            {
+              eventId: 'push',
+              type: 'v2.git.pushed',
+              summary: 'Pushed owner/repo',
+              stageInstanceId: null,
+              actor: null,
+              timestamp: '2026-01-01T10:00:00Z',
+            },
+          ],
+        }}
+        gates={[]}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Code' }));
+    expect(screen.getByText('owner/repo')).toBeInTheDocument();
+    expect(screen.queryByText(/No current documents/)).not.toBeInTheDocument();
+  });
+
+  it('shows extracted items even when there are no document records', () => {
+    ctx.derivedItems = [{ id: 'item-1', type: 'Requirement', label: 'Keep the API available' }];
+    render(<WorkProductsSection detail={empty('SUCCEEDED')} gates={[]} />);
+    expect(screen.getByRole('button', { name: /Other items/ })).toBeInTheDocument();
+    expect(screen.queryByText('This run produced no documents.')).not.toBeInTheDocument();
+  });
 
   it('says that a failed run produced no documents instead of ending after the pipeline', () => {
     render(<WorkProductsSection detail={empty('FAILED')} gates={[]} />);

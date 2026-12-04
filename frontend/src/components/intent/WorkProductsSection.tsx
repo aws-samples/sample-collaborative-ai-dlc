@@ -10,7 +10,7 @@ import { Button } from '@/components/ui/button';
 import { Disclosure } from '@/components/ui/disclosure';
 import { Input } from '@/components/ui/input';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
-import { countWorkProductDocuments } from '@/components/intent/documentHelpers';
+import { countWorkProductDocuments, isDocumentArtifact } from '@/components/intent/documentHelpers';
 import { getDocumentOrder, setDocumentOrder } from '@/lib/workProductsPreference';
 import { humanizeSlug } from '@/lib/displayNames';
 import { ArrowDownUp, Info, Search, X } from 'lucide-react';
@@ -171,27 +171,28 @@ export function WorkProductsSection({ detail, gates }: WorkProductsSectionProps)
         )}
       </CardHeader>
       <CardContent className="space-y-3">
-        {detail.artifacts.length > 0 || codeItems.length > 0 ? (
-          <ProvenanceTree
-            detail={detail}
-            stageRows={stageRows}
-            phaseNameOf={phaseNameOf}
-            getNeighbors={getNeighbors}
-            itemsByArtifact={itemsByArtifact}
-            derivedItems={derivedItems}
-            codeItems={codeItems}
-            unitBranchItems={unitBranchItems}
-            openArtifactPreview={openArtifactPreview}
-            openItemPreview={openItemPreview}
-            documentOrder={documentOrder}
-            filter={filter}
-          />
-        ) : (
-          <p className="py-4 text-center text-sm text-muted-foreground">
-            {NO_DOCUMENTS_COPY[detail.intent.status] ??
-              'No work products yet — documents, items and code will appear here as the run progresses.'}
-          </p>
-        )}
+        <ProvenanceTree
+          detail={detail}
+          stageRows={stageRows}
+          phaseNameOf={phaseNameOf}
+          getNeighbors={getNeighbors}
+          itemsByArtifact={itemsByArtifact}
+          derivedItems={derivedItems}
+          codeItems={codeItems}
+          unitBranchItems={unitBranchItems}
+          openArtifactPreview={openArtifactPreview}
+          openItemPreview={openItemPreview}
+          documentOrder={documentOrder}
+          filter={filter}
+          emptyState={
+            <p className="py-4 text-center text-sm text-muted-foreground">
+              {detail.artifacts.some(isDocumentArtifact)
+                ? 'No current documents remain for this run.'
+                : (NO_DOCUMENTS_COPY[detail.intent.status] ??
+                  'No work products yet — documents, items and code will appear here as the run progresses.')}
+            </p>
+          }
+        />
 
         {(questionGates.length > 0 || steering.length > 0) && !filter.trim() && (
           <HistorySection
