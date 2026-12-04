@@ -1198,11 +1198,11 @@ export function IntentProvider({
     select: (workflow) => workflow.phases,
     enabled: Boolean(unpinnedWorkflowId),
   });
-  const workflowPhases = unpinnedWorkflowId
-    ? (unpinnedPhases.data ?? null)
-    : detail?.intent.methodologyRelease && compiled
-      ? (compiled.phases ?? [])
-      : null;
+  const isReleasePinned = Boolean(detail?.intent.methodologyRelease);
+  const workflowPhases = useMemo(() => {
+    if (unpinnedWorkflowId) return unpinnedPhases.data ?? null;
+    return isReleasePinned && compiled ? (compiled.phases ?? []) : null;
+  }, [unpinnedWorkflowId, unpinnedPhases.data, isReleasePinned, compiled]);
 
   const initializationPhasePaths = useMemo<Set<string>>(() => {
     if (!workflowPhases) return new Set();
