@@ -88,11 +88,14 @@ export interface IntentStageRow {
   planned: boolean;
 }
 
-// The stable per-row identity: the deterministic stage-instance id when the
-// row exists (unique per unit instance), else the plan stageId (a PENDING
-// plan stage has exactly one row, so stageId is unique among those).
-export const stageRowKey = (row: Pick<IntentStageRow, 'stageId' | 'stageInstanceId'>): string =>
-  row.stageInstanceId ?? row.stageId;
+// Recorded rows keep their instance id. Planned unit rows need separate UI
+// keys before the backend creates their stage instances.
+export const stageRowKey = (
+  row: Pick<IntentStageRow, 'stageId' | 'stageInstanceId'> &
+    Partial<Pick<IntentStageRow, 'unitSlug' | 'sectionIndex'>>,
+): string =>
+  row.stageInstanceId ??
+  (row.unitSlug ? `planned:${row.sectionIndex ?? ''}:${row.stageId}:${row.unitSlug}` : row.stageId);
 
 export interface StageEdge {
   from: string;
@@ -114,6 +117,12 @@ export type ActivityTab = 'agent' | 'timeline' | 'discussions' | 'preview';
 // the same tab distinct so each click re-opens it.
 export interface ActivityTabRequest {
   tab: ActivityTab;
+  seq: number;
+}
+
+export interface StageDetailsRequest {
+  rowKey: string;
+  /** A repeated click must reopen Details even if the reader closed it. */
   seq: number;
 }
 
@@ -237,6 +246,9 @@ interface IntentContextValue {
   // two unit instances of one stage select independently).
   selectedStageId: string | null;
   setSelectedStageId: Dispatch<SetStateAction<string | null>>;
+  stageDetailsRequest: StageDetailsRequest | null;
+  /** Select a stage instance and expand its Details section. */
+  openStageDetails: (rowKey: string) => void;
   agentFocus: AgentFocusRequest | null;
   /** Focus the sidebar Agent tab on a stage's output (null → run-level). */
   focusOutput: (stageInstanceId: string | null) => void;
@@ -425,6 +437,11 @@ export function IntentProvider({
   const [outputVersion, setOutputVersion] = useState(0);
 
   const [selectedStageId, setSelectedStageId] = useState<string | null>(null);
+  const [stageDetailsRequest, setStageDetailsRequest] = useState<StageDetailsRequest | null>(null);
+  const openStageDetails = useCallback((rowKey: string) => {
+    setSelectedStageId(rowKey);
+    setStageDetailsRequest((previous) => ({ rowKey, seq: (previous?.seq ?? 0) + 1 }));
+  }, []);
   const [agentFocus, setAgentFocus] = useState<AgentFocusRequest | null>(null);
   const focusSeq = useRef(0);
   const { activityTabRequest, openActivityTab, openTimeline } = useActivityTabRequest(onAgentFocus);
@@ -590,6 +607,7 @@ export function IntentProvider({
     appliedRef.current = null;
     setOutputVersion(0);
     setSelectedStageId(null);
+    setStageDetailsRequest(null);
     setAgentFocus(null);
     setError(null);
     setErrorStatus(null);
@@ -617,6 +635,7 @@ export function IntentProvider({
       panesRef.current.clear();
       setOutputVersion((version) => version + 1);
       setSelectedStageId(null);
+      setStageDetailsRequest(null);
       setAgentFocus(null);
       setPreviewArtifactId(null);
       setPreviewItemId(null);
@@ -1256,31 +1275,27 @@ export function IntentProvider({
       .toSorted((a, b) => (a.order ?? 0) - (b.order ?? 0));
     const planIds = new Set(planNodes.map((n) => n.stageId));
     const rows: IntentStageRow[] = planNodes.flatMap((n, i): IntentStageRow[] => {
-      const instances = byStageId.get(n.stageId);
-      if (!instances || instances.length === 0) {
-        return [
-          {
-            stageId: n.stageId,
-            phase: n.phasePath ?? null,
-            state: 'PENDING' as StageState,
-            stageInstanceId: null,
-            unitSlug: null,
-            sectionIndex: null,
-            runtimeError: null,
-            startedAt: null,
-            completedAt: null,
-            waitMs: 0,
-            parkedAt: null,
-            pendingHumanTaskId: null,
-            attempt: 0,
-            cli: null,
-            resolvedModel: null,
-            order: n.order ?? i,
-            planned: true,
-          },
-        ];
-      }
-      return instances.map((row) => ({
+      const instances = byStageId.get(n.stageId) ?? [];
+      const pending: IntentStageRow = {
+        stageId: n.stageId,
+        phase: n.phasePath ?? null,
+        state: 'PENDING',
+        stageInstanceId: null,
+        unitSlug: null,
+        sectionIndex: null,
+        runtimeError: null,
+        startedAt: null,
+        completedAt: null,
+        waitMs: 0,
+        parkedAt: null,
+        pendingHumanTaskId: null,
+        attempt: 0,
+        cli: null,
+        resolvedModel: null,
+        order: n.order ?? i,
+        planned: true,
+      };
+      const recorded: IntentStageRow[] = instances.map((row) => ({
         stageId: n.stageId,
         // Live rows carry the backend phaseId ('ideation'), the plan carries
         // the phasePath ('01') — mixing them splits one phase into two groups.
@@ -1302,6 +1317,28 @@ export function IntentProvider({
         order: n.order ?? i,
         planned: true,
       }));
+      // A dependent unit has no stage record until it reaches the stage.
+      // Include every planned lane, then let recorded results win over the plan.
+      if (n.forEach === 'unit-of-work') {
+        for (const unit of detail?.unitPlan?.units ?? []) {
+          if (instances.some((row) => row.unitSlug === unit.slug)) continue;
+          const skipped =
+            n.execution === 'CONDITIONAL' &&
+            detail?.unitPlan?.skipMatrix?.[unit.slug]?.includes(n.stageId);
+          recorded.push({
+            ...pending,
+            unitSlug: unit.slug,
+            sectionIndex: n.branch?.section ?? n.section ?? null,
+            state: skipped ? 'SKIPPED' : 'PENDING',
+          });
+        }
+        recorded.sort(
+          (a, b) =>
+            rankOf(a.unitSlug) - rankOf(b.unitSlug) ||
+            (a.unitSlug ?? '').localeCompare(b.unitSlug ?? ''),
+        );
+      }
+      return recorded.length > 0 ? recorded : [pending];
     });
     // Live rows outside the plan (plan unavailable or diverged) still render.
     // Their phase field is the backend phaseId — map it to the workflow path
@@ -1498,6 +1535,8 @@ export function IntentProvider({
         openGates: pendingGates,
         selectedStageId,
         setSelectedStageId,
+        stageDetailsRequest,
+        openStageDetails,
         agentFocus,
         focusOutput,
         activityTabRequest,
