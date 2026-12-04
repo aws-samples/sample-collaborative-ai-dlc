@@ -169,6 +169,18 @@ variable "instances_compute_enabled" {
   default     = false
 }
 
+variable "instances_managed_instance_profile" {
+  description = "Create the Instances instance role and profile (under iam_role_path, with the permissions boundary) and launch with them, instead of AgentCore's default instance role. For accounts that don't allow roles outside a set path. Keep it set after Instances runtimes use it: clearing it removes the instance profile those runtimes still need."
+  type        = bool
+  default     = false
+}
+
+variable "instances_volume_kms_key_arn" {
+  description = "KMS key ARN to encrypt Instances workspace volumes with, granting the capacity provider operator role use of it. Empty uses the account's EBS encryption default. Changing or clearing it after Instances runtimes used it removes the operator role's access to the old key: keep the key unchanged, or grant access to the old key outside this module, until those runtimes are rebuilt."
+  type        = string
+  default     = ""
+}
+
 variable "core_image_uri_amd64" {
   description = "ECR repository URI of the amd64 core image (required for x86_64 environments)"
   type        = string

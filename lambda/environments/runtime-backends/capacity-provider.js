@@ -33,6 +33,18 @@ const parseJsonEnv = (name, fallback) => {
   }
 };
 
+// Optional settings are added only when configured, so deployments that don't
+// set them keep the same fingerprint (and so the same providers).
+const instanceProfileParameters = () =>
+  process.env.MANAGED_INSTANCES_INSTANCE_PROFILE_ARN
+    ? { instanceProfileArn: process.env.MANAGED_INSTANCES_INSTANCE_PROFILE_ARN }
+    : {};
+
+const volumeEncryption = () =>
+  process.env.MANAGED_INSTANCES_VOLUME_KMS_KEY_ARN
+    ? { encrypted: true, kmsKeyId: process.env.MANAGED_INSTANCES_VOLUME_KMS_KEY_ARN }
+    : {};
+
 // The capacity provider create input, minus name/description — and the
 // fingerprint source. Capacity providers are immutable after creation, so
 // any change to this configuration (instance allowlist, VPC, storage,
@@ -53,6 +65,7 @@ const capacityProviderSpec = (architecture) => ({
           instanceRequirements: {
             allowedInstanceTypes: allowedInstanceTypes(architecture),
           },
+          ...instanceProfileParameters(),
         },
       },
       vpcConfiguration: {
@@ -68,6 +81,7 @@ const capacityProviderSpec = (architecture) => ({
             name: WORKSPACE_VOLUME_NAME,
             sizeGiB: Number(process.env.MANAGED_INSTANCES_WORKSPACE_GIB || 50),
             volumeType: 'gp3',
+            ...volumeEncryption(),
           },
         },
       ],
