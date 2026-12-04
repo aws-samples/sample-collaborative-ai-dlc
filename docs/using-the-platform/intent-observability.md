@@ -11,11 +11,12 @@ Every intent page shares a top **pipeline bar**:
 
 ## The activity panel
 
-The right-hand rail is a three-tab activity panel available on all intent views:
+The right-hand rail is an activity panel available on all intent views:
 
 - **Agent** — the live, streamed output of each stage, with **Follow run** auto-following the currently running stage. Output is durable: reloading the page replays it.
-- **Timeline** — the append-only event trail: stage transitions, gates, sensor verdicts, workspace events, steering.
+- **Timeline** — the append-only event trail, grouped by stage attempt with the newest activity first. Filter by **Questions**, **Documents**, or **Errors**; dates and ordering follow the events visible in that filter. If a stage spans several days, earlier entries show their full date. Repeated routine events fold into a single entry; **Details** retains their original summaries and identifiers. New events wait behind an **N new events** button while you read earlier activity.
 - **Discuss** — intent-scoped discussion threads. See [Discussions](discussions.md).
+- **Preview** — the selected document or graph item's content and relationships.
 
 ## The workbench
 

@@ -43,6 +43,62 @@ const ctx: TimelineContext = {
 };
 
 describe('describeTimelineEvent', () => {
+  it('resolves an answer actor before the backend email fallback', () => {
+    const event = ev('v2.question.answered', 'Answer recorded', {
+      answeredBy: 'sub-ada',
+      answeredByName: 'ada@example.com',
+    });
+    expect(
+      describeTimelineEvent(event, {
+        ...ctx,
+        members: [{ userId: 'sub-ada', email: 'ada@example.com', displayName: 'Ada Lovelace' }],
+      }).label,
+    ).toBe('Ada Lovelace answered');
+    expect(describeTimelineEvent(event, ctx).label).toBe('Ada answered');
+    expect(
+      describeTimelineEvent(event, {
+        ...ctx,
+        currentUser: { userId: 'sub-ada' },
+      }).label,
+    ).toBe('You answered');
+  });
+
+  it.each([
+    [
+      'v2.artifact.verified',
+      'ada@example.com verified "Requirements" against the upstream edit',
+      'Ada verified Requirements',
+    ],
+    [
+      'v2.artifact.verified',
+      'ada@example.com verified "6b3fdecf-3b0c-4a71-a19e-39256ac2109e" against the upstream edit',
+      'Ada verified a document',
+    ],
+    [
+      'v2.artifact.stamped',
+      'Artifact requirements written under recorded authorization',
+      'Document written: Requirements',
+    ],
+    [
+      'v2.artifact.stamped',
+      'Artifact 6b3fdecf-3b0c-4a71-a19e-39256ac2109e written with no recorded authorization',
+      'Document written',
+    ],
+  ])('describes %s without repeating its raw summary', (type, summary, label) => {
+    const result = describeTimelineEvent(ev(type, summary, { actor: 'ada@example.com' }), ctx);
+    expect(result.label).toBe(label);
+    expect(result.category).toBe('document');
+    expect(result.label).not.toMatch(/@|6b3fdecf/);
+    expect(result.technical).toContainEqual({ label: 'Summary', value: summary, copy: true });
+    if (type === 'v2.artifact.stamped') {
+      expect(result.excerpt).toBe(
+        summary.includes('with no')
+          ? 'With no recorded authorization'
+          : 'Under recorded authorization',
+      );
+    }
+  });
+
   it('turns stage lifecycle events into plain sentences with the stage name', () => {
     const si = { stageInstanceId: 'si-req' };
     expect(
@@ -676,6 +732,39 @@ describe('buildTimeline', () => {
 });
 
 describe('filterTimeline', () => {
+  it('dates and orders filtered parallel stages by their visible events', () => {
+    const earlier = '2026-07-18T10:00:00Z';
+    const later = '2026-07-19T10:00:00Z';
+    const latest = '2026-07-20T10:00:00Z';
+    const groups = buildTimeline(
+      [
+        ev('v2.git.push_failed', 'Push failed', {
+          stageInstanceId: 'si-cap',
+          unitSlug: 'billing',
+          timestamp: earlier,
+        }),
+        ev('v2.git.push_failed', 'Push failed', {
+          stageInstanceId: 'si-req',
+          unitSlug: 'payments',
+          timestamp: later,
+        }),
+        ev('v2.artifact.created', 'Artifact created: Intent Statement', {
+          stageInstanceId: 'si-cap',
+          unitSlug: 'billing',
+          timestamp: latest,
+        }),
+      ],
+      ctx,
+    );
+    const errors = filterTimeline(groups, 'errors');
+    expect(errors.map((g) => [g.stageInstanceId, g.latestTimestamp])).toEqual([
+      ['si-req', later],
+      ['si-cap', earlier],
+    ]);
+    expect(errors.every((g) => g.counts.documents === 0)).toBe(true);
+    expect(groups[0].latestTimestamp).toBe(latest);
+  });
+
   const events = [
     ev('v2.stage.running', 'Stage intent-capture running', { stageInstanceId: 'si-cap' }),
     ev('v2.question.asked', 'Agent asked 1 question(s)', { stageInstanceId: 'si-cap' }),

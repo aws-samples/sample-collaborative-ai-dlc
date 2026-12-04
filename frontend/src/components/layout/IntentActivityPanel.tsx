@@ -184,31 +184,42 @@ export function IntentActivityPanel({ onClose }: { onClose: () => void }) {
 
       {/* Content. The Discuss tab swaps between the thread list and the open
           thread; the Agent tab manages its own scrolling (stick-to-bottom), so
-          both render outside the shared ScrollArea. One tabpanel hosts the
-          active tab so each trigger's aria-controls points at a real panel. */}
+          both render outside the shared ScrollArea. Each tab retains its
+          panel element; only the active panel mounts its contents. */}
       <TabsContent
-        value={activeTab}
-        className="mt-0 flex min-h-0 flex-1 flex-col focus-visible:ring-inset focus-visible:ring-offset-0"
+        value="discussions"
+        className="mt-0 min-h-0 flex-1 flex-col data-[state=active]:flex focus-visible:ring-inset focus-visible:ring-offset-0"
       >
-        {activeTab === 'discussions' && discussionsCtx?.isOpen ? (
+        {discussionsCtx?.isOpen ? (
           <DiscussionPanel key={discussionsCtx?.activeDiscussion?.id} />
-        ) : activeTab === 'agent' ? (
-          <AgentTab selectedKey={selectedKey} onSelectKey={setSelectedKey} />
-        ) : activeTab === 'preview' ? (
-          <PreviewTab />
-        ) : activeTab === 'discussions' ? (
+        ) : (
           <ScrollArea className="flex-1">
             <DiscussionsTab />
           </ScrollArea>
-        ) : (
-          // Keyed by space + intent: the shell keeps this panel mounted across
-          // intent navigation, and held-back events belong to one intent only.
-          <TimelineTab
-            key={`${projectId ?? ''}:${intentKey ?? ''}`}
-            events={events}
-            pending={!detail && loading}
-          />
         )}
+      </TabsContent>
+      <TabsContent
+        value="agent"
+        className="mt-0 min-h-0 flex-1 flex-col data-[state=active]:flex focus-visible:ring-inset focus-visible:ring-offset-0"
+      >
+        <AgentTab selectedKey={selectedKey} onSelectKey={setSelectedKey} />
+      </TabsContent>
+      <TabsContent
+        value="preview"
+        className="mt-0 min-h-0 flex-1 flex-col data-[state=active]:flex focus-visible:ring-inset focus-visible:ring-offset-0"
+      >
+        <PreviewTab />
+      </TabsContent>
+      <TabsContent
+        value="timeline"
+        className="mt-0 min-h-0 flex-1 flex-col data-[state=active]:flex focus-visible:ring-inset focus-visible:ring-offset-0"
+      >
+        {/* Held-back events belong to one intent only. */}
+        <TimelineTab
+          key={`${projectId ?? ''}:${intentKey ?? ''}`}
+          events={events}
+          pending={!detail && loading}
+        />
       </TabsContent>
     </Tabs>
   );
@@ -614,7 +625,11 @@ function TimelineGroups({ groups, filter }: { groups: TimelineGroup[]; filter: T
             {group.kind === 'run' ? (
               <div className="py-1">
                 {group.entries.map((entry) => (
-                  <IntentTimelineItem key={entry.key} entry={entry} />
+                  <IntentTimelineItem
+                    key={entry.key}
+                    entry={entry}
+                    groupTimestamp={group.latestTimestamp}
+                  />
                 ))}
               </div>
             ) : (
@@ -688,7 +703,7 @@ function TimelineStageGroup({
       contentClassName="px-1 pb-2 pt-0"
     >
       {group.entries.map((entry) => (
-        <IntentTimelineItem key={entry.key} entry={entry} />
+        <IntentTimelineItem key={entry.key} entry={entry} groupTimestamp={group.latestTimestamp} />
       ))}
     </Disclosure>
   );
@@ -735,7 +750,13 @@ function answerSummary(
   return JSON.stringify(answer);
 }
 
-function IntentTimelineItem({ entry }: { entry: TimelineEntry }) {
+function IntentTimelineItem({
+  entry,
+  groupTimestamp,
+}: {
+  entry: TimelineEntry;
+  groupTimestamp: string;
+}) {
   const { detail } = useIntent();
   const event = entry.events[entry.events.length - 1];
   const fullReport = crossUnitReportForEvent(event, detail?.sensorRuns ?? []);
@@ -744,7 +765,10 @@ function IntentTimelineItem({ entry }: { entry: TimelineEntry }) {
   const questions = isAnswer ? parseQuestions(event.questions) : [];
   const questionTexts = questions.map((q) => String(q.text ?? '')).filter(Boolean);
   const answer = isAnswer ? answerSummary(event.answer, questions) : '';
-  const time = formatEntryTime(entry.timestamp);
+  const time =
+    dayKey(entry.timestamp) === dayKey(groupTimestamp)
+      ? formatEntryTime(entry.timestamp)
+      : formatAbsolute(entry.timestamp);
   return (
     <div className="group flex gap-3 py-2">
       <div className="flex flex-col items-center">

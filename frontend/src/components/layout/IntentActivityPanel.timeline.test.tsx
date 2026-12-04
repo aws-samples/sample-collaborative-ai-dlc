@@ -7,6 +7,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, within } from '@/test/query';
 import userEvent from '@testing-library/user-event';
 import type { IntentActivityEvent } from '@/services/intents';
+import { formatAbsolute } from '@/lib/timeAgo';
 
 const mocks = vi.hoisted(() => ({
   events: [] as IntentActivityEvent[],
@@ -121,6 +122,29 @@ const BASE_EVENTS = (): IntentActivityEvent[] => [
 ];
 
 describe('IntentActivityPanel Timeline tab', () => {
+  it('shows the date of earlier events when a stage resumes on another day', () => {
+    const parkedAt = new Date(2026, 6, 18, 23, 50).toISOString();
+    const answeredAt = new Date(2026, 6, 20, 10).toISOString();
+    mocks.events = [
+      ev('v2.stage.parked', 'Stage intent-capture parked on question q-1', {
+        stageInstanceId: 'si-cap',
+        timestamp: parkedAt,
+      }),
+      ev('v2.question.answered', 'Answer recorded', {
+        stageInstanceId: 'si-cap',
+        timestamp: answeredAt,
+      }),
+    ];
+    render(<IntentActivityPanel onClose={() => {}} />);
+    const parkedRow = screen.getByText(
+      'Stage Intent Capture is waiting for your answer',
+    ).parentElement!;
+    const parkedTime = parkedRow.querySelector('time');
+    expect(parkedTime).toHaveAttribute('datetime', parkedAt);
+    expect(parkedTime).toHaveTextContent(formatAbsolute(parkedAt));
+    expect(screen.getByText(formatAbsolute(answeredAt, { includeTime: false }))).toBeVisible();
+  });
+
   beforeAll(() => {
     globalThis.ResizeObserver ??= class {
       observe() {}

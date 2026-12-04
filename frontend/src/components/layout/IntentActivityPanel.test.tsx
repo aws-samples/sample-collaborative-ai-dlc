@@ -299,6 +299,13 @@ describe('IntentActivityPanel Timeline tab', () => {
 // A Radix tab's aria-controls must name a tabpanel that is in the DOM (axe
 // aria-valid-attr-value): the active content renders inside TabsContent.
 function expectSelectedTabControlsItsPanel(tab: HTMLElement, content: RegExp | string) {
+  for (const trigger of screen.getAllByRole('tab')) {
+    const target = document.getElementById(trigger.getAttribute('aria-controls') ?? '');
+    expect(target).not.toBeNull();
+    expect(target).toHaveAttribute('role', 'tabpanel');
+    expect(target).toHaveAttribute('aria-labelledby', trigger.id);
+    if (trigger !== tab) expect(target).not.toBeVisible();
+  }
   expect(tab).toHaveAttribute('aria-selected', 'true');
   const panel = document.getElementById(tab.getAttribute('aria-controls') ?? '');
   expect(panel).not.toBeNull();

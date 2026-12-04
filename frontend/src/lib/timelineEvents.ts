@@ -195,11 +195,17 @@ function nameFromEmail(email: string): string {
 export function displayActor(
   actor: string | null | undefined,
   ctx: Pick<TimelineContext, 'currentUser' | 'members'> = {},
+  fallbackName?: string | null,
 ): string | null {
   const raw = actor?.trim();
-  if (!raw || ENGINE_ACTORS.has(raw) || STAGE_INSTANCE_RE.test(raw)) return null;
-  if (isPerson(ctx.currentUser, raw)) return 'you';
-  const member = ctx.members?.find((m) => isPerson(m, raw));
+  if (raw && isPerson(ctx.currentUser, raw)) return 'you';
+  const member = raw ? ctx.members?.find((m) => isPerson(m, raw)) : undefined;
+  const name = member?.displayName?.trim() || member?.email?.trim() || fallbackName?.trim();
+  if (name && !UUID_RE.test(name) && !STAGE_INSTANCE_RE.test(name)) {
+    return name.includes('@') ? nameFromEmail(name) : name;
+  }
+  if (!raw || ENGINE_ACTORS.has(raw) || STAGE_INSTANCE_RE.test(raw) || UUID_RE.test(raw))
+    return null;
   const email = member?.email?.trim() || (raw.includes('@') ? raw : null);
   if (email) return nameFromEmail(email);
   if (member) return 'A space member';
@@ -570,10 +576,7 @@ function describeCore(
     }
     case 'v2.question.answered': {
       const answeredBy = event.answeredBy ?? event.actor;
-      const who =
-        actorName(answeredBy) === 'you'
-          ? 'you'
-          : event.answeredByName?.trim() || actorName(answeredBy);
+      const who = displayActor(answeredBy, ctx, event.answeredByName);
       return {
         ...base,
         label: who ? `${capitalizeFirst(who)} answered` : 'Question answered',
@@ -589,11 +592,37 @@ function describeCore(
         groupKey: 'documents-created',
       };
     }
+    case 'v2.artifact.verified': {
+      const candidate = /^.*? verified "(.+)" against the upstream edit$/.exec(summary)?.[1] ?? '';
+      const title =
+        isCleanSummary(candidate) && !candidate.includes('@') ? candidate : 'a document';
+      const who = actorName();
+      return {
+        ...base,
+        label: who
+          ? `${capitalizeFirst(who)} verified ${title}`
+          : `Document verified${title === 'a document' ? '' : `: ${title}`}`,
+        category: 'document',
+      };
+    }
+    case 'v2.artifact.stamped': {
+      const match =
+        /^Artifact (.+) written (under recorded authorization|with no recorded authorization)$/.exec(
+          summary,
+        );
+      const candidate = match?.[1] ?? '';
+      const title =
+        isCleanSummary(candidate) && !candidate.includes('@') ? sentenceCaseSlug(candidate) : null;
+      return {
+        ...base,
+        label: title ? `Document written: ${title}` : 'Document written',
+        excerpt: match ? capitalizeFirst(match[2]) : null,
+        category: 'document',
+      };
+    }
     case 'v2.artifact.edited':
     case 'v2.artifact.updated':
-    case 'v2.artifact.repaired':
-    case 'v2.artifact.stamped':
-    case 'v2.artifact.verified': {
+    case 'v2.artifact.repaired': {
       const title = summary.replace(/^Artifact \w+:\s*/i, '').trim();
       const verb = humanizeSlug(type.split('.').pop() ?? 'updated').toLowerCase();
       return {
@@ -1351,8 +1380,14 @@ export function buildTimeline(
 export function filterTimeline(groups: TimelineGroup[], filter: TimelineFilter): TimelineGroup[] {
   if (filter === 'all') return groups;
   return groups
-    .map((group) => ({ ...group, entries: group.entries.filter((e) => matchesFilter(e, filter)) }))
-    .filter((group) => group.entries.length > 0);
+    .flatMap((group) => {
+      const entries = group.entries.filter((entry) => matchesFilter(entry, filter));
+      if (!entries.length) return [];
+      return [
+        { ...group, entries, latestTimestamp: entries[0].timestamp, counts: countEntries(entries) },
+      ];
+    })
+    .toSorted((a, b) => b.latestTimestamp.localeCompare(a.latestTimestamp));
 }
 
 export function countTimeline(groups: TimelineGroup[]): TimelineGroup['counts'] & { all: number } {
