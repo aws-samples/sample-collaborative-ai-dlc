@@ -909,3 +909,166 @@ describe('Overview of a native intent', () => {
     expect(screen.getByText('Stages run')).toBeInTheDocument();
   });
 });
+
+// ---------------------------------------------------------------------------
+// A native intent that runs: what the loop of the orchestrator writes for it.
+// ---------------------------------------------------------------------------
+
+// What the loop records when a run fails: the reason as the code, and what was
+// recorded beside it as the message, or the code again when there is nothing.
+const failedWith = <T extends { intent: Record<string, unknown> }>(
+  detail: T,
+  code: string,
+  recorded?: string,
+): T => ({
+  ...detail,
+  intent: {
+    ...detail.intent,
+    failure: { code, message: recorded ?? code },
+    failureReason: recorded ? `${code}: ${recorded}` : code,
+  },
+});
+
+const openTechnicalDetails = () =>
+  userEvent.click(screen.getByRole('button', { name: 'Technical details' }));
+
+// An element that holds exactly this text, with its line breaks.
+const withExactText = (text: string) => (_content: string, element: Element | null) =>
+  element?.textContent === text;
+
+describe('why a native intent failed', () => {
+  const PRINTED = 'npm error code E404\nnpm error 404 Not Found\nexit 1';
+  const PAGES = ['Work', 'Overview'] as const;
+
+  it.each(PAGES)(
+    'says on %s that the install failed, and keeps what the script printed',
+    async (section) => {
+      get.mockResolvedValue(
+        failedWith(nativeDetail('FAILED'), 'native_methodology_install_failed', PRINTED),
+      );
+      renderSection(section);
+
+      expect(
+        await screen.findByText(
+          'Failed — The methodology could not be installed into the workspace.',
+        ),
+      ).toBeInTheDocument();
+      // The recorded text is one action away, and not on the line.
+      expect(screen.queryByText(/npm error/)).toBeNull();
+
+      await openTechnicalDetails();
+
+      const recorded = await screen.findByText(
+        withExactText(`native_methodology_install_failed: ${PRINTED}`),
+      );
+      // Three lines stay three lines.
+      expect(recorded).toHaveClass('whitespace-pre-wrap');
+      expect(screen.getByRole('button', { name: 'Copy Error' })).toBeInTheDocument();
+      expect(screen.getByText('native_methodology_install_failed')).toBeInTheDocument();
+    },
+  );
+
+  it.each(PAGES)(
+    'reads a reason it shares with a platform stage without a stage, on %s',
+    async (section) => {
+      get.mockResolvedValue(failedWith(nativeDetail('FAILED'), 'cli_nonzero_exit', 'exit code 1'));
+      const native = renderSection(section);
+      expect(
+        await screen.findByText('Failed — The agent exited with an error before it finished.'),
+      ).toBeInTheDocument();
+      expect(screen.queryByText(/stage/i)).toBeNull();
+      native.unmount();
+
+      clearIntentCache();
+      get.mockResolvedValue(
+        failedWith(platformDetail('FAILED'), 'cli_nonzero_exit', 'exit code 1'),
+      );
+      renderSection(section);
+      expect(
+        await screen.findByText(
+          'Failed before the first stage — The agent exited with an error before finishing the stage.',
+        ),
+      ).toBeInTheDocument();
+    },
+  );
+
+  it.each(PAGES)(
+    'falls back to the general sentence for a reason it does not know, with the reason one action away, on %s',
+    async (section) => {
+      get.mockResolvedValue(
+        failedWith(nativeDetail('FAILED'), 'native_brand_new', 'something odd'),
+      );
+      renderSection(section);
+
+      expect(
+        await screen.findByText('Failed — The run stopped because of an internal error.'),
+      ).toBeInTheDocument();
+
+      await openTechnicalDetails();
+
+      expect(await screen.findByText('native_brand_new: something odd')).toBeInTheDocument();
+      expect(screen.getByText('native_brand_new')).toBeInTheDocument();
+    },
+  );
+
+  it.each(PAGES)(
+    'shows the reason alone on %s when nothing was recorded beside it',
+    async (section) => {
+      get.mockResolvedValue(failedWith(nativeDetail('FAILED'), 'native_storage_unavailable'));
+      renderSection(section);
+
+      expect(
+        await screen.findByText(
+          'Failed — The agent runtime has no workspace storage for native intents.',
+        ),
+      ).toBeInTheDocument();
+
+      await openTechnicalDetails();
+
+      expect(await screen.findByText('native_storage_unavailable')).toBeInTheDocument();
+      expect(screen.getByText('Code')).toBeInTheDocument();
+      // The reason is not repeated as its own detail.
+      expect(screen.queryByText('Error')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Copy Error' })).toBeNull();
+    },
+  );
+
+  it.each(PAGES)(
+    'does not repeat on %s a record that says what the sentence says',
+    async (section) => {
+      get.mockResolvedValue(
+        failedWith(
+          nativeDetail('FAILED'),
+          'native_turn_timeout',
+          'The agent did not finish its work within the time allowed.',
+        ),
+      );
+      renderSection(section);
+      expect(
+        await screen.findByText(
+          'Failed — The agent did not finish its work within the time allowed.',
+        ),
+      ).toBeInTheDocument();
+
+      await openTechnicalDetails();
+
+      expect(await screen.findByText('native_turn_timeout')).toBeInTheDocument();
+      expect(screen.queryByText('Error')).toBeNull();
+    },
+  );
+
+  it.each(PAGES)('leaves the failure of a platform intent as it was, on %s', async (section) => {
+    get.mockResolvedValue(
+      failedWith(platformDetail('FAILED'), 'native_methodology_install_failed', PRINTED),
+    );
+    renderSection(section);
+
+    // A platform intent does not read the reasons of a native run.
+    expect(
+      await screen.findByText(
+        'Failed before the first stage — The run stopped because of an internal error.',
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Technical details' })).toBeNull();
+  });
+});
