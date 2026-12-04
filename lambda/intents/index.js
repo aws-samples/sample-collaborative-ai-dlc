@@ -3167,10 +3167,13 @@ const handleQuorumEditDecision = async ({
   return response(200, mapQuorumEdit(updated));
 };
 
-// Upper bounds on a saved draft: every sub-question's free text, and the note to the agent.
+// Upper bounds on a saved draft: each text field, and the whole draft, which
+// keeps the gate row well inside DynamoDB's item size limit.
 const GATE_DRAFT_TEXT_MAX = 20_000;
-// Validate a draft against the gate's own questions. Returns the draft to store,
-// or an error message.
+const GATE_DRAFT_TOTAL_MAX = 100_000;
+// Validate a draft against the gate's own questions. Like a submitted answer, an
+// entry may carry text fields besides `selectedOptions` (`freeText` today); each
+// is kept if it is text within the bound. Returns the draft to store, or an error.
 const validGateDraft = (data, questionCount) => {
   const answers = data?.answers;
   if (!Array.isArray(answers) || answers.length !== questionCount) {
@@ -3178,21 +3181,32 @@ const validGateDraft = (data, questionCount) => {
   }
   const stored = [];
   for (const entry of answers) {
-    const selected = entry?.selectedOptions;
-    if (!Array.isArray(selected) || !selected.every((i) => Number.isInteger(i) && i >= 0)) {
+    const { selectedOptions, ...texts } = entry ?? {};
+    if (
+      !Array.isArray(selectedOptions) ||
+      !selectedOptions.every((i) => Number.isInteger(i) && i >= 0)
+    ) {
       return { error: 'selectedOptions must be a list of option indexes' };
     }
-    const freeText = entry.freeText ?? '';
-    if (typeof freeText !== 'string' || freeText.length > GATE_DRAFT_TEXT_MAX) {
-      return { error: `freeText must be text of at most ${GATE_DRAFT_TEXT_MAX} characters` };
+    const kept = { selectedOptions };
+    for (const [field, value] of Object.entries(texts)) {
+      if (value === undefined || value === null || value === '') continue;
+      if (typeof value !== 'string' || value.length > GATE_DRAFT_TEXT_MAX) {
+        return { error: `${field} must be text of at most ${GATE_DRAFT_TEXT_MAX} characters` };
+      }
+      kept[field] = value;
     }
-    stored.push({ selectedOptions: selected, ...(freeText ? { freeText } : {}) });
+    stored.push(kept);
   }
   const agentNote = data.agentNote ?? '';
   if (typeof agentNote !== 'string' || agentNote.length > GATE_DRAFT_TEXT_MAX) {
     return { error: `agentNote must be text of at most ${GATE_DRAFT_TEXT_MAX} characters` };
   }
-  return { draft: { answers: stored, ...(agentNote ? { agentNote } : {}) } };
+  const draft = { answers: stored, ...(agentNote ? { agentNote } : {}) };
+  if (JSON.stringify(draft).length > GATE_DRAFT_TOTAL_MAX) {
+    return { error: `The draft must be at most ${GATE_DRAFT_TOTAL_MAX} characters in total` };
+  }
+  return { draft };
 };
 
 // PUT /projects/{projectId}/intents/{intentId}/gates/{humanTaskId}/draft

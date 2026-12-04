@@ -6282,6 +6282,7 @@ describe('PUT /gates/{humanTaskId}/draft', () => {
       { answers: [{ selectedOptions: [], freeText: 'x'.repeat(20_001) }] },
     ],
     ['an oversized note', { answers: [{ selectedOptions: [] }], agentNote: 'x'.repeat(20_001) }],
+    ['a non-text answer field', { answers: [{ selectedOptions: [], freeText: 7 }] }],
   ])('rejects a draft with %s', async (_label, body) => {
     const sub = `u-${randomUUID()}`;
     const projectId = await seedV2Project(sub);
@@ -6293,6 +6294,31 @@ describe('PUT /gates/{humanTaskId}/draft', () => {
     expect(
       procStore.get(keyOf(`EXEC#${intent.id}`, 'HUMAN#h-invalid')).draftAnswer,
     ).toBeUndefined();
+  });
+
+  it('keeps other text fields on an answer, and bounds the whole draft', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const intent = JSON.parse((await createIntent(sub, projectId)).body);
+    seedGate(intent.id, 'h-fields');
+    const humanKey = keyOf(`EXEC#${intent.id}`, 'HUMAN#h-fields');
+    procStore.get(humanKey).questions = JSON.stringify(
+      Array.from({ length: 6 }, () => ({ text: '?', type: 'single', options: [{ label: 'Yes' }] })),
+    );
+    const entry = { selectedOptions: [0], freeText: 'why', comment: 'only if X' };
+    const kept = await saveDraft(sub, projectId, intent.id, 'h-fields', {
+      answers: Array(6).fill(entry),
+    });
+    expect(kept.statusCode).toBe(200);
+    expect(procStore.get(humanKey).draftAnswer.answers[0]).toEqual(entry);
+
+    const long = { selectedOptions: [], freeText: 'x'.repeat(20_000) };
+    const oversized = await saveDraft(sub, projectId, intent.id, 'h-fields', {
+      answers: Array(6).fill(long),
+    });
+    expect(oversized.statusCode).toBe(400);
+    expect(JSON.parse(oversized.body).code).toBe('invalid_gate_draft');
+    expect(procStore.get(humanKey).draftAnswer.answers[0]).toEqual(entry);
   });
 
   it('accepts drafts only on questions, from people who may edit the answer', async () => {
