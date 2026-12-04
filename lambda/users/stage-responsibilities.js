@@ -13,7 +13,12 @@ import {
   createIntentMethodologyLoader,
   intentMethodologyOptions,
 } from '../shared/intent-methodology.js';
-import { executionMetaKey, executionPk, unitPlanKey } from '../shared/v2-process-keys.js';
+import {
+  executionMetaKey,
+  executionPk,
+  isNativeExecution,
+  unitPlanKey,
+} from '../shared/v2-process-keys.js';
 import { stageInstanceId } from '../shared/v2-execution-plan.js';
 import { unitStageSkipReason } from '../shared/unit-kind-pruning.js';
 import {
@@ -314,7 +319,11 @@ export const getStageResponsibilities = async ({
   if (meta.status === 'DRAFT' && meta.configurationPending === true) {
     return { previewOnly: true, enforceStageRoles, roles: BUSINESS_ROLES, stages: [] };
   }
-  if (actorAccess && !enforceStageRoles) {
+  // A native intent has no workflow to read stages and their roles from, so it
+  // is answered as an intent without stage roles: the space rights decide, as
+  // `mayActOnStages` does for it.
+  const withoutStageRoles = isNativeExecution(meta);
+  if (withoutStageRoles || (actorAccess && !enforceStageRoles)) {
     const { write } = spacePermissions(actorRole);
     return {
       workflowId: meta.workflowId,
@@ -323,7 +332,7 @@ export const getStageResponsibilities = async ({
       enforceStageRoles,
       roles: BUSINESS_ROLES,
       stages: [],
-      unattributedAccess: { edit: write, decide: write },
+      ...(actorAccess ? { unattributedAccess: { edit: write, decide: write } } : {}),
     };
   }
   const context = await loadResponsibilityContext({ meta, ddb, params });
