@@ -3167,7 +3167,7 @@ const handleQuorumEditDecision = async ({
   return response(200, mapQuorumEdit(updated));
 };
 
-// Upper bounds on a saved draft: every sub-question's free text, and the note.
+// Upper bounds on a saved draft: every sub-question's free text, and the note to the agent.
 const GATE_DRAFT_TEXT_MAX = 20_000;
 // Validate a draft against the gate's own questions. Returns the draft to store,
 // or an error message.
@@ -3188,11 +3188,11 @@ const validGateDraft = (data, questionCount) => {
     }
     stored.push({ selectedOptions: selected, ...(freeText ? { freeText } : {}) });
   }
-  const note = data.note ?? '';
-  if (typeof note !== 'string' || note.length > GATE_DRAFT_TEXT_MAX) {
-    return { error: `note must be text of at most ${GATE_DRAFT_TEXT_MAX} characters` };
+  const agentNote = data.agentNote ?? '';
+  if (typeof agentNote !== 'string' || agentNote.length > GATE_DRAFT_TEXT_MAX) {
+    return { error: `agentNote must be text of at most ${GATE_DRAFT_TEXT_MAX} characters` };
   }
-  return { draft: { answers: stored, ...(note ? { note } : {}) } };
+  return { draft: { answers: stored, ...(agentNote ? { agentNote } : {}) } };
 };
 
 // PUT /projects/{projectId}/intents/{intentId}/gates/{humanTaskId}/draft

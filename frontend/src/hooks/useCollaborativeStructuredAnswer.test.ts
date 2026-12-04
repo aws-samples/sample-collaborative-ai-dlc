@@ -57,13 +57,13 @@ describe('useCollaborativeStructuredAnswer', () => {
 
     act(() => {
       result.current.setSelection(0, [1]);
-      yjs.doc!.getText('note').insert(0, 'Use the event bus');
+      yjs.doc!.getText('agentNote').insert(0, 'Use the event bus');
     });
-    expect(result.current.note).toBe('Use the event bus');
+    expect(result.current.agentNote).toBe('Use the event bus');
     const draft = autoSave.getData?.();
     expect(draft).toEqual({
       answers: [{ selectedOptions: [1], freeText: undefined }],
-      note: 'Use the event bus',
+      agentNote: 'Use the event bus',
     });
     // The note goes into the draft, not the submitted answer.
     expect(result.current.toStructuredAnswer()).toEqual({
@@ -81,11 +81,11 @@ describe('useCollaborativeStructuredAnswer', () => {
     act(() => {
       result.current.initFromDraft({
         answers: [{ selectedOptions: [0] }, { selectedOptions: [], freeText: 'half typed' }],
-        note: 'Use the event bus',
+        agentNote: 'Use the event bus',
       });
     });
     expect(result.current.selections.get(0)).toEqual([0]);
     expect(result.current.freeTexts.get(1)).toBe('half typed');
-    expect(result.current.note).toBe('Use the event bus');
+    expect(result.current.agentNote).toBe('Use the event bus');
   });
 });

@@ -7,7 +7,7 @@ import type { DraftAnswer, Question, StructuredAnswer } from '@/services/questio
 
 interface EditorProps {
   question: Question;
-  noteField?: { label: string; placeholder: string };
+  agentNoteField?: { label: string; placeholder: string };
   onAnswer: (answer: StructuredAnswer, note: string) => Promise<void>;
   onAutoSave?: (draft: DraftAnswer) => Promise<void>;
 }
@@ -50,7 +50,7 @@ vi.mock('./StagePermissionNotice', () => ({ StagePermissionNotice: () => null })
 
 const draftAnswer: DraftAnswer = {
   answers: [{ selectedOptions: [0], freeText: 'half typed' }],
-  note: 'Use the event bus',
+  agentNote: 'Use the event bus',
 };
 const gate: IntentGate = {
   humanTaskId: 'h1',
@@ -81,7 +81,7 @@ describe('GateCard question drafts', () => {
     );
     const props = editor.props!;
     expect(props.question.draftAnswer).toEqual(draftAnswer);
-    expect(props.noteField?.label).toBe('Add a note to the agent (optional)');
+    expect(props.agentNoteField?.label).toBe('Add a note to the agent (optional)');
 
     await props.onAutoSave!(draftAnswer);
     expect(saveGateDraft).toHaveBeenCalledWith('p1', 'i1', 'h1', draftAnswer);

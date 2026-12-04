@@ -20,9 +20,9 @@ export interface StructuredAnswer {
   answers: QuestionAnswer[];
 }
 
-/** An unsubmitted answer, with the note that is sent alongside it. */
+/** An unsubmitted answer, with the note to the agent that is sent alongside it. */
 export interface DraftAnswer extends StructuredAnswer {
-  note?: string;
+  agentNote?: string;
 }
 
 export interface Question {

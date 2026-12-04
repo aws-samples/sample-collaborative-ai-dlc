@@ -6239,7 +6239,7 @@ describe('PUT /gates/{humanTaskId}/draft', () => {
     });
   const draft = {
     answers: [{ selectedOptions: [0], freeText: 'half typed' }],
-    note: 'Use the existing event bus',
+    agentNote: 'Use the existing event bus',
   };
 
   it('saves the unsubmitted answer and note on a pending question, then hides it once answered', async () => {
@@ -6261,7 +6261,7 @@ describe('PUT /gates/{humanTaskId}/draft', () => {
     // Saving again replaces the draft; an empty note and free text are dropped.
     const replaced = await saveDraft(sub, projectId, intent.id, 'h-draft', {
       answers: [{ selectedOptions: [], freeText: '' }],
-      note: '',
+      agentNote: '',
     });
     expect(JSON.parse(replaced.body).draftAnswer).toEqual({ answers: [{ selectedOptions: [] }] });
 
@@ -6274,14 +6274,14 @@ describe('PUT /gates/{humanTaskId}/draft', () => {
   });
 
   it.each([
-    ['no answers', { note: 'x' }],
+    ['no answers', { agentNote: 'x' }],
     ['the wrong number of answers', { answers: [] }],
     ['a non-index option', { answers: [{ selectedOptions: ['0'] }] }],
     [
       'an oversized free text',
       { answers: [{ selectedOptions: [], freeText: 'x'.repeat(20_001) }] },
     ],
-    ['an oversized note', { answers: [{ selectedOptions: [] }], note: 'x'.repeat(20_001) }],
+    ['an oversized note', { answers: [{ selectedOptions: [] }], agentNote: 'x'.repeat(20_001) }],
   ])('rejects a draft with %s', async (_label, body) => {
     const sub = `u-${randomUUID()}`;
     const projectId = await seedV2Project(sub);

@@ -49,7 +49,7 @@ interface Props {
    * A shared note sent with the answer. When given, it is edited with the
    * answer and saved in its draft.
    */
-  noteField?: { label: string; placeholder: string };
+  agentNoteField?: { label: string; placeholder: string };
   onAnswer: (structuredAnswer: StructuredAnswer, note: string) => Promise<void>;
   onAutoSave?: (draftAnswer: DraftAnswer) => Promise<void>;
   onFocus?: () => void;
@@ -61,7 +61,7 @@ export default function QuestionEditor({
   references,
   scope,
   userName,
-  noteField,
+  agentNoteField,
   onAnswer,
   onAutoSave,
   canEdit = true,
@@ -82,8 +82,8 @@ export default function QuestionEditor({
     awareness,
     remoteUsers,
     documentReadOnly,
-    note,
-    getNoteText,
+    agentNote,
+    getAgentNoteText,
     initFromDraft,
     toStructuredAnswer,
   } = useCollaborativeStructuredAnswer(
@@ -116,7 +116,7 @@ export default function QuestionEditor({
     setSubmitting(true);
     setError(null);
     try {
-      await onAnswer(answer, noteField ? note.trim() : '');
+      await onAnswer(answer, agentNoteField ? agentNote.trim() : '');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to submit answer');
       setSubmitting(false);
@@ -188,21 +188,21 @@ export default function QuestionEditor({
         ))}
       </div>
 
-      {noteField && (
+      {agentNoteField && (
         <div className="mt-3 rounded-md border border-dashed px-3 py-2">
           <Label
-            htmlFor={`question-note-${question.id}`}
+            htmlFor={`question-agent-note-${question.id}`}
             className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground"
           >
             <Compass className="h-3 w-3" />
-            {noteField.label}
+            {agentNoteField.label}
           </Label>
           <CollaborativeTextarea
-            id={`question-note-${question.id}`}
-            yText={getNoteText()}
+            id={`question-agent-note-${question.id}`}
+            yText={getAgentNoteText()}
             awareness={awareness}
-            value={note}
-            placeholder={noteField.placeholder}
+            value={agentNote}
+            placeholder={agentNoteField.placeholder}
             className="mt-1.5 w-full rounded-md border border-border bg-background px-2 py-1 text-xs"
             rows={2}
             disabled={documentReadOnly || readOnly || !canEdit || submitting || !synced}

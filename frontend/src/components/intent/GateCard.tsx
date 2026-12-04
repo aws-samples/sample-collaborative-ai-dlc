@@ -333,7 +333,7 @@ export function GateCard({ gate, projectId, intentId, userName, onAnswer }: Gate
         // Steering (docs/v2-steering.md): an optional course correction riding the
         // answer, injected into the resumed agent conversation right after it.
         // Edited with the answer and saved in its draft.
-        noteField={{
+        agentNoteField={{
           label: 'Add a note to the agent (optional)',
           placeholder:
             "Redirect the agent if it is heading the wrong way — e.g. 'Stop building the REST layer; integrate with the existing event bus instead.' Sent with your answer and overrides the agent's current plan.",

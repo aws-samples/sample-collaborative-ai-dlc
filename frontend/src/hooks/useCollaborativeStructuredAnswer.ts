@@ -31,7 +31,7 @@ const scopeTargetFor = (scope: CollabScope): RealtimeScopeTarget =>
  *   Y.Map "selections"  – key: sub-question index (string), value: Y.Array<number> (selected option indices)
  *   Y.Text "freeText:N" – one top-level shared type per sub-question
  *   Y.Map "meta"        – "contributors": Y.Array<string>
- *   Y.Text "note"       – the optional note sent with the answer
+ *   Y.Text "agentNote"  – the optional note to the agent sent with the answer
  *
  * Selections use Y.Array replaced atomically (last-writer-wins per sub-question).
  * Free text fields use Y.Text for character-level CRDT merging.
@@ -59,7 +59,7 @@ export function useCollaborativeStructuredAnswer(
   const [selections, setSelections] = useState<Map<number, number[]>>(new Map());
   const [freeTexts, setFreeTexts] = useState<Map<number, string>>(new Map());
   const [contributors, setContributors] = useState<string[]>([]);
-  const [note, setNote] = useState('');
+  const [agentNote, setAgentNote] = useState('');
 
   // Observe Yjs state and sync to React state
   useEffect(() => {
@@ -67,7 +67,7 @@ export function useCollaborativeStructuredAnswer(
 
     const selectionsMap = doc.getMap('selections');
     const metaMap = doc.getMap('meta');
-    const noteText = doc.getText('note');
+    const agentNoteText = doc.getText('agentNote');
     const textDocs = Array.from({ length: questionCount }, (_, index) =>
       doc.getText(`freeText:${index}`),
     );
@@ -87,7 +87,7 @@ export function useCollaborativeStructuredAnswer(
         if (text.length > 0) newFreeTexts.set(index, text.toString());
       });
       setFreeTexts(newFreeTexts);
-      setNote(noteText.toString());
+      setAgentNote(agentNoteText.toString());
 
       // Read contributors
       const contribArr = metaMap.get('contributors') as Y.Array<string> | undefined;
@@ -96,14 +96,14 @@ export function useCollaborativeStructuredAnswer(
 
     selectionsMap.observeDeep(updateState);
     textDocs.forEach((text) => text.observe(updateState));
-    noteText.observe(updateState);
+    agentNoteText.observe(updateState);
     metaMap.observeDeep(updateState);
     updateState();
 
     return () => {
       selectionsMap.unobserveDeep(updateState);
       textDocs.forEach((text) => text.unobserve(updateState));
-      noteText.unobserve(updateState);
+      agentNoteText.unobserve(updateState);
       metaMap.unobserveDeep(updateState);
     };
   }, [doc, questionCount]);
@@ -172,7 +172,7 @@ export function useCollaborativeStructuredAnswer(
     [doc],
   );
 
-  const getNoteText = useCallback(() => doc.getText('note'), [doc]);
+  const getAgentNoteText = useCallback(() => doc.getText('agentNote'), [doc]);
 
   /**
    * Initialize from a persisted draft (e.g., from Neptune/DynamoDB).
@@ -192,7 +192,7 @@ export function useCollaborativeStructuredAnswer(
           }
           if (a.freeText) seed.getText(`freeText:${i}`).insert(0, a.freeText);
         });
-        if (draft.note) seed.getText('note').insert(0, draft.note);
+        if (draft.agentNote) seed.getText('agentNote').insert(0, draft.agentNote);
       });
     },
     [doc],
@@ -216,8 +216,8 @@ export function useCollaborativeStructuredAnswer(
   const getAutoSaveData = useCallback((): DraftAnswer | null => {
     if (!doc || !synced) return null;
     const answer = toStructuredAnswer();
-    return note ? { ...answer, note } : answer;
-  }, [doc, synced, toStructuredAnswer, note]);
+    return agentNote ? { ...answer, agentNote } : answer;
+  }, [doc, synced, toStructuredAnswer, agentNote]);
 
   const autoSaveHandler = useCallback(
     async (data: DraftAnswer) => {
@@ -250,8 +250,8 @@ export function useCollaborativeStructuredAnswer(
     remoteUsers,
     setCursor,
     contributors,
-    note,
-    getNoteText,
+    agentNote,
+    getAgentNoteText,
     initFromDraft,
     toStructuredAnswer,
   };

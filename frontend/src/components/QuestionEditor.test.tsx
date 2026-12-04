@@ -14,7 +14,7 @@ const setSelection = vi.fn();
 const initFromDraft = vi.fn();
 const collaboration = { doc: new Y.Doc(), synced: true, documentReadOnly: false };
 const access = vi.hoisted(() => ({ readOnly: false }));
-const answer = vi.hoisted(() => ({ selections: new Map<number, number[]>(), note: '' }));
+const answer = vi.hoisted(() => ({ selections: new Map<number, number[]>(), agentNote: '' }));
 vi.mock('@/contexts/SpacePermissionsContext', () => ({
   useSpacePermissions: () => access,
 }));
@@ -30,8 +30,8 @@ vi.mock('@/hooks/useCollaborativeStructuredAnswer', () => ({
     ...collaboration,
     awareness: {},
     remoteUsers: new Map(),
-    note: answer.note,
-    getNoteText: () => collaboration.doc.getText('note'),
+    agentNote: answer.agentNote,
+    getAgentNoteText: () => collaboration.doc.getText('agentNote'),
     initFromDraft,
     toStructuredAnswer: () => ({
       answers: [{ selectedOptions: answer.selections.get(0) ?? [] }],
@@ -77,7 +77,7 @@ describe('QuestionEditor', () => {
     collaboration.documentReadOnly = false;
     collaboration.synced = true;
     answer.selections.clear();
-    answer.note = '';
+    answer.agentNote = '';
   });
 
   it('opens and reopens each question with its own title and unread badge even when the first open finishes last', async () => {
@@ -210,7 +210,7 @@ describe('QuestionEditor', () => {
 
   it('shows the shared note only when asked, and submits it trimmed with the answer', async () => {
     answer.selections.set(0, [1]);
-    answer.note = '  Use the event bus  ';
+    answer.agentNote = '  Use the event bus  ';
     const onAnswer = vi.fn().mockResolvedValue(undefined);
     const props = {
       question,
@@ -226,7 +226,9 @@ describe('QuestionEditor', () => {
     expect(onAnswer).toHaveBeenLastCalledWith({ answers: [{ selectedOptions: [1] }] }, '');
     unmount();
 
-    render(<QuestionEditor {...props} noteField={{ label: 'Add a note', placeholder: 'Note' }} />);
+    render(
+      <QuestionEditor {...props} agentNoteField={{ label: 'Add a note', placeholder: 'Note' }} />,
+    );
     expect(screen.getByText('Add a note')).toBeVisible();
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: /Submit Answer/ }));
