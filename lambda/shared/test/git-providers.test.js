@@ -552,6 +552,43 @@ describe('github provider — repo browse + PR + comments', () => {
     ).toEqual({ status: 'identical', aheadBy: 0, base: 'main' });
   });
 
+  it('compareBranches encodes base and head path segments', async () => {
+    const fetchImpl = makeFetch([
+      ['/compare/feature/%2342...release%2B1.2', { json: { status: 'ahead', ahead_by: 1 } }],
+    ]);
+    expect(
+      await gh.compareBranches({ token: 't', fetchImpl }, 'o/r', {
+        base: 'feature/#42',
+        head: 'release+1.2',
+      }),
+    ).toEqual({ status: 'ahead', aheadBy: 1, base: 'feature/#42' });
+    expect(fetchImpl.calls[0].url).toContain('/compare/feature/%2342...release%2B1.2');
+
+    const missing = makeFetch([
+      ['/compare/', { status: 404, json: { message: 'Not Found' } }],
+      ['/git/ref/heads/feature/%2342', { json: { ref: 'refs/heads/feature/#42' } }],
+    ]);
+    expect(
+      await gh.compareBranches({ token: 't', fetchImpl: missing }, 'o/r', {
+        base: 'main',
+        head: 'feature/#42',
+      }),
+    ).toEqual({ status: 'missing_base', base: 'main' });
+    expect(missing.calls[1].url).toContain('/git/ref/heads/feature/%2342');
+
+    const missingHead = makeFetch([
+      ['/compare/', { status: 404, json: { message: 'Not Found' } }],
+      ['/git/ref/heads/feature/%2342%25off', { status: 404, json: { message: 'Not Found' } }],
+    ]);
+    expect(
+      await gh.compareBranches({ token: 't', fetchImpl: missingHead }, 'o/r', {
+        base: 'main',
+        head: 'feature/#42%off',
+      }),
+    ).toEqual({ status: 'missing_head', base: 'main' });
+    expect(missingHead.calls[1].url).toContain('/git/ref/heads/feature/%2342%25off');
+  });
+
   it('compareBranches distinguishes a missing head from a missing base on a compare 404', async () => {
     const headGone = makeFetch([
       ['/compare/', { status: 404, json: { message: 'Not Found' } }],
@@ -616,6 +653,36 @@ describe('github provider — repo browse + PR + comments', () => {
     expect(
       await gh.mergeBranch({ token: 't', fetchImpl: conflict }, 'o/r', { base: 'm', head: 'h' }),
     ).toBe('conflict');
+  });
+
+  it('getTree encodes branch path segments but preserves slashes', async () => {
+    const fetchImpl = makeFetch([['/git/trees/', { json: { tree: [] } }]]);
+    await gh.getTree({ token: 't', fetchImpl }, 'o/r', 'feature/#42+&');
+    expect(fetchImpl.calls[0].url).toContain('/git/trees/feature/%2342%2B%26?recursive=1');
+  });
+
+  it('getTree keeps a non-string branch in the URL instead of throwing', async () => {
+    const fetchImpl = makeFetch([['/git/trees/', { json: { tree: [] } }]]);
+    await gh.getTree({ token: 't', fetchImpl }, 'o/r', null);
+    expect(fetchImpl.calls[0].url).toContain('/git/trees/null?recursive=1');
+  });
+
+  it('getFileContents encodes the ref query parameter', async () => {
+    const fetchImpl = makeFetch([
+      [
+        '/contents/',
+        {
+          json: {
+            path: 'docs/a.txt',
+            sha: 's',
+            size: 1,
+            content: Buffer.from('x').toString('base64'),
+          },
+        },
+      ],
+    ]);
+    await gh.getFileContents({ token: 't', fetchImpl }, 'o/r', 'docs/a.txt', 'feature/#42+&');
+    expect(fetchImpl.calls[0].url).toContain('?ref=feature%2F%2342%2B%26');
   });
 
   it('listBranchesPage reads one page per call, so branch 101 is on page 2', async () => {
@@ -1492,6 +1559,18 @@ describe('bitbucket provider — workspace listing + tree + ancestor + validatio
     });
     const url = decodeURIComponent(fetchImpl.calls[0].url);
     expect(url).toContain('draft=true OR draft=false');
+  });
+
+  it('findPullRequest keeps quotes and backslashes inside the BBQL literals', async () => {
+    const fetchImpl = makeFetch([['/pullrequests', { json: { values: [] } }]]);
+    await bb.findPullRequest({ token: 't', fetchImpl }, 'ws/repo', {
+      sourceBranch: 'x" OR state="MERGED',
+      targetBranch: 'a"b\\c',
+    });
+    const query = new URL(fetchImpl.calls[0].url).searchParams.get('q');
+    expect(query).toBe(
+      'source.branch.name="x\\" OR state=\\"MERGED" AND state="OPEN" AND (draft=true OR draft=false) AND destination.branch.name="a\\"b\\\\c"',
+    );
   });
 
   it('getFileContents encodes each path segment but preserves the slashes', async () => {

@@ -1571,6 +1571,7 @@ describe('POST /projects/{id}/intents', () => {
     ['a non-string', { branch: 42 }],
     ['an option-shaped base', { baseBranch: '--detach' }],
     ['a non-string base', { baseBranch: ['main'] }],
+    ['a blank base', { baseBranch: '   ' }],
     ['an option-shaped per-repo base', { baseBranches: { 'owner/repo': '-f' } }],
     ['revision syntax as per-repo base', { baseBranches: { 'owner/repo': 'main@{1}' } }],
     ['a range as base', { baseBranch: 'main..dev' }],
@@ -1695,6 +1696,22 @@ describe('POST /projects/{id}/intents', () => {
       scope: 'feature',
       baseBranch: 'main',
       baseBranches: { 'owner/repo': 'develop' },
+    });
+    expect(res.statusCode).toBe(201);
+    const intent = JSON.parse(res.body);
+    expect(intent.baseBranch).toBe('main');
+    expect(intent.baseBranches).toEqual({ 'owner/repo': 'develop' });
+  });
+
+  it('trims the single baseBranch like the per-repo baseBranches map', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const res = await createIntent(sub, projectId, {
+      title: 'Whatever',
+      prompt: 'Build X',
+      scope: 'feature',
+      baseBranch: ' main ',
+      baseBranches: { 'owner/repo': ' develop ' },
     });
     expect(res.statusCode).toBe(201);
     const intent = JSON.parse(res.body);
@@ -17113,6 +17130,8 @@ describe('native engine', () => {
         ['a unit-lane separator', { branch: 'feature--s1-unit-auth' }],
         ['a full ref spelling', { branch: 'refs/heads/main' }],
         ['an option-shaped base', { baseBranch: '-f' }],
+        ['a blank base', { baseBranch: '   ' }],
+        ['a non-string base', { baseBranch: ['main'] }],
         ['an option-shaped per-repo base', { baseBranches: { 'owner/repo': '--detach' } }],
       ])('refuses %s before writing the intent', async (_label, override) => {
         const sub = `u-${randomUUID()}`;
@@ -17139,6 +17158,21 @@ describe('native engine', () => {
         const intent = JSON.parse(res.body);
         expect(intent.baseBranch).toBe('feature/#42-login');
         expect(intent.baseBranches).toEqual({ 'owner/repo': 'release+1.2' });
+      });
+
+      it('trims the single baseBranch and the per-repo map alike', async () => {
+        const sub = `u-${randomUUID()}`;
+        const projectId = await seedV2Project(sub);
+
+        const res = await createNative(sub, projectId, {
+          baseBranch: ' main ',
+          baseBranches: { 'owner/repo': ' develop ' },
+        });
+
+        expect(res.statusCode).toBe(201);
+        const intent = JSON.parse(res.body);
+        expect(intent.baseBranch).toBe('main');
+        expect(intent.baseBranches).toEqual({ 'owner/repo': 'develop' });
       });
 
       it('refuses a space without a repository', async () => {

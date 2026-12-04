@@ -624,6 +624,10 @@ const branchForIntent = ({ title, prompt, intentId, taken = new Set() }) => {
   return taken.has(candidate) ? `${candidate}-${shortId}` : candidate;
 };
 
+// The single base branch and the per-repository map go through the same
+// normalization: surrounding whitespace is not part of a branch name.
+const normalizeBaseBranch = (value) => (typeof value === 'string' ? value.trim() : value);
+
 // Per-repo base-branch override, e.g. { "acme/api": "develop" }. A project can
 // hold multiple repos (primary + secondaries), and each may want to branch off
 // a DIFFERENT ref (a hotfix repo tracking `release`, a docs repo tracking
@@ -692,7 +696,7 @@ const isSafeIntentBranch = (value) =>
 // it before anything is written; per-repository bases are checked by
 // validateBaseBranches.
 const newIntentBranchError = (data) => {
-  if (data.baseBranch && !isGitBranchName(data.baseBranch)) {
+  if (data.baseBranch && !isGitBranchName(normalizeBaseBranch(data.baseBranch))) {
     return { error: 'baseBranch is not a valid branch name' };
   }
   if (data.branch && !isSafeIntentBranch(data.branch)) {
@@ -7442,7 +7446,7 @@ const handleCreateNativeIntent = async ({ data, projectId, sub, g, response }) =
     title: data.title || null,
     prompt: data.prompt || null,
     branch,
-    baseBranch: data.baseBranch || cfg.baseBranch,
+    baseBranch: normalizeBaseBranch(data.baseBranch) || cfg.baseBranch,
     baseBranches,
     repos: repositories.repos,
     repoProviders: cfg.repoProviders,
@@ -8100,7 +8104,7 @@ const handleCreateIntent = async ({ event, body, projectId, sub, g, response, ro
     title: data.title || null,
     prompt: data.prompt || null,
     branch,
-    baseBranch: data.baseBranch || cfg.baseBranch,
+    baseBranch: normalizeBaseBranch(data.baseBranch) || cfg.baseBranch,
     baseBranches,
     sparseCheckout,
     repos: cfg.repos,
