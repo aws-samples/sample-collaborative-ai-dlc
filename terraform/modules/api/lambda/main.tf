@@ -1818,6 +1818,10 @@ module "users_lambda" {
   handler       = "index.handler"
   runtime       = "nodejs24.x"
   timeout       = 30
+  # Stage responsibilities load an intent's pinned plan and evaluate the
+  # workflow's Cedar policy, which is CPU-bound. Lambda CPU scales with memory,
+  # and the 128 MB default also ran at its memory limit.
+  memory_size = 1024
 
   source_path = [
     {
