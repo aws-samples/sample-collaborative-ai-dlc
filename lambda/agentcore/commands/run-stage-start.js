@@ -21,6 +21,11 @@ import { runCredentialJob } from '../credential-session.js';
 //     heartbeatTimeout distinguishes "long stage" from "dead container";
 //   - a duplicate start for the same stage attempt is rejected
 //     (job_already_running) — one CLI run per workspace per attempt;
+//   - a finished job whose verdict was delivered is remembered for a bounded
+//     time, for the container and not the request, so a dispatch retry that
+//     arrives after the job completed is answered alreadyCompleted instead of
+//     heartbeating a completed callback (which fails the dispatch and discards
+//     the verdict) or running the stage again;
 //   - the busy tracker is held for the job's lifetime so /ping reports
 //     HealthyBusy and AgentCore keeps the session (microVM + mount) alive.
 //
@@ -42,6 +47,11 @@ const logger = new Logger({
 const jobKey = (p) =>
   `${p.executionId}:${p.stageId}:${p.unitSlug ?? '-'}:${p.resumeFrom ?? 'fresh'}`;
 
+// How long a finished job's callback id is remembered, so a durable dispatch
+// retry (lost response) is answered instead of failing or rerunning the
+// stage. Covers the step's retry backoff with a wide margin (as init-ws-start).
+const COMPLETED_RETENTION_MS = 60 * 60_000;
+
 // Normalize the run-stage return contract for the orchestrator's single decode
 // path: run-stage's failures are `{ok:false, reason, detail}` WITHOUT a state
 // field — the callback result always carries one.
@@ -60,8 +70,17 @@ export const createRunStageStart = ({
   busy = null,
   heartbeatIntervalMs = 60_000,
   activeJobs = new Map(),
+  completedJobs = new Map(),
+  completedRetentionMs = COMPLETED_RETENTION_MS,
+  now = Date.now,
   log = (...args) => logger.error(...args), // TODO: remove this (only used in tests)
 }) => {
+  const pruneCompleted = () => {
+    for (const [key, done] of completedJobs) {
+      if (now() - done.completedAt > completedRetentionMs) completedJobs.delete(key);
+    }
+  };
+
   const start = async (payload) => {
     const { stageCallbackId, executionId, stageId } = payload ?? {};
     if (!stageCallbackId) {
@@ -71,6 +90,12 @@ export const createRunStageStart = ({
       return { ok: false, reason: 'missing_stage_identity' };
     }
     const key = jobKey(payload);
+    pruneCompleted();
+    // A dispatch retry that arrives after its job finished (the first
+    // response was lost): the verdict has already been sent on the callback.
+    if (completedJobs.get(key)?.stageCallbackId === stageCallbackId) {
+      return { ok: true, accepted: true, alreadyCompleted: true, stageId, stageCallbackId };
+    }
     const inFlight = activeJobs.get(key);
     if (inFlight) {
       if (inFlight.stageCallbackId === stageCallbackId) {
@@ -174,6 +199,10 @@ export const createRunStageStart = ({
         }
 
         const sent = await sendCallbackSuccess(stageCallbackId, result);
+        // Only a delivered verdict answers a later retry: a callback still
+        // open is better served by running the stage again than by waiting
+        // for the heartbeat timeout.
+        if (sent?.delivered) completedJobs.set(key, { stageCallbackId, completedAt: now() });
         if (!sent?.delivered) {
           // Nothing more we can do from here — the orchestrator's callback
           // timeout/heartbeatTimeout is the backstop. Log loudly for ops.

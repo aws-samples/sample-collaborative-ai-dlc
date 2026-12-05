@@ -1,6 +1,10 @@
 import { describe, it, expect, vi } from 'vitest';
 import { createRunStageStart, normalizeStageResult } from '../commands/run-stage-start.js';
-import { createBusyTracker, dispatchInvocation } from '../http-server.js';
+import {
+  createBusyTracker,
+  createRunStageStartHandler,
+  dispatchInvocation,
+} from '../http-server.js';
 
 // WP1 (docs/v2-parallel.md): the async stage invocation. The command must
 // accept fast, run the stage as a background job, ALWAYS complete the durable
@@ -209,10 +213,102 @@ describe('createRunStageStart', () => {
 
     gate.resolve({ ok: true, state: 'SUCCEEDED' });
     await flush();
-    // After completion the slot frees up for a retry.
+    // After completion the slot frees up for the next attempt.
     expect(sent.length).toBeGreaterThanOrEqual(1);
-    const again = await start(basePayload);
+    const again = await start({ ...basePayload, stageCallbackId: 'cb-next' });
     expect(again.ok).toBe(true);
+  });
+
+  it('answers a dispatch retry that arrives after the job finished, without heartbeating or rerunning', async () => {
+    const { deps, sent, beats } = makeDeps();
+    const start = createRunStageStart(deps);
+    await start(basePayload);
+    await flush();
+    expect(sent).toHaveLength(1);
+
+    const retried = await start(basePayload);
+
+    expect(retried).toEqual({
+      ok: true,
+      accepted: true,
+      alreadyCompleted: true,
+      stageId: 's1',
+      stageCallbackId: 'cb-123',
+    });
+    expect(deps.runStage).toHaveBeenCalledTimes(1);
+    expect(beats).toEqual(['cb-123']);
+    expect(sent).toHaveLength(1);
+  });
+
+  it('answers the retry when each request builds its own handler over the shared maps', async () => {
+    const { deps, beats } = makeDeps();
+    const shared = { activeJobs: new Map(), completedJobs: new Map() };
+    await createRunStageStart({ ...deps, ...shared })(basePayload);
+    await flush();
+
+    const retried = await createRunStageStart({ ...deps, ...shared })(basePayload);
+
+    expect(retried).toMatchObject({ ok: true, accepted: true, alreadyCompleted: true });
+    expect(deps.runStage).toHaveBeenCalledTimes(1);
+    expect(beats).toEqual(['cb-123']);
+  });
+
+  it("answers the retry through the server's handler, which keeps its maps across requests", async () => {
+    const { deps, beats } = makeDeps();
+    const handler = createRunStageStartHandler({ ...deps, createRunStageStart });
+    await handler(basePayload, {});
+    await flush();
+
+    const retried = await handler(basePayload, {});
+
+    expect(retried).toMatchObject({ ok: true, accepted: true, alreadyCompleted: true });
+    expect(deps.runStage).toHaveBeenCalledTimes(1);
+    expect(beats).toEqual(['cb-123']);
+  });
+
+  it('runs the stage again on a retry when its verdict was never delivered', async () => {
+    const { deps } = makeDeps({
+      sendCallbackSuccess: vi.fn(async () => ({ delivered: false, error: 'throttled' })),
+    });
+    const start = createRunStageStart(deps);
+    await start(basePayload);
+    await flush();
+
+    const retried = await start(basePayload);
+    await flush();
+
+    expect(retried.alreadyCompleted).toBeUndefined();
+    expect(deps.runStage).toHaveBeenCalledTimes(2);
+  });
+
+  it('runs a new attempt of a finished stage that comes with its own callback', async () => {
+    const { deps, sent } = makeDeps();
+    const start = createRunStageStart(deps);
+    await start(basePayload);
+    await flush();
+
+    const next = await start({ ...basePayload, stageCallbackId: 'cb-next' });
+    await flush();
+
+    expect(next).toMatchObject({ ok: true, accepted: true, stageCallbackId: 'cb-next' });
+    expect(next.alreadyCompleted).toBeUndefined();
+    expect(deps.runStage).toHaveBeenCalledTimes(2);
+    expect(sent.map((s) => s.callbackId)).toEqual(['cb-123', 'cb-next']);
+  });
+
+  it('forgets a finished job after the retention window', async () => {
+    let clock = 1_000;
+    const { deps } = makeDeps({ now: () => clock, completedRetentionMs: 60_000 });
+    const start = createRunStageStart(deps);
+    await start(basePayload);
+    await flush();
+    clock += 60_001;
+
+    const late = await start(basePayload);
+    await flush();
+
+    expect(late.alreadyCompleted).toBeUndefined();
+    expect(deps.runStage).toHaveBeenCalledTimes(2);
   });
 
   it('holds the busy tracker for the whole job lifetime (HealthyBusy while running)', async () => {
