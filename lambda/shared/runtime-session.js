@@ -30,12 +30,23 @@
 //                                          idle        into the same workspace)
 //                                          timeout
 //                                          ends it
+//   Run ends FAILED                        none (stop  retained
+//                                          when the
+//                                          init-ws
+//                                          callback
+//                                          fails)
 //   Run CANCELLED                          stop        retained
-//   Rewind / relaunch                      stop        retained (re-attached by id)
-//   Compose / discussion assist /          none: the   retained with the intent
-//   Quorum edit (intent-bound, async)      idle        (ids derived again at deletion)
+//   Rewind / relaunch / repair /           stop        retained (re-attached by id)
+//   recompose
+//   Compose / discussion assist            none: the   retained with the intent
+//   (intent-bound, async)                  idle        (ids derived again at deletion)
 //                                          timeout
 //                                          ends it
+//   Quorum edit apply returns a result     stop        retained with the intent
+//   (applied or failed)
+//   Quorum edit rejected, decision         none: idle  retained with the intent
+//   timeout, or any failure before the     timeout
+//   apply result
 //   Intent permanently deleted             release     deleted with the intent
 //   Environment validation session ends    release     deleted (disposable session)
 //   Project probe (capabilities,           stop or     microVM: stopped right after
