@@ -48,6 +48,8 @@ vi.mock('@/contexts/IntentContext', () => ({
     },
     rewindIntent: mocks.rewindIntent,
     mayControlStage: () => true,
+    mayRewindStage: () => true,
+    mayRetryFailedStage: () => true,
     gateAccess: () => ({ access: { edit: true, decide: true } }),
     focusOutput: vi.fn(),
     openArtifactPreview: vi.fn(),
