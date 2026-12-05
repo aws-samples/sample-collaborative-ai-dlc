@@ -4604,8 +4604,7 @@ const handleDeleteAttachment = async ({
   role,
   response,
 }) => {
-  // The list below is written back whole, so it must be the latest one: a
-  // consistent read, and the caller's revision must be the one just read.
+  // Consistent read: the list below is written back whole.
   const meta = await store.getExecution(intentId, { consistentRead: true });
   if (!meta || meta.projectId !== projectId) return response(404, { error: 'Intent not found' });
   const humanTaskId = event.queryStringParameters?.humanTaskId;
@@ -4637,6 +4636,9 @@ const handleDeleteAttachment = async ({
   const attachment = current.find((entry) => entry.attachmentId === attachmentId);
   if (!attachment)
     return retryAttachmentDeletion(intentId, meta, attachmentId, humanTaskId, response);
+  // Refuse a caller revision that differs from the one just read: a caller
+  // ahead of the read could match a removal that lands before the write and
+  // bring its file back.
   const storedRevision = Number(meta.attachmentRevision ?? 0);
   if (attachmentRevision !== storedRevision) {
     return response(409, {
