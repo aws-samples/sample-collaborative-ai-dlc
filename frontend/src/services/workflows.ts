@@ -142,7 +142,16 @@ export interface CompiledWorkflow {
     pairings: { ruleId: string; sensor: string }[];
     perStage: Record<string, { universal: string[]; phase: string[] }>;
     unresolved: string[];
+    // Refs whose block exists but that no run applies. Absent from older backends.
+    inapplicable?: RuleInapplicable[];
   };
+}
+
+// A ref that resolves to a rule runs never load, and why (shared/compile.js).
+export interface RuleInapplicable {
+  ruleId: string;
+  layer: RuleLayer;
+  reason: 'stage_layer' | 'layer_unset' | 'phase_unset' | 'layer_unsupported';
 }
 
 export interface ExecutionPreviewIssue {

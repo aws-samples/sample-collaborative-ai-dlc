@@ -875,7 +875,9 @@ const ruleRefInputFailure = (input, tenant) => {
 // Returns { rule, libraryReleaseId }, or { failure } when the release read fails.
 const resolveRuleForRef = async (event, tenant, ruleId) => {
   const libraryReleaseId = requestedLibraryRelease(event);
-  if (!libraryReleaseId) return { rule: await resolveRuleBlock(ruleId), libraryReleaseId };
+  if (!libraryReleaseId) {
+    return { rule: await resolveRuleBlock(ruleId, { consistent: true }), libraryReleaseId };
+  }
   try {
     const library = await libraryReleaseLibrary({
       releaseId: libraryReleaseId,
@@ -917,6 +919,16 @@ const resolvedRuleFailure = (rule, ruleId, layer, libraryReleaseId) => {
       body: {
         error: `Rule '${ruleId}' is a ${rule.layer}-layer rule; attach it at layer '${rule.layer}'`,
         code: 'rule_layer_mismatch',
+      },
+    };
+  }
+  // A phase rule binds through its block's `phase`; without one no stage loads it.
+  if (rule.layer === 'phase' && !rule.phase) {
+    return {
+      status: 400,
+      body: {
+        error: `Phase rule '${ruleId}' has no phase; set the rule block's phase before attaching it`,
+        code: 'rule_phase_unset',
       },
     };
   }
@@ -1569,12 +1581,13 @@ const loadCatalogByType = async (owner, type) => {
   return byId;
 };
 
-const getLatestRule = async (tenant, ruleId) =>
+const getLatestRule = async (tenant, ruleId, { consistent = false } = {}) =>
   (
     await ddb.send(
       new GetCommand({
         TableName: blocksTable(),
         Key: { pk: blockPk(tenant, 'RULE', ruleId), sk: LATEST },
+        ...(consistent ? { ConsistentRead: true } : {}),
       }),
     )
   ).Item ?? null;
@@ -1582,9 +1595,12 @@ const getLatestRule = async (tenant, ruleId) =>
 // Runs resolve a rule ref by id over the user library layered on SYSTEM, the
 // user copy winning (shared/v2-workflow-plan.js listMergedBlocks), and ignore
 // the ref's ruleTenant. The composer resolves the same way, so it never
-// reports a rule missing that runs apply, or the reverse.
-const resolveRuleBlock = async (ruleId) =>
-  (await getLatestRule(DEFAULT_TENANT, ruleId)) ?? (await getLatestRule(SYSTEM_TENANT, ruleId));
+// reports a rule missing that runs apply, or the reverse. Attach passes
+// `consistent`: it rejects a missing rule, so a rule created a moment ago must
+// be seen; the compiled views keep the eventually consistent read.
+const resolveRuleBlock = async (ruleId, options) =>
+  (await getLatestRule(DEFAULT_TENANT, ruleId, options)) ??
+  (await getLatestRule(SYSTEM_TENANT, ruleId, options));
 
 const loadRules = async (ruleRefs) => {
   const ids = [...new Set(ruleRefs.map((ref) => ref.ruleId))];

@@ -141,6 +141,79 @@ describe('RuleStack', () => {
     expect(screen.getByText(/Not in the release new intents run/)).toBeInTheDocument();
   });
 
+  it('warns on attached refs that resolve but that runs skip', () => {
+    renderStack({
+      workflow: workflow([
+        { ruleId: 'stage-rule', layer: 'stage', ruleTenant: 'SYSTEM' },
+        { ruleId: 'no-layer', layer: 'team', ruleTenant: 'SYSTEM' },
+      ]),
+      unresolved: [],
+      inapplicable: [
+        { ruleId: 'stage-rule', layer: 'stage', reason: 'stage_layer' },
+        { ruleId: 'no-layer', layer: 'team', reason: 'layer_unset' },
+      ],
+    });
+    expect(
+      within(screen.getByTestId('rule-layer-stage')).getByText(/not applied to runs yet/),
+    ).toBeInTheDocument();
+    const team = screen.getByTestId('rule-layer-team');
+    expect(within(team).getByText(/has no layer, so runs skip it/)).toBeInTheDocument();
+    // The skip warning replaces the misfiled note for the same ref.
+    expect(within(team).queryByText(/filed under/)).not.toBeInTheDocument();
+  });
+
+  it('names the release, not a missing block, for a ref the release does not ship', () => {
+    renderStack({
+      workflow: workflow([{ ruleId: 'legacy-rule', layer: 'org', ruleTenant: 'SYSTEM' }]),
+      ruleLib: [rule({ id: 'legacy-rule', name: 'Legacy Rule', layer: 'org', notInRelease: true })],
+      unresolved: ['legacy-rule'],
+    });
+    const org = screen.getByTestId('rule-layer-org');
+    expect(within(org).getByText(/not in the release new intents run/)).toBeInTheDocument();
+    expect(within(org).queryByText(/no rule block has this id/)).not.toBeInTheDocument();
+  });
+
+  it('blocks a phase rule that has no phase', () => {
+    renderStack({
+      workflow: workflow([]),
+      ruleLib: [rule({ id: 'p-rule', name: 'Phase Rule', layer: 'phase' })],
+      unresolved: [],
+    });
+    expect(
+      screen.getByRole('button', { name: 'Attach Phase Rule to the workflow' }),
+    ).toBeDisabled();
+    expect(screen.getByText(/Phase rule without a phase/)).toBeInTheDocument();
+  });
+
+  it('keeps Attach disabled while a rule write is in flight', () => {
+    const onAddRule = vi.fn();
+    const props = {
+      workflow: workflow([]),
+      ruleLib,
+      unresolved: [],
+      readOnly: false,
+      onAddRule,
+      onRemoveRule: vi.fn(),
+    };
+    const { rerender } = render(
+      <MemoryRouter>
+        <RuleStack {...props} saving={false} />
+      </MemoryRouter>,
+    );
+    const attach = () =>
+      screen.getByRole('button', { name: 'Attach Team Language to the workflow' });
+    fireEvent.click(attach());
+    // The composer marks the write in flight; a second click must not send another.
+    rerender(
+      <MemoryRouter>
+        <RuleStack {...props} saving />
+      </MemoryRouter>,
+    );
+    expect(attach()).toBeDisabled();
+    fireEvent.click(attach());
+    expect(onAddRule).toHaveBeenCalledTimes(1);
+  });
+
   it('hides mutation controls when read-only', () => {
     renderStack({ readOnly: true });
     expect(screen.queryByRole('button', { name: /Remove/ })).not.toBeInTheDocument();

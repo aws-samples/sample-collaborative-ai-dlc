@@ -1168,7 +1168,9 @@ export default function WorkflowComposer() {
               workflow={workflow}
               ruleLib={ruleLib}
               unresolved={compiled?.rules.unresolved ?? []}
+              inapplicable={compiled?.rules.inapplicable ?? []}
               readOnly={readOnly}
+              saving={saving}
               onAddRule={addRule}
               onRemoveRule={removeRule}
             />

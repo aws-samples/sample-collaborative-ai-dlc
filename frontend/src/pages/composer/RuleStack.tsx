@@ -5,7 +5,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import type { Block } from '@/services/blocks';
-import type { RuleLayer, RuleRef, Workflow } from '@/services/workflows';
+import type { RuleInapplicable, RuleLayer, RuleRef, Workflow } from '@/services/workflows';
 
 // V2's resolution chain. Authored rule bodies are concatenated into the
 // per-stage steering doc in this layer order (by rule id within a layer), so
@@ -25,7 +25,11 @@ interface RuleStackProps {
   ruleLib: Block[];
   // Rule ids from compiled.rules.unresolved — refs whose block doesn't exist.
   unresolved: string[];
+  // compiled.rules.inapplicable — refs whose block exists but that runs skip.
+  inapplicable?: RuleInapplicable[];
   readOnly: boolean;
+  // A rule write is in flight; a second attach would race the first.
+  saving?: boolean;
   onAddRule: (ruleId: string, layer: RuleLayer, ruleTenant: string) => void;
   onRemoveRule: (layer: RuleLayer, ruleId: string) => void;
 }
@@ -53,6 +57,14 @@ const blockEditorPath = (block: Block): string =>
     ? `/blocks/rule/${encodeURIComponent(block.id)}?release=${encodeURIComponent(block.releaseId)}`
     : `/blocks/rule/${block.id}`;
 
+// Why runs skip a ref whose block exists (compiled.rules.inapplicable).
+const INAPPLICABLE_TEXT: Record<RuleInapplicable['reason'], string> = {
+  stage_layer: 'stage-layer rule — not applied to runs yet, so runs skip it',
+  layer_unset: 'its rule block has no layer, so runs skip it',
+  phase_unset: 'phase rule without a phase, so no stage loads it',
+  layer_unsupported: 'its rule block has a layer outside the chain, so runs skip it',
+};
+
 // Why a library rule cannot be attached right now, or null when it can.
 const attachBlocker = (block: Block, attached: boolean): string | null => {
   if (attached) return 'Already attached to this workflow.';
@@ -60,6 +72,9 @@ const attachBlocker = (block: Block, attached: boolean): string | null => {
   const layer = blockLayer(block);
   if (!layer) return 'No layer set — edit the rule block and set its layer first.';
   if (layer === 'stage') return 'Stage-layer rules are not applied to runs yet.';
+  if (layer === 'phase' && !block.phase) {
+    return 'Phase rule without a phase — edit the rule block and set its phase first.';
+  }
   return null;
 };
 
@@ -67,7 +82,9 @@ export function RuleStack({
   workflow,
   ruleLib,
   unresolved,
+  inapplicable = [],
   readOnly,
+  saving = false,
   onAddRule,
   onRemoveRule,
 }: RuleStackProps) {
@@ -129,7 +146,10 @@ export function RuleStack({
                   .map((ref) => {
                     const block = blockFor(ref);
                     const broken = unresolved.includes(ref.ruleId);
-                    const misfiled = Boolean(block) && appliedLayer(ref) !== ref.layer;
+                    const ignored = inapplicable.find(
+                      (entry) => entry.ruleId === ref.ruleId && entry.layer === ref.layer,
+                    );
+                    const misfiled = Boolean(block) && !ignored && appliedLayer(ref) !== ref.layer;
                     return (
                       <li
                         key={`${ref.layer}:${ref.ruleId}`}
@@ -144,7 +164,15 @@ export function RuleStack({
                         {broken && (
                           <span className="flex shrink-0 items-center gap-1 text-xs text-rose-600">
                             <AlertTriangle className="h-3.5 w-3.5" />
-                            unresolved — no rule block has this id, so runs skip it
+                            {block?.notInRelease
+                              ? 'not in the release new intents run, so runs skip it'
+                              : 'unresolved — no rule block has this id, so runs skip it'}
+                          </span>
+                        )}
+                        {ignored && (
+                          <span className="flex shrink-0 items-center gap-1 text-xs text-warning-fg">
+                            <AlertTriangle className="h-3.5 w-3.5" />
+                            {INAPPLICABLE_TEXT[ignored.reason]}
                           </span>
                         )}
                         {misfiled && (
@@ -230,7 +258,7 @@ export function RuleStack({
                       className="h-5 w-5"
                       title={blocker ?? 'Attach to workflow'}
                       aria-label={`Attach ${block.name} to the workflow`}
-                      disabled={readOnly || blocker != null}
+                      disabled={readOnly || saving || blocker != null}
                       onClick={() => layer && onAddRule(block.id, layer, block.tenantId)}
                     >
                       <Plus className="h-3 w-3" />

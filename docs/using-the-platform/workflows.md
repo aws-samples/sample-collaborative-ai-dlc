@@ -55,11 +55,11 @@ The **Rules** tab lists the rules attached to the workflow, grouped by layer in 
 
 - At stage start, the bodies of the attached rules are concatenated in that order, by rule id within a layer, into the stage's steering doc. Phase rules reach only the stages of their phase. Learned rules recorded by the learning loop are added after the authored rules of their tier at run time; the tab does not list them.
 - Runs find a rule by its id: a rule in the user library takes precedence over the SYSTEM rule (or the rule of the AI-DLC release in force) with the same id, and a rule applies at its block's own layer.
-- The picker attaches a rule from the user library, the SYSTEM baseline, or the release the composer checks against. The API rejects a rule that none of those holds, a rule without a layer, a layer that differs from the rule block's layer, a rule that is already attached, and the stage layer, which runs do not apply yet.
+- The picker attaches a rule from the user library, the SYSTEM baseline, or the release the composer checks against. The API rejects a rule that none of those holds, a rule without a layer, a layer that differs from the rule block's layer, a phase rule whose block sets no phase, a rule that is already attached, and the stage layer, which runs do not apply yet. A ref that still resolves but that runs skip — one stored before these checks, or whose rule block later moved to the stage layer or lost its layer or phase — is flagged in the rule stack and in the insights panel.
 
 ### Scope graph and insights
 
-The composer includes the **workflow scope graph** — the compiled stage DAG (produces → consumes and requires edges) filtered per scope — plus an insights panel surfacing compiled warnings: cycles, orphaned artifacts, zero-scope placements, unresolved rule references, and the per-stage autonomy profile.
+The composer includes the **workflow scope graph** — the compiled stage DAG (produces → consumes and requires edges) filtered per scope — plus an insights panel surfacing compiled warnings: cycles, orphaned artifacts, zero-scope placements, unresolved rule references, rule references that runs skip, and the per-stage autonomy profile.
 
 ## Versioning and pinning
 
