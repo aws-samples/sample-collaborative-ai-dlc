@@ -50,6 +50,28 @@ variable "access_log_identity" {
   default     = null
 }
 
+variable "probe_throttling_rate_limit" {
+  description = "Steady-state requests per second allowed on each route that opens a runtime session"
+  type        = number
+  default     = 2
+
+  validation {
+    condition     = var.probe_throttling_rate_limit > 0
+    error_message = "probe_throttling_rate_limit must be greater than 0."
+  }
+}
+
+variable "probe_throttling_burst_limit" {
+  description = "Burst of requests allowed on each route that opens a runtime session"
+  type        = number
+  default     = 5
+
+  validation {
+    condition     = var.probe_throttling_burst_limit >= 1 && floor(var.probe_throttling_burst_limit) == var.probe_throttling_burst_limit
+    error_message = "probe_throttling_burst_limit must be a whole number of at least 1."
+  }
+}
+
 variable "waf_enabled" {
   description = "Whether to associate the API stage with AWS WAF"
   type        = bool
