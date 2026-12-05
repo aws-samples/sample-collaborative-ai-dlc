@@ -96,6 +96,8 @@ For managed installations, set the deployment name, AWS Region, application doma
 | [`aidlc_release_pinning`](#aidlc_release_pinning)                                             | Enable methodology-version selection for new intents.                                      |
 | [`aidlc_repo_ref`](#aidlc_repo_ref)                                                           | Upstream methodology ref used by the baseline seed and runtime.                            |
 | [`api_access_log_identity`](#api_access_log_identity)                                         | Record the caller's Cognito user ID in the REST API access log.                            |
+| [`api_probe_throttling_burst_limit`](#api_probe_throttling)                                   | Burst allowed on the API routes that open a runtime session.                               |
+| [`api_probe_throttling_rate_limit`](#api_probe_throttling)                                    | Requests per second allowed on the API routes that open a runtime session.                 |
 | [`app_domain`](#app_domain)                                                                   | Canonical custom application hostname.                                                     |
 | [`app_domain_aliases`](#app_domain_aliases)                                                   | Additional hostnames served by the application distribution.                               |
 | [`auth_access_token_validity_minutes`](#auth_access_token_validity_minutes)                   | Lifetime of newly issued Cognito access tokens.                                            |
@@ -1093,6 +1095,16 @@ Set `api_access_log_identity = true` to add two fields from the Cognito authoriz
 - `clientId`: the app client of an access token, for API clients that use one. It is empty (`-`) for the ID tokens the web application sends, and for routes without the Cognito authorizer.
 
 Leaving it unset enables it when `environment` is `prod` and disables it otherwise, so updating an existing `prod` deployment starts recording `sub`. Set it to `false` to keep the previous format. The flag never adds email addresses, usernames or tokens. The log group uses CloudWatch Logs default encryption, and any principal allowed to read CloudWatch Logs in the account can read it: restrict that access and apply your personal-data retention rules to it.
+
+<span id="api_probe_throttling"></span>
+
+#### `api_probe_throttling_rate_limit` and `api_probe_throttling_burst_limit`
+
+**Type:** number. **Defaults:** `2` requests per second, burst `5`.
+
+Some API routes open a new AgentCore runtime session per call: `GET /agents/capabilities`, `GET /projects/{projectId}/agent-capabilities`, `POST /agents/verify-mcp` and the connection check of `POST /agents/authentication-setup`. Each session counts against the account's runtime session quota until it ends, and stage dispatches use the same quota. API Gateway throttles each of these routes at the stage, before the Lambda runs, and answers `429 Too Many Requests` above the limit. This caps the rate at which a client calling them in a loop opens sessions; how many stay open at once also depends on how long each one lives.
+
+The limit is shared by all callers of a route: while one client calls it in a loop, other users of that route get 429 too, and a page that loads the CLI list (such as the intent compose page) shows the error until the loop stops. Every other route is unaffected. Raise the limits when many users load the agent settings or the CLI picker at the same time and see 429 responses.
 
 <span id="vpc-flow-logs"></span>
 
