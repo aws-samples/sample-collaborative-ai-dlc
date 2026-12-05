@@ -820,7 +820,8 @@ the record stays and the poller deletes the session after the deferral. If
 the record cannot be written, the probe does not run. The fallback
 authentication qualification never opens a session on Instances: it uses the
 authentication support the revision's validation recorded, and asks to
-republish the environment if none was recorded. A release that
+republish the environment if none was recorded. On microVM it opens a fresh
+session and stops it once the probe answers. A release that
 fails for any reason other than the session already being gone is queued as
 durable cleanup work (`SESSION_CLEANUP#` records on the environment registry
 table) and retried by the environments status poller until the volume is gone
