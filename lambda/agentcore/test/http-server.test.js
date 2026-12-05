@@ -499,6 +499,31 @@ describe('createServer (http)', () => {
     server.close();
   });
 
+  // AgentCore reads a time_of_last_update that moves on every ping as a status
+  // change and never expires the idle session, which then lives (and is billed)
+  // until its maximum lifetime.
+  it('serves the same /ping body while the status does not change', async () => {
+    let clock = Date.parse('2026-01-01T00:00:00Z');
+    const now = () => new Date((clock += 60_000)).toISOString();
+    const server = createServer({ handlers, now });
+    const port = await listen(server);
+    const first = await (await fetch(`http://127.0.0.1:${port}/ping`)).json();
+    const second = await (await fetch(`http://127.0.0.1:${port}/ping`)).json();
+    expect(first).toEqual({ status: 'Healthy' });
+    expect(second).toEqual(first);
+    server.close();
+  });
+
+  it('serves only the status on /ping while work is in flight', async () => {
+    const busy = createBusyTracker();
+    busy.enter();
+    const server = createServer({ handlers, busy });
+    const port = await listen(server);
+    const body = await (await fetch(`http://127.0.0.1:${port}/ping`)).json();
+    expect(body).toEqual({ status: 'HealthyBusy' });
+    server.close();
+  });
+
   it('serves POST /invocations', async () => {
     const server = createServer({ handlers });
     const port = await listen(server);
