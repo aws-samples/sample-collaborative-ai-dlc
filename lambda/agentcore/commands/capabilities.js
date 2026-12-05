@@ -87,13 +87,17 @@ export const capabilities = async (_payload, deps = {}) => {
     };
   });
 
-  // Kiro models — only when kiro is installed (the binary must exist to ask it).
+  // Kiro models — only when kiro is installed (the binary must exist to ask it)
+  // and authed: without a credential, `--list-models` starts an interactive
+  // login that cannot open a browser here and always fails.
   // `source` tells the control plane whether the list is an answer (`catalog`,
-  // which includes "Kiro is not installed, so there are no models") or a failed
-  // lookup (`error`: the CLI could not be run, or printed something that is not
-  // a model list); without it an empty list could mean either.
+  // which includes "Kiro is not installed or has no credential, so there are no
+  // models") or a failed lookup (`error`: the CLI could not be run, or printed
+  // something that is not a model list); without it an empty list could mean
+  // either.
+  const kiro = clis.find((entry) => entry.cli === 'kiro');
   let kiroModels = { models: [], default: null, source: 'catalog' };
-  if (installed.includes('kiro')) {
+  if (kiro.installed && kiro.authed) {
     try {
       const list = buildKiroListModels();
       const { stdout } = await captureChild({
