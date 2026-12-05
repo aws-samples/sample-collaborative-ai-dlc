@@ -128,6 +128,26 @@ describe('capabilities command', () => {
     expect(byCli.kiro).toMatchObject({ installed: false, available: false });
   });
 
+  it('does not ask kiro-cli for models without a Kiro credential', async () => {
+    const capture = vi.fn(async () => ({ stdout: KIRO_LIST_JSON }));
+    const res = await capabilities(
+      {},
+      {
+        discoverInstalledClis: async () => ['kiro'],
+        captureChild: capture,
+        env: {},
+        authenticatedProviders: [],
+      },
+    );
+    // Without a credential the CLI would start an interactive login.
+    expect(capture).not.toHaveBeenCalled();
+    expect(res.kiroModels).toEqual({ models: [], default: null, source: 'catalog' });
+    expect(res.clis.find((c) => c.cli === 'kiro')).toMatchObject({
+      installed: true,
+      authed: false,
+    });
+  });
+
   it('degrades to no CLIs when discovery throws', async () => {
     const res = await capabilities(
       {},
