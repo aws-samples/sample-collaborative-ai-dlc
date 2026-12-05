@@ -879,13 +879,19 @@ const resolveRuleForRef = async (event, tenant, ruleId) => {
     return { rule: await resolveRuleBlock(ruleId, { consistent: true }), libraryReleaseId };
   }
   try {
-    const library = await libraryReleaseLibrary({
-      releaseId: libraryReleaseId,
-      isAdmin: isPlatformAdmin(event),
-      tenant,
-      placements: [],
-    });
-    return { rule: library.rulesById?.[ruleId] ?? null, libraryReleaseId };
+    const [library, userCopy] = await Promise.all([
+      libraryReleaseLibrary({
+        releaseId: libraryReleaseId,
+        isAdmin: isPlatformAdmin(event),
+        tenant,
+        placements: [],
+      }),
+      // The library overlays the user's rules from a GSI query, which cannot be
+      // read consistently. The user copy wins over the release's anyway, so read
+      // it directly: a rule created a moment ago is found, with its own layer.
+      tenant === SYSTEM_TENANT ? null : getLatestRule(tenant, ruleId, { consistent: true }),
+    ]);
+    return { rule: userCopy ?? library.rulesById?.[ruleId] ?? null, libraryReleaseId };
   } catch (error) {
     return { failure: releaseReadFailure(error) };
   }

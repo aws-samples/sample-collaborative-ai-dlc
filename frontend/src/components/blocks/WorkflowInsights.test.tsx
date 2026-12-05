@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import { WorkflowInsights } from './WorkflowInsights';
 import type { CompiledWorkflow, RuleInapplicable } from '@/services/workflows';
@@ -44,9 +44,18 @@ describe('WorkflowInsights', () => {
     expect(screen.queryByText(/No cycles, no orphan artifacts/)).not.toBeInTheDocument();
   });
 
-  it('lists a repeated unresolved id once per ref', () => {
-    render(<WorkflowInsights compiled={compiled(['dup', 'dup'])} />);
-    expect(screen.getAllByText('dup')).toHaveLength(2);
+  it('lists a repeated unresolved id once per ref, without a duplicate React key', () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      render(<WorkflowInsights compiled={compiled(['dup', 'dup'])} />);
+      expect(screen.getAllByText('dup')).toHaveLength(2);
+      const keyWarnings = consoleError.mock.calls.filter((args) =>
+        args.some((arg) => String(arg).includes('same key')),
+      );
+      expect(keyWarnings).toEqual([]);
+    } finally {
+      consoleError.mockRestore();
+    }
   });
 
   it('stays clean when every rule ref resolves', () => {

@@ -13,7 +13,7 @@ import { readFileSync } from 'node:fs';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { mockClient } from 'aws-sdk-client-mock';
 import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
-import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { DynamoDBDocumentClient, GetCommand } from '@aws-sdk/lib-dynamodb';
 import { customProfile, filesFromCompatibilityFixture } from '../../shared/aidlc-compatibility.js';
 import { buildReleaseBundle, publishReleaseBundle } from '../../shared/aidlc-release.js';
 import {
@@ -636,6 +636,34 @@ describe('?libraryRelease= authoring preview', () => {
     expect(res.status).toBe(404);
     expect(res.body.code).toBe('release_not_found');
     expect(storedRuleRefs()).toEqual([]);
+  });
+
+  // The release library overlays the user's rules from a GSI, which lags a
+  // fresh write; attach reads the user copy itself, consistently.
+  it('finds a user rule the catalog GSI does not list yet when previewing a release', async () => {
+    seedCustomWorkflow();
+    rows.set(keyOf('BLOCK#default#RULE#fresh-rule', 'V#latest'), {
+      pk: 'BLOCK#default#RULE#fresh-rule',
+      sk: 'V#latest',
+      // No GSI1PK: the catalog index has not caught up with the write.
+      tenantId: 'default',
+      blockType: 'RULE',
+      blockId: 'fresh-rule',
+      layer: 'team',
+    });
+    ddbMock.resetHistory();
+
+    const res = await postRule(
+      { ruleId: 'fresh-rule', layer: 'team' },
+      { libraryRelease: RELEASE_ID },
+    );
+    expect(res.status).toBe(201);
+    expect(res.body).toMatchObject({ ruleId: 'fresh-rule', layer: 'team', ruleTenant: 'default' });
+    const userCopyRead = ddbMock
+      .commandCalls(GetCommand)
+      .map((call) => call.args[0].input)
+      .find((input) => input.Key.pk === 'BLOCK#default#RULE#fresh-rule');
+    expect(userCopyRead).toMatchObject({ ConsistentRead: true });
   });
 
   it('resolves a user copy over the release rule it shadows when previewing that release', async () => {
