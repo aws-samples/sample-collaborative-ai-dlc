@@ -529,7 +529,7 @@ describe('AppSidebar expanded space', () => {
       updatedAt: ago(index + 1),
     }));
 
-  it('lists only active intents, by last activity, and leaves finished ones to the space page', () => {
+  it('lists active and failed intents, by last activity, and leaves finished ones to the space page', () => {
     mockProjects.projects = [
       v2Space('p1', 'Space', [
         {
@@ -579,14 +579,40 @@ describe('AppSidebar expanded space', () => {
     // Nested under their space, rows don't repeat its name.
     for (const row of rows) expect(row).not.toHaveTextContent('Space');
     const links = rows.map((link) => link.getAttribute('href'));
+    // A failed run still needs a retry or a rewind: listed like the dashboard card does.
     expect(links).toEqual([
+      '/space/p1/intent/broken/observability',
       '/space/p1/intent/new/observability',
       '/space/p1/intent/draft/observability',
       '/space/p1/intent/old/observability',
     ]);
+    expect(
+      within(rows[0])
+        .getByText(/^Failed/)
+        .closest('[data-tone]'),
+    ).toHaveAttribute('data-tone', 'danger');
     expect(screen.queryByText('Shipped')).toBeNull();
-    expect(screen.queryByText('Broken')).toBeNull();
     expect(screen.queryByText('Dropped')).toBeNull();
+  });
+
+  it('lists the failed run the space tooltip counts instead of saying there are no active intents', async () => {
+    mockProjects.projects = [
+      v2Space('p1', 'Space', [
+        { id: 'broken', title: 'Broken', status: 'FAILED', updatedAt: ago(3) },
+        { id: 'done', title: 'Shipped', status: 'SUCCEEDED', updatedAt: ago(1) },
+      ]),
+    ];
+    renderSidebar();
+    const space = screen.getByRole('link', { name: 'Space' });
+    fireEvent.pointerMove(space);
+    fireEvent.focus(space);
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('1 failed');
+    expandSpace('Space');
+    expect(screen.getByRole('link', { name: /broken/i })).toHaveAttribute(
+      'href',
+      '/space/p1/intent/broken/observability',
+    );
+    expect(screen.queryByText('No active intents')).toBeNull();
   });
 
   it('shows five intents, "Show more" adds five each time, and collapsing resets to five', () => {
@@ -809,6 +835,41 @@ describe('AppSidebar drawer (narrow screens)', () => {
     mockProjects.projects = [v2Space('p1', 'Retail', [running]), viewerSpace('member')];
     renderSidebar('/dashboard', { variant: 'drawer' });
     expect(intentHrefs()).toEqual(['/space/pv/intent/vq', '/space/p1/intent/r/observability']);
+  });
+
+  it("lists a failed run with the intents that need the reader, but does not rank a Viewer's first", () => {
+    const failed = { id: 'f', title: 'Broken', status: 'FAILED', updatedAt: ago(5) };
+    const running = { id: 'r', title: 'Running fine', status: 'RUNNING', updatedAt: ago(0) };
+    const failedSpace = (role: string) =>
+      v2Space('pf', 'Platform', [failed], {
+        project: {
+          id: 'pf',
+          name: 'Platform',
+          kind: 'v2',
+          createdAt: '2024-01-01',
+          userRole: role,
+        },
+      });
+    const intentHrefs = () =>
+      screen
+        .getAllByRole('link')
+        .filter((link) => link.getAttribute('href')?.includes('/intent/'))
+        .map((link) => link.getAttribute('href'));
+
+    mockProjects.projects = [v2Space('p1', 'Retail', [running]), failedSpace('member')];
+    const { unmount } = renderSidebar('/dashboard', { variant: 'drawer' });
+    expect(intentHrefs()).toEqual([
+      '/space/pf/intent/f/observability',
+      '/space/p1/intent/r/observability',
+    ]);
+    unmount();
+
+    mockProjects.projects = [v2Space('p1', 'Retail', [running]), failedSpace('viewer')];
+    renderSidebar('/dashboard', { variant: 'drawer' });
+    expect(intentHrefs()).toEqual([
+      '/space/p1/intent/r/observability',
+      '/space/pf/intent/f/observability',
+    ]);
   });
 
   it('keeps the open intent highlighted with its section tabs in the drawer', () => {

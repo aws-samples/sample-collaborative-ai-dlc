@@ -56,6 +56,7 @@ import { PageHeader } from '@/components/ui/page-header';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import {
   TONE_CLASSES,
+  isOpenIntentStatus,
   useIntentStatusReader,
   type DerivedIntentStatus,
   type ResolvedIntentStatus,
@@ -181,7 +182,7 @@ function openIntentsOf(
   statusOf: (intent: ProjectIntentSummary) => ResolvedIntentStatus<ProjectIntentSummary>,
 ): OpenIntent[] {
   return intents
-    .filter((intent) => intent.status !== 'SUCCEEDED' && intent.status !== 'CANCELLED')
+    .filter((intent) => isOpenIntentStatus(intent.status))
     .toSorted((a, b) => OPEN_RANK(a) - OPEN_RANK(b) || intentTime(b) - intentTime(a))
     .map((summary) => {
       const { status, intent } = statusOf(summary);

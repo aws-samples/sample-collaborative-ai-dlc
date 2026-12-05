@@ -654,13 +654,23 @@ describe('broker source-control methodology credentials', () => {
     capabilities: { repositoryWrite: false },
   });
   const apiBinding = active('github#acme/api');
-  const forkBinding = active('github#acme/aidlc-fork');
-  const pluginBinding = active('gitlab#acme/house-rules');
+  // The connections the space holds for its methodology, under their own key.
+  const forkBinding = active('methodology#github#acme/aidlc-fork');
+  const pluginBinding = active('methodology#gitlab#acme/house-rules');
+  // The fork as a repository of the space as well: the binding the engine
+  // delivers through, made on the Source Control tab and writable.
+  const forkRepositoryBinding = {
+    ...active('github#acme/aidlc-fork'),
+    capabilities: { repositoryWrite: true },
+  };
 
   // The harness with the space's bindings by key, in place of its one binding
   // for every key: a test sees which binding a credential came from, and that
   // a repository without a binding gets none.
-  const space = (execution, bindings = [apiBinding, forkBinding, pluginBinding]) => {
+  const space = (
+    execution,
+    bindings = [apiBinding, forkRepositoryBinding, forkBinding, pluginBinding],
+  ) => {
     const deps = harness({ execution });
     const rows = deps.ddbClient.send.getMockImplementation();
     deps.ddbClient.send.mockImplementation(async (command) => {
@@ -724,6 +734,30 @@ describe('broker source-control methodology credentials', () => {
       );
     },
   );
+
+  // A deployment without engine data signs no grant, and its runtime sends
+  // none: IAM is the boundary there, for this request as for every other. So
+  // such a deployment fetches a private source too, and a save of the setting
+  // makes its connection there as well (D134).
+  it('gives the connection without a grant on a deployment without engine data', async () => {
+    const deps = { ...space(nativeRow()), env: { ...env, ENGINE_DATA_ENABLED: 'false' } };
+    await expect(authorizeCredentialRequest(methodologyRequest, deps)).resolves.toEqual({
+      username: 'test',
+      password: 'inert-test-value',
+    });
+    expect(bindingKeysRead(deps)).toEqual([forkBinding.bindingKey]);
+    expect(resolveBindingCredential).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ requiredAccess: 'read', binding: forkBinding }),
+    );
+    // What the request may reach is checked there as well.
+    const other = { ...space(nativeRow()), env: { ...env, ENGINE_DATA_ENABLED: 'false' } };
+    await expect(
+      authorizeCredentialRequest(
+        { ...methodologyRequest, provider: request.provider, repository: request.repository },
+        other,
+      ),
+    ).rejects.toMatchObject({ code: 'REPOSITORY_NOT_IN_METHODOLOGY' });
+  });
 
   it('does not widen a request without a purpose', async () => {
     const deps = space(nativeRow());
@@ -847,6 +881,28 @@ describe('broker source-control methodology credentials', () => {
   it('refuses a repository the space holds no binding for, whatever else it holds', async () => {
     const deps = space(nativeRow(), [apiBinding, pluginBinding]);
     await expectRefused(ask({}, deps), deps, 'SOURCE_CONTROL_NOT_READY', [forkBinding.bindingKey]);
+  });
+
+  it('refuses a repository that is only attached to the space, and does not read its binding', async () => {
+    // The binding of a repository of the space is made for delivery, possibly
+    // with the identity of a member who never agreed to a methodology read.
+    const deps = space(nativeRow(), [apiBinding, forkRepositoryBinding, pluginBinding]);
+    await expectRefused(ask({}, deps), deps, 'SOURCE_CONTROL_NOT_READY', [forkBinding.bindingKey]);
+  });
+
+  it('gives a repository of the execution its own binding, not the connection of the methodology', async () => {
+    // The fork is a repository of this execution too. Its request has no
+    // purpose and is answered from the binding of the repository.
+    const deps = space(nativeRow({ repos: ['acme/aidlc-fork'] }), [
+      forkRepositoryBinding,
+      forkBinding,
+    ]);
+    const { purpose: _purpose, ...withoutPurpose } = methodologyRequest;
+    await authorizeCredentialRequest({ ...withoutPurpose, gatewayGrant: await token() }, deps);
+    expect(bindingKeysRead(deps)).toEqual([forkRepositoryBinding.bindingKey]);
+    expect(resolveBindingCredential).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ binding: forkRepositoryBinding }),
+    );
   });
 
   it('refuses a binding that is not active', async () => {
@@ -973,7 +1029,7 @@ describe('broker source-control methodology credentials', () => {
   ])(
     'gives a credential for a %s repository the setting names as %s',
     async (provider, named, asked) => {
-      const bindingKey = `${provider}#${canonicalRepo(provider, named)}`;
+      const bindingKey = `methodology#${provider}#${canonicalRepo(provider, named)}`;
       const deps = space(
         nativeRow({
           nativeMethodology: {

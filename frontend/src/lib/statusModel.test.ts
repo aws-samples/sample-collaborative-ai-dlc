@@ -3,8 +3,10 @@ import {
   STATUS_REGISTRY,
   ageLabel,
   deriveIntentStatus,
+  deriveSensorStatus,
   getStatus,
   intentStatusLabel,
+  isOpenIntentStatus,
   isTerminalIntentStatus,
   latestActivityAt,
   statusFromDetail,
@@ -56,6 +58,20 @@ describe('STATUS_REGISTRY', () => {
       tone: 'neutral',
     });
     expect(getStatus('intent', 'SOMETHING_NEW').live).toBeFalsy();
+  });
+});
+
+describe('deriveSensorStatus', () => {
+  it.each([
+    [{ result: 'PASS', held: false }, 'passed', 'success'],
+    [{ result: 'FAIL', held: false }, 'advisory', 'neutral'],
+    [{ result: 'INCONCLUSIVE', held: false }, 'inconclusive', 'neutral'],
+    [{ result: 'BLOCKED', held: false }, 'not_run', 'neutral'],
+    [{ result: 'FAIL', held: true }, 'blocking', 'danger'],
+    [{ result: 'BLOCKED', held: true }, 'blocking', 'danger'],
+  ] as const)('%o → %s (%s): only a held verdict is red', (run, key, tone) => {
+    expect(deriveSensorStatus({ ...run, severity: 'advisory' })).toBe(key);
+    expect(getStatus('sensor', key).tone).toBe(tone);
   });
 });
 
@@ -240,6 +256,19 @@ describe('status labels', () => {
     [undefined, false],
   ] as const)('isTerminalIntentStatus(%s) → %s', (status, expected) => {
     expect(isTerminalIntentStatus(status)).toBe(expected);
+  });
+
+  // A failed run ended, but someone still has to retry, rewind or delete it.
+  it.each([
+    ['RUNNING', true],
+    ['WAITING', true],
+    ['DRAFT', true],
+    ['FAILED', true],
+    ['SUCCEEDED', false],
+    ['CANCELLED', false],
+    [undefined, true],
+  ] as const)('isOpenIntentStatus(%s) → %s', (status, expected) => {
+    expect(isOpenIntentStatus(status)).toBe(expected);
   });
 });
 

@@ -305,6 +305,18 @@ describe('blob gateway — attachment chunks', () => {
   const read = (handler, offset, attachmentId = 'att-1', scope = EXECUTION) =>
     call(handler, 'readAttachmentChunk', { attachmentId, offset }, scope);
 
+  it('serves accepted answer inputs but refuses unsubmitted gate uploads', async () => {
+    metas['i-1'].answerAttachments = [attachment('answer', 3)];
+    metas['i-1'].pendingGateAttachments = [attachment('unsent', 3)];
+    serveObjects({ 'intent-attachments/committed/i-1/answer.png': { body: 'new' } });
+    const handler = gatewayWith();
+    expect(await read(handler, 0, 'answer')).toMatchObject({
+      ok: true,
+      result: { versionId: 'v-answer', bytesBase64: Buffer.from('new').toString('base64') },
+    });
+    expect(await read(handler, 0, 'unsent')).toEqual(denial('attachment_not_found'));
+  });
+
   it('serves version-pinned fixed-size chunks with the next offset', async () => {
     const handler = gatewayWith({ chunkBytes: 4 });
     const first = await read(handler, 0);

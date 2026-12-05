@@ -41,6 +41,7 @@ const intent: { events: IntentActivityEvent[]; sensorRuns: IntentSensorRun[] } =
   sensorRuns: [],
 };
 
+vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: null }) }));
 vi.mock('@/contexts/IntentContext', () => ({
   INTENT_OUTPUT_KEY: 'intent',
   useIntent: () => ({

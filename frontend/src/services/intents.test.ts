@@ -151,6 +151,15 @@ describe('intentsService request paths', () => {
     });
   });
 
+  it('requests a preview only when asked and encodes the attachment ID', async () => {
+    await intentsService.attachmentDownload('p1', 'i1', 'a/b');
+    expect(get).toHaveBeenLastCalledWith('/projects/p1/intents/i1/attachments?download=a%2Fb');
+    await intentsService.attachmentDownload('p1', 'i1', 'a/b', true);
+    expect(get).toHaveBeenLastCalledWith(
+      '/projects/p1/intents/i1/attachments?download=a%2Fb&preview=true',
+    );
+  });
+
   it('get / create / start / answerGate', async () => {
     await intentsService.get('p1', 'i1');
     expect(get).toHaveBeenCalledWith('/projects/p1/intents/i1?artifactContent=separate');

@@ -14,6 +14,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import nodePath from 'node:path';
 import { runStage, withPlatformSensors, __test } from '../commands/run-stage.js';
+import { attachmentReferences } from '../attachments.js';
 import { resetKiroCreditRateCache } from '../cli/kiro-usage.js';
 import { createProcessBridge } from '../mcp/process-bridge.js';
 import {
@@ -2308,6 +2309,32 @@ describe('runStage — LLM reviewer axis', () => {
     return store;
   };
 
+  it('gives the reviewer the same materialized attachment references as the lead', async () => {
+    let prompt;
+    const file = {
+      attachmentId: 'review-file',
+      filename: 'round_number_paper.pdf',
+      mimeType: 'application/pdf',
+    };
+    const result = await runStage(
+      { ...baseArgs, attachments: [file] },
+      baseDeps({
+        store: storeWithVerdict('READY'),
+        spawnFn: () => ({
+          ...okSpawn(),
+          stdin: { end: (text) => (prompt = text) },
+        }),
+        materializeAttachments: async () => ({ attachments: attachmentReferences([file]) }),
+        loadLibrary: async () => ({ workflow: workflow(), library: libWithReviewer() }),
+      }),
+    );
+    expect(result).toMatchObject({ ok: true, state: 'SUCCEEDED' });
+    expect(prompt).toContain('## Reviewer role');
+    expect(prompt).toContain('.aidlc/references/review-file-round_number_paper.pdf');
+    expect(prompt).toContain('markitdown "<path>"');
+    expect(prompt).not.toContain('attached to the user intent');
+  });
+
   // The human answers "Request changes" while reading the reviewer's findings,
   // often by reference ("apply 1 and 3"). The resumed author gets the review the
   // human saw at that gate, not a later run.
@@ -3738,6 +3765,182 @@ describe('runStage — resume mode', () => {
     expect(res).toMatchObject({ ok: true });
     expect(seen).toHaveLength(1);
     expect(seen[0].conversationLanguage).toEqual(korean);
+  });
+
+  it.each([
+    { kind: 'question', status: 'answered', answer: 'Use the design' },
+    {
+      kind: 'validation',
+      status: 'rejected',
+      answer: { decision: 'request-changes', feedback: 'Use the design' },
+    },
+  ])(
+    'groups accepted $kind files separately from original files on resume',
+    async ({ kind, status, answer }) => {
+      const cap = captureArgv();
+      const original = { attachmentId: 'original', filename: 'old.txt' };
+      const accepted = { attachmentId: 'new', filename: 'design.pdf', mimeType: 'application/pdf' };
+      const materializeAttachments = vi.fn(async () => ({
+        attachments: [
+          {
+            id: 'original',
+            filename: 'old.txt',
+            mimeType: 'text/plain',
+            path: '.aidlc/references/original-old.txt',
+          },
+          {
+            id: 'new',
+            filename: 'design.pdf',
+            mimeType: 'application/pdf',
+            path: '.aidlc/references/new-design.pdf',
+          },
+        ],
+      }));
+      const deps = baseDeps({
+        spawnFn: cap.spawnFn,
+        materializeAttachments,
+        store: spyStore({
+          execution: {
+            attachments: [original],
+            answerAttachments: [accepted],
+            pendingGateAttachments: [{ attachmentId: 'unsent' }],
+          },
+          humanTask: {
+            humanTaskId: 'q-1',
+            kind,
+            status,
+            answer,
+            attachments: [accepted],
+          },
+          stage: { cli: 'claude', cliSessionId: 'sess-7' },
+        }),
+      });
+      const result = await runStage(
+        {
+          ...baseArgs,
+          resumeFrom: 'q-1',
+          attachments: [original, accepted],
+        },
+        deps,
+      );
+      expect(result).toMatchObject({ ok: true });
+      expect(materializeAttachments).toHaveBeenCalledWith(
+        expect.objectContaining({ attachments: [original, accepted] }),
+      );
+      expect(cap.get().prompt).toContain('.aidlc/references/new-design.pdf');
+      expect(cap.get().prompt).toContain('Use the design');
+      expect(cap.get().prompt).toContain('## Files supplied with this answer');
+      expect(cap.get().prompt).toContain('## Other available files');
+      const [answerFiles, otherFiles] = cap.get().prompt.split('## Other available files');
+      expect(answerFiles).toContain('design.pdf');
+      expect(answerFiles).not.toContain('old.txt');
+      expect(otherFiles).toContain('old.txt');
+      expect(otherFiles).not.toContain('design.pdf');
+      expect(cap.get().prompt).not.toContain('attached to the user intent');
+    },
+  );
+
+  it('keeps a file-only question answer and its scope in the resumed conversation', async () => {
+    const cap = captureArgv();
+    const files = [
+      {
+        attachmentId: 'design',
+        filename: 'design.pdf',
+        mimeType: 'application/pdf',
+        humanTaskId: 'q-1',
+        questionIndex: 0,
+      },
+      { attachmentId: 'spec', filename: 'spec.md', mimeType: 'text/markdown', humanTaskId: 'q-1' },
+    ];
+    const deps = baseDeps({
+      spawnFn: cap.spawnFn,
+      materializeAttachments: async () => ({ attachments: attachmentReferences(files) }),
+      store: spyStore({
+        execution: { answerAttachments: files },
+        humanTask: {
+          humanTaskId: 'q-1',
+          kind: 'question',
+          status: 'answered',
+          questions: JSON.stringify([
+            { text: 'Architecture?', options: [] },
+            { text: 'Availability?', options: [] },
+          ]),
+          answer: {
+            answers: [{ selectedOptions: [] }, { selectedOptions: [], freeText: '99.9%' }],
+          },
+          attachments: files,
+        },
+        stage: { cli: 'claude', cliSessionId: 'sess-7' },
+      }),
+    });
+    expect(await runStage({ ...baseArgs, resumeFrom: 'q-1' }, deps)).toMatchObject({ ok: true });
+    const prompt = cap.get().prompt;
+    expect(prompt).toContain('Question 1. Architecture?: (see attached files)');
+    expect(prompt).toContain('Availability?');
+    expect(prompt).toContain('99.9%');
+    expect(prompt).toContain('"questionIndex":0');
+    expect(prompt).toContain('"questionIndex":null');
+    expect(prompt).toContain('.aidlc/references/design-design.pdf');
+  });
+
+  it('renders reviewer approval guidance only on fresh prompts and preserves prompts without it', async () => {
+    for (const guidance of [
+      [],
+      [
+        {
+          stageId: 'design',
+          approvedBy: 'Ada',
+          answeredAt: '2026-12-01T12:00:00Z',
+          feedback: 'Keep {{INVOKE}} and {{HARNESS_DIR}} stable',
+          filenames: ['api.pdf'],
+          truncated: true,
+        },
+      ],
+    ]) {
+      const cap = captureArgv();
+      expect(
+        (
+          await runStage(
+            { ...baseArgs, approvalGuidance: guidance },
+            baseDeps({ spawnFn: cap.spawnFn }),
+          )
+        ).ok,
+      ).toBe(true);
+      if (!guidance.length) expect(cap.get().prompt).toBe('PROMPT requirements-analysis');
+      else {
+        expect(cap.get().prompt).toContain('## Reviewer guidance from approvals');
+        expect(cap.get().prompt).toContain('Approved by Ada at 2026-12-01T12:00:00Z');
+        expect(cap.get().prompt).toContain('api.pdf');
+        expect(cap.get().prompt).toContain('[Approval guidance truncated]');
+        expect(cap.get().prompt).toContain('<runtime-managed-engine>');
+        expect(cap.get().prompt).not.toContain('{{HARNESS_DIR}}');
+      }
+    }
+    const cap = captureArgv();
+    const deps = baseDeps({
+      spawnFn: cap.spawnFn,
+      store: spyStore({
+        humanTask: { humanTaskId: 'q-1', status: 'answered', answer: 'Continue' },
+        stage: { cli: 'claude', cliSessionId: 'sess-7' },
+      }),
+    });
+    await runStage(
+      {
+        ...baseArgs,
+        resumeFrom: 'q-1',
+        approvalGuidance: [{ feedback: 'not for resume' }],
+        attachments: [{ attachmentId: 'old', filename: 'old.txt' }],
+      },
+      {
+        ...deps,
+        materializeAttachments: async () => ({
+          attachments: [{ id: 'old', filename: 'old.txt', path: 'old.txt' }],
+        }),
+      },
+    );
+    expect(cap.get().prompt).toBe(
+      'The human answered your question(s): Continue\n\nContinue the stage with this answer.',
+    );
   });
 
   // The gate UI answers a single-choice question with an option index. The

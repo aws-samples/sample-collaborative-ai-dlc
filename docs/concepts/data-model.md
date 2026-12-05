@@ -330,6 +330,26 @@ graph LR
 
 ### Record types
 
+Files uploaded while answering a gate use the existing attachment collection:
+`META.pendingAttachmentUploads` reserves uploads, `META.pendingGateAttachments`
+holds committed files awaiting submission, and accepted files are recorded in
+both `META.answerAttachments` and the `HUMAN#<humanTaskId>` answer's `attachments`.
+Each gate file carries `humanTaskId` and an optional `questionIndex`, the zero-based
+position in that gate's fixed `questions` array. A missing or null index means
+reference material for the whole batch, including files accepted before
+per-question attachments were introduced. The API validates the position when
+reserving the upload and preserves it with the immutable object version through
+submission, history, and the runtime's reference manifest. Attachment limits
+are shared across the intent's original inputs and current gate answers.
+Each newly accepted stage file records the stage's `attempt` as `stageAttempt`.
+A reset increments it, excluding earlier files from agent inputs and these limits.
+Recovering a lost conversation keeps the same attempt and files. Older files without an
+attempt use the gate date and stage start date. Historical files remain downloadable;
+upload and answer writes remove them from `META.answerAttachments`.
+Section-wide answers and the latest loop-back instruction keep their files for
+the current run. A new run excludes them; a later loop-back replaces the earlier
+instruction's files, including when the later answer has no files.
+
 | Sort-key pattern                              | Record             | Purpose                                                                                          |
 | --------------------------------------------- | ------------------ | ------------------------------------------------------------------------------------------------ |
 | `META`                                        | Execution          | Captured intent and workflow configuration, overall status, timestamps, and repository context.  |

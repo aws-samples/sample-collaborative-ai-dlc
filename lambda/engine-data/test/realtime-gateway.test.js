@@ -421,15 +421,12 @@ describe('realtime gateway — discussion grants', () => {
     ...overrides,
   });
 
-  it('broadcasts an authorized refresh for a discussion message above the frame limit', async () => {
-    const key = 'i-1/d-1/m-1';
+  it('broadcasts an authorized refresh for a stored message above the frame limit', async () => {
+    const key = [...messages][0];
     stored.set(key, { ...stored.get(key), content: '漢'.repeat(12000) });
-    const payload = message({
-      message: { id: 'm-1', discussionId: 'd-1', content: '漢'.repeat(12000) },
-    });
-    expect(await call(gatewayWith(), payload, DISCUSSION)).toMatchObject({ ok: true });
-    const [posted] = apiMock.commandCalls(PostToConnectionCommand);
-    expect(JSON.parse(posted.args[0].input.Data)).toEqual({
+    expect(await call(gatewayWith(), message(), DISCUSSION)).toMatchObject({ ok: true });
+    const [broadcast] = apiMock.commandCalls(PostToConnectionCommand);
+    expect(JSON.parse(broadcast.args[0].input.Data)).toEqual({
       action: 'discussion.message',
       intentId: 'i-1',
       sprintId: 'i-1',
@@ -438,6 +435,18 @@ describe('realtime gateway — discussion grants', () => {
       refresh: true,
     });
   });
+
+  it('delivers the small stored message in full when the event carries a large copy', async () => {
+    const payload = message({
+      message: { id: 'm-1', discussionId: 'd-1', content: '漢'.repeat(12000) },
+    });
+    expect(await call(gatewayWith(), payload, DISCUSSION)).toMatchObject({ ok: true });
+    const [broadcast] = apiMock.commandCalls(PostToConnectionCommand);
+    const sent = JSON.parse(broadcast.args[0].input.Data);
+    expect(sent.message).toEqual(stored.get([...messages][0]));
+    expect(sent.refresh).toBeUndefined();
+  });
+
   it('may only send a discussion message resolved within the granted intent', async () => {
     const handler = gatewayWith();
     await expect(call(handler, message(), DISCUSSION)).resolves.toMatchObject({ ok: true });
@@ -482,13 +491,15 @@ describe('realtime gateway — discussion grants', () => {
     expect(sent).toMatchObject({ action: 'discussion.message', discussionId: 'd-1' });
   });
 
-  it('delivers the stored message in full when only the received body is above the frame limit', async () => {
-    const payload = message({
-      message: { id: 'm-1', discussionId: 'd-1', content: '漢'.repeat(12000) },
-    });
-    await expect(call(gatewayWith(), payload, DISCUSSION)).resolves.toMatchObject({ ok: true });
-    const [delivered] = apiMock.commandCalls(PostToConnectionCommand);
-    expect(JSON.parse(delivered.args[0].input.Data).message.content).toBe('stored answer');
+  it('fails a stored message above the event limit, without trimming it', async () => {
+    const key = [...messages][0];
+    stored.set(key, { ...stored.get(key), content: 'x'.repeat(1024) });
+    await expect(call(gatewayWith({ maxEventBytes: 512 }), message(), DISCUSSION)).resolves.toEqual(
+      {
+        error: expect.objectContaining({ name: 'EngineRealtimeError', code: 'event_too_large' }),
+      },
+    );
+    expect(posted()).toEqual([]);
   });
 
   it('uses the intent anchor without META and denies a contradictory META', async () => {

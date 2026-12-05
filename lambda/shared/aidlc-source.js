@@ -243,3 +243,10 @@ export const aidlcSourceRepositories = (value) => {
   const { provider, repository, ref, plugins } = describeAidlcSource(value);
   return [{ ...(provider ? { provider } : {}), repository, ref }, ...plugins];
 };
+
+// The field of the source that names each of those repositories, in the same
+// order. A save that is refused for one of them says which field it is in.
+export const aidlcSourceRepositoryPaths = (value) => [
+  'repository',
+  ...(value?.plugins ?? []).map((_, index) => `plugins[${index}].repository`),
+];

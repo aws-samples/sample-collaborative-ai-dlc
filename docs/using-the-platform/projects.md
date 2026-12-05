@@ -21,7 +21,7 @@ On large screens the sidebar has a **My work** entry and two sections:
 
 - **My work** lists every intent that needs you, across your spaces: questions and resumes first, then failed runs, then runs that have stalled. Each row says what it waits on and in which space, and opens the intent where you are needed. Spaces where you are a Viewer are not listed.
 - **Pinned** appears once you **Pin** a space from its row; the pin is remembered for your account in this browser.
-- **Spaces** lists the rest of your spaces. Its label opens the Spaces dashboard; click it again there to fold or unfold the list. The chevron next to the label folds or unfolds the list without leaving the page you are on. The right end of the row holds the sort menu and **New space**. Expand a space to see its active intents, most recent first, five at a time with **Show more**; finished intents stay on the space page. Hover a space for its work status counts.
+- **Spaces** lists the rest of your spaces. Its label opens the Spaces dashboard; click it again there to fold or unfold the list. The chevron next to the label folds or unfolds the list without leaving the page you are on. The right end of the row holds the sort menu and **New space**. Expand a space to see its active intents and its failed runs, most recent first, five at a time with **Show more**; completed and cancelled intents stay on the space page. Hover a space for its work status counts.
 
 On narrow screens the drawer offers **My work**, **Spaces**, and the intents that need you or are running.
 

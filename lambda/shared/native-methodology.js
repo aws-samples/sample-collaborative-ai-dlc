@@ -12,6 +12,7 @@
 // to add a methodology to: a second one adds its id and its rules here.
 import {
   aidlcSourceRepositories,
+  aidlcSourceRepositoryPaths,
   describeAidlcSource,
   normalizeAidlcSource,
 } from './aidlc-source.js';
@@ -110,3 +111,14 @@ export const parseCapturedNativeMethodology = (captured) => {
 // value that passed the rules above.
 export const nativeMethodologyRepositories = (setting) =>
   aidlcSourceRepositories(setting?.settings ?? null);
+
+// The same repositories, each with the `path` of the field of the setting that
+// names it. The host connects the ones that have a provider, and a save that
+// it refuses for one of them names that field.
+export const nativeMethodologyRepositoryFields = (setting) => {
+  const paths = aidlcSourceRepositoryPaths(setting?.settings ?? null);
+  return nativeMethodologyRepositories(setting).map((repository, index) => ({
+    ...repository,
+    path: `settings.${paths[index]}`,
+  }));
+};

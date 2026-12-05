@@ -5,6 +5,7 @@ import {
   DEFAULT_NATIVE_METHODOLOGY,
   describeNativeMethodology,
   nativeMethodologyRepositories,
+  nativeMethodologyRepositoryFields,
   normalizeNativeMethodology,
   parseCapturedNativeMethodology,
   parseStoredNativeMethodology,
@@ -327,6 +328,45 @@ describe('nativeMethodologyRepositories', () => {
     expect(repositoriesOf({ id: 'aidlc', settings: { ref: 'v2.11.3', plugins } })).toStrictEqual([
       { repository: DEFAULT_AIDLC_REPOSITORY, ref: 'v2.11.3' },
       ...plugins,
+    ]);
+  });
+});
+
+describe('nativeMethodologyRepositoryFields', () => {
+  it('names the field of the setting each repository is in, in the order of the repositories', () => {
+    const setting = valueOf({
+      id: 'aidlc',
+      settings: {
+        ...FORK,
+        plugins: [
+          { repository: 'https://example.com/acme/public' },
+          { provider: 'gitlab', repository: 'acme/rules' },
+        ],
+      },
+    });
+
+    expect(nativeMethodologyRepositoryFields(setting)).toStrictEqual([
+      { ...FORK, path: 'settings.repository' },
+      {
+        repository: 'https://example.com/acme/public',
+        ref: '',
+        path: 'settings.plugins[0].repository',
+      },
+      {
+        provider: 'gitlab',
+        repository: 'acme/rules',
+        ref: '',
+        path: 'settings.plugins[1].repository',
+      },
+    ]);
+    expect(
+      nativeMethodologyRepositoryFields(setting).map(({ path: _path, ...named }) => named),
+    ).toEqual(nativeMethodologyRepositories(setting));
+  });
+
+  it('names upstream AI-DLC in the field of the source for a setting that set nothing', () => {
+    expect(nativeMethodologyRepositoryFields(null)).toStrictEqual([
+      { repository: DEFAULT_AIDLC_REPOSITORY, ref: '', path: 'settings.repository' },
     ]);
   });
 });

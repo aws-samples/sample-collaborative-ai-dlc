@@ -164,6 +164,43 @@ describe('stage responsibilities through stored Cedar policies', () => {
     ]);
   });
 
+  it('answers from the roles and the policy of each read, not an earlier one', () => {
+    const stage = (decisionMakerRoles) => ({
+      stageId: requirements.stageId,
+      permissions: { decisionMakerRoles, contributorRoles: [] },
+    });
+    const architects = makeWorkflow([stage(['architect'])]);
+    const productOwners = makeWorkflow([stage(['product-owner'])]);
+    const members = [member('first', ['architect']), member('second', ['architect'])];
+    const decisionMakers = (workflow) =>
+      previewStageResponsibilities({ workflow, members }).stages[0].decisionMakers.map(
+        (person) => person.userId,
+      );
+
+    expect(decisionMakers(architects)).toEqual(['first', 'second']);
+    // A role change applies at once, also for a member who shared the old roles.
+    members[1] = member('second', ['product-owner']);
+    expect(decisionMakers(architects)).toEqual(['first']);
+    // Another workflow version decides by its own policy, in either order.
+    expect(decisionMakers(productOwners)).toEqual(['second']);
+    expect(decisionMakers(architects)).toEqual(['first']);
+    members[0] = member('first', ['architect'], 'viewer');
+    expect(decisionMakers(architects)).toEqual([]);
+  });
+
+  it('keeps refusing an invalid policy after it accepted a valid one', () => {
+    const workflow = makeWorkflow([requirements]);
+    const members = [member('owner', [], 'owner')];
+    expect(() => previewStageResponsibilities({ workflow, members })).not.toThrow();
+    expect(() =>
+      previewStageResponsibilities({
+        workflow: { ...workflow, cedarPolicies: `${workflow.cedarPolicies}\npermit broken` },
+        members,
+      }),
+    ).toThrow();
+    expect(() => previewStageResponsibilities({ workflow, members })).not.toThrow();
+  });
+
   it.each([
     null,
     '',

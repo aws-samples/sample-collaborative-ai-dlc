@@ -1,13 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { Paperclip, RotateCcw, X } from 'lucide-react';
+import { RotateCcw, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { AttachmentUploadProgress } from '@/components/AttachmentUploadProgress';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
+import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
+import { FileAttachmentMenu } from '@/components/FileAttachmentMenu';
 import {
   Dialog,
   DialogContent,
@@ -15,7 +11,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { ATTACHMENT_TYPES, attachmentType } from '@/lib/attachment-policy';
+import { attachmentType } from '@/lib/attachment-policy';
 import {
   discussionsService,
   type DiscussionAttachment,
@@ -49,8 +45,6 @@ export function DiscussionComposer({ scope, discussionId, onSend, ...inputProps 
   const [files, setFiles] = useState<DraftFile[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
-  const fileInput = useRef<HTMLInputElement>(null);
-  const imageInput = useRef<HTMLInputElement>(null);
   const controllers = useRef(new Map<string, AbortController>());
   const unsentUploads = useRef(new Set<string>());
   const [draftId, setDraftId] = useState(() => crypto.randomUUID());
@@ -204,66 +198,15 @@ export function DiscussionComposer({ scope, discussionId, onSend, ...inputProps 
         hasAttachments={files.some((entry) => entry.status === 'ready')}
         sendBlocked={files.length > 20 || files.some((entry) => entry.status !== 'ready')}
         attachmentControls={
-          <>
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  className="h-8 w-8 text-muted-foreground hover:text-foreground"
-                  disabled={inputProps.disabled || files.length >= 20}
-                  aria-label="Add attachment"
-                  title="Add attachment"
-                >
-                  <Paperclip className="h-4 w-4" />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent side="top" align="start" sideOffset={8}>
-                <DropdownMenuItem onSelect={() => fileInput.current?.click()}>
-                  <DiscussionAttachmentIcon type="document" /> Documents
-                </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => imageInput.current?.click()}>
-                  <DiscussionAttachmentIcon type="image" /> Images
-                </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => setPickerOpen(true)}>
-                  <DiscussionAttachmentIcon type="artifact" /> Share existing artifact
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-            <input
-              ref={fileInput}
-              type="file"
-              multiple
-              disabled={inputProps.disabled}
-              hidden
-              aria-label="Choose discussion documents"
-              accept={Object.entries(ATTACHMENT_TYPES)
-                .filter(([, mimeType]) => !mimeType.startsWith('image/'))
-                .map(([extension]) => `.${extension}`)
-                .join(',')}
-              onChange={(event) => {
-                pick([...(event.target.files ?? [])]);
-                event.target.value = '';
-              }}
-            />
-            <input
-              ref={imageInput}
-              type="file"
-              multiple
-              disabled={inputProps.disabled}
-              hidden
-              aria-label="Choose discussion images"
-              accept={Object.entries(ATTACHMENT_TYPES)
-                .filter(([, mimeType]) => mimeType.startsWith('image/'))
-                .map(([extension]) => `.${extension}`)
-                .join(',')}
-              onChange={(event) => {
-                pick([...(event.target.files ?? [])]);
-                event.target.value = '';
-              }}
-            />
-          </>
+          <FileAttachmentMenu
+            onPick={pick}
+            disabled={inputProps.disabled || files.length >= 20}
+            inputLabel="Choose discussion"
+          >
+            <DropdownMenuItem onSelect={() => setPickerOpen(true)}>
+              <DiscussionAttachmentIcon type="artifact" /> Share existing artifact
+            </DropdownMenuItem>
+          </FileAttachmentMenu>
         }
         attachmentPreview={
           (files.length > 0 || error) && (
