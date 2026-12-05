@@ -579,6 +579,93 @@ describe('?libraryRelease= authoring preview', () => {
     expect(visible.status).toBe(200);
   });
 
+  it('attaches a rule only the release ships when the composer previews that release', async () => {
+    seedCustomWorkflow();
+    // The DynamoDB library holds no SYSTEM blocks, so this rule exists only in
+    // the closure, as a rule a custom fork adds would.
+    const releaseRule = catalogBlocks('RULE').find((rule) => rule.layer && rule.layer !== 'stage');
+    const addRule = async (query) =>
+      parse(
+        await handler({
+          ...event({
+            method: 'POST',
+            resource: '/workflows/{workflowId}/rules',
+            pathParameters: { workflowId: WORKFLOW_ID },
+            query,
+          }),
+          body: JSON.stringify({ ruleId: releaseRule.id, layer: releaseRule.layer }),
+        }),
+      );
+
+    const live = await addRule({});
+    expect(live.status).toBe(400);
+    expect(live.body.code).toBe('rule_not_found');
+
+    const viaRelease = await addRule({ libraryRelease: RELEASE_ID });
+    expect(viaRelease.status).toBe(201);
+    expect(viaRelease.body).toMatchObject({ ruleId: releaseRule.id, layer: releaseRule.layer });
+    const view = await compiled({ libraryRelease: RELEASE_ID });
+    expect(view.body.rules.unresolved).toEqual([]);
+  });
+
+  const postRule = async (body, query) =>
+    parse(
+      await handler({
+        ...event({
+          method: 'POST',
+          resource: '/workflows/{workflowId}/rules',
+          pathParameters: { workflowId: WORKFLOW_ID },
+          query,
+        }),
+        body: JSON.stringify(body),
+      }),
+    );
+  const storedRuleRefs = () =>
+    [...rows.values()].filter(
+      (row) => row.pk === `WF#default#${WORKFLOW_ID}` && row.type === 'RuleRef',
+    );
+
+  it('refuses an attach previewed against a release that does not exist, writing nothing', async () => {
+    seedCustomWorkflow();
+    const releaseRule = catalogBlocks('RULE').find((rule) => rule.layer && rule.layer !== 'stage');
+
+    const res = await postRule(
+      { ruleId: releaseRule.id, layer: releaseRule.layer },
+      { libraryRelease: 'aidlc:does-not-exist' },
+    );
+    expect(res.status).toBe(404);
+    expect(res.body.code).toBe('release_not_found');
+    expect(storedRuleRefs()).toEqual([]);
+  });
+
+  it('resolves a user copy over the release rule it shadows when previewing that release', async () => {
+    seedCustomWorkflow();
+    const releaseRule = catalogBlocks('RULE').find((rule) => rule.layer && rule.layer !== 'stage');
+    const userLayer = releaseRule.layer === 'org' ? 'team' : 'org';
+    rows.set(keyOf(`BLOCK#default#RULE#${releaseRule.id}`, 'V#latest'), {
+      pk: `BLOCK#default#RULE#${releaseRule.id}`,
+      sk: 'V#latest',
+      GSI1PK: 'TENANT#default#RULE',
+      tenantId: 'default',
+      blockType: 'RULE',
+      blockId: releaseRule.id,
+      layer: userLayer,
+    });
+    const query = { libraryRelease: RELEASE_ID };
+
+    // The user copy decides the layer, so the release's layer is now a mismatch.
+    const atReleaseLayer = await postRule(
+      { ruleId: releaseRule.id, layer: releaseRule.layer },
+      query,
+    );
+    expect(atReleaseLayer.status).toBe(400);
+    expect(atReleaseLayer.body.code).toBe('rule_layer_mismatch');
+
+    const atUserLayer = await postRule({ ruleId: releaseRule.id, layer: userLayer }, query);
+    expect(atUserLayer.status).toBe(201);
+    expect(atUserLayer.body).toMatchObject({ layer: userLayer, ruleTenant: 'default' });
+  });
+
   it('refuses release and libraryRelease together', async () => {
     seedCustomWorkflow();
 

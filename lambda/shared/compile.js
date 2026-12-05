@@ -260,7 +260,8 @@ const detectCycle = (adjacency) => {
 // declaration). Takes the workflow's ruleRefs, the rule library blocks they
 // point at (keyed by id), and the stage blocks (for each placement's phase).
 // Returns the priority-ordered universal layer stack, a per-stage applicable-rule
-// list, the rule→sensor pairings, and flags refs that don't resolve.
+// list, the rule→sensor pairings, and flags refs that don't resolve and refs
+// that resolve to a rule no run applies (`inapplicable`).
 const UNIVERSAL_LAYERS = ['org', 'team', 'team-learnings', 'project', 'project-learnings'];
 // Resolved-order priority (mirrors blocks.js RULE_LAYER_PRIORITY); learnings
 // tiers sort immediately after their parent tier.
@@ -274,9 +275,28 @@ const LAYER_PRIORITY = {
   stage: 4,
 };
 
+// Why a resolved rule never reaches a run, or null when it does. A rule applies
+// at its block's own layer: a universal layer always, a `phase` rule only with
+// the phase it binds to. Stage-layer rules are not applied yet, and a rule with
+// no layer (or one this chain does not know) has nowhere to go. A ref can be
+// filed under another layer; the block's layer still decides.
+const inapplicableReason = (rule) => {
+  if (UNIVERSAL_LAYERS.includes(rule.layer)) return null;
+  if (rule.layer === 'phase') return rule.phase ? null : 'phase_unset';
+  if (rule.layer === 'stage') return 'stage_layer';
+  return rule.layer ? 'layer_unsupported' : 'layer_unset';
+};
+
 const compileRules = (placements, ruleRefs, rulesById, stagesById) => {
   const resolved = ruleRefs.map((ref) => rulesById[ref.ruleId]).filter(Boolean);
   const unresolved = ruleRefs.filter((ref) => !rulesById[ref.ruleId]).map((ref) => ref.ruleId);
+  // Refs that resolve but that runs skip: the composer warns about them, since
+  // they are otherwise indistinguishable from rules that apply.
+  const inapplicable = ruleRefs.flatMap((ref) => {
+    const rule = rulesById[ref.ruleId];
+    const reason = rule ? inapplicableReason(rule) : null;
+    return reason ? [{ ruleId: ref.ruleId, layer: ref.layer, reason }] : [];
+  });
 
   const universal = resolved
     .filter((rule) => UNIVERSAL_LAYERS.includes(rule.layer))
@@ -312,7 +332,7 @@ const compileRules = (placements, ruleRefs, rulesById, stagesById) => {
     };
   }
 
-  return { universal, phaseRules, pairings, perStage, unresolved };
+  return { universal, phaseRules, pairings, perStage, unresolved, inapplicable };
 };
 
 const compileWorkflow = (

@@ -3,12 +3,18 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { AlertTriangle, ChevronRight } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { AUTONOMY_STYLES } from '@/lib/autonomy';
-import type { CompiledWorkflow } from '@/services/workflows';
+import type { CompiledWorkflow, RuleInapplicable } from '@/services/workflows';
 
 interface Props {
   compiled: CompiledWorkflow | null;
 }
 
+const INAPPLICABLE_REASON: Record<RuleInapplicable['reason'], string> = {
+  stage_layer: 'stage-layer rules are not applied yet',
+  layer_unset: 'its block has no layer',
+  phase_unset: 'a phase rule without a phase',
+  layer_unsupported: 'its block has a layer outside the chain',
+};
 export function WorkflowInsights({ compiled }: Props) {
   const rollup = compiled?.autonomy.rollup;
   const graph = compiled?.graph;
@@ -18,13 +24,17 @@ export function WorkflowInsights({ compiled }: Props) {
   const terminalOutputs = orphans.filter((o) => o.terminal === true);
   const unwiredProduces = orphans.filter((o) => o.terminal !== true);
   const unknownArtifacts = graph?.unknownArtifacts ?? [];
+  const unresolvedRules = compiled?.rules.unresolved ?? [];
+  const inapplicableRules = compiled?.rules.inapplicable ?? [];
 
   const isClean =
     graph != null &&
     graph.acyclic &&
     graph.danglingConsumes.length === 0 &&
     unknownArtifacts.length === 0 &&
-    unwiredProduces.length === 0;
+    unwiredProduces.length === 0 &&
+    unresolvedRules.length === 0 &&
+    inapplicableRules.length === 0;
 
   return (
     <>
@@ -89,6 +99,27 @@ export function WorkflowInsights({ compiled }: Props) {
                     <AlertTriangle className="h-3.5 w-3.5" />
                     <strong>{d.stageId}</strong> consumes <strong>{d.artifact}</strong> — no
                     producer.
+                  </li>
+                ))}
+                {unresolvedRules.map((ruleId, index) => (
+                  <li
+                    key={`rule-${ruleId}-${index}`}
+                    className="flex items-center gap-2 text-rose-600"
+                  >
+                    <AlertTriangle className="h-3.5 w-3.5" />
+                    Rule ref <strong>{ruleId}</strong> matches no rule block, so runs skip it.
+                    Remove it in the Rules tab.
+                  </li>
+                ))}
+                {inapplicableRules.map((entry) => (
+                  <li
+                    key={`rule-ignored-${entry.layer}-${entry.ruleId}`}
+                    className="flex items-center gap-2 text-warning-fg"
+                  >
+                    <AlertTriangle className="h-3.5 w-3.5" />
+                    Rule <strong>{entry.ruleId}</strong> resolves but runs skip it (
+                    {INAPPLICABLE_REASON[entry.reason]}). Fix the rule block or remove the ref in
+                    the Rules tab.
                   </li>
                 ))}
                 {unknownArtifacts.map((u) => (
