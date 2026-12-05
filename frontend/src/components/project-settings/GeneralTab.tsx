@@ -335,6 +335,7 @@ export function GeneralTab({ project, canEdit, onProjectUpdated }: Props) {
         <AidlcSourceCard
           project={project}
           source={project.nativeMethodology.settings}
+          connections={project.nativeMethodology.connections}
           canEdit={canEdit}
           onProjectUpdated={onProjectUpdated}
         />

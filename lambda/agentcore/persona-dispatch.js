@@ -8,11 +8,9 @@
 //
 // Persona views stay separate because dispatchPersona never reaches into
 // stage/library internals to build a prompt. The caller owns `brief`
-// completely; the only OTHER inputs that can reach the rendered prompt are
-// `persona` and `knowledge`, appended via the fixed tail in
-// `composePersonaPrompt` — the same tail run-stage.js's `buildReviewerPrompt`
-// has always rendered for the reviewer, now shared so every future persona
-// role gets it for free instead of re-deriving it.
+// completely; the other inputs that can reach the rendered prompt are the
+// shared attachment manifest, `persona` and `knowledge`, composed by
+// `composePersonaPrompt`. The same composer renders the reviewer's prompt.
 //
 // MCP role: 'reviewer' gets the read-only reviewer role plus the trusted
 // `reviewerAgent` identity the MCP bridge validates `submit_review` against
@@ -26,6 +24,7 @@ import { createUsageRecorder } from './cli/usage-recorder.js';
 import { withOpenCodeStore as defaultWithOpenCodeStore } from './cli/opencode-store.js';
 import { resolveStageModel } from './model-resolver.js';
 import { renderConversationLanguageBlock } from '../shared/conversation-language.js';
+import { attachmentPromptManifest } from './attachments.js';
 import {
   hasInvokeToken,
   invokeDialectAnnex,
@@ -109,13 +108,18 @@ export const composePersonaPrompt = ({
   // { tag, englishName, nativeName } from the intent META (#784); null renders
   // nothing, keeping every prompt without the setting byte-identical.
   conversationLanguage = null,
+  attachments = [],
 }) => {
   const mcpRole = mcpRoleFor(role);
   const facts = roleToolFacts(mcpRole, stageId, policy, checkpointOwner, canAsk);
   const languageBlock = renderConversationLanguageBlock(conversationLanguage);
+  const attachmentManifest = attachmentPromptManifest(attachments, {
+    description: 'The following files are available in this workspace.',
+  });
   return [
     brief,
     ...(languageBlock ? ['', languageBlock] : []),
+    ...(attachmentManifest ? ['', attachmentManifest] : []),
     '',
     `## ${roleLabel(role)} role`,
     neutralizeTokens(persona) || `(no ${role} persona supplied)`,
@@ -191,6 +195,8 @@ export const dispatchPersona = async ({
   // Conversation language from the intent META (#784); stated in the persona
   // prompt the same way the lead's stage prompt states it.
   conversationLanguage = null,
+  // Already materialized, workspace-relative references shared with the lead.
+  attachments = [],
 }) => {
   const mcpRole = mcpRoleFor(role);
   const {
@@ -246,6 +252,7 @@ export const dispatchPersona = async ({
       checkpointOwner,
       canAsk,
       conversationLanguage,
+      attachments,
     });
     const mcpKwargs =
       cli === 'kiro'

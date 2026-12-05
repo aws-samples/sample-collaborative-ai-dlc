@@ -22,6 +22,7 @@ import {
 } from '../shared/v2-process-keys.js';
 import {
   ACTIVE,
+  METHODOLOGY,
   canonicalRepo,
   getBinding,
   invalidateBindingsForError,
@@ -147,6 +148,10 @@ const EXECUTION_REPOSITORY = Object.freeze({
 // execution. A stage or the resolution of a conflict has no part in it.
 const METHODOLOGY_REPOSITORY = Object.freeze({
   grantModes: Object.freeze(['execution']),
+  // The connection the space holds for the methodology, and no other: the
+  // binding of a repository of the space is made for delivery, possibly with
+  // another member's identity, and is never read for a methodology (D133).
+  bindingPurpose: METHODOLOGY,
   permits: methodologyNamesRepository,
   code: 'REPOSITORY_NOT_IN_METHODOLOGY',
   message: 'Repository is not part of the methodology of this execution',
@@ -247,7 +252,9 @@ const authorizeCredentialRequest = async (
   if (!repositoryCheck.permits(execution, provider, repository)) {
     throw Object.assign(new Error(repositoryCheck.message), { code: repositoryCheck.code });
   }
-  const binding = await getBinding(ddbClient, projectId, provider, repository);
+  const binding = await getBinding(ddbClient, projectId, provider, repository, {
+    purpose: repositoryCheck.bindingPurpose,
+  });
   if (!binding || binding.status !== ACTIVE) {
     throw Object.assign(new Error('Project source-control binding is not active'), {
       code: 'SOURCE_CONTROL_NOT_READY',

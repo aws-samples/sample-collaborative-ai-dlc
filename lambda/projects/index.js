@@ -23,11 +23,19 @@ import {
 import { readNativeExecution } from '../shared/native-execution.js';
 import {
   describeNativeMethodology,
-  normalizeNativeMethodology,
   parseStoredNativeMethodology,
 } from '../shared/native-methodology.js';
+import {
+  connectedRepositoryFields,
+  describeMethodologyConnections,
+  isConnectionOfSetting,
+  methodologyConnectionIssues,
+  methodologyConnectionRequests,
+  normalizeNativeMethodologySave,
+} from '../shared/methodology-connections.js';
+import { parseLambdaPayload } from '../shared/lambda-payload.js';
 import { SecretsManagerClient } from '@aws-sdk/client-secrets-manager';
-import { LambdaClient } from '@aws-sdk/client-lambda';
+import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
 import { BedrockAgentCoreClient } from '@aws-sdk/client-bedrock-agentcore';
 import {
   S3Client,
@@ -87,7 +95,11 @@ import {
 } from '../shared/runtime-mcp-policy.js';
 import { deleteCredentialScope } from '../shared/agent-credentials.js';
 import { invalidateTrackerBindingsByDelegator } from '../shared/tracker-binding-delegation.js';
-import { invalidateProjectBindingsByDelegator } from '../shared/source-control-bindings.js';
+import {
+  METHODOLOGY,
+  invalidateProjectBindingsByDelegator,
+  listProjectBindings,
+} from '../shared/source-control-bindings.js';
 import {
   PROJECT_PR_STRATEGIES,
   DEFAULT_PR_STRATEGY,
@@ -860,6 +872,252 @@ const storedNativeMethodology = (v, projectId) => {
   return value;
 };
 
+// The connections of the methodology setting (shared/methodology-connections.js)
+// are verified, stored and removed by the source-control service, which holds
+// the credentials for it. This service reads them and decides nothing. It
+// reaches that service through the alias made for it, which no other caller
+// may invoke: a connection is made with the identity of the member named
+// here.
+const invokeSourceControl = async (input) => {
+  const functionName = process.env.SOURCE_CONTROL_METHODOLOGY_FUNCTION || '';
+  if (!functionName) throw new Error('Source-control service is not configured');
+  const result = await lambdaClient.send(
+    new InvokeCommand({
+      FunctionName: functionName,
+      InvocationType: 'RequestResponse',
+      Payload: Buffer.from(JSON.stringify(input)),
+    }),
+  );
+  if (result.FunctionError) throw new Error('Source-control service invocation failed');
+  return parseLambdaPayload(result.Payload);
+};
+
+// Give every repository that the setting names with a provider a connection of
+// the space, before anything of the save is written (D130). `connect` is the
+// part of the request that says how (normalizeNativeMethodologySave). Returns
+// null when every repository is connected, and the response of the refused
+// save otherwise. A setting without such a repository contacts nothing.
+const connectNativeMethodology = async ({ projectId, userId, actorName, setting, connect }) => {
+  const repositories = methodologyConnectionRequests(setting, connect.ways);
+  if (repositories.length === 0) return null;
+  let result;
+  try {
+    result = await invokeSourceControl({
+      action: 'connect-methodology',
+      projectId,
+      userId,
+      actorName,
+      repositories,
+      confirmDelegation: connect.confirmDelegation,
+    });
+  } catch (error) {
+    logger.error('methodology connection service failed', error);
+  }
+  if (result?.ok === true) return null;
+  if (Array.isArray(result?.failures)) {
+    return {
+      status: 409,
+      body: {
+        error: 'A repository of the methodology has no connection',
+        code: 'native_methodology_source_not_connected',
+        issues: methodologyConnectionIssues(setting, result.failures),
+      },
+    };
+  }
+  if (result) {
+    // The service answered and made no connection, for a reason that is no
+    // verdict on a repository. Its code is one of a fixed list.
+    logger.error('methodology connection service answered without a result', {
+      projectId,
+      code: typeof result.code === 'string' ? result.code : null,
+    });
+  }
+  return {
+    status: 503,
+    body: {
+      error: 'The connections of the methodology could not be checked',
+      code: 'native_methodology_connection_unavailable',
+    },
+  };
+};
+
+// The connections the space holds for its methodology, as the space detail
+// reports them. A setting without a repository of a provider has none, and
+// nothing is read for it.
+const methodologyConnections = async (projectId, setting, { privileged }) => {
+  if (connectedRepositoryFields(setting).length === 0) return [];
+  const bindings = await listProjectBindings(ddb, projectId, {
+    purpose: METHODOLOGY,
+    consistent: true,
+  });
+  return describeMethodologyConnections(setting, bindings, { privileged });
+};
+
+// After the setting is saved: remove the connections of repositories it no
+// longer names, and report the ones it holds. The saving member is an Owner.
+const settleMethodologyConnections = async (projectId, setting) => {
+  // A consistent read: the connections of this save were written a moment ago.
+  const bindings = await listProjectBindings(ddb, projectId, {
+    purpose: METHODOLOGY,
+    consistent: true,
+  });
+  const kept = bindings.filter((binding) => isConnectionOfSetting(setting, binding));
+  if (kept.length < bindings.length) {
+    const pruned = await invokeSourceControl({
+      action: 'prune-methodology',
+      projectId,
+      repositories: connectedRepositoryFields(setting).map(({ provider, repository }) => ({
+        provider,
+        repository,
+      })),
+    });
+    if (pruned?.ok !== true) {
+      throw new Error('The connections of the methodology could not be removed');
+    }
+  }
+  return describeMethodologyConnections(setting, kept, { privileged: true });
+};
+
+// The methodology setting as the space detail reports it: the setting with its
+// default filled in, and `connections`. Who delegated a connection is for
+// Owners only.
+const reportNativeMethodology = async (projectId, setting, role) => ({
+  ...describeNativeMethodology(setting),
+  connections: await methodologyConnections(projectId, setting, { privileged: role === 'owner' }),
+});
+
+// Every field of a space save, checked before its first write and before a
+// connection is made for the methodology setting: a save that is refused for
+// one field changes nothing, not even a connection. The checks read and never
+// write. Returns `{ refused: { status, body } }` for the first field that does
+// not pass, or `{ checked }` with what the save writes.
+const refuse = (status, body) => ({ refused: { status, body } });
+const checkSpaceSave = async (g, projectId, data) => {
+  // The methodology of the space's native intents and its settings
+  // (shared/native-methodology.js), and how its repositories are connected
+  // (shared/methodology-connections.js).
+  let normalizedNativeMethodology;
+  let nativeMethodologyConnect;
+  const nativeMethodologySet = data.nativeMethodology !== undefined;
+  if (nativeMethodologySet) {
+    const validation = normalizeNativeMethodologySave(data.nativeMethodology);
+    if (!validation.valid) {
+      return refuse(400, {
+        error: 'Invalid nativeMethodology configuration',
+        code: 'native_methodology_setting_invalid',
+        issues: validation.issues,
+      });
+    }
+    normalizedNativeMethodology = validation.value;
+    nativeMethodologyConnect = validation.connect;
+  }
+  const directory = normalizeDirectoryInput(data);
+  if (!directory.valid) return refuse(400, { error: directory.error });
+  // SECURITY: same execSync sink as POST. This value also feeds
+  // ensureLegacyRepoMigrated/syncPrimaryRepo, which can create a
+  // Repository vertex — so enforce the same safe repository path
+  // as POST /repos, including nested namespaces.
+  if (data.gitRepo && !isValidRepoPath(data.gitRepo)) {
+    return refuse(400, {
+      error: `Invalid gitRepo "${data.gitRepo}": expected "namespace/repository" path.`,
+    });
+  }
+  if (data.agentCli) {
+    if (!AGENT_CLI_IDS.includes(data.agentCli)) {
+      return refuse(400, {
+        error: `Invalid agentCli value. Must be one of: ${AGENT_CLI_IDS.join(', ')}`,
+      });
+    }
+    // Changing the recommendation to a CLI the platform admin disabled is
+    // rejected; leaving an already-recommended CLI in place is not.
+    const currentCli = await g.V().has('Project', 'id', projectId).values('agent_cli').next();
+    // Matches the read path's legacy default for projects without agent_cli.
+    if ((currentCli.value || 'kiro') !== data.agentCli) {
+      const disabledClis = await readDisabledClis(ssm, process.env.AGENT_SETTINGS_SSM_PREFIX || '');
+      if (disabledClis.includes(data.agentCli)) {
+        const disabledError = agentCliDisabledError(data.agentCli);
+        return refuse(disabledError.statusCode, disabledError.body);
+      }
+    }
+  }
+  let normalizedCliModels;
+  if (data.cliModels !== undefined) {
+    const validation = normalizeCliModels(data.cliModels);
+    if (!validation.valid) {
+      return refuse(400, { error: 'Invalid cliModels configuration', issues: validation.issues });
+    }
+    normalizedCliModels = validation.value;
+  }
+  let normalizedTierModels;
+  if (data.tierModels !== undefined) {
+    const validation = normalizeTierModels(data.tierModels);
+    if (!validation.valid) {
+      return refuse(400, { error: 'Invalid tierModels configuration', issues: validation.issues });
+    }
+    normalizedTierModels = validation.value;
+  }
+  let normalizedParkReleaseSeconds;
+  if (data.parkReleaseSeconds !== undefined) {
+    const parkValidation = normalizeParkReleaseSeconds(data.parkReleaseSeconds);
+    if (!parkValidation.valid) return refuse(400, { error: parkValidation.error });
+    normalizedParkReleaseSeconds = parkValidation.value;
+  }
+  let normalizedMaxParallelUnits;
+  if (data.maxParallelUnits !== undefined) {
+    const parallelValidation = normalizeMaxParallelUnits(data.maxParallelUnits);
+    if (!parallelValidation.valid) return refuse(400, { error: parallelValidation.error });
+    normalizedMaxParallelUnits = parallelValidation.value;
+  }
+  let normalizedPrStrategy;
+  if (data.prStrategy !== undefined) {
+    const prValidation = normalizePrStrategy(data.prStrategy);
+    if (!prValidation.valid) return refuse(400, { error: prValidation.error });
+    normalizedPrStrategy = prValidation.value;
+  }
+  let normalizedConversationLanguage;
+  let conversationLanguageSet = false;
+  if (data.conversationLanguage !== undefined) {
+    const languageValidation = normalizeConversationLanguage(data.conversationLanguage);
+    if (languageValidation.error) {
+      return refuse(400, {
+        error: languageValidation.error.message,
+        code: languageValidation.error.code,
+      });
+    }
+    normalizedConversationLanguage = languageValidation.value;
+    conversationLanguageSet = true;
+  }
+  let normalizedStageSkipping;
+  if (data.stageSkipping !== undefined) {
+    const skipValidation = normalizeStageSkipping(data.stageSkipping);
+    if (!skipValidation.valid) return refuse(400, { error: skipValidation.error });
+    normalizedStageSkipping = skipValidation.value;
+  }
+  let normalizedLaneSyncPolicy;
+  if (data.laneSyncPolicy !== undefined) {
+    const laneSyncValidation = normalizeLaneSyncPolicy(data.laneSyncPolicy);
+    if (!laneSyncValidation.valid) return refuse(400, { error: laneSyncValidation.error });
+    normalizedLaneSyncPolicy = laneSyncValidation.value;
+  }
+  return {
+    checked: {
+      nativeMethodologySet,
+      normalizedNativeMethodology,
+      nativeMethodologyConnect,
+      directory,
+      normalizedCliModels,
+      normalizedTierModels,
+      normalizedParkReleaseSeconds,
+      normalizedMaxParallelUnits,
+      normalizedPrStrategy,
+      normalizedConversationLanguage,
+      conversationLanguageSet,
+      normalizedStageSkipping,
+      normalizedLaneSyncPolicy,
+    },
+  };
+};
+
 // The platform's native-execution flag, for the space detail response. Every
 // open space page polls that response to refresh its permissions, so the flag
 // is read from SSM at most once per minute per warm container; a switch of the
@@ -1568,12 +1826,15 @@ export const handler = async (event, context) => {
             // `nativeMethodology` is the space setting that names the
             // methodology of the space's native intents and holds its settings
             // (shared/native-methodology.js). It is reported whatever the flag
-            // says, with the default filled in when the space set nothing.
+            // says, with the default filled in when the space set nothing, and
+            // with the connections the space holds for its repositories.
             ...(v2Settings.kind === 'v2'
               ? {
                   nativeExecution: await fetchNativeExecution(),
-                  nativeMethodology: describeNativeMethodology(
+                  nativeMethodology: await reportNativeMethodology(
+                    projectId,
                     storedNativeMethodology(v, projectId),
+                    role,
                   ),
                 }
               : {}),
@@ -1946,26 +2207,43 @@ export const handler = async (event, context) => {
         }
 
         const data = JSON.parse(body);
-        // The methodology of the space's native intents and its settings
-        // (shared/native-methodology.js). Checked before the first write
-        // below, so a refused setting changes nothing. Saving contacts no
-        // repository.
-        let normalizedNativeMethodology;
-        const nativeMethodologySet = data.nativeMethodology !== undefined;
+        // Checked as a whole before the first write (checkSpaceSave).
+        const { refused: refusedField, checked } = await checkSpaceSave(g, projectId, data);
+        if (refusedField) return response(refusedField.status, refusedField.body);
+        const {
+          nativeMethodologySet,
+          normalizedNativeMethodology,
+          nativeMethodologyConnect,
+          directory,
+          normalizedCliModels,
+          normalizedTierModels,
+          normalizedParkReleaseSeconds,
+          normalizedMaxParallelUnits,
+          normalizedPrStrategy,
+          normalizedConversationLanguage,
+          conversationLanguageSet,
+          normalizedStageSkipping,
+          normalizedLaneSyncPolicy,
+        } = checked;
+        // A repository that the setting names with a provider gets a
+        // connection of the space (shared/methodology-connections.js). This
+        // is the last step before the first write: a repository that gets
+        // none refuses the save, and no other field can refuse it afterwards.
+        // A setting without such a repository contacts no repository and no
+        // other service.
         if (nativeMethodologySet) {
-          const validation = normalizeNativeMethodology(data.nativeMethodology);
-          if (!validation.valid) {
-            return response(400, {
-              error: 'Invalid nativeMethodology configuration',
-              code: 'native_methodology_setting_invalid',
-              issues: validation.issues,
-            });
-          }
-          normalizedNativeMethodology = validation.value;
+          const refused = await connectNativeMethodology({
+            projectId,
+            userId,
+            actorName:
+              event.requestContext?.authorizer?.claims?.name ||
+              event.requestContext?.authorizer?.claims?.email ||
+              null,
+            setting: normalizedNativeMethodology,
+            connect: nativeMethodologyConnect,
+          });
+          if (refused) return response(refused.status, refused.body);
         }
-        // Validated before any write, so a bad value changes nothing.
-        const directory = normalizeDirectoryInput(data);
-        if (!directory.valid) return response(400, { error: directory.error });
         if (data.name) {
           await g
             .V()
@@ -1974,15 +2252,6 @@ export const handler = async (event, context) => {
             .next();
         }
         if (data.gitRepo !== undefined) {
-          // SECURITY: same execSync sink as POST. This value also feeds
-          // ensureLegacyRepoMigrated/syncPrimaryRepo, which can create a
-          // Repository vertex — so enforce the same safe repository path
-          // as POST /repos, including nested namespaces.
-          if (data.gitRepo && !isValidRepoPath(data.gitRepo)) {
-            return response(400, {
-              error: `Invalid gitRepo "${data.gitRepo}": expected "namespace/repository" path.`,
-            });
-          }
           await g
             .V()
             .has('Project', 'id', projectId)
@@ -2001,57 +2270,20 @@ export const handler = async (event, context) => {
             .next();
         }
         if (data.agentCli) {
-          if (!AGENT_CLI_IDS.includes(data.agentCli)) {
-            return response(400, {
-              error: `Invalid agentCli value. Must be one of: ${AGENT_CLI_IDS.join(', ')}`,
-            });
-          }
-          // Changing the recommendation to a CLI the platform admin disabled is
-          // rejected; leaving an already-recommended CLI in place is not.
-          const currentCli = await g.V().has('Project', 'id', projectId).values('agent_cli').next();
-          // Matches the read path's legacy default for projects without agent_cli.
-          if ((currentCli.value || 'kiro') !== data.agentCli) {
-            const disabledClis = await readDisabledClis(
-              ssm,
-              process.env.AGENT_SETTINGS_SSM_PREFIX || '',
-            );
-            if (disabledClis.includes(data.agentCli)) {
-              const disabledError = agentCliDisabledError(data.agentCli);
-              return response(disabledError.statusCode, disabledError.body);
-            }
-          }
           await g
             .V()
             .has('Project', 'id', projectId)
             .property(cardinality.single, 'agent_cli', data.agentCli)
             .next();
         }
-        let normalizedCliModels;
         if (data.cliModels !== undefined) {
-          const validation = normalizeCliModels(data.cliModels);
-          if (!validation.valid) {
-            return response(400, {
-              error: 'Invalid cliModels configuration',
-              issues: validation.issues,
-            });
-          }
-          normalizedCliModels = validation.value;
           await g
             .V()
             .has('Project', 'id', projectId)
             .property(cardinality.single, 'cli_models', JSON.stringify(normalizedCliModels))
             .next();
         }
-        let normalizedTierModels;
         if (data.tierModels !== undefined) {
-          const validation = normalizeTierModels(data.tierModels);
-          if (!validation.valid) {
-            return response(400, {
-              error: 'Invalid tierModels configuration',
-              issues: validation.issues,
-            });
-          }
-          normalizedTierModels = validation.value;
           await g
             .V()
             .has('Project', 'id', projectId)
@@ -2070,11 +2302,7 @@ export const handler = async (event, context) => {
         }
         // v2 settings — owner tunable. Only meaningful for v2 projects;
         // writing them on a v1 project is harmless (readV2Settings ignores them).
-        let normalizedParkReleaseSeconds;
         if (data.parkReleaseSeconds !== undefined) {
-          const parkValidation = normalizeParkReleaseSeconds(data.parkReleaseSeconds);
-          if (!parkValidation.valid) return response(400, { error: parkValidation.error });
-          normalizedParkReleaseSeconds = parkValidation.value;
           await g
             .V()
             .has('Project', 'id', projectId)
@@ -2086,11 +2314,7 @@ export const handler = async (event, context) => {
             .next();
         }
         // Concurrency cap for parallel unit lanes (docs/v2-parallel.md WP5).
-        let normalizedMaxParallelUnits;
         if (data.maxParallelUnits !== undefined) {
-          const parallelValidation = normalizeMaxParallelUnits(data.maxParallelUnits);
-          if (!parallelValidation.valid) return response(400, { error: parallelValidation.error });
-          normalizedMaxParallelUnits = parallelValidation.value;
           await g
             .V()
             .has('Project', 'id', projectId)
@@ -2098,11 +2322,7 @@ export const handler = async (event, context) => {
             .next();
         }
         // PR delivery strategy: explicit override or platform inheritance.
-        let normalizedPrStrategy;
         if (data.prStrategy !== undefined) {
-          const prValidation = normalizePrStrategy(data.prStrategy);
-          if (!prValidation.valid) return response(400, { error: prValidation.error });
-          normalizedPrStrategy = prValidation.value;
           await g
             .V()
             .has('Project', 'id', projectId)
@@ -2111,18 +2331,7 @@ export const handler = async (event, context) => {
         }
         // Conversation language for agent-authored prose (#784). Stored as the
         // resolved { tag, englishName, nativeName } JSON; '' clears it.
-        let normalizedConversationLanguage;
-        let conversationLanguageSet = false;
-        if (data.conversationLanguage !== undefined) {
-          const languageValidation = normalizeConversationLanguage(data.conversationLanguage);
-          if (languageValidation.error) {
-            return response(400, {
-              error: languageValidation.error.message,
-              code: languageValidation.error.code,
-            });
-          }
-          normalizedConversationLanguage = languageValidation.value;
-          conversationLanguageSet = true;
+        if (conversationLanguageSet) {
           await g
             .V()
             .has('Project', 'id', projectId)
@@ -2134,11 +2343,7 @@ export const handler = async (event, context) => {
             .next();
         }
         // Per-project stage-skipping override (shared/stage-skip.js).
-        let normalizedStageSkipping;
         if (data.stageSkipping !== undefined) {
-          const skipValidation = normalizeStageSkipping(data.stageSkipping);
-          if (!skipValidation.valid) return response(400, { error: skipValidation.error });
-          normalizedStageSkipping = skipValidation.value;
           await g
             .V()
             .has('Project', 'id', projectId)
@@ -2146,11 +2351,7 @@ export const handler = async (event, context) => {
             .next();
         }
         // Per-project lane sync override (shared/lane-sync-policy.js).
-        let normalizedLaneSyncPolicy;
         if (data.laneSyncPolicy !== undefined) {
-          const laneSyncValidation = normalizeLaneSyncPolicy(data.laneSyncPolicy);
-          if (!laneSyncValidation.valid) return response(400, { error: laneSyncValidation.error });
-          normalizedLaneSyncPolicy = laneSyncValidation.value;
           await g
             .V()
             .has('Project', 'id', projectId)
@@ -2215,6 +2416,13 @@ export const handler = async (event, context) => {
           .has('Project', 'id', projectId)
           .property(cardinality.single, 'updated_at', updatedAt)
           .next();
+        // Only once the setting is stored, and behind every other write, do
+        // the connections of repositories it no longer names go: until then
+        // the earlier setting is in force, and a removal that fails leaves
+        // nothing else of the save undone.
+        const nativeMethodologyConnections = nativeMethodologySet
+          ? await settleMethodologyConnections(projectId, normalizedNativeMethodology)
+          : undefined;
         return response(200, {
           id: projectId,
           ...data,
@@ -2239,7 +2447,12 @@ export const handler = async (event, context) => {
             ? { laneSyncPolicy: normalizedLaneSyncPolicy }
             : {}),
           ...(nativeMethodologySet
-            ? { nativeMethodology: describeNativeMethodology(normalizedNativeMethodology) }
+            ? {
+                nativeMethodology: {
+                  ...describeNativeMethodology(normalizedNativeMethodology),
+                  connections: nativeMethodologyConnections,
+                },
+              }
             : {}),
         });
       }

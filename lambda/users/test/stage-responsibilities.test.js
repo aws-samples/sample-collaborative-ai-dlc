@@ -36,11 +36,22 @@ const event = {
   pathParameters: { projectId: 'space' },
   queryStringParameters: { workflowId: 'flow', version: '3' },
 };
+// Every requested member has a User vertex; the ids arrive as one within(...) predicate.
+const people = (ids) =>
+  ids.value.map(
+    (id) =>
+      new Map([
+        ['id', [id]],
+        ['email', ['person@example.com']],
+      ]),
+  );
 const g = {
   V: () => ({
-    has: () => ({
+    has: (_label, _key, ids) => ({
       valueMap: () => ({
-        next: async () => ({ value: new Map([['email', ['person@example.com']]]) }),
+        // The Project vertex carries no workflow here; members are listed by id.
+        next: async () => ({ value: new Map() }),
+        toList: async () => people(ids),
       }),
     }),
   }),
@@ -248,16 +259,15 @@ describe('responsibilities member reads', () => {
       const version = pin ?? 8;
       const configuredGraph = {
         V: () => ({
-          has: () => ({
-            valueMap: (...fields) => ({
+          has: (_label, _key, ids) => ({
+            valueMap: () => ({
               next: async () => ({
-                value: fields.length
-                  ? new Map([['email', ['person@example.com']]])
-                  : new Map([
-                      ['workflow_id', ['configured-flow']],
-                      ['workflow_version', [pin]],
-                    ]),
+                value: new Map([
+                  ['workflow_id', ['configured-flow']],
+                  ['workflow_version', [pin]],
+                ]),
               }),
+              toList: async () => people(ids),
             }),
           }),
         }),
@@ -637,6 +647,57 @@ describe('responsibilities member reads', () => {
         queryStringParameters: { ...event.queryStringParameters, stageInstanceId: 'wrong' },
       }),
     ).rejects.toMatchObject({ statusCode: 400 });
+  });
+
+  it('reads names and emails in one graph query and matches them to the right member', async () => {
+    const labels = [];
+    const graph = {
+      V: () => ({
+        has: (label, _key, ids) => {
+          labels.push(label);
+          return {
+            valueMap: () => ({
+              next: async () => ({ value: new Map() }),
+              // Neptune answers in its own order, and one member has no User vertex.
+              toList: async () =>
+                ids.value
+                  .toReversed()
+                  .filter((id) => id !== 'ghost')
+                  .map(
+                    (id) =>
+                      new Map([
+                        ['id', [id]],
+                        ['name', [`Name ${id}`]],
+                        ['email', [`${id}@example.com`]],
+                      ]),
+                  ),
+            }),
+          };
+        },
+      }),
+    };
+    store.listMembers.mockResolvedValue({
+      items: ['first', 'ghost', 'second'].map((userId) => ({
+        userId,
+        membershipRole: 'member',
+        localRoles: ['product-owner'],
+      })),
+      nextToken: null,
+    });
+
+    const result = await getStageResponsibilities({ event, g: graph, ddb, store, resolveRoles });
+
+    expect(result.stages[0].decisionMakers).toEqual([
+      { userId: 'first', name: 'Name first', email: 'first@example.com', roles: ['product-owner'] },
+      { userId: 'ghost', name: '', email: '', roles: ['product-owner'] },
+      {
+        userId: 'second',
+        name: 'Name second',
+        email: 'second@example.com',
+        roles: ['product-owner'],
+      },
+    ]);
+    expect(labels.filter((label) => label === 'User')).toHaveLength(1);
   });
 });
 

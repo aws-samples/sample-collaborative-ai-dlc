@@ -111,7 +111,6 @@
     "pages/IntentComposePage.tsx": 1,
     "pages/IntentGraphPage.tsx": 2,
     "pages/IntentObservabilityPage.tsx": 4,
-    "pages/IntentView.tsx": 4,
     "pages/ObservabilityDashboard.tsx": 1,
     "pages/Project.tsx": 6,
     "pages/ProjectSettings.tsx": 1,
@@ -140,7 +139,6 @@
     "components/intent/IntentPhaseDiagram.tsx": 1,
     "components/intent/NativeExportSetupDialog.tsx": 1,
     "components/intent/StageReviewPanel.tsx": 6,
-    "components/intent/UnitLaneBoard.tsx": 3,
     "components/project-settings/AgentTab.tsx": 1,
     "components/project-settings/SourceControlBindingSection.tsx": 1,
     "components/project-settings/TrackersTab.tsx": 1,
@@ -163,7 +161,6 @@
     "components/ReviewEditor.tsx": 5,
     "components/domain/PresenceAvatars.tsx": 1,
     "components/graph/nodeStyles.ts": 3,
-    "components/intent/ScopeBadge.tsx": 4,
     "pages/JiraCallback.tsx": 2
   },
   "raw-status-jsx-text": {}

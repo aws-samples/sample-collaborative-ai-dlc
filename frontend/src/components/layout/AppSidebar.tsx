@@ -29,7 +29,7 @@ import { useSidebarSpaces } from '@/hooks/useSidebarSpaces';
 import { intentEntryPath } from '@/lib/intentEntry';
 import { formatRelative } from '@/lib/timeAgo';
 import {
-  isTerminalIntentStatus,
+  isOpenIntentStatus,
   statusFromDetail,
   useIntentStatus,
   useIntentStatusReader,
@@ -88,9 +88,10 @@ function intentActivityTime(intent: ProjectIntentSummary): number {
 const byActivity = (a: ProjectIntentSummary, b: ProjectIntentSummary) =>
   intentActivityTime(b) - intentActivityTime(a);
 
-// Finished work (succeeded, failed, cancelled) lives on the space page and in
-// My work; the sidebar only lists what is still moving or waiting.
-const isActiveIntent = (intent: ProjectIntentSummary) => !isTerminalIntentStatus(intent.status);
+// Finished work (succeeded, cancelled) lives on the space page. The sidebar
+// lists what is still moving or waiting, and a failed run until someone
+// retries, rewinds or deletes it: the same intents as the dashboard cards.
+const isActiveIntent = (intent: ProjectIntentSummary) => isOpenIntentStatus(intent.status);
 
 interface IterationItem {
   key: string;

@@ -26,6 +26,8 @@ export const qk = {
     ['project', projectId, 'metrics', window] as const,
   intentDetail: (projectId: string, intentId: string) =>
     ['intent', projectId, intentId, 'detail'] as const,
+  stageAccess: (projectId: string, intentId: string) =>
+    ['intent', projectId, intentId, 'stage-access'] as const,
   compiled: (workflowId: string, request: CompiledRequest) => {
     // The service drops version 0 and only sends the importer revision with a release.
     const releaseId = norm(request.releaseId);

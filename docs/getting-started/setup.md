@@ -209,6 +209,38 @@ The plan is rejected if it would destroy a Cognito user pool, Neptune cluster, S
 Manual deployments honor the same [proxy variables](#proxy-settings) documented for the managed
 installer. You can also define `docker_build_args` in the `.tfvars` file.
 
+#### Destroy protected resources on purpose
+
+The deploy script and the installer refuse a plan that destroys a protected resource. The refusal lists the resources and prints the value that allows them:
+
+```text
+Refusing Terraform plan: protected persistent resources would be destroyed:
+  - module.dynamodb.aws_dynamodb_table.example (delete)
+To destroy them on purpose, set AIDLC_ALLOW_DESTROY='module.dynamodb.aws_dynamodb_table.example' for this run.
+```
+
+Read the list. To go ahead, set `AIDLC_ALLOW_DESTROY` to these resource addresses, separated by commas, in the environment of the deploy script or the installer:
+
+```bash
+AIDLC_ALLOW_DESTROY='module.dynamodb.aws_dynamodb_table.example' ./scripts/deploy-terraform.sh dev
+```
+
+The variable allows only the resources it names. A plan that destroys another protected resource, for example after a newer release or an edited `.tfvars` file, is refused again and marks the resource that is not named. With `--phase plan` and `--phase apply`, set the variable for both commands.
+
+The variable only lifts the script's refusal. What Terraform then does depends on the resource:
+
+- **S3 bucket outside `prod`.** Terraform deletes the bucket together with all its objects and object versions: every bucket has `force_destroy` on unless [`environment`](#environment) is `prod`.
+- **S3 bucket in `prod`.** Terraform cannot delete a bucket that holds objects or object versions. Empty the bucket first.
+- **Resource with [`deletion_protection`](#deletion_protection) on**, which is the default for durable DynamoDB tables, Neptune and the Cognito user pool. The apply fails when it reaches the delete, and other changes of the same plan may already be applied. This holds for a removal and for a replacement (`delete, create`).
+
+To destroy or replace a resource with deletion protection, turn the protection off in a deployment of its own. `deletion_protection = false` in the same deployment does not help: Terraform cannot update a resource that the new code no longer contains, and it deletes a replaced resource before it would update it.
+
+1. Set `deletion_protection = false` and deploy the version that is currently deployed. On a managed installation, [edit the setting and run `update --reapply`](#change-settings-on-a-managed-installation). This removes the protection from every durable table, Neptune and the user pool.
+2. Deploy the change with `AIDLC_ALLOW_DESTROY` set.
+3. Set `deletion_protection = true` again and deploy.
+
+To remove a whole environment, see [Destroy infrastructure](#destroy-infrastructure).
+
 ### Deployment environment variables
 
 These environment variables are useful when iterating:
@@ -220,6 +252,7 @@ These environment variables are useful when iterating:
 | <code style="white-space: nowrap">AIDLC_TFVARS_FILE</code>   | Path to an alternative `.tfvars`, overriding the `<environment>.tfvars` convention.                        |
 | <code style="white-space: nowrap">AIDLC_BACKEND_FILE</code>  | Path to an alternative `.s3.tfbackend`.                                                                    |
 | <code style="white-space: nowrap">AIDLC_CONFIG_DIR</code>    | Directory holding `environments/`, if you keep Terraform configuration outside the checkout.               |
+| <code style="white-space: nowrap">AIDLC_ALLOW_DESTROY</code> | Protected resources a plan may [destroy on purpose](#destroy-protected-resources-on-purpose).              |
 
 ### Skip updating built-in blocks and workflows
 
