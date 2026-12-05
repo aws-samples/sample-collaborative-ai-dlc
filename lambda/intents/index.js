@@ -6828,6 +6828,8 @@ const handleRecomposeIntent = async ({ event, body, projectId, intentId, g, resp
   // new plan resolves.
   const stageRolesEnforced = role !== 'owner' && (await enforceStageRoles(projectId));
   const currentPlanResult = await intentMethodology.loadPlan(meta);
+  // One consistent read serves both stage fences and the frozen-past check.
+  const records = await readFenceRecords(intentId);
   // A grid that changes no stage leaves nothing to check here (and an empty
   // list would deny); the check below covers the relaunch stage.
   if (stageRolesEnforced) {
@@ -6846,7 +6848,7 @@ const handleRecomposeIntent = async ({ event, body, projectId, intentId, g, resp
         meta,
         intentId,
         role,
-        records: await readFenceRecords(intentId),
+        records,
         stageIds: changedIds,
       });
   }
@@ -6855,7 +6857,6 @@ const handleRecomposeIntent = async ({ event, body, projectId, intentId, g, resp
   // ran (or is running/parked) must stay EXECUTE; a stage the run already
   // SKIPPED must stay out of the projection. Per-unit rows collapse onto
   // their stageId — any unit having run the stage freezes it.
-  const records = await store.getExecutionRecords(intentId, { includeOutputs: false });
   const rowsByStageId = new Map();
   for (const row of records.stages ?? []) {
     if (!row.stageId) continue;
@@ -6929,14 +6930,14 @@ const handleRecomposeIntent = async ({ event, body, projectId, intentId, g, resp
       error: 'Nothing left to run under the recomposed grid — every remaining stage is done',
     });
   }
-  // The stages whose membership the new grid changes, the relaunch point, and
-  // (inside the helper) everything the run is executing or parked on.
   if (!currentPlanResult.valid || !currentPlanResult.plan) {
     return response(409, {
       error: 'Execution plan cannot be resolved',
       errors: currentPlanResult.errors,
     });
   }
+  // The stages whose membership the new grid changes, the relaunch point, and
+  // (inside the helper) everything the run is executing or parked on.
   const newPlanIds = new Set(newPlan.stages.map((stage) => stage.stageId));
   const currentPlanIds = new Set(currentPlanResult.plan.stages.map((stage) => stage.stageId));
   const reshapedStageIds = [
@@ -6949,7 +6950,7 @@ const handleRecomposeIntent = async ({ event, body, projectId, intentId, g, resp
       meta,
       intentId,
       role,
-      records: await readFenceRecords(intentId),
+      records,
       stageIds: [fromStage.stageId, ...reshapedStageIds],
     });
   // Mid-run stage skipping is the run's snapshotted policy (shared/stage-skip.js):

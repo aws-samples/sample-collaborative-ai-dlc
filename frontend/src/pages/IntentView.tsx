@@ -155,7 +155,9 @@ export default function IntentView() {
     focusOutput,
     stageRows,
     mayControlStage,
-    firstNonAutomaticStageId,
+    mayCancelRun,
+    mayReshapeStages,
+    mayRetryFailedStage,
     stageNameOf,
     lastActivityAt,
   } = useIntent();
@@ -370,14 +372,7 @@ export default function IntentView() {
   // which covers a unit lane while the intent keeps running.
   const resumeRequired = gates.some((gate) => gate.resumeAvailable === true);
   const canResume = !readOnly;
-  const activeStages = detail.stages.filter((r) =>
-    ['RUNNING', 'WAITING_FOR_HUMAN'].includes(r.state),
-  );
-  const canCancel =
-    !readOnly &&
-    (activeStages.length
-      ? activeStages.every((r) => mayControlStage(r.stageId))
-      : mayControlStage(intent.currentStage ?? firstNonAutomaticStageId));
+  const canCancel = !readOnly && mayCancelRun();
   const reshapeBlockedReason = readOnly ? VIEW_ONLY_REASON : reshapeDisabledReason(intent);
   const canReshape = reshapeBlockedReason === undefined;
   const mayRecover =
@@ -415,7 +410,7 @@ export default function IntentView() {
       ? {
           stageId: failedStage.stageId,
           pending: starting,
-          disabled: readOnly || starting || !mayRecover,
+          disabled: readOnly || starting || !mayRetryFailedStage(failedStage.stageId),
           onClick: () => void handleRestartFromStage(),
         }
       : undefined,
@@ -845,7 +840,7 @@ export default function IntentView() {
 
       {canReshape && (
         <RecomposePanel
-          mayControlStage={mayControlStage}
+          mayReshapeStages={mayReshapeStages}
           open={reshapeOpen}
           onOpenChange={setReshapeOpen}
           projectId={projectId}

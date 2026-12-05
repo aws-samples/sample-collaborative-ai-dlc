@@ -33,7 +33,7 @@ export interface WaitingCardProps {
   gates: ReturnType<typeof useIntent>['gates'];
   stageRows: ReturnType<typeof useIntent>['stageRows'];
   stageNameOf: ReturnType<typeof useIntent>['stageNameOf'];
-  mayControlStage: ReturnType<typeof useIntent>['mayControlStage'];
+  mayRewindStage: ReturnType<typeof useIntent>['mayRewindStage'];
   rewindIntent: ReturnType<typeof useIntent>['rewindIntent'];
 }
 
@@ -43,7 +43,7 @@ export function WaitingCard({
   stageRows,
   stageNameOf,
   rewindIntent,
-  mayControlStage,
+  mayRewindStage,
 }: WaitingCardProps) {
   const [confirmRestart, setConfirmRestart] = useState(false);
   const returnFocusAfterRestart = useReturnFocus(confirmRestart);
@@ -81,6 +81,12 @@ export function WaitingCard({
       }
     }
   }
+
+  // The API also needs decide on every question a restart withdraws and every
+  // later stage it resets; say why a button is off instead of a bare disable.
+  const isRestartRefused = !!stageId && !mayRewindStage(stageId);
+  const isNoteRefused =
+    !!stageId && !isRestartRefused && !mayRewindStage(stageId, { guided: true });
 
   const handleRestart = async () => {
     setRewindError(null);
@@ -136,7 +142,7 @@ export function WaitingCard({
           variant="outline"
           size="sm"
           className="h-7 gap-1.5 text-xs"
-          disabled={rewinding || !stageId || !mayControlStage(stageId)}
+          disabled={rewinding || !stageId || !mayRewindStage(stageId)}
           onClick={() => {
             setRewindError(null);
             setConfirmRestart(true);
@@ -149,7 +155,7 @@ export function WaitingCard({
           variant="outline"
           size="sm"
           className="h-7 gap-1.5 text-xs"
-          disabled={rewinding || !stageId || !mayControlStage(stageId)}
+          disabled={rewinding || !stageId || !mayRewindStage(stageId, { guided: true })}
           onClick={() => {
             setRewindError(null);
             setGuidanceOpen(true);
@@ -159,6 +165,16 @@ export function WaitingCard({
           Restart with guidance
         </Button>
       </div>
+      {isRestartRefused && (
+        <p className="mt-2 text-xs text-muted-foreground">
+          You cannot restart here: it would withdraw a question or reset a stage you do not decide.
+        </p>
+      )}
+      {isNoteRefused && (
+        <p className="mt-2 text-xs text-muted-foreground">
+          Restarting with guidance would also reset a later stage you do not decide.
+        </p>
+      )}
 
       {/* Confirm restart */}
       <AlertDialog
