@@ -237,48 +237,22 @@ describe('IntentView', () => {
     yjsMock.docs.clear();
   });
 
-  it.each([true, false])(
-    'uses the first non-automatic stage for Cancel run (decide=%s)',
-    async (decide) => {
-      projectCacheMock.role = 'member';
-      get.mockResolvedValue(baseDetail({ status: 'CREATED', currentStage: null }));
-      const stages = [
-        {
-          stageId: 'workspace-scaffold',
-          permissions: { automatic: true },
-          access: { edit: false, decide: false },
-        },
-        {
-          stageId: 'workspace-detection',
-          permissions: { automatic: true },
-          access: { edit: false, decide: false },
-        },
-        {
-          stageId: 'intent-capture',
-          permissions: { automatic: false },
-          access: { edit: decide, decide },
-        },
-        // Permission on a later stage must not grant permission to cancel.
-        {
-          stageId: 'code',
-          permissions: { automatic: false },
-          access: { edit: true, decide: true },
-        },
-      ];
-      getResponsibilities.mockResolvedValue({ stages });
-      compiled.mockResolvedValue({
-        graph: {
-          nodes: stages.map((stage, order) => ({ stageId: stage.stageId, phasePath: '01', order })),
-          edges: [],
-        },
-      });
-      renderAt();
-      await userEvent.click(await screen.findByRole('button', { name: 'Intent actions' }));
-      if (decide)
-        expect(await screen.findByRole('menuitem', { name: 'Cancel run' })).toBeInTheDocument();
-      else expect(screen.queryByRole('menuitem', { name: 'Cancel run' })).not.toBeInTheDocument();
-    },
-  );
+  // The API decides which stages a cancel needs (first non-automatic stage,
+  // live stages, pending questions); the menu follows its answer.
+  it.each([true, false])('follows the API cancel capability (cancel=%s)', async (mayCancel) => {
+    projectCacheMock.role = 'member';
+    get.mockResolvedValue(baseDetail({ status: 'CREATED', currentStage: null }));
+    getResponsibilities.mockResolvedValue({
+      enforceStageRoles: true,
+      stages: [{ stageId: 'code', access: { edit: true, decide: true } }],
+      restartAccess: { cancel: mayCancel, recoveryRetry: true, reshape: true, rewind: {} },
+    });
+    renderAt();
+    await userEvent.click(await screen.findByRole('button', { name: 'Intent actions' }));
+    if (mayCancel)
+      expect(await screen.findByRole('menuitem', { name: 'Cancel run' })).toBeInTheDocument();
+    else expect(screen.queryByRole('menuitem', { name: 'Cancel run' })).not.toBeInTheDocument();
+  });
 
   it('a 404 reads "This intent no longer exists" with a way back, no Retry, no connection copy', async () => {
     get.mockRejectedValue(new ApiError(404, 'Intent not found'));
@@ -473,6 +447,7 @@ describe('IntentView', () => {
         },
       ],
       unattributedAccess: { decide: false, edit: false },
+      restartAccess: { cancel: false, recoveryRetry: true, reshape: false, rewind: {} },
     });
     compiled.mockResolvedValue({
       graph: { nodes: [{ stageId: 'units-generation', phasePath: '01', order: 0 }], edges: [] },
@@ -3640,6 +3615,7 @@ describe('IntentView — Work header, recovery line and actions', () => {
           access: { edit: false, decide: false },
         },
       ],
+      restartAccess: { cancel: false, recoveryRetry: true, reshape: false, rewind: {} },
     });
     compiled.mockResolvedValue({
       graph: { nodes: [{ stageId: 'reverse-engineering', phasePath: '01', order: 0 }], edges: [] },

@@ -16,6 +16,7 @@ type Globals = {
   sensorDetail?: unknown;
   stageGates?: unknown[];
   gateDecide?: boolean;
+  guidedRewind?: boolean;
 };
 const g = globalThis as Globals;
 
@@ -27,6 +28,9 @@ vi.mock('@/contexts/IntentContext', () => ({
     intentId: 'i1',
     detail: g.intentDetail ?? null,
     mayControlStage: () => true,
+    mayRewindStage: (_id: string, options?: { guided?: boolean }) =>
+      !options?.guided || (g.guidedRewind ?? true),
+    mayRetryFailedStage: () => true,
     gateAccess: () => ({ access: { edit: true, decide: g.gateDecide ?? true } }),
     stageEdges: g.intentStageEdges ?? [],
     stageRows: [],
@@ -109,6 +113,7 @@ beforeEach(() => {
   g.sensorDetail = null;
   g.stageGates = [];
   g.gateDecide = true;
+  g.guidedRewind = true;
 });
 
 describe('StageDetail', () => {
@@ -302,6 +307,24 @@ describe('StageDetail', () => {
     expect(screen.getByText('Runtime')).toBeInTheDocument();
     expect(screen.getByText('Claude Code')).toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: 'Restart from this stage' })).toHaveLength(1);
+  });
+
+  it('blocks the restart with a note when the API refuses a guided rewind', async () => {
+    mocks.rewindIntent.mockResolvedValueOnce(undefined);
+    g.guidedRewind = false;
+    g.intentDetail = { intent: { status: 'WAITING' }, metrics: [] };
+    render(<StageDetail row={{ ...row, state: 'SUCCEEDED' }} />);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Restart from this stage' }));
+    const dialog = await screen.findByRole('alertdialog');
+    const note = within(dialog).getByRole('textbox', { name: /what should change/i });
+    await userEvent.type(note, 'Use the SQS queues');
+    expect(within(dialog).getByRole('button', { name: 'Restart' })).toBeDisabled();
+    expect(dialog).toHaveTextContent(/cannot restart with a note here/i);
+
+    await userEvent.clear(note);
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Restart' }));
+    expect(mocks.rewindIntent).toHaveBeenCalledWith('type-check', undefined);
   });
 
   it('shows the dialog error and keeps it open when the restart is refused', async () => {
