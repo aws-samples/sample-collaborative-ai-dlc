@@ -130,6 +130,22 @@ export const createRecordLearningHandler =
   (payload) =>
     recordLearning(payload, { store, openGraph, openEngineGraph, broadcast });
 
+// The run-stage-start handler of the server. The job maps live for the
+// container, not the request, so a dispatch retry sees the running or
+// finished job; the stage runs with the request's context. The command module
+// is passed in because the server loads its commands lazily.
+export const createRunStageStartHandler = ({ createRunStageStart, runStage, ...deps }) => {
+  const activeJobs = new Map();
+  const completedJobs = new Map();
+  return (payload, context) =>
+    createRunStageStart({
+      ...deps,
+      runStage: (stagePayload) => runStage(stagePayload, context),
+      activeJobs,
+      completedJobs,
+    })(payload);
+};
+
 // Dispatch one parsed invocation to the right command handler. PURE of HTTP —
 // returns { statusCode, body }. `handlers` = { initWs, runStage }; `busy` is the
 // tracker so a long run-stage flips /ping to HealthyBusy.
@@ -516,15 +532,13 @@ const main = async () => {
   // background job holds the SAME busy tracker the server uses for /ping, so
   // the session stays HealthyBusy for the job's lifetime.
   const busy = createBusyTracker();
-  const stageJobs = new Map();
-  handlers.runStageStart = (p, context) =>
-    createRunStageStart({
-      runStage: (q) => handlers.runStage(q, context),
-      sendCallbackSuccess: sendStageCallbackSuccess,
-      sendCallbackHeartbeat: sendStageCallbackHeartbeat,
-      busy,
-      activeJobs: stageJobs,
-    })(p);
+  handlers.runStageStart = createRunStageStartHandler({
+    createRunStageStart,
+    runStage: (q, context) => handlers.runStage(q, context),
+    sendCallbackSuccess: sendStageCallbackSuccess,
+    sendCallbackHeartbeat: sendStageCallbackHeartbeat,
+    busy,
+  });
   // Async workspace initialization: init-ws as a background job so a large
   // clone is not bounded by the orchestrator Lambda's function timeout. The
   // job maps live for the container, not the request, so a dispatch retry

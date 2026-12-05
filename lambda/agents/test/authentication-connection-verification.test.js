@@ -42,9 +42,10 @@ let ssm;
 let logger;
 let repository;
 let replies;
-const payloads = () =>
-  agentcore.send.mock.calls.map(([command]) => JSON.parse(command.input.payload));
-const sessions = () => agentcore.send.mock.calls.map(([command]) => command.input.runtimeSessionId);
+const commands = () => agentcore.send.mock.calls.map(([command]) => command);
+const invocations = () => commands().filter((command) => command.input.payload);
+const payloads = () => invocations().map((command) => JSON.parse(command.input.payload));
+const sessions = () => invocations().map((command) => command.input.runtimeSessionId);
 const verify = (request = {}) =>
   createConnectionVerifier({ agentcore, ssm, repository, logger })({
     mode: MODE,
@@ -105,6 +106,12 @@ describe('unsaved connection verification', () => {
       body: { verified: true, account: 'fixture' },
     });
     const [probe, check] = payloads();
+    // The session is stopped once the check answered: nothing reuses it.
+    const stops = commands().filter(
+      (command) => command.constructor.name === 'StopRuntimeSessionCommand',
+    );
+    expect(stops.map((command) => command.input.runtimeSessionId)).toEqual([sessions()[0]]);
+    expect(commands().at(-1)).toBe(stops[0]);
     // The runtime may be unable to read the sandbox settings, so both calls carry them.
     expect(probe).toEqual({ command: 'capabilities', agentSandbox: DISABLED_SANDBOX });
     expect(check.agentSandbox).toEqual(DISABLED_SANDBOX);
@@ -136,7 +143,7 @@ describe('unsaved connection verification', () => {
       bindings: [expected],
     });
     // Qualification reused the probe, so a deployment between calls cannot split the image.
-    expect(agentcore.send).toHaveBeenCalledTimes(2);
+    expect(invocations()).toHaveLength(2);
     for (const [command] of agentcore.send.mock.calls)
       expect(command.input).toMatchObject(runtimeTarget);
     const [first] = sessions();
@@ -250,7 +257,7 @@ describe('unsaved connection verification', () => {
       expect(result.statusCode, stage).toBe(502);
       expect(result.body.error).toContain(error);
       expect(JSON.stringify(result.body)).not.toContain('private');
-      expect(agentcore.send).toHaveBeenCalledTimes(calls);
+      expect(invocations()).toHaveLength(calls);
       expect(logger.error).toHaveBeenCalledWith(
         'Connection verification request failed',
         expect.objectContaining({ mode: MODE, stage }),

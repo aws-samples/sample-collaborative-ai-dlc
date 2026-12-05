@@ -26,15 +26,32 @@
 //   Event                                  Operation   Workspace volume
 //   -------------------------------------  ----------  --------------------------
 //   Stage parked / lane finished           stop        retained (resume re-attaches)
-//   Run ends (SUCCEEDED / CANCELLED)       stop        retained (rewind relaunches
-//                                                      into the same workspace)
-//   Rewind / relaunch                      stop        retained (re-attached by id)
-//   Compose / discussion assist /          stop at     retained with the intent
-//   Quorum edit (intent-bound, async)      most        (ids derived again at deletion)
+//   Run ends SUCCEEDED                     none: the   retained (rewind relaunches
+//                                          idle        into the same workspace)
+//                                          timeout
+//                                          ends it
+//   Run ends FAILED                        none (stop  retained
+//                                          when the
+//                                          init-ws
+//                                          callback
+//                                          fails)
+//   Run CANCELLED                          stop        retained
+//   Rewind / relaunch / repair /           stop        retained (re-attached by id)
+//   recompose
+//   Compose / discussion assist            none: the   retained with the intent
+//   (intent-bound, async)                  idle        (ids derived again at deletion)
+//                                          timeout
+//                                          ends it
+//   Quorum edit apply returns a result     stop        retained with the intent
+//   (applied or failed)
+//   Quorum edit rejected, decision         none: idle  retained with the intent
+//   timeout, or any failure before the     timeout
+//   apply result
 //   Intent permanently deleted             release     deleted with the intent
 //   Environment validation session ends    release     deleted (disposable session)
-//   Project probe (capabilities,           release     deleted right after the probe
-//   verify-mcp, verify-connection)                     (withDisposableSession)
+//   Project probe (capabilities,           stop or     microVM: stopped right after
+//   verify-mcp, verify-connection)         release     the probe; Instances: deleted
+//                                                      (withDisposableSession)
 //
 // Rationale: a workspace is part of the intent's state for as long as the
 // intent exists — a finished run can still be rewound and a parked stage
@@ -263,8 +280,9 @@ export const DISPOSABLE_SESSION_GRACE_MS = 15 * 60 * 1000;
 // A one-shot session (project capability probe, MCP verification, connection
 // verification) with a cleanup owner for its whole life.
 //
-// On microVM targets nothing changes: `use` runs with a fresh id, and the
-// service reaps the session. On the Instances compute type every invoked
+// On microVM targets `use` runs with a fresh id and the session is stopped
+// once it returns or throws: nothing reuses it, and an idle session would
+// otherwise hold its compute until the idle timeout. On the Instances compute type every invoked
 // session gets an EBS volume, so ownership is registered BEFORE the session
 // exists: the release is queued first (deferred by the grace window so the
 // poller does not race the probe), the probe runs, and the probe's own release
@@ -277,7 +295,13 @@ export const withDisposableSession = async (
   use,
 ) => {
   const capacityProviderArn = target?.capacityProviderArn ?? null;
-  if (!capacityProviderArn) return use(sessionId);
+  if (!capacityProviderArn) {
+    try {
+      return await use(sessionId);
+    } finally {
+      await stopSession({ client, target, sessionId });
+    }
+  }
   if (!cleanupStore) throw new SessionReleaseHandoffError([sessionId]);
   await cleanupStore.enqueue({
     sessionId,
