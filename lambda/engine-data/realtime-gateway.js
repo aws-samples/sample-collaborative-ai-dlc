@@ -263,6 +263,9 @@ export const createRealtimeGateway = ({
       const oversized = tooLarge(serializeRealtimePayload(authorized.payload));
       if (oversized) return oversized;
       const data = serializeRealtimePayload(await checkScope(authorized));
+      // The stored body can be larger than the received one. The serializer
+      // turns a large discussion message into a refresh at its own frame
+      // limit, so this only fires if that limit and maxEventBytes diverge.
       const storedOversized = tooLarge(data);
       if (storedOversized) return storedOversized;
       if (!connectionsTable || !api) {

@@ -170,6 +170,10 @@ for the agents. Supported formats are PDF, DOCX, XLSX, TXT, Markdown, CSV,
 HTML, PNG, JPEG, WebP, and SVG. You can attach up to **50 files**, each at most
 **5 MB**, with **25 MB** combined (limits use 1 MB = 1,048,576 bytes).
 
+Click an uploaded file to open it. PNG, JPEG, WebP, and SVG images open in a preview
+with a **Download** button; documents download directly. This also
+works for files attached to a question or the whole batch before submitting an answer.
+
 The original files are made available read-only in the agent workspace.
 Agents decide when to read them; the platform does not automatically convert
 them. For PDF, DOCX, and XLSX, the runtime includes MarkItDown to extract text
@@ -181,6 +185,19 @@ MarkItDown requires an updated runtime image. For custom environments created
 before it was included, an administrator must rebuild on the updated Standard
 base and publish the new revision before you create the intent. Existing
 intents keep their pinned environment.
+
+#### Attach files to answers and reviews
+
+- **One question:** use the paperclip at the top-right of its answer field to add
+  documents or images. A file can serve as the answer without text.
+- **Whole batch:** use **Attach files** under **Attachments (optional)** for shared
+  context. These files do not replace individual answers.
+- **Review:** attach files in the **Decision** section.
+
+The formats and limits above apply across the intent's original inputs and later
+answers. Wait for all uploads to finish, including collaborators' uploads, then
+submit to share the files with the agent. Accepted files remain downloadable
+from question history and completed reviews.
 
 ### Agent CLI
 

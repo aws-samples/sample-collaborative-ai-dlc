@@ -22,6 +22,7 @@ vi.mock('@/contexts/AuthContext', () => ({
 }));
 vi.mock('@/hooks/useProjectsCache', () => ({
   useProjectCache: () => ({ project: { name: 'P', userRole: 'owner' } }),
+  getCachedIntentSummary: () => undefined,
 }));
 
 const get = vi.fn();
@@ -29,6 +30,7 @@ const graph = vi.fn();
 const listChannels = vi.fn();
 vi.mock('@/services/intents', () => ({
   intentsService: {
+    gateAttachments: vi.fn(async () => ({ attachments: [], attachmentRevision: 0 })),
     get: (...a: unknown[]) => get(...a),
     graph: (...a: unknown[]) => graph(...a),
   },

@@ -756,18 +756,22 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
   // `ifOrchestratorRunId` (optional) additionally requires META to still carry
   // that ownership token — a retired orchestrator run (cancel/rewind relaunch)
   // fails the condition instead of clobbering the new run's state.
+  // `ifActiveOrchestratorRunId` also applies the worker ownership status check:
+  // the run must still be RUNNING or WAITING.
   const updateExecution = async ({
     executionId,
     projectId,
     status,
     fromStatus = null,
     ifOrchestratorRunId = null,
+    ifActiveOrchestratorRunId = null,
     ifUpdatedAt,
     ifUnitPlan,
     ifPendingHumanTaskId,
     ownership = null,
     additionalWrites = [],
     orchestratorRunId,
+    gateAttachmentsRunId,
     durableExecutionName,
     durableExecutionArn,
     orchestratorStartedAt,
@@ -830,6 +834,8 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     scope,
     planWarnings,
     attachments,
+    answerAttachments,
+    pendingGateAttachments,
     pendingAttachmentUploads,
     pendingAttachmentDeletions,
     ifAttachmentRevision = null,
@@ -983,6 +989,10 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     if (orchestratorRunId !== undefined) {
       sets.push('orchestratorRunId = :orid');
       values[':orid'] = orchestratorRunId;
+    }
+    if (gateAttachmentsRunId !== undefined) {
+      sets.push('gateAttachmentsRunId = :garid');
+      values[':garid'] = gateAttachmentsRunId;
     }
     if (durableExecutionName !== undefined) {
       sets.push('durableExecutionName = :den');
@@ -1151,10 +1161,22 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
       sets.push('planWarnings = :pwn');
       values[':pwn'] = Array.isArray(planWarnings) && planWarnings.length ? planWarnings : null;
     }
-    if (attachments !== undefined) {
-      if (!Array.isArray(attachments)) throw new Error('attachments must be an array');
-      sets.push('attachments = :att');
-      values[':att'] = attachments;
+    if (
+      attachments !== undefined ||
+      answerAttachments !== undefined ||
+      pendingGateAttachments !== undefined
+    ) {
+      for (const [field, value] of Object.entries({
+        attachments,
+        answerAttachments,
+        pendingGateAttachments,
+      })) {
+        if (value === undefined) continue;
+        if (!Array.isArray(value)) throw new Error(`${field} must be an array`);
+        const placeholder = field === 'attachments' ? ':att' : `:${field}`;
+        sets.push(`${field} = ${placeholder}`);
+        values[placeholder] = value;
+      }
       if (!Number.isInteger(ifAttachmentRevision) || ifAttachmentRevision < 0) {
         throw new Error(
           'ifAttachmentRevision must be a non-negative integer when updating attachments',
@@ -1227,6 +1249,18 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
       conditions.push('orchestratorRunId = :ifOrid');
       params.ExpressionAttributeValues[':ifOrid'] = ifOrchestratorRunId;
     }
+    if (ifActiveOrchestratorRunId) {
+      const { ownsRun } = ownershipConditions({
+        executionId,
+        orchestratorRunId: ifActiveOrchestratorRunId,
+      });
+      conditions.push(ownsRun.ConditionExpression);
+      params.ExpressionAttributeNames = {
+        ...params.ExpressionAttributeNames,
+        ...ownsRun.ExpressionAttributeNames,
+      };
+      Object.assign(values, ownsRun.ExpressionAttributeValues);
+    }
     if (ifUpdatedAt !== undefined) {
       conditions.push('updatedAt = :ifUpdatedAt');
       params.ExpressionAttributeValues[':ifUpdatedAt'] = ifUpdatedAt;
@@ -1241,6 +1275,7 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     }
     if (ifAttachmentRevision !== null) {
       conditions.push(
+        'attribute_exists(pk)',
         '(attribute_not_exists(attachmentRevision) OR attachmentRevision = :ifAttachmentRevision)',
       );
       params.ExpressionAttributeValues[':ifAttachmentRevision'] = ifAttachmentRevision;
@@ -1929,12 +1964,14 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     answeredBy,
     answeredByName,
     answeredAt,
+    attachments,
   }) => ({
     TableName: table(),
     Key: humanTaskKey(executionId, humanTaskId),
     ConditionExpression: '#status = :pending',
     UpdateExpression:
-      'SET #status = :status, answer = :answer, answeredBy = :by, answeredByName = :byName, answeredAt = :ts, GSI2SK = :g2sk',
+      'SET #status = :status, answer = :answer, answeredBy = :by, answeredByName = :byName, answeredAt = :ts, GSI2SK = :g2sk' +
+      (attachments?.length ? ', attachments = :attachments' : ''),
     ExpressionAttributeNames: { '#status': 'status' },
     ExpressionAttributeValues: {
       ':pending': 'pending',
@@ -1943,6 +1980,7 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
       ':by': answeredBy ?? null,
       ':byName': answeredByName ?? null,
       ':ts': answeredAt,
+      ...(attachments?.length ? { ':attachments': attachments } : {}),
       ':g2sk': executionTypeStateIndex({
         executionId,
         type: 'HUMAN',
@@ -1952,22 +1990,35 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     },
   });
 
-  const humanTaskAnswerOwnershipChecks = ({
-    executionId,
-    ifOrchestratorRunId,
-    ifStageCallbackId,
-    stageInstanceId,
-  }) => {
-    if (!ifOrchestratorRunId) return [];
+  const humanTaskAnswerOwnershipChecks = (
+    { executionId, ifOrchestratorRunId, ifStageCallbackId, ifStageAttempt, stageInstanceId },
+    { includeRun = true } = {},
+  ) => {
+    if (!ifOrchestratorRunId && ifStageAttempt === undefined) return [];
     const { ownsRun, ownsStage } = ownershipConditions({
       executionId,
       orchestratorRunId: ifOrchestratorRunId,
       stageInstanceId,
       stageCallbackId: ifStageCallbackId,
     });
+    if (ifStageAttempt !== undefined && stageInstanceId) {
+      const attemptCondition =
+        ifStageAttempt === 0
+          ? '(attribute_not_exists(attempt) OR attempt = :ownedAttempt)'
+          : 'attempt = :ownedAttempt';
+      ownsStage.ConditionExpression = ifStageCallbackId
+        ? `${ownsStage.ConditionExpression} AND ${attemptCondition}`
+        : `attribute_exists(pk) AND ${attemptCondition}`;
+      ownsStage.ExpressionAttributeValues = {
+        ...(ifStageCallbackId ? ownsStage.ExpressionAttributeValues : {}),
+        ':ownedAttempt': ifStageAttempt,
+      };
+    }
     return [
-      { ConditionCheck: ownsRun },
-      ...(ifStageCallbackId && stageInstanceId ? [{ ConditionCheck: ownsStage }] : []),
+      ...(ifOrchestratorRunId && includeRun ? [{ ConditionCheck: ownsRun }] : []),
+      ...((ifStageCallbackId || ifStageAttempt !== undefined) && stageInstanceId
+        ? [{ ConditionCheck: ownsStage }]
+        : []),
     ];
   };
 
@@ -1976,6 +2027,20 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
   const answerHumanTask = async (input) => {
     try {
       const update = humanTaskAnswerUpdate({ ...input, answeredAt: now() });
+      if (input.attachmentUpdate) {
+        // The META update checks active run ownership; retain only the
+        // stage check so the transaction never targets META twice.
+        await updateExecution({
+          executionId: input.executionId,
+          ...input.attachmentUpdate,
+          ifActiveOrchestratorRunId: input.ifOrchestratorRunId,
+          additionalWrites: [
+            ...humanTaskAnswerOwnershipChecks(input, { includeRun: false }),
+            { Update: update },
+          ],
+        });
+        return getHumanTask(input.executionId, input.humanTaskId, { consistentRead: true });
+      }
       if (input.ifOrchestratorRunId) {
         await transact([...humanTaskAnswerOwnershipChecks(input), { Update: update }]);
         // Transactions have no ALL_NEW. Read the committed callback, which may
@@ -2007,8 +2072,7 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
       now: ts,
     });
     try {
-      await transact([
-        ...humanTaskAnswerOwnershipChecks(answerInput),
+      const writes = [
         { Update: humanTaskAnswerUpdate({ ...answerInput, answeredAt: ts }) },
         {
           Put: {
@@ -2017,7 +2081,20 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
             ConditionExpression: 'attribute_not_exists(pk) AND attribute_not_exists(sk)',
           },
         },
-      ]);
+      ];
+      if (answerInput.attachmentUpdate) {
+        await updateExecution({
+          executionId: answerInput.executionId,
+          ...answerInput.attachmentUpdate,
+          ifActiveOrchestratorRunId: answerInput.ifOrchestratorRunId,
+          additionalWrites: [
+            ...humanTaskAnswerOwnershipChecks(answerInput, { includeRun: false }),
+            ...writes,
+          ],
+        });
+      } else {
+        await transact([...humanTaskAnswerOwnershipChecks(answerInput), ...writes]);
+      }
       return {
         answered: await getHumanTask(answerInput.executionId, answerInput.humanTaskId, {
           consistentRead: true,
@@ -4343,6 +4420,20 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     return Attributes ?? null;
   };
 
+  // Approval guidance needs only stage lifetimes and gate decisions. Bound the
+  // reads by key so dispatch cost does not grow with tool reads or event history.
+  const getApprovalGuidanceRecords = async (executionId) => {
+    const read = (prefix) =>
+      queryAll(ddb, {
+        TableName: table(),
+        KeyConditionExpression: 'pk = :pk AND begins_with(sk, :p)',
+        ExpressionAttributeValues: { ':pk': executionPk(executionId), ':p': prefix },
+        ConsistentRead: true,
+      });
+    const [stages, humanTasks] = await Promise.all([read('STAGE#'), read('HUMAN#')]);
+    return { stages, humanTasks };
+  };
+
   // Read every record for an execution, grouped by type (for the resume lambda /
   // admin / restore-on-reload). Fully paginated — see queryAll.
   //
@@ -4557,6 +4648,7 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     claimTrackerSync,
     updateTrackerSync,
     getExecutionRecords,
+    getApprovalGuidanceRecords,
   };
 };
 

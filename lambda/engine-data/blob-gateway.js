@@ -1,3 +1,4 @@
+import { executionAttachments } from '../shared/intent-attachment-keys.js';
 // engine-data: the server side of the runtime's execution-owned objects.
 //
 // Each blob call arrives as `{ op: 'blob.<name>', args: [input], grant }` and is
@@ -121,7 +122,7 @@ export const createBlobGateway = ({
         rules: ruleDescriptors(grant, meta).map(({ rule }) => rule),
       }),
     readAttachmentChunk: async ({ grant, meta, input }) => {
-      const attachments = Array.isArray(meta.attachments) ? meta.attachments : [];
+      const attachments = executionAttachments(meta);
       const stored = attachments.find((entry) => entry?.attachmentId === input.attachmentId);
       if (!stored) deny('attachment_not_found');
       const attachment = attachmentDescriptor(grant.intentId, stored);

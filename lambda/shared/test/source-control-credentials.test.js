@@ -21,6 +21,7 @@ vi.mock('../git-providers.js', async (importOriginal) => {
 import {
   missingScopes,
   parseScopes,
+  verifyBindingCredential,
   verifyCodeCommitRoleBinding,
   verifyOAuthBinding,
   verifyGitHubAppBinding,
@@ -129,6 +130,35 @@ describe('Azure Repos space delegation', () => {
       code: 'INSUFFICIENT_REPOSITORY_ACCESS',
     });
   });
+  // The connection of a repository of the methodology, which is only fetched.
+  it('verifies a repository that is only read: read access is enough, and no more is recorded', async () => {
+    getProvider().getRepositoryAccess.mockResolvedValue({ canRead: true, canWrite: false });
+    expect(await verifyOAuthBinding({ ...input, access: 'read' })).toMatchObject({
+      authType: 'azure-devops-oauth',
+      connectionUserId: 'owner',
+      capabilities: { contents: 'read', repositoryWrite: false, workflows: 'none' },
+    });
+    // An identity that could write gives the space a read connection all the same.
+    getProvider().getRepositoryAccess.mockResolvedValue({ canRead: true, canWrite: true });
+    expect((await verifyOAuthBinding({ ...input, access: 'read' })).capabilities).toMatchObject({
+      contents: 'read',
+      pullRequests: 'read',
+      repositoryWrite: false,
+    });
+  });
+  it('refuses a read connection without read access, without the confirmation, and for an unknown access', async () => {
+    getProvider().getRepositoryAccess.mockResolvedValue({ canRead: false, canWrite: false });
+    await expect(verifyOAuthBinding({ ...input, access: 'read' })).rejects.toMatchObject({
+      code: 'INSUFFICIENT_REPOSITORY_ACCESS',
+      message: 'Repository read access is required',
+    });
+    await expect(
+      verifyOAuthBinding({ ...input, access: 'read', confirmDelegation: false }),
+    ).rejects.toMatchObject({ code: 'DELEGATION_CONFIRMATION_REQUIRED' });
+    await expect(
+      verifyBindingCredential({ ...input, authType: 'azure-devops-oauth', access: 'admin' }),
+    ).rejects.toThrow('Unsupported binding access');
+  });
 });
 
 describe('verifyGitHubAppBinding without workflows:write', () => {
@@ -151,6 +181,52 @@ describe('verifyGitHubAppBinding without workflows:write', () => {
     getProvider.mockReturnValue({
       getRepositoryAccess: vi.fn().mockResolvedValue({ canRead: true, canWrite: true }),
     });
+  });
+
+  // The connection of a repository of the methodology, which is only fetched.
+  it('verifies a repository that is only read with the read mint, and asks the installation for no write permission', async () => {
+    // An installation that could not be bound for delivery.
+    validateGitHubAppInstallation.mockRejectedValue(
+      new Error('GitHub App installation is missing required permissions: contents:write'),
+    );
+    getProvider.mockReturnValue({
+      getRepositoryAccess: vi.fn().mockResolvedValue({ canRead: true, canWrite: false }),
+    });
+
+    const binding = await verifyGitHubAppBinding({
+      ssm,
+      secrets,
+      repo: 'my-org/methodology',
+      access: 'read',
+    });
+
+    expect(validateGitHubAppInstallation).not.toHaveBeenCalled();
+    // The permissions a read is given later, for this one repository.
+    expect(getInstallationToken).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        installationId: '67890',
+        repositories: ['my-org/methodology'],
+        permissions: { contents: 'read', metadata: 'read', issues: 'read', pull_requests: 'read' },
+      }),
+    );
+    expect(binding).toMatchObject({
+      authType: 'github-app',
+      credentialRef: 'github-app#67890',
+      installationId: '67890',
+      installationAccount: 'my-org',
+      capabilities: { contents: 'read', repositoryWrite: false, workflows: 'none' },
+    });
+    expect(binding.capabilities).not.toHaveProperty('appPermissions');
+  });
+
+  it('refuses a read connection for a repository the installation does not give a token for', async () => {
+    getInstallationToken.mockRejectedValue(
+      Object.assign(new Error('not accessible'), { code: 'APP_INSTALLATION_UNAVAILABLE' }),
+    );
+
+    await expect(
+      verifyGitHubAppBinding({ ssm, secrets, repo: 'my-org/elsewhere', access: 'read' }),
+    ).rejects.toMatchObject({ code: 'APP_INSTALLATION_UNAVAILABLE' });
   });
 
   it('binds successfully and records the reduced workflows capability', async () => {
@@ -429,6 +505,23 @@ describe('verifyCodeCommitRoleBinding (platform connection, #531)', () => {
     expect(credential.externalId).toBe(EXTERNAL_ID);
     expect(sts.calls[0].input.RoleArn).toBe(ROLE);
     expect(sts.calls[0].input.ExternalId).toBe(EXTERNAL_ID);
+  });
+
+  // The connection of a repository of the methodology, which is only fetched.
+  it('verifies a repository that is only read with the read session policy, and records no write', async () => {
+    const sts = stsOk();
+    const ssm = ssmReturning(JSON.stringify({ roleArn: ROLE, region: 'eu-west-1' }));
+
+    const read = await verifyCodeCommitRoleBinding({ ssm, sts, repo: REPO, access: 'read' });
+    const written = await verifyCodeCommitRoleBinding({ ssm, sts, repo: REPO });
+
+    const sids = (call) =>
+      JSON.parse(call.input.Policy).Statement.map((statement) => statement.Sid);
+    expect(sids(sts.calls[0])).toEqual(['GitRead', 'ApiRead']);
+    expect(sids(sts.calls[1])).toEqual(['GitRead', 'ApiRead', 'GitWrite', 'ApiWrite']);
+    expect(read.capabilities).toMatchObject({ contents: 'read', repositoryWrite: false });
+    expect(written.capabilities).toMatchObject({ contents: 'write', repositoryWrite: true });
+    expect(read.credentialRef).toBe(written.credentialRef);
   });
 
   it('throws CODECOMMIT_NOT_CONFIGURED when no connection is set (bind returns the 409)', async () => {

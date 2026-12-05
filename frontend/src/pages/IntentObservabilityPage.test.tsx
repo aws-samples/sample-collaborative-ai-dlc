@@ -51,6 +51,45 @@ vi.mock('@/services/intents', () => ({
     start: (...a: unknown[]) => start(...a),
   },
 }));
+// The stage list is owned by another task; this stand-in keeps the page test
+// about the page: the list stays mounted (local state survives) and it carries
+// the real "View stage dependencies" trigger in its footer, as the component does.
+vi.mock('@/components/intent/IntentStageList', async () => {
+  const React = await import('react');
+  const { useIntent, stageRowKey } = await import('@/contexts/IntentContext');
+  const { IntentStageDependencies } = await import('@/components/intent/IntentPhaseDiagram');
+  return {
+    IntentStageList: () => {
+      const { stageRows, selectedStageId, setSelectedStageId } = useIntent();
+      const [phaseOpen, setPhaseOpen] = React.useState(false);
+      if (stageRows.length === 0) return <p>No stages resolved yet.</p>;
+      return (
+        <div>
+          <button type="button" aria-expanded={phaseOpen} onClick={() => setPhaseOpen((o) => !o)}>
+            Phase
+          </button>
+          <ul>
+            {stageRows.map((row) => {
+              const key = stageRowKey(row);
+              return (
+                <li key={key}>
+                  <button
+                    type="button"
+                    aria-expanded={selectedStageId === key}
+                    onClick={() => setSelectedStageId(selectedStageId === key ? null : key)}
+                  >
+                    {row.stageId}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+          <IntentStageDependencies />
+        </div>
+      );
+    },
+  };
+});
 vi.mock('@/services/workflows', () => ({
   workflowsService: {
     compiled: (...a: unknown[]) => compiled(...a),
@@ -194,7 +233,15 @@ const renderPage = (withWorkbench = false, initialEntry = '/space/p1/intent/i1/o
         />
         <Route
           path="/space/:projectId/intent/:intentId/review/:humanTaskId"
-          element={<div data-testid="review-page" />}
+          element={
+            withWorkbench ? (
+              <IntentProvider>
+                <IntentView />
+              </IntentProvider>
+            ) : (
+              <div data-testid="review-page" />
+            )
+          }
         />
       </Routes>
     </MemoryRouter>,
@@ -303,15 +350,68 @@ describe('IntentObservabilityPage — load recovery', () => {
 });
 
 describe('IntentObservabilityPage — execution progress', () => {
-  it('keeps the diagram, dependencies and list views', async () => {
+  it('renders the stage list without a view toggle', async () => {
     get.mockResolvedValue(baseDetail());
     renderPage();
 
     await screen.findByText('Execution progress');
-    expect(screen.getByRole('group', { name: 'Execution view' })).toBeInTheDocument();
-    expect(screen.getByRole('radio', { name: 'Diagram' })).toBeInTheDocument();
-    expect(screen.getByRole('radio', { name: 'Dependencies' })).toBeInTheDocument();
-    expect(screen.getByRole('radio', { name: 'List' })).toBeInTheDocument();
+    expect(screen.queryByRole('group', { name: 'Execution view' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('radio', { name: 'List' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('radio', { name: 'Dependencies' })).not.toBeInTheDocument();
+    expect(screen.getByText('No stages resolved yet.')).toBeInTheDocument();
+  });
+
+  it('offers the stage dependencies through the list footer trigger', async () => {
+    get.mockResolvedValue(
+      baseDetail(
+        {},
+        {
+          stages: [stage('reverse-engineering'), stage('requirements-analysis')],
+        },
+      ),
+    );
+    renderPage();
+
+    await screen.findByRole('button', { name: 'reverse-engineering' });
+    const trigger = screen.getByRole('button', { name: 'View stage dependencies' });
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+
+    await userEvent.click(trigger);
+    expect(await screen.findByRole('dialog', { name: 'Stage dependencies' })).toBeInTheDocument();
+  });
+
+  it('keeps the stage the user expanded after viewing the dependencies', async () => {
+    get.mockResolvedValue(
+      baseDetail(
+        {},
+        {
+          stages: [stage('reverse-engineering'), stage('requirements-analysis')],
+        },
+      ),
+    );
+    renderPage();
+
+    const row = await screen.findByRole('button', { name: 'reverse-engineering' });
+    expect(row).toHaveAttribute('aria-expanded', 'false');
+    await userEvent.click(row);
+    await userEvent.click(screen.getByRole('button', { name: 'Phase' }));
+    expect(screen.getByRole('button', { name: 'reverse-engineering' })).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    );
+
+    await userEvent.click(screen.getByRole('button', { name: 'View stage dependencies' }));
+    await screen.findByRole('dialog', { name: 'Stage dependencies' });
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'Stage dependencies' })).not.toBeInTheDocument(),
+    );
+
+    expect(screen.getByRole('button', { name: 'reverse-engineering' })).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    );
+    expect(screen.getByRole('button', { name: 'Phase' })).toHaveAttribute('aria-expanded', 'true');
   });
 });
 
@@ -737,7 +837,7 @@ describe('IntentObservabilityPage — outcome callout (answer first)', () => {
     expect(screen.queryByText(question)).not.toBeInTheDocument();
     expect(screen.queryByText(/Intent Capture · waiting/)).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole('link', { name: `Answer: ${question}` }));
-    expect(await screen.findByTestId('intent-workbench')).toBeInTheDocument();
+    expect(await screen.findByTestId('review-page')).toBeInTheDocument();
   });
 
   it('two open gates give one line and one link, to the oldest', async () => {
@@ -771,18 +871,16 @@ describe('IntentObservabilityPage — outcome callout (answer first)', () => {
     const links = screen.getAllByRole('link', { name: /^Answer: / });
     expect(links).toHaveLength(1);
     expect(links[0]).toHaveAccessibleName('Answer: Which pilot teams are in scope for the MVP?');
-    expect(links[0]).toHaveAttribute('href', '/space/p1/intent/i1?gate=gate-2');
+    expect(links[0]).toHaveAttribute('href', '/space/p1/intent/i1/review/gate-2');
     expect(screen.queryByText(/Open workbench/)).not.toBeInTheDocument();
     await userEvent.click(links[0]);
     expect(
-      await screen.findByRole('tab', {
-        name: /Which pilot teams are in scope for the MVP/,
-        selected: true,
-      }),
+      await screen.findByRole('heading', { name: 'Scope Definition — question' }),
     ).toBeInTheDocument();
-    expect(screen.getByRole('tabpanel')).toHaveTextContent(
-      'Which pilot teams are in scope for the MVP?',
-    );
+    expect(screen.getByText('Which pilot teams are in scope for the MVP?')).toBeInTheDocument();
+    expect(
+      screen.queryByText('What existing internal systems must the gateway integrate with?'),
+    ).not.toBeInTheDocument();
   });
 
   it('a stage parked beside an open question is neither counted nor listed', async () => {
@@ -1810,9 +1908,10 @@ describe('IntentObservabilityPage — readers who cannot answer', () => {
       expect(await screen.findByText('Questions are waiting for answers')).toBeInTheDocument();
       expect(screen.queryByText(/needs your answer/)).toBeNull();
       expect(screen.queryByRole('link', { name: /^Answer/ })).toBeNull();
+      // Opens this question, not whichever one the Work page would pick.
       expect(screen.getByRole('link', { name: 'View: Which DB?' })).toHaveAttribute(
         'href',
-        '/space/p1/intent/i1?gate=gate-1',
+        '/space/p1/intent/i1/review/gate-1',
       );
     });
 
@@ -1832,7 +1931,10 @@ describe('IntentObservabilityPage — readers who cannot answer', () => {
       renderPage();
 
       expect(await screen.findByText('Questions need your answers')).toBeInTheDocument();
-      expect(screen.getByRole('link', { name: 'Answer: Which DB?' })).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: 'Answer: Which DB?' })).toHaveAttribute(
+        'href',
+        '/space/p1/intent/i1/review/gate-1',
+      );
     });
   });
 });

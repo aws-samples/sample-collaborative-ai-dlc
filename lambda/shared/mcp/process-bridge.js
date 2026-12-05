@@ -206,6 +206,12 @@ export const createProcessBridge = ({
       if (task && task.status !== 'pending') {
         if (task.status === 'superseded')
           return { humanTaskId, status: 'superseded', retired: true };
+        // Files need materializing inside the agent workspace. The gateway may
+        // run outside that workspace, so even a fast answer with files must use
+        // the durable resume path before the agent continues.
+        if (task.attachments?.length) {
+          return { parked: true, humanTaskId, message: parkedMessage };
+        }
         // Answered in time: clear the gate, un-park, and return the answer as before.
         if (!unitSlug) {
           await store.updateExecution({

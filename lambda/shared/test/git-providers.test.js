@@ -1965,3 +1965,291 @@ describe('OAuth metadata', () => {
     expect(error.extra).toEqual(extra);
   });
 });
+
+describe('bitbucket provider — listRepos performance', () => {
+  const bb = getProvider('bitbucket');
+  const repo = (n) => ({
+    uuid: `{${n}}`,
+    name: `r${n}`,
+    full_name: `ws${n}/r${n}`,
+    is_private: true,
+    mainbranch: { name: 'main' },
+  });
+
+  it('asks Bitbucket only for the fields mapRepo reads', async () => {
+    const fetchImpl = makeFetch([
+      ['/user/workspaces', { json: { values: [{ workspace: { slug: 'acme' } }] } }],
+      ['/repositories/acme?role=member', { json: { values: [repo(1)] } }],
+    ]);
+    await bb.listRepos({ token: 't', fetchImpl });
+    const listCall = fetchImpl.calls.find((c) => c.url.includes('/repositories/acme'));
+    const fields = new URL(listCall.url).searchParams.get('fields').split(',');
+    expect(fields).toEqual(
+      expect.arrayContaining([
+        'next',
+        'values.uuid',
+        'values.name',
+        'values.full_name',
+        'values.is_private',
+        'values.mainbranch.name',
+      ]),
+    );
+  });
+
+  it('lists workspaces concurrently, bounded, and keeps workspace order', async () => {
+    let inFlight = 0;
+    let peak = 0;
+    const slugs = Array.from({ length: 8 }, (_, i) => `w${i}`);
+    const fetchImpl = async (url) => {
+      if (url.includes('/user/workspaces')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ values: slugs.map((slug) => ({ workspace: { slug } })) }),
+        };
+      }
+      const slug = url.match(/repositories\/(w\d+)\?/)[1];
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      // Later workspaces answer first, so an order-preserving merge is required.
+      await new Promise((resolve) => setTimeout(resolve, 40 - Number(slug.slice(1)) * 4));
+      inFlight -= 1;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ values: [repo(Number(slug.slice(1)))] }),
+      };
+    };
+    const repos = await bb.listRepos({ token: 't', fetchImpl });
+    expect(repos.map((r) => r.id)).toEqual(slugs.map((_, i) => `{${i}}`));
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(5);
+  });
+
+  it('fetches the remaining pages of a large workspace concurrently, in order', async () => {
+    const requested = [];
+    const fetchImpl = async (url) => {
+      if (url.includes('/user/workspaces')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ values: [{ workspace: { slug: 'big' } }] }),
+        };
+      }
+      const page = Number(new URL(url).searchParams.get('page') || 1);
+      requested.push(page);
+      // Page 3 answers before page 2, so the merge must keep page order.
+      await new Promise((resolve) => setTimeout(resolve, page === 2 ? 30 : 5));
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          size: 250,
+          next:
+            page < 3
+              ? `https://api.bitbucket.org/2.0/repositories/big?page=${page + 1}`
+              : undefined,
+          values: [repo(page)],
+        }),
+      };
+    };
+    const repos = await bb.listRepos({ token: 't', fetchImpl });
+    expect(repos.map((r) => r.id)).toEqual(['{1}', '{2}', '{3}']);
+    expect(requested.toSorted()).toEqual([1, 2, 3]);
+  });
+
+  it('falls back to following next when the page reports no size', async () => {
+    const fetchImpl = makeFetch([
+      ['/user/workspaces', { json: { values: [{ workspace: { slug: 'acme' } }] } }],
+      ['cursor=2', { json: { values: [repo(2)] } }],
+      [
+        '/repositories/acme?role=member',
+        {
+          json: {
+            next: 'https://api.bitbucket.org/2.0/repositories/acme?cursor=2',
+            values: [repo(1)],
+          },
+        },
+      ],
+    ]);
+    const repos = await bb.listRepos({ token: 't', fetchImpl });
+    expect(repos.map((r) => r.id)).toEqual(['{1}', '{2}']);
+  });
+
+  it('still surfaces a 401 from any workspace instead of a partial list', async () => {
+    const fetchImpl = makeFetch([
+      [
+        '/user/workspaces',
+        { json: { values: [{ workspace: { slug: 'ok' } }, { workspace: { slug: 'bad' } }] } },
+      ],
+      ['/repositories/ok?role=member', { json: { values: [repo(1)] } }],
+      ['/repositories/bad?role=member', { status: 401, json: { error: { message: 'expired' } } }],
+    ]);
+    await expect(bb.listRepos({ token: 't', fetchImpl })).rejects.toMatchObject({ status: 401 });
+  });
+
+  describe('token refresh across parallel requests', () => {
+    const fullPage = (ws, page) =>
+      Array.from({ length: 100 }, (_, i) => repo(`${ws}-${page}-${i}`));
+    // Bitbucket double: accepts only `validTokens()`, serves `workspaces`
+    // with `pages` full pages each (size reported on page 1), and answers a
+    // repository page after `delays[`${ws}:${page}`]` ms so tests can order 401s.
+    const bitbucketDouble = ({ validTokens, workspaces = ['acme'], pages = 3, delays = {} }) => {
+      const calls = [];
+      const fetchImpl = async (url, options) => {
+        const token = options.headers.Authorization.replace('Bearer ', '');
+        if (url.includes('/user/workspaces')) {
+          calls.push({ kind: 'workspaces', token });
+          if (!validTokens().includes(token)) {
+            return { ok: false, status: 401, json: async () => ({}) };
+          }
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ values: workspaces.map((slug) => ({ workspace: { slug } })) }),
+          };
+        }
+        const ws = url.match(/repositories\/([^?]+)\?/)[1];
+        const page = Number(new URL(url).searchParams.get('page') || 1);
+        calls.push({ kind: 'repos', ws, page, token });
+        const delay = delays[`${ws}:${page}`];
+        if (delay) await new Promise((r) => setTimeout(r, delay));
+        if (!validTokens().includes(token)) {
+          return { ok: false, status: 401, json: async () => ({ error: { message: 'expired' } }) };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            size: pages * 100,
+            next:
+              page < pages
+                ? `https://api.bitbucket.org/2.0/repositories/${ws}?page=${page + 1}`
+                : undefined,
+            values: fullPage(ws, page),
+          }),
+        };
+      };
+      return { fetchImpl, calls };
+    };
+    const expectOrdered = (repos, workspaces = ['acme'], pages = 3) => {
+      expect(repos.map((r) => r.name)).toEqual(
+        workspaces.flatMap((ws) =>
+          Array.from({ length: pages }, (_, p) =>
+            Array.from({ length: 100 }, (_, i) => `r${ws}-${p + 1}-${i}`),
+          ).flat(),
+        ),
+      );
+    };
+    // Lets the first `n` calls through with OLD, then expires OLD.
+    const expireAfter = (n, double, setValid) => async (url, options) => {
+      const res = await double.fetchImpl(url, options);
+      if (double.calls.length === n) setValid([]);
+      return res;
+    };
+
+    it('refreshes once when the token expires between page 1 and the parallel pages', async () => {
+      let valid = ['OLD'];
+      const double = bitbucketDouble({ validTokens: () => valid });
+      const onRefresh = vi.fn(async () => {
+        await new Promise((r) => setTimeout(r, 5));
+        valid = ['NEW'];
+        return 'NEW';
+      });
+      // Call 1 = workspaces, call 2 = page 1; pages 2..3 then hit an expired OLD.
+      const fetchImpl = expireAfter(2, double, (v) => (valid = v));
+      const ctx = { token: 'OLD', fetchImpl, onRefresh };
+      expectOrdered(await bb.listRepos(ctx));
+      expect(onRefresh).toHaveBeenCalledOnce();
+      expect(ctx.token).toBe('NEW');
+      expect(
+        double.calls
+          .filter((c) => c.kind === 'repos' && c.token === 'NEW')
+          .map((c) => c.page)
+          .toSorted((a, b) => a - b),
+      ).toEqual([2, 3]);
+    });
+
+    it('retries a late old-token 401 on a page with the replacement token', async () => {
+      let valid = ['OLD'];
+      // Page 3's 401 for OLD arrives well after page 2's refresh completed.
+      const double = bitbucketDouble({ validTokens: () => valid, delays: { 'acme:3': 30 } });
+      const onRefresh = vi.fn(async () => {
+        valid = ['NEW'];
+        return 'NEW';
+      });
+      const fetchImpl = expireAfter(2, double, (v) => (valid = v));
+      const ctx = { token: 'OLD', fetchImpl, onRefresh };
+      expectOrdered(await bb.listRepos(ctx));
+      expect(onRefresh).toHaveBeenCalledOnce();
+      expect(double.calls.filter((c) => c.page === 3).map((c) => c.token)).toEqual(['OLD', 'NEW']);
+    });
+
+    it('refreshes once when parallel workspaces hit 401 at the same time', async () => {
+      let valid = ['OLD'];
+      const workspaces = ['w0', 'w1', 'w2'];
+      const double = bitbucketDouble({ validTokens: () => valid, workspaces, pages: 1 });
+      const onRefresh = vi.fn(async () => {
+        await new Promise((r) => setTimeout(r, 5));
+        valid = ['NEW'];
+        return 'NEW';
+      });
+      // Only the workspace list succeeds with OLD.
+      const fetchImpl = expireAfter(1, double, (v) => (valid = v));
+      const ctx = { token: 'OLD', fetchImpl, onRefresh };
+      expectOrdered(await bb.listRepos(ctx), workspaces, 1);
+      expect(onRefresh).toHaveBeenCalledOnce();
+    });
+
+    it('retries a late old-token 401 from another workspace with the replacement token', async () => {
+      let valid = ['OLD'];
+      const workspaces = ['w0', 'w1'];
+      const double = bitbucketDouble({
+        validTokens: () => valid,
+        workspaces,
+        pages: 1,
+        delays: { 'w1:1': 30 },
+      });
+      const onRefresh = vi.fn(async () => {
+        valid = ['NEW'];
+        return 'NEW';
+      });
+      const fetchImpl = expireAfter(1, double, (v) => (valid = v));
+      const ctx = { token: 'OLD', fetchImpl, onRefresh };
+      expectOrdered(await bb.listRepos(ctx), workspaces, 1);
+      expect(onRefresh).toHaveBeenCalledOnce();
+      expect(double.calls.filter((c) => c.ws === 'w1').map((c) => c.token)).toEqual(['OLD', 'NEW']);
+    });
+
+    it('reports a genuine refresh rejection once and fails the listing', async () => {
+      let valid = ['OLD'];
+      const double = bitbucketDouble({ validTokens: () => valid });
+      const onRefresh = vi.fn(async () => {
+        throw new ProviderError(400, 'invalid_grant', { scope: 'credential' });
+      });
+      const fetchImpl = expireAfter(2, double, (v) => (valid = v));
+      const ctx = { token: 'OLD', fetchImpl, onRefresh };
+      await expect(bb.listRepos(ctx)).rejects.toMatchObject({ status: 401 });
+      expect(onRefresh).toHaveBeenCalledOnce();
+      expect(ctx.token).toBe('OLD');
+    });
+
+    it('refreshes again when a replacement token later expires too', async () => {
+      let n = 0;
+      const onRefresh = vi.fn(async () => `T${++n}`);
+      let valid = [];
+      const fetchImpl = async (_url, options) => {
+        const token = options.headers.Authorization.replace('Bearer ', '');
+        if (!valid.includes(token)) return { ok: false, status: 401, json: async () => ({}) };
+        return { ok: true, status: 200, json: async () => ({ values: [{ name: 'main' }] }) };
+      };
+      const ctx = { token: 'OLD', fetchImpl, onRefresh };
+      valid = ['T1'];
+      await bb.listBranches(ctx, 'acme/r');
+      valid = ['T2'];
+      await bb.listBranches(ctx, 'acme/r');
+      expect(onRefresh).toHaveBeenCalledTimes(2);
+      expect(ctx.token).toBe('T2');
+    });
+  });
+});

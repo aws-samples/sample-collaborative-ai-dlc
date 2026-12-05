@@ -214,6 +214,27 @@ describe('emitStageNote', () => {
 });
 
 describe('askQuestion — answered within the grace window (inline fast path)', () => {
+  it('parks an answer with files so the resume materializes them before continuing', async () => {
+    const store = fakeStore();
+    const bridge = createProcessBridge({
+      store,
+      scope: SCOPE,
+      ids: () => 'h-files',
+      sleep: async () => {
+        Object.assign(store.humanTasks.get('q-h-files'), {
+          status: 'answered',
+          answer: 'Use the attached design',
+          attachments: [{ attachmentId: 'a1', s3VersionId: 'v1' }],
+        });
+      },
+    });
+    const result = await bridge.askQuestion({
+      questions: [{ text: 'Which design?', type: 'single', options: [{ label: 'Existing' }] }],
+    });
+    expect(result).toMatchObject({ parked: true, humanTaskId: 'q-h-files' });
+    expect(store.stagePatches.some((patch) => patch.resumed)).toBe(false);
+    expect(store.execPatches.some((patch) => patch.status === 'RUNNING')).toBe(false);
+  });
   it('opens a gate, mirrors a Question vertex, broadcasts, parks/clears, returns the answer', async () => {
     const store = fakeStore();
     const recorded = [];

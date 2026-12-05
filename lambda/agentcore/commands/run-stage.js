@@ -60,7 +60,10 @@ import {
   runEnsembleSessions,
 } from '../ensemble-runner.js';
 import { fetchCustomRules as defaultFetchCustomRules } from '../custom-rules.js';
-import { materializeAttachments } from '../attachments.js';
+import {
+  materializeAttachments as defaultMaterializeAttachments,
+  attachmentPromptManifest,
+} from '../attachments.js';
 import { toMcpServerMap, validateMcpServers } from '../../shared/mcp-validator.js';
 import {
   computeSurvivors,
@@ -669,12 +672,14 @@ const buildReviewerPrompt = ({
   // Forwarded like runReviewer's dispatchPersona call does, so this renders
   // the exact prompt the reviewer runs with when a language is set (#784).
   conversationLanguage = null,
+  attachments = [],
 }) =>
   composePersonaPrompt({
     brief: buildReviewerBrief({ stage, plan, library, unit, reviewerAgent, round }),
     persona: reviewerPersona,
     knowledge,
     conversationLanguage,
+    attachments,
     role: 'reviewer',
     stageId: stage.stageId,
     // The reviewer's MCP role carries neither checkpoint tool and no
@@ -768,6 +773,7 @@ const runReviewer = async ({
   // Conversation language from the intent META (#784); review findings follow
   // it like every other persona's prose.
   conversationLanguage = null,
+  attachments = [],
 }) => {
   const brief = buildReviewerBrief({ stage, plan, library, unit, reviewerAgent, round });
   await store
@@ -795,6 +801,7 @@ const runReviewer = async ({
     knowledge,
     brief,
     conversationLanguage,
+    attachments,
     cli,
     cliModels,
     tierModels,
@@ -1624,10 +1631,19 @@ const renderStructuredAnswers = (gate) => {
       .map((choice) => options[choice]?.label ?? options[choice])
       .filter((label) => typeof label === 'string' && label);
     const note = typeof entry?.freeText === 'string' ? entry.freeText.trim() : '';
-    if (!labels.length && !note) return;
+    const hasFiles = (gate.attachments ?? []).some(
+      (file) =>
+        file.questionIndex === index || (file.questionIndex == null && questions.length === 1),
+    );
+    if (!labels.length && !note && !hasFiles) return;
     const asked = question.text ?? question.question ?? `Question ${index + 1}`;
-    const chosen = labels.length ? labels.map((label) => `"${label}"`).join(', ') : '(no option)';
-    lines.push(`- ${asked}: ${chosen}${note ? `\n  They added: ${note}` : ''}`);
+    const chosen = labels.length
+      ? labels.map((label) => `"${label}"`).join(', ')
+      : hasFiles && !note
+        ? '(see attached files)'
+        : '(no option)';
+    const prefix = hasFiles ? `Question ${index + 1}. ` : '';
+    lines.push(`- ${prefix}${asked}: ${chosen}${note ? `\n  They added: ${note}` : ''}`);
   });
   if (!lines.length) return null;
   return lines.length === 1 && gate.answer.answers.length === 1
@@ -2024,6 +2040,7 @@ const runStageAttempt = async (
     // META and forwarded by the orchestrator. Absent = none.
     laneSyncPolicy = null,
     attachments = [],
+    approvalGuidance = [],
     workspaceDir,
     // Clone inputs, forwarded by the orchestrator so a stage can self-heal a wiped
     // source checkout (see ensureWorkspaceSource). Same values init-ws used; empty
@@ -2083,6 +2100,7 @@ const runStageAttempt = async (
     loadBlockScript = async () => '',
     loadConductor = async () => '',
     materializeStage,
+    materializeAttachments = defaultMaterializeAttachments,
     materializeMcpConfig = defaultMaterializeMcpConfig,
     materializeKiroAgent = defaultMaterializeKiroAgent,
     materializeOpenCodeConfig = defaultMaterializeOpenCodeConfig,
@@ -3829,9 +3847,31 @@ const runStageAttempt = async (
     const mcpKwargs = await materializeCliMcp();
     // The resume message = the human's answer, plus any pending steering (a
     // course correction riding the answer, or revisions queued while parked).
+    const answerFileIds = new Set((resumeGate?.attachments ?? []).map((file) => file.attachmentId));
+    const answerFiles = answerFileIds.size
+      ? [
+          attachmentPromptManifest(
+            attachmentRefs.filter((file) => answerFileIds.has(file.id)),
+            {
+              heading: 'Files supplied with this answer',
+              description:
+                'The following files accompanied this answer. questionIndex is the zero-based position in the questions just answered; null means reference material for all those questions.',
+            },
+          ),
+          attachmentPromptManifest(
+            attachmentRefs.filter((file) => !answerFileIds.has(file.id)),
+            {
+              heading: 'Other available files',
+              description: 'These additional files are available for reference.',
+            },
+          ),
+        ]
+          .filter(Boolean)
+          .join('\n\n')
+      : '';
     invocation = driver.buildResumeInvocation({
       sessionId: cliSessionId,
-      answerMessage: [resumeAnswer, steeringMessage].filter(Boolean).join('\n\n'),
+      answerMessage: [resumeAnswer, answerFiles, steeringMessage].filter(Boolean).join('\n\n'),
       model,
       ...mcpKwargs,
     });
@@ -3991,6 +4031,22 @@ const runStageAttempt = async (
       maxTurns: methodologyRelease ? (agentBlock?.maxTurns ?? null) : null,
     });
     prompt = materialized.prompt;
+    if (approvalGuidance.length) {
+      const entries = approvalGuidance.map((entry) =>
+        [
+          `### Approved stage: ${neutralizeTokens(entry.stageId)}`,
+          `Approved by ${neutralizeTokens(entry.approvedBy)} at ${neutralizeTokens(entry.answeredAt)}`,
+          entry.feedback ? `Feedback:\n${neutralizeTokens(entry.feedback)}` : '',
+          entry.filenames?.length
+            ? `Files supplied with this approval: ${neutralizeTokens(entry.filenames.join(', '))}`
+            : '',
+          entry.truncated ? '[Approval guidance truncated]' : '',
+        ]
+          .filter(Boolean)
+          .join('\n\n'),
+      );
+      prompt += `\n\n## Reviewer guidance from approvals\n\n${entries.join('\n\n')}`;
+    }
     // Native ensemble sessions: the lead's own role in the topology, appended so
     // a stage without one keeps its prompt untouched.
     if (ensemble) {
@@ -4602,6 +4658,7 @@ const runStageAttempt = async (
         cliModels,
         tierModels,
         conversationLanguage,
+        attachments: attachmentRefs,
         env,
         redirectEnv,
         workspaceDir,
@@ -5425,6 +5482,7 @@ const runStageAttempt = async (
         knowledge: reviewerMethodology,
         round,
         conversationLanguage,
+        attachments: attachmentRefs,
         cli,
         cliModels,
         tierModels,

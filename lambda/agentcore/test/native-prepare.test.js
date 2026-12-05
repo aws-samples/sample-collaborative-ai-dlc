@@ -378,7 +378,7 @@ describe('nativePrepare', () => {
       expect(launches.map(({ git: command }) => command)).toEqual([
         ['clone', 'https://git.example.invalid/acme/api.git', checkout],
         ['remote', 'set-url', 'origin', 'https://git.example.invalid/acme/api.git'],
-        ['checkout', '--end-of-options', 'aidlc/add-search'],
+        ['checkout', '--end-of-options', 'aidlc/add-search', '--'],
         ['checkout', '-b', 'aidlc/add-search', 'origin/develop'],
         ['symbolic-ref', '--quiet', 'HEAD'],
         ['for-each-ref', '--format=%(objectname)', 'refs/heads/aidlc/add-search'],
@@ -1215,8 +1215,9 @@ describe.skipIf(!existsSync(gitHttpBackend))('nativePrepare with real Git', () =
     expect(git(['for-each-ref'], path.join(served, 'acme', 'empty.git'))).toBe('');
   });
 
-  // `git checkout docs` succeeds for a directory `docs` and switches no branch.
-  it('fails when the name of the intent branch is a path of the repository', async () => {
+  // `git checkout docs` alone would succeed for a directory `docs` and switch
+  // no branch; the checkout still has to end up on the intent branch.
+  it('prepares the intent branch when its name is also a path of the repository', async () => {
     await serve();
     const peer = path.join(root, 'peer-docs');
     git(['clone', '-q', path.join(served, 'acme', 'web.git'), peer]);
@@ -1225,13 +1226,15 @@ describe.skipIf(!existsSync(gitHttpBackend))('nativePrepare with real Git', () =
     git(['add', '-A'], peer);
     git([...commitAs, 'docs'], peer);
     git(['push', '-q', 'origin', 'main'], peer);
+    const base = git(['rev-parse', 'HEAD'], peer);
     const meta = nativeMeta({ repos: ['acme/web'], branch: 'docs', baseBranches: null });
-    expect(await run(meta).result).toEqual({
-      ok: false,
-      reason: 'branch_setup_failed',
-      detail: "the checkout of acme/web is not on the intent branch 'docs'",
+    expect(await run(meta).result).toMatchObject({
+      ok: true,
+      repos: [{ repo: 'acme/web', startCommit: base }],
     });
-    expect(meta.nativeWorkspace).toBeUndefined();
+    const checkout = path.join(workspace, 'acme', 'web');
+    expect(git(['symbolic-ref', '--short', 'HEAD'], checkout)).toBe('docs');
+    expect(await readFile(path.join(checkout, 'docs', 'guide.md'), 'utf8')).toBe('guide');
   });
 
   it('starts from the intent branch of the remote when the remote has one', async () => {
