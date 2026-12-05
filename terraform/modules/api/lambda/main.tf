@@ -2981,8 +2981,11 @@ resource "aws_iam_role_policy" "discussions" {
         Resource = "${var.websocket_execution_arn}/*"
       },
       {
+        # InvokeAgentRuntime: discussion assist and its runtime qualification.
+        # StopRuntimeSession: end the qualification probe's session once it
+        # answered (shared/runtime-session.js withDisposableSession).
         Effect = "Allow"
-        Action = ["bedrock-agentcore:InvokeAgentRuntime"]
+        Action = ["bedrock-agentcore:InvokeAgentRuntime", "bedrock-agentcore:StopRuntimeSession"]
         Resource = [
           var.agentcore_runtime_arn,
           "${var.agentcore_runtime_arn}/*",
