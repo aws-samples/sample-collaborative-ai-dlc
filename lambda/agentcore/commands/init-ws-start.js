@@ -52,7 +52,9 @@ const INIT_WS_JOB = Object.freeze({
 
 // How long a finished job's callback id is remembered, so a durable dispatch
 // retry (lost response) is answered instead of starting a second clone.
-// Covers the step's retry backoff with a wide margin.
+// Covers the step's retry backoff with a wide margin. The map lives in the
+// container, so in practice it is also bounded by the runtime's idle timeout
+// (15 min after the session goes back to Healthy).
 const COMPLETED_RETENTION_MS = 60 * 60_000;
 
 // init-ws returns {ok:false, reason, detail} on every handled failure and
