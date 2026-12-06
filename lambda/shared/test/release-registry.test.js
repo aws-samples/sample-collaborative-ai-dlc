@@ -1729,7 +1729,7 @@ describe('a custom fork of 2.9.0 with its own stages, scopes and sensors', () =>
   it.each([
     'core/aidlc-common/stages/construction/acme-security-review.md',
     'core/agents/aidlc-devsecops-agent.md',
-    'core/knowledge/aidlc-shared/state-template.md',
+    'core/knowledge/aidlc-shared/brownfield.md',
   ])('honours an approximated command invoked from %s', async (path) => {
     const files = forkFiles({ invokeLines: false });
     expect(files.has(path), path).toBe(true);
