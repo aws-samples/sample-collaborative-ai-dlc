@@ -215,7 +215,7 @@ safe-to-run releases.
 
 The gate handlers cover summary and plan-approval checkpoints, review policy,
 both sensor planes, change control, learnings, skeleton selection,
-`AGENT.maxTurns`, and the build-and-test loop-back. The persona runtime
+`AGENT.maxTurns`, `AGENT.disallowedTools`, and the build-and-test loop-back. The persona runtime
 dispatches `pipeline` and `mob` stages, and `subagent` stages that declare
 supports, in separate serial sessions with role-scoped briefs. A `subagent`
 stage gets separate sessions only when its release closure ships
@@ -728,6 +728,12 @@ stage fails with a rewind-eligible reason.
   ordinary approval gate.
 - `AGENT.maxTurns` maps to the native OpenCode turn limit; it remains inert on
   CLIs that expose no equivalent.
+- `AGENT.disallowedTools` maps to Claude's `--disallowedTools` where upstream
+  dispatches the agent as a subagent: every reviewer and ensemble persona
+  session, and the fresh, resumed and repair runs of a non-inline lead. An
+  inline lead keeps every tool, as in upstream's conductor session. Upstream's
+  `Task` is sent as `Agent`, the current Claude Code name of the subagent tool.
+  It remains inert on Kiro, OpenCode and Codex.
 
 ### Per-intent AI-DLC settings
 
