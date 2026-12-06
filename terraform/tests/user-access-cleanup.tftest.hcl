@@ -83,8 +83,8 @@ run "hourly_cleanup_permissions_and_alarms" {
     error_message = "External user deletion must be checked hourly, without a business-hours timezone."
   }
   assert {
-    condition     = jsondecode(aws_scheduler_schedule.user_access_cleanup.target[0].input).scheduledTime == "<aws.scheduler.scheduled-time>"
-    error_message = "Retries must retain the scheduled time, so they cannot count as another hourly confirmation."
+    condition     = aws_scheduler_schedule.user_access_cleanup.target[0].input == "{\"scheduledTime\":\"<aws.scheduler.scheduled-time>\"}"
+    error_message = "Retries must retain the scheduled time, so they cannot count as another hourly confirmation. Scheduler only replaces an unescaped context attribute, so the input must not go through jsonencode."
   }
   assert {
     condition = (
