@@ -495,6 +495,9 @@ describe('directory cleanup', () => {
     await add('a', 'target', 'member');
     await expect(service.cleanup()).rejects.toThrow('scheduledTime');
     await expect(service.cleanup({ scheduledTime: 'invalid' })).rejects.toThrow('scheduledTime');
+    await expect(service.cleanup({ scheduledTime: Date.UTC(2026, 10, 29) })).rejects.toThrow(
+      'scheduledTime',
+    );
     expect(mock.commandCalls(ListUsersCommand)).toHaveLength(0);
     expect(await store.get('a', 'target')).not.toBeNull();
   });
