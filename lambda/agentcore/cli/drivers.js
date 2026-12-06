@@ -19,7 +19,10 @@
 // The capability-registry handler ids (aidlc-capabilities.js RUNTIME_HANDLERS)
 // this module implements. Checked against the registry by a test, so a
 // capability cannot be declared handled without the code that handles it.
-export const IMPLEMENTED_RUNTIME_HANDLERS = Object.freeze(['agent.max-turns@v1']);
+export const IMPLEMENTED_RUNTIME_HANDLERS = Object.freeze([
+  'agent.max-turns@v1',
+  'agent.disallowed-tools@v1',
+]);
 
 // The MCP server name we register under in mcp-config (see stage-materializer).
 import {
@@ -79,6 +82,26 @@ const claudeModelPins = (env) => {
   );
 };
 
+// AGENT.disallowedTools (release catalogs only) as Claude's `--disallowedTools`
+// list. Upstream authors it as a comma-separated string (`Task`) or a YAML list.
+// Claude Code renamed its subagent tool from `Task` to `Agent` in 2.1.63; the
+// old name is translated so the rule does not depend on an alias.
+const CLAUDE_TOOL_RENAMES = Object.freeze({ Task: 'Agent' });
+const authoredToolNames = (value) => {
+  if (Array.isArray(value)) return value.filter((name) => typeof name === 'string');
+  if (typeof value === 'string') return value.split(',');
+  return [];
+};
+const claudeDisallowedTools = (value) =>
+  authoredToolNames(value)
+    .map((name) => name.trim())
+    .filter(Boolean)
+    .map((name) => CLAUDE_TOOL_RENAMES[name] ?? name);
+const pushDisallowedTools = (args, value) => {
+  const tools = claudeDisallowedTools(value);
+  if (tools.length) args.push('--disallowedTools', tools.join(','));
+};
+
 const claudeDriver = {
   name: 'claude',
   contextKey: 'mcpConfigPath',
@@ -89,6 +112,7 @@ const claudeDriver = {
     allowedTools = [],
     sessionId = null,
     maxTurns = null,
+    disallowedTools = null,
     exclusiveMcp = gatewayOnlyMcp(),
   }) {
     const args = ['-p'];
@@ -106,6 +130,7 @@ const claudeDriver = {
     if (allowedTools.length) args.push('--allowedTools', allowedTools.join(','));
     // AGENT.maxTurns (release catalogs only): Claude's own agentic-turn cap.
     if (Number.isInteger(maxTurns) && maxTurns > 0) args.push('--max-turns', String(maxTurns));
+    pushDisallowedTools(args, disallowedTools);
     args.push('--output-format', 'stream-json', '--verbose');
     return { command: 'claude', args, env: {}, prompt, promptViaStdin: true };
   },
@@ -118,12 +143,15 @@ const claudeDriver = {
     answerMessage,
     mcpConfigPath,
     model,
+    disallowedTools = null,
     exclusiveMcp = gatewayOnlyMcp(),
   }) {
     const args = ['--resume', sessionId, '-p', '--mcp-config', mcpConfigPath];
     if (exclusiveMcp) args.push('--strict-mcp-config');
     args.push('--permission-mode', 'bypassPermissions');
     if (model) args.push('--model', model);
+    // The resumed run denies the same tools as the fresh one.
+    pushDisallowedTools(args, disallowedTools);
     args.push('--output-format', 'stream-json', '--verbose');
     return { command: 'claude', args, env: {}, prompt: answerMessage, promptViaStdin: true };
   },

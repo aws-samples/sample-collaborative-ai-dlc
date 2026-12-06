@@ -9661,6 +9661,134 @@ describe('runStage — AGENT.maxTurns on the reviewer run', () => {
   });
 });
 
+describe('runStage — AGENT.disallowedTools on Claude runs', () => {
+  const okSpawn = () => ({
+    on: (ev, cb) => ev === 'close' && setImmediate(() => cb(0)),
+    stdin: { end() {} },
+  });
+  const LEAD = 'aidlc-product-agent';
+  const REVIEWER = 'aidlc-architecture-reviewer-agent';
+  const libraryWith = ({
+    fromRelease,
+    mode = 'subagent',
+    leadDenies = null,
+    reviewerDenies = null,
+  }) => {
+    const lib = { ...library(), ...(fromRelease ? { fromRelease: true } : {}) };
+    lib.stagesById['requirements-analysis'].mode = mode;
+    lib.agentsById[LEAD].disallowedTools = leadDenies;
+    lib.stagesById['requirements-analysis'].reviewer = REVIEWER;
+    lib.stagesById['requirements-analysis'].reviewerMaxIterations = 1;
+    lib.agentsById[REVIEWER] = {
+      id: REVIEWER,
+      modelOverride: null,
+      disallowedTools: reviewerDenies,
+      bodyRef: { s3Key: 'blocks/bodies/sha256/reviewer' },
+    };
+    return lib;
+  };
+  const readyStore = (overrides) => {
+    const store = spyStore(overrides);
+    store.listSensorRuns = async () => [
+      {
+        sensorRunId: 'review-1',
+        stageInstanceId: BASE_STAGE_INSTANCE_ID,
+        sensorId: `reviewer:${REVIEWER}`,
+        kind: 'reviewer',
+        result: 'PASS',
+        detail: { verdict: 'READY', findings: '' },
+      },
+    ];
+    return store;
+  };
+  const recordingDeps = ({ lib, spawned, store = readyStore() }) =>
+    baseDeps({
+      store,
+      spawnFn: (command, args) => {
+        spawned.push(args.join(' '));
+        return okSpawn();
+      },
+      loadLibrary: async () => ({ workflow: workflow(), library: lib }),
+    });
+  const release = { methodologyRelease: { releaseId: 'release-a' } };
+
+  it('denies a dispatched lead agent the subagent tool on a release-pinned run', async () => {
+    const spawned = [];
+    const lib = libraryWith({ fromRelease: true, leadDenies: 'Task' });
+
+    await runStage({ ...baseArgs, ...release }, recordingDeps({ lib, spawned }));
+
+    expect(spawned[0]).toContain('--disallowedTools Agent');
+    expect(spawned[1]).not.toContain('--disallowedTools');
+  });
+
+  it('keeps every tool for an inline lead, which upstream runs in its own session', async () => {
+    const spawned = [];
+    const lib = libraryWith({ fromRelease: true, mode: 'inline', leadDenies: 'Task' });
+
+    await runStage({ ...baseArgs, ...release }, recordingDeps({ lib, spawned }));
+
+    expect(spawned[0]).not.toContain('--disallowedTools');
+  });
+
+  it('denies the reviewer agent its own tools on the reviewer run', async () => {
+    const spawned = [];
+    const lib = libraryWith({ fromRelease: true, reviewerDenies: 'Task' });
+
+    await runStage({ ...baseArgs, ...release }, recordingDeps({ lib, spawned }));
+
+    expect(spawned).toHaveLength(2);
+    expect(spawned[0]).not.toContain('--disallowedTools');
+    expect(spawned[1]).toContain('--disallowedTools Agent');
+  });
+
+  it('denies the same tools when the parked lead session resumes', async () => {
+    const spawned = [];
+    const lib = libraryWith({ fromRelease: true, leadDenies: 'Task' });
+    const store = readyStore({
+      humanTask: { humanTaskId: 'q-1', status: 'answered', answer: { freeText: 'MVP' } },
+      stage: { cli: 'claude', cliSessionId: 'sess-7' },
+    });
+
+    await runStage(
+      { ...baseArgs, ...release, resumeFrom: 'q-1' },
+      recordingDeps({ lib, spawned, store }),
+    );
+
+    expect(spawned[0]).toContain('--resume sess-7');
+    expect(spawned[0]).toContain('--disallowedTools Agent');
+  });
+
+  it('keeps the tool surface of an unpinned run', async () => {
+    const spawned = [];
+    const lib = libraryWith({ fromRelease: false, leadDenies: 'Task', reviewerDenies: 'Task' });
+
+    await runStage(baseArgs, recordingDeps({ lib, spawned }));
+
+    expect(spawned).toHaveLength(2);
+    expect(spawned.join('\n')).not.toContain('--disallowedTools');
+  });
+
+  it('denies the same tools on the checkpoint repair turn', async () => {
+    const spawned = [];
+    const run = checkpointRun({ repairCheckpoint: true });
+    const { library: lib } = await run.deps.loadLibrary();
+    lib.stagesById['requirements-analysis'].mode = 'subagent';
+    lib.agentsById[LEAD].disallowedTools = 'Task';
+    const spawnChild = run.deps.spawnFn;
+    run.deps.spawnFn = (command, args, options) => {
+      spawned.push(args.join(' '));
+      return spawnChild(command, args, options);
+    };
+
+    await runStage({ ...run.args, ...release }, run.deps);
+
+    expect(spawned).toHaveLength(2);
+    expect(spawned[1]).toContain('--resume');
+    expect(spawned[1]).toContain('--disallowedTools Agent');
+  });
+});
+
 describe('runStage — resume marker of the resumed gate', () => {
   const okSpawn = () => ({
     on: (ev, cb) => ev === 'close' && setImmediate(() => cb(0)),

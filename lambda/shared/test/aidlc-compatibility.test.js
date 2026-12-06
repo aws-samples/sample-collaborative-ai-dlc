@@ -373,11 +373,12 @@ describe('offline exact-source fixtures', () => {
     // Every authored value and the build-and-test loop-back protocol are handled.
     expect(reports['v2.9.0'].readyForCertification).toBe(true);
     // The 2.3.3-era baseline carries no release-policy field. It does carry
-    // `mode` (native) and `workspace_requires` (approximated), so the report
-    // names both rather than leaving them unclassified.
+    // `mode` (native), `workspace_requires` and the agents' `disallowedTools`
+    // (approximated), so the report names them rather than leaving them
+    // unclassified.
     expect(reports['current-stable'].fidelity).toMatchObject({
       native: ['STAGE:mode'],
-      approximated: ['STAGE:workspace_requires'],
+      approximated: ['AGENT:disallowedTools', 'STAGE:workspace_requires'],
       unsupported: [],
       packagingOnly: [],
       gaps: [],
