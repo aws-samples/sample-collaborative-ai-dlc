@@ -307,6 +307,14 @@ run "instances_keep_the_aws_managed_ebs_default" {
     ])
     error_message = "An AWS managed default key needs no KMS grant on the operator role."
   }
+
+  assert {
+    condition = !anytrue([
+      for s in jsondecode(aws_iam_role_policy.status_instances[0].policy).Statement :
+      contains(flatten([s.Action]), "kms:DescribeKey")
+    ])
+    error_message = "Without kms_key_arn, the status role must not get kms:DescribeKey (its resource would be empty)."
+  }
 }
 
 run "instances_skip_the_aws_managed_default_given_as_alias_arn" {
