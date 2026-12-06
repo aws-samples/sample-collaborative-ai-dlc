@@ -261,6 +261,10 @@ describe('buildStagePrompt — MCP execution annex binding', () => {
   it("carries the protocol's question and depth rules", () => {
     const prompt = buildStagePrompt({ stage: stage(), stageBody: upstreamBody });
     expect(prompt).toContain('Check the attachments and the team knowledge before you ask');
+    // "please specify" is what makes the gate UI open a text box for the option.
+    expect(prompt.replace(/\s+/g, ' ')).toContain(
+      '"Some need changing (please specify which and how)"',
+    );
     expect(prompt).toContain('Never re-ask what the record already answers');
     expect(prompt).toContain('side by side');
     expect(prompt).toContain('verifiable test per requirement');
