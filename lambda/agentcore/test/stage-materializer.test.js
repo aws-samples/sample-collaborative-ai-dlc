@@ -294,6 +294,13 @@ describe('buildStagePrompt — MCP execution annex binding', () => {
     expect(prompt).toContain('When no question remains, do not ask one');
   });
 
+  // A forked scope can set a level its built-in name does not, so the annex's
+  // defaults must give way to the levels the Scope policy block states.
+  it('lets the Scope policy levels win over the built-in scope defaults', () => {
+    const prompt = buildStagePrompt({ stage: stage(), stageBody: upstreamBody });
+    expect(prompt).toContain('Scope policy block of this prompt states is this run');
+  });
+
   it("carries the protocol's artifact content rules", () => {
     const prompt = buildStagePrompt({ stage: stage(), stageBody: upstreamBody });
     expect(prompt).toContain(ARTIFACT_CONTENT_RULES);
