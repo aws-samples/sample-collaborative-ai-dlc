@@ -329,7 +329,7 @@ const AIDLC_CAPABILITIES = Object.freeze([
     values: null,
     defaultWhenAbsent: null,
     capabilityPresentIf: null,
-    note: 'Enforced natively on OpenCode as agent.build.steps and by Claude\u2019s own cap; Kiro exposes no equivalent and the value is inert there, matching upstream.',
+    note: 'Enforced natively on OpenCode as agent.build.steps and by Claude\u2019s own cap; a repository OpenCode config that sets another `default_agent` or overrides `mode.build` lifts the OpenCode cap. Kiro exposes no equivalent and the value is inert there, matching upstream.',
   }),
   Object.freeze({
     key: 'AGENT:disallowedTools',
@@ -342,7 +342,7 @@ const AIDLC_CAPABILITIES = Object.freeze([
     values: null,
     defaultWhenAbsent: null,
     capabilityPresentIf: null,
-    note: 'Applied in a release-pinned stage where upstream dispatches the agent as a subagent: every reviewer and ensemble persona session, and the fresh, resumed and repair runs of a non-inline lead. An inline lead keeps every tool, as in upstream\u2019s conductor session. On Claude it is --disallowedTools, with `Task` sent as `Agent`, its current Claude Code name; on OpenCode it is a `deny` permission on the build agent, with `Task` sent as `task`, which a repository config that sets another `default_agent` or re-grants `task` through `mode.build` overrides. Kiro and Codex receive no deny list and the value is inert there.',
+    note: 'Applied in a release-pinned stage where upstream dispatches the agent as a subagent: every reviewer and ensemble persona session, and the fresh, resumed and repair runs of a non-inline lead. An inline lead keeps every tool, as in upstream\u2019s conductor session. On Claude it is --disallowedTools, with `Task` sent as `Agent`, its current Claude Code name; on OpenCode it is a `deny` permission on the build agent, with `Task` sent as `task`, plus `subagent_depth: 0`, which a repository config cannot undo. Other authored names live only in the build agent\u2019s permissions, so a repository `default_agent` or `mode.build` can lift them. Kiro and Codex receive no deny list and the value is inert there.',
   }),
   Object.freeze({
     key: 'SCOPE:sensors',

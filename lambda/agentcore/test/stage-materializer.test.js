@@ -556,9 +556,9 @@ describe('materializeStage (workspace write)', () => {
       disallowedTools: 'Task',
     });
 
-    expect(JSON.parse(out.opencodeConfigContent).agent).toEqual({
-      build: { steps: 60, permission: { task: 'deny' } },
-    });
+    const config = JSON.parse(out.opencodeConfigContent);
+    expect(config.agent).toEqual({ build: { steps: 60, permission: { task: 'deny' } } });
+    expect(config.subagent_depth).toBe(0);
   });
 
   it.each([

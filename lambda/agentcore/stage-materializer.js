@@ -979,7 +979,8 @@ export const OPENCODE_INSTRUCTIONS = ['.aidlc/rules.md', '.aidlc/opencode-instru
 // agents. OpenCode's native equivalent is the agent-level `steps` limit
 // (`agent.<name>.steps`, a positive integer: the max agentic iterations before
 // the model is forced to a text-only answer). `opencode run` drives the `build`
-// agent, so that is where the cap lands. Omitted unless the block declares it,
+// agent unless a repository config sets another `default_agent`, so that is
+// where the cap lands. Omitted unless the block declares it,
 // so a legacy config is byte-identical. Claude honours its own native cap; Kiro
 // exposes no equivalent and is inert by design (see the compatibility matrix).
 export const OPENCODE_DEFAULT_AGENT = 'build';
@@ -996,8 +997,16 @@ const openCodeDeniedTools = (disallowedTools) =>
       .map((name) => [OPENCODE_TOOL_RENAMES[name] ?? name, 'deny']),
   );
 
-// The `build` agent entry, or {} when the agent declares neither field, so a
-// legacy config stays byte-identical.
+// A denied `task` also caps subagent nesting at 0. The task tool checks the
+// depth before any permission (OpenCode 1.19.0 `tool/task.ts`), and a run's
+// session is at depth 0, so no subagent starts. Being top level, the key holds
+// whichever agent the session runs, and a repository `opencode.json` or
+// `mode.build` cannot undo it: repository files merge before the inline config.
+const openCodeSubagentDepth = (permission) =>
+  permission.task === 'deny' ? { subagent_depth: 0 } : {};
+
+// The `build` agent entry (and the subagent depth), or {} when the agent
+// declares neither field, so a legacy config stays byte-identical.
 const openCodeAgentLimits = ({ maxTurns, disallowedTools }) => {
   const permission = openCodeDeniedTools(disallowedTools);
   const hasTurnLimit = Number.isInteger(maxTurns) && maxTurns > 0;
@@ -1007,7 +1016,7 @@ const openCodeAgentLimits = ({ maxTurns, disallowedTools }) => {
     ...(hasTurnLimit ? { steps: maxTurns } : {}),
     ...(hasDeniedTools ? { permission } : {}),
   };
-  return { agent: { [OPENCODE_DEFAULT_AGENT]: build } };
+  return { ...openCodeSubagentDepth(permission), agent: { [OPENCODE_DEFAULT_AGENT]: build } };
 };
 
 export const buildOpenCodeConfig = ({

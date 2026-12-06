@@ -407,6 +407,16 @@ describe('AGENT.disallowedTools on the OpenCode driver', () => {
   it('emits no agent block when the agent denies nothing', () => {
     expect(buildOpenCodeConfig({ ...base, disallowedTools: ' , ' }).agent).toBeUndefined();
   });
+
+  it('caps subagent nesting at 0 when the subagent tool is denied', () => {
+    expect(buildOpenCodeConfig({ ...base, disallowedTools: 'Task' }).subagent_depth).toBe(0);
+  });
+
+  it('leaves subagent nesting alone when the subagent tool stays allowed', () => {
+    const config = buildOpenCodeConfig({ ...base, maxTurns: 60, disallowedTools: 'webfetch' });
+
+    expect(config).not.toHaveProperty('subagent_depth');
+  });
 });
 
 describe('sensor fire_on planes', () => {
