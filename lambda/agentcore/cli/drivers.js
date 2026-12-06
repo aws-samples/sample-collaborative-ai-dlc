@@ -83,11 +83,12 @@ const claudeModelPins = (env) => {
 };
 
 // AGENT.disallowedTools (release catalogs only) as Claude's `--disallowedTools`
-// list. Upstream authors it as a comma-separated string (`Task`) or a YAML list.
+// list. Upstream authors it as a comma-separated string (`Task`) or a YAML list;
+// `authoredToolNames` reads both, for this driver and the OpenCode config.
 // Claude Code renamed its subagent tool from `Task` to `Agent` in 2.1.63; the
 // old name is translated so the rule does not depend on an alias.
 const CLAUDE_TOOL_RENAMES = Object.freeze({ Task: 'Agent' });
-const authoredToolNames = (value) => {
+export const authoredToolNames = (value) => {
   if (Array.isArray(value)) return value.filter((name) => typeof name === 'string');
   if (typeof value === 'string') return value.split(',');
   return [];

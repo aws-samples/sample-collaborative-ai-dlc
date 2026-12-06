@@ -342,7 +342,7 @@ const AIDLC_CAPABILITIES = Object.freeze([
     values: null,
     defaultWhenAbsent: null,
     capabilityPresentIf: null,
-    note: 'Passed to Claude as --disallowedTools, in a release-pinned stage, where upstream dispatches the agent as a subagent: every reviewer and ensemble persona session, and the fresh, resumed and repair runs of a non-inline lead. An inline lead keeps every tool, as in upstream\u2019s conductor session. `Task` is sent as `Agent`, its current Claude Code name. Kiro, OpenCode and Codex receive no deny list and the value is inert there.',
+    note: 'Applied in a release-pinned stage where upstream dispatches the agent as a subagent: every reviewer and ensemble persona session, and the fresh, resumed and repair runs of a non-inline lead. An inline lead keeps every tool, as in upstream\u2019s conductor session. On Claude it is --disallowedTools, with `Task` sent as `Agent`, its current Claude Code name; on OpenCode it is a `deny` permission on the build agent, with `Task` sent as `task`, which a repository config that sets another `default_agent` or re-grants `task` through `mode.build` overrides. Kiro and Codex receive no deny list and the value is inert there.',
   }),
   Object.freeze({
     key: 'SCOPE:sensors',

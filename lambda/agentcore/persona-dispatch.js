@@ -269,6 +269,7 @@ export const dispatchPersona = async ({
                 scope,
                 env,
                 maxTurns,
+                disallowedTools,
               }),
             }
           : cli === 'codex'

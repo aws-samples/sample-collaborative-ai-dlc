@@ -9759,6 +9759,48 @@ describe('runStage — AGENT.disallowedTools on Claude runs', () => {
     expect(spawned[0]).toContain('--disallowedTools Agent');
   });
 
+  it('passes the lead agent deny list to the OpenCode stage config', async () => {
+    const materializeStage = vi.fn(async ({ stage }) => ({
+      prompt: `PROMPT ${stage.stageId}`,
+      opencodeConfigContent: '{}',
+    }));
+    const lib = libraryWith({ fromRelease: true, leadDenies: 'Task' });
+    const deps = baseDeps({
+      store: readyStore(),
+      spawnFn: okSpawn,
+      availableClis: ['opencode'],
+      materializeStage,
+      loadLibrary: async () => ({ workflow: workflow(), library: lib }),
+    });
+
+    await runStage({ ...baseArgs, ...release }, deps);
+
+    expect(materializeStage.mock.calls[0][0].disallowedTools).toBe('Task');
+  });
+
+  it('passes the deny list to the OpenCode config of a resumed lead', async () => {
+    const materializeOpenCodeConfig = vi.fn(async () => '{}');
+    const lib = libraryWith({ fromRelease: true, leadDenies: 'Task' });
+    const store = readyStore({
+      humanTask: { humanTaskId: 'q-1', status: 'answered', answer: { freeText: 'MVP' } },
+      stage: { cli: 'opencode', cliSessionId: 'ses_7' },
+    });
+    const deps = baseDeps({
+      store,
+      spawnFn: okSpawn,
+      availableClis: ['opencode'],
+      materializeOpenCodeConfig,
+      loadLibrary: async () => ({ workflow: workflow(), library: lib }),
+    });
+
+    await runStage({ ...baseArgs, ...release, resumeFrom: 'q-1' }, deps);
+
+    expect(materializeOpenCodeConfig.mock.calls[0][0]).toMatchObject({
+      scope: expect.objectContaining({ role: 'author' }),
+      disallowedTools: 'Task',
+    });
+  });
+
   it('keeps the tool surface of an unpinned run', async () => {
     const spawned = [];
     const lib = libraryWith({ fromRelease: false, leadDenies: 'Task', reviewerDenies: 'Task' });
