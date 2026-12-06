@@ -707,11 +707,11 @@ only offers microVMs, and the API rejects Instances drafts with
 
 Turning the flag **off again** after Instances environments have been used
 does not destroy anything that live runtimes depend on: the capacity-provider
-operator role is created unconditionally (capacity providers are retained and
-keep referencing it), and existing capacity providers, runtimes, and published
-revisions are left in place. New Instances drafts are refused, and no new
-image build of an existing Instances environment is admitted until the flag is
-re-enabled (see below).
+operator role, the instance role and profile, and the operator role's
+PassRole and KMS permissions are kept (capacity providers are retained and
+keep referencing them), and existing capacity providers, runtimes, and
+published revisions are left in place. New Instances drafts are refused, and no new image build of an existing
+Instances environment is admitted until the flag is re-enabled (see below).
 Workspace cleanup is not gated by the flag: the poller keeps its
 `DeleteCapacityProviderSession` permission, so queued releases still complete
 and intents on retained Instances runtimes can still be deleted.
@@ -722,6 +722,41 @@ be selected.
 Changing an allowlist or `instances_workspace_gib`
 produces a new capacity provider on the next runtime creation; runtimes
 created earlier keep the provider they were built with.
+
+**Instance role and volume encryption.** Capacity providers launch
+instances with an instance role and profile the deployment creates,
+`<project>-instances-instance-<env>`, under `iam_role_path` and with
+`iam_permissions_boundary_arn`, so accounts that only allow roles under a set
+path don't need AgentCore's default
+`AmazonBedrockAgentCoreCapacityProviderDefaultInstanceRole`. The role carries
+the AWS managed `BedrockAgentCoreRuntimeInstancesInstanceRolePolicy`, as the
+default role does.
+
+Workspace and root volumes are encrypted with `kms_key_arn` when it is set.
+Otherwise they follow the account's EBS encryption settings: with encryption by default
+on, EBS uses the account's default key. When that default key is customer
+managed, the deployment resolves it and grants the capacity provider operator
+role, which creates the volumes, use of it through EC2. The key's policy must
+let IAM policies in the account grant its use (the default key policy does). A
+default key in another account needs a key policy that authorizes both the
+operator role and the deployment principal.
+The deployment principal needs `ec2:GetEbsDefaultKmsKeyId` on every plan, and
+`kms:DescribeKey` on the default key when `kms_key_arn` is empty and the
+default is not `alias/aws/ebs`. It also needs the instance profile actions (`iam:CreateInstanceProfile`,
+`iam:GetInstanceProfile`, `iam:AddRoleToInstanceProfile`,
+`iam:TagInstanceProfile` and their removal counterparts) under `iam_role_path`. The lookup runs, and the role and profile
+are created, even when `enable_instances_compute` is `false`.
+
+Like any other change to the capacity provider configuration, the instance
+profile and the key produce new capacity providers on the next runtime
+creation; runtimes created earlier keep theirs. On an existing deployment with
+Instances enabled, the first update after this change does the same, and a
+deployment that already sets `kms_key_arn` starts encrypting new root and
+workspace volumes with it. Changing `kms_key_arn` or the
+account's default EBS key removes the operator role's access to the old key,
+while existing volumes keep the old key: grant the operator role access to it
+outside this deployment until no runtime uses it, or those runtimes cannot
+attach their volumes.
 
 **Build admission.** Every new image build of an existing environment —
 **Build**, **Retry**, **Rebuild** and the bulk rebuild — is checked against

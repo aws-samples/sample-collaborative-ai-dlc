@@ -148,6 +148,76 @@ describe('ensureCapacityProvider', () => {
   });
 });
 
+describe('capacity provider instance profile and volume encryption', () => {
+  const createInputFor = async () => {
+    const controlClient = {
+      send: vi
+        .fn()
+        .mockResolvedValueOnce({ capacityProviders: [] })
+        .mockResolvedValueOnce({ capacityProviderArn: 'arn:new', status: 'CREATING' }),
+    };
+    await ensureCapacityProvider({ controlClient, architecture: 'x86_64' });
+    return controlClient.send.mock.calls[1][0].input.computeConfiguration.ec2Configuration;
+  };
+
+  afterEach(() => {
+    delete process.env.MANAGED_INSTANCES_INSTANCE_PROFILE_ARN;
+    delete process.env.MANAGED_INSTANCES_VOLUME_KMS_KEY_ARN;
+  });
+
+  it('leaves both to the account defaults when unset', async () => {
+    const ec2 = await createInputFor();
+    expect(ec2.launchTemplateSource.launchParameters).not.toHaveProperty('instanceProfileArn');
+    expect(ec2.volumes[0].ebsConfiguration).not.toHaveProperty('kmsKeyId');
+    expect(ec2.volumes[0].ebsConfiguration).not.toHaveProperty('encrypted');
+    expect(ec2).not.toHaveProperty('rootVolume');
+  });
+
+  it('keeps the provider identity of deployments that set neither', () => {
+    const before = capacityProviderName('x86_64');
+    process.env.MANAGED_INSTANCES_INSTANCE_PROFILE_ARN = '';
+    process.env.MANAGED_INSTANCES_VOLUME_KMS_KEY_ARN = '';
+    expect(capacityProviderName('x86_64')).toBe(before);
+  });
+
+  it('launches with the configured instance profile', async () => {
+    process.env.MANAGED_INSTANCES_INSTANCE_PROFILE_ARN =
+      'arn:aws:iam::123456789012:instance-profile/test-instances';
+    const ec2 = await createInputFor();
+    expect(ec2.launchTemplateSource.launchParameters.instanceProfileArn).toBe(
+      'arn:aws:iam::123456789012:instance-profile/test-instances',
+    );
+  });
+
+  it('encrypts the workspace volume with the configured key', async () => {
+    process.env.MANAGED_INSTANCES_VOLUME_KMS_KEY_ARN =
+      'arn:aws:kms:us-east-1:123456789012:key/11111111-2222-3333-4444-555555555555';
+    const ec2 = await createInputFor();
+    expect(ec2.volumes[0].ebsConfiguration).toMatchObject({
+      name: 'workspace',
+      encrypted: true,
+      kmsKeyId: 'arn:aws:kms:us-east-1:123456789012:key/11111111-2222-3333-4444-555555555555',
+    });
+  });
+
+  it('encrypts the root volume with the configured key', async () => {
+    process.env.MANAGED_INSTANCES_VOLUME_KMS_KEY_ARN =
+      'arn:aws:kms:us-east-1:123456789012:key/11111111-2222-3333-4444-555555555555';
+    const ec2 = await createInputFor();
+    expect(ec2.rootVolume).toEqual({
+      encrypted: true,
+      kmsKeyId: 'arn:aws:kms:us-east-1:123456789012:key/11111111-2222-3333-4444-555555555555',
+    });
+  });
+
+  it('gives a new provider identity when either is configured', () => {
+    const before = capacityProviderName('x86_64');
+    process.env.MANAGED_INSTANCES_VOLUME_KMS_KEY_ARN =
+      'arn:aws:kms:us-east-1:123456789012:key/11111111-2222-3333-4444-555555555555';
+    expect(capacityProviderName('x86_64')).not.toBe(before);
+  });
+});
+
 describe('capacity provider instance types per architecture', () => {
   it('launches the architecture-specific allowlist', async () => {
     const sends = [];
