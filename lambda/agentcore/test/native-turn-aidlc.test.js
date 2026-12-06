@@ -33,6 +33,13 @@ let root;
 let workspace;
 let claude;
 let row;
+// The records the primary checkout holds before a turn.
+const checkoutHolds = async (files) => {
+  for (const [file, text] of Object.entries(files)) {
+    await mkdir(dirname(join(workspace, 'acme', 'app', file)), { recursive: true });
+    await writeFile(join(workspace, 'acme', 'app', file), text);
+  }
+};
 const store = {
   getExecution: vi.fn(async () => row),
   appendOutput: vi.fn(async (output) => ({ ...output, seq: 1, timestamp: 'now' })),
@@ -267,6 +274,62 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
     }
   });
 
+  it('starts new work in a repository that holds the finished workflow of earlier work', async () => {
+    // The repository tracks the pointers of AI-DLC, so the checkout names a
+    // workflow that is complete. The new one gets a directory of its own.
+    await checkoutHolds(await recordsOf('completed'));
+    const asNew = (files) =>
+      Object.fromEntries(
+        Object.entries(files).map(([file, text]) => [
+          file.replaceAll('261203-health-endpoint', '261206-readiness-endpoint'),
+          text.replaceAll('261203-health-endpoint', '261206-readiness-endpoint'),
+        ]),
+      );
+    const plan = {
+      question: 'Which plan should I run?',
+      options: [{ label: 'Express' }, { label: 'Full' }],
+      multiple: false,
+    };
+    claude = await scriptedClaude([
+      // AI-DLC asks before it makes a workflow: the records stay as they were.
+      {
+        say: 'I read the request.',
+        report: { state: 'waiting', message: "I'd run the express plan.", questions: [plan] },
+      },
+      { say: 'Intent capture is ready. Approve?', write: asNew(await recordsOf('gate')) },
+      { say: 'The workflow is complete.', write: asNew(await recordsOf('completed')) },
+    ]);
+
+    // 1. The finished workflow is not the work of this intent.
+    expect(await turn({ kind: 'start' })).toEqual({
+      ok: true,
+      methodology: 'aidlc',
+      result: 'waiting',
+      message: "I'd run the express plan.\n\n**Which plan should I run?**\n1. Express\n2. Full",
+      wait: { kind: 'question', questions: [plan] },
+    });
+    // 2. The answer makes the new workflow, which stops at its gate.
+    expect(await turn({ kind: 'answer', reply: '1' })).toEqual({
+      ok: true,
+      methodology: 'aidlc',
+      result: 'waiting',
+      message: 'Intent capture is ready. Approve?',
+      wait: { kind: 'approval', subject: 'intent-capture' },
+    });
+    // 3. The new workflow is done by its own records.
+    expect(await turn({ kind: 'answer', reply: 'Approve' })).toEqual({
+      ok: true,
+      methodology: 'aidlc',
+      result: 'done',
+      message: 'The workflow is complete.',
+    });
+    expect((await claude.runs()).map((run) => run.prompt)).toEqual([
+      '/aidlc Add a health endpoint\n\nAdd GET /health to the HTTP service in src/server.js, with a test.',
+      '1',
+      'Approve',
+    ]);
+  });
+
   it('resumes after a failed turn in a new conversation, from the records of AI-DLC', async () => {
     claude = await scriptedClaude([
       { say: 'Intent capture is ready. Approve?', write: await recordsOf('gate') },
@@ -303,10 +366,7 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
     ]);
     // The records are at a gate, and the row names a conversation the store
     // of the CLI no longer has.
-    for (const [file, text] of Object.entries(await recordsOf('gate'))) {
-      await mkdir(dirname(join(workspace, 'acme', 'app', file)), { recursive: true });
-      await writeFile(join(workspace, 'acme', 'app', file), text);
-    }
+    await checkoutHolds(await recordsOf('gate'));
     row = {
       ...row,
       nativeConversation: { cli: 'claude', sessionId: 'lost-with-its-store', usageTotals: {} },

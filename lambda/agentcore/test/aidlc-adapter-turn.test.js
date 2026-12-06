@@ -50,13 +50,15 @@ const rewrite = async (file, change) =>
   writeFile(inProject(file), change(await readFile(inProject(file), 'utf8')));
 
 // A host that records what the CLI was given and answers from `answers`, one
-// per run; it reads the workspace as the real host does.
-const hostWith = (answers = [{ message: 'what the CLI said last' }]) => {
+// per run; it reads the workspace as the real host does. `leaves` is what a
+// run does to the records of AI-DLC before it ends.
+const hostWith = (answers = [{ message: 'what the CLI said last' }], leaves = async () => {}) => {
   const runs = [];
   return {
     runs,
     cli: async (run) => {
       runs.push(run);
+      await leaves();
       return answers[runs.length - 1] ?? { message: 'what the CLI said last' };
     },
     read: (file, options) => readWorkspaceFile(workspace, file, options),
@@ -332,8 +334,13 @@ describe('how the end of a turn of AI-DLC is read', () => {
   });
 
   it('is done when the state of the workflow says it is complete and no stage is open', async () => {
-    await withRecords('completed');
-    expect(await endOf()).toEqual({ result: 'done', message: 'what the CLI said last' });
+    await withRecords('in-progress');
+    // The run finishes the workflow that was in work before it.
+    const host = hostWith(undefined, () => withRecords('completed'));
+    expect(await turnAidlc(turn({ kind: 'continue' }), host)).toEqual({
+      result: 'done',
+      message: 'what the CLI said last',
+    });
   });
 
   it('is not done because the CLI ended, whatever it said last', async () => {
@@ -747,8 +754,12 @@ describe('what a run of AI-DLC reports of its end', () => {
     ['says it waits', { state: 'waiting', message: 'Anything else?' }],
     ['says it is working', { state: 'working', message: 'Wrapping up.' }],
   ])('is done by the records of a complete workflow when the run %s', async (_name, report) => {
-    await withRecords('completed');
-    expect(await endOfRun(said(report))).toEqual({ result: 'done', message: report.message });
+    await withRecords('in-progress');
+    const host = hostWith([said(report)], () => withRecords('completed'));
+    expect(await turnAidlc(turn({ kind: 'answer', reply: 'x' }), host)).toEqual({
+      result: 'done',
+      message: report.message,
+    });
   });
 
   it('is not done while the state of the workflow says it runs, with every stage complete', async () => {
@@ -940,6 +951,139 @@ describe('what a run of AI-DLC reports of its end', () => {
 
 // Without a report that says so, a turn still waits when the records of
 // AI-DLC show a question nobody answered.
+// A repository can track the pointers of AI-DLC. A checkout of it then names
+// the workflow of earlier work, which is finished, until AI-DLC makes the next
+// one, and AI-DLC asks its first questions before it does (T64).
+describe('how a turn is read beside a workflow that was complete before its run', () => {
+  const plan = {
+    question: 'Which plan should I run?',
+    options: [{ label: 'Express' }, { label: 'Full' }],
+    multiple: false,
+  };
+  const asksThePlan = {
+    message: 'the last chat message',
+    report: { state: 'waiting', message: 'I read the request.', questions: [plan] },
+  };
+  const waitsForThePlan = {
+    result: 'waiting',
+    message: 'I read the request.\n\n**Which plan should I run?**\n1. Express\n2. Full',
+    wait: { kind: 'question', questions: [plan] },
+  };
+  const POINTER = 'aidlc/spaces/default/intents/active-intent';
+  const SECOND = 'aidlc/spaces/default/intents/261206-readiness-endpoint';
+  // A run that makes a second workflow, at the point of a fixture, and moves
+  // the pointer of AI-DLC to it.
+  const makesASecond = (name) => async () => {
+    await cp(join(records, name, RECORD), inProject(SECOND), { recursive: true });
+    await writeFile(inProject(POINTER), '261206-readiness-endpoint\n');
+  };
+
+  it('waits for the question of a first turn, and is not done by the workflow of earlier work', async () => {
+    await withRecords('completed');
+    const host = hostWith([asksThePlan]);
+    expect(await turnAidlc(turn(), host)).toEqual(waitsForThePlan);
+    // The run was the new request of the member, not a continuation.
+    expect(host.runs.map(({ input, conversation }) => [input, conversation])).toEqual([
+      ['/aidlc Add a health endpoint\n\nAdd GET /health to the HTTP service, with a test.', 'new'],
+    ]);
+  });
+
+  it.each([
+    ['an answer', { kind: 'answer', reply: 'Put it in the default space.' }],
+    ['a continuation', { kind: 'continue' }],
+  ])(
+    'waits for the next question after %s, while AI-DLC has made no workflow',
+    async (_name, over) => {
+      await withRecords('completed');
+      expect(await turnAidlc(turn(over), hostWith([asksThePlan]))).toEqual(waitsForThePlan);
+    },
+  );
+
+  it('waits for the plan question AI-DLC keeps with its session, for a run that reports nothing', async () => {
+    await withRecords('completed');
+    expect(await turnAidlc(turn(), hostWith())).toEqual({
+      result: 'waiting',
+      message: 'what the CLI said last',
+      wait: { kind: 'question' },
+    });
+  });
+
+  it.each([
+    ['says it is working', { state: 'working', message: 'I am on it.' }],
+    ['says the workflow is complete', { state: 'complete', message: 'All done.' }],
+    ['reports nothing', null],
+  ])(
+    'cannot tell what happened when the run %s and no plan question is kept',
+    async (_name, report) => {
+      await withRecords('completed');
+      await rm(inProject('aidlc/.aidlc-sessions'), { recursive: true });
+      for (const over of [{}, { kind: 'answer', reply: 'x' }, { kind: 'continue' }]) {
+        const host = hostWith([{ message: 'the last chat message', report }]);
+        expect(await turnAidlc(turn(over), host)).toEqual({
+          result: 'needs-attention',
+          message: report?.message ?? 'the last chat message',
+          found: 'the records of AI-DLC name no workflow in work, and the run asked nothing',
+        });
+      }
+    },
+  );
+
+  it('reads the workflow the run makes beside it: its gate, and its end', async () => {
+    await withRecords('completed');
+    expect(
+      await turnAidlc(turn({ kind: 'answer', reply: '1' }), hostWith([], makesASecond('gate'))),
+    ).toEqual({
+      result: 'waiting',
+      message: 'what the CLI said last',
+      wait: { kind: 'approval', subject: 'intent-capture' },
+    });
+    // A run that makes a workflow and brings it to its end in one go.
+    await rm(inProject(SECOND), { recursive: true });
+    await writeFile(inProject(POINTER), '261203-health-endpoint\n');
+    expect(await turnAidlc(turn(), hostWith([], makesASecond('completed')))).toEqual({
+      result: 'done',
+      message: 'what the CLI said last',
+    });
+  });
+
+  it('has work left when the run takes the finished workflow up again', async () => {
+    await withRecords('completed');
+    const reopens = () =>
+      rewrite(`${RECORD}/aidlc-state.md`, (text) =>
+        text.replace(/^- \*\*Status\*\*:.*$/m, '- **Status**: Running'),
+      );
+    expect(await turnAidlc(turn(), hostWith([], reopens))).toEqual({
+      result: 'continue',
+      message: 'what the CLI said last',
+    });
+  });
+
+  it('is done by a workflow that said it was complete with a stage open, once the run closes the stage', async () => {
+    await withRecords('gate');
+    await rewrite(`${RECORD}/aidlc-state.md`, (text) =>
+      text.replace(/^- \*\*Status\*\*:.*$/m, '- **Status**: Completed'),
+    );
+    // Not complete by its records before the run, so not of an earlier time.
+    const host = hostWith([], () => withRecords('completed'));
+    expect(await turnAidlc(turn({ kind: 'continue' }), host)).toEqual({
+      result: 'done',
+      message: 'what the CLI said last',
+    });
+  });
+
+  it('is done by the records on a resume: the turn that failed may have finished the workflow', async () => {
+    await withRecords('completed');
+    const host = hostWith();
+    expect(await turnAidlc(turn({ kind: 'resume' }), host)).toEqual({
+      result: 'done',
+      message: 'what the CLI said last',
+    });
+    expect(host.runs.map(({ input, conversation }) => [input, conversation])).toEqual([
+      ['/aidlc', 'new'],
+    ]);
+  });
+});
+
 describe('what the records of AI-DLC say of a question, for a run that reported none', () => {
   const endOf = async () => turnAidlc(turn({ kind: 'answer', reply: 'x' }), hostWith());
   const AUDIT = `${RECORD}/audit/abad4c67f33e-aec7b55a4205.md`;
