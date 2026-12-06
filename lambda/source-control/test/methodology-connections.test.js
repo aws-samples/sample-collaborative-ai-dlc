@@ -929,7 +929,11 @@ describe('the handler, for the connections of a methodology', () => {
           'verifiedAt',
         ]);
       }
-      const answer = JSON.stringify(result);
+      // Without the time of a check, which is of the moment of the test and
+      // can hold any two digits.
+      const answer = JSON.stringify(result, (key, value) =>
+        key === 'verifiedAt' ? undefined : value,
+      );
       for (const hidden of ['Ada Owner', 'Bo Owner', 'owner-a', 'acme-installation', ROLE, '77']) {
         expect(answer).not.toContain(hidden);
       }
