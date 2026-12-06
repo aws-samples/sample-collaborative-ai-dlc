@@ -14,6 +14,7 @@
 
 import path from 'node:path';
 import { Logger } from '@aws-lambda-powertools/logger';
+import { NATIVE_REPLY_CHARACTERS } from '../../shared/native-gate.js';
 import { isNativeExecution } from '../../shared/v2-process-keys.js';
 import { attachmentReferences } from '../attachments.js';
 import { runTurn, TURN_FAILED } from '../native-turn.js';
@@ -31,11 +32,9 @@ import { createInitWsStart } from './init-ws-start.js';
 const logger = new Logger({ persistentKeys: { component: 'agentcore', module: 'native-turn' } });
 
 // What a turn is. `answer` brings the reply of a member, the others bring
-// nothing: what the CLI is given for them is the adapter's.
+// nothing: what the CLI is given for them is the adapter's. A reply is bounded
+// by what the answer route takes for the gate it answers (shared/native-gate.js).
 export const TURN_KINDS = Object.freeze(['start', 'answer', 'continue', 'resume']);
-// A reply is shown in a form field and stored with its gate; this bounds what
-// the CLI is handed at once.
-const REPLY_CHARACTERS = 100_000;
 
 const failure = (reason, detail) => ({
   ok: false,
@@ -49,7 +48,7 @@ const requestedTurn = (turn) => {
   if (turn === null || typeof turn !== 'object' || !TURN_KINDS.includes(turn.kind)) return null;
   if (turn.kind !== 'answer') return 'reply' in turn ? null : { kind: turn.kind };
   const { reply } = turn;
-  if (typeof reply !== 'string' || reply.trim() === '' || reply.length > REPLY_CHARACTERS) {
+  if (typeof reply !== 'string' || reply.trim() === '' || reply.length > NATIVE_REPLY_CHARACTERS) {
     return null;
   }
   return { kind: 'answer', reply };

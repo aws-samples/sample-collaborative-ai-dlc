@@ -4,7 +4,8 @@
 // table that keeps its rows, with a stand-in for the look at the provider. The
 // second part goes through the handler, with the real verification for a
 // CodeCommit repository, and holds that the routes for the repositories of a
-// space leave such a connection alone.
+// space leave such a connection alone. Its last part is the action the intents
+// service calls before it starts a native intent.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const graph = { role: 'owner', repos: [], connections: 0 };
@@ -60,8 +61,13 @@ vi.mock('../../shared/git-providers.js', async (importOriginal) => {
 
 const { mockClient } = await import('aws-sdk-client-mock');
 const { DynamoDBClient } = await import('@aws-sdk/client-dynamodb');
-const { BatchWriteCommand, DynamoDBDocumentClient, TransactWriteCommand } =
-  await import('@aws-sdk/lib-dynamodb');
+const {
+  BatchWriteCommand,
+  DynamoDBDocumentClient,
+  QueryCommand,
+  TransactWriteCommand,
+  UpdateCommand,
+} = await import('@aws-sdk/lib-dynamodb');
 const { SSMClient } = await import('@aws-sdk/client-ssm');
 const { STSClient } = await import('@aws-sdk/client-sts');
 const { Logger } = await import('@aws-lambda-powertools/logger');
@@ -785,6 +791,277 @@ describe('the handler, for the connections of a methodology', () => {
       await vi.runAllTimersAsync();
       expect((await again).statusCode).toBe(204);
       expect(keys()).toEqual([CONNECTION_KEY]);
+    });
+  });
+
+  // What the intents service asks before it starts a native intent: which
+  // connections the space holds for the repositories of a captured setting.
+  describe('the stored connections of a setting', () => {
+    const PUBLIC = { repository: 'https://example.com/acme/public', ref: '' };
+    const SETTING = {
+      id: 'aidlc',
+      settings: {
+        ...FORK,
+        ref: 'v3',
+        plugins: [
+          PUBLIC,
+          { ...PLUGIN, ref: '' },
+          { ...RULES, ref: '' },
+          { provider: 'codecommit', repository: TOOLS, ref: '' },
+        ],
+      },
+    };
+    const statusEvent = (setting = SETTING, more = {}) => ({
+      action: 'methodology-status',
+      projectId: SPACE,
+      setting,
+      ...more,
+    });
+    // What the space holds: the fork with an Owner's identity, the plugin
+    // through the App, the rules with an identity that left, and nothing for
+    // the CodeCommit repository.
+    const seed = async () => {
+      await putMethodologyBindings(
+        ddb,
+        SPACE,
+        [
+          {
+            provider: 'github',
+            repo: FORK.repository,
+            authType: 'github-oauth',
+            credentialRef: 'oauth#github#owner-a',
+            connectionUserId: 'owner-a',
+            connectionDisplayName: 'Ada Owner',
+          },
+          {
+            provider: 'github',
+            repo: PLUGIN.repository,
+            authType: 'github-app',
+            credentialRef: 'github-app#77',
+            installationId: '77',
+            installationAccount: 'acme-installation',
+          },
+          {
+            provider: 'gitlab',
+            repo: RULES.repository,
+            authType: 'gitlab-oauth',
+            credentialRef: 'oauth#gitlab#owner-b',
+            connectionUserId: 'owner-b',
+            connectionDisplayName: 'Bo Owner',
+            status: 'invalid',
+            invalidReason: 'delegator_removed',
+          },
+        ],
+        { actor: 'owner-a', now: '2026-12-03T10:00:00.000Z' },
+      );
+      ddbMock.resetHistory();
+    };
+
+    it('reports each repository of a provider with the connection the space holds: valid, not valid, none', async () => {
+      await seed();
+
+      const result = await handler(statusEvent(), UNQUALIFIED);
+
+      expect(result).toStrictEqual({
+        ok: true,
+        connections: [
+          {
+            ...FORK,
+            authType: 'github-oauth',
+            status: 'active',
+            invalidReason: null,
+            verifiedAt: '2026-12-03T10:00:00.000Z',
+          },
+          {
+            ...PLUGIN,
+            authType: 'github-app',
+            status: 'active',
+            invalidReason: null,
+            verifiedAt: '2026-12-03T10:00:00.000Z',
+          },
+          {
+            ...RULES,
+            authType: 'gitlab-oauth',
+            status: 'invalid',
+            invalidReason: 'delegator_removed',
+            verifiedAt: '2026-12-03T10:00:00.000Z',
+          },
+          {
+            provider: 'codecommit',
+            repository: TOOLS,
+            authType: null,
+            status: 'unbound',
+            invalidReason: 'binding_required',
+            verifiedAt: null,
+          },
+        ],
+      });
+      // Stored state only: one consistent read, no provider, no graph, no write.
+      const reads = ddbMock.commandCalls(QueryCommand);
+      expect(reads).toHaveLength(1);
+      expect(reads[0].args[0].input.ConsistentRead).toBe(true);
+      expect(ddbMock.calls()).toHaveLength(1);
+      expect(stsCalls).toHaveLength(0);
+      expect(SSMClient.prototype.send).not.toHaveBeenCalled();
+      expect(graph.connections).toBe(0);
+      expect(logged).toEqual([]);
+    });
+
+    it('reports nothing that only an Owner sees', async () => {
+      await seed();
+      await handler(connectEvent(), ALIAS);
+
+      const result = await handler(statusEvent(), UNQUALIFIED);
+
+      expect(result.connections.map((connection) => connection.status)).toEqual([
+        'active',
+        'active',
+        'invalid',
+        'active',
+      ]);
+      for (const connection of result.connections) {
+        expect(Object.keys(connection).toSorted()).toEqual([
+          'authType',
+          'invalidReason',
+          'provider',
+          'repository',
+          'status',
+          'verifiedAt',
+        ]);
+      }
+      // Without the time of a check, which is of the moment of the test and
+      // can hold any two digits.
+      const answer = JSON.stringify(result, (key, value) =>
+        key === 'verifiedAt' ? undefined : value,
+      );
+      for (const hidden of ['Ada Owner', 'Bo Owner', 'owner-a', 'acme-installation', ROLE, '77']) {
+        expect(answer).not.toContain(hidden);
+      }
+    });
+
+    it('does not take the binding of the same repository of the space for a connection', async () => {
+      await replaceProjectBindings(ddb, SPACE, [
+        {
+          provider: 'github',
+          repo: FORK.repository,
+          authType: 'github-app',
+          credentialRef: 'github-app#77',
+          capabilities: { repositoryWrite: true },
+        },
+      ]);
+
+      const result = await handler(statusEvent({ id: 'aidlc', settings: FORK }), UNQUALIFIED);
+
+      expect(result).toEqual({
+        ok: true,
+        connections: [expect.objectContaining({ ...FORK, status: 'unbound', authType: null })],
+      });
+    });
+
+    it.each([
+      ['public URLs only', { id: 'aidlc', settings: { ...PUBLIC, plugins: [PUBLIC] } }],
+      ['the default of the methodology', { id: 'aidlc', settings: null }],
+    ])('reports no connection for a setting of %s, and reads nothing', async (_label, setting) => {
+      await seed();
+
+      expect(await handler(statusEvent(setting), UNQUALIFIED)).toStrictEqual({
+        ok: true,
+        connections: [],
+      });
+      expect(ddbMock.calls()).toHaveLength(0);
+    });
+
+    // It names no member and delegates no identity, so it needs no alias.
+    it.each([
+      ['the unqualified function', UNQUALIFIED],
+      ['no context', undefined],
+      ['a version', { invokedFunctionArn: `${FUNCTION}:7` }],
+    ])('is served through %s', async (_label, context) => {
+      await seed();
+
+      const result = await handler(statusEvent(), context);
+
+      expect(result.ok).toBe(true);
+      expect(result.connections).toHaveLength(4);
+    });
+
+    it('is not served through the alias of the projects service or of the runtime', async () => {
+      await seed();
+
+      expect(await handler(statusEvent(), ALIAS)).toEqual({
+        ok: false,
+        code: 'OPERATION_NOT_ALLOWED',
+      });
+      const runtime = await handler(statusEvent(), { invokedFunctionArn: `${FUNCTION}:runtime` });
+      expect(runtime).toMatchObject({ ok: false });
+      expect(runtime).not.toHaveProperty('connections');
+      expect(ddbMock.calls()).toHaveLength(0);
+    });
+
+    it('leaves connecting and removing refused without the alias', async () => {
+      await handler(connectEvent(), ALIAS);
+      stsCalls.length = 0;
+
+      expect((await handler(statusEvent(), UNQUALIFIED)).ok).toBe(true);
+      expect(
+        await handler(connectEvent('arn:aws:codecommit:eu-west-1:123456789012:other'), UNQUALIFIED),
+      ).toEqual({ ok: false, code: 'OPERATION_NOT_ALLOWED' });
+      expect(
+        await handler(
+          { action: 'prune-methodology', projectId: SPACE, repositories: [] },
+          UNQUALIFIED,
+        ),
+      ).toEqual({ ok: false, code: 'OPERATION_NOT_ALLOWED' });
+
+      expect(stsCalls).toHaveLength(0);
+      expect(keys()).toEqual([CONNECTION_KEY]);
+    });
+
+    it.each([
+      ['no space', statusEvent(SETTING, { projectId: undefined })],
+      ['an empty space id', statusEvent(SETTING, { projectId: '' })],
+      ['no setting', statusEvent(null)],
+      ['a setting that names no methodology', statusEvent({ settings: SETTING.settings })],
+      ['a setting of a methodology it does not know', statusEvent({ id: 'other', settings: null })],
+      [
+        'a setting that does not pass the rules',
+        statusEvent({ id: 'aidlc', settings: { repository: 'http://example.com/acme/fork' } }),
+      ],
+      [
+        'a setting with a key of a save',
+        statusEvent({ ...SETTING, connections: [{ ...FORK, authType: 'github-app' }] }),
+      ],
+    ])('answers %s with a code, and reads nothing', async (_label, event) => {
+      await seed();
+
+      expect(await handler(event, UNQUALIFIED)).toEqual({ ok: false, code: 'INVALID_REQUEST' });
+      expect(ddbMock.calls()).toHaveLength(0);
+      expect(logged).toEqual([['methodology status failed', { code: 'INVALID_REQUEST' }]]);
+    });
+
+    it('answers a read that fails with a code, and logs the code alone', async () => {
+      await seed();
+      ddbMock.on(QueryCommand).rejects(new Error(`cannot read ${FORK.repository}`));
+
+      expect(await handler(statusEvent(), UNQUALIFIED)).toEqual({
+        ok: false,
+        code: 'SOURCE_CONTROL_OPERATION_FAILED',
+      });
+      expect(logged).toEqual([
+        ['methodology status failed', { code: 'SOURCE_CONTROL_OPERATION_FAILED' }],
+      ]);
+    });
+
+    it('changes no connection', async () => {
+      await seed();
+      const before = structuredClone(table.rowsOf(SPACE));
+
+      await handler(statusEvent(), UNQUALIFIED);
+
+      expect(table.rowsOf(SPACE)).toEqual(before);
+      for (const write of [TransactWriteCommand, BatchWriteCommand, UpdateCommand]) {
+        expect(ddbMock.commandCalls(write)).toHaveLength(0);
+      }
     });
   });
 });

@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { __durableHandler } from '../index.js';
 
-// A native intent (`engine: "native"`) is not run by the stage engine. The
-// intents API refuses to start one; this covers the orchestrator's own guard
-// for an execution that arrives anyway.
+// A native intent (`engine: "native"`) is not run by the stage engine: its own
+// loop takes it (native.js; native-loop.test.js drives that loop). This covers
+// the fork in the orchestrator: which executions take which way, and that the
+// way of a platform execution starts as it always did.
 const setup = (metaOverrides = {}) => {
   const meta = {
     executionId: 'intent',
@@ -59,18 +60,19 @@ const setup = (metaOverrides = {}) => {
 };
 
 describe('a native execution that reaches the orchestrator', () => {
-  it.each(['CREATED', 'DRAFT', 'RUNNING', 'FAILED'])(
-    'fails closed for a %s execution without loading a stage plan',
+  it.each(['DRAFT', 'RUNNING', 'WAITING', 'FAILED'])(
+    'writes nothing for a %s execution that Start did not hand over',
     async (status) => {
       const world = setup({ status });
 
       await expect(world.run()).resolves.toEqual({
         ok: false,
-        reason: 'native_engine_unsupported',
+        reason: 'native_execution_not_started',
       });
 
       // The read of the execution is the only durable step: the run is never
-      // claimed, the workspace is never initialized and no plan is resolved.
+      // claimed, the workspace is never prepared and no plan is resolved. A
+      // stray invocation cannot turn a draft into a failed intent.
       expect(world.steps).toEqual(['load-meta']);
       expect(world.deps.loadPlan).not.toHaveBeenCalled();
       expect(world.deps.invokeRuntime).not.toHaveBeenCalled();
@@ -83,16 +85,39 @@ describe('a native execution that reaches the orchestrator', () => {
     },
   );
 
-  it('fails closed on a rewind relaunch as well', async () => {
+  it.each([
+    ['a start', {}],
+    // A native intent has no stage to start at: the field is not read.
+    ['a start that names a stage', { startAtStageId: 'requirements-analysis' }],
+  ])('runs %s on its own loop and never on the stage engine', async (_name, event) => {
     const world = setup();
-
-    await expect(world.run({ startAtStageId: 'requirements-analysis' })).resolves.toEqual({
+    world.deps.invokeRuntime.mockResolvedValue({
       ok: false,
-      reason: 'native_engine_unsupported',
+      reason: 'native_storage_unavailable',
     });
 
+    await expect(world.run(event)).resolves.toEqual({
+      ok: false,
+      reason: 'native_storage_unavailable',
+      detail: null,
+    });
+
+    // After the read of the execution every step is the native loop's: no run
+    // is claimed by the stage engine, no workspace initialized, no plan loaded.
+    expect(world.steps).toEqual([
+      'load-meta',
+      'native-claim',
+      'native-prepare-event',
+      'native-prepare-dispatch',
+      'native-fail',
+      'native-fail-event',
+    ]);
     expect(world.deps.loadPlan).not.toHaveBeenCalled();
-    expect(world.deps.store.updateExecution).not.toHaveBeenCalled();
+    expect(world.deps.store.putStage).not.toHaveBeenCalled();
+    expect(world.deps.openPr).not.toHaveBeenCalled();
+    expect(world.deps.invokeRuntime.mock.calls.map(([payload]) => payload.command)).toEqual([
+      'native-prepare-start',
+    ]);
   });
 
   it('leaves a platform execution on the stage engine', async () => {

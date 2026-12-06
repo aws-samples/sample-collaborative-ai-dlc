@@ -50,6 +50,8 @@ Use `Disclosure` (`components/ui/disclosure.tsx`) for any collapsible content. D
 
 - Show `sentence` to the user, for example "This stage uses a mode this platform version does not support yet."
 - When the orchestrator or the agent runtime gains a failure code, add its sentence to `FAILURE_SENTENCES`. An unknown code falls back to "The run stopped because of an internal error."
+- A native intent runs without stages. Pass `{ native: true }` for its failure: `NATIVE_FAILURE_SENTENCES` is then read first, so a reason it shares with a platform stage reads without a stage. A reason of preparing the workspace, of a run of the agent or of the native loop gets its sentence there. The sentences name no methodology.
+- What was recorded beside the code, for example the last lines a failing script printed, goes under "Technical details" (`NativeFailureDetails`), with its line breaks kept.
 
 ## Confirmations
 

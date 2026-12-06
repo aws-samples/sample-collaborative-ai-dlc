@@ -8,6 +8,8 @@ export interface TechnicalDetailItem {
   label: string;
   value: string | null | undefined;
   copy?: boolean;
+  /** Keep the line breaks of the value, for output that was recorded as it was printed. */
+  multiline?: boolean;
 }
 
 export interface TechnicalDetailsProps {
@@ -56,6 +58,7 @@ export function TechnicalDetails({
                   className={cn(
                     'min-w-0 flex-1 rounded bg-muted px-1.5 py-1 text-xs text-foreground',
                     Value === 'code' ? 'break-all font-mono' : 'break-words',
+                    item.multiline && 'whitespace-pre-wrap',
                     !item.value && 'text-muted-foreground',
                   )}
                 >
