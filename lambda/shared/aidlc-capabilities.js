@@ -49,6 +49,7 @@ import { STAGE_MODES } from './blocks.js';
 const RUNTIME_HANDLERS = Object.freeze(
   new Set([
     'agent.max-turns@v1',
+    'agent.disallowed-tools@v1',
     'checkpoint.summary-confirmation@v1',
     'policy.review-cap@v1',
     'policy.sensors@v1',
@@ -329,6 +330,19 @@ const AIDLC_CAPABILITIES = Object.freeze([
     defaultWhenAbsent: null,
     capabilityPresentIf: null,
     note: 'Enforced natively on OpenCode as agent.build.steps and by Claude\u2019s own cap; Kiro exposes no equivalent and the value is inert there, matching upstream.',
+  }),
+  Object.freeze({
+    key: 'AGENT:disallowedTools',
+    blockType: 'AGENT',
+    field: 'disallowedTools',
+    planKey: 'disallowedTools',
+    policy: null,
+    handling: 'approximated',
+    handler: 'agent.disallowed-tools@v1',
+    values: null,
+    defaultWhenAbsent: null,
+    capabilityPresentIf: null,
+    note: 'Passed to Claude as --disallowedTools, in a release-pinned stage, where upstream dispatches the agent as a subagent: every reviewer and ensemble persona session, and the fresh, resumed and repair runs of a non-inline lead. An inline lead keeps every tool, as in upstream\u2019s conductor session. `Task` is sent as `Agent`, its current Claude Code name. Kiro, OpenCode and Codex receive no deny list and the value is inert there.',
   }),
   Object.freeze({
     key: 'SCOPE:sensors',
