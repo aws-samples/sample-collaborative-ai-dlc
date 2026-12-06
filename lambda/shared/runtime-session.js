@@ -52,6 +52,8 @@
 //   Project probe (capabilities,           stop or     microVM: stopped right after
 //   verify-mcp, verify-connection)         release     the probe; Instances: deleted
 //                                                      (withDisposableSession)
+//   Authentication qualification probe     stop        stopped right after the probe
+//   (microVM only; Instances opens none)               (withDisposableSession)
 //
 // Rationale: a workspace is part of the intent's state for as long as the
 // intent exists — a finished run can still be rewound and a parked stage
