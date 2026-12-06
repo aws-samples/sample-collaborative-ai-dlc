@@ -33,8 +33,9 @@ const parseJsonEnv = (name, fallback) => {
   }
 };
 
-// Optional settings are added only when configured, so deployments that don't
-// set them keep the same fingerprint (and so the same providers).
+// Added only when set: Terraform leaves them empty while Instances is off, and
+// the volume key is empty without kms_key_arn (the volume then follows the
+// account's EBS encryption settings).
 const instanceProfileParameters = () =>
   process.env.MANAGED_INSTANCES_INSTANCE_PROFILE_ARN
     ? { instanceProfileArn: process.env.MANAGED_INSTANCES_INSTANCE_PROFILE_ARN }
