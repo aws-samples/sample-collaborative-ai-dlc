@@ -219,6 +219,31 @@ export const revokeYjsScope = async ({
   await purgeYjsSnapshots({ bucket, type, id, s3, clock, deadline });
 };
 
+// A successful pass means the scope is fenced: no owner holds a lease token, so
+// no new upload can start. One more pass an hour later removes uploads that were
+// already in flight. After that, dropping the sort key takes the permanent
+// tombstone out of the sparse index, so per-tick work stops growing with the
+// deletion history. cleanupPartition stays, so revokeYjsScope and the backfill
+// script still treat the tombstone as registered.
+const finishCleanupPass = ({ ddb, table, marker, now }) => {
+  const hasEarlierCleanPass = marker.lastCleanupAt !== undefined;
+  const leaveIndex = {
+    UpdateExpression: 'SET lastCleanupAt = :now REMOVE cleanupAfter',
+    ExpressionAttributeValues: { ':now': now },
+  };
+  const scheduleNextPass = {
+    UpdateExpression: 'SET cleanupAfter = :next, lastCleanupAt = :now',
+    ExpressionAttributeValues: { ':next': now + 3600_000, ':now': now },
+  };
+  return ddb.send(
+    new UpdateCommand({
+      TableName: table,
+      Key: { documentId: marker.documentId },
+      ...(hasEarlierCleanPass ? leaveIndex : scheduleNextPass),
+    }),
+  );
+};
+
 // Revisit permanent tombstones to clean uploads whose S3 response was lost or
 // which finished after the synchronous purge. The sparse due-time index bounds
 // work per invocation and prioritizes the oldest cleanup; errors remain due.
@@ -252,14 +277,7 @@ export const reconcileYjsDeletion = async ({
       if (marker.cleanupState !== 'fenced')
         await revokeYjsScope({ ddb, table, bucket, type, id, s3, clock, deadline });
       else await purgeYjsSnapshots({ bucket, type, id, s3, clock, deadline });
-      await ddb.send(
-        new UpdateCommand({
-          TableName: table,
-          Key: { documentId: marker.documentId },
-          UpdateExpression: 'SET cleanupAfter = :next, lastCleanupAt = :now',
-          ExpressionAttributeValues: { ':next': now + 3600_000, ':now': now },
-        }),
-      );
+      await finishCleanupPass({ ddb, table, marker, now });
       cleaned++;
     } catch (error) {
       if (
