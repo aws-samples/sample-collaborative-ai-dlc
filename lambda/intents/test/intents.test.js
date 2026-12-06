@@ -917,6 +917,115 @@ describe('tracker attachment import API', () => {
   );
 });
 
+describe('DELETE /projects/{id}/intents/{intentId}/attachments/{attachmentId}', () => {
+  const file = (intentId, attachmentId) => ({
+    attachmentId,
+    filename: `${attachmentId}.md`,
+    mimeType: 'text/markdown',
+    size: 4,
+    s3Key: `intent-attachments/committed/${intentId}/${attachmentId}.md`,
+    s3VersionId: `${attachmentId}-version`,
+  });
+  const remove = (sub, projectId, intentId, attachmentId, attachmentRevision) =>
+    handler({
+      httpMethod: 'DELETE',
+      path: `/projects/${projectId}/intents/${intentId}/attachments/${attachmentId}`,
+      pathParameters: { projectId, intentId },
+      queryStringParameters: { attachmentRevision: String(attachmentRevision) },
+      ...claims(sub),
+    });
+  const seedDraft = async (attachments, attachmentRevision) => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const { id } = JSON.parse((await createIntent(sub, projectId)).body);
+    const metaKey = keyOf(`EXEC#${id}`, 'META');
+    procStore.set(metaKey, {
+      ...procStore.get(metaKey),
+      attachments: attachments.map((name) => file(id, name)),
+      attachmentRevision,
+    });
+    s3Mock.on(DeleteObjectCommand).resolves({});
+    return { sub, projectId, id, metaKey };
+  };
+
+  it('works from the latest list, not from a stale replica read, when the caller names the next revision', async () => {
+    const { sub, projectId, id, metaKey } = await seedDraft(['keep', 'gone'], 5);
+    // Another collaborator already removed "gone" (revision 6). A replica
+    // that has not caught up still serves revision 5 with both files.
+    const stale = structuredClone(procStore.get(metaKey));
+    procStore.set(metaKey, {
+      ...procStore.get(metaKey),
+      attachments: [file(id, 'keep')],
+      attachmentRevision: 6,
+    });
+    ddbMock.on(GetCommand, { Key: { pk: `EXEC#${id}`, sk: 'META' } }).callsFake(async (input) => ({
+      Item: input.ConsistentRead ? structuredClone(procStore.get(metaKey)) : stale,
+    }));
+    const res = await remove(sub, projectId, id, 'keep', 6);
+    expect(res.statusCode).toBe(200);
+    // The earlier removal of "gone" is not undone.
+    expect(JSON.parse(res.body).attachments).toEqual([]);
+    expect(procStore.get(metaKey).attachments).toEqual([]);
+    expect(procStore.get(metaKey).attachmentRevision).toBe(7);
+  });
+
+  it('409s when another removal lands between the read and the write', async () => {
+    const { sub, projectId, id, metaKey } = await seedDraft(['keep', 'gone'], 5);
+    // The route's access check and then the handler read revision 5 (two
+    // consistent reads); right after the handler's read, another collaborator
+    // removes "gone" and the stored revision becomes 6, the one this caller named.
+    let consistentReads = 0;
+    ddbMock.on(GetCommand, { Key: { pk: `EXEC#${id}`, sk: 'META' } }).callsFake(async (input) => {
+      const read = structuredClone(procStore.get(metaKey));
+      if (input.ConsistentRead) consistentReads += 1;
+      if (consistentReads === 2) {
+        procStore.set(metaKey, { ...read, attachments: [file(id, 'keep')], attachmentRevision: 6 });
+      }
+      return { Item: read };
+    });
+    const res = await remove(sub, projectId, id, 'keep', 6);
+    expect(consistentReads).toBeGreaterThanOrEqual(2);
+    expect(res.statusCode).toBe(409);
+    // The other removal is not undone.
+    expect(procStore.get(metaKey).attachments.map((a) => a.attachmentId)).toEqual(['keep']);
+    expect(procStore.get(metaKey).attachmentRevision).toBe(6);
+  });
+
+  it('409s a revision that does not exist yet and leaves the list alone', async () => {
+    const { sub, projectId, id, metaKey } = await seedDraft(['keep', 'other'], 5);
+    const res = await remove(sub, projectId, id, 'keep', 6);
+    expect(res.statusCode).toBe(409);
+    expect(procStore.get(metaKey).attachments.map((a) => a.attachmentId)).toEqual([
+      'keep',
+      'other',
+    ]);
+    expect(procStore.get(metaKey).attachmentRevision).toBe(5);
+  });
+
+  it('409s a stale revision, and removes with the current one', async () => {
+    const { sub, projectId, id, metaKey } = await seedDraft(['keep', 'other'], 5);
+    expect((await remove(sub, projectId, id, 'keep', 4)).statusCode).toBe(409);
+    const res = await remove(sub, projectId, id, 'keep', 5);
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body).attachmentRevision).toBe(6);
+    expect(procStore.get(metaKey).attachments.map((a) => a.attachmentId)).toEqual(['other']);
+  });
+
+  it('removes from an intent that predates the revision counter', async () => {
+    const { sub, projectId, id, metaKey } = await seedDraft(['keep'], undefined);
+    delete procStore.get(metaKey).attachmentRevision;
+    const res = await remove(sub, projectId, id, 'keep', 0);
+    expect(res.statusCode).toBe(200);
+    expect(procStore.get(metaKey).attachments).toEqual([]);
+  });
+
+  it('rejects a missing or negative revision', async () => {
+    const { sub, projectId, id } = await seedDraft(['keep'], 0);
+    expect((await remove(sub, projectId, id, 'keep', -1)).statusCode).toBe(400);
+    expect((await remove(sub, projectId, id, 'keep', 'x')).statusCode).toBe(400);
+  });
+});
+
 describe('POST /projects/{id}/intents/{intentId}/attachments/upload', () => {
   const documentTypes = [
     ['pdf', 'application/pdf'],
@@ -18122,6 +18231,107 @@ describe('files supplied with a human answer', () => {
     expect(procStore.get(keyOf(`EXEC#${id}`, 'META')).pendingGateAttachments).toEqual([]);
     procStore.get(keyOf(`EXEC#${id}`, 'HUMAN#h1')).status = 'answered';
     expect((await remove(b)).statusCode).toBe(409);
+  });
+  const seedGateFiles = async (attachmentRevision, attachmentIds) => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const { id } = JSON.parse((await createIntent(sub, projectId)).body);
+    seedGate(id, 'h1');
+    const metaKey = keyOf(`EXEC#${id}`, 'META');
+    const gateFile = (attachmentId) => ({
+      attachmentId,
+      humanTaskId: 'h1',
+      uploadedBy: sub,
+      s3Key: `intent-attachments/committed/${id}/${attachmentId}.pdf`,
+      uploadedAt: new Date().toISOString(),
+    });
+    Object.assign(procStore.get(metaKey), {
+      attachmentRevision,
+      pendingGateAttachments: attachmentIds.map(gateFile),
+    });
+    const remove = (attachmentId, revision) =>
+      handler({
+        httpMethod: 'DELETE',
+        path: `/projects/${projectId}/intents/${id}/attachments/${attachmentId}`,
+        pathParameters: { projectId, intentId: id },
+        queryStringParameters: { humanTaskId: 'h1', attachmentRevision: String(revision) },
+        ...claims(sub),
+      });
+    return { id, metaKey, gateFile, remove };
+  };
+  const gateFileIds = (metaKey) =>
+    procStore.get(metaKey).pendingGateAttachments.map((file) => file.attachmentId);
+  it('409s a gate file removal when another removal lands between the read and the write', async () => {
+    const { id, metaKey, gateFile, remove } = await seedGateFiles(5, ['keep', 'gone']);
+    // The route's access check and then the handler read revision 5; right
+    // after the handler's read, another collaborator removes "gone" and the
+    // stored revision becomes 6, the one this caller named.
+    let consistentReads = 0;
+    ddbMock.on(GetCommand, { Key: { pk: `EXEC#${id}`, sk: 'META' } }).callsFake(async (input) => {
+      const read = structuredClone(procStore.get(metaKey));
+      if (input.ConsistentRead) consistentReads += 1;
+      if (consistentReads === 2) {
+        procStore.set(metaKey, {
+          ...read,
+          pendingGateAttachments: [gateFile('keep')],
+          attachmentRevision: 6,
+        });
+      }
+      return { Item: read };
+    });
+
+    const res = await remove('keep', 6);
+
+    expect(res.statusCode).toBe(409);
+    // The other removal is not undone.
+    expect(gateFileIds(metaKey)).toEqual(['keep']);
+    expect(procStore.get(metaKey).attachmentRevision).toBe(6);
+  });
+  it('removes a gate file from the latest list, not from a stale replica read', async () => {
+    const { id, metaKey, gateFile, remove } = await seedGateFiles(5, ['keep', 'gone']);
+    // Another collaborator already removed "gone" (revision 6). A replica
+    // that has not caught up still serves revision 5 with both files.
+    const stale = structuredClone(procStore.get(metaKey));
+    Object.assign(procStore.get(metaKey), {
+      attachmentRevision: 6,
+      pendingGateAttachments: [gateFile('keep')],
+    });
+    ddbMock.on(GetCommand, { Key: { pk: `EXEC#${id}`, sk: 'META' } }).callsFake(async (input) => ({
+      Item: input.ConsistentRead ? structuredClone(procStore.get(metaKey)) : stale,
+    }));
+
+    const res = await remove('keep', 6);
+
+    expect(res.statusCode).toBe(200);
+    // The earlier removal of "gone" is not undone.
+    expect(procStore.get(metaKey).pendingGateAttachments).toEqual([]);
+    expect(procStore.get(metaKey).attachmentRevision).toBe(7);
+  });
+  it('conditions a gate file removal on the revision it read and on a pending gate', async () => {
+    const { id, metaKey, remove } = await seedGateFiles(5, ['keep', 'other']);
+    // The general process-store fake does not evaluate ConditionCheck items:
+    // check the conditions the write carries, then reject it as DynamoDB
+    // would when a writer lands between the read and the write.
+    ddbMock.on(TransactWriteCommand).callsFake(async (input) => {
+      const update = input.TransactItems.find((item) => item.Update).Update;
+      expect(update.ExpressionAttributeValues[':ifAttachmentRevision']).toBe(5);
+      expect(input.TransactItems).toContainEqual({
+        ConditionCheck: expect.objectContaining({
+          Key: { pk: `EXEC#${id}`, sk: 'HUMAN#h1' },
+          ConditionExpression: '#status = :pending',
+        }),
+      });
+      throw Object.assign(new Error('transaction cancelled'), {
+        name: 'TransactionCanceledException',
+        CancellationReasons: [{ Code: 'None' }, { Code: 'ConditionalCheckFailed' }],
+      });
+    });
+
+    const res = await remove('keep', 5);
+
+    expect(res.statusCode).toBe(409);
+    expect(gateFileIds(metaKey)).toEqual(['keep', 'other']);
+    expect(procStore.get(metaKey).attachmentRevision).toBe(5);
   });
   it.each(['pendingGateAttachments', 'pendingAttachmentDeletions'])(
     'cannot remove another gate’s file from %s',
