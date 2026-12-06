@@ -561,7 +561,7 @@ resource "aws_iam_instance_profile" "instances" {
   tags = var.tags
 }
 
-# Workspace volumes are encrypted with kms_key_arn when it is set, and follow
+# Workspace and root volumes are encrypted with kms_key_arn when it is set, and follow
 # the account's EBS encryption settings otherwise (the default EBS key when
 # encryption by default is on). The operator role creates the volumes, so it
 # needs access to that key when it is customer managed. The AWS managed

@@ -46,6 +46,12 @@ const volumeEncryption = () =>
     ? { encrypted: true, kmsKeyId: process.env.MANAGED_INSTANCES_VOLUME_KMS_KEY_ARN }
     : {};
 
+// The root volume takes the same key: left unset, it would follow the
+// account's default EBS key, which the operator role is not granted when
+// kms_key_arn is set.
+const rootVolumeEncryption = () =>
+  process.env.MANAGED_INSTANCES_VOLUME_KMS_KEY_ARN ? { rootVolume: volumeEncryption() } : {};
+
 // The capacity provider create input, minus name/description — and the
 // fingerprint source. Capacity providers are immutable after creation, so
 // any change to this configuration (instance allowlist, VPC, storage,
@@ -76,6 +82,7 @@ const capacityProviderSpec = (architecture) => ({
       lifecycleConfiguration: {
         maxLifetime: Number(process.env.MANAGED_INSTANCES_MAX_LIFETIME || 28800),
       },
+      ...rootVolumeEncryption(),
       volumes: [
         {
           ebsConfiguration: {

@@ -40,7 +40,7 @@ variable "api_access_log_identity" {
 }
 
 variable "kms_key_arn" {
-  description = "Optional existing customer-managed KMS key ARN for DynamoDB, a new Neptune cluster and Instances workspace volumes. Leave empty to use service-owned encryption (workspace volumes follow the account's EBS encryption settings)."
+  description = "Optional existing customer-managed KMS key ARN for DynamoDB, a new Neptune cluster and Instances root and workspace volumes. Leave empty to use service-owned encryption (Instances volumes follow the account's EBS encryption settings)."
   type        = string
   default     = ""
 

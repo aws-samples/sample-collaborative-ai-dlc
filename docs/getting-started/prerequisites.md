@@ -207,7 +207,7 @@ Take a manual cluster snapshot before changing the class, because Neptune stores
 
 The example tfvars leaves `kms_key_arn` empty. DynamoDB remains encrypted at rest with the AWS-owned key, a new Neptune cluster is encrypted with the AWS managed `aws/rds` key, and the deployment principal does not need KMS administration permissions.
 
-To use a customer-managed key for DynamoDB, a new Neptune cluster and Instances workspace volumes, supply its full key ARN in `kms_key_arn`. The key must be managed outside this Terraform stack. Its key policy must enable IAM authorization for the deployment account (or directly authorize the principals below); an explicit service-principal grant to DynamoDB alone is not sufficient.
+To use a customer-managed key for DynamoDB, a new Neptune cluster and Instances root and workspace volumes, supply its full key ARN in `kms_key_arn`. The key must be managed outside this Terraform stack. Its key policy must enable IAM authorization for the deployment account (or directly authorize the principals below); an explicit service-principal grant to DynamoDB alone is not sufficient.
 
 Neptune fixes encryption when a cluster is created, and changing it would replace the cluster. Terraform therefore leaves an existing cluster's encryption as it is, including a cluster created unencrypted before this setting existed. To encrypt such a cluster, [restore a snapshot of it to a new encrypted cluster](https://docs.aws.amazon.com/neptune/latest/userguide/encrypt.html#encrypt-limitations).
 

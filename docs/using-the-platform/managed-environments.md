@@ -732,8 +732,8 @@ path don't need AgentCore's default
 the AWS managed `BedrockAgentCoreRuntimeInstancesInstanceRolePolicy`, as the
 default role does.
 
-Workspace volumes are encrypted with `kms_key_arn` when it is set. Otherwise
-they follow the account's EBS encryption settings: with encryption by default
+Workspace and root volumes are encrypted with `kms_key_arn` when it is set.
+Otherwise they follow the account's EBS encryption settings: with encryption by default
 on, EBS uses the account's default key. When that default key is customer
 managed, the deployment resolves it and grants the capacity provider operator
 role, which creates the volumes, use of it through EC2. The key's policy must

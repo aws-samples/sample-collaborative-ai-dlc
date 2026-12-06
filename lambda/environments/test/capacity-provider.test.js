@@ -170,6 +170,7 @@ describe('capacity provider instance profile and volume encryption', () => {
     expect(ec2.launchTemplateSource.launchParameters).not.toHaveProperty('instanceProfileArn');
     expect(ec2.volumes[0].ebsConfiguration).not.toHaveProperty('kmsKeyId');
     expect(ec2.volumes[0].ebsConfiguration).not.toHaveProperty('encrypted');
+    expect(ec2).not.toHaveProperty('rootVolume');
   });
 
   it('keeps the provider identity of deployments that set neither', () => {
@@ -194,6 +195,16 @@ describe('capacity provider instance profile and volume encryption', () => {
     const ec2 = await createInputFor();
     expect(ec2.volumes[0].ebsConfiguration).toMatchObject({
       name: 'workspace',
+      encrypted: true,
+      kmsKeyId: 'arn:aws:kms:us-east-1:123456789012:key/11111111-2222-3333-4444-555555555555',
+    });
+  });
+
+  it('encrypts the root volume with the configured key', async () => {
+    process.env.MANAGED_INSTANCES_VOLUME_KMS_KEY_ARN =
+      'arn:aws:kms:us-east-1:123456789012:key/11111111-2222-3333-4444-555555555555';
+    const ec2 = await createInputFor();
+    expect(ec2.rootVolume).toEqual({
       encrypted: true,
       kmsKeyId: 'arn:aws:kms:us-east-1:123456789012:key/11111111-2222-3333-4444-555555555555',
     });

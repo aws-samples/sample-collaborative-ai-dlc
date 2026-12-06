@@ -54,7 +54,7 @@ variable "process_table_arn" {
 }
 
 variable "kms_key_arn" {
-  description = "Customer-managed KMS key ARN for DynamoDB encryption and Instances workspace volumes. Empty uses the AWS-owned DynamoDB default and the account's EBS encryption settings."
+  description = "Customer-managed KMS key ARN for DynamoDB encryption and Instances root and workspace volumes. Empty uses the AWS-owned DynamoDB default and the account's EBS encryption settings."
   type        = string
   default     = ""
 }
