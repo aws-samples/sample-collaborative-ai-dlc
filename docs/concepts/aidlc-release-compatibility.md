@@ -726,8 +726,8 @@ stage fails with a rewind-eligible reason.
   `record-learning` command, registered by the HTTP dispatcher.
 - `skeleton: off` skips the walking-skeleton ceremony while retaining the
   ordinary approval gate.
-- `AGENT.maxTurns` maps to the native OpenCode turn limit; it remains inert on
-  CLIs that expose no equivalent.
+- `AGENT.maxTurns` maps to Claude's `--max-turns` and to the native OpenCode
+  turn limit; it remains inert on Kiro and Codex.
 - `AGENT.disallowedTools` maps to Claude's `--disallowedTools` where upstream
   dispatches the agent as a subagent: every reviewer and ensemble persona
   session, and the fresh, resumed and repair runs of a non-inline lead. An
