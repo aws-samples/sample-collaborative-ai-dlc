@@ -112,6 +112,9 @@ jobs:
       - name: Test REST API access log identity fields
         run: terraform test -filter=tests/api-access-log.tftest.hcl
 
+      - name: Test throttling of the API routes that open a runtime session
+        run: terraform test -filter=tests/api-probe-throttling.tftest.hcl
+
       - name: Test the CORS allowlist and the local frontend origin toggle (mock providers)
         run: terraform test -filter=tests/cors-origins.tftest.hcl
 
