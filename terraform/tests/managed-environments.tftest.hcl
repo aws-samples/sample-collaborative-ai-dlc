@@ -292,7 +292,7 @@ run "instances_keep_the_aws_managed_ebs_default" {
 
   assert {
     condition     = local.instances_compute_environment.MANAGED_INSTANCES_VOLUME_KMS_KEY_ARN == ""
-    error_message = "Without kms_key_arn, workspace volumes must keep the account's EBS encryption default."
+    error_message = "Without kms_key_arn, Instances volumes must keep the account's EBS encryption default."
   }
 
   assert {
@@ -365,7 +365,7 @@ run "instances_grant_a_customer_managed_ebs_default_key" {
 
   assert {
     condition     = local.instances_compute_environment.MANAGED_INSTANCES_VOLUME_KMS_KEY_ARN == ""
-    error_message = "Without kms_key_arn, workspace volumes must keep the account's EBS encryption default."
+    error_message = "Without kms_key_arn, Instances volumes must keep the account's EBS encryption default."
   }
 
   assert {
@@ -403,7 +403,7 @@ run "instances_encrypt_workspace_volumes_with_kms_key_arn" {
 
   assert {
     condition     = local.instances_compute_environment.MANAGED_INSTANCES_VOLUME_KMS_KEY_ARN == var.kms_key_arn
-    error_message = "Workspace volumes must be encrypted with kms_key_arn."
+    error_message = "Instances volumes must be encrypted with kms_key_arn."
   }
 
   assert {

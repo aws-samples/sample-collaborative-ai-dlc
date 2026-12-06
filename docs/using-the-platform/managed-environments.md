@@ -723,7 +723,7 @@ Changing an allowlist or `instances_workspace_gib`
 produces a new capacity provider on the next runtime creation; runtimes
 created earlier keep the provider they were built with.
 
-**Instance role and workspace volume encryption.** Capacity providers launch
+**Instance role and volume encryption.** Capacity providers launch
 instances with an instance role and profile the deployment creates,
 `<project>-instances-instance-<env>`, under `iam_role_path` and with
 `iam_permissions_boundary_arn`, so accounts that only allow roles under a set
@@ -751,8 +751,8 @@ Like any other change to the capacity provider configuration, the instance
 profile and the key produce new capacity providers on the next runtime
 creation; runtimes created earlier keep theirs. On an existing deployment with
 Instances enabled, the first update after this change does the same, and a
-deployment that already sets `kms_key_arn` starts encrypting new workspace
-volumes with it. Changing `kms_key_arn` or the
+deployment that already sets `kms_key_arn` starts encrypting new root and
+workspace volumes with it. Changing `kms_key_arn` or the
 account's default EBS key removes the operator role's access to the old key,
 while existing volumes keep the old key: grant the operator role access to it
 outside this deployment until no runtime uses it, or those runtimes cannot
