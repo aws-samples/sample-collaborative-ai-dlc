@@ -14,6 +14,13 @@ const subjectOf = (user) =>
 const isAccessRequest = (item) => item.pk.startsWith('SPACE#') && item.sk.startsWith('REQUEST#');
 const subjectOfAccess = (item) =>
   item.pk.startsWith('SPACE#') ? item.userId || item.requesterId : item.pk.slice('USER#'.length);
+// The hourly schedule passes the time it was due; retries keep that time, so
+// they do not count as another hourly confirmation.
+export const requireScheduledTime = (scheduledTime) => {
+  const scheduledAt = typeof scheduledTime === 'string' ? Date.parse(scheduledTime) : NaN;
+  if (!Number.isFinite(scheduledAt)) throw new Error('A valid scheduledTime is required');
+  return scheduledAt;
+};
 const fail = (message, statusCode, code, details = {}) =>
   Object.assign(new Error(message), { statusCode, code, ...details });
 
@@ -248,8 +255,7 @@ export const createUserDeletionService = ({
 
   const cleanup = async ({ scheduledTime } = {}) => {
     if (!userPoolId) throw new Error('COGNITO_USER_POOL_ID is required');
-    const scheduledAt = typeof scheduledTime === 'string' ? Date.parse(scheduledTime) : NaN;
-    if (!Number.isFinite(scheduledAt)) throw new Error('A valid scheduledTime is required');
+    const scheduledAt = requireScheduledTime(scheduledTime);
     // Snapshot access first, then finish the directory read. A user created
     // during the directory listing is not accidentally added as a candidate.
     const access = await store.scanUserAccess(undefined, {
