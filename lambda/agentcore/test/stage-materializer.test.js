@@ -18,6 +18,7 @@ import {
   OUTPUT_CONTRACT,
   CUSTOM_MCP_AUTH_ENV_SCRUB,
   MCP_EXECUTION_ANNEX,
+  ARTIFACT_CONTENT_RULES,
   neutralizeHarnessDir,
   buildStagePrompt,
   renderUnitScope,
@@ -246,6 +247,33 @@ describe('buildStagePrompt — MCP execution annex binding', () => {
     ]) {
       expect(prompt).toContain(kw);
     }
+  });
+
+  // No prompt part carries the release's protocol files, so the annex must not
+  // send the agent to them; it carries the protocol's work-quality rules itself.
+  it('tells the agent the stage-protocol.md the stage cites is not in the session', () => {
+    expect(upstreamBody).toContain('stage-protocol.md');
+    const prompt = buildStagePrompt({ stage: stage(), stageBody: upstreamBody });
+    expect(prompt.replace(/\s+/g, ' ')).toContain('`stage-protocol.md` is not in this session');
+    expect(prompt).not.toContain('Follow them only for work quality');
+  });
+
+  it("carries the protocol's question and depth rules", () => {
+    const prompt = buildStagePrompt({ stage: stage(), stageBody: upstreamBody });
+    expect(prompt).toContain('Check the attachments and the team knowledge before you ask');
+    expect(prompt).toContain('Never re-ask what the record already answers');
+    expect(prompt).toContain('side by side');
+    expect(prompt).toContain('verifiable test per requirement');
+  });
+
+  it("carries the protocol's artifact content rules", () => {
+    const prompt = buildStagePrompt({ stage: stage(), stageBody: upstreamBody });
+    expect(prompt).toContain(ARTIFACT_CONTENT_RULES);
+    expect(ARTIFACT_CONTENT_RULES).toContain('`[assumption]`');
+    expect(ARTIFACT_CONTENT_RULES).toContain('Text fallback');
+    expect(ARTIFACT_CONTENT_RULES).toContain('box-drawing characters');
+    expect(ARTIFACT_CONTENT_RULES).toContain('`<` and `>`');
+    expect(ARTIFACT_CONTENT_RULES).toContain('```yaml');
   });
 
   it('neutralizes every {{HARNESS_DIR}} token from the rendered prompt', () => {

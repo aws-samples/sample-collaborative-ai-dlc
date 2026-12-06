@@ -278,6 +278,16 @@ exactly what a given import still holds on. A gap list stored by a build that
 read other files is re-read from the closure the next time it is listed or
 promoted.
 
+Stage bodies still cite `stage-protocol.md` for question flow and depth, and
+its content validation applies to every artifact. No prompt carries that file.
+The MCP execution annex (`lambda/agentcore/prompts/mcp-execution-annex.md`)
+tells the agent so and carries, under "Execution quality", the question and
+depth rules of its §3 and §8 that apply on the platform. The artifact content
+rules (§10, and keeping assumptions unconfirmed from §3) are in
+`lambda/agentcore/prompts/artifact-content-rules.md`, which the stage prompt and
+every persona session that writes artifacts carry; the read-only reviewer does
+not. When a new release changes those sections, update both files.
+
 `readyForCertification` is derived from the current compatibility report. It is
 not a version allowlist, and the report's Boolean is not treated as durable
 authorization by itself: the release-promotion guard stores the authored
