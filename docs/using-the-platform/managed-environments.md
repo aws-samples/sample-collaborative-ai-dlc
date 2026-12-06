@@ -684,11 +684,10 @@ only offers microVMs, and the API rejects Instances drafts with
 
 Turning the flag **off again** after Instances environments have been used
 does not destroy anything that live runtimes depend on: the capacity-provider
-operator role is created unconditionally (capacity providers are retained and
-keep referencing it), the optional instance role/profile and the operator
-role's PassRole/KMS policy are kept while their options remain set, and
-existing capacity providers, runtimes, and published revisions are left in
-place. New Instances drafts are refused, and no new image build of an existing
+operator role, the instance role and profile, and the operator role's
+PassRole and KMS permissions are kept (capacity providers are retained and
+keep referencing them), and existing capacity providers, runtimes, and
+published revisions are left in place. New Instances drafts are refused, and no new image build of an existing
 Instances environment is admitted until the flag is re-enabled (see below).
 Workspace cleanup is not gated by the flag: the poller keeps its
 `DeleteCapacityProviderSession` permission, so queued releases still complete
@@ -701,41 +700,40 @@ Changing an allowlist or `instances_workspace_gib`
 produces a new capacity provider on the next runtime creation; runtimes
 created earlier keep the provider they were built with.
 
-**Accounts with restrictive IAM or EBS key policies.** By default the
-capacity providers launch instances with AgentCore's default instance role
-(`AmazonBedrockAgentCoreCapacityProviderDefaultInstanceRole`) and create the
-workspace volumes under the account's EBS encryption default. Two optional
-settings cover accounts where either doesn't work:
+**Instance role and workspace volume encryption.** Capacity providers launch
+instances with an instance role and profile the deployment creates,
+`<project>-instances-instance-<env>`, under `iam_role_path` and with
+`iam_permissions_boundary_arn`, so accounts that only allow roles under a set
+path don't need AgentCore's default
+`AmazonBedrockAgentCoreCapacityProviderDefaultInstanceRole`. The role carries
+the AWS managed `BedrockAgentCoreRuntimeInstancesInstanceRolePolicy`, as the
+default role does.
 
-```hcl
-# Create the instance role and profile under iam_role_path, with
-# iam_permissions_boundary_arn, and launch with them. For accounts whose
-# policies deny creating roles outside a set path.
-instances_managed_instance_profile = true
+Workspace volumes are encrypted with `kms_key_arn` when it is set. Otherwise
+they follow the account's EBS encryption settings: with encryption by default
+on, EBS uses the account's default key. When that default key is customer
+managed, the deployment resolves it and grants the capacity provider operator
+role, which creates the volumes, use of it through EC2. The key's policy must
+let IAM policies in the account grant its use (the default key policy does). A
+default key in another account must be set by key ARN, not by alias, and its
+key policy must authorize both the operator role and the deployment principal.
+The deployment principal needs `ec2:GetEbsDefaultKmsKeyId` on every plan, and
+`kms:DescribeKey` on a customer managed default key when `kms_key_arn` is
+empty. It also needs the instance profile actions (`iam:CreateInstanceProfile`,
+`iam:AddRoleToInstanceProfile`, `iam:TagInstanceProfile` and their removal
+counterparts) under `iam_role_path`. The lookup runs, and the role and profile
+are created, even when `enable_instances_compute` is `false`.
 
-# Encrypt workspace volumes with this key and let the capacity provider
-# operator role use it. Needed when the account's default EBS key is customer
-# managed, because the operator role creates the volumes.
-instances_volume_kms_key_arn = "arn:aws:kms:<region>:<account-id>:key/<key-id>"
-```
-
-The instance role gets the AWS managed
-`BedrockAgentCoreRuntimeInstancesInstanceRolePolicy`, as the default role
-does. The key's policy must let IAM policies in the account grant its use (the
-default key policy does). Like any other change to the capacity provider
-configuration, setting either produces new capacity providers on the next
-runtime creation.
-
-Keep `instances_managed_instance_profile` set after Instances runtimes have
-used it. Clearing it deletes the instance profile that retained capacity
-providers still reference, so those runtimes cannot launch new instances until
-the option is restored or the runtimes are rebuilt.
-
-Changing or clearing `instances_volume_kms_key_arn` removes the operator role's
-access to the old key, while existing volumes keep that key. Keep the key
-unchanged until no runtime uses it, or grant the operator role access to the
-old key outside this module; otherwise those runtimes cannot attach their
-volumes.
+Like any other change to the capacity provider configuration, the instance
+profile and the key produce new capacity providers on the next runtime
+creation; runtimes created earlier keep theirs. On an existing deployment with
+Instances enabled, the first update after this change does the same, and a
+deployment that already sets `kms_key_arn` starts encrypting new workspace
+volumes with it. Changing `kms_key_arn` or the
+account's default EBS key removes the operator role's access to the old key,
+while existing volumes keep the old key: grant the operator role access to it
+outside this deployment until no runtime uses it, or those runtimes cannot
+attach their volumes.
 
 **Build admission.** Every new image build of an existing environment —
 **Build**, **Retry**, **Rebuild** and the bulk rebuild — is checked against
