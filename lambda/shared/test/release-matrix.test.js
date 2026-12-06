@@ -585,6 +585,24 @@ describe('release coexistence matrix', () => {
     ).toEqual([]);
   });
 
+  // The 2.11.5 workshop scope splits Standard depth from Minimal testing, which
+  // is what its build-and-test stage tells the agent to consult.
+  it('resolves the 2.11.5 workshop levels onto every stage of the plan', async () => {
+    const { workflow, releaseLibrary } = await fixtureContext('v2.11.5');
+
+    const { plan, valid } = buildExecutionPlan({
+      workflow,
+      scope: 'workshop',
+      library: releaseLibrary,
+    });
+
+    expect(valid).toBe(true);
+    expect(plan.stages.length).toBeGreaterThan(0);
+    expect(new Set(plan.stages.map((stage) => JSON.stringify(stage.scopeLevels)))).toEqual(
+      new Set([JSON.stringify({ depth: 'Standard', testStrategy: 'Minimal' })]),
+    );
+  });
+
   // Skipping build-and-test used to hand its offer to whatever stage then became
   // the one after code generation: the rule read stage ORDER and never asked which
   // stage was recommending. The release declares the recommender (the stage that

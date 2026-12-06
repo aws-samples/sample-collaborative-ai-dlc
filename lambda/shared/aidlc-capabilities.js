@@ -8,6 +8,11 @@
 // DERIVED from the entries below, so they cannot drift apart: a release can never
 // import cleanly and then plan with a value the runtime does not model.
 //
+// SCOPE `depth` and `testStrategy` are deliberately not entries: they only shape
+// the prompt (v2-execution-plan.js `scopeLevelsFor`), every release scope
+// authors them, and a fidelity row cannot say they reach the prompt only when
+// another field resolves a policy (never on the 2.3.3 baseline).
+//
 // Entry shape:
 //   key                 `<BLOCK_TYPE>:<authored field>` — the registry identity.
 //   blockType/field     the authored frontmatter location.
