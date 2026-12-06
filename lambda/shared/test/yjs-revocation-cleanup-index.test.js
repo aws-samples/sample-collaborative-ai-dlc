@@ -5,6 +5,7 @@ import { DynamoDBDocumentClient, GetCommand, PutCommand } from '@aws-sdk/lib-dyn
 import { reconcileYjsDeletion, revokeYjsScope } from '../yjs-revocation.js';
 
 const id = 'b6326738-6b97-4819-829a-565ee8903e38';
+const otherId = '0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0';
 const documentId = `scope#intent:${id}`;
 const deletedAt = 1_800_000_000_000;
 const hour = 3600_000;
@@ -69,6 +70,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   await client?.send(new DeleteTableCommand({ TableName: table }));
   client?.destroy();
 });
@@ -150,6 +152,71 @@ describe('Yjs deletion cleanup index', () => {
     const tombstone = await readTombstone();
     expect(tombstone).toMatchObject({ deletedAt, cleanupPartition: 'DELETED' });
     expect(tombstone).not.toHaveProperty('cleanupAfter');
+  });
+
+  it('warns when a pass reads a full page of due tombstones', async () => {
+    await putFencedTombstone();
+    await putFencedTombstone({ documentId: `scope#project:${otherId}` });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const now = deletedAt + 60_000;
+
+    await reconcileYjsDeletion({
+      ddb,
+      table,
+      bucket: 'snapshots',
+      s3: emptyBucket(),
+      now,
+      limit: 2,
+    });
+
+    expect(warn).toHaveBeenCalledWith('Yjs deletion reconciliation is at capacity:', {
+      limit: 2,
+      cleaned: 2,
+      failed: 0,
+      pending: 0,
+    });
+  });
+
+  it('warns at capacity before reporting failed passes', async () => {
+    await putFencedTombstone();
+    await putFencedTombstone({ documentId: `scope#project:${otherId}` });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const s3 = { send: vi.fn().mockRejectedValue(new Error('S3 unavailable')) };
+
+    await expect(
+      reconcileYjsDeletion({
+        ddb,
+        table,
+        bucket: 'snapshots',
+        s3,
+        now: deletedAt + 60_000,
+        limit: 2,
+      }),
+    ).rejects.toThrow('2 failed');
+
+    expect(warn).toHaveBeenCalledWith('Yjs deletion reconciliation is at capacity:', {
+      limit: 2,
+      cleaned: 0,
+      failed: 2,
+      pending: 0,
+    });
+  });
+
+  it('does not warn when the due tombstones fit in one pass', async () => {
+    await putFencedTombstone();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    await reconcileYjsDeletion({
+      ddb,
+      table,
+      bucket: 'snapshots',
+      s3: emptyBucket(),
+      now: deletedAt + 60_000,
+      limit: 2,
+    });
+
+    expect(warn).not.toHaveBeenCalled();
   });
 
   it('leaves a tombstone in the index when its second purge fails', async () => {
