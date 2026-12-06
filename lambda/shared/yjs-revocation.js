@@ -291,6 +291,16 @@ export const reconcileYjsDeletion = async ({
       console.error('Yjs deletion reconciliation failed:', marker.documentId, error.name);
     }
   }
+  // The scheduled invocation drops the return value, so a full page is the
+  // only operator signal that due markers are waiting behind this one.
+  const isAtCapacity = (due.Items ?? []).length >= limit;
+  if (isAtCapacity)
+    console.warn('Yjs deletion reconciliation is at capacity:', {
+      limit,
+      cleaned,
+      failed,
+      pending,
+    });
   if (failed) throw new Error(`Yjs deletion reconciliation: ${failed} failed, ${cleaned} cleaned`);
   return { cleaned, failed, ...(pending ? { pending } : {}) };
 };
