@@ -108,9 +108,10 @@ async function listRepos(ctx) {
   }
   return repos;
 }
-const getDefaultBranch = async (ctx, id) => shortRef((await json(ctx, repoApi(id))).defaultBranch);
+const getRepository = (ctx, id) => json(ctx, repoApi(id));
+const getDefaultBranch = async (ctx, id) => shortRef((await getRepository(ctx, id)).defaultBranch);
 async function getRepositoryAccess(ctx, id) {
-  const r = await json(ctx, repoApi(id));
+  const r = await getRepository(ctx, id);
   const [org] = parseAzureRepo(id);
   // Git Repositories namespace, GenericContribute (4). Evaluate the caller's
   // effective permission, including inherited grants and explicit denies.
@@ -128,6 +129,8 @@ async function getRepositoryAccess(ctx, id) {
     private: r.project.visibility !== 'public',
   };
 }
+
+export { json as azureJson, rows as azureRows, getRepository };
 const refs = (ctx, id, prefix) =>
   collection(ctx, `${repoApi(id)}/refs`, { filter: `heads/${prefix}`, $top: 1000 });
 const listBranchesWithPrefix = async (ctx, id, prefix) =>

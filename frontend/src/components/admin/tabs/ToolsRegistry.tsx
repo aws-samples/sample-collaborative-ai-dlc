@@ -5,6 +5,7 @@ import {
   ChevronDown,
   Circle,
   CircleCheck,
+  Copy,
   ExternalLink,
   Hammer,
   Info,
@@ -349,6 +350,23 @@ const formFromVersion = (tool: ManagedTool, version: ManagedToolVersion): ToolFo
   publisherChecksum: version.definition.source.expectedChecksum?.value ?? '',
   publisherChecksumAlgorithm: version.definition.source.expectedChecksum?.algorithm ?? 'sha256',
   publisherEvidenceUrl: version.definition.source.expectedChecksum?.evidenceUrl ?? '',
+});
+
+// A new tool family that starts from a version of another family, so a
+// separately managed line (for example the previous major version) can be set
+// up without reading the original's definition elsewhere. The family id is
+// cleared so the platform derives a new one from the name, and what
+// identifies the copied version (its exact version, expected version output
+// and publisher checksum) is cleared so the new version states its own; the
+// download URL is kept for the administrator to edit.
+const cloneFormFromVersion = (tool: ManagedTool, version: ManagedToolVersion): ToolForm => ({
+  ...formFromVersion(tool, version),
+  toolId: '',
+  name: `${tool.name} copy`,
+  version: '',
+  expectedVersion: '',
+  publisherChecksum: '',
+  publisherEvidenceUrl: '',
 });
 
 // Moves a form to another architecture. A preset installer script that still
@@ -1010,6 +1028,7 @@ function ToolVersionForm({
   tools,
   creatingTool,
   editing,
+  cloneOf,
   x86_64Available,
   disabled,
   onChange,
@@ -1020,6 +1039,8 @@ function ToolVersionForm({
   tools: ManagedTool[];
   creatingTool: boolean;
   editing: boolean;
+  // The distribution and version a new version was cloned from, if any.
+  cloneOf?: string | null;
   // Whether this deployment publishes an amd64 core to build x86_64 tools on.
   x86_64Available: boolean;
   disabled: boolean;
@@ -1027,7 +1048,8 @@ function ToolVersionForm({
   onCancel: () => void;
   onSubmit: () => void;
 }) {
-  const [advancedOpen, setAdvancedOpen] = useState(editing);
+  // A clone opens the advanced options so the copied definition can be read.
+  const [advancedOpen, setAdvancedOpen] = useState(editing || Boolean(cloneOf));
   const issues = validateToolForm(form, creatingTool);
   const applyPreset = (preset: VerificationPreset) => {
     const defaults = presetDefaults(preset, form.version, form.architecture);
@@ -1051,7 +1073,9 @@ function ToolVersionForm({
       <div className="flex items-center justify-between gap-3">
         <h3 className="text-sm font-semibold">
           {creatingTool
-            ? 'New tool family'
+            ? cloneOf
+              ? `New tool family from ${cloneOf}`
+              : 'New tool family'
             : editing
               ? `Edit ${form.name} ${form.version}`
               : `Add a ${form.name} distribution or version`}
@@ -1104,6 +1128,7 @@ function ToolVersionForm({
           </div>
           <Disclosure
             title="Family details (optional)"
+            defaultOpen={Boolean(cloneOf)}
             contentClassName="grid gap-3 sm:grid-cols-2"
           >
             <div className="space-y-1.5">
@@ -1309,6 +1334,7 @@ function ToolVersionForm({
             <div className="space-y-4 border-t p-4">
               <Disclosure
                 title="Publisher integrity details (optional)"
+                defaultOpen={Boolean(cloneOf)}
                 contentClassName="grid gap-3 sm:grid-cols-[140px_minmax(0,1fr)]"
               >
                 <Select
@@ -1414,6 +1440,7 @@ function ToolVersionForm({
 
               <Disclosure
                 title="Executables, dependencies, and custom verification"
+                defaultOpen={Boolean(cloneOf)}
                 contentClassName="grid gap-4 lg:grid-cols-2"
               >
                 <div className="space-y-1.5">
@@ -1650,6 +1677,7 @@ export function ToolsRegistry() {
   const [creatingTool, setCreatingTool] = useState(false);
   const [creatingVersion, setCreatingVersion] = useState(false);
   const [editingVersionId, setEditingVersionId] = useState<string | null>(null);
+  const [cloneOf, setCloneOf] = useState<string | null>(null);
   const [form, setForm] = useState<ToolForm>(emptyForm());
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
@@ -1803,6 +1831,7 @@ export function ToolsRegistry() {
       setCreatingTool(false);
       setCreatingVersion(false);
       setEditingVersionId(null);
+      setCloneOf(null);
       await load(tool.toolId, persistedVersionId ?? undefined);
     } catch (reason) {
       setError(toolErrorMessage(reason));
@@ -1914,6 +1943,7 @@ export function ToolsRegistry() {
               setCreatingTool(true);
               setCreatingVersion(false);
               setEditingVersionId(null);
+              setCloneOf(null);
               setForm(emptyForm());
               setError(null);
             }}
@@ -1986,6 +2016,7 @@ export function ToolsRegistry() {
                         setCreatingTool(false);
                         setCreatingVersion(false);
                         setEditingVersionId(null);
+                        setCloneOf(null);
                         setSelectedToolId(tool.toolId);
                       }}
                     >
@@ -2034,6 +2065,7 @@ export function ToolsRegistry() {
                   tools={tools}
                   creatingTool={creatingTool}
                   editing={Boolean(editingVersionId)}
+                  cloneOf={cloneOf}
                   x86_64Available={x86_64Available}
                   disabled={Boolean(busy)}
                   onChange={(value) => {
@@ -2044,6 +2076,7 @@ export function ToolsRegistry() {
                     setCreatingTool(false);
                     setCreatingVersion(false);
                     setEditingVersionId(null);
+                    setCloneOf(null);
                   }}
                   onSubmit={() => void createAndBuild()}
                 />
@@ -2067,6 +2100,7 @@ export function ToolsRegistry() {
                       onClick={() => {
                         setCreatingVersion(true);
                         setEditingVersionId(null);
+                        setCloneOf(null);
                         setForm(emptyForm(selectedTool));
                       }}
                     >
@@ -2146,6 +2180,7 @@ export function ToolsRegistry() {
                                   // x86_64 download and checksum.
                                   setCreatingVersion(true);
                                   setEditingVersionId(null);
+                                  setCloneOf(null);
                                   setForm({
                                     ...withArchitecture(
                                       formFromVersion(selectedTool, selectedVersion),
@@ -2161,6 +2196,27 @@ export function ToolsRegistry() {
                                 Add x86_64 build
                               </Button>
                             )}
+                          {selectedVersion && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={Boolean(busy)}
+                              title="Start a new tool family from this version's definition"
+                              onClick={() => {
+                                setCreatingTool(true);
+                                setCreatingVersion(false);
+                                setEditingVersionId(null);
+                                setError(null);
+                                setCloneOf(
+                                  `${selectedTool.name} ${selectedVersion.definition.version}`,
+                                );
+                                setForm(cloneFormFromVersion(selectedTool, selectedVersion));
+                              }}
+                            >
+                              <Copy className="h-3.5 w-3.5" />
+                              Clone as new tool
+                            </Button>
+                          )}
                           {selectedVersion &&
                             ['DRAFT', 'FAILED'].includes(selectedVersion.status) && (
                               <Button

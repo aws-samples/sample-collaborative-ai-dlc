@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, renderHook } from '@testing-library/react';
+import { act, renderHook } from '@/test/query';
 import * as Y from 'yjs';
 import { discussionsService } from '../services/discussions';
+import { realtimeService } from '../services/realtime';
 import type { DiscussionMessage, DiscussionScope } from '../services/discussions';
 import { useDiscussion } from './useDiscussion';
 
@@ -21,7 +22,7 @@ vi.mock('../services/realtime', () => ({
 }));
 
 vi.mock('../services/discussions', () => ({
-  discussionsService: { postMessage: vi.fn(), assist: vi.fn() },
+  discussionsService: { postMessage: vi.fn(), assist: vi.fn(), listMessages: vi.fn() },
 }));
 
 const scope: DiscussionScope = { kind: 'intent', projectId: 'p1', intentId: 'i1' };
@@ -73,6 +74,99 @@ afterEach(() => {
 });
 
 describe('useDiscussion Quorum questions', () => {
+  it('hydrates an oversized realtime message by identity, independently of the current cursor', async () => {
+    const message = { ...persisted, content: 'Files shared', id: 'dm-large-message' };
+    vi.mocked(discussionsService.listMessages).mockResolvedValue({
+      messages: [message],
+      hasMore: false,
+    });
+    const { result } = renderDiscussion();
+    const callback = vi
+      .mocked(realtimeService.on)
+      .mock.calls.find(([type]) => type === 'discussion.message')![1];
+    await act(async () => {
+      callback({ discussionId: 'd1', messageId: message.id, refresh: true });
+    });
+    expect(discussionsService.listMessages).toHaveBeenCalledWith(scope, 'd1', {
+      messageId: message.id,
+    });
+    expect(result.current.messages).toContainEqual(message);
+  });
+  it('applies an unseen message redaction before a delayed hydration can restore its text or files', async () => {
+    const message: DiscussionMessage = {
+      ...persisted,
+      attachments: [
+        {
+          kind: 'file',
+          attachmentId: 'file-1',
+          versionId: 'version-1',
+          filename: 'private.pdf',
+          mimeType: 'application/pdf',
+          size: 4,
+        },
+      ],
+    };
+    let finishHydration!: (page: { messages: DiscussionMessage[]; hasMore: boolean }) => void;
+    vi.mocked(discussionsService.listMessages).mockReturnValue(
+      new Promise((resolve) => {
+        finishHydration = resolve;
+      }),
+    );
+    const { result } = renderDiscussion();
+    const receiveMessage = vi
+      .mocked(realtimeService.on)
+      .mock.calls.find(([type]) => type === 'discussion.message')![1];
+    const receiveRedaction = vi
+      .mocked(realtimeService.on)
+      .mock.calls.find(([type]) => type === 'discussion.message.redacted')![1];
+
+    act(() => {
+      receiveMessage({ discussionId: 'd1', messageId: message.id, refresh: true });
+      receiveRedaction({
+        discussionId: 'd1',
+        messageId: message.id,
+        content: '[redacted by Owner]',
+        redactedBy: 'Owner',
+        updatedAt: '2026-11-05T10:01:00.000Z',
+      });
+    });
+    expect(result.current.messages).toEqual([]);
+
+    await act(async () => {
+      finishHydration({ messages: [message], hasMore: false });
+    });
+    const redacted = {
+      ...message,
+      content: '[redacted by Owner]',
+      redacted: true,
+      redactedByName: 'Owner',
+      updatedAt: '2026-11-05T10:01:00.000Z',
+      attachments: [],
+    };
+    expect(result.current.messages).toEqual([redacted]);
+    expect(collaboration.doc!.getMap('messages').get(message.id)).toEqual(redacted);
+    expect(result.current.pending).toEqual([]);
+
+    act(() => receiveMessage({ discussionId: 'd1', message }));
+    expect(result.current.messages).toEqual([redacted]);
+  });
+  it('ignores redactions from another discussion while hydrating a message', () => {
+    const { result } = renderDiscussion();
+    const receiveRedaction = vi
+      .mocked(realtimeService.on)
+      .mock.calls.find(([type]) => type === 'discussion.message.redacted')![1];
+    act(() => {
+      receiveRedaction({
+        discussionId: 'd2',
+        messageId: persisted.id,
+        content: '[redacted by Owner]',
+        redactedBy: 'Owner',
+        updatedAt: '2026-11-05T10:01:00.000Z',
+      });
+      result.current.applyMessages([persisted]);
+    });
+    expect(result.current.messages).toEqual([persisted]);
+  });
   it('isolates recovered asks when switching directly between open discussions', async () => {
     const firstDoc = collaboration.doc!;
     firstDoc.getMap<DiscussionMessage>('messages').set(persisted.id, persisted);

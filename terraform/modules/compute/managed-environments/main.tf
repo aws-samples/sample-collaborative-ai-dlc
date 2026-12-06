@@ -82,6 +82,40 @@ resource "aws_s3_bucket_versioning" "build_context" {
   }
 }
 
+resource "aws_s3_bucket_logging" "build_context" {
+  bucket        = aws_s3_bucket.build_context.id
+  target_bucket = var.access_logs_bucket_name
+  target_prefix = "s3/environment-builds/"
+}
+
+# Versioning keeps every overwritten or deleted object. Expire the older
+# versions, the delete markers left without versions, and abandoned multipart
+# uploads; current objects are not affected.
+resource "aws_s3_bucket_lifecycle_configuration" "build_context" {
+  bucket = aws_s3_bucket.build_context.id
+
+  rule {
+    id     = "expire_noncurrent_versions"
+    status = "Enabled"
+
+    filter {}
+
+    noncurrent_version_expiration {
+      noncurrent_days = var.noncurrent_version_expiration_days
+    }
+
+    expiration {
+      expired_object_delete_marker = true
+    }
+
+    abort_incomplete_multipart_upload {
+      days_after_initiation = var.abort_incomplete_multipart_upload_days
+    }
+  }
+
+  depends_on = [aws_s3_bucket_versioning.build_context]
+}
+
 resource "aws_s3_bucket_public_access_block" "build_context" {
   bucket = aws_s3_bucket.build_context.id
 
@@ -416,6 +450,8 @@ module "control_lambda" {
   cloudwatch_logs_retention_in_days = var.environment == "prod" ? 30 : 7
 
   environment_variables = merge({
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     AWS_SDK_UA_APP_ID               = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME         = var.powertools_service_name
     POWERTOOLS_LOG_LEVEL            = var.powertools_log_level
@@ -825,6 +861,8 @@ module "status_lambda" {
   cloudwatch_logs_retention_in_days = var.environment == "prod" ? 30 : 7
 
   environment_variables = merge({
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     AWS_SDK_UA_APP_ID               = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME         = var.powertools_service_name
     POWERTOOLS_LOG_LEVEL            = var.powertools_log_level
@@ -1134,6 +1172,8 @@ module "tool_control_lambda" {
   cloudwatch_logs_retention_in_days = var.environment == "prod" ? 30 : 7
 
   environment_variables = {
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     AWS_SDK_UA_APP_ID             = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME       = var.powertools_service_name
     POWERTOOLS_LOG_LEVEL          = var.powertools_log_level
@@ -1282,6 +1322,8 @@ module "tool_status_lambda" {
   cloudwatch_logs_retention_in_days = var.environment == "prod" ? 30 : 7
 
   environment_variables = {
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     AWS_SDK_UA_APP_ID          = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME    = var.powertools_service_name
     POWERTOOLS_LOG_LEVEL       = var.powertools_log_level

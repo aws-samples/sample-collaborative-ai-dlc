@@ -42,6 +42,8 @@ resource "aws_api_gateway_deployment" "main" {
     aws_api_gateway_integration.member_put,
     aws_api_gateway_integration.business_roles,
     module.cors_business_roles,
+    aws_api_gateway_integration.access_requests,
+    module.cors_access_requests,
     aws_api_gateway_integration.member_delete,
     aws_api_gateway_integration.repos_get,
     aws_api_gateway_integration.repos_post,
@@ -260,6 +262,7 @@ resource "aws_api_gateway_deployment" "main" {
     module.cors_intent_discussion_messages,
     module.cors_intent_discussion_read,
     module.cors_intent_discussion_assist,
+    module.cors_discussion_attachments,
     module.cors_intent_discussions,
     module.cors_intent_discussions_search,
     module.cors_intent_gate_answer,
@@ -356,6 +359,10 @@ resource "aws_api_gateway_deployment" "main" {
       aws_api_gateway_resource.member.id,
       jsonencode({ for k, v in aws_api_gateway_method.business_roles : k => v.id }),
       jsonencode({ for k, v in aws_api_gateway_integration.business_roles : k => v.id }),
+      aws_api_gateway_resource.access_requests.id,
+      aws_api_gateway_resource.access_request.id,
+      jsonencode({ for k, v in aws_api_gateway_method.access_requests : k => v.id }),
+      jsonencode({ for k, v in aws_api_gateway_integration.access_requests : k => v.id }),
       aws_api_gateway_resource.repos.id,
       aws_api_gateway_resource.source_control.id,
       aws_api_gateway_resource.source_control_branches.id,
@@ -515,6 +522,7 @@ resource "aws_api_gateway_deployment" "main" {
       aws_api_gateway_resource.intent_discussion_message_redact.id,
       aws_api_gateway_resource.intent_discussion_read.id,
       aws_api_gateway_resource.intent_discussion_assist.id,
+      values(local.discussion_attachment_resources),
       aws_api_gateway_resource.cognito_users.id,
       aws_api_gateway_resource.trackers_root.id,
       aws_api_gateway_resource.trackers_auth_provider.id,
@@ -591,6 +599,31 @@ resource "aws_api_gateway_deployment" "main" {
   }
 }
 
+locals {
+  # The identity fields are pseudonymous: `sub` is the Cognito user ID and
+  # `clientId` is set only for access tokens. Never add email, username, or
+  # token values here.
+  access_log_identity = var.access_log_identity == null ? var.environment == "prod" : var.access_log_identity
+  api_access_log_format = merge(
+    {
+      requestId      = "$context.requestId"
+      ip             = "$context.identity.sourceIp"
+      caller         = "$context.identity.caller"
+      user           = "$context.identity.user"
+      requestTime    = "$context.requestTime"
+      httpMethod     = "$context.httpMethod"
+      resourcePath   = "$context.resourcePath"
+      status         = "$context.status"
+      protocol       = "$context.protocol"
+      responseLength = "$context.responseLength"
+    },
+    local.access_log_identity ? {
+      sub      = "$context.authorizer.claims.sub"
+      clientId = "$context.authorizer.claims.client_id"
+    } : {},
+  )
+}
+
 # CloudWatch Log Group for REST API access logs
 resource "aws_cloudwatch_log_group" "api_access_logs" {
   name              = "/aws/apigateway/${var.project_name}-rest-api-${var.environment}"
@@ -608,18 +641,7 @@ resource "aws_api_gateway_stage" "main" {
 
   access_log_settings {
     destination_arn = aws_cloudwatch_log_group.api_access_logs.arn
-    format = jsonencode({
-      requestId      = "$context.requestId"
-      ip             = "$context.identity.sourceIp"
-      caller         = "$context.identity.caller"
-      user           = "$context.identity.user"
-      requestTime    = "$context.requestTime"
-      httpMethod     = "$context.httpMethod"
-      resourcePath   = "$context.resourcePath"
-      status         = "$context.status"
-      protocol       = "$context.protocol"
-      responseLength = "$context.responseLength"
-    })
+    format          = jsonencode(local.api_access_log_format)
   }
 }
 

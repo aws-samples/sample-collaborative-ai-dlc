@@ -39,6 +39,11 @@ import {
   isRuntimeAliasInvocation,
 } from './runtime-alias.js';
 import { INVALID_PAGE_ERROR, parsePageParam } from '../shared/list-page.js';
+import { mapWithConcurrency } from '../shared/concurrency.js';
+import { parseAzureBoardsProject } from '../shared/git-providers/azure-boards-project.js';
+import { parseAzureRepo } from '../shared/git-providers/azure-devops-repo.js';
+import { isAzureBoardsOperation, operateAzureBoards } from './azure-boards.js';
+import { serveMethodologyEntry } from './methodology-connections.js';
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const ssm = new SSMClient({});
@@ -77,6 +82,7 @@ const SOURCE_CONTROL_OPERATIONS = Object.freeze({
   'issue-attachments': 'read',
   'add-issue-comment': 'write',
   'close-issue': 'write',
+  'azure-boards-project': 'read',
   'merge-branch': 'write',
   'delete-unused-branches': 'write',
 });
@@ -409,6 +415,7 @@ const executeSourceControlOperation = async ({
   operation,
   args = {},
   repos,
+  probeBoardsProject = false,
   ddbClient = ddb,
   ssmClient = ssm,
   secretsClient = secrets,
@@ -443,18 +450,18 @@ const executeSourceControlOperation = async ({
     // this project-bound path: without it a transiently-rejected GitLab token
     // (clock skew, near-expiry) invalidates the binding as provider_unauthorized.
     const adapter = getProvider(provider);
-    return await callProvider(
-      adapter,
-      operation,
-      {
-        instance: adapter.instanceFor(binding.repo),
-        token: credential.token,
-        ...(credential.refresh ? { onRefresh: credential.refresh } : {}),
-      },
-      repo,
-      args,
-    );
+    const ctx = {
+      instance: adapter.instanceFor(binding.repo),
+      token: credential.token,
+      ...(credential.refresh ? { onRefresh: credential.refresh } : {}),
+    };
+    if (provider === 'azure-devops' && isAzureBoardsOperation(operation)) {
+      return await operateAzureBoards(ctx, binding.repo, operation, args);
+    }
+    return await callProvider(adapter, operation, ctx, repo, args);
   } catch (error) {
+    // Repository searches expect other Azure projects in the same organization.
+    if (probeBoardsProject && error.code === 'BOARDS_PROJECT_MISMATCH') throw error;
     await invalidateBindingsForError(ddbClient, binding, error).catch(() => {});
     logger.error('provider operation failed', {
       provider,
@@ -465,6 +472,61 @@ const executeSourceControlOperation = async ({
     throw error;
   }
 };
+
+const unavailableBoardsRepository = (error) =>
+  ['SOURCE_CONTROL_NOT_READY', 'BOARDS_REPOSITORY_UNAVAILABLE', 'BOARDS_PROJECT_MISMATCH'].includes(
+    error.code,
+  ) || [401, 403].includes(error.status);
+
+async function operateForProject(event, repos) {
+  if (event.provider !== 'azure-devops' || event.repo) {
+    return executeSourceControlOperation({ ...event, repos });
+  }
+  const repositories = repos.filter(({ provider }) => provider === 'azure-devops');
+
+  if (event.operation === 'list-azure-boards-projects') {
+    const projects = await mapWithConcurrency(repositories, 4, async ({ repo }) => {
+      try {
+        return await executeSourceControlOperation({
+          ...event,
+          repos,
+          repo,
+          operation: 'azure-boards-project',
+        });
+      } catch (error) {
+        if (unavailableBoardsRepository(error) || error.code === 'BOARDS_DISABLED') return null;
+        throw error;
+      }
+    });
+    return [...new Map(projects.filter(Boolean).map((project) => [project.key, project])).values()];
+  }
+
+  if (!isAzureBoardsOperation(event.operation)) {
+    return executeSourceControlOperation({ ...event, repos });
+  }
+  const [organization] = parseAzureBoardsProject(event.args?.projectKey);
+  let accessError;
+  for (const { repo } of repositories) {
+    if (parseAzureRepo(repo)[0].toLowerCase() !== organization) continue;
+    try {
+      return await executeSourceControlOperation({
+        ...event,
+        repos,
+        repo,
+        probeBoardsProject: true,
+      });
+    } catch (error) {
+      if (!unavailableBoardsRepository(error)) throw error;
+      if (error.code === 'BOARDS_ACCESS_DENIED') accessError = error;
+    }
+  }
+  throw (
+    accessError ??
+    Object.assign(new Error('No attached repository can access this Boards project'), {
+      code: 'BOARDS_PROJECT_MISMATCH',
+    })
+  );
+}
 
 const apiOperation = (path) => {
   if (path.endsWith('/source-control/branches')) return 'branches';
@@ -495,6 +557,14 @@ export const handler = async (event, context) => {
       return { ok: false, code };
     }
   }
+  // The connections of a space's methodology, for the projects service when
+  // the methodology setting is saved. They have an entry of their own
+  // (methodology-connections.js), and open no graph connection.
+  const methodology = await serveMethodologyEntry(event, context, {
+    clients: { ddb, ssm, secrets, sts },
+    logger,
+  });
+  if (methodology) return methodology;
   // Internal Lambda-only API. IAM is the authentication boundary.
   if (event?.action === 'validate-project' || event?.action === 'operate') {
     let conn;
@@ -505,7 +575,7 @@ export const handler = async (event, context) => {
       if (event.action === 'validate-project') {
         return await validateProjectBindings({ projectId: event.projectId, repos });
       }
-      const result = await executeSourceControlOperation({ ...event, repos });
+      const result = await operateForProject(event, repos);
       return { ok: true, result };
     } catch (error) {
       const code = loggableErrorCode(error, 'SOURCE_CONTROL_OPERATION_FAILED');
@@ -706,4 +776,5 @@ export {
   bindingStatusForProject,
   validateProjectBindings,
   executeSourceControlOperation,
+  operateForProject,
 };

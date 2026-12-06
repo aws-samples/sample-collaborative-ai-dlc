@@ -14,6 +14,7 @@ concurrency:
 jobs:
   revisions:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       merge-base: ${{ steps.refs.outputs.merge-base }}
       coverage-needed: ${{ steps.refs.outputs.coverage-needed }}

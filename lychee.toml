@@ -34,6 +34,7 @@ exclude = [
   # Not browsable: the OIDC issuer URL and pages behind a sign-in.
   '^https://token\.actions\.githubusercontent\.com/?$',
   '^https://gitlab\.com/-/user_settings/',
+  '^https://entra\.microsoft\.com/?$',
   # Blocks automated clients with 403.
   '^https://pixabay\.com/',
 ]

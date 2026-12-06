@@ -571,6 +571,35 @@ test('release check accepts prerelease metadata but final mode requires a date',
   assert.match(final.stderr, /still has a TBD date/);
 });
 
+test('release check reports a missing changelog heading with the other errors', () => {
+  const fixture = mkdtempSync(join(tmpdir(), 'aidlc-release-check-heading-'));
+  try {
+    const version = '2.0.0';
+    mkdirSync(join(fixture, 'scripts'));
+    cpSync(join(root, 'scripts/release.mjs'), join(fixture, 'scripts/release.mjs'));
+    writeJson(join(fixture, 'package.json'), { name: 'aidlc', version, private: true });
+    writeJson(join(fixture, 'package-lock.json'), {
+      name: 'aidlc',
+      version: '1.9.0',
+      lockfileVersion: 3,
+      packages: { '': { name: 'aidlc', version: '1.9.0' } },
+    });
+    writeFileSync(join(fixture, 'CHANGELOG.md'), '# Changelog\n\n## [Unreleased]\n');
+
+    for (const flags of [[], ['--final']]) {
+      const checked = run('node', ['scripts/release.mjs', 'check', version, ...flags], {
+        cwd: fixture,
+      });
+      assert.equal(checked.status, 1, checked.stderr);
+      assert.match(checked.stderr, /ERROR: package-lock\.json root versions do not match/);
+      assert.match(checked.stderr, /ERROR: CHANGELOG\.md needs "## \[2\.0\.0\] - TBD"/);
+      assert.doesNotMatch(checked.stderr, /TypeError|invalid date|still has a TBD date/);
+    }
+  } finally {
+    rmSync(fixture, { recursive: true, force: true });
+  }
+});
+
 test('release preparation promotes preview metadata without losing changelog notes', () => {
   const fixture = mkdtempSync(join(tmpdir(), 'aidlc-release-'));
   mkdirSync(join(fixture, 'scripts'));
@@ -680,6 +709,103 @@ test('Terraform plan inspection rejects protected deletion and allows the retire
   const accepted = run('node', [inspector, retiredPlan]);
   assert.equal(accepted.status, 0, accepted.stderr);
   assert.match(accepted.stdout, /Allowed retired v1 resource removal/);
+});
+
+test('Terraform plan inspection destroys protected resources only when the operator names them', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'aidlc-plan-'));
+  const plan = join(dir, 'protected.json');
+  const pool = 'module.auth.aws_cognito_user_pool.main';
+  const table = 'module.dynamodb.aws_dynamodb_table.sessions';
+  writeJson(plan, {
+    resource_changes: [
+      { address: pool, type: 'aws_cognito_user_pool', change: { actions: ['delete', 'create'] } },
+      { address: table, type: 'aws_dynamodb_table', change: { actions: ['delete'] } },
+    ],
+  });
+  const inspect = (value, ...mode) =>
+    run('node', [inspector, plan, ...mode], { env: { AIDLC_ALLOW_DESTROY: value } });
+  const hint = `set AIDLC_ALLOW_DESTROY='${pool},${table}' for this run`;
+
+  // A general switch names no resource, so it allows none.
+  for (const value of ['', '0', '1', 'true']) {
+    const rejected = inspect(value);
+    assert.equal(rejected.status, 1, `AIDLC_ALLOW_DESTROY=${value}`);
+    assert.match(rejected.stderr, /protected persistent resources would be destroyed/);
+    assert.ok(rejected.stderr.includes(hint), rejected.stderr);
+  }
+  assert.doesNotMatch(inspect('').stderr, /not named/);
+
+  // The plan destroys one more resource than the operator named.
+  const grown = inspect(table);
+  assert.equal(grown.status, 1);
+  assert.ok(grown.stderr.includes(`${pool} (delete, create, not named in AIDLC_ALLOW_DESTROY)`));
+  assert.ok(grown.stderr.includes(`${table} (delete)\n`));
+  assert.ok(grown.stderr.includes(hint), grown.stderr);
+
+  // The printed value is accepted. A name the plan does not destroy changes nothing.
+  for (const value of [`${pool},${table}`, `${table}, ${pool},module.s3.aws_s3_bucket.artifacts`]) {
+    const allowed = inspect(value);
+    assert.equal(allowed.status, 0, allowed.stderr);
+    assert.match(allowed.stdout, /AIDLC_ALLOW_DESTROY names these protected persistent resources/);
+    assert.ok(allowed.stdout.includes(`${pool} (delete, create)\n`));
+    assert.ok(allowed.stdout.includes(`${table} (delete)\n`));
+    assert.doesNotMatch(allowed.stdout, /check passed/);
+  }
+
+  // Teardown preparation is a separate mode and stays as strict as before.
+  assert.equal(inspect(`${pool},${table}`, '--deletion-protection-only').status, 1);
+});
+
+test('the v1 installer deploy honors the destruction override like the v2 inspector', () => {
+  // deploy_v1 carries its own inline copy of the plan inspection; run that
+  // exact script so the documented AIDLC_ALLOW_DESTROY contract covers
+  // explicit v1 installs, downgrades, and reapplies too.
+  const inline = readFileSync(installer, 'utf8').match(
+    /deploy_v1\(\)[\s\S]*?node -e '([\s\S]+?)'\s+"\$plan_json"/,
+  );
+  assert.ok(inline, 'deploy_v1 inline plan inspector not found in scripts/install.sh');
+
+  const dir = mkdtempSync(join(tmpdir(), 'aidlc-v1-plan-'));
+  const plan = join(dir, 'plan.json');
+  const pool = 'module.auth.aws_cognito_user_pool.main';
+  const bucket = 'module.s3.aws_s3_bucket.artifacts';
+  writeJson(plan, {
+    resource_changes: [
+      { address: pool, type: 'aws_cognito_user_pool', change: { actions: ['delete'] } },
+      { address: bucket, type: 'aws_s3_bucket', change: { actions: ['delete'] } },
+      {
+        address: 'module.dynamodb.aws_dynamodb_table.agent_pool',
+        type: 'aws_dynamodb_table',
+        change: { actions: ['delete'] },
+      },
+    ],
+  });
+  const inspect = (value) =>
+    run('node', ['-e', inline[1], plan], { env: { AIDLC_ALLOW_DESTROY: value } });
+  const hint = `set AIDLC_ALLOW_DESTROY='${pool},${bucket}' for this run`;
+
+  for (const value of ['', '0', '1', 'true']) {
+    const rejected = inspect(value);
+    assert.equal(rejected.status, 1, `AIDLC_ALLOW_DESTROY=${value}`);
+    assert.match(rejected.stderr, /protected persistent resources would be destroyed/);
+    assert.ok(rejected.stderr.includes(hint), rejected.stderr);
+  }
+  assert.doesNotMatch(inspect('').stderr, /not named/);
+
+  // The plan destroys one more resource than the operator named.
+  const grown = inspect(pool);
+  assert.equal(grown.status, 1);
+  assert.ok(grown.stderr.includes(`${pool} (delete)\n`));
+  assert.ok(grown.stderr.includes(`${bucket} (delete, not named in AIDLC_ALLOW_DESTROY)`));
+  assert.ok(grown.stderr.includes(hint), grown.stderr);
+
+  const allowed = inspect(`${pool},${bucket}`);
+  assert.equal(allowed.status, 0, allowed.stderr);
+  assert.match(allowed.stdout, /AIDLC_ALLOW_DESTROY names these protected persistent resources/);
+  assert.ok(allowed.stdout.includes(`${pool} (delete)\n`));
+  assert.ok(allowed.stdout.includes(`${bucket} (delete)\n`));
+  // The retired-pool exemption stays independent of the override.
+  assert.doesNotMatch(allowed.stdout + grown.stderr, /agent_pool/);
 });
 
 test('Terraform plan inspection allows deleting the Gateway grant retirement table, not replacing it', () => {
@@ -2141,6 +2267,39 @@ test('installer tracks an explicitly selected branch by immutable commit', () =>
   const status = run('bash', [installer, 'status'], { env });
   assert.equal(status.status, 0, status.stderr);
   assert.match(status.stdout, /Source:\s+aidlc-v2@[0-9a-f]{12} \(non-release\)/);
+});
+
+test('installer keeps Terraform providers in a plugin cache shared by its checkouts', () => {
+  const repository = createReleaseRepository();
+  const dir = mkdtempSync(join(tmpdir(), 'aidlc-plugin-cache-'));
+  // An empty value is unset for the installer, so an exported cache is ignored.
+  const env = { ...managedEnv(dir, repository), TF_PLUGIN_CACHE_DIR: '' };
+  const installed = run('bash', [installer, 'install', '--ref', 'aidlc-v2'], { env });
+  assert.equal(installed.status, 0, installed.stderr);
+  assert.ok(
+    statSync(join(env.XDG_DATA_HOME, 'collaborative-ai-dlc/terraform-plugin-cache')).isDirectory(),
+  );
+
+  // Every command that runs Terraform exports the cache before it starts.
+  const source = readFileSync(installer, 'utf8');
+  for (const command of ['install_command', 'adopt_command', 'update_command', 'destroy_command']) {
+    const body = source.match(new RegExp(`^${command}\\(\\) \\{[\\s\\S]*?^\\}`, 'm'))?.[0];
+    assert.match(body ?? '', /^ {4}aws_environment\n {4}use_terraform_plugin_cache$/m, command);
+  }
+  const helper = source.match(/^use_terraform_plugin_cache\(\) \{[\s\S]*?^\}$/m)?.[0];
+  const exported = (extra) =>
+    run(
+      'bash',
+      ['-c', `${helper}\nuse_terraform_plugin_cache\nprintf '%s' "$TF_PLUGIN_CACHE_DIR"`],
+      {
+        env: { DATA_ROOT: join(dir, 'root'), TF_PLUGIN_CACHE_DIR: '', ...extra },
+      },
+    );
+  assert.equal(exported({}).stdout, join(dir, 'root/terraform-plugin-cache'));
+  // An operator's own cache is kept.
+  const own = join(dir, 'own-cache');
+  assert.equal(exported({ TF_PLUGIN_CACHE_DIR: own }).stdout, own);
+  assert.ok(statSync(own).isDirectory());
 });
 
 test('installer applies configuration changes on an unchanged tracked branch', () => {

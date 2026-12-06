@@ -55,7 +55,6 @@ jobs:
             const IGNORED = [
               /(^|\/)package-lock\.json$/,
               /^uv\.lock$/,
-              /^frontend\/public\/dev\/agent-output-fixtures\.json$/,
             ];
             // [label, exclusive upper bound of changed lines]
             const SIZES = [

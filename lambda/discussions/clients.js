@@ -10,6 +10,7 @@ import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { BedrockAgentCoreClient } from '@aws-sdk/client-bedrock-agentcore';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { SSMClient } from '@aws-sdk/client-ssm';
+import { S3Client } from '@aws-sdk/client-s3';
 
 export const { cardinality, order, TextP, P } = gremlin.process;
 export const __ = gremlin.process.statics;
@@ -37,6 +38,7 @@ export const { query, close } = create(
 
 export const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 export const ssm = new SSMClient();
+export const s3 = new S3Client();
 export const agentcore = new BedrockAgentCoreClient({});
 
 export const locksTable = () => process.env.LOCKS_TABLE;

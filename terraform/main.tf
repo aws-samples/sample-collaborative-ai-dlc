@@ -89,12 +89,9 @@ locals {
   dns_suffix              = data.aws_partition.current.dns_suffix
   powertools_service_name = "collaborative-aidlc"
 
-  # Use the existing application release version as the SDK application ID.
-  # Powertools appends ~43 chars to AWS_SDK_UA_APP_ID at import unless the value
-  # already contains "/PTEnv/", which would exceed the SDK's 50-char limit and
-  # log a warning on every SDK call. Remove the suffix once Powertools leaves room.
-  # See https://github.com/aws-powertools/powertools-lambda-typescript/issues/5815
-  aws_sdk_ua_app_id = "Collaborative_AI-DLC-${jsondecode(file("${path.module}/../package.json")).version}/PTEnv/"
+  # Runtime environments set POWERTOOLS_SDK_UA_APP_ID_DISABLED=true so Powertools
+  # preserves this application ID within the AWS SDK's 50-character limit.
+  aws_sdk_ua_app_id = "Collaborative_AI-DLC-${jsondecode(file("${path.module}/../package.json")).version}"
 
   # Bedrock inference may live outside the deployment region (regional API keys
   # or model access). The runtime CLIs and the model picker share this value.
@@ -117,11 +114,12 @@ locals {
   # already-loaded bundles, and leaves operators a working entry point when
   # custom DNS is misconfigured. The canonical origin is first because
   # lambda/shared/response.js falls back to the first entry for unknown origins.
+  # The Vite dev origin is listed only while cors_allow_localhost is true.
   cors_origin_list = distinct(concat(
     ["https://${local.app_domain}"],
     [for a in local.app_aliases : "https://${a}"],
     ["https://${module.frontend.cloudfront_domain_name}"],
-    ["http://localhost:5173"],
+    var.cors_allow_localhost ? ["http://localhost:5173"] : [],
   ))
   cors_allowed_origins = join(",", local.cors_origin_list)
 
@@ -368,6 +366,8 @@ module "networking" {
   enable_vpc_flow_logs              = var.enable_vpc_flow_logs
   iam_role_path                     = var.iam_role_path
   iam_permissions_boundary_arn      = var.iam_permissions_boundary_arn
+  existing_vpc_id                   = var.existing_vpc_id
+  existing_private_subnet_ids       = var.existing_private_subnet_ids
 }
 
 # Optional AWS WAF web ACLs
@@ -430,6 +430,7 @@ module "frontend" {
   yjs_alb_dns_name               = module.yjs_server.alb_dns_name
   yjs_alb_arn                    = module.yjs_server.alb_arn
   access_logs_bucket_domain_name = module.s3.access_logs_bucket_domain_name
+  access_logs_bucket_name        = module.s3.access_logs_bucket_name
   api_gateway_domain_name        = module.api.api_gateway_domain_name
   api_gateway_stage_path         = "/${var.environment}"
   websocket_domain_name          = regex("wss://([^/]+)", module.realtime.websocket_api_endpoint)[0]
@@ -501,6 +502,7 @@ resource "terraform_data" "auth_parent_dns" {
 # VPC Endpoints
 module "vpc_endpoints" {
   source = "./modules/networking/vpc-endpoints"
+  count  = var.enable_vpc_gateway_endpoints ? 1 : 0
 
   name_prefix     = "${var.project_name}-${var.environment}"
   vpc_id          = module.networking.vpc_id
@@ -511,6 +513,11 @@ module "vpc_endpoints" {
     Environment = var.environment
     Project     = var.project_name
   }
+}
+
+moved {
+  from = module.vpc_endpoints
+  to   = module.vpc_endpoints[0]
 }
 
 # S3 Data Storage
@@ -548,6 +555,7 @@ module "neptune" {
   name_prefix             = "${var.project_name}-${var.environment}"
   vpc_id                  = module.networking.vpc_id
   vpc_cidr                = module.networking.vpc_cidr_block
+  vpc_cidr_blocks         = module.networking.vpc_cidr_blocks
   private_subnet_ids      = module.networking.private_subnet_ids
   instance_class          = var.neptune_instance_class
   apply_immediately       = var.neptune_apply_immediately
@@ -693,6 +701,7 @@ module "api" {
   powertools_log_event                     = var.powertools_log_event
   cognito_user_pool_arn                    = module.auth.user_pool_arn
   waf_enabled                              = var.enable_waf
+  access_log_identity                      = var.api_access_log_identity
   web_acl_arn                              = module.waf.regional_web_acl_arn
   projects_lambda_invoke_arn               = module.lambda.projects_lambda_invoke_arn
   projects_lambda_name                     = module.lambda.projects_lambda_name
@@ -884,14 +893,19 @@ module "agentcore" {
   # With enable_engine_data, also strips the runtime role's direct data access.
   enforce_runtime_grants = var.enforce_runtime_grants
 
+  enable_native_workspace_storage = var.enable_native_workspace_storage
+
   mcp_gateway_custom_targets = var.mcp_gateway_custom_targets
   runtime_mcp_credentials    = var.runtime_mcp_credentials
 
   # VPC networking so the runtime's ENIs reach Neptune (private). Subnets are
-  # carved in this VPC in AgentCore-supported AZs; egress via the private NAT route.
+  # carved in this VPC in AgentCore-supported AZs, or taken from an existing
+  # VPC's private subnets; egress via the private NAT route.
   vpc_id                  = module.networking.vpc_id
   vpc_cidr                = module.networking.vpc_cidr_block
+  vpc_cidr_blocks         = module.networking.vpc_cidr_blocks
   private_route_table_ids = module.networking.private_route_table_ids
+  subnet_ids              = var.existing_private_subnet_ids
 
   tags = {
     Environment = var.environment
@@ -942,6 +956,7 @@ module "managed_environments" {
   instances_allowed_instance_types       = var.instances_allowed_instance_types
   instances_allowed_instance_types_arm64 = var.instances_allowed_instance_types_arm64
   instances_workspace_gib                = var.instances_workspace_gib
+  access_logs_bucket_name                = module.s3.access_logs_bucket_name
 
   tags = {
     Environment = var.environment

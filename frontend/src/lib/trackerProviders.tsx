@@ -38,6 +38,7 @@ export interface TrackerProviderMeta {
   panelTitle: string;
   // Per-issue noun in copy (e.g. "GitHub issue", "Jira issue").
   resourceLabel: string;
+  hierarchy?: 'issue-type' | 'parent';
   // Frontend route the OAuth provider redirects to after the user grants
   // consent. Used by App.tsx's <Route> and any UI that surfaces the URL.
   callbackPath: string;
@@ -82,6 +83,7 @@ export const TRACKER_PROVIDERS: Record<string, TrackerProviderMeta> = {
     tabLabel: 'Jira',
     panelTitle: 'Start a sprint from a Jira issue',
     resourceLabel: 'Jira issue',
+    hierarchy: 'issue-type',
     callbackPath: '/trackers/callback/jira-cloud',
     icon: JiraIcon,
     registration: {
@@ -117,6 +119,17 @@ export const TRACKER_PROVIDERS: Record<string, TrackerProviderMeta> = {
       scopeNote:
         'GitLab issues reuse your GitLab connection — connecting GitLab also enables issues.',
     },
+  },
+  'azure-boards': {
+    id: 'azure-boards',
+    instance: 'public',
+    displayName: 'Azure Boards',
+    tabLabel: 'Azure Boards',
+    panelTitle: 'Start an intent from an Azure Boards work item',
+    resourceLabel: 'work item',
+    hierarchy: 'parent',
+    callbackPath: '/azure-devops/callback',
+    icon: AzureReposIcon,
   },
   'azure-devops': {
     id: 'azure-devops',

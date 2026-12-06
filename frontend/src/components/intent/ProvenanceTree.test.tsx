@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@/test/query';
 import { ProvenanceTree } from './ProvenanceTree';
 import { focusWorkProduct } from './workProductsFocus';
 import type { IntentArtifact, IntentDetail, IntentGraphNode } from '@/services/intents';
@@ -10,9 +10,6 @@ vi.mock('@/components/discussion/DiscussButton', () => ({
 }));
 vi.mock('@/components/intent/IntentGraphPopover', () => ({
   IntentGraphPopover: () => <span data-testid="graph-popover" />,
-}));
-vi.mock('@/components/intent/DerivedItemCountChip', () => ({
-  DerivedItemCountChip: () => <span data-testid="derived-chip" />,
 }));
 vi.mock('@/components/intent/ArtifactHistoryDrawer', () => ({
   ArtifactHistoryDrawer: ({ artifact }: { artifact: IntentArtifact }) =>
@@ -140,11 +137,10 @@ describe('ProvenanceTree — cross-phase stage collision (CHANGE 1)', () => {
     expect(screen.getByText('Construction')).toBeInTheDocument();
     expect(screen.getByText('Inception')).toBeInTheDocument();
 
-    const phases = screen.getAllByRole('treeitem');
-    const inceptionPhase = phases.find((el) => el.id === 'provenance-phase-01');
-    const constructionPhase = phases.find((el) => el.id === 'provenance-phase-02');
-    expect(inceptionPhase).toBeDefined();
-    expect(constructionPhase).toBeDefined();
+    const inceptionPhase = document.getElementById('provenance-phase-01');
+    const constructionPhase = document.getElementById('provenance-phase-02');
+    expect(inceptionPhase).not.toBeNull();
+    expect(constructionPhase).not.toBeNull();
 
     // Each phase owns exactly its own stage node — under the pre-fix flat
     // lookup, phase 02's doc was filed into phase 01's 'design' node and
@@ -204,7 +200,21 @@ describe('ProvenanceTree — document ordering', () => {
     ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   });
 
-  it('reverses phases, stages, and documents together', () => {
+  it('reverses documents within a stage', () => {
+    renderTree({
+      detail: { artifacts } as IntentDetail,
+      stageRows: [row()],
+      documentOrder: 'newest-first',
+    });
+
+    expect(
+      screen
+        .getByText('Newer document')
+        .compareDocumentPosition(screen.getByText('Older document')),
+    ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+
+  it('reverses phases and stages together', () => {
     const reversedArtifacts = [
       doc({
         id: 'inception-first',
@@ -250,14 +260,119 @@ describe('ProvenanceTree — document ordering', () => {
     ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     expect(
       screen
-        .getByText('Requirements Analysis')
-        .compareDocumentPosition(screen.getByText('Research')),
+        .getByRole('button', { name: /^Requirements Analysis/ })
+        .compareDocumentPosition(screen.getByRole('button', { name: /^Research/ })),
     ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
-    expect(
-      screen
-        .getByText('Inception last')
-        .compareDocumentPosition(screen.getByText('Inception first')),
-    ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+});
+
+describe('ProvenanceTree — grouping and ordering edge cases', () => {
+  it.each(['oldest-first', 'newest-first'] as const)(
+    'keeps Other last and unit ties deterministic with %s ordering',
+    (documentOrder) => {
+      const artifacts = [
+        doc({ id: 'unknown', title: 'Unknown document', createdByStageInstanceId: null }),
+        doc({ id: 'b', title: 'Backend document', createdByStageInstanceId: 'si-b' }),
+        doc({ id: 'a', title: 'API document', createdByStageInstanceId: 'si-a' }),
+        doc({ id: 'common', title: 'Common document', createdByStageInstanceId: 'si-common' }),
+        doc({ id: 'lost', title: 'Missing stage document', createdByStageInstanceId: 'gone' }),
+      ];
+      renderTree({
+        documentOrder,
+        detail: {
+          artifacts: documentOrder === 'newest-first' ? artifacts.toReversed() : artifacts,
+        } as IntentDetail,
+        stageRows: [
+          row({ stageInstanceId: 'si-b', phase: '02', unitSlug: 'backend' }),
+          row({ stageInstanceId: 'si-a', phase: '02', unitSlug: 'api' }),
+          row({ stageInstanceId: 'si-common', phase: '02' }),
+          row({ stageInstanceId: null, phase: '03' }),
+        ],
+      });
+
+      const ids = screen.getAllByRole('treeitem').map((element) => element.id);
+      expect(ids.filter((id) => id.startsWith('provenance-phase-'))).toEqual([
+        'provenance-phase-02',
+        'provenance-phase-__other__',
+      ]);
+      const lanes = ['__common__', 'api', 'backend'];
+      if (documentOrder === 'newest-first') lanes.reverse();
+      expect(ids.filter((id) => id.startsWith('provenance-stage-02/'))).toEqual(
+        lanes.map((lane) => `provenance-stage-02/design/${lane}`),
+      );
+      const general = screen.getByRole('button', { name: /^General/ });
+      if (general.getAttribute('aria-expanded') !== 'true') fireEvent.click(general);
+      expect(screen.getByText('Unknown document')).toBeInTheDocument();
+      expect(screen.getByText('Missing stage document')).toBeInTheDocument();
+    },
+  );
+
+  it('keeps an unnamed workflow phase separate from unassigned documents', () => {
+    renderTree({
+      detail: {
+        artifacts: [
+          doc({ id: 'known', title: 'Known stage document' }),
+          doc({ id: 'unknown', title: 'Unassigned document', createdByStageInstanceId: null }),
+        ],
+      } as IntentDetail,
+      stageRows: [row()],
+      phaseNameOf: () => '',
+    });
+    const phaseIds = screen
+      .getAllByRole('treeitem')
+      .map((element) => element.id)
+      .filter((id) => id.startsWith('provenance-phase-'));
+    expect(phaseIds).toEqual(['provenance-phase-01', 'provenance-phase-__other__']);
+    expect(screen.getAllByRole('button', { name: /^Other/ })).toHaveLength(2);
+  });
+
+  it('keeps the same unit in different sections separate', () => {
+    renderTree({
+      detail: {
+        artifacts: [
+          doc({ id: 's1', title: 'First section', createdByStageInstanceId: 'si-1' }),
+          doc({ id: 's2', title: 'Second section', createdByStageInstanceId: 'si-2' }),
+        ],
+      } as IntentDetail,
+      stageRows: [
+        row({ stageInstanceId: 'si-1', phase: '02', unitSlug: 'api', sectionIndex: 1 }),
+        row({ stageInstanceId: 'si-2', phase: '02', unitSlug: 'api', sectionIndex: 2 }),
+      ],
+    });
+
+    for (const [section, title] of [
+      [1, 'First section'],
+      [2, 'Second section'],
+    ] as const) {
+      const stage = document.getElementById(`provenance-stage-02/design/s${section}:api`)!;
+      const button = stage.querySelector('button')!;
+      if (button.getAttribute('aria-expanded') !== 'true') fireEvent.click(button);
+      expect(stage).toHaveTextContent(title);
+      expect(stage.querySelectorAll('[id^="artifact-"]')).toHaveLength(1);
+    }
+  });
+
+  it('opens the newest stage even when its first document has no timestamp', () => {
+    renderTree({
+      detail: {
+        artifacts: [
+          doc({ id: 'undated', title: 'Undated document', createdAt: null }),
+          doc({ id: 'newest', title: 'Newest document', createdAt: '2026-02-01T00:00:00Z' }),
+          doc({ id: 'older', title: 'Older document', createdAt: '2026-01-01T00:00:00Z' }),
+          doc({ id: 'invalid', title: 'Invalid date', createdAt: 'unknown' }),
+          doc({
+            id: 'other-stage',
+            title: 'Other stage document',
+            createdByStageInstanceId: 'si-b',
+            createdAt: '2026-01-15T00:00:00Z',
+          }),
+        ],
+      } as IntentDetail,
+      stageRows: [row(), row({ stageId: 'build', stageInstanceId: 'si-b', order: 2 })],
+    });
+    expect(screen.getByText('Newest document')).toBeInTheDocument();
+    expect(screen.getByText('Undated document')).toBeInTheDocument();
+    expect(screen.queryByText('Other stage document')).not.toBeInTheDocument();
   });
 });
 
@@ -290,6 +405,34 @@ describe('ProvenanceTree — item type legend', () => {
       derivedItems: items(['Requirement']),
     });
     expect(screen.queryByText('Requirement')).not.toBeInTheDocument();
+  });
+});
+
+describe('ProvenanceTree — document rows', () => {
+  it('show no derived-item count; the chevron still opens the items', () => {
+    const items: IntentGraphNode[] = ['One', 'Two'].map((label) => ({
+      id: `item-${label}`,
+      type: 'Requirement',
+      label: `Requirement ${label}`,
+      graphLayer: 'derived',
+      artifactId: 'd1',
+    }));
+    renderTree({
+      detail: { artifacts: [doc({ id: 'd1', title: 'Doc A' })] } as IntentDetail,
+      stageRows: [row()],
+      itemsByArtifact: new Map([['d1', items]]),
+      derivedItems: items,
+    });
+
+    const docRow = document.getElementById('artifact-d1')!;
+    expect(docRow).toHaveTextContent(/^Doc A$/);
+    expect(
+      screen.queryByRole('button', { name: /derived from this document/ }),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Expand items for Doc A' }));
+    expect(screen.getByText('Requirement One')).toBeInTheDocument();
+    expect(screen.getByText('Requirement Two')).toBeInTheDocument();
   });
 });
 
@@ -326,32 +469,58 @@ describe('ProvenanceTree — focus navigation', () => {
     });
 
     const stage = document.getElementById('provenance-stage-01/design/s1:auth')!;
-    fireEvent.click(stage.querySelector('button')!);
-    expect(stage).toHaveAttribute('aria-expanded', 'false');
-    return stage;
+    const trigger = stage.querySelector('button')!;
+    fireEvent.click(trigger);
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText('Sectioned design')).not.toBeInTheDocument();
+    return trigger;
   };
 
   it('re-expands a collapsed sectioned unit stage when focusing its artifact', () => {
-    const stage = renderSectionedTree();
+    const trigger = renderSectionedTree();
 
     act(() => focusWorkProduct({ kind: 'artifact', id: artifactId }));
 
-    expect(stage).toHaveAttribute('aria-expanded', 'true');
+    expect(trigger).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getByText('Sectioned design')).toBeInTheDocument();
   });
 
   it('re-expands a collapsed sectioned unit stage when focusing its derived item', () => {
-    const stage = renderSectionedTree();
+    const trigger = renderSectionedTree();
 
     act(() => focusWorkProduct({ kind: 'item', id: item.id }));
 
-    expect(stage).toHaveAttribute('aria-expanded', 'true');
+    expect(trigger).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getByText(item.label)).toBeInTheDocument();
+  });
+
+  // The anchor of a collapsed stage is not in the document when the focus
+  // arrives, so the scroll retries. A retry that fired after the test file had
+  // ended found no `document` and failed the whole run.
+  it('stops looking for the anchor once the tree has unmounted', () => {
+    vi.useFakeTimers();
+    try {
+      const anchorId = `artifact-${artifactId}`;
+      const lookups = vi.spyOn(document, 'getElementById');
+      const lookupsOfAnchor = () => lookups.mock.calls.filter(([id]) => id === anchorId).length;
+      renderSectionedTree();
+
+      act(() => focusWorkProduct({ kind: 'artifact', id: artifactId }));
+      expect(lookupsOfAnchor()).toBe(1);
+
+      cleanup();
+      vi.advanceTimersByTime(2000);
+
+      expect(lookupsOfAnchor()).toBe(1);
+    } finally {
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    }
   });
 });
 
 describe('ProvenanceTree — artifact history', () => {
-  it('shows history on versioned documents in the redesigned work-products tree', () => {
+  it('shows history on versioned documents in the work-products tree', () => {
     const artifacts = [
       doc({ id: 'versioned', title: 'Versioned doc', versionCount: 2 }),
       doc({ id: 'current-only', title: 'Current doc', versionCount: 0 }),
@@ -395,9 +564,9 @@ describe('ProvenanceTree — unit-lane split (CHANGE 2)', () => {
       stageRows,
     });
 
-    const badges = screen.getAllByText(/^(backend|frontend)$/);
+    const badges = screen.getAllByText(/^(Backend|Frontend)$/);
     expect(badges).toHaveLength(2);
-    expect(badges.map((b) => b.textContent).toSorted()).toEqual(['backend', 'frontend']);
+    expect(badges.map((b) => b.textContent).toSorted()).toEqual(['Backend', 'Frontend']);
 
     const stageLabels = screen.getAllByText('Code Generation');
     expect(stageLabels).toHaveLength(2);
@@ -612,14 +781,181 @@ describe('ProvenanceTree — unit-lane split (CHANGE 2)', () => {
       stageRows,
     });
 
-    const treeItems = screen.getAllByRole('treeitem');
-    const backendStage = treeItems.find(
-      (el) => el.id === 'provenance-stage-02/code-generation/backend',
+    const backendStage = document.getElementById('provenance-stage-02/code-generation/backend');
+    const frontendStage = document.getElementById('provenance-stage-02/code-generation/frontend');
+    expect(backendStage).not.toBeNull();
+    expect(frontendStage).not.toBeNull();
+    // The newest document's lane is the one open by default.
+    expect(frontendStage!.textContent).toContain('Frontend Doc');
+    expect(frontendStage!.textContent).not.toContain('Backend Doc');
+    fireEvent.click(backendStage!.querySelector('button')!);
+    expect(backendStage!.textContent).toContain('Backend Doc');
+    expect(backendStage!.textContent).not.toContain('Frontend Doc');
+  });
+});
+
+describe('ProvenanceTree — a tree with levels and progressive disclosure', () => {
+  const twoStages = () => ({
+    artifacts: [
+      doc({
+        id: 'early',
+        title: 'Market research',
+        createdByStageInstanceId: 'si-research',
+        createdAt: '2026-01-01T10:00:00Z',
+      }),
+      doc({
+        id: 'early-2',
+        title: 'Competitive analysis',
+        createdByStageInstanceId: 'si-research',
+        createdAt: '2026-01-01T10:30:00Z',
+      }),
+      doc({
+        id: 'late',
+        title: 'Business logic model',
+        createdByStageInstanceId: 'si-design',
+        createdAt: '2026-01-02T10:00:00Z',
+      }),
+    ],
+    stageRows: [
+      row({ stageId: 'research', stageInstanceId: 'si-research', phase: '01', order: 1 }),
+      row({ stageId: 'functional-design', stageInstanceId: 'si-design', phase: '02', order: 2 }),
+    ],
+  });
+
+  // The old tree — a chevron per level, stages indented under their
+  // phase, documents under their stage — not phases as headings with the
+  // stages aligned on them.
+  it('renders phases and stages as nested branches with chevrons', () => {
+    const { artifacts, stageRows } = twoStages();
+    renderTree({ detail: { artifacts } as IntentDetail, stageRows });
+
+    expect(screen.getByRole('tree', { name: 'Work products' })).toBeInTheDocument();
+    const inception = screen.getByRole('button', { name: /^Inception/ });
+    expect(inception).toHaveAttribute('aria-expanded', 'true');
+    expect(inception.querySelector('.lucide-chevron-down')).not.toBeNull();
+    expect(screen.queryByRole('heading', { name: /Inception/ })).not.toBeInTheDocument();
+
+    // The stage is inside its phase's group, one level in.
+    const phase = document.getElementById('provenance-phase-01')!;
+    const stage = document.getElementById('provenance-stage-01/research/__common__')!;
+    expect(phase.querySelector('[role="group"]')).toContainElement(stage);
+    expect(stage).toHaveAttribute('role', 'treeitem');
+    expect(stage.parentElement).toHaveClass('pl-5');
+    expect(stage.querySelector('button .lucide-chevron-right')).not.toBeNull();
+  });
+
+  it('folds a phase with everything under it and says what it holds', () => {
+    const { artifacts, stageRows } = twoStages();
+    renderTree({ detail: { artifacts } as IntentDetail, stageRows });
+
+    const inception = screen.getByRole('button', { name: /^Inception/ });
+    expect(inception).not.toHaveTextContent('2 documents');
+    fireEvent.click(inception);
+    expect(inception).toHaveAttribute('aria-expanded', 'false');
+    expect(inception).toHaveTextContent('2 documents');
+    expect(screen.queryByRole('button', { name: /^Research/ })).not.toBeInTheDocument();
+    // The other phase is untouched.
+    expect(screen.getByText('Business logic model')).toBeInTheDocument();
+  });
+
+  it('opens only the stage holding the newest document; closed stages are not mounted', () => {
+    const { artifacts, stageRows } = twoStages();
+    renderTree({ detail: { artifacts } as IntentDetail, stageRows });
+
+    const open = screen.getByRole('button', { name: /^Functional Design/ });
+    expect(open).toHaveAttribute('aria-expanded', 'true');
+    // An open branch shows its documents; only a folded one says how many.
+    expect(open).not.toHaveTextContent(/document/);
+    expect(screen.getByText('Business logic model')).toBeInTheDocument();
+    const folded = screen.getByRole('button', { name: /^Research/ });
+    expect(folded).toHaveAttribute('aria-expanded', 'false');
+    expect(folded).toHaveTextContent('2 documents');
+    expect(screen.queryByText('Market research')).not.toBeInTheDocument();
+  });
+
+  it('prefers the stage that is running or waiting over the newest document', () => {
+    const { artifacts, stageRows } = twoStages();
+    renderTree({
+      detail: { artifacts } as IntentDetail,
+      stageRows: [
+        { ...stageRows[0], state: 'WAITING_FOR_HUMAN' },
+        { ...stageRows[1], state: 'SUCCEEDED' },
+      ],
+    });
+
+    expect(screen.getByRole('button', { name: /^Research/ })).toHaveAttribute(
+      'aria-expanded',
+      'true',
     );
-    const frontendStage = treeItems.find(
-      (el) => el.id === 'provenance-stage-02/code-generation/frontend',
+    expect(screen.getByRole('button', { name: /^Functional Design/ })).toHaveAttribute(
+      'aria-expanded',
+      'false',
     );
-    expect(backendStage).toBeDefined();
-    expect(frontendStage).toBeDefined();
+  });
+
+  it('shows no date beside a document or a stage', () => {
+    const { artifacts, stageRows } = twoStages();
+    const { container } = renderTree({
+      detail: { artifacts } as IntentDetail,
+      stageRows,
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /^Research/ }));
+    expect(screen.getByText('Market research')).toBeInTheDocument();
+    expect(container.querySelectorAll('time')).toHaveLength(0);
+    expect(container).not.toHaveTextContent(/\bago\b/);
+  });
+
+  it('a text filter finds documents in closed stages and opens them, hiding the rest', () => {
+    const { artifacts, stageRows } = twoStages();
+    renderTree({ detail: { artifacts } as IntentDetail, stageRows, filter: 'competitive' });
+
+    expect(screen.getByRole('button', { name: /^Research/ })).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    );
+    expect(screen.getByText('Competitive analysis')).toBeInTheDocument();
+    expect(screen.queryByText('Market research')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Functional Design/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Construction/ })).not.toBeInTheDocument();
+  });
+
+  it('a filter with no match says so instead of showing an empty tree', () => {
+    const { artifacts, stageRows } = twoStages();
+    renderTree({ detail: { artifacts } as IntentDetail, stageRows, filter: 'zzz-nothing' });
+
+    expect(screen.getByText(/No documents match/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Research/ })).not.toBeInTheDocument();
+  });
+
+  it('never uses the artifact id as a label when the title is missing', () => {
+    renderTree({
+      detail: {
+        artifacts: [doc({ id: 'f3a9c1d2-uuid', title: null, artifactType: 'requirements' })],
+      } as IntentDetail,
+      stageRows: [row()],
+    });
+
+    expect(screen.getByRole('button', { name: 'Requirements' })).toBeInTheDocument();
+    expect(screen.queryByText(/f3a9c1d2/)).not.toBeInTheDocument();
+  });
+
+  it('shows the unit as a readable name rather than its slug', () => {
+    renderTree({
+      detail: {
+        artifacts: [doc({ id: 'u', title: 'Code summary', createdByStageInstanceId: 'si-u' })],
+      } as IntentDetail,
+      stageRows: [
+        row({
+          stageId: 'code-generation',
+          stageInstanceId: 'si-u',
+          phase: '02',
+          unitSlug: 'cart-badge-template',
+        }),
+      ],
+    });
+
+    expect(screen.getByText('Cart Badge Template')).toBeInTheDocument();
+    expect(screen.queryByText('cart-badge-template')).not.toBeInTheDocument();
   });
 });

@@ -33,6 +33,12 @@ variable "powertools_log_event" {
   default     = false
 }
 
+variable "api_access_log_identity" {
+  description = "Record the caller's Cognito subject (sub, a pseudonymous personal identifier) and the access-token client_id in the REST API access log. Defaults to true when environment is \"prod\" and false otherwise."
+  type        = bool
+  default     = null
+}
+
 variable "kms_key_arn" {
   description = "Optional existing customer-managed KMS key ARN for DynamoDB, a new Neptune cluster and Instances workspace volumes. Leave empty to use service-owned encryption (workspace volumes follow the account's EBS encryption settings)."
   type        = string
@@ -111,6 +117,24 @@ variable "lambda_vpc_scope" {
   }
 }
 
+variable "existing_vpc_id" {
+  description = "ID of an existing VPC to deploy into instead of creating one (null or empty creates one). When set, the platform creates no VPC, subnets, internet or NAT gateways or route tables, and AgentCore uses existing_private_subnet_ids rather than carving its own subnets. The VPC must have an internet gateway attached, which CloudFront VPC origins require (no routes to it are needed); planning fails otherwise. Set together with existing_private_subnet_ids"
+  type        = string
+  default     = null
+}
+
+variable "existing_private_subnet_ids" {
+  description = "Private subnet IDs in existing_vpc_id, in at least two Availability Zones (both checked at plan time). Each needs an explicit route table association with internet egress (for example a NAT gateway); AgentCore uses up to two of them in its supported Availability Zones"
+  type        = list(string)
+  default     = []
+}
+
+variable "enable_vpc_gateway_endpoints" {
+  description = "Create the S3 and DynamoDB gateway VPC endpoints on the private route tables. Set to false when the VPC already has them (for example an existing_vpc_id whose owner provides them)"
+  type        = bool
+  default     = true
+}
+
 variable "vpc_block_public_access_exclusion" {
   description = "Exclude the private subnets (bidirectional) and the NAT gateway subnets (egress-only) from account-level VPC Block Public Access. Required when the account enables Block Public Access in either mode: CloudFront VPC origins cannot reach the internal Yjs ALB otherwise, and in bidirectional mode the NAT gateways lose internet egress."
   type        = bool
@@ -118,7 +142,7 @@ variable "vpc_block_public_access_exclusion" {
 }
 
 variable "enable_vpc_flow_logs" {
-  description = "Publish flow logs for all VPC traffic to a CloudWatch Logs group (7-day retention, 30 in prod). Off by default: log ingestion adds cost proportional to the traffic, and some accounts already collect flow logs centrally."
+  description = "Publish flow logs for all VPC traffic to a CloudWatch Logs group (7-day retention, 30 in prod). Off by default: log ingestion adds cost proportional to the traffic, and some accounts already collect flow logs centrally. Applies only to a VPC the platform creates: with existing_vpc_id no flow log is created, as the VPC owner may already capture its traffic."
   type        = bool
   default     = false
 }
@@ -397,6 +421,12 @@ variable "app_domain_aliases" {
   }
 }
 
+variable "cors_allow_localhost" {
+  description = "Include http://localhost:5173 in the CORS allowlist of the API function responses and the artifacts bucket so the frontend dev server (npm run dev) can call a deployed stack. Defaults to true to keep existing deployments unchanged; false is recommended in production, where nothing needs local frontend development."
+  type        = bool
+  default     = true
+}
+
 variable "acm_certificate_arn" {
   description = "ARN of an existing ACM certificate in us-east-1 covering app_domain and app_domain_aliases. Use this when certificates are managed centrally, imported, or issued from a private CA. Leave empty to have Terraform request and DNS-validate one, which requires route53_zone_id."
   type        = string
@@ -467,6 +497,12 @@ variable "auth_certificate_arn" {
     condition     = var.auth_certificate_arn == "" || can(regex("^arn:aws[a-z-]*:acm:us-east-1:[0-9]{12}:certificate/", var.auth_certificate_arn))
     error_message = "auth_certificate_arn must be an ACM certificate ARN in us-east-1 — Cognito custom domains only accept certificates from that region."
   }
+}
+
+variable "enable_native_workspace_storage" {
+  description = "Create the encrypted EFS file system for native intent workspaces and mount it on the core AgentCore runtime at /mnt/aidlc. Every session of that runtime sees the mount, and a mount that fails makes every invocation of the runtime fail. Setting it back to false deletes the file system with every workspace on it, and new sessions of that runtime fail while that apply runs"
+  type        = bool
+  default     = false
 }
 
 variable "enable_instances_compute" {

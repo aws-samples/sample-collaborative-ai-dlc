@@ -1,4 +1,4 @@
-name: Deploy Documentation
+name: Documentation
 
 on:
   push:
@@ -8,44 +8,94 @@ on:
       - 'docs/**'
       - 'zensical.toml'
       - 'pyproject.toml'
+      - 'uv.lock'
+      - 'scripts/check_docs.py'
+      - 'scripts/docs-outside-menu.toml'
+      - 'frontend/src/**'
+  pull_request:
+    paths:
+      - 'docs/**'
+      - 'zensical.toml'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - '.github/workflows/docs.yml'
+      - 'scripts/check_docs.py'
+      - 'scripts/docs-outside-menu.toml'
+      - 'scripts/test/test_check_docs.py'
+      - 'scripts/test/fixtures/docs-check/**'
+      - 'frontend/src/**'
   workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
-  group: pages
-  cancel-in-progress: false
+  group: docs-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
 
       - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
         with:
-          version: 'latest'
+          version: '0.12.17'
+          enable-cache: true
+          cache-dependency-glob: uv.lock
 
       - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
           python-version: '3.12'
 
       - name: Install dependencies
-        run: uv sync --group docs
+        run: uv sync --group docs --locked
+
+      - name: Test the documentation checks
+        run: uv run python -m unittest discover -s scripts/test -p 'test_*.py'
+
+      - name: Check that the checks reject a broken fixture
+        run: |
+          if uv run python scripts/check_docs.py --root scripts/test/fixtures/docs-check/broken --phase pre 2> fixture.err; then
+            echo "::error::check_docs.py accepted a fixture with a missing nav target, an orphan page and a retired term"
+            exit 1
+          fi
+          cat fixture.err
+          for expected in 'roadmap/index.md' 'orphan.md' 'space admin'; do
+            grep -q "$expected" fixture.err || { echo "::error::expected '$expected' in the fixture output"; exit 1; }
+          done
+
+      - name: Check navigation, orphan pages and terms
+        run: uv run python scripts/check_docs.py --phase pre
 
       - name: Build documentation
-        run: uv run zensical build
+        run: uv run zensical build --strict
+
+      - name: Check links from the app to the documentation
+        run: uv run python scripts/check_docs.py --phase post
 
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         with:
           path: site
 
   deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    # Above the 30-minute wait of deploy-pages below (#385): a job timeout
+    # cancels the deployment mid-flight and can leave the Pages queue stuck.
+    timeout-minutes: 35
     needs: build
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+      cancel-in-progress: false
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

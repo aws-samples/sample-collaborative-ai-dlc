@@ -16,6 +16,8 @@ locals {
     projects        = aws_iam_role.neptune_artifacts.id
     discussions     = aws_iam_role.discussions.id
     v2_orchestrator = aws_iam_role.v2_orchestrator.id
+    # Space access requests (space.access.requested, space.access.decided).
+    users = aws_iam_role.users.id
   } : {}
 
   partition            = data.aws_partition.current.partition
@@ -199,6 +201,12 @@ resource "aws_iam_role_policy" "users" {
         Effect   = "Allow"
         Action   = ["dynamodb:GetItem", "dynamodb:Query"]
         Resource = [var.blocks_table_arn, "${var.blocks_table_arn}/index/*", var.v2_executions_table_arn]
+      },
+      {
+        # An intent's pinned block versions are read in batches for its plan.
+        Effect   = "Allow"
+        Action   = ["dynamodb:BatchGetItem"]
+        Resource = [var.blocks_table_arn]
       },
       {
         Effect   = "Allow"
@@ -797,6 +805,14 @@ resource "aws_iam_role_policy" "neptune_artifacts" {
         Action   = ["ssm:GetParameter"]
         Resource = ["arn:${local.partition}:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:parameter/${var.project_name}/${var.environment}/disabled-clis"]
       },
+      # Native-execution flag (shared/native-execution.js): reported on the
+      # space detail response so the browser can offer the native engine. The
+      # parameter is not managed here; unset means the feature is off.
+      {
+        Effect   = "Allow"
+        Action   = ["ssm:GetParameter"]
+        Resource = ["arn:${local.partition}:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:parameter/${var.project_name}/${var.environment}/native-execution"]
+      },
       # Project teardown deletes the two Space credential SecureStrings. Keep
       # this delete-only so the Projects Lambda cannot read or rotate values.
       {
@@ -828,10 +844,11 @@ resource "aws_iam_role_policy" "projects_intent_cascade" {
       },
       {
         # v2 process table: enumerate a project's executions (GSI1) then drain
-        # each EXEC#<id> partition (Query + BatchWrite delete).
+        # each EXEC#<id> partition. Fence new discussion files before purging.
         Effect = "Allow"
         Action = [
           "dynamodb:GetItem",
+          "dynamodb:UpdateItem",
           "dynamodb:Query",
           "dynamodb:DeleteItem",
           "dynamodb:BatchWriteItem",
@@ -881,6 +898,27 @@ resource "aws_iam_role_policy" "projects_intent_cascade" {
         Effect   = "Allow"
         Action   = ["dynamodb:GetItem", "dynamodb:PutItem"]
         Resource = var.environment_registry_table_arn
+      },
+    ]
+  })
+}
+
+# Saving the methodology setting of a space connects the repositories it names
+# (lambda/shared/methodology-connections.js). The source-control Lambda
+# verifies, stores and removes those connections, because it holds the
+# credentials for it. The Projects Lambda only asks it to, through the
+# `methodology` alias below, and reads the result from the bindings table with
+# the Query granted above.
+resource "aws_iam_role_policy" "projects_methodology_connections" {
+  name = "projects-methodology-connections"
+  role = aws_iam_role.neptune_artifacts.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = ["lambda:InvokeFunction"]
+        Resource = [module.source_control_methodology_alias.lambda_alias_arn]
       },
     ]
   })
@@ -1314,6 +1352,8 @@ module "source_control_lambda" {
   cloudwatch_logs_retention_in_days = var.environment == "prod" ? 30 : 7
 
   environment_variables = merge({
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     AWS_SDK_UA_APP_ID                  = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME            = local.powertools_service_name
     POWERTOOLS_LOG_LEVEL               = var.powertools_log_level
@@ -1358,6 +1398,42 @@ module "source_control_runtime_alias" {
   function_version = module.source_control_lambda.lambda_function_version
 
   create_async_event_config = false
+}
+
+# The Projects Lambda's entry point into the same function, for the
+# connections of a space's methodology
+# (lambda/source-control/methodology-connections.js). A connection is made with
+# the identity of the member the caller names, so the caller has to be the
+# service that authenticated that member. Only the Projects role may invoke
+# this alias, and the handler serves those actions through it alone. The
+# unqualified function is not enough of a boundary: until
+# enforce_runtime_grants is on, the runtime role may invoke it as well.
+#
+# The alias exists on every deployment. A deployment without engine data
+# fetches a private source of a methodology as well: its credential broker
+# serves the runtime without a grant. The function is published with engine
+# data only, so the alias names `$LATEST`, on every deployment alike.
+module "source_control_methodology_alias" {
+  source  = "terraform-aws-modules/lambda/aws//modules/alias"
+  version = "~> 8.0"
+
+  name             = "methodology"
+  function_name    = module.source_control_lambda.lambda_function_name
+  function_version = "$LATEST"
+
+  create_async_event_config = false
+}
+
+# The first build of this alias existed with engine data only. A deployment
+# that applied it holds the alias and its grant under the counted address.
+moved {
+  from = module.source_control_methodology_alias[0]
+  to   = module.source_control_methodology_alias
+}
+
+moved {
+  from = aws_iam_role_policy.projects_methodology_connections[0]
+  to   = aws_iam_role_policy.projects_methodology_connections
 }
 
 resource "aws_iam_role_policy" "source_control_runtime_alias" {
@@ -1521,6 +1597,8 @@ module "credential_broker_lambda" {
   cloudwatch_logs_retention_in_days = var.environment == "prod" ? 30 : 7
 
   environment_variables = merge({
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     AWS_SDK_UA_APP_ID                  = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME            = local.powertools_service_name
     POWERTOOLS_LOG_LEVEL               = var.powertools_log_level
@@ -1618,6 +1696,8 @@ module "credential_metadata_lambda" {
   cloudwatch_logs_retention_in_days = var.environment == "prod" ? 30 : 7
 
   environment_variables = {
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     AWS_SDK_UA_APP_ID           = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME     = local.powertools_service_name
     POWERTOOLS_LOG_LEVEL        = var.powertools_log_level
@@ -1665,6 +1745,8 @@ module "projects_lambda" {
   vpc_security_group_ids = [aws_security_group.lambda.id]
 
   environment_variables = merge({
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     AWS_SDK_UA_APP_ID              = var.aws_sdk_ua_app_id
     ACCESS_TABLE                   = var.access_table_name
     AUDIT_TABLE                    = var.audit_table_name
@@ -1693,6 +1775,8 @@ module "projects_lambda" {
     # save-time cross-tier collision check.
     MCP_SECRETS_SSM_PREFIX    = "/${var.project_name}/${var.environment}"
     AGENT_SETTINGS_SSM_PREFIX = "/${var.project_name}/${var.environment}"
+    # Connects the repositories of a space's methodology setting on a save.
+    SOURCE_CONTROL_METHODOLOGY_FUNCTION = module.source_control_methodology_alias.lambda_alias_arn
     }, var.enable_mcp_gateway ? {
     GATEWAY_GRANT_RETIREMENT_TABLE = var.gateway_grant_retirement_table_name
   } : {}, local.notification_event_env, local.runtime_mcp_policy_env)
@@ -1701,7 +1785,11 @@ module "projects_lambda" {
 }
 
 locals {
-  users_environment = {
+  # The notification settings count toward the 4 KB environment check in
+  # membership.tf.
+  users_environment = merge({
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     AWS_SDK_UA_APP_ID             = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME       = local.powertools_service_name
     POWERTOOLS_LOG_LEVEL          = var.powertools_log_level
@@ -1716,7 +1804,7 @@ locals {
     ENVIRONMENT                   = var.environment
     CORS_ALLOWED_ORIGINS          = var.cors_allowed_origins
     SSO_ROLE_CONFIG               = var.sso_role_config
-  }
+  }, local.notification_event_env)
 }
 
 # Users Lambda
@@ -1730,6 +1818,10 @@ module "users_lambda" {
   handler       = "index.handler"
   runtime       = "nodejs24.x"
   timeout       = 30
+  # Stage responsibilities load an intent's pinned plan and evaluate the
+  # workflow's Cedar policy, which is CPU-bound. Lambda CPU scales with memory,
+  # and the 128 MB default also ran at its memory limit.
+  memory_size = 1024
 
   source_path = [
     {
@@ -1786,6 +1878,8 @@ module "sprints_lambda" {
   vpc_security_group_ids = [aws_security_group.lambda.id]
 
   environment_variables = {
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     AWS_SDK_UA_APP_ID           = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME     = local.powertools_service_name
     POWERTOOLS_LOG_LEVEL        = var.powertools_log_level
@@ -1832,6 +1926,8 @@ module "requirements_lambda" {
   vpc_security_group_ids = [aws_security_group.lambda.id]
 
   environment_variables = {
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     AWS_SDK_UA_APP_ID           = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME     = local.powertools_service_name
     POWERTOOLS_LOG_LEVEL        = var.powertools_log_level
@@ -1878,6 +1974,8 @@ module "user_stories_lambda" {
   vpc_security_group_ids = [aws_security_group.lambda.id]
 
   environment_variables = {
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     AWS_SDK_UA_APP_ID           = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME     = local.powertools_service_name
     POWERTOOLS_LOG_LEVEL        = var.powertools_log_level
@@ -1923,6 +2021,8 @@ module "tasks_lambda" {
   vpc_security_group_ids = [aws_security_group.lambda.id]
 
   environment_variables = {
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     AWS_SDK_UA_APP_ID           = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME     = local.powertools_service_name
     POWERTOOLS_LOG_LEVEL        = var.powertools_log_level
@@ -1969,6 +2069,8 @@ module "code_files_lambda" {
   vpc_security_group_ids = [aws_security_group.lambda.id]
 
   environment_variables = {
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     AWS_SDK_UA_APP_ID           = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME     = local.powertools_service_name
     POWERTOOLS_LOG_LEVEL        = var.powertools_log_level
@@ -2015,6 +2117,8 @@ module "reviews_lambda" {
   vpc_security_group_ids = [aws_security_group.lambda.id]
 
   environment_variables = {
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     AWS_SDK_UA_APP_ID           = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME     = local.powertools_service_name
     POWERTOOLS_LOG_LEVEL        = var.powertools_log_level
@@ -2062,6 +2166,8 @@ module "questions_lambda" {
   vpc_security_group_ids = [aws_security_group.lambda.id]
 
   environment_variables = {
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     AWS_SDK_UA_APP_ID           = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME     = local.powertools_service_name
     POWERTOOLS_LOG_LEVEL        = var.powertools_log_level
@@ -2106,6 +2212,8 @@ module "sprint_graph_lambda" {
   vpc_security_group_ids = [aws_security_group.lambda.id]
 
   environment_variables = {
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     AWS_SDK_UA_APP_ID           = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME     = local.powertools_service_name
     POWERTOOLS_LOG_LEVEL        = var.powertools_log_level
@@ -2152,6 +2260,8 @@ module "general_info_lambda" {
   vpc_security_group_ids = [aws_security_group.lambda.id]
 
   environment_variables = {
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     AWS_SDK_UA_APP_ID           = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME     = local.powertools_service_name
     POWERTOOLS_LOG_LEVEL        = var.powertools_log_level
@@ -2196,6 +2306,8 @@ module "github_lambda" {
   vpc_security_group_ids = local.enable_public_egress ? [aws_security_group.lambda.id] : null
 
   environment_variables = {
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     AWS_SDK_UA_APP_ID                  = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME            = local.powertools_service_name
     POWERTOOLS_LOG_LEVEL               = var.powertools_log_level
@@ -2308,6 +2420,8 @@ module "gitlab_lambda" {
   vpc_security_group_ids = local.enable_public_egress ? [aws_security_group.lambda.id] : null
 
   environment_variables = {
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     AWS_SDK_UA_APP_ID              = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME        = local.powertools_service_name
     POWERTOOLS_LOG_LEVEL           = var.powertools_log_level
@@ -2418,6 +2532,8 @@ module "bitbucket_lambda" {
   vpc_security_group_ids = local.enable_public_egress ? [aws_security_group.lambda.id] : null
 
   environment_variables = {
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     AWS_SDK_UA_APP_ID              = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME        = local.powertools_service_name
     POWERTOOLS_LOG_LEVEL           = var.powertools_log_level
@@ -2522,6 +2638,8 @@ module "azure_devops_lambda" {
   vpc_security_group_ids = local.enable_public_egress ? [aws_security_group.lambda.id] : null
 
   environment_variables = {
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     AWS_SDK_UA_APP_ID               = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME         = local.powertools_service_name
     POWERTOOLS_LOG_LEVEL            = var.powertools_log_level
@@ -2636,6 +2754,8 @@ module "codecommit_lambda" {
   vpc_security_group_ids = local.enable_public_egress ? [aws_security_group.lambda.id] : null
 
   environment_variables = {
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     AWS_SDK_UA_APP_ID              = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME        = local.powertools_service_name
     POWERTOOLS_LOG_LEVEL           = var.powertools_log_level
@@ -2683,6 +2803,8 @@ module "trackers_lambda" {
   vpc_security_group_ids = [aws_security_group.lambda.id]
 
   environment_variables = {
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     AWS_SDK_UA_APP_ID              = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME        = local.powertools_service_name
     POWERTOOLS_LOG_LEVEL           = var.powertools_log_level
@@ -2768,6 +2890,8 @@ module "timeline_events_lambda" {
   vpc_security_group_ids = [aws_security_group.lambda.id]
 
   environment_variables = {
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     AWS_SDK_UA_APP_ID           = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME     = local.powertools_service_name
     POWERTOOLS_LOG_LEVEL        = var.powertools_log_level
@@ -2870,6 +2994,79 @@ resource "aws_iam_role_policy" "discussions" {
   })
 }
 
+resource "aws_iam_role_policy" "discussion_attachments" {
+  name = "discussion-attachments"
+  role = aws_iam_role.discussions.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        # Attachment rows share EXEC#<intentId> with execution state. IAM cannot
+        # restrict PutItem by sort key; the store chooses attachment keys and
+        # checks intent ownership in the same transaction.
+        Effect   = "Allow"
+        Action   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:ConditionCheckItem"]
+        Resource = var.v2_executions_table_arn
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["dynamodb:Query"]
+        Resource = "${var.v2_executions_table_arn}/index/GSI3"
+        Condition = {
+          "ForAllValues:StringEquals" = {
+            "dynamodb:LeadingKeys" = ["DISCUSSION_ATTACHMENTS"]
+          }
+          Null = { "dynamodb:LeadingKeys" = "false" }
+        }
+      },
+      {
+        Effect = "Allow"
+        Action = [
+          "s3:PutObject", "s3:GetObject", "s3:GetObjectVersion",
+          "s3:DeleteObject", "s3:DeleteObjectVersion",
+          "s3:PutObjectTagging", "s3:PutObjectVersionTagging",
+        ]
+        Resource = "${var.artifacts_bucket_arn}/discussion-attachments/*"
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["s3:ListBucketVersions"]
+        Resource = var.artifacts_bucket_arn
+        Condition = {
+          StringLike = { "s3:prefix" = ["discussion-attachments/*"] }
+        }
+      },
+    ]
+  })
+}
+
+resource "aws_iam_role_policy" "discussion_attachment_deletion" {
+  for_each = {
+    intents  = aws_iam_role.intents.id
+    projects = aws_iam_role.neptune_artifacts.id
+  }
+  name = "delete-discussion-attachments"
+  role = each.value
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = ["s3:DeleteObject", "s3:DeleteObjectVersion"]
+        Resource = "${var.artifacts_bucket_arn}/discussion-attachments/*"
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["s3:ListBucketVersions"]
+        Resource = var.artifacts_bucket_arn
+        Condition = {
+          StringLike = { "s3:prefix" = ["discussion-attachments/*"] }
+        }
+      },
+    ]
+  })
+}
+
 # Discussions Lambda
 module "discussions_lambda" {
   depends_on = [aws_lambda_invocation.membership_copy]
@@ -2900,6 +3097,8 @@ module "discussions_lambda" {
   vpc_security_group_ids = [aws_security_group.lambda.id]
 
   environment_variables = merge({
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     AWS_SDK_UA_APP_ID                   = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME             = local.powertools_service_name
     POWERTOOLS_LOG_LEVEL                = var.powertools_log_level
@@ -2912,6 +3111,7 @@ module "discussions_lambda" {
     REALTIME_SECRET_PARAM               = var.realtime_doc_secret_param_name
     LOCKS_TABLE                         = var.discussion_locks_table_name
     READ_STATE_TABLE                    = var.discussion_read_state_table_name
+    ARTIFACTS_BUCKET                    = var.artifacts_bucket_name
     V2_PROCESS_TABLE                    = var.v2_executions_table_name
     CONNECTIONS_TABLE                   = var.connections_table_name
     WEBSOCKET_ENDPOINT                  = var.websocket_api_endpoint_https
@@ -2927,8 +3127,72 @@ module "discussions_lambda" {
   cloudwatch_logs_retention_in_days = var.environment == "prod" ? 30 : 7
 }
 
+resource "aws_cloudwatch_event_rule" "discussion_attachment_cleanup" {
+  name                = "${var.project_name}-discussion-files-${var.environment}"
+  schedule_expression = "rate(15 minutes)"
+}
+
+resource "aws_cloudwatch_event_target" "discussion_attachment_cleanup" {
+  rule  = aws_cloudwatch_event_rule.discussion_attachment_cleanup.name
+  arn   = module.discussions_lambda.lambda_function_arn
+  input = jsonencode({ source = "discussion-attachment-cleanup" })
+  retry_policy {
+    maximum_event_age_in_seconds = 900
+    maximum_retry_attempts       = 2
+  }
+}
+
+resource "aws_lambda_permission" "discussion_attachment_cleanup" {
+  statement_id  = "AllowDiscussionAttachmentCleanup"
+  action        = "lambda:InvokeFunction"
+  function_name = module.discussions_lambda.lambda_function_name
+  principal     = "events.${local.dns_suffix}"
+  source_arn    = aws_cloudwatch_event_rule.discussion_attachment_cleanup.arn
+}
+
+resource "aws_cloudwatch_log_metric_filter" "discussion_attachment_cleanup_completed" {
+  name           = "DiscussionAttachmentCleanupCompleted"
+  log_group_name = module.discussions_lambda.lambda_cloudwatch_log_group_name
+  pattern        = "{ $.event = \"DiscussionAttachmentCleanupCompleted\" }"
+  metric_transformation {
+    name      = "Completed"
+    namespace = "${var.project_name}/DiscussionAttachmentCleanup/${var.environment}"
+    value     = "1"
+    unit      = "Count"
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "discussion_attachment_cleanup_errors" {
+  alarm_name          = "${var.project_name}-discussion-cleanup-errors-${var.environment}"
+  alarm_description   = "Discussion file cleanup failed. Check the discussions Lambda logs."
+  namespace           = "AWS/Lambda"
+  metric_name         = "Errors"
+  dimensions          = { FunctionName = module.discussions_lambda.lambda_function_name }
+  statistic           = "Sum"
+  period              = 900
+  evaluation_periods  = 1
+  threshold           = 1
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  treat_missing_data  = "notBreaching"
+}
+
+resource "aws_cloudwatch_metric_alarm" "discussion_attachment_cleanup_missed" {
+  alarm_name          = "${var.project_name}-discussion-cleanup-missed-${var.environment}"
+  alarm_description   = "No successful discussion file cleanup for 30 minutes. Check the scheduled target and Lambda logs."
+  namespace           = "${var.project_name}/DiscussionAttachmentCleanup/${var.environment}"
+  metric_name         = "Completed"
+  statistic           = "Sum"
+  period              = 900
+  evaluation_periods  = 2
+  threshold           = 1
+  comparison_operator = "LessThanThreshold"
+  treat_missing_data  = "breaching"
+}
+
 locals {
   cognito_users_environment = {
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     NEPTUNE_ENDPOINT              = var.neptune_endpoint
     SOURCE_CONTROL_BINDINGS_TABLE = var.source_control_bindings_table_name
     AWS_SDK_UA_APP_ID             = var.aws_sdk_ua_app_id
@@ -3018,6 +3282,8 @@ module "purge_neptune_lambda" {
   vpc_security_group_ids = [aws_security_group.lambda.id]
 
   environment_variables = {
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     AWS_SDK_UA_APP_ID           = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME     = local.powertools_service_name
     POWERTOOLS_LOG_LEVEL        = var.powertools_log_level
@@ -3063,6 +3329,8 @@ module "migrate_tracker_fields_lambda" {
   vpc_security_group_ids = [aws_security_group.lambda.id]
 
   environment_variables = {
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     AWS_SDK_UA_APP_ID           = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME     = local.powertools_service_name
     POWERTOOLS_LOG_LEVEL        = var.powertools_log_level
@@ -3105,6 +3373,8 @@ module "building_blocks_lambda" {
   vpc_security_group_ids = local.all_lambdas_in_vpc ? [aws_security_group.lambda.id] : null
 
   environment_variables = {
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     AWS_SDK_UA_APP_ID           = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME     = local.powertools_service_name
     POWERTOOLS_LOG_LEVEL        = var.powertools_log_level
@@ -3155,6 +3425,8 @@ module "seed_blocks_lambda" {
   vpc_security_group_ids = local.enable_public_egress ? [aws_security_group.lambda.id] : null
 
   environment_variables = {
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     AWS_SDK_UA_APP_ID           = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME     = local.powertools_service_name
     POWERTOOLS_LOG_LEVEL        = var.powertools_log_level
@@ -3210,6 +3482,8 @@ module "workflows_lambda" {
   vpc_security_group_ids = local.all_lambdas_in_vpc ? [aws_security_group.lambda.id] : null
 
   environment_variables = {
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     AWS_SDK_UA_APP_ID           = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME     = local.powertools_service_name
     POWERTOOLS_LOG_LEVEL        = var.powertools_log_level
@@ -3339,10 +3613,11 @@ resource "aws_iam_role_policy" "intents" {
       },
       {
         # Blocks table: resolve a workflow's latest version to pin at create
-        # (GetItem on the META row) and validate the intent's scope against the
-        # pinned workflow snapshot (Query on the base table + GSI1).
+        # (GetItem on the META row), validate the intent's scope against the
+        # pinned workflow snapshot (Query on the base table + GSI1), and read
+        # the pinned block versions for the plan (BatchGetItem).
         Effect   = "Allow"
-        Action   = ["dynamodb:GetItem", "dynamodb:Query"]
+        Action   = ["dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:Query"]
         Resource = [var.blocks_table_arn, "${var.blocks_table_arn}/index/*"]
       },
       {
@@ -3373,6 +3648,10 @@ resource "aws_iam_role_policy" "intents" {
           # Platform stage-skipping toggle (effective value — project override
           # over this — snapshotted onto the execution META at intent create).
           "arn:${local.partition}:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:parameter/${var.project_name}/${var.environment}/stage-skipping",
+          # Native-execution flag (shared/native-execution.js): read when an
+          # intent is created with engine "native". The parameter is not
+          # managed here; a deployment that never set it has the feature off.
+          "arn:${local.partition}:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:parameter/${var.project_name}/${var.environment}/native-execution",
           # Platform default for project PR delivery inheritance.
           "arn:${local.partition}:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:parameter/${var.project_name}/${var.environment}/pr-strategy",
           # Platform default for project lane sync inheritance.
@@ -3529,6 +3808,8 @@ resource "aws_iam_role_policy" "intents" {
 
 locals {
   intents_environment = merge({
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     AWS_SDK_UA_APP_ID           = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME     = local.powertools_service_name
     POWERTOOLS_LOG_LEVEL        = var.powertools_log_level
@@ -3646,6 +3927,8 @@ module "intent_pin_lookup_lambda" {
   vpc_security_group_ids = [aws_security_group.lambda.id]
 
   environment_variables = {
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     AWS_SDK_UA_APP_ID           = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME     = local.powertools_service_name
     POWERTOOLS_LOG_LEVEL        = var.powertools_log_level
@@ -3852,8 +4135,9 @@ resource "aws_iam_role_policy" "v2_orchestrator" {
       },
       {
         # Blocks table: load the pinned workflow + block metadata for the plan.
+        # Pinned block versions are read in batches.
         Effect   = "Allow"
-        Action   = ["dynamodb:GetItem", "dynamodb:Query"]
+        Action   = ["dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:Query"]
         Resource = [var.blocks_table_arn, "${var.blocks_table_arn}/index/*"]
       },
       {
@@ -3922,6 +4206,8 @@ module "v2_orchestrator_lambda" {
   vpc_security_group_ids = local.all_lambdas_in_vpc ? [aws_security_group.lambda.id] : null
 
   environment_variables = merge({
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     AWS_SDK_UA_APP_ID                   = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME             = local.powertools_service_name
     POWERTOOLS_LOG_LEVEL                = var.powertools_log_level

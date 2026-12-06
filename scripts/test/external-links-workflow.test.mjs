@@ -32,7 +32,10 @@ test('the report job checks out only the issue script, apart from the artifact',
   assert.equal(checkout.with['persist-credentials'], false);
   assert.equal(checkout.with.path, 'trusted');
   assert.equal(checkout.with['sparse-checkout-cone-mode'], false);
-  assert.equal(checkout.with['sparse-checkout'].trim(), '/scripts/external-links-issue.mjs');
+  assert.deepEqual(checkout.with['sparse-checkout'].trim().split('\n'), [
+    '/scripts/external-links-issue.mjs',
+    '/scripts/tracking-issue.mjs',
+  ]);
   const download = steps('report').find((s) => s.uses?.startsWith('actions/download-artifact@'));
   assert.equal(download.with.path, 'report');
   const script = steps('report').find((s) => s.uses?.startsWith('actions/github-script@'));

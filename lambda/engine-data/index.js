@@ -20,6 +20,8 @@ import { createCatalogGateway } from './catalog-gateway.js';
 import { createBlobGateway } from './blob-gateway.js';
 import { createRealtimeGateway } from './realtime-gateway.js';
 import { createNamespaceDispatch } from './gateway-common.js';
+import { createDiscussionAttachmentStore } from '../shared/discussion-attachments.js';
+import { authorizedDiscussionFile } from '../shared/discussion-attachment-access.js';
 
 const logger = new Logger({ persistentKeys: { component: 'engine-data' } });
 
@@ -67,6 +69,15 @@ const blobHandler = createBlobGateway({
   s3,
   bucket: process.env.ARTIFACTS_BUCKET,
   audit,
+  readDiscussionFile: (grant, input) =>
+    graph.withGraph((g) =>
+      authorizedDiscussionFile({
+        g,
+        store: createDiscussionAttachmentStore({ ddb }),
+        intentId: grant.intentId,
+        ...input,
+      }),
+    ),
 });
 
 const websocketEndpoint = process.env.WEBSOCKET_ENDPOINT;

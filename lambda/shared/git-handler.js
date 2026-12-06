@@ -266,6 +266,9 @@ export const createGitHandler = (provider, routes, instance) => {
     if (page !== undefined && provider.listReposPage) {
       return response(200, await provider.listReposPage(ctx, page));
     }
+    if (routes.repositoryMetadata && queryStringParameters?.metadataFor) {
+      return response(200, await routes.repositoryMetadata(ctx, queryStringParameters.metadataFor));
+    }
     const repos = await provider.listRepos(ctx, { search: queryStringParameters?.q });
     return response(200, page === undefined ? repos : { repos, nextPage: null });
   };

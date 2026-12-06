@@ -330,26 +330,83 @@ graph LR
 
 ### Record types
 
-| Sort-key pattern                     | Record            | Purpose                                                                                          |
-| ------------------------------------ | ----------------- | ------------------------------------------------------------------------------------------------ |
-| `META`                               | Execution         | Captured intent and workflow configuration, overall status, timestamps, and repository context.  |
-| `STAGE#<stageInstanceId>`            | Stage             | State and attempts for one concrete stage invocation, including a unit-specific stage.           |
-| `EVENT#<timestamp>#<eventId>`        | Event             | Ordered execution timeline and audit event.                                                      |
-| `HUMAN#<humanTaskId>`                | Human task        | A suspended human gate, its callback, answer, and resolution state.                              |
-| `OUTPUT#<sequence>`                  | Output            | Ordered agent-output chunk; the zero-padded sequence preserves emission order.                   |
-| `METRIC#<timestamp>#<metricId>`      | Metric            | Token, cost, duration, or other collected execution metric; `measured` and `incomplete` say how. |
-| `SENSOR#<timestamp>#<sensorRunId>`   | Sensor run        | Deterministic post-stage validation result.                                                      |
-| `READ#<timestamp>#<readId>`          | Graph read        | Audit record of context read from the knowledge graph.                                           |
-| `STEER#<timestamp>#<steerId>`        | Steering          | Pending or consumed human course correction, ordered by creation time.                           |
-| `UNITPLAN`                           | Unit plan         | Current scheduling snapshot for the construction unit DAG.                                       |
-| `UNIT#<laneId>`                      | Unit              | Scheduling state for one construction lane, including dependencies, branch, and session.         |
-| `UNITPR#<laneId>#<repository>`       | Unit pull request | Pull-request lifecycle for one unit and repository.                                              |
-| `FEEDBACK#<laneId>#<batchId>`        | Feedback batch    | A queued or completed batch of review feedback for a unit.                                       |
-| `FEEDBACKCOMMENT#<laneId>#<comment>` | Feedback comment  | Stable per-comment state within unit feedback processing.                                        |
-| `QEDIT#<editId>`                     | Quorum edit       | Post-hoc artifact edit plan, approval callback, and apply outcome.                               |
-| `COMPOSE#<composeId>`                | Compose request   | Adaptive-workflow proposal and its validation result.                                            |
-| `DELIVERY#<runId>`                   | Final delivery    | Per-repository publication results, captured branch identity, and fenced retry attempt metadata. |
-| `TRACKERSYNC`                        | Tracker sync      | Current external-tracker synchronization state and next check.                                   |
+Files uploaded while answering a gate use the existing attachment collection:
+`META.pendingAttachmentUploads` reserves uploads, `META.pendingGateAttachments`
+holds committed files awaiting submission, and accepted files are recorded in
+both `META.answerAttachments` and the `HUMAN#<humanTaskId>` answer's `attachments`.
+Each gate file carries `humanTaskId` and an optional `questionIndex`, the zero-based
+position in that gate's fixed `questions` array. A missing or null index means
+reference material for the whole batch, including files accepted before
+per-question attachments were introduced. The API validates the position when
+reserving the upload and preserves it with the immutable object version through
+submission, history, and the runtime's reference manifest. Attachment limits
+are shared across the intent's original inputs and current gate answers.
+Each newly accepted stage file records the stage's `attempt` as `stageAttempt`.
+A reset increments it, excluding earlier files from agent inputs and these limits.
+Recovering a lost conversation keeps the same attempt and files. Older files without an
+attempt use the gate date and stage start date. Historical files remain downloadable;
+upload and answer writes remove them from `META.answerAttachments`.
+Section-wide answers and the latest loop-back instruction keep their files for
+the current run. A new run excludes them; a later loop-back replaces the earlier
+instruction's files, including when the later answer has no files.
+
+| Sort-key pattern                              | Record             | Purpose                                                                                          |
+| --------------------------------------------- | ------------------ | ------------------------------------------------------------------------------------------------ |
+| `META`                                        | Execution          | Captured intent and workflow configuration, overall status, timestamps, and repository context.  |
+| `STAGE#<stageInstanceId>`                     | Stage              | State and attempts for one concrete stage invocation, including a unit-specific stage.           |
+| `EVENT#<timestamp>#<eventId>`                 | Event              | Ordered execution timeline and audit event.                                                      |
+| `HUMAN#<humanTaskId>`                         | Human task         | A suspended human gate, its callback, answer, and resolution state.                              |
+| `OUTPUT#<sequence>`                           | Output             | Ordered agent-output chunk; the zero-padded sequence preserves emission order.                   |
+| `METRIC#<timestamp>#<metricId>`               | Metric             | Token, cost, duration, or other collected execution metric; `measured` and `incomplete` say how. |
+| `SENSOR#<timestamp>#<sensorRunId>`            | Sensor run         | Deterministic post-stage validation result.                                                      |
+| `READ#<timestamp>#<readId>`                   | Graph read         | Audit record of context read from the knowledge graph.                                           |
+| `STEER#<timestamp>#<steerId>`                 | Steering           | Pending or consumed human course correction, ordered by creation time.                           |
+| `UNITPLAN`                                    | Unit plan          | Current scheduling snapshot for the construction unit DAG.                                       |
+| `UNIT#<laneId>`                               | Unit               | Scheduling state for one construction lane, including dependencies, branch, and session.         |
+| `UNITPR#<laneId>#<repository>`                | Unit pull request  | Pull-request lifecycle for one unit and repository.                                              |
+| `FEEDBACK#<laneId>#<batchId>`                 | Feedback batch     | A queued or completed batch of review feedback for a unit.                                       |
+| `FEEDBACKCOMMENT#<laneId>#<comment>`          | Feedback comment   | Stable per-comment state within unit feedback processing.                                        |
+| `QEDIT#<editId>`                              | Quorum edit        | Post-hoc artifact edit plan, approval callback, and apply outcome.                               |
+| `COMPOSE#<composeId>`                         | Compose request    | Adaptive-workflow proposal and its validation result.                                            |
+| `DELIVERY#<runId>`                            | Final delivery     | Per-repository publication results, captured branch identity, and fenced retry attempt metadata. |
+| `TRACKERSYNC`                                 | Tracker sync       | Current external-tracker synchronization state and next check.                                   |
+| `DISCUSSION_ATTACHMENTS#<discussionId>`       | Discussion files   | Sent files, legacy upload reservations, quota usage and reference counts for a thread.           |
+| `DISCUSSION_DRAFT#<discussionId>#<draftId>`   | Discussion draft   | One draft's upload reservations and committed object versions, limited to 20 files / 10 MiB.     |
+| `DISCUSSION_FILES#<discussionId>#<messageId>` | Message file claim | Atomic file-reference ownership and recovery of an interrupted message append.                   |
+
+Discussion attachment writes share this table so reserving or claiming a file
+can check the intent in the same transaction. IAM cannot restrict writes by
+sort-key prefix, so the discussions Lambda has table-wide `PutItem` permission.
+The attachment store selects only `DISCUSSION_ATTACHMENTS#`, `DISCUSSION_DRAFT#` and `DISCUSSION_FILES#`
+keys and checks the intent's space and deletion state before changing files.
+This is an application check, not an IAM boundary against a compromised Lambda.
+Its cleanup query is restricted to the `DISCUSSION_ATTACHMENTS` partition of GSI3.
+
+Discussion file records are independent of `META.attachments`, which holds the
+intent's execution inputs. A file claim and its reference-count changes are
+written together, conditional on the intent still accepting discussion uploads.
+Message text and immutable attachment references persist in Neptune.
+The file's `published` marker distinguishes a successful append from an
+interrupted claim. New attachment IDs use `<draft UUID>.<file UUID>` so upload
+retries and removals can find the draft without a list endpoint. Each draft belongs
+to one uploader and has its own limit, independent of the person's other tabs and
+the discussion's sent files. Sending moves files from draft records to the
+discussion record and checks the shared limit in the same transaction, so
+simultaneous sends cannot exceed it. Plain UUIDs from older clients still use the
+existing discussion record. Deploy the discussions Lambda before the updated
+frontend: older Lambda versions reject the new two-part file IDs.
+
+Unsent drafts stay in their browser tab. Refreshing starts a fresh draft;
+abandoned uploads do not consume its allowance and are cleaned up after 24 hours.
+Only empty draft records receive a DynamoDB TTL, using the table's existing
+`agentAuthTtl` field; nonempty ones keep their cleanup schedule until their S3
+objects have been removed.
+Redaction first queues a `redacting` claim, then purges the message in Neptune,
+and finally releases its file references. The cleanup sweep reconciles interrupted
+redactions against Neptune and checks the claim revision before changing it.
+Messages exceeding the 32-KiB WebSocket frame limit emit a refresh event with
+their message identity. The client fetches that exact message through the
+authorized discussion API, independently of its pagination cursor.
 
 A Claude stage's `STAGE#` row also keeps its session's usage totals so far
 (`cliUsageTotals`), written in the same transaction as the stage's usage
@@ -369,13 +426,14 @@ The table has three global secondary indexes:
 | `GSI2` | `EXEC#<executionId>` / `TYPE#<type>#STATE#<state>#<id>`                          | Find records of one type and state within an execution, such as pending human gates or ready units. |
 | `GSI3` | Sparse operational keys                                                          | Find cross-execution maintenance work without scanning the table.                                   |
 
-`GSI3` currently groups three kinds of live work:
+Sparse `GSI3` partitions cover the following maintenance work.
 
-| Partition value     | Purpose                                                            |
-| ------------------- | ------------------------------------------------------------------ |
-| `ACTIVE_EXECUTIONS` | Executions that may require recovery or continuation.              |
-| `PR_WAITS`          | Unit pull requests parked while waiting for an external condition. |
-| `TRACKER_SYNCS`     | Tracker synchronizations ordered by their next scheduled check.    |
+| Partition value          | Purpose                                                                                  |
+| ------------------------ | ---------------------------------------------------------------------------------------- |
+| `ACTIVE_EXECUTIONS`      | Executions that may require recovery or continuation.                                    |
+| `PR_WAITS`               | Unit pull requests parked while waiting for an external condition.                       |
+| `TRACKER_SYNCS`          | Tracker synchronizations ordered by their next scheduled check.                          |
+| `DISCUSSION_ATTACHMENTS` | Abandoned uploads, interrupted message claims and object purges ordered by cleanup time. |
 
 The scheduled sweeps over `ACTIVE_EXECUTIONS` and `PR_WAITS` keep their position in one unindexed item each (`MAINTENANCE#<sweep>` / `CURSOR`); see [Scheduled maintenance sweeps](../development/recovery-ownership.md#scheduled-maintenance-sweeps).
 
@@ -498,6 +556,19 @@ mappings and access gate, without reading Cognito, and only while its source
 attribute matches the provider's current one. The item has no `userId`, so the `by-user` GSI skips it; the
 sign-in trigger may only write `USER#` items.
 
+A pending request to join a discoverable space is stored in the same partition:
+`pk = SPACE#<spaceId>`, `sk = REQUEST#<userId>`, with `requesterId`, the
+requester's email, an optional message and `createdAt`. It has no `userId`
+attribute, so it never appears in the `by-user` index or counts as membership.
+Approving one adds the membership and removes the request in one transaction;
+declining one removes it. Both decisions are written to the audit table
+(`access-request-approved`, `access-request-declined`). Requests are removed
+when the requester is added directly, when the space stops being discoverable,
+when it is deleted, and when the requester's account is deleted or cleaned up.
+Creating a request is fenced on the `USER#<sub>` / `DELETION` marker, so
+deletion's scan, which starts after the marker is written, sees every request
+it must remove.
+
 A separate audit table stores append-only permission changes under the same space
 partition, keyed by `AUDIT#<ISO-time>#<changeId>`. It records actor, action,
 target user, before/after membership, timestamp, and change ID. Membership and
@@ -507,7 +578,7 @@ removes access records while retaining audit history.
 Business-role and SSO-mapping changes also use revision-checked transactions with
 audit entries; platform changes use the `PLATFORM` partition.
 
-`USER#<sub>` / `DELETION` blocks membership and SSO-claim writes during account
+`USER#<sub>` / `DELETION` blocks membership, access-request and SSO-claim writes during account
 deletion. Its `checking` state can be cancelled before removal; `removing` persists
 across retries and after deletion to prevent old requests from restoring access.
 Deletion uses a consistent base-table scan and removes access before Cognito,

@@ -24,6 +24,8 @@
 //     SK = STEER#<ts>#<steerId>       — a human steering/course-correction message
 //     SK = QEDIT#<editId>             — a Quorum-supported artifact edit session
 //     SK = COMPOSE#<composeId>        — a composer session (scope/grid proposal)
+//     SK = DISCUSSION_ATTACHMENTS#<discussionId> — reservations and immutable file metadata
+//     SK = DISCUSSION_FILES#<discussionId>#<messageId> — atomic file-reference claim
 //     SK = UNIT#S<section>#<slug>      — one section-specific unit lane
 //     SK = UNITPR#S<section>#<slug>#<repo> — one repository unit PR/MR
 //     SK = FEEDBACK#S<section>#<slug>#<batch> — authenticated review batch
@@ -35,6 +37,7 @@
 //   GSI3PK = ACTIVE_EXECUTIONS   GSI3SK = EXEC#<executionId>
 //   GSI3PK = PR_WAITS            GSI3SK = EXEC#<executionId>#UNIT#<unitLaneId>
 //   GSI3PK = TRACKER_SYNCS       GSI3SK = CHECK#<timestamp>#EXEC#<executionId>
+//   GSI3PK = DISCUSSION_ATTACHMENTS  GSI3SK = <cleanup timestamp>#<partition>#<sort key>
 //     (sparse maintenance index for live execution and integration work)
 //   PK = MAINTENANCE#<sweep>  SK = CURSOR
 //     (where a scheduled sweep over one GSI3 partition resumes; not indexed)
@@ -215,6 +218,12 @@ const trackerSyncIndex = ({ executionId, scheduledAt }) => ({
 });
 
 // ── Vocabularies ──
+// What runs an intent. A row without `engine` is a platform intent, run by the
+// stage engine. `native` is a methodology's own tooling
+// (shared/native-execution.js, which adds the flag and the request rules).
+const NATIVE_ENGINE = 'native';
+const isNativeExecution = (meta) => meta?.engine === NATIVE_ENGINE;
+
 // Execution-level status (the run as a whole). DRAFT is the pre-Start state:
 // the intent's META row exists (config captured) but init-ws/run-stage have not
 // been invoked yet, so there is no Neptune Intent anchor. Start transitions
@@ -421,6 +430,11 @@ const buildExecutionMeta = ({
   projectId,
   intentId,
   status = 'CREATED',
+  // What runs the intent (shared/native-execution.js). null is the platform's
+  // stage engine; 'native' is AI-DLC itself. Written at create and never
+  // updated: the store's update takes no `engine`. Omitted from the row when
+  // unset, so a platform intent keeps exactly the attributes it always had.
+  engine = null,
   workflowId,
   workflowVersion,
   // Commit-pinned native AI-DLC distribution used by this intent. Export
@@ -467,6 +481,10 @@ const buildExecutionMeta = ({
   // `gitProvider` as the fallback; this map preserves mixed-provider projects
   // without changing the long-standing string shape of `repos`.
   repoProviders = null,
+  // Native intents only: the one of `repos` that holds AI-DLC's framework
+  // files and records, picked by the member at create. Omitted from the row
+  // when unset.
+  primaryRepo = null,
   // The CLI selected by the user when the DRAFT is started. null while the
   // draft is being composed, or for legacy/test-harness executions that let
   // run-stage pick the first installed CLI.
@@ -626,6 +644,7 @@ const buildExecutionMeta = ({
   projectId,
   intentId,
   status,
+  ...(engine ? { engine } : {}),
   workflowId,
   workflowVersion,
   aidlcRepoRef,
@@ -650,6 +669,7 @@ const buildExecutionMeta = ({
   sparseCheckout,
   repos,
   repoProviders,
+  ...(primaryRepo ? { primaryRepo } : {}),
   gitProvider,
   agentCli,
   credentialBinding,
@@ -1450,6 +1470,8 @@ const buildTrackerSyncRow = ({
 
 export {
   META,
+  NATIVE_ENGINE,
+  isNativeExecution,
   eventTypeOf,
   WORKFLOW_CHECKPOINT,
   executionPk,

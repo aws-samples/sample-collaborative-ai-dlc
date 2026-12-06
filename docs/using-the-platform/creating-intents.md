@@ -25,13 +25,14 @@ You can keep refining the prompt with your teammates on the Compose page.
 
 ### Import from tracker
 
-If the space has one or more trackers bound (GitHub Issues, GitLab Issues, Jira Cloud), a tracker panel appears next to the form. Browse open issues and pick one to seed the intent:
+If the space has one or more trackers bound (GitHub Issues, GitLab Issues, Jira Cloud, Azure Boards), a tracker panel appears next to the form. Browse open issues and pick one to seed the intent:
 
 - The issue title becomes the intent title.
 - The issue body and all comments are imported into the prompt (Jira's rich-text body is converted to Markdown; comments are appended chronologically). For GitHub Issues the first 1,000 comments are read, one page of 100 per request; if a later page fails, the comments already read are kept.
 - Jira attachment references are replaced with their corresponding filenames in
   the original text position when they can be resolved. Unresolved references
-  keep a placeholder.
+  keep a placeholder. Azure Boards images embedded in work item fields also
+  appear by filename in the prompt.
 - A source badge links back to the originating issue, and the link is stored on the intent.
 - After the draft opens, supported issue attachments are imported automatically.
   Imported files appear in the attachment list. **Files from the source issue**
@@ -54,6 +55,7 @@ as **not imported** until retried.
 | GitHub Issues | Uploaded files and images referenced in the description or comments, including older `/files/` URLs from the bound repository; links to another repository's uploads are skipped. Private images use temporary signed URLs from GitHub's rendered issue/comment content when available, including with GitHub App connections. Other files must be accessible with the space's connected credential. |
 | GitLab Issues | Project Markdown uploads (`/uploads/<secret>/<filename>`) in the description or comments, downloaded through the project's authenticated uploads API.                                                                                                                                                                                                                                                |
 | Jira Cloud    | Native issue attachments, including files embedded in the description or comments, using the Jira account delegated to the binding. Jira does not identify the originating comment in its attachment list.                                                                                                                                                                                           |
+| Azure Boards  | Work item attachments and Azure-hosted images embedded in Description, Acceptance Criteria, or Repro Steps. The importer uses the space's Azure DevOps connection to download them.                                                                                                                                                                                                                  |
 
 Links to arbitrary external storage are not downloaded. Links to supported file
 formats outside GitHub's and GitLab's upload locations are shown as skipped;
@@ -168,6 +170,10 @@ for the agents. Supported formats are PDF, DOCX, XLSX, TXT, Markdown, CSV,
 HTML, PNG, JPEG, WebP, and SVG. You can attach up to **50 files**, each at most
 **5 MB**, with **25 MB** combined (limits use 1 MB = 1,048,576 bytes).
 
+Click an uploaded file to open it. PNG, JPEG, WebP, and SVG images open in a preview
+with a **Download** button; documents download directly. This also
+works for files attached to a question or the whole batch before submitting an answer.
+
 The original files are made available read-only in the agent workspace.
 Agents decide when to read them; the platform does not automatically convert
 them. For PDF, DOCX, and XLSX, the runtime includes MarkItDown to extract text
@@ -179,6 +185,19 @@ MarkItDown requires an updated runtime image. For custom environments created
 before it was included, an administrator must rebuild on the updated Standard
 base and publish the new revision before you create the intent. Existing
 intents keep their pinned environment.
+
+#### Attach files to answers and reviews
+
+- **One question:** use the paperclip at the top-right of its answer field to add
+  documents or images. A file can serve as the answer without text.
+- **Whole batch:** use **Attach files** under **Attachments (optional)** for shared
+  context. These files do not replace individual answers.
+- **Review:** attach files in the **Decision** section.
+
+The formats and limits above apply across the intent's original inputs and later
+answers. Wait for all uploads to finish, including collaborators' uploads, then
+submit to share the files with the agent. Accepted files remain downloadable
+from question history and completed reviews.
 
 ### Agent CLI
 
@@ -238,12 +257,12 @@ Terminal states are not dead ends: any executed stage can be [rewound](intent-ob
 
 ## Continue in a local agent harness
 
-After an intent starts, you can download a point-in-time native AI-DLC workspace for Claude, Codex, Kiro CLI, Kiro IDE, or OpenCode. The export control is beside **Discuss** in the intent header. Choose the harness with the small arrow, then use the adjacent download button.
+After an intent starts, you can download a point-in-time native AI-DLC workspace for Claude, Codex, Kiro CLI, Kiro IDE, or OpenCode. On **Workspace** or **Execution**, open the **Intent actions** menu (⋯) and choose **Download workspace**. Select the agent tool in the confirmation dialog, then confirm the download.
 
 Running intents export their latest completed workflow checkpoint, so work from the active stage is not included. The handoff is one-way: local decisions, artifacts, and code changes do not synchronize back to the intent. See [Exporting a workspace](exporting-workspaces.md) for the archive contents and setup steps.
 
 ## The space intent list
 
-The space page lists all intents with live status (Running, Waiting for input, Completed, Failed), created/updated timestamps, and sorting. The global dashboard surfaces each space's latest intent and floats spaces with active work to the top.
+The space page lists all intents in one list ordered by what needs doing, with live status (Running, Waiting for input, Completed, Failed), created/updated timestamps, and filters. **My work** lists the intents that need you across spaces; the **Spaces** dashboard shows each space's work status and active intents.
 
 Space Owners can delete non-running intents from the list; deletion removes the intent's artifacts, process history, and discussions.

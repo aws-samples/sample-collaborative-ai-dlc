@@ -145,9 +145,6 @@ export function TrackerAttachmentImport({
           ))}
         </ul>
       )}
-      <p className="text-xs text-muted-foreground">
-        File failures do not change the imported issue text. Files already imported are kept once.
-      </p>
     </div>
   );
 }

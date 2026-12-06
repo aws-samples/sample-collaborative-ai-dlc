@@ -4,16 +4,20 @@
 // the legacy-data migration banner.
 
 import { useCallback, useEffect, useState } from 'react';
-import { useSearchParams } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 import { Button } from '@/components/ui/button';
 import { ClipboardList, Loader2, Plus, XCircle } from 'lucide-react';
 import { projectsService, type Project, type TrackerBinding } from '@/services/projects';
-import { trackersService, type TrackerConnection } from '@/services/trackers';
+import {
+  trackersService,
+  type AddTrackerInput,
+  type ExternalProject,
+  type TrackerConnection,
+} from '@/services/trackers';
 import {
   getGitProviderService,
   gitlabInstanceForRepo,
   trackerIdForGitProvider,
-  type GitTrackerProviderId,
 } from '@/services/gitProvider';
 import { sourceControlService, type ProjectSourceControlStatus } from '@/services/sourceControl';
 import { getTrackerProvider, TRACKER_PROVIDERS } from '@/lib/trackerProviders';
@@ -49,6 +53,10 @@ export function TrackersTab({ project, canEdit, reload }: Props) {
   const [showJiraProjectPicker, setShowJiraProjectPicker] = useState(canEdit && resumeJiraPicker);
   const [jiraAuthorizationAttempted, setJiraAuthorizationAttempted] = useState(resumeJiraPicker);
   const [sourceControl, setSourceControl] = useState<ProjectSourceControlStatus | null>(null);
+  const [boardsProjects, setBoardsProjects] = useState<{
+    spaceId: string;
+    projects: ExternalProject[];
+  } | null>(null);
 
   useEffect(() => {
     if (!resumeJiraPicker || !canEdit) return;
@@ -80,6 +88,35 @@ export function TrackersTab({ project, canEdit, reload }: Props) {
   }, []);
 
   const bindings = project.trackers ?? [];
+  const hasAzureRepos =
+    project.repos?.some(({ provider }) => provider === 'azure-devops') ||
+    (project.gitProvider === 'azure-devops' && Boolean(project.gitRepo));
+  useEffect(() => {
+    if (!canEdit || !hasAzureRepos) return;
+    let cancelled = false;
+    trackersService
+      .listAvailableAzureBoardsProjects(project.id)
+      .then((projects) => {
+        if (!cancelled) setBoardsProjects({ spaceId: project.id, projects });
+      })
+      .catch((err) => {
+        if (!cancelled)
+          setError(err instanceof Error ? err.message : 'Failed to load Azure Boards projects');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [canEdit, hasAzureRepos, project.id, project.repos]);
+  const availableBoardsProjects =
+    canEdit && hasAzureRepos && boardsProjects?.spaceId === project.id
+      ? boardsProjects.projects.filter(
+          ({ key }) =>
+            !bindings.some(
+              (binding) =>
+                binding.provider === 'azure-boards' && binding.externalProjectKey === key,
+            ),
+        )
+      : [];
   const reconnectingBinding = bindings.find(
     (b) => b.id === reconnectingBindingId && b.provider === 'jira-cloud',
   );
@@ -101,6 +138,7 @@ export function TrackersTab({ project, canEdit, reload }: Props) {
 
   // GitHub App bindings have no OAuth identity to reconnect.
   const canReconnect = (binding: TrackerBinding) => {
+    if (binding.provider === 'azure-boards') return false;
     if (binding.provider !== 'github-issues') return true;
     const repository = sourceControl?.repositories.find(
       (repo) => repo.provider === 'github' && repo.repo === binding.externalProjectKey,
@@ -108,23 +146,11 @@ export function TrackersTab({ project, canEdit, reload }: Props) {
     return repository?.authType !== 'github-app';
   };
 
-  // Add the git-issues tracker matching the project's git provider
-  // (github-issues / gitlab-issues). Both reuse the project's git connection.
-  const handleAddGitTracker = async (providerId: GitTrackerProviderId) => {
-    if (!project.gitRepo) return;
+  const handleAddGitTracker = async (input: AddTrackerInput) => {
     setError(null);
     setTogglingTracker(true);
     try {
-      const meta = TRACKER_PROVIDERS[providerId];
-      await trackersService.addToProject(project.id, {
-        provider: meta.id,
-        instance:
-          providerId === 'gitlab-issues'
-            ? (gitlabInstanceForRepo(project.gitRepo) ?? meta.instance)
-            : meta.instance,
-        externalProjectKey: project.gitRepo,
-        displayName: project.gitRepo,
-      });
+      await trackersService.addToProject(project.id, input);
       await reload();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to enable tracker');
@@ -235,23 +261,35 @@ export function TrackersTab({ project, canEdit, reload }: Props) {
     }
   };
 
-  // The "Add <git tracker>" affordance — only when the project's git provider
-  // has issues support and isn't already bound for this repo.
-  const gitTrackerCta = (() => {
-    if (!canEdit || !project.gitRepo) return null;
-    // Bitbucket and CodeCommit are code-host-only (no issues tracker provider),
-    // so they must not offer the "Add tracker" CTA here — clicking would 400
-    // with "Unknown or missing provider". github/gitlab have real issue trackers.
-    if (project.gitProvider !== 'github' && project.gitProvider !== 'gitlab') return null;
-    const trackerId = trackerIdForGitProvider(project.gitProvider);
-    if (!trackerId) return null;
-    const meta = TRACKER_PROVIDERS[trackerId];
-    const alreadyBound = bindings.some(
-      (b) => b.provider === meta.id && b.externalProjectKey === project.gitRepo,
-    );
-    if (alreadyBound) return null;
-    return { trackerId, meta };
-  })();
+  const azureBoards = TRACKER_PROVIDERS['azure-boards'];
+  const gitTrackerOptions = availableBoardsProjects.map<{ name: string; input: AddTrackerInput }>(
+    ({ key, name }) => ({
+      name,
+      input: { provider: azureBoards.id, instance: azureBoards.instance, externalProjectKey: key },
+    }),
+  );
+
+  // GitHub and GitLab issues are scoped to the primary repository.
+  const { gitProvider, gitRepo } = project;
+  if (canEdit && gitRepo && (gitProvider === 'github' || gitProvider === 'gitlab')) {
+    const trackerId = trackerIdForGitProvider(gitProvider);
+    if (
+      trackerId &&
+      !bindings.some((b) => b.provider === trackerId && b.externalProjectKey === gitRepo)
+    ) {
+      const { id, instance } = TRACKER_PROVIDERS[trackerId];
+      gitTrackerOptions.unshift({
+        name: gitRepo,
+        input: {
+          provider: id,
+          instance:
+            trackerId === 'gitlab-issues' ? (gitlabInstanceForRepo(gitRepo) ?? instance) : instance,
+          externalProjectKey: gitRepo,
+          displayName: gitRepo,
+        },
+      });
+    }
+  }
 
   return (
     <div className="space-y-6">
@@ -345,28 +383,48 @@ export function TrackersTab({ project, canEdit, reload }: Props) {
             </div>
           )}
 
-          {gitTrackerCta && (
-            <div className="flex items-center justify-between gap-3 rounded-lg border border-dashed px-3.5 py-2.5">
-              <p className="text-xs text-muted-foreground">
-                Start sprints from {gitTrackerCta.meta.displayName} on{' '}
-                <span className="font-mono">{project.gitRepo}</span>
-              </p>
-              <Button
-                size="sm"
-                variant="outline"
-                className="h-7 shrink-0 gap-1.5 px-2.5 text-xs"
-                onClick={() => handleAddGitTracker(gitTrackerCta.trackerId)}
-                disabled={togglingTracker}
+          {gitTrackerOptions.map(({ name, input }) => {
+            const { displayName } = getTrackerProvider(input.provider);
+            return (
+              <div
+                key={`${input.provider}:${input.externalProjectKey}`}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-dashed px-3.5 py-2.5"
               >
-                {togglingTracker ? (
-                  <Loader2 className="h-3 w-3 animate-spin" />
-                ) : (
-                  <Plus className="h-3 w-3" />
-                )}
-                Add {gitTrackerCta.meta.displayName}
-              </Button>
-            </div>
-          )}
+                <p className="text-xs text-muted-foreground">
+                  Start sprints from {displayName} on{' '}
+                  <span className="font-mono break-all">{name}</span>
+                </p>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="ml-auto h-7 max-w-full shrink-0 gap-1.5 px-2.5 text-xs"
+                  onClick={() => handleAddGitTracker(input)}
+                  disabled={togglingTracker}
+                >
+                  {togglingTracker ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Plus className="h-3 w-3" />
+                  )}
+                  <span className="truncate">Add {displayName}</span>
+                </Button>
+              </div>
+            );
+          })}
+
+          {canEdit &&
+            hasAzureRepos &&
+            boardsProjects?.spaceId === project.id &&
+            boardsProjects.projects.length === 0 &&
+            !bindings.some((binding) => binding.provider === 'azure-boards') && (
+              <p className="text-xs text-muted-foreground">
+                No Azure Boards projects are available. Check the Azure Repos connection in{' '}
+                <Link to="?tab=source-control" className="underline">
+                  Source Control
+                </Link>{' '}
+                and confirm that the connected account can read work items in Azure Boards.
+              </p>
+            )}
 
           {canEdit && (
             <JiraConnectButton

@@ -74,6 +74,68 @@ describe('AgentCore git credential isolation', () => {
       gatewayGrant: null,
     });
   });
+
+  it('declares the stage attempt only on grant-less requests', async () => {
+    const broker = vi.fn(async () => ({ committer: null, username: 'user', password: 'inert' }));
+    const attempt = { ...context, stageCallbackId: 'cb-1' };
+    await resolveGitCommitter(attempt, { broker });
+    await withGitCredential(attempt, async () => {}, { broker, ...fsHarness() });
+    expect(broker).toHaveBeenNthCalledWith(1, {
+      ...context,
+      requiredAccess: 'identity',
+      stageCallbackId: 'cb-1',
+    });
+    expect(broker).toHaveBeenNthCalledWith(2, {
+      ...context,
+      requiredAccess: 'write',
+      stageCallbackId: 'cb-1',
+    });
+    // No attempt to declare: the legacy shape is unchanged.
+    await resolveGitCommitter(context, { broker });
+    expect(broker).toHaveBeenLastCalledWith({ ...context, requiredAccess: 'identity' });
+    // With engine data the verified grant names the attempt; nothing is declared.
+    vi.stubEnv('ENGINE_DATA_FUNCTION', 'engine-data');
+    await runWithGatewayGrant('grant-one', () => resolveGitCommitter(attempt, { broker }));
+    expect(broker).toHaveBeenLastCalledWith({
+      ...context,
+      requiredAccess: 'identity',
+      action: 'source-control',
+      gatewayGrant: 'grant-one',
+    });
+  });
+  // A repository that is not one of the execution's own is asked for with the
+  // purpose it is fetched for, which the broker judges the request by.
+  it('names the purpose of a request that has one, and no other request gains the field', async () => {
+    const broker = vi.fn(async () => ({ committer: null, username: 'user', password: 'inert' }));
+    const purposed = { ...context, requiredAccess: 'read', purpose: 'methodology' };
+    await withGitCredential(purposed, async () => {}, { broker, ...fsHarness() });
+    expect(broker).toHaveBeenLastCalledWith({
+      ...context,
+      requiredAccess: 'read',
+      purpose: 'methodology',
+    });
+
+    await withGitCredential({ ...context, requiredAccess: 'read' }, async () => {}, {
+      broker,
+      ...fsHarness(),
+    });
+    expect(broker).toHaveBeenLastCalledWith({ ...context, requiredAccess: 'read' });
+    expect(broker.mock.lastCall[0]).not.toHaveProperty('purpose');
+
+    // With engine data the purpose travels beside the grant.
+    vi.stubEnv('ENGINE_DATA_FUNCTION', 'engine-data');
+    await runWithGatewayGrant('grant-one', () =>
+      withGitCredential(purposed, async () => {}, { broker, ...fsHarness() }),
+    );
+    expect(broker).toHaveBeenLastCalledWith({
+      ...context,
+      requiredAccess: 'read',
+      purpose: 'methodology',
+      action: 'source-control',
+      gatewayGrant: 'grant-one',
+    });
+  });
+
   it('uses a temporary helper for one host and destroys its environment and directory', async () => {
     const secret = ['temporary', 'broker', 'secret'].join('-');
     const broker = vi.fn(async () => ({

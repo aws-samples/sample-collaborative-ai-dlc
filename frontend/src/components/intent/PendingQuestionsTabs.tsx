@@ -1,6 +1,5 @@
-import { useEffect, useState } from 'react';
-import { FileQuestion, MoreHorizontal } from 'lucide-react';
-import { cn } from '@/lib/utils';
+import { useEffect, useId, useRef } from 'react';
+import { FileCheck, FileQuestion, MoreHorizontal } from 'lucide-react';
 import type { IntentGate } from '@/services/intents';
 import {
   DropdownMenu,
@@ -8,10 +7,54 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 
 const MAX_VISIBLE_TABS = 5;
+
+/** Structured sub-questions in a gate; approval/review/validation gates count as one. */
+export function gateQuestionCount(gate: IntentGate): number {
+  if (gate.kind !== 'question' || !gate.questions) return 1;
+  try {
+    const parsed: unknown = JSON.parse(gate.questions);
+    return Array.isArray(parsed) && parsed.length > 0 ? parsed.length : 1;
+  } catch {
+    return 1;
+  }
+}
+
+function QuestionsHeading({
+  id,
+  gate,
+  questionCount,
+}: {
+  id?: string;
+  gate: IntentGate;
+  questionCount: number;
+}) {
+  const review = gate.kind === 'validation';
+  const Icon = review ? FileCheck : FileQuestion;
+  return (
+    <h2
+      id={id}
+      aria-description={
+        !review && questionCount
+          ? `${questionCount} question${questionCount === 1 ? '' : 's'}`
+          : undefined
+      }
+      className="flex items-center gap-2 text-sm font-semibold text-foreground"
+    >
+      <Icon aria-hidden="true" className="size-4 text-agent-waiting-fg" />
+      {review ? 'Review required' : 'Questions for you'}
+      {!review && questionCount > 0 && (
+        <Badge aria-hidden="true" variant="secondary" className="h-4 shrink-0 px-1 text-[9px]">
+          {questionCount}
+        </Badge>
+      )}
+    </h2>
+  );
+}
 
 export function gateTabLabel(gate: IntentGate): string {
   if (gate.prompt) return gate.prompt;
@@ -31,52 +74,74 @@ export function gateTabLabel(gate: IntentGate): string {
 
 interface PendingQuestionsTabsProps {
   gates: IntentGate[];
+  /**
+   * The selected question, owned by the page (it defaults to the run's
+   * pending question). An id that is not pending (or null) shows the first
+   * question.
+   */
   activeGateId: string | null;
+  onSelectGate: (humanTaskId: string) => void;
   renderGateCard: (gate: IntentGate) => React.ReactNode;
-  /** Short scan context per tab (stage name, unit lane) — null hides the prefix. */
-  gateContext?: (gate: IntentGate) => string | null;
+  /** Stage shown on hover, also used as the label for gates outside unit lanes. */
+  gateStageName?: (gate: IntentGate) => string | null;
+  /**
+   * Bump to bring a validation gate into view: keeps the selected tab when it
+   * already is a validation gate, otherwise selects the first one. 0 = never asked.
+   */
+  revealValidationSignal?: number;
 }
 
+/** DOM id of the pending-gates region, so the intent header can scroll to it. */
+export const PENDING_GATES_ANCHOR_ID = 'pending-gates';
+
 const OVERFLOW_TRIGGER_ID = 'gate-tabs-overflow-trigger';
+
+/** DOM id of the selected gate's card. */
+const gateCardId = (humanTaskId: string) => `gate-card-${humanTaskId}`;
 
 export function PendingQuestionsTabs({
   gates,
   activeGateId,
+  onSelectGate: setSelectedId,
   renderGateCard,
-  gateContext,
+  gateStageName,
+  revealValidationSignal = 0,
 }: PendingQuestionsTabsProps) {
-  const [selectedId, setSelectedId] = useState<string>(
-    () => activeGateId ?? gates[0]?.humanTaskId ?? '',
-  );
-
-  // Stable string signature for gate-set identity (avoids object/Set deps).
-  // NUL delimiter — cannot appear in task ids, so splits are always exact.
-  const gateIdSig = gates.map((g) => g.humanTaskId).join('\u0000');
-
+  const headingId = useId();
+  const selectedGate = gates.find((g) => g.humanTaskId === activeGateId) ?? gates[0] ?? null;
+  const revealTarget = useRef({ gates, selectedGate, setSelectedId });
+  revealTarget.current = { gates, selectedGate, setSelectedId };
   useEffect(() => {
-    setSelectedId((current) => {
-      const ids = gateIdSig.split('\u0000');
-      if (ids.includes(current)) return current;
-      if (activeGateId && ids.includes(activeGateId)) return activeGateId;
-      return ids[0] ?? '';
-    });
-  }, [activeGateId, gateIdSig]);
-
-  const selectedGate = gates.find((g) => g.humanTaskId === selectedId) ?? gates[0] ?? null;
+    if (!revealValidationSignal) return;
+    const current = revealTarget.current;
+    if (current.selectedGate?.kind === 'validation') return;
+    const validation = current.gates.find((gate) => gate.kind === 'validation');
+    if (validation) current.setSelectedId(validation.humanTaskId);
+  }, [revealValidationSignal]);
 
   if (!selectedGate) return null;
+  const selectedId = selectedGate.humanTaskId;
+
+  const totalQuestions = gates.reduce(
+    (count, gate) => count + (gate.kind === 'question' ? gateQuestionCount(gate) : 0),
+    0,
+  );
+  const heading = (
+    <QuestionsHeading id={headingId} gate={selectedGate} questionCount={totalQuestions} />
+  );
+  const regionProps = {
+    id: PENDING_GATES_ANCHOR_ID,
+    role: 'region' as const,
+    'aria-label': 'Pending questions',
+  };
 
   if (gates.length === 1) {
     return (
-      <div role="region" aria-label="Pending questions" className="space-y-2">
-        <div className="flex items-center gap-2">
-          <FileQuestion className="h-4 w-4 text-muted-foreground" />
-          <span className="text-sm font-medium text-muted-foreground">Questions for you</span>
-          <Badge variant="secondary" className="h-4 px-1 text-[9px]">
-            1
-          </Badge>
+      <div {...regionProps} className="space-y-2">
+        {heading}
+        <div id={gateCardId(selectedGate.humanTaskId)} className="scroll-mt-4">
+          {renderGateCard(selectedGate)}
         </div>
-        {renderGateCard(selectedGate)}
       </div>
     );
   }
@@ -86,51 +151,36 @@ export function PendingQuestionsTabs({
   const overflowGates = needsOverflow ? gates.filter((g) => !visibleGates.includes(g)) : [];
 
   return (
-    <div role="region" aria-label="Pending questions" className="space-y-2">
-      <div className="flex items-center gap-2">
-        <FileQuestion className="h-4 w-4 text-muted-foreground" />
-        <span className="text-sm font-medium text-muted-foreground">Questions for you</span>
-        <Badge variant="secondary" className="h-4 px-1 text-[9px]">
-          {gates.length}
-        </Badge>
-      </div>
+    <Tabs
+      {...regionProps}
+      value={selectedId}
+      onValueChange={setSelectedId}
+      activationMode="manual"
+      className="space-y-2"
+    >
+      {heading}
 
-      <div
-        role="tablist"
+      <TabsList
         aria-label="Pending questions"
-        className="flex items-center gap-1 overflow-x-auto scrollbar-none"
+        className="h-10 max-w-full justify-start gap-1 overflow-x-auto bg-muted/60 p-1"
       >
         {visibleGates.map((gate) => {
-          const isSelected = gate.humanTaskId === selectedId;
-          const context = gateContext?.(gate) ?? null;
+          const stageName = gateStageName?.(gate) ?? null;
           return (
-            <button
+            <TabsTrigger
               key={gate.humanTaskId}
-              type="button"
-              role="tab"
+              value={gate.humanTaskId}
               id={`gate-tab-${gate.humanTaskId}`}
-              aria-selected={isSelected}
               aria-controls={`gate-tabpanel-${gate.humanTaskId}`}
-              tabIndex={isSelected ? 0 : -1}
-              className={cn(
-                'flex shrink-0 max-w-[220px] items-center gap-1 rounded-md px-2.5 py-1.5 text-xs transition-colors',
-                'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                isSelected
-                  ? 'bg-background text-foreground shadow-sm border'
-                  : 'text-muted-foreground hover:bg-muted/50 hover:text-foreground',
-              )}
-              onClick={() => setSelectedId(gate.humanTaskId)}
+              tabIndex={gate.humanTaskId === selectedId ? 0 : -1}
+              className="max-w-[220px] shrink-0 gap-1.5 px-3.5"
+              title={stageName ?? undefined}
               onKeyDown={(e) =>
                 handleTabKeyboard(e, visibleGates, selectedId, setSelectedId, needsOverflow)
               }
             >
-              {context && (
-                <span className="shrink-0 text-[9px] font-medium uppercase tracking-wide text-muted-foreground">
-                  {context}
-                </span>
-              )}
-              <span className="truncate">{gateTabLabel(gate)}</span>
-            </button>
+              <span className="truncate">{gate.unitSlug || stageName || gateTabLabel(gate)}</span>
+            </TabsTrigger>
           );
         })}
 
@@ -141,7 +191,7 @@ export function PendingQuestionsTabs({
                 variant="ghost"
                 size="sm"
                 id={OVERFLOW_TRIGGER_ID}
-                className="h-7 shrink-0 gap-1 px-2 text-xs text-muted-foreground"
+                className="h-8 shrink-0 gap-1 px-2 text-muted-foreground"
                 aria-label={`${overflowGates.length} more questions`}
                 onKeyDown={(e) => {
                   if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
@@ -156,36 +206,36 @@ export function PendingQuestionsTabs({
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="max-h-60 overflow-y-auto">
               {overflowGates.map((gate) => {
-                const context = gateContext?.(gate) ?? null;
+                const stageName = gateStageName?.(gate) ?? null;
                 return (
                   <DropdownMenuItem
                     key={gate.humanTaskId}
                     onClick={() => setSelectedId(gate.humanTaskId)}
-                    className="max-w-[280px] gap-1.5 text-xs"
+                    className="max-w-[280px]"
+                    title={stageName ?? undefined}
                   >
-                    {context && (
-                      <span className="shrink-0 text-[9px] font-medium uppercase tracking-wide text-muted-foreground">
-                        {context}
-                      </span>
-                    )}
-                    <span className="truncate">{gateTabLabel(gate)}</span>
+                    <span className="truncate">
+                      {gate.unitSlug || stageName || gateTabLabel(gate)}
+                    </span>
                   </DropdownMenuItem>
                 );
               })}
             </DropdownMenuContent>
           </DropdownMenu>
         )}
-      </div>
+      </TabsList>
 
-      <div
-        role="tabpanel"
+      <TabsContent
+        value={selectedId}
         id={`gate-tabpanel-${selectedId}`}
         aria-labelledby={`gate-tab-${selectedId}`}
         data-testid={`gate-panel-${selectedId}`}
       >
-        {renderGateCard(selectedGate)}
-      </div>
-    </div>
+        <div id={gateCardId(selectedGate.humanTaskId)} className="scroll-mt-4">
+          {renderGateCard(selectedGate)}
+        </div>
+      </TabsContent>
+    </Tabs>
   );
 }
 

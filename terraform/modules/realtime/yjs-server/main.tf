@@ -278,6 +278,10 @@ resource "aws_ecs_task_definition" "yjs_server" {
         value = var.aws_sdk_ua_app_id
       },
       {
+        name  = "POWERTOOLS_SDK_UA_APP_ID_DISABLED"
+        value = "true"
+      },
+      {
         name  = "COGNITO_USER_POOL_ID"
         value = var.cognito_user_pool_id
       },

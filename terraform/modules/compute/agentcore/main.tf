@@ -136,6 +136,23 @@ locals {
   # range (offset 200) so they never collide with networking's public (0..) or
   # private (10..) subnets.
   agentcore_subnet_azs = slice(local.agentcore_az_names, 0, min(2, length(local.agentcore_az_names)))
+
+  # With subnet_ids set, use up to 2 of those in supported AZs instead of
+  # carving dedicated subnets (for VPCs whose address space is managed elsewhere).
+  use_provided_subnets = local.vpc_enabled && length(var.subnet_ids) > 0
+  provided_supported_subnet_ids = [
+    for id in(local.use_provided_subnets ? var.subnet_ids : []) : id
+    if contains(local.agentcore_az_ids, data.aws_subnet.provided[id].availability_zone_id)
+  ]
+  runtime_subnet_ids = local.use_provided_subnets ? slice(
+    local.provided_supported_subnet_ids, 0, min(2, length(local.provided_supported_subnet_ids))
+  ) : aws_subnet.agentcore[*].id
+}
+
+data "aws_subnet" "provided" {
+  for_each = local.use_provided_subnets ? toset(var.subnet_ids) : toset([])
+
+  id = each.value
 }
 
 module "dynamodb_kms_runtime_access" {
@@ -308,7 +325,7 @@ resource "aws_dynamodb_table" "v2_executions" {
   write_capacity              = local.write_capacity
   deletion_protection_enabled = var.deletion_protection
 
-  # Only ephemeral authentication selection/invocation records set this field.
+  # Ephemeral authentication records and empty discussion drafts set this field.
   # Historical execution records are retained unchanged.
   ttl {
     attribute_name = "agentAuthTtl"
@@ -762,7 +779,7 @@ resource "aws_ssm_parameter" "kiro_api_key" {
 # ---------------------------------------------------------------------------
 
 resource "aws_subnet" "agentcore" {
-  count = local.vpc_enabled ? length(local.agentcore_subnet_azs) : 0
+  count = local.vpc_enabled && !local.use_provided_subnets ? length(local.agentcore_subnet_azs) : 0
 
   vpc_id            = var.vpc_id
   availability_zone = local.agentcore_subnet_azs[count.index]
@@ -798,6 +815,13 @@ resource "aws_security_group" "agentcore" {
   }
 
   tags = var.tags
+
+  lifecycle {
+    precondition {
+      condition     = !local.use_provided_subnets || length(local.provided_supported_subnet_ids) > 0
+      error_message = "None of subnet_ids is in an AgentCore-supported Availability Zone (see agentcore_supported_az_ids)."
+    }
+  }
 }
 
 # ---------------------------------------------------------------------------
@@ -806,6 +830,8 @@ resource "aws_security_group" "agentcore" {
 
 locals {
   runtime_environment_variables = merge({
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     AWS_SDK_UA_APP_ID             = var.aws_sdk_ua_app_id
     V2_WORKSPACE_DIR              = "/mnt/workspace"
     V2_PROCESS_TABLE              = aws_dynamodb_table.v2_executions.name
@@ -855,7 +881,16 @@ locals {
 }
 
 resource "awscc_bedrockagentcore_runtime" "stage_executor" {
-  depends_on = [aws_iam_role_policy.agentcore, aws_iam_role_policy.agentcore_invoke_mcp_gateway, aws_iam_role_policy.agentcore_invoke_engine_data]
+  depends_on = [
+    aws_iam_role_policy.agentcore,
+    aws_iam_role_policy.agentcore_invoke_mcp_gateway,
+    aws_iam_role_policy.agentcore_invoke_engine_data,
+    # The native workspace storage has to be mountable before the runtime
+    # carries its entry: a mount that fails makes every invocation fail.
+    aws_iam_role_policy.agentcore_native_workspace,
+    aws_efs_file_system_policy.native_workspace,
+    aws_efs_mount_target.native_workspace,
+  ]
 
   agent_runtime_name = replace("${var.project_name}_agentcore_${var.environment}", "-", "_")
   role_arn           = aws_iam_role.agentcore.arn
@@ -876,7 +911,7 @@ resource "awscc_bedrockagentcore_runtime" "stage_executor" {
   network_configuration = {
     network_mode = var.network_mode
     network_mode_config = local.vpc_enabled ? {
-      subnets         = aws_subnet.agentcore[*].id
+      subnets         = local.runtime_subnet_ids
       security_groups = aws_security_group.agentcore[*].id
     } : null
   }
@@ -894,7 +929,19 @@ resource "awscc_bedrockagentcore_runtime" "stage_executor" {
   # image + mount) until stopped/idle-reaped, and the mount is re-attached by
   # session id afterwards. Rewind/cancel therefore stop the session explicitly
   # (lambda/intents) so relaunches pick up the current image.
-  filesystem_configurations = [{ session_storage = { mount_path = "/mnt/workspace" } }]
+  #
+  # With enable_native_workspace_storage, the runtime also mounts the native
+  # workspace file system (native-workspace-storage.tf). Unlike the session
+  # storage, that mount is the same for every session of the runtime.
+  filesystem_configurations = concat(
+    [{ session_storage = { mount_path = "/mnt/workspace" } }],
+    local.native_workspace_storage_enabled ? [{
+      efs_access_point = {
+        access_point_arn = aws_efs_access_point.native_workspace[0].arn
+        mount_path       = local.native_workspace_mount_path
+      }
+    }] : [],
+  )
 
   # idle 900s: with park/resume a parked question lets the session idle and free
   # compute after 15 min (the resume lambda may also StopRuntimeSession sooner).

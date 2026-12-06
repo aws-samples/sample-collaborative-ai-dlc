@@ -5,6 +5,7 @@ import {
   executeSourceControlOperation,
   isSupportedProvider,
   normalizeProviderSelections,
+  operateForProject,
   validateProjectBindings,
 } from '../index.js';
 
@@ -134,20 +135,22 @@ describe('source-control project contract', () => {
     expect(result.repositories[0].code).toBe('ROLE_ASSUMPTION_FAILED');
   });
 
-  it('passes STS into CodeCommit runtime operations', async () => {
+  it('routes a CodeCommit operation through its binding and STS', async () => {
     const stsClient = incompleteSts();
     await expect(
-      executeSourceControlOperation({
-        projectId: 'p1',
-        provider: 'codecommit',
-        repo: CODECOMMIT_REPO,
-        operation: 'branches',
-        repos: [{ provider: 'codecommit', repo: CODECOMMIT_REPO }],
-        ddbClient: ddbWithBinding,
-        ssmClient: {},
-        secretsClient: {},
-        stsClient,
-      }),
+      operateForProject(
+        {
+          projectId: 'p1',
+          provider: 'codecommit',
+          repo: CODECOMMIT_REPO,
+          operation: 'branches',
+          ddbClient: ddbWithBinding,
+          ssmClient: {},
+          secretsClient: {},
+          stsClient,
+        },
+        [{ provider: 'codecommit', repo: CODECOMMIT_REPO }],
+      ),
     ).rejects.toMatchObject({ code: 'ROLE_ASSUMPTION_FAILED' });
     expect(stsClient.calls).toHaveLength(1);
   });

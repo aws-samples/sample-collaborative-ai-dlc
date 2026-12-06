@@ -20,9 +20,11 @@ const stage = (
     blocksOn,
     forEach,
     execution,
+    phase,
   } = {},
 ) => ({
   blockId: id,
+  phase: phase ?? null,
   // Verification axes: deterministic sensors, an LLM-judged reviewer agent, the
   // human gate.
   sensors: sensors ?? [],
@@ -148,6 +150,23 @@ describe('compileStageGraph', () => {
       branch: { forEach: 'user-story', supported: false, section: null },
       section: null,
     });
+  });
+
+  it('tells which graph nodes may not be skipped mid-run', () => {
+    const stagesById = {
+      init: stage('init', { phase: 'initialization', execution: 'CONDITIONAL' }),
+      cond: stage('cond', { execution: 'CONDITIONAL' }),
+      always: stage('always', { execution: 'ALWAYS' }),
+    };
+    const graph = compileStageGraph(
+      [placement('init'), placement('cond'), placement('always'), placement('ghost')],
+      stagesById,
+    );
+    const reasonOf = (id) => graph.nodes.find((n) => n.stageId === id).skipBlockReason;
+    expect(reasonOf('cond')).toBeNull();
+    expect(reasonOf('init')).toMatch(/initialization/);
+    expect(reasonOf('always')).toMatch(/only CONDITIONAL stages are skippable/);
+    expect(reasonOf('ghost')).toBe('unknown stage');
   });
 
   it('flags a consumed-but-never-produced artifact', () => {

@@ -44,6 +44,8 @@ export const ENGINE_DATA_STORE_METHODS = Object.freeze([
   'getReceipt',
   'recordCommitDescriptionUse',
   'recordStageUsage',
+  'recordNativeWorkspace',
+  'recordNativeInstall',
 ]);
 
 // The store methods that only read. A transport retry of one of these after an
@@ -164,6 +166,7 @@ export const ENGINE_DATA_BLOB_OPS = Object.freeze([
   'readCustomRules',
   'pinCustomRuleVersions',
   'readAttachmentChunk',
+  'readDiscussionAttachmentChunk',
 ]);
 
 export const engineDataBlobOp = (name) => `${ENGINE_DATA_BLOB_PREFIX}${name}`;

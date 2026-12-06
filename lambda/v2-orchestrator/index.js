@@ -21,6 +21,11 @@
 // REPLAY DISCIPLINE: every side effect (agent invokes, provider operations,
 // and all store writes) MUST be inside ctx.step(...) or it re-executes on replay.
 
+import {
+  currentAnswerAttachments,
+  executionAttachments,
+} from '../shared/intent-attachment-keys.js';
+import { buildApprovalGuidance } from '../shared/approval-guidance.js';
 import { randomUUID } from 'node:crypto';
 import { withDurableExecution } from '@aws/durable-execution-sdk-js';
 import { Logger } from '@aws-lambda-powertools/logger';
@@ -62,6 +67,7 @@ import { createProcessStore } from '../shared/v2-process-store.js';
 import { eventTypeOf } from '../shared/v2-process-keys.js';
 import { loadExecutionPlan } from '../shared/v2-workflow-plan.js';
 import { intentMethodologyOptions, planProjectionOptions } from '../shared/intent-methodology.js';
+import { isNativeExecution } from '../shared/native-execution.js';
 import {
   planSegments,
   stageInstanceId as planStageInstanceId,
@@ -671,6 +677,16 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
       : null;
   });
   if (!meta) return { ok: false, reason: 'execution_not_found' };
+  // A native intent is not run by this stage engine, and the intents API
+  // refuses to start one. Fail closed if one arrives anyway: before the run is
+  // claimed, the workspace is initialized or a stage plan is loaded, and
+  // without writing to the execution.
+  if (isNativeExecution(meta)) {
+    logger.error('refusing to run a native execution on the stage engine', {
+      status: meta.status,
+    });
+    return { ok: false, reason: 'native_engine_unsupported' };
+  }
   const runtimeTarget = resolveRuntimeTarget(meta, RUNTIME_ARN());
   const stopIntentSession = (sessionId) => stopSession(sessionId, runtimeTarget);
 
@@ -1030,6 +1046,8 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
         status: 'RUNNING',
         fromStatus: 'CREATED',
         startedAt: meta.startedAt,
+        ifOrchestratorRunId: runId,
+        gateAttachmentsRunId: initResult?.gateAttachments === true ? runId : null,
       }),
     );
     // Flip the live status badge to RUNNING (the stage-level broadcasts come from
@@ -3515,6 +3533,20 @@ const runStage = async (
           detail: RUNTIME_MCP_GATEWAY_ONLY_MESSAGE,
         };
       }
+      // Answers can add inputs after the initial execution snapshot. Capture
+      // them inside this existing durable dispatch step, including on resume,
+      // so replay reuses the same invocation and no operation names change.
+      const attachmentMeta = await store.getExecution(ids.executionId, { consistentRead: true });
+      const answerRecords = await store.getApprovalGuidanceRecords(ids.executionId);
+      const currentAttachments = attachmentMeta
+        ? executionAttachments({
+            attachments: attachmentMeta.attachments,
+            answerAttachments: currentAnswerAttachments(attachmentMeta, answerRecords),
+          })
+        : attachments;
+      // The approval may have just committed; an eventually consistent read
+      // could omit its guidance from this durably captured invocation.
+      const approvalGuidance = buildApprovalGuidance(answerRecords, { stageInstanceId, unitSlug });
       return invokeRuntime(
         {
           command: 'run-stage-start',
@@ -3546,7 +3578,8 @@ const runStage = async (
           ...(mcpServersByTier ? { mcpServersByTier } : {}),
           ...(customRules ? { customRules } : {}),
           ...(laneSyncPolicy && laneSyncPolicy !== 'none' ? { laneSyncPolicy } : {}),
-          ...(attachments ? { attachments } : {}),
+          ...(currentAttachments ? { attachments: currentAttachments } : {}),
+          ...(approvalGuidance.length ? { approvalGuidance } : {}),
           // Repository and branch references for source self-heal. AgentCore
           // resolves a short-lived credential directly from the broker.
           ...cloneInputs,

@@ -14,6 +14,12 @@ import {
   trustGitDirectory,
 } from '../workspace.js';
 import { HOOKS_DISABLED_ARGS } from '../git-runner.js';
+import {
+  pushBranch as pushBranchImpl,
+  remoteBranchExists as remoteBranchExistsImpl,
+  remoteHasBranches as remoteHasBranchesImpl,
+  seedInitialCommit as seedInitialCommitImpl,
+} from '../git-engine.js';
 
 const TEST_SECRET = ['broker', 'credential'].join('-');
 const withTestCredential = async (context, operation) =>
@@ -140,7 +146,12 @@ describe('initWs', () => {
       },
       d,
     );
-    expect(res).toMatchObject({ ok: true, intentId: 'i1', repos: ['acme/api'] });
+    expect(res).toMatchObject({
+      ok: true,
+      intentId: 'i1',
+      repos: ['acme/api'],
+      gateAttachments: true,
+    });
     const intentExists = await g.V().has('Intent', 'id', 'i1').hasNext();
     expect(intentExists).toBe(true);
     const created = d.store.calls.find((c) => c[0] === 'createExecution')[1];
@@ -367,6 +378,100 @@ describe('initWs', () => {
     expect(pushed).toEqual(['master', 'aidlc/i1']);
   });
 
+  it('seeds an unborn checkout only when the remote has no branch', async () => {
+    const probes = [];
+    const d = deps({
+      remoteHasBranches: async () => ({ exists: false }),
+      seedInitialCommit: async (args) => {
+        probes.push(await args.remoteIsEmpty());
+        return { seeded: true, sha: 'root0', baseBranch: args.baseBranch };
+      },
+      pushBranch: async () => ({ pushed: true }),
+    });
+    const res = await initWs(
+      {
+        projectId: 'p1',
+        intentId: 'i1',
+        executionId: 'e1',
+        repos: ['acme/empty'],
+        branch: 'aidlc/i1',
+        baseBranch: 'main',
+        gitProvider: 'github',
+      },
+      d,
+    );
+    expect(res.ok).toBe(true);
+    expect(probes).toEqual([{ empty: true }]);
+  });
+
+  it('does not seed or push when the checkout has no commit but the remote has branches', async () => {
+    const pushed = [];
+    const d = deps({
+      remoteHasBranches: async () => ({ exists: true }),
+      seedInitialCommit: async (args) => {
+        const remote = await args.remoteIsEmpty();
+        return {
+          seeded: false,
+          reason: remote.empty === false ? 'remote_not_empty' : 'remote_unknown',
+        };
+      },
+      pushBranch: async (args) => {
+        pushed.push(args.branch);
+        return { pushed: true };
+      },
+    });
+    const res = await initWs(
+      {
+        projectId: 'p1',
+        intentId: 'i1',
+        executionId: 'e1',
+        repos: ['acme/api'],
+        branch: 'aidlc/i1',
+        baseBranch: 'main',
+        gitProvider: 'github',
+      },
+      d,
+    );
+    expect(res.ok).toBe(false);
+    expect(res.reason).toBe('intent_branch_push_failed');
+    expect(res.detail).toContain('remote_not_empty');
+    expect(pushed).toEqual([]);
+  });
+
+  it('does not seed when the remote cannot be asked whether it has branches', async () => {
+    const pushed = [];
+    const d = deps({
+      remoteHasBranches: async () => ({ exists: null, detail: 'ls-remote failed' }),
+      seedInitialCommit: async (args) => {
+        const remote = await args.remoteIsEmpty();
+        return {
+          seeded: false,
+          reason: remote.empty === false ? 'remote_not_empty' : 'remote_unknown',
+        };
+      },
+      pushBranch: async (args) => {
+        pushed.push(args.branch);
+        return { pushed: true };
+      },
+    });
+    const res = await initWs(
+      {
+        projectId: 'p1',
+        intentId: 'i1',
+        executionId: 'e1',
+        repos: ['acme/api'],
+        branch: 'aidlc/i1',
+        baseBranch: 'main',
+        gitProvider: 'github',
+      },
+      d,
+    );
+    expect(res.ok).toBe(false);
+    expect(res.reason).toBe('intent_branch_push_failed');
+    expect(res.detail).toContain('remote_unknown');
+    expect(pushed).toEqual([]);
+  });
+
   it('FAILS if the base branch cannot be published (empty repo)', async () => {
     const d = deps({
       seedInitialCommit: async (args) => ({
@@ -473,9 +578,11 @@ describe('workspace checkout (mocked git runner)', () => {
     expect(res).toMatchObject({ cloned: true, reused: true });
     expect(cmds.some((c) => c.startsWith('git clone'))).toBe(false);
     expect(cmds.some((c) => c.startsWith('git init'))).toBe(false);
-    // Remote is still (re-)scrubbed and the intent branch ensured.
-    expect(cmds[0]).toBe('git remote set-url origin https://github.com/acme/api.git');
-    expect(cmds[1]).toBe('git checkout aidlc/x');
+    // The checkout is complete (HEAD resolves), so it is reused: no clone,
+    // remote is still (re-)scrubbed and the intent branch ensured.
+    expect(cmds[0]).toBe('git rev-parse --verify HEAD');
+    expect(cmds[1]).toBe('git remote set-url origin https://github.com/acme/api.git');
+    expect(cmds[2]).toBe('git checkout aidlc/x --');
     // Nothing in the reuse path ever sees a credential.
     for (const c of cmds) expect(c).not.toContain(TEST_SECRET);
   });
@@ -502,7 +609,7 @@ describe('workspace checkout (mocked git runner)', () => {
       AIDLC_GIT_PASSWORD: TEST_SECRET,
     });
     expect(cmds[1]).toBe('git remote set-url origin https://github.com/acme/api.git');
-    expect(cmds[2]).toBe('git checkout feat/x');
+    expect(cmds[2]).toBe('git checkout feat/x --');
     for (const c of cmds) expect(c).not.toContain(TEST_SECRET);
   });
 
@@ -692,7 +799,7 @@ describe('workspace checkout (mocked git runner)', () => {
     const cmds = [];
     const runner = async (command, args) => {
       cmds.push(args.join(' '));
-      return { code: args[0] === 'checkout' && args.length === 2 ? 1 : 0 };
+      return { code: args.join(' ') === 'checkout feat/y --' ? 1 : 0 };
     };
     await checkoutRepo({
       repo: 'a/b',
@@ -760,7 +867,7 @@ describe('workspace checkout (mocked git runner)', () => {
     const cmds = [];
     const runner = async (command, args) => {
       cmds.push(args.join(' '));
-      if (args.join(' ') === 'checkout aidlc/i1') return { code: 1 };
+      if (args.join(' ') === 'checkout aidlc/i1 --') return { code: 1 };
       if (args.join(' ') === 'checkout -b aidlc/i1') return { code: 0 };
       if (args[0] === 'checkout') return { code: 1 };
       return { code: 0 }; // clone / remote set-url succeed
@@ -820,12 +927,16 @@ describe('workspace checkout (mocked git runner)', () => {
     expect(res).toMatchObject({ cloned: true, branchOk: false });
   });
 
-  it('ensures the branch (with orphan fallback) on the warm-session reuse path too', async () => {
+  it('removes a half-written checkout (`.git` but no commit) and clones it again', async () => {
+    // A clone killed during its fetch leaves `.git` and no ref. Reusing it
+    // would put the intent branch on an unborn/invalid HEAD; it must be
+    // removed and cloned again.
     const cmds = [];
+    const removed = [];
     const runner = async (command, args) => {
-      cmds.push(args.join(' '));
+      cmds.push([command, ...args].join(' '));
+      if (args[0] === 'rev-parse') return { code: 128 };
       if (args[0] === 'checkout' && args[1] !== '--orphan') return { code: 1 };
-      if (args[0] === 'rev-parse') return { code: 1 };
       return { code: 0 };
     };
     const statFn = async (p) => {
@@ -833,16 +944,20 @@ describe('workspace checkout (mocked git runner)', () => {
       throw new Error('ENOENT');
     };
     const res = await checkoutRepo({
-      repo: 'acme/empty',
+      repo: 'acme/api',
       branch: 'aidlc/i1',
       baseBranch: 'main',
       targetDir: '/ws',
       runner,
       ensureDir: noMkdir,
       statFn,
+      removeDir: async (dir) => removed.push(dir),
     });
-    expect(res).toMatchObject({ reused: true, branchOk: true });
-    expect(cmds).toContain('checkout --orphan aidlc/i1');
+    expect(res).toMatchObject({ cloned: true, branchOk: true });
+    expect(res.reused).toBeUndefined();
+    expect(removed).toEqual(['/ws']);
+    expect(cmds).toContain('git clone https://github.com/acme/api.git /ws');
+    expect(cmds).toContain('git checkout --orphan aidlc/i1');
   });
 
   it('lays multi-repo out under <ws>/<owner>/<repo>', async () => {
@@ -886,7 +1001,7 @@ describe('workspace checkout (mocked git runner)', () => {
     // and falls back to the legacy `baseBranch` string.
     const basesUsed = [];
     const runner = async (command, args) => {
-      if (args[0] === 'checkout' && args.length === 2) return { code: 1 }; // rung 1: no local ref yet
+      if (args.join(' ') === 'checkout aidlc/i1 --') return { code: 1 }; // rung 1: no local ref yet
       if (args[0] === 'checkout' && args[1] === '-b') basesUsed.push(args[3] ?? null);
       return { code: 0 };
     };
@@ -905,7 +1020,7 @@ describe('workspace checkout (mocked git runner)', () => {
   it('falls back to null (branch off clone HEAD) when a repo is absent from both baseBranches and the legacy baseBranch', async () => {
     const basesUsed = [];
     const runner = async (command, args) => {
-      if (args[0] === 'checkout' && args.length === 2) return { code: 1 }; // rung 1: no local ref yet
+      if (args.join(' ') === 'checkout aidlc/i1 --') return { code: 1 }; // rung 1: no local ref yet
       if (args[0] === 'checkout' && args[1] === '-b') basesUsed.push(args[3] ?? null);
       return { code: 0 };
     };
@@ -1130,6 +1245,82 @@ describe('workspace checkout hook isolation (real local repositories)', () => {
     );
     expect(await readFile(path.join(remote, '.git', 'config'), 'utf8')).toBe(remoteConfigBefore);
   }, 30_000);
+
+  it.each([
+    ['an unborn HEAD (Git 2.39)', null],
+    ['an invalid HEAD (Git 2.47)', 'ref: refs/heads/.invalid\n'],
+  ])(
+    're-clones a checkout left by an interrupted clone with %s',
+    async (_name, head) => {
+      const { remote, url } = await createLocalRemote();
+      const work = path.join(root, 'half-clone');
+      // What a clone killed during its fetch leaves: `.git`, a configured
+      // origin and no ref.
+      await gitOk(['init', work]);
+      await gitOk(['remote', 'add', 'origin', url], { cwd: work });
+      if (head) await writeFile(path.join(work, '.git', 'HEAD'), head);
+
+      const commands = [];
+      const runInit = () =>
+        initWs(
+          {
+            projectId: 'p1',
+            intentId: 'i1',
+            executionId: 'e1',
+            repos: ['local/repository'],
+            branch: 'aidlc/i1',
+            baseBranch: 'main',
+            gitProvider: 'github',
+            title: 'T',
+          },
+          {
+            store: spyStore(),
+            openGraph: async () => g,
+            checkoutRepos: (args) =>
+              checkoutReposImpl({
+                ...credentialContext,
+                ...args,
+                runner: workspaceRunner({ remoteUrl: url, commands }),
+                trustDirectory: async () => true,
+              }),
+            workspaceDir: work,
+            clock: () => 'T',
+            remoteBranchExists: (args) =>
+              remoteBranchExistsImpl({ ...args, urls: { auth: remote, clean: CLEAN_URL } }),
+            remoteHasBranches: (args) =>
+              remoteHasBranchesImpl({ ...args, urls: { auth: remote, clean: CLEAN_URL } }),
+            pushBranch: (args) =>
+              pushBranchImpl({ ...args, urls: { auth: remote, clean: CLEAN_URL } }),
+            seedInitialCommit: (args) => seedInitialCommitImpl(args),
+            resolveDefaultBranch: async () => 'main',
+            resolveGitCommitter: async () => null,
+          },
+        );
+
+      const first = await runInit();
+      expect(first).toMatchObject({ ok: true, repos: ['local/repository'] });
+      // The real history is checked out; no empty commit was seeded and the
+      // remote's base branch is untouched.
+      const remoteMain = (
+        await gitOk(['rev-parse', 'refs/heads/main'], { cwd: remote })
+      ).stdout.trim();
+      expect((await gitOk(['rev-parse', 'HEAD'], { cwd: work })).stdout.trim()).toBe(remoteMain);
+      expect(
+        (await gitOk(['rev-parse', 'refs/heads/aidlc/i1'], { cwd: remote })).stdout.trim(),
+      ).toBe(remoteMain);
+      expect((await gitOk(['branch', '--show-current'], { cwd: work })).stdout.trim()).toBe(
+        'aidlc/i1',
+      );
+      expect(await readFile(path.join(work, 'README.md'), 'utf8')).toBe('local fixture\n');
+
+      // The second init reuses the complete checkout: no clone.
+      const before = commands.length;
+      const second = await runInit();
+      expect(second.ok).toBe(true);
+      expect(commands.slice(before).some((args) => args.includes('clone'))).toBe(false);
+    },
+    30_000,
+  );
 });
 
 describe('ensureWorkspaceSource (self-heal a wiped checkout)', () => {
@@ -1176,6 +1367,28 @@ describe('ensureWorkspaceSource (self-heal a wiped checkout)', () => {
     expect(targets).toEqual([]);
   });
 
+  it('re-clones a half-written checkout (`.git` but no commit) instead of trusting it', async () => {
+    const removed = [];
+    const targets = [];
+    const runner = async (command, args) => {
+      if (args[0] === 'rev-parse') return { code: 128 };
+      if (args[0] === 'clone') targets.push(args[2]);
+      return { code: 0 };
+    };
+    const res = await ensureWorkspaceSource({
+      repos: ['acme/api'],
+      branch: 'b',
+      workspaceDir: '/ws',
+      runner,
+      ensureDir: noMkdir,
+      statFn: statFor(['/ws']), // .git present, but the clone never finished
+      removeDir: async (dir) => removed.push(dir),
+    });
+    expect(res).toMatchObject({ restored: true, repos: ['acme/api'], failed: [] });
+    expect(removed).toEqual(['/ws']);
+    expect(targets).toEqual(['/ws']);
+  });
+
   it('is a no-op for a repo-less project (empty repos)', async () => {
     const { targets, runner } = cloneRunner();
     const res = await ensureWorkspaceSource({
@@ -1206,7 +1419,7 @@ describe('ensureWorkspaceSource (self-heal a wiped checkout)', () => {
   it('resolves the re-cloned repo base branch from the per-repo baseBranches map', async () => {
     const basesUsed = [];
     const runner = async (command, args) => {
-      if (args[0] === 'checkout' && args.length === 2) return { code: 1 }; // rung 1: fresh clone
+      if (args.join(' ') === 'checkout aidlc/i1 --') return { code: 1 }; // rung 1: fresh clone
       if (args[0] === 'checkout' && args[1] === '-b') basesUsed.push(args[3] ?? null);
       return { code: 0 };
     };

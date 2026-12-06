@@ -22,6 +22,7 @@ import { intentAttention } from '@/lib/sprintStatus';
 import { queryClient, querySessionOpen } from '@/lib/queryClient';
 import {
   isCancelledError,
+  notifyManager,
   QueriesObserver,
   queryOptions,
   useQuery,
@@ -51,6 +52,7 @@ export type ProjectIntentSummary = Pick<
   'id' | 'title' | 'status' | 'createdAt' | 'updatedAt' | 'completedAt' | 'scope'
 > & {
   pendingHumanTaskId?: string | null;
+  orchestratorStartedAt?: string | null;
   // Store only whether a resume is needed; the callback identifiers belong in
   // the intent detail payload, not the persistent sidebar cache.
   resumeRequired?: boolean;
@@ -159,6 +161,7 @@ function intentSummary(
     'id' | 'title' | 'status' | 'createdAt' | 'updatedAt' | 'completedAt' | 'scope'
   > & {
     pendingHumanTaskId?: string | null;
+    orchestratorStartedAt?: string | null;
     resumeRequired?: Intent['resumeRequired'] | boolean;
   },
 ): ProjectIntentSummary {
@@ -171,6 +174,7 @@ function intentSummary(
     completedAt: intent.completedAt,
     scope: intent.scope,
     pendingHumanTaskId: intent.pendingHumanTaskId ?? null,
+    orchestratorStartedAt: intent.orchestratorStartedAt ?? null,
     resumeRequired: Boolean(intent.resumeRequired),
   };
 }
@@ -345,6 +349,8 @@ interface PortfolioView {
   hasData: boolean;
   loading: boolean;
   error: string | null;
+  // The last refresh of the space list failed while an earlier value is shown.
+  refreshError: string | null;
 }
 
 interface ItemMemo {
@@ -357,7 +363,13 @@ interface ItemMemo {
 }
 
 const itemMemo = new Map<string, ItemMemo>();
-let viewMemo: PortfolioView = { items: [], hasData: false, loading: true, error: null };
+let viewMemo: PortfolioView = {
+  items: [],
+  hasData: false,
+  loading: true,
+  error: null,
+  refreshError: null,
+};
 let dirty = true;
 const viewListeners = new Set<() => void>();
 
@@ -365,10 +377,13 @@ function markDirty(): void {
   dirty = true;
 }
 
-function notifyView(): void {
+// The query cache notifies synchronously, also while a component renders (a
+// query created on first render); deferring keeps React from updating the
+// sidebar or header in the middle of another component's render.
+const notifyView = notifyManager.batchCalls((): void => {
   markDirty();
   for (const listener of Array.from(viewListeners)) listener();
-}
+});
 
 function deriveItem(project: Project): ProjectWithSprint {
   const fallbackEntry = hydratedPortfolio?.items.get(project.id);
@@ -465,13 +480,15 @@ function getView(): PortfolioView {
   const hasData = projects !== undefined;
   const loading = !hasData && portfolioError === null && querySessionOpen;
   const error = hasData ? null : portfolioError;
+  const refreshError = hasData ? portfolioError : null;
   const same =
     viewMemo.hasData === hasData &&
     viewMemo.loading === loading &&
     viewMemo.error === error &&
+    viewMemo.refreshError === refreshError &&
     viewMemo.items.length === items.length &&
     viewMemo.items.every((item, index) => item === items[index]);
-  if (!same) viewMemo = { items, hasData, loading, error };
+  if (!same) viewMemo = { items, hasData, loading, error, refreshError };
   return viewMemo;
 }
 
@@ -845,6 +862,7 @@ export function useProjectsCache() {
     projects: view.items,
     loading: view.loading,
     error: view.error,
+    refreshError: view.refreshError,
     refresh: refreshProjects,
     invalidate: invalidateProjects,
   };
@@ -888,7 +906,9 @@ function getSprintsView(projectId: string | null): SprintsView {
 export function useProjectSprintsCache(projectId: string | null) {
   const subscribe = useCallback(
     (onStoreChange: () => void) =>
-      projectId ? queryClient.getQueryCache().subscribe(onStoreChange) : () => {},
+      projectId
+        ? queryClient.getQueryCache().subscribe(notifyManager.batchCalls(onStoreChange))
+        : () => {},
     [projectId],
   );
   const getSnapshot = useCallback(() => getSprintsView(projectId), [projectId]);
@@ -911,6 +931,20 @@ export function useProjectSprintsCache(projectId: string | null) {
  * (qk.projectIntents): no refetch while fresh, last value kept on failure.
  * `intents` is undefined while unknown — never an empty placeholder list.
  */
+export function useSpaceIntents(projectId: string | null) {
+  const query = useQuery({
+    ...intentsQuery(projectId ?? ''),
+    enabled: Boolean(projectId),
+  });
+  return {
+    intents: projectId ? query.data : undefined,
+    loading: Boolean(projectId) && query.isPending,
+    error: query.error,
+    updatedAt: query.dataUpdatedAt,
+    refresh: query.refetch,
+  };
+}
+
 /** Summary of one intent from the cached space list, for header placeholders. */
 export function getCachedIntentSummary(
   projectId: string,
