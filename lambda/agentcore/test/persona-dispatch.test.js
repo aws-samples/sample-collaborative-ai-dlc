@@ -359,6 +359,20 @@ describe('dispatchPersona — AGENT.disallowedTools', () => {
     expect(args).toContain('--disallowedTools Agent');
   });
 
+  it("passes the block's tools to the OpenCode session config", async () => {
+    const materializeOpenCodeConfig = vi.fn(async () => '{}');
+
+    await dispatchPersona({
+      ...baseDeps({ cli: 'opencode', materializeOpenCodeConfig }),
+      role: 'support',
+      personaScope: { agentRef: 'aidlc-support-agent' },
+      brief: 'brief',
+      agentBlock: { disallowedTools: 'Task' },
+    });
+
+    expect(materializeOpenCodeConfig.mock.calls[0][0].disallowedTools).toBe('Task');
+  });
+
   it('lets an explicit null keep the full tool surface, as an unpinned reviewer does', async () => {
     const args = await argsOf({ agentBlock: { disallowedTools: 'Task' }, disallowedTools: null });
 

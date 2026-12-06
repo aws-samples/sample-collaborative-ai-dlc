@@ -3812,6 +3812,8 @@ const runStageAttempt = async (
         scope: stageScope,
         env,
         customServers,
+        // The resumed and repair runs deny the same tools as the fresh one.
+        disallowedTools,
       });
       return { opencodeConfigContent };
     }
@@ -4061,6 +4063,7 @@ const runStageAttempt = async (
       // AGENT.maxTurns is a release-catalog field; an unpinned run keeps
       // running without a cap, as it always has.
       maxTurns: methodologyRelease ? (agentBlock?.maxTurns ?? null) : null,
+      disallowedTools,
     });
     prompt = materialized.prompt;
     if (approvalGuidance.length) {
