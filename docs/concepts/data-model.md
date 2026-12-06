@@ -451,24 +451,40 @@ not by database-level foreign keys:
 | `sectionIndex` and `unitSlug` | Identify parallel construction lanes.                          | Identify the corresponding derived units and artifact provenance. |
 
 An intent can have a DynamoDB `META` row while it is still a draft and before
-its Neptune `Intent` vertex exists. Starting the intent creates the graph
-anchor; subsequent stages update process state in DynamoDB and write knowledge
-artifacts to Neptune.
+its Neptune `Intent` vertex exists. Opening a discussion on the draft creates
+that graph anchor from the execution header; Start also ensures it exists.
+Subsequent stages update process state in DynamoDB and write knowledge artifacts
+to Neptune.
 
 The wizard creates a business draft with `draftOnly: true`. Its execution header
 contains the title, prompt, identity, timestamps, optional tracker source, and
 `configurationPending: true`; attachments use the existing attachment records.
-It has no workflow, runtime, environment, or Git snapshot yet. The AI-DLC step
-configures the same draft through `PATCH` with `configuration.kind: "aidlc"` and
-`ifDraftRevision`, capturing those settings without replacing its business data
-or attachments. While still in `DRAFT`, the same operation can change the AI-DLC
+Optional `draftSetup` metadata preserves requested release-test navigation
+choices (`requestedReleaseId`, `testReleaseMode`, and `fromIntentId`) when
+reopening the draft. These are requests only, not a workflow, runtime,
+environment, or Git snapshot. The AI-DLC step submits those choices for normal
+release and authorization checks through `PATCH` with
+`configuration.kind: "aidlc"`, `configuration.initial: true`, and
+`ifDraftRevision`, capturing settings without replacing business data or
+attachments. An initial selection is rejected if another editor has already
+configured the draft. While still in `DRAFT`, the same operation without the
+initial marker can change the AI-DLC
 release after validating the existing scope and stage selection against it.
 Only methodology fields change; the runtime snapshot and business data remain.
+Changing release or release-test mode requires a fresh owner's decision to keep
+autonomous construction; other members can change versions with gated
+construction. The previous grant can be retained for an unchanged release.
 Git overrides use `configuration.kind: "git"` while still in
 `DRAFT`. Both writes require the current revision. Start and Compose reject a
-draft whose initial configuration is pending. Existing API creation requests
+draft whose initial configuration is pending. Start also checks the revision
+it prepared so a concurrent draft edit cannot launch an outdated configuration.
+Existing API creation requests
 without `draftOnly` keep their configured-draft behavior; no data migration is
-required. Deploy this backend support before the wizard frontend.
+required. Deploy this backend support before the wizard frontend. Once business
+drafts exist, a backend rollback must retain the `configurationPending` guard on
+Start and Compose until those drafts are configured or deleted. Rolling back the
+frontend does not remove these records; an older backend without that guard must
+not start them.
 
 ### Lifecycle characteristics
 

@@ -163,7 +163,7 @@ Owner is not affected.
 - **Space Agent Credentials** — optional shared Bedrock and Kiro credentials for members without personal credentials. Personal credentials take precedence; platform credentials remain the fallback.
 - **Recommended CLI** — marks **Kiro**, **Claude Code**, **OpenCode**, or **Codex** as the space recommendation on the intent compose page. Each user still explicitly selects an available CLI for every new intent. CLIs a platform admin disabled in [Admin → Agents → Agent CLIs](platform-settings.md#agents) cannot be chosen. A new space recommends Kiro, or the first enabled CLI when Kiro is disabled.
 - **Model Override** — pin a specific model per CLI for this space. When unset, the platform-wide default model from **Admin → Agents → Default Models** applies. Space overrides take precedence over the stage/agent-level model hints in the workflow.
-- **Output Language** — the natural language agents use for prose: artifact content, gate questions and answer options, summaries and review findings. Pick a language from the list (each is shown in English and in itself, for example `Korean — 한국어`; a regional variant names the region in both, for example `Portuguese (Brazil) — português (Brasil)`), or choose **Other** to enter any other BCP 47 tag (for example `ca` or `pt-AO`); the field previews the resolved name the same way, and the intent timeline uses that name when an intent overrides the language. Code, identifiers, file paths, branch names, commit messages, keys and ids in structured YAML/JSON blocks, and upstream's preserved literals (answer tags and options, sentinels, the headings sensors and templates match, register tags, reviewer verdicts) stay in English so machine-parsed structure is unchanged. Unset (the default) keeps the current behaviour — no language instruction, so agents infer the language from the intent text (releases from v2.6.18 also consult project memory first). The value is snapshotted onto each intent at create and can be overridden per intent on the compose page while the intent is a draft; it locks when the run starts. Release-authored script sensors that match English prose may need checking before adopting a non-English language for a space.
+- **Output Language** — the natural language agents use for prose: artifact content, gate questions and answer options, summaries and review findings. Pick a language from the list (each is shown in English and in itself, for example `Korean — 한국어`; a regional variant names the region in both, for example `Portuguese (Brazil) — português (Brasil)`), or choose **Other** to enter any other BCP 47 tag (for example `ca` or `pt-AO`); the field previews the resolved name the same way, and the intent timeline uses that name when an intent overrides the language. Code, identifiers, file paths, branch names, commit messages, keys and ids in structured YAML/JSON blocks, and upstream's preserved literals (answer tags and options, sentinels, the headings sensors and templates match, register tags, reviewer verdicts) stay in English so machine-parsed structure is unchanged. Unset (the default) keeps the current behaviour — no language instruction, so agents infer the language from the intent text (releases from v2.6.18 also consult project memory first). The value is snapshotted when a business draft is first configured in the AI-DLC step (or when an API request creates a configured draft) and can be overridden per intent on the compose page while the intent is a draft; it locks when the run starts. Release-authored script sensors that match English prose may need checking before adopting a non-English language for a space.
 
 ### Environment
 
@@ -175,8 +175,9 @@ Owner is not affected.
 - **Standard fallback** — spaces without an explicit assignment use the
   protected Standard Node.js/Python environment.
 
-Choose **Assign Environment** before creating the intent that should use it.
-Changing the assignment does not move an existing intent to another runtime.
+Choose **Assign Environment** before completing the intent's initial AI-DLC
+configuration. Changing the assignment does not move an already configured
+intent to another runtime.
 See [Managed tools and environments](managed-environments.md#select-an-environment-for-a-space)
 for publication, selection, and snapshot behavior.
 
@@ -208,8 +209,10 @@ With [notification events](notification-events.md) on, a request publishes
 
 Runtime-relevant settings (CLI, models, environment revision, park release,
 max parallel units, PR strategy, lane sync, and output language) are
-**snapshotted onto each intent when it is created**. Changing a setting affects
-the next intent, never a run already in flight.
+**snapshotted when a business draft is first configured in the AI-DLC step**.
+API requests that create an already configured draft capture them at creation.
+Changing a setting affects the next intent to be configured, never a run already
+in flight.
 
 ## Deleting
 

@@ -56,10 +56,15 @@ describe('importTrackerIssue', () => {
     expect(result.prompt).toBe('# Add search\n\nFull requirements');
   });
 
-  it('rejects an unavailable full description instead of importing an incomplete issue', async () => {
-    vi.mocked(trackersService.getIssue).mockRejectedValue(new Error('Issue unavailable'));
-    await expect(
-      importTrackerIssue('p1', { id: 'b1', provider: 'azure-boards' }, issue),
-    ).rejects.toThrow('Issue unavailable');
-  });
+  it.each(['azure-boards', 'jira-cloud'])(
+    'keeps the available %s brief and warns when the full description cannot be fetched',
+    async (provider) => {
+      vi.mocked(trackersService.getIssue).mockRejectedValue(new Error('Issue unavailable'));
+      const result = await importTrackerIssue('p1', { id: 'b1', provider }, issue);
+      expect(result.issue).toEqual(issue);
+      expect(result.prompt).toBe('# Add search\n\nFind books');
+      expect(result.warning).toContain('Could not load the full issue description');
+      expect(result.warning).toContain('select the issue again to retry');
+    },
+  );
 });

@@ -77,8 +77,16 @@ export interface IntentResumeRequired {
   answeredAt: string | null;
 }
 
+// Requested setup context for resuming an unconfigured draft; not a runtime pin.
+export interface IntentDraftSetup {
+  requestedReleaseId?: string;
+  testReleaseMode?: boolean;
+  fromIntentId?: string;
+}
+
 export interface Intent {
   configurationPending?: boolean;
+  draftSetup?: IntentDraftSetup;
   draftRevision?: number;
   // Creator identity while DRAFT; absent after Start or on older API responses.
   draftCreatorId?: string | null;
@@ -1005,6 +1013,7 @@ export interface IntentRepairResult {
 
 export interface CreateIntentInput {
   draftOnly?: boolean;
+  draftSetup?: IntentDraftSetup;
   // 'native' creates a native intent, which the backend accepts only while the
   // platform's native-execution flag is enabled. It refuses the plan inputs
   // below for it: scope, skipStageIds, composedGrid, aidlcSettings, the release
@@ -1336,6 +1345,7 @@ export const intentsService = {
     configuration:
       | {
           kind: 'aidlc';
+          initial?: boolean;
           engine?: 'native';
           primaryRepo?: string;
           methodologyReleaseId?: string;

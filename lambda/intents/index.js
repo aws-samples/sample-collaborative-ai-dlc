@@ -1611,6 +1611,7 @@ const mapIntent = (meta) => ({
   // startedBy is the creator until Start replaces it with the run's starter.
   ...(meta.status === 'DRAFT' ? { draftCreatorId: meta.startedBy ?? null } : {}),
   ...(meta.configurationPending ? { configurationPending: true } : {}),
+  ...(meta.configurationPending && meta.draftSetup ? { draftSetup: meta.draftSetup } : {}),
   status: meta.status,
   // Only a native intent carries `engine` and `primaryRepo`. OMITTED, not
   // nulled, for a platform intent, so its DTO stays byte-identical.
@@ -4089,6 +4090,9 @@ const handleStartIntent = async ({ event, body, projectId, intentId, sub, g, res
       status: priorStatus,
       fromStatus: 'CREATED',
       startedAt: meta.startedAt,
+      startedBy: meta.startedBy ?? null,
+      starterName: meta.starterName ?? null,
+      starterEmail: meta.starterEmail ?? null,
       ...(priorStatus === 'DRAFT'
         ? {
             agentCli: meta.agentCli ?? null,
@@ -7687,10 +7691,27 @@ const handleCreateBusinessDraft = async ({ data, projectId, sub, g, response }) 
   )
     return response(400, { error: 'A title or prompt is required' });
   const unexpected = Object.keys(data).filter(
-    (key) => !['draftOnly', 'title', 'prompt', 'source'].includes(key),
+    (key) => !['draftOnly', 'title', 'prompt', 'source', 'draftSetup'].includes(key),
   );
   if (unexpected.length)
     return response(400, { error: 'Configure the draft after creating it', fields: unexpected });
+  if (data.draftSetup != null) {
+    const setup = data.draftSetup;
+    if (
+      typeof setup !== 'object' ||
+      Array.isArray(setup) ||
+      Object.keys(setup).some(
+        (key) => !['requestedReleaseId', 'testReleaseMode', 'fromIntentId'].includes(key),
+      ) ||
+      ['requestedReleaseId', 'fromIntentId'].some(
+        (key) =>
+          setup[key] !== undefined &&
+          (typeof setup[key] !== 'string' || !setup[key].trim() || setup[key].length > 512),
+      ) ||
+      (setup.testReleaseMode !== undefined && typeof setup.testReleaseMode !== 'boolean')
+    )
+      return response(400, { error: 'draftSetup contains invalid setup choices' });
+  }
   const project = await g.V().has('Project', 'id', projectId).valueMap(true).next();
   if (project.done || getVal(project.value, 'kind') !== 'v2')
     return response(400, { error: 'Project is not a v2 project' });
@@ -7704,6 +7725,8 @@ const handleCreateBusinessDraft = async ({ data, projectId, sub, g, response }) 
     title: data.title?.trim() || null,
     prompt: data.prompt?.trim() || null,
     source: await readDraftSource(g, projectId, data.source),
+    // Navigation choices only: configuration still validates and pins the release.
+    ...(data.draftSetup ? { draftSetup: data.draftSetup } : {}),
     startedBy: sub,
   });
   return response(201, mapIntent(meta));
@@ -7766,6 +7789,11 @@ const handleConfigureIntent = async ({
     if (configuration.kind !== 'aidlc')
       return response(400, { error: 'Unknown configuration kind' });
     const changingVersion = !meta.configurationPending;
+    if (configuration.initial === true && changingVersion)
+      return response(409, {
+        error: 'This draft was already configured. Reload before changing its version.',
+        code: 'edit_conflict',
+      });
     if (changingVersion && (isNativeExecution(meta) || configuration.engine === 'native'))
       return response(409, {
         error: 'The execution engine is already selected',
@@ -7790,7 +7818,9 @@ const handleConfigureIntent = async ({
             methodologyReleaseTest:
               configuration.methodologyReleaseTest ?? meta.methodologyReleaseTest,
             constructionGateAutonomy:
-              configuration.constructionGateAutonomy ?? meta.constructionGateAutonomy,
+              configuration.constructionGateAutonomy !== undefined
+                ? configuration.constructionGateAutonomy
+                : meta.constructionGateAutonomy,
           }),
       branch: meta.branch ?? undefined,
       baseBranch: meta.baseBranch ?? undefined,
@@ -8049,12 +8079,7 @@ const handleCreateIntent = async ({
   // has, so it is stored as no grant and accepted on any release.
   const requestedAutonomyMode =
     data.constructionGateAutonomy === 'autonomous' ? 'autonomous' : null;
-  if (
-    requestedAutonomyMode &&
-    role !== 'owner' &&
-    draftSnapshot?.constructionGateAutonomy !== requestedAutonomyMode
-  )
-    throw stageForbidden();
+  if (requestedAutonomyMode && role !== 'owner' && !draftSnapshot) throw stageForbidden();
   // A null id follows the stable channel; if pinning is off, the legacy path
   // remains unchanged and no registry lookup occurs.
   const releaseSelection = await resolveIntentRelease({
@@ -8564,6 +8589,19 @@ const handleCreateIntent = async ({
     : await resolveNewIntentPrStrategy(cfg);
   if (resolvedPrStrategy.error) return response(409, resolvedPrStrategy.error);
   const { prStrategy } = resolvedPrStrategy;
+  const sameRelease =
+    draftSnapshot &&
+    draftSnapshot.aidlcRepoRef === aidlcRepoRef &&
+    draftSnapshot.methodologyRelease?.releaseId === methodologyRelease?.releaseId &&
+    draftSnapshot.methodologyRelease?.closureDigest === methodologyRelease?.closureDigest &&
+    Boolean(draftSnapshot.methodologyReleaseTest) === methodologyReleaseTest;
+  const retainedAutonomyGrant =
+    sameRelease &&
+    draftSnapshot.constructionGateAutonomy === requestedAutonomyMode &&
+    draftSnapshot.constructionGateAutonomyGrant;
+  // A grant applies to the selected methodology. Changing that methodology
+  // needs a fresh owner decision, even when the prior draft was autonomous.
+  if (requestedAutonomyMode && role !== 'owner' && !retainedAutonomyGrant) throw stageForbidden();
   // Refuse the grant the resolved methodology cannot honour, before the
   // execution exists. An unpinned intent, or a release whose closure ships no
   // construction protocol, has no authored autonomy to reproduce — accepting
@@ -8617,10 +8655,10 @@ const handleCreateIntent = async ({
     ),
     constructionGateAutonomy: requestedAutonomyMode,
     constructionGateAutonomyGrant: requestedAutonomyMode
-      ? draftSnapshot?.constructionGateAutonomy === requestedAutonomyMode
-        ? draftSnapshot.constructionGateAutonomyGrant
+      ? retainedAutonomyGrant
+        ? retainedAutonomyGrant
         : {
-            source: 'create',
+            source: draftSnapshot ? 'configure' : 'create',
             grantedAt: new Date().toISOString(),
             grantedBy: sub,
             grantedByName: getResponder(event).displayName || null,
@@ -8634,7 +8672,19 @@ const handleCreateIntent = async ({
     source,
     planWarnings,
   });
-  if (aidlcSettings) {
+  if (draftSnapshot && !sameRelease) {
+    const previous = draftSnapshot.methodologyRelease?.releaseId ?? draftSnapshot.aidlcRepoRef;
+    const next = methodologyRelease?.releaseId ?? aidlcRepoRef;
+    await store
+      .appendEvent({
+        executionId: newIntentId,
+        type: 'v2.intent.settings.changed',
+        actor: getResponder(event).displayName || sub,
+        summary: `AI-DLC version changed from ${previous} to ${next}`,
+      })
+      .catch((err) => logger.error('AI-DLC version event append failed', err));
+  }
+  if (aidlcSettings || draftSnapshot?.aidlcSettings) {
     const creator = getResponder(event);
     for (const summary of describeAidlcSettingsChange({
       previous: draftSnapshot?.aidlcSettings ?? null,

@@ -558,7 +558,7 @@ const buildConfiguredExecutionMeta = ({
   // `grant-autonomy` answer at the first construction gate.
   constructionGateAutonomy = null,
   // Durable provenance of the grant above: who gave it, when, and through which
-  // door ('create' | 'gate'). On the row rather than only on a timeline event,
+  // door ('create' | 'configure' | 'gate'). On the row rather than only on a timeline event,
   // because the event write is best-effort and an audit of who waived a human
   // gate must not depend on it.
   constructionGateAutonomyGrant = null,
@@ -735,6 +735,7 @@ const buildExecutionMeta = (input) => {
     title: title || null,
     prompt: prompt || null,
     ...(source ? { source } : {}),
+    ...(input.draftSetup ? { draftSetup: input.draftSetup } : {}),
     startedBy,
     startedAt,
     updatedAt: startedAt,

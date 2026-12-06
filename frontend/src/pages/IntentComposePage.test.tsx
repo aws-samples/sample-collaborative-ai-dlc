@@ -175,8 +175,8 @@ vi.mock('@/hooks/useCollaborativeIntentDraft', () => ({
     pruneAidlcSettings: (...a: unknown[]) => pruneAidlcSettings(...a),
     applyComposedSelection: (...a: unknown[]) => applyComposedSelection(...a),
     flushDraft: (...a: unknown[]) => flushDraft(...a),
-    conversationLanguageRejection: null,
-    isConversationLanguageRejected: () => false,
+    conversationLanguageRejection: draftState.conversationLanguageRejection ?? null,
+    isConversationLanguageRejected: () => Boolean(draftState.conversationLanguageRejection),
   }),
 }));
 
@@ -658,15 +658,22 @@ describe('IntentComposePage', () => {
       draftIntent({
         methodologyRelease: { releaseId: 'release-old', importerRevision: 2 },
         draftRevision: 4,
+        repos: ['owner/api'],
+        baseBranches: { 'owner/api': 'release' },
+        sparseCheckout: { 'owner/api': ['src'] },
       }),
     );
     configure.mockResolvedValue(
       draftIntent({
         methodologyRelease: { releaseId: 'release-new', importerRevision: 3 },
         draftRevision: 5,
+        repos: ['owner/api'],
+        baseBranches: { 'owner/api': 'release' },
+        sparseCheckout: { 'owner/api': ['src'] },
       }).intent,
     );
     renderPage();
+    await userEvent.click(await screen.findByTestId('agent-cli-kiro'));
     await userEvent.click(await screen.findByRole('button', { name: 'Edit AI-DLC version' }));
     const save = screen.getByRole('button', { name: 'Save version' });
     await waitFor(() => expect(save).toBeEnabled());
@@ -685,6 +692,44 @@ describe('IntentComposePage', () => {
     );
     expect(setScope).not.toHaveBeenCalled();
     expect(setComposedGrid).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole('button', { name: 'Next' }));
+    expect(screen.getByText('release · src')).toBeVisible();
+  });
+
+  it('can retry importing the same issue after falling back to an incomplete brief', async () => {
+    const source = {
+      bindingId: 'b1',
+      provider: 'jira-cloud',
+      resourceType: 'issue',
+      resourceId: 'PROJ-2',
+      resourceUrl: 'https://example.atlassian.net/browse/PROJ-2',
+    };
+    const issue = {
+      ...source,
+      title: 'Add search',
+      body: 'Available brief',
+      labels: [],
+      author: { handle: 'author' },
+    };
+    useProjectCache.mockReturnValue({
+      loading: false,
+      project: baseProject({ trackers: [{ id: 'b1', provider: 'jira-cloud' }] }),
+    });
+    get.mockResolvedValue(draftIntent({ source }));
+    getIssue.mockResolvedValue({ ...issue, body: 'Complete description' });
+    listIssuePages.mockImplementation(async function* () {
+      yield { items: [issue], done: true };
+    });
+    update.mockResolvedValue(draftIntent({ source }).intent);
+    renderPage(undefined, { wizardStep: 1, importWarning: 'Incomplete issue description' });
+    await userEvent.click(await screen.findByRole('button', { name: 'Start from an issue' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Change source issue' }));
+    await userEvent.click(await screen.findByRole('button', { name: /PROJ-2 Add search/ }));
+    await waitFor(() =>
+      expect(setPrompt).toHaveBeenCalledWith('# Add search\n\nComplete description'),
+    );
+    expect(screen.queryByText('Incomplete issue description')).not.toBeInTheDocument();
+    expect(update).toHaveBeenCalledOnce();
   });
 
   it('consumes automatic import state so reloading does not restore removed files', async () => {
@@ -737,80 +782,196 @@ describe('IntentComposePage', () => {
     expect(importTrackerAttachment).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps business inputs on the first step and Git selections when navigating back', async () => {
+  it('keeps business inputs on the first step and focuses each destination when navigating back', async () => {
     const user = userEvent.setup();
     get.mockResolvedValue(
-      draftIntent({
-        repos: ['owner/api'],
-        gitProvider: 'gitlab',
-        repoProviders: { 'owner/api': 'gitlab' },
-        attachments: [{ attachmentId: 'a1', filename: 'spec.pdf', size: 10 }],
-      }),
+      draftIntent({ attachments: [{ attachmentId: 'a1', filename: 'spec.pdf', size: 10 }] }),
     );
     renderPage(undefined, { wizardStep: 1 });
     expect(await screen.findByRole('button', { name: 'Remove spec.pdf' })).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Previous' })).not.toBeInTheDocument();
     expect(screen.getByTestId('agent-cli-kiro')).not.toBeVisible();
     expect(screen.getByTestId('start-intent')).not.toBeVisible();
-    expect(screen.queryByText('Select an agent CLI to continue')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /AI-DLC configuration/ })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /Git \(optional\)/ })).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Next' }));
-    await user.click(screen.getByRole('button', { name: /Intent definition/ }));
-    expect(screen.getByRole('button', { name: 'Remove spec.pdf' })).toBeVisible();
-    await user.click(screen.getByRole('button', { name: 'Next' }));
+    expect(
+      screen.getByRole('heading', { name: 'Step 2 of 3: AI-DLC configuration' }),
+    ).toHaveFocus();
     await user.click(screen.getByTestId('agent-cli-kiro'));
     await user.click(screen.getByRole('button', { name: 'Next' }));
-    await user.click(await screen.findByRole('button', { name: 'Change owner/api' }));
-    const directories = screen.getByLabelText('Directories for owner/api');
-    expect(listBranches).toHaveBeenCalledWith('p1', 'gitlab', 'owner/api');
-    await user.type(directories, ' services/api \n\npackages/shared');
-    await user.click(screen.getByLabelText('Base branch for owner/api'));
-    await user.click(screen.getByRole('option', { name: 'release' }));
-    await user.click(screen.getByRole('button', { name: 'Save owner/api' }));
-    expect(screen.queryByLabelText('Directories for owner/api')).not.toBeInTheDocument();
-    expect(screen.getByText('release · services/api, packages/shared')).toBeVisible();
+    expect(screen.getByRole('heading', { name: 'Step 3 of 3: Git (optional)' })).toHaveFocus();
     await user.click(screen.getByRole('button', { name: /AI-DLC configuration/ }));
     expect(screen.getByTestId('agent-cli-kiro')).toBeVisible();
-    await user.click(screen.getByRole('button', { name: 'Next' }));
     // The circle is part of the same button as the step label.
     await user.click(
       screen
         .getByRole('button', { name: /Intent definition/ })
         .querySelector('[aria-hidden="true"]')!,
     );
+    expect(screen.getByRole('heading', { name: 'Step 1 of 3: Intent definition' })).toHaveFocus();
     expect(screen.getByRole('button', { name: 'Remove spec.pdf' })).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Previous' })).not.toBeInTheDocument();
+  });
+
+  it('saves Git choices immediately and starts a reopened draft without rewriting them', async () => {
+    const user = userEvent.setup();
+    let persisted = draftIntent({
+      repos: ['owner/api'],
+      gitProvider: 'gitlab',
+      repoProviders: { 'owner/api': 'gitlab' },
+      draftRevision: 12,
+    });
+    get.mockImplementation(async () => persisted);
+    configure.mockImplementation(async (_project, _intent, revision, selection) => {
+      expect(revision).toBe(12);
+      persisted = draftIntent({
+        ...persisted.intent,
+        baseBranches: selection.baseBranches,
+        sparseCheckout: selection.sparseCheckout,
+        draftRevision: 13,
+      });
+      return persisted.intent;
+    });
+    const first = renderPage();
+    await user.click(await screen.findByTestId('agent-cli-kiro'));
     await user.click(screen.getByRole('button', { name: 'Next' }));
-    await user.click(screen.getByRole('button', { name: 'Next' }));
-    expect(screen.getByText('release · services/api, packages/shared')).toBeVisible();
-    await user.click(screen.getByRole('button', { name: 'Change owner/api' }));
-    expect(screen.getByLabelText('Directories for owner/api')).toHaveValue(
+    await user.click(await screen.findByRole('button', { name: 'Change owner/api' }));
+    expect(listBranches).toHaveBeenCalledWith('p1', 'gitlab', 'owner/api');
+    await user.type(
+      screen.getByLabelText('Directories for owner/api'),
       ' services/api \n\npackages/shared',
     );
-    expect(screen.getByLabelText('Base branch for owner/api')).toHaveTextContent('release');
-    draftEditState.mockResolvedValueOnce({ draftRevision: 12 });
-    await user.click(screen.getByRole('button', { name: 'Start Intent' }));
-    await screen.findByTestId('intent-view');
+    await user.click(screen.getByLabelText('Base branch for owner/api'));
+    await user.click(screen.getByRole('option', { name: 'release' }));
+    expect(screen.getByRole('button', { name: 'Start Intent' })).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: 'Save owner/api' }));
+    await waitFor(() =>
+      expect(screen.queryByLabelText('Directories for owner/api')).not.toBeInTheDocument(),
+    );
     expect(configure).toHaveBeenCalledWith('p1', 'i1', 12, {
       kind: 'git',
       baseBranches: { 'owner/api': 'release' },
       sparseCheckout: { 'owner/api': ['services/api', 'packages/shared'] },
     });
-    expect(configure.mock.invocationCallOrder[0]).toBeLessThan(start.mock.invocationCallOrder[0]);
+    expect(start).not.toHaveBeenCalled();
+    first.unmount();
+    renderPage();
+    await user.click(await screen.findByTestId('agent-cli-kiro'));
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    expect(screen.getByText('release · services/api, packages/shared')).toBeVisible();
+    await user.click(screen.getByRole('button', { name: 'Start Intent' }));
+    await screen.findByTestId('intent-view');
+    expect(configure).toHaveBeenCalledTimes(1);
   });
 
-  it('does not start when saving the Git selection conflicts with another edit', async () => {
+  it('keeps Git edits visible and Start blocked when Save conflicts with another edit', async () => {
     const user = userEvent.setup();
+    get.mockResolvedValue(draftIntent({ repos: ['owner/api'] }));
     configure.mockRejectedValueOnce(
       new ApiError(409, 'Draft changed. Reload and retry.', { code: 'edit_conflict' }),
     );
     renderPage();
     await user.click(await screen.findByTestId('agent-cli-kiro'));
     await user.click(screen.getByRole('button', { name: 'Next' }));
-    await user.click(screen.getByRole('button', { name: 'Start Intent' }));
-    expect(await screen.findByText('Draft changed. Reload and retry.')).toBeVisible();
+    await user.click(screen.getByRole('button', { name: 'Change owner/api' }));
+    await user.type(screen.getByLabelText('Directories for owner/api'), 'src');
+    await user.click(screen.getByRole('button', { name: 'Save owner/api' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Draft changed. Reload and retry.');
+    expect(screen.getByLabelText('Directories for owner/api')).toHaveValue('src');
+    expect(screen.getByRole('button', { name: 'Start Intent' })).toBeDisabled();
     expect(start).not.toHaveBeenCalled();
+  });
+
+  it('does not overwrite Git choices saved by another session while local edits were open', async () => {
+    const user = userEvent.setup();
+    get.mockResolvedValue(draftIntent({ repos: ['owner/api'], draftRevision: 1 }));
+    renderPage();
+    await user.click(await screen.findByTestId('agent-cli-kiro'));
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    await user.click(screen.getByRole('button', { name: 'Change owner/api' }));
+    await user.type(screen.getByLabelText('Directories for owner/api'), 'src');
+    get.mockResolvedValue(
+      draftIntent({
+        repos: ['owner/api'],
+        baseBranches: { 'owner/api': 'teammate-branch' },
+        draftRevision: 2,
+      }),
+    );
+    await user.click(screen.getByRole('button', { name: 'Save owner/api' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Repository settings changed in another session',
+    );
+    expect(configure).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('Directories for owner/api')).toHaveValue('src');
+  });
+
+  it('blocks Next with an explanation when the output language was rejected', async () => {
+    draftState.conversationLanguageRejection = { tag: 'unknown', reason: 'unsupported' };
+    renderPage();
+    await userEvent.click(await screen.findByTestId('agent-cli-kiro'));
+    expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
+    await userEvent.hover(screen.getByRole('button', { name: 'Next' }).parentElement!);
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(
+      'Choose the output language again in AI-DLC options to continue',
+    );
+  });
+
+  it('resumes an explicit validation release from the saved draft without router state', async () => {
+    get.mockResolvedValue(
+      draftIntent({
+        configurationPending: true,
+        draftSetup: {
+          requestedReleaseId: 'release-old',
+          testReleaseMode: true,
+          fromIntentId: 'original',
+        },
+      }),
+    );
+    configure.mockResolvedValue(
+      draftIntent({
+        methodologyRelease: { releaseId: 'release-old' },
+        methodologyReleaseTest: true,
+      }).intent,
+    );
+    renderPage();
+    const save = await screen.findByRole('button', { name: 'Use this configuration' });
+    await waitFor(() => expect(save).toBeEnabled());
+    expect(screen.getByLabelText('AI-DLC version')).toHaveTextContent('release-old');
+    expect(screen.getByText(/Version validation intent:/)).toBeVisible();
+    expect(screen.getByText(/new intent copied from an existing intent/)).toBeVisible();
+    await userEvent.click(save);
+    expect(configure).toHaveBeenCalledWith(
+      'p1',
+      'i1',
+      0,
+      expect.objectContaining({
+        initial: true,
+        methodologyReleaseId: 'release-old',
+        methodologyReleaseTest: true,
+      }),
+    );
+  });
+
+  it('shows the fallback notice after version selection is disabled during configuration', async () => {
+    get.mockResolvedValue(draftIntent({ configurationPending: true }));
+    configure
+      .mockRejectedValueOnce(
+        new ApiError(400, 'Selection disabled', { code: 'release_selection_disabled' }),
+      )
+      .mockResolvedValueOnce(
+        draftIntent({ methodologyRelease: { releaseId: 'release-new' } }).intent,
+      );
+    renderPage();
+    const save = await screen.findByRole('button', { name: 'Use this configuration' });
+    await waitFor(() => expect(save).toBeEnabled());
+    await userEvent.click(screen.getByLabelText('AI-DLC version'));
+    await userEvent.click(screen.getByRole('option', { name: 'release-old' }));
+    await userEvent.click(save);
+    expect(
+      await screen.findByText(/AI-DLC version selection was disabled while this page was open/),
+    ).toBeVisible();
+    expect(configure).toHaveBeenCalledTimes(2);
+    expect(configure.mock.calls[1][3].methodologyReleaseId).toBeUndefined();
   });
 
   it('removes files using the current revision and keeps them visible if deletion fails', async () => {
@@ -1313,8 +1474,15 @@ describe('IntentComposePage', () => {
     renderPage();
     expect(await screen.findByTestId('compose-start')).toBeDisabled();
     expect(screen.getByTestId('start-intent')).toBeDisabled();
-    expect(screen.getByText('Select an agent CLI to continue')).toBeInTheDocument();
     expect(discussions.setAssistAgentCli).toHaveBeenLastCalledWith(null);
+    expect(screen.queryByText('Select an agent CLI to continue')).not.toBeInTheDocument();
+    const next = screen.getByRole('button', { name: 'Next' });
+    expect(next).toBeDisabled();
+    await userEvent.hover(next.parentElement!);
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('Select an agent CLI to continue');
+    await userEvent.click(screen.getByTestId('agent-cli-kiro'));
+    await waitFor(() => expect(screen.queryByRole('tooltip')).not.toBeInTheDocument());
+    expect(next).toBeEnabled();
   });
 
   it('requires a fresh CLI selection when switching drafts in the same space', async () => {
@@ -1336,7 +1504,8 @@ describe('IntentComposePage', () => {
     await waitFor(() => expect(get).toHaveBeenCalledWith('p1', 'i2'));
     expect(screen.getByTestId('agent-cli-kiro')).toHaveAttribute('aria-pressed', 'false');
     expect(screen.getByTestId('start-intent')).toBeDisabled();
-    expect(screen.getByText('Select an agent CLI to continue')).toBeInTheDocument();
+    screen.getByRole('button', { name: 'Next' }).parentElement!.focus();
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('Select an agent CLI to continue');
   });
 
   it('reports missing credentials without claiming the CLIs are not installed', async () => {
@@ -2415,6 +2584,7 @@ describe('IntentComposePage — a native draft', () => {
     draftState.prompt = 'Build X';
     draftState.cliModels = { claude: 'model-a' };
     get.mockReset().mockResolvedValue(nativeIntent());
+    configure.mockReset();
     start.mockReset().mockResolvedValue({});
     update.mockReset();
     compose.mockReset();
@@ -2439,6 +2609,37 @@ describe('IntentComposePage — a native draft', () => {
     await waitFor(() => expect(startBtn).toBeEnabled());
     return startBtn;
   };
+
+  it('saves only base branches for a native draft and starts without rewriting Git settings', async () => {
+    const user = userEvent.setup();
+    const initial = nativeIntent({ repos: ['owner/repo'], draftRevision: 4 });
+    get.mockResolvedValue(initial);
+    configure.mockResolvedValue(
+      nativeIntent({
+        repos: ['owner/repo'],
+        draftRevision: 5,
+        baseBranches: { 'owner/repo': 'release' },
+      }).intent,
+    );
+    listBranches.mockResolvedValue({ branches: ['main', 'release'], defaultBranch: 'main' });
+    renderPage();
+    await ready();
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    await user.click(screen.getByRole('button', { name: 'Change owner/repo' }));
+    expect(screen.queryByLabelText('Directories for owner/repo')).not.toBeInTheDocument();
+    await user.click(screen.getByLabelText('Base branch for owner/repo'));
+    await user.click(await screen.findByRole('option', { name: 'release' }));
+    await user.click(screen.getByRole('button', { name: 'Save owner/repo' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Start Intent' })).toBeEnabled());
+    expect(configure).toHaveBeenCalledWith('p1', 'i1', 4, {
+      kind: 'git',
+      baseBranches: { 'owner/repo': 'release' },
+    });
+    await user.click(screen.getByRole('button', { name: 'Start Intent' }));
+    await screen.findByTestId('intent-view');
+    expect(configure).toHaveBeenCalledTimes(1);
+    expect(start).toHaveBeenCalledWith('p1', 'i1', { agentCli: 'claude' });
+  });
 
   it('shows the CLI, the model and Start, and nothing of the stage plan', async () => {
     renderPage();
@@ -2636,7 +2837,8 @@ describe('IntentComposePage — a native draft', () => {
   it('needs a prompt before Start', async () => {
     draftState.prompt = '';
     renderPage();
-    expect(await screen.findByText('Write a description to continue')).toBeInTheDocument();
+    await userEvent.hover((await screen.findByRole('button', { name: 'Next' })).parentElement!);
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('Write a description to continue');
     await waitFor(() =>
       expect(screen.getByTestId('agent-cli-claude')).toHaveAttribute('aria-pressed', 'true'),
     );
@@ -2711,7 +2913,8 @@ describe('IntentComposePage — a platform draft next to native execution', () =
     }
     expect(screen.queryByTestId('native-model')).not.toBeInTheDocument();
     expect(screen.getByLabelText('Predefined')).toBeInTheDocument();
-    expect(screen.getByText('Select an agent CLI to continue')).toBeInTheDocument();
+    await userEvent.hover(screen.getByRole('button', { name: 'Next' }).parentElement!);
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('Select an agent CLI to continue');
     expect(setCliModel).not.toHaveBeenCalled();
   });
 });

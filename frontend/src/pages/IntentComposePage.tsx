@@ -13,6 +13,7 @@ import type { SelectedSourceIssue } from '@/components/intent/TrackerSourceLabel
 import { IntentInitialConfiguration } from '@/components/intent/IntentInitialConfiguration';
 import {
   IntentGitConfiguration,
+  normalizedGitSelection,
   type IntentGitSelection,
 } from '@/components/intent/IntentGitConfiguration';
 import { ApiError } from '@/services/api';
@@ -82,6 +83,8 @@ function IntentComposePageContent() {
     wizardStep?: number;
     requestedReleaseId?: string | null;
     testReleaseMode?: boolean;
+    fromIntentId?: string;
+    importWarning?: string;
     incomingFiles?: File[];
     sourceIssue?: SelectedSourceIssue;
     createdIntent?: Intent;
@@ -100,11 +103,18 @@ function IntentComposePageContent() {
   const [editingVersion, setEditingVersion] = useState(false);
   const [runOptionsToggled, setRunOptionsToggled] = useState<boolean | null>(null);
   const [runOptionsAutoOpen, setRunOptionsAutoOpen] = useState<boolean | null>(null);
-  const [gitSelection, setGitSelection] = useState<IntentGitSelection>({
-    baseBranches: {},
-    sparseCheckout: {},
+  const [gitEdit, setGitEdit] = useState<{
+    selection: IntentGitSelection;
+    base: IntentGitSelection;
+  } | null>(null);
+  const savedGitSelection = normalizedGitSelection({
+    baseBranches: displayedIntent?.baseBranches ?? {},
+    sparseCheckout: displayedIntent?.sparseCheckout ?? {},
   });
+  const gitSelection = gitEdit?.selection ?? savedGitSelection;
+  const gitDirty = gitEdit !== null;
   const incomingFilesStarted = useRef(false);
+  const [savingGit, setSavingGit] = useState(false);
   const [showSource, setShowSource] = useState(false);
   const [showIssuePicker, setShowIssuePicker] = useState(false);
   const configurationPending = displayedIntent?.configurationPending === true;
@@ -123,8 +133,13 @@ function IntentComposePageContent() {
   const [capabilitiesLoading, setCapabilitiesLoading] = useState(true);
   const [capabilitiesError, setCapabilitiesError] = useState<string | null>(null);
   const [selectedCli, setSelectedCli] = useState<AgentCli | null>(null);
-  const releaseSelectionFallback = (location.state as { releaseSelectionFallback?: boolean } | null)
-    ?.releaseSelectionFallback;
+  const [releaseSelectionFallback, setReleaseSelectionFallback] = useState(
+    Boolean(
+      (location.state as { releaseSelectionFallback?: boolean } | null)?.releaseSelectionFallback,
+    ),
+  );
+  const [importWarning, setImportWarning] = useState(routeState?.importWarning);
+  const draftSetup = displayedIntent?.draftSetup ?? routeState;
 
   useEffect(() => {
     if (!setAssistAgentCli) return;
@@ -136,7 +151,7 @@ function IntentComposePageContent() {
   const { initFromIntent } = draft;
   const draftReady = intent !== null && draft.synced && draft.hydrated;
   const draftDisabled = readOnly || !draftReady;
-  const configurationDisabled = draftDisabled || starting;
+  const configurationDisabled = draftDisabled || starting || savingGit;
   const displayedTitle = draft.hydrated ? draft.title : (displayedIntent?.title ?? '');
   const displayedPrompt = draft.hydrated ? draft.prompt : (displayedIntent?.prompt ?? '');
   const changeSource = async (issue: TrackerIssue, binding: TrackerBinding) => {
@@ -150,7 +165,11 @@ function IntentComposePageContent() {
       removingAttachmentId !== null
     )
       return;
-    if (intent?.source?.bindingId === binding.id && intent.source.resourceId === issue.resourceId) {
+    if (
+      !importWarning &&
+      intent?.source?.bindingId === binding.id &&
+      intent.source.resourceId === issue.resourceId
+    ) {
       setShowIssuePicker(false);
       setShowSource(false);
       return;
@@ -158,7 +177,11 @@ function IntentComposePageContent() {
     setChangingSource(true);
     setError(null);
     try {
-      const { issue: fullIssue, prompt } = await importTrackerIssue(projectId, binding, issue);
+      const {
+        issue: fullIssue,
+        prompt,
+        warning,
+      } = await importTrackerIssue(projectId, binding, issue);
       await draft.flushDraft();
       const { draftRevision } = await intentsService.draftEditState(projectId, intentId);
       const updated = await intentsService.update(projectId, intentId, {
@@ -175,12 +198,14 @@ function IntentComposePageContent() {
       draft.setTitle(fullIssue.title);
       draft.setPrompt(prompt);
       setIntent(updated);
+      setImportWarning(warning);
       setShowIssuePicker(false);
       setShowSource(false);
       void navigate(`${location.pathname}${location.search}${location.hash}`, {
         replace: true,
         state: {
           ...location.state,
+          importWarning: warning,
           sourceIssue: {
             bindingId: binding.id,
             resourceId: fullIssue.resourceId,
@@ -254,10 +279,6 @@ function IntentComposePageContent() {
           return;
         }
         setIntent(detail.intent);
-        setGitSelection({
-          baseBranches: detail.intent.baseBranches ?? {},
-          sparseCheckout: detail.intent.sparseCheckout ?? {},
-        });
         setAttachments(detail.intent.attachments ?? []);
         setAttachmentRevision(detail.intent.attachmentRevision ?? 0);
       })
@@ -297,12 +318,6 @@ function IntentComposePageContent() {
           setIntent((current) =>
             (latest.draftRevision ?? 0) > (current?.draftRevision ?? 0) ? latest : current,
           );
-          if (configurationPending && !latest.configurationPending) {
-            setGitSelection({
-              baseBranches: latest.baseBranches ?? {},
-              sparseCheckout: latest.sparseCheckout ?? {},
-            });
-          }
         })
         .catch(() => {});
     };
@@ -313,7 +328,7 @@ function IntentComposePageContent() {
       window.clearInterval(timer);
       window.removeEventListener('focus', refresh);
     };
-  }, [projectId, intentId, loadedIntentId, intentDraftRevision, configurationPending, navigate]);
+  }, [projectId, intentId, loadedIntentId, intentDraftRevision, navigate]);
 
   // Attachments intentionally stay out of the Yjs document. Periodic REST
   // refresh makes the durable set converge for collaborators even if a
@@ -494,8 +509,48 @@ function IntentComposePageContent() {
   } = useIntentScope({ projectId, intentId, project, intent, draft, draftReady, setError });
 
   const validationStartBlocked = Boolean(intent?.methodologyReleaseTest && !isPlatformAdmin);
+  const saveGit = async () => {
+    if (!projectId || !intentId || !intent || !draftReady || savingGit) return false;
+    if (!gitEdit) return true;
+    setSavingGit(true);
+    setError(null);
+    try {
+      await draft.flushDraft();
+      const { intent: latest } = await intentsService.get(projectId, intentId);
+      const latestSelection = normalizedGitSelection({
+        baseBranches: latest.baseBranches ?? {},
+        sparseCheckout: latest.sparseCheckout ?? {},
+      });
+      setIntent(latest);
+      if (JSON.stringify(latestSelection) !== JSON.stringify(gitEdit.base)) {
+        setGitEdit({ selection: gitEdit.selection, base: latestSelection });
+        throw new Error(
+          'Repository settings changed in another session. Review your choices and save again.',
+        );
+      }
+      const selection = normalizedGitSelection(gitSelection);
+      const updated = await intentsService.configure(
+        projectId,
+        intentId,
+        latest.draftRevision ?? 0,
+        {
+          kind: 'git',
+          baseBranches: selection.baseBranches,
+          ...(!native ? { sparseCheckout: selection.sparseCheckout } : {}),
+        },
+      );
+      setIntent(updated);
+      setGitEdit(null);
+      return true;
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not save repository settings');
+      return false;
+    } finally {
+      setSavingGit(false);
+    }
+  };
   const handleStart = async () => {
-    if (validationStartBlocked) return;
+    if (validationStartBlocked || gitDirty || savingGit) return;
     if (!projectId || !intentId || !draftReady || uploadProgress !== null || trackerImportBusy)
       return;
     setStarting(true);
@@ -509,25 +564,6 @@ function IntentComposePageContent() {
         return;
       }
       if (!selectedCli) return;
-      const { draftRevision } = await intentsService.draftEditState(projectId, intentId);
-      await intentsService.configure(projectId, intentId, draftRevision, {
-        kind: 'git',
-        baseBranches: Object.fromEntries(
-          Object.entries(gitSelection.baseBranches).filter(([, branch]) => branch),
-        ),
-        ...(!native
-          ? {
-              sparseCheckout: Object.fromEntries(
-                Object.entries(gitSelection.sparseCheckout)
-                  .map(([url, directories]) => [
-                    url,
-                    directories.map((directory) => directory.trim()).filter(Boolean),
-                  ])
-                  .filter(([, directories]) => directories.length),
-              ),
-            }
-          : {}),
-      });
       await intentsService.start(projectId, intentId, {
         agentCli: selectedCli,
       });
@@ -579,17 +615,27 @@ function IntentComposePageContent() {
         <IntentWizardProgress
           step={wizardStep}
           onStepClick={setWizardStep}
-          disabled={starting || advancing}
+          disabled={starting || advancing || savingGit}
         />
 
-        {intent?.methodologyReleaseTest && (
+        {(intent?.methodologyReleaseTest ||
+          (configurationPending && draftSetup?.testReleaseMode)) && (
           <p role="status" className="rounded-md border bg-muted p-3 text-sm">
             Version validation intent: shared with this space. Only a platform administrator can
             start or retry this test.
           </p>
         )}
+        {configurationPending && draftSetup?.fromIntentId && (
+          <p role="status" className="rounded-md border bg-muted p-3 text-sm">
+            This is a new intent copied from an existing intent. Its title and description are
+            editable; the original run is unchanged.
+          </p>
+        )}
         {error && (
-          <div className="bg-destructive/5 border border-destructive/20 text-destructive px-4 py-3 rounded-md flex items-start justify-between gap-3 text-sm">
+          <div
+            role="alert"
+            className="bg-destructive/5 border border-destructive/20 text-destructive px-4 py-3 rounded-md flex items-start justify-between gap-3 text-sm"
+          >
             <div className="flex items-start gap-2">
               <AlertCircle className="h-4 w-4 mt-0.5 shrink-0" />
               <span>{error}</span>
@@ -599,6 +645,7 @@ function IntentComposePageContent() {
               size="icon"
               className="h-6 w-6 text-destructive hover:text-destructive"
               onClick={() => setError(null)}
+              aria-label="Dismiss error"
             >
               <X className="h-3.5 w-3.5" />
             </Button>
@@ -613,6 +660,11 @@ function IntentComposePageContent() {
             AI-DLC version selection was disabled while this page was open. This intent will use the
             platform default.
           </div>
+        )}
+        {importWarning && (
+          <p role="status" className="text-sm text-amber-700 dark:text-amber-400">
+            {importWarning}
+          </p>
         )}
 
         {releaseViewUnavailable && (
@@ -763,18 +815,18 @@ function IntentComposePageContent() {
                 intent={intent}
                 disabled={configurationDisabled}
                 requestedReleaseId={
-                  configurationPending ? routeState?.requestedReleaseId : undefined
+                  configurationPending ? draftSetup?.requestedReleaseId : undefined
                 }
-                testReleaseMode={intent.methodologyReleaseTest || routeState?.testReleaseMode}
+                testReleaseMode={
+                  configurationPending ? draftSetup?.testReleaseMode : intent.methodologyReleaseTest
+                }
+                fromIntentId={configurationPending ? draftSetup?.fromIntentId : undefined}
                 beforeSave={draft.flushDraft}
                 onCancel={editingVersion ? () => setEditingVersion(false) : undefined}
-                onConfigured={(updated) => {
+                onConfigured={(updated, result) => {
                   setIntent(updated);
+                  setReleaseSelectionFallback(result?.releaseSelectionFallback ?? false);
                   setEditingVersion(false);
-                  setGitSelection({
-                    baseBranches: updated.baseBranches ?? {},
-                    sparseCheckout: updated.sparseCheckout ?? {},
-                  });
                 }}
               />
             )}
@@ -900,8 +952,14 @@ function IntentComposePageContent() {
               project={project}
               intent={intent}
               value={gitSelection}
-              onChange={setGitSelection}
-              disabled={readOnly || starting}
+              onChange={(selection) => {
+                setGitEdit((current) => ({
+                  selection,
+                  base: current?.base ?? savedGitSelection,
+                }));
+              }}
+              onSave={saveGit}
+              disabled={readOnly || starting || savingGit}
             />
           )}
           <IntentWizardNavigation
@@ -924,6 +982,8 @@ function IntentComposePageContent() {
             previewErrors={previewErrors}
             validationStartBlocked={validationStartBlocked}
             languageRejected={Boolean(draft.conversationLanguageRejection)}
+            gitDirty={gitDirty}
+            savingGit={savingGit}
             onCancel={() => {
               if (
                 displayedIntent?.status === 'DRAFT' &&

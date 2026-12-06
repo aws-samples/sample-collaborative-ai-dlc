@@ -96,4 +96,24 @@ describe('draft configuration persistence', () => {
     });
     expect(await readDraft(executionId)).toEqual(started);
   });
+
+  it('rejects Start when its prepared draft revision was changed by another editor', async () => {
+    const executionId = 'start-stale-configuration';
+    await createDraft(executionId);
+    const prepared = await configure(executionId, {
+      configurationPending: false,
+      workflowVersion: 4,
+    });
+    const edited = await configure(executionId, { workflowVersion: 5 }, prepared.draftRevision);
+
+    await expect(
+      store.updateExecution({
+        executionId,
+        fromStatus: 'DRAFT',
+        status: 'CREATED',
+        ifDraftRevision: prepared.draftRevision,
+      }),
+    ).rejects.toMatchObject({ name: 'ConditionalCheckFailedException' });
+    expect(await readDraft(executionId)).toEqual(edited);
+  });
 });

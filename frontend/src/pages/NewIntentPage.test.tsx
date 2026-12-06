@@ -175,13 +175,17 @@ describe('Intent wizard business step', () => {
       wizardStep: 1,
     });
   });
-  it('shows an import failure without creating an incomplete draft', async () => {
+  it('keeps the available issue text and passes an explicit warning when the full read fails', async () => {
     mocks.getIssue.mockRejectedValue(new Error('Tracker unavailable'));
     renderPage();
     await userEvent.click(await screen.findByRole('button', { name: /PROJ-1/ }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('Tracker unavailable');
-    expect(mocks.create).not.toHaveBeenCalled();
-    expect(screen.getByLabelText('Title')).toHaveValue('Add search');
+    const state = JSON.parse((await screen.findByTestId('destination')).textContent!);
+    expect(state.importWarning).toContain('Could not load the full issue description');
+    expect(state.wizardStep).toBe(1);
+    expect(mocks.create.mock.calls[0][1]).toMatchObject({
+      title: 'Add search',
+      prompt: '# Add search\n\nFind books',
+    });
   });
   it('does not submit when Enter is pressed in the tracker search', async () => {
     renderPage();
@@ -268,8 +272,9 @@ describe('Intent wizard business step', () => {
       incomingFiles: [{ name: 'brief.md', size: 5 }],
     });
   });
-  it('passes requested releases to step two without using them to create the draft', async () => {
+  it('persists release validation context without configuring the business draft', async () => {
     renderPage('/space/p1/intent/new?release=aidlc:chosen&testRelease=1');
+    expect(screen.getByRole('status')).toHaveTextContent('Version validation');
     await userEvent.type(screen.getByLabelText('Description'), 'Build X');
     await userEvent.click(screen.getByRole('button', { name: 'Next' }));
     expect(JSON.parse((await screen.findByTestId('destination')).textContent!)).toMatchObject({
@@ -277,6 +282,10 @@ describe('Intent wizard business step', () => {
       testReleaseMode: true,
     });
     expect(mocks.create.mock.calls[0][1]).not.toHaveProperty('methodologyReleaseId');
+    expect(mocks.create.mock.calls[0][1].draftSetup).toEqual({
+      requestedReleaseId: 'aidlc:chosen',
+      testReleaseMode: true,
+    });
   });
   it('copies an existing intent once and lets the user edit its business text', async () => {
     mocks.get.mockResolvedValue({
@@ -284,8 +293,25 @@ describe('Intent wizard business step', () => {
     });
     renderPage('/space/p1/intent/new?fromIntent=old');
     await waitFor(() => expect(screen.getByLabelText('Title')).toHaveValue('Old title'));
+    expect(screen.getByRole('status')).toHaveTextContent('The original intent is unchanged');
     await userEvent.type(screen.getByLabelText('Title'), ' changed');
     expect(screen.getByLabelText('Title')).toHaveValue('Old title changed');
+    await userEvent.click(screen.getByRole('button', { name: 'Next' }));
+    await screen.findByTestId('destination');
+    expect(mocks.create.mock.calls[0][1].draftSetup).toEqual({ fromIntentId: 'old' });
+    expect(JSON.parse(screen.getByTestId('destination').textContent!).fromIntentId).toBe('old');
+  });
+  it('explains a failed source-intent lookup and lets the user enter a new brief', async () => {
+    mocks.get.mockRejectedValue(new Error('Not found'));
+    renderPage('/space/p1/intent/new?fromIntent=old');
+    expect(await screen.findByRole('status')).toHaveTextContent('starting from a blank intent');
+    await userEvent.type(screen.getByLabelText('Description'), 'New brief');
+    await userEvent.click(screen.getByRole('button', { name: 'Next' }));
+    await screen.findByTestId('destination');
+    expect(mocks.create.mock.calls[0][1]).toMatchObject({
+      prompt: 'New brief',
+      draftSetup: { fromIntentId: 'old' },
+    });
   });
   it('keeps creation and issue import disabled for a viewer', async () => {
     mocks.readOnly = true;

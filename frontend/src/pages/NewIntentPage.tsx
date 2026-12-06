@@ -3,7 +3,7 @@ import { useLocation, useNavigate, useParams, useSearchParams } from 'react-rout
 import { Loader2, Ticket } from 'lucide-react';
 import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
 import { useProjectCache } from '@/hooks/useProjectsCache';
-import { intentsService, type CreateIntentInput } from '@/services/intents';
+import { intentsService, type CreateIntentInput, type Intent } from '@/services/intents';
 import type { TrackerIssue } from '@/services/trackers';
 import type { TrackerBinding } from '@/services/projects';
 import { importTrackerIssue } from '@/services/trackerIssueImport';
@@ -52,6 +52,11 @@ export default function NewIntentPage() {
   const fromIntentId =
     searchParams.get('fromIntent') ??
     (location.state as { fromIntentId?: string } | null)?.fromIntentId;
+  const requestedReleaseId = searchParams.get('release');
+  const testReleaseMode = searchParams.get('testRelease') === '1';
+  const [sourceIntent, setSourceIntent] = useState<Intent | null>(null);
+  const [sourceIntentFailed, setSourceIntentFailed] = useState(false);
+  const [importWarning, setImportWarning] = useState<string | undefined>();
 
   useEffect(() => {
     const urls = attachmentUrls.current;
@@ -94,18 +99,20 @@ export default function NewIntentPage() {
 
   useEffect(() => {
     const request = ++requestRef.current;
+    setSourceIntent(null);
+    setSourceIntentFailed(false);
     if (projectId && fromIntentId) {
       setBusy(true);
       intentsService
         .get(projectId, fromIntentId)
         .then(({ intent }) => {
           if (request !== requestRef.current) return;
+          setSourceIntent(intent);
           setTitle(intent.title ?? '');
           setPrompt(intent.prompt ?? '');
         })
-        .catch((cause) => {
-          if (request === requestRef.current)
-            setError(cause instanceof Error ? cause.message : 'Could not load the source intent');
+        .catch(() => {
+          if (request === requestRef.current) setSourceIntentFailed(true);
         })
         .finally(() => {
           if (request === requestRef.current) setBusy(false);
@@ -116,7 +123,11 @@ export default function NewIntentPage() {
     };
   }, [projectId, fromIntentId]);
 
-  const create = async (nextStep: number, seed = { title, prompt, source }) => {
+  const create = async (
+    nextStep: number,
+    seed = { title, prompt, source },
+    warning = importWarning,
+  ) => {
     if (
       !projectId ||
       creatingRef.current ||
@@ -132,6 +143,15 @@ export default function NewIntentPage() {
         draftOnly: true,
         title: seed.title.trim(),
         prompt: seed.prompt.trim(),
+        ...(requestedReleaseId || testReleaseMode || fromIntentId
+          ? {
+              draftSetup: {
+                ...(requestedReleaseId ? { requestedReleaseId } : {}),
+                ...(testReleaseMode ? { testReleaseMode: true } : {}),
+                ...(fromIntentId ? { fromIntentId } : {}),
+              },
+            }
+          : {}),
         ...(seed.source
           ? {
               source: {
@@ -150,8 +170,10 @@ export default function NewIntentPage() {
         state: {
           createdIntent: intent,
           wizardStep: nextStep,
-          requestedReleaseId: searchParams.get('release'),
-          testReleaseMode: searchParams.get('testRelease') === '1',
+          requestedReleaseId,
+          testReleaseMode,
+          fromIntentId,
+          importWarning: warning,
           importTrackerAttachments: Boolean(seed.source),
           incomingFiles: attachments.map(({ file }) => file),
           sourceIssue: seed.source
@@ -178,6 +200,7 @@ export default function NewIntentPage() {
     setBusy(true);
     setShowIssues(false);
     setError(null);
+    setImportWarning(undefined);
     const selectedSource = {
       bindingId: binding.id,
       provider: binding.provider,
@@ -190,24 +213,25 @@ export default function NewIntentPage() {
     setTitle(issue.title);
     setPrompt('');
     try {
-      const { issue: fullIssue, prompt: importedPrompt } = await importTrackerIssue(
-        projectId,
-        binding,
-        issue,
-      );
+      const {
+        issue: fullIssue,
+        prompt: importedPrompt,
+        warning,
+      } = await importTrackerIssue(projectId, binding, issue);
       if (request !== requestRef.current) return;
       setPrompt(importedPrompt);
+      setImportWarning(warning);
       const importedSource = {
         ...selectedSource,
         entityType: fullIssue.entityType ?? selectedSource.entityType,
       };
       setSource(importedSource);
       // Stay on Intent: the persisted draft supports normal attachment imports.
-      await create(1, {
-        title: issue.title,
-        prompt: importedPrompt,
-        source: importedSource,
-      });
+      await create(
+        1,
+        { title: issue.title, prompt: importedPrompt, source: importedSource },
+        warning,
+      );
     } catch (cause) {
       if (request === requestRef.current)
         setError(cause instanceof Error ? cause.message : 'Could not import issue');
@@ -223,6 +247,41 @@ export default function NewIntentPage() {
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-6">
       <PageHeader title="New Intent" />
       <IntentWizardProgress step={1} />
+      {testReleaseMode && (
+        <p role="status" className="rounded-md border bg-muted p-3 text-sm">
+          Version validation: this draft uses the selected release without publishing it to other
+          users. Platform administrator access is required.
+        </p>
+      )}
+      {sourceIntent && (
+        <p
+          role="status"
+          className="rounded-md border bg-muted/30 p-3 text-sm text-muted-foreground"
+        >
+          Started from{' '}
+          <span className="font-medium text-foreground">
+            {sourceIntent.title || sourceIntent.id}
+          </span>
+          {sourceIntent.methodologyRelease?.upstreamVersion
+            ? ` (AI-DLC ${sourceIntent.methodologyRelease.upstreamVersion})`
+            : ''}
+          . The original intent is unchanged and stays on its version; this new intent recomputes
+          its plan on the version you choose in the next step.
+        </p>
+      )}
+      {sourceIntentFailed && (
+        <p
+          role="status"
+          className="rounded-md border bg-muted/30 p-3 text-sm text-muted-foreground"
+        >
+          Could not load the source intent — starting from a blank intent instead.
+        </p>
+      )}
+      {importWarning && (
+        <p role="status" className="text-sm text-muted-foreground">
+          {importWarning}
+        </p>
+      )}
       {error && (
         <p role="alert" className="text-sm text-destructive">
           {error}

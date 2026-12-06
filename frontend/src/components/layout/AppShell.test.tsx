@@ -667,6 +667,12 @@ describe('AppShell panel default behavior', () => {
 
       await userEvent.click(screen.getByRole('button', { name: 'Discuss description' }));
       expect(await screen.findByTestId('discussion-panel')).toHaveTextContent('Draft discussion');
+      expect(screen.getByRole('complementary', { name: 'Discussion panel' })).toBeInTheDocument();
+      expect(screen.queryByRole('complementary', { name: 'Activity panel' })).toBeNull();
+      if (inline)
+        expect(
+          screen.getByRole('separator', { name: 'Resize discussion panel' }),
+        ).toBeInTheDocument();
       expect(screen.queryByTestId('intent-activity-panel')).not.toBeInTheDocument();
       expect(screen.queryByTestId('toggle-activity')).not.toBeInTheDocument();
       expect(screen.getByTestId('panel-state')).toHaveTextContent('open');

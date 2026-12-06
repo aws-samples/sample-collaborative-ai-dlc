@@ -159,7 +159,7 @@ describe('AI-DLC wizard configuration', () => {
       expect(mocks.configured).toHaveBeenCalledOnce();
     },
   );
-  it('preserves an existing autonomy grant when a contributor selects a compatible version', async () => {
+  it('does not transfer an autonomy grant when a contributor selects another version', async () => {
     mocks.role = 'contributor';
     renderConfiguration({
       intent: {
@@ -176,7 +176,7 @@ describe('AI-DLC wizard configuration', () => {
     await userEvent.click(save);
     expect(mocks.configure.mock.calls[0][3]).toMatchObject({
       methodologyReleaseId: 'candidate',
-      constructionGateAutonomy: 'autonomous',
+      constructionGateAutonomy: 'gated',
     });
   });
   it('does not silently unpin an existing version when selection is disabled', async () => {
@@ -192,6 +192,7 @@ describe('AI-DLC wizard configuration', () => {
     renderConfiguration();
     await userEvent.click(await ready());
     expect(mocks.configure).toHaveBeenCalledWith('p1', 'i1', 9, {
+      initial: true,
       kind: 'aidlc',
       constructionGateAutonomy: 'gated',
       methodologyReleaseId: undefined,
@@ -200,7 +201,10 @@ describe('AI-DLC wizard configuration', () => {
     expect(mocks.beforeSave.mock.invocationCallOrder[0]).toBeLessThan(
       mocks.state.mock.invocationCallOrder[0],
     );
-    expect(mocks.configured).toHaveBeenCalledWith({ id: 'i1', scope: 'feature' });
+    expect(mocks.configured).toHaveBeenCalledWith(
+      { id: 'i1', scope: 'feature' },
+      { releaseSelectionFallback: false },
+    );
   });
   it('retains an explicit version and its validation flag', async () => {
     renderConfiguration({ requestedReleaseId: 'candidate', testReleaseMode: true });
@@ -273,6 +277,7 @@ describe('AI-DLC wizard configuration', () => {
     expect(screen.queryByLabelText('AI-DLC version')).not.toBeInTheDocument();
     await userEvent.click(await ready());
     expect(mocks.configure.mock.calls[0][3]).toEqual({
+      initial: true,
       kind: 'aidlc',
       engine: 'native',
       primaryRepo: 'owner/api',
@@ -282,5 +287,106 @@ describe('AI-DLC wizard configuration', () => {
     renderConfiguration({ disabled: true });
     await waitFor(() => expect(mocks.releases).toHaveBeenCalled());
     expect(screen.getByRole('button', { name: 'Use this configuration' })).toBeDisabled();
+  });
+  it.each(['channels', 'releases'] as const)(
+    'allows the server default when %s cannot be loaded and retries in place',
+    async (registryCall) => {
+      mocks[registryCall].mockRejectedValueOnce(new Error('Registry unavailable'));
+      renderConfiguration();
+      await ready();
+      expect(screen.getByRole('status')).toHaveTextContent('continue with the platform default');
+      expect(screen.queryByLabelText('AI-DLC version')).not.toBeInTheDocument();
+      await userEvent.click(await ready());
+      expect(mocks.configure.mock.calls[0][3]).toMatchObject({
+        initial: true,
+        methodologyReleaseId: undefined,
+        constructionGateAutonomy: 'gated',
+      });
+      await userEvent.click(screen.getByRole('button', { name: 'Retry version selection' }));
+      await waitFor(() =>
+        expect(screen.getByLabelText('AI-DLC version')).toHaveTextContent('stable'),
+      );
+      expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    },
+  );
+  it.each([
+    { requestedReleaseId: 'candidate' },
+    { intent: { id: 'i1', methodologyRelease: { releaseId: 'candidate' } } as Intent },
+  ])('keeps a specific version blocked until the registry retry succeeds: %j', async (props) => {
+    mocks.channels.mockRejectedValueOnce(new Error('Registry unavailable'));
+    renderConfiguration(props);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Registry unavailable');
+    expect(
+      screen.getByRole('button', { name: /Use this configuration|Save version/ }),
+    ).toBeDisabled();
+    await userEvent.click(screen.getByRole('button', { name: 'Retry version selection' }));
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: /Use this configuration|Save version/ }),
+      ).toBeEnabled(),
+    );
+    expect(screen.getByLabelText('AI-DLC version')).toHaveTextContent('candidate');
+  });
+  it('reports a disabled-selection fallback and does not transfer autonomy to the default release', async () => {
+    mocks.configure.mockRejectedValueOnce(
+      new ApiError(400, 'Disabled', { code: 'release_selection_disabled' }),
+    );
+    renderConfiguration();
+    await ready();
+    await userEvent.click(screen.getByLabelText('AI-DLC version'));
+    await userEvent.click(screen.getByRole('option', { name: 'candidate' }));
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Autonomous construction' }));
+    await userEvent.click(await ready());
+    expect(mocks.configure.mock.calls[1][3]).toMatchObject({
+      initial: true,
+      methodologyReleaseId: undefined,
+      constructionGateAutonomy: 'gated',
+    });
+    expect(mocks.configured).toHaveBeenCalledWith(
+      { id: 'i1', scope: 'feature' },
+      { releaseSelectionFallback: true },
+    );
+  });
+  it('keeps a requested stable release explicitly pinned', async () => {
+    renderConfiguration({ requestedReleaseId: 'stable' });
+    await userEvent.click(await ready());
+    expect(mocks.configure.mock.calls[0][3].methodologyReleaseId).toBe('stable');
+  });
+  it('offers a hidden release only in version validation mode', async () => {
+    mocks.releases.mockResolvedValue({
+      releases: [release(), release('hidden', { visible: false })],
+    });
+    renderConfiguration({ requestedReleaseId: 'hidden', testReleaseMode: true });
+    await userEvent.click(await ready());
+    expect(mocks.configure.mock.calls[0][3]).toMatchObject({
+      methodologyReleaseId: 'hidden',
+      methodologyReleaseTest: true,
+    });
+  });
+  it('does not offer native execution when copying another intent', async () => {
+    mocks.nativeExecution = true;
+    renderConfiguration({ fromIntentId: 'previous' });
+    await ready();
+    expect(screen.queryByLabelText('Engine')).not.toBeInTheDocument();
+  });
+  it('lets the member choose the native primary repository', async () => {
+    mocks.nativeExecution = true;
+    renderConfiguration();
+    await ready();
+    await userEvent.click(screen.getByLabelText('Engine'));
+    await userEvent.click(screen.getByRole('option', { name: 'Native AI-DLC' }));
+    await userEvent.click(screen.getByLabelText('Primary repository'));
+    await userEvent.click(screen.getByRole('option', { name: 'owner/web' }));
+    await userEvent.click(await ready());
+    expect(mocks.configure.mock.calls[0][3].primaryRepo).toBe('owner/web');
+  });
+  it('blocks native configuration in a space without repositories', async () => {
+    mocks.nativeExecution = true;
+    renderConfiguration({ project: { id: 'p1', repos: [] } as unknown as Project });
+    await ready();
+    await userEvent.click(screen.getByLabelText('Engine'));
+    await userEvent.click(screen.getByRole('option', { name: 'Native AI-DLC' }));
+    expect(screen.getByRole('button', { name: 'Use this configuration' })).toBeDisabled();
+    expect(mocks.configure).not.toHaveBeenCalled();
   });
 });

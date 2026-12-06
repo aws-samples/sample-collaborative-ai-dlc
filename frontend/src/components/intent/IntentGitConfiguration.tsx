@@ -19,17 +19,38 @@ export interface IntentGitSelection {
   baseBranches: Record<string, string>;
   sparseCheckout: Record<string, string[]>;
 }
+export function normalizedGitSelection(value: IntentGitSelection): IntentGitSelection {
+  return {
+    baseBranches: Object.fromEntries(
+      Object.entries(value.baseBranches)
+        .filter(([, branch]) => branch)
+        .toSorted(([a], [b]) => a.localeCompare(b)),
+    ),
+    sparseCheckout: Object.fromEntries(
+      Object.entries(value.sparseCheckout)
+        .map(
+          ([url, directories]) =>
+            [url, directories.map((directory) => directory.trim()).filter(Boolean)] as const,
+        )
+        .filter(([, directories]) => directories.length)
+        .toSorted(([a], [b]) => a.localeCompare(b)),
+    ),
+  };
+}
+
 export function IntentGitConfiguration({
   project,
   intent,
   value,
   onChange,
+  onSave,
   disabled,
 }: {
   project: Project;
   intent: Intent;
   value: IntentGitSelection;
   onChange: (value: IntentGitSelection) => void;
+  onSave: () => Promise<boolean>;
   disabled: boolean;
 }) {
   const [options, setOptions] = useState<
@@ -104,7 +125,10 @@ export function IntentGitConfiguration({
                   aria-label={`${editing ? 'Save' : 'Change'} ${url}`}
                   aria-expanded={editing}
                   aria-controls={`repo-fields-${url}`}
-                  onClick={() => setEditingRepo(editing ? null : url)}
+                  onClick={async () => {
+                    if (!editing) setEditingRepo(url);
+                    else if (await onSave()) setEditingRepo(null);
+                  }}
                 >
                   {editing ? <Save aria-hidden="true" /> : <Pencil aria-hidden="true" />}
                   {editing ? 'Save' : 'Change'}
@@ -137,7 +161,7 @@ export function IntentGitConfiguration({
                       <SelectTrigger
                         id={`branch-${url}`}
                         aria-label={`Base branch for ${url}`}
-                        className="bg-white dark:bg-background"
+                        className="bg-card"
                       >
                         <SelectValue />
                       </SelectTrigger>
@@ -165,7 +189,7 @@ export function IntentGitConfiguration({
                         id={`directories-${url}`}
                         aria-label={`Directories for ${url}`}
                         rows={2}
-                        className="min-h-9 bg-white text-xs dark:bg-background"
+                        className="min-h-9 bg-card text-xs"
                         disabled={disabled}
                         placeholder="Whole repository"
                         value={(value.sparseCheckout[url] ?? []).join('\n')}

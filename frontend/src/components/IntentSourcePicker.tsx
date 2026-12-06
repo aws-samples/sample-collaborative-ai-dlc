@@ -466,7 +466,7 @@ export function IntentSourcePicker({ project, selected, disabled = false, onSele
                     disabled={disabled}
                     onClick={() => onSelect(issue, binding)}
                     aria-pressed={isSelected}
-                    className="flex-1 min-w-0 text-left p-2.5 rounded-md hover:bg-accent/40"
+                    className="flex-1 min-w-0 text-left p-2.5 rounded-md enabled:hover:bg-accent/40 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <div className="flex items-center gap-2 flex-wrap">
                       {issue.entityIconUrl && (

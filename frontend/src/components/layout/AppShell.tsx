@@ -469,13 +469,15 @@ export function AppShell() {
                   {showActivity && panelsInline && (
                     <aside
                       id={ACTIVITY_PANEL_ID}
-                      aria-label="Activity panel"
+                      aria-label={creatingIntent ? 'Discussion panel' : 'Activity panel'}
                       className="relative flex min-w-0 overflow-hidden border-l border-border shadow-[-4px_0_12px_-4px_rgba(0,0,0,0.08)] dark:shadow-[-4px_0_12px_-4px_rgba(0,0,0,0.4)]"
                     >
                       <div
                         role="separator"
                         aria-orientation="vertical"
-                        aria-label="Resize activity panel"
+                        aria-label={
+                          creatingIntent ? 'Resize discussion panel' : 'Resize activity panel'
+                        }
                         aria-controls={ACTIVITY_PANEL_ID}
                         aria-valuenow={activityPanel.width}
                         aria-valuemin={ACTIVITY_PANEL_SIZING.minWidth}
@@ -531,7 +533,7 @@ export function AppShell() {
                         closeActivityPanel();
                       }}
                       id={ACTIVITY_PANEL_ID}
-                      aria-label="Activity panel"
+                      aria-label={creatingIntent ? 'Discussion panel' : 'Activity panel'}
                       tabIndex={-1}
                       className="absolute inset-y-0 right-0 z-40 flex w-full max-w-md overflow-hidden bg-background shadow-2xl"
                     >

@@ -26,6 +26,7 @@ export function IntentInitialConfiguration({
   disabled,
   requestedReleaseId,
   testReleaseMode,
+  fromIntentId,
   beforeSave,
   onConfigured,
   onCancel,
@@ -35,8 +36,9 @@ export function IntentInitialConfiguration({
   disabled: boolean;
   requestedReleaseId?: string | null;
   testReleaseMode?: boolean;
+  fromIntentId?: string | null;
   beforeSave: () => Promise<unknown>;
-  onConfigured: (intent: Intent) => void;
+  onConfigured: (intent: Intent, result?: { releaseSelectionFallback: boolean }) => void;
   onCancel?: () => void;
 }) {
   const editing = !intent.configurationPending;
@@ -51,11 +53,16 @@ export function IntentInitialConfiguration({
   const [selected, setSelected] = useState<string | null>(currentReleaseId);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [registryUnavailable, setRegistryUnavailable] = useState(false);
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [autonomous, setAutonomous] = useState(intent.constructionGateAutonomy === 'autonomous');
   useEffect(() => {
     let cancelled = false;
+    setLoading(true);
+    setLoadError(null);
+    setRegistryUnavailable(false);
     aidlcReleasesService
       .sharedChannels()
       .then(async (channels) => {
@@ -88,8 +95,10 @@ export function IntentInitialConfiguration({
           );
       })
       .catch((cause) => {
-        if (!cancelled)
+        if (!cancelled) {
+          setRegistryUnavailable(true);
           setLoadError(cause instanceof Error ? cause.message : 'Could not load AI-DLC versions');
+        }
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -97,10 +106,13 @@ export function IntentInitialConfiguration({
     return () => {
       cancelled = true;
     };
-  }, [requestedReleaseId, testReleaseMode, editing, currentReleaseId]);
+  }, [requestedReleaseId, testReleaseMode, editing, currentReleaseId, loadAttempt]);
+  const defaultFallback =
+    registryUnavailable && !requestedReleaseId && !testReleaseMode && !editing;
+  const effectiveSelected = defaultFallback ? null : selected;
   const supportsAutonomy =
     engine === 'platform' &&
-    releases.find((release) => release.releaseId === selected)?.constructionAutonomy;
+    releases.find((release) => release.releaseId === effectiveSelected)?.constructionAutonomy;
   const offersAutonomy = role === 'owner' && supportsAutonomy;
   const save = async () => {
     if (
@@ -119,20 +131,27 @@ export function IntentInitialConfiguration({
       const { draftRevision } = await intentsService.draftEditState(project.id, intent.id);
       const configuration =
         engine === 'native'
-          ? { kind: 'aidlc' as const, engine: 'native' as const, primaryRepo }
+          ? { initial: true, kind: 'aidlc' as const, engine: 'native' as const, primaryRepo }
           : {
+              ...(!editing ? { initial: true } : {}),
               kind: 'aidlc' as const,
               methodologyReleaseId:
-                selected && (editing || requestedReleaseId || selected !== stable)
-                  ? selected
+                effectiveSelected && (editing || requestedReleaseId || effectiveSelected !== stable)
+                  ? effectiveSelected
                   : undefined,
               methodologyReleaseTest: testReleaseMode || undefined,
               constructionGateAutonomy:
-                supportsAutonomy && (role === 'owner' || editing) && autonomous
+                supportsAutonomy &&
+                (role === 'owner' ||
+                  (editing &&
+                    selected === currentReleaseId &&
+                    Boolean(testReleaseMode) === Boolean(intent.methodologyReleaseTest))) &&
+                autonomous
                   ? ('autonomous' as const)
                   : ('gated' as const),
             };
       let updated: Intent;
+      let releaseSelectionFallback = false;
       try {
         updated = await intentsService.configure(
           project.id,
@@ -146,15 +165,18 @@ export function IntentInitialConfiguration({
           cause.body?.code !== 'release_selection_disabled' ||
           editing ||
           requestedReleaseId ||
+          testReleaseMode ||
           engine === 'native'
         )
           throw cause;
         updated = await intentsService.configure(project.id, intent.id, draftRevision, {
           ...configuration,
           methodologyReleaseId: undefined,
+          constructionGateAutonomy: 'gated',
         });
+        releaseSelectionFallback = true;
       }
-      onConfigured(updated);
+      onConfigured(updated, { releaseSelectionFallback });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not configure draft');
     } finally {
@@ -166,7 +188,8 @@ export function IntentInitialConfiguration({
       {!editing &&
         (nativeExecution || engine === 'native') &&
         !requestedReleaseId &&
-        !testReleaseMode && (
+        !testReleaseMode &&
+        !fromIntentId && (
           <div>
             <Label htmlFor="intent-engine">Engine</Label>
             <Select
@@ -202,36 +225,40 @@ export function IntentInitialConfiguration({
         </div>
       ) : (
         <div className="space-y-2">
-          <Label htmlFor="intent-methodology-release">AI-DLC version</Label>
-          <Select
-            value={selected ?? '__default__'}
-            disabled={loading || disabled || saving}
-            onValueChange={(value) => {
-              setSelected(value === '__default__' ? null : value);
-              setLoadError(null);
-              setError(null);
-              if (!editing) setAutonomous(false);
-            }}
-          >
-            <SelectTrigger id="intent-methodology-release">
-              <SelectValue placeholder="Loading versions…" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="__default__">Platform default</SelectItem>
-              {currentReleaseId &&
-                !releases.some((release) => release.releaseId === currentReleaseId) && (
-                  <SelectItem value={currentReleaseId} disabled>
-                    {intent.methodologyRelease?.upstreamVersion ?? currentReleaseId} (current)
-                  </SelectItem>
-                )}
-              {releases.map((release) => (
-                <SelectItem key={release.releaseId} value={release.releaseId}>
-                  {releaseVersionLabel(release)}
-                  {release.releaseId === stable ? ' (stable, default)' : ''}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          {!defaultFallback && (
+            <>
+              <Label htmlFor="intent-methodology-release">AI-DLC version</Label>
+              <Select
+                value={selected ?? '__default__'}
+                disabled={loading || disabled || saving}
+                onValueChange={(value) => {
+                  setSelected(value === '__default__' ? null : value);
+                  setLoadError(null);
+                  setError(null);
+                  if (!editing) setAutonomous(false);
+                }}
+              >
+                <SelectTrigger id="intent-methodology-release">
+                  <SelectValue placeholder="Loading versions…" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="__default__">Platform default</SelectItem>
+                  {currentReleaseId &&
+                    !releases.some((release) => release.releaseId === currentReleaseId) && (
+                      <SelectItem value={currentReleaseId} disabled>
+                        {intent.methodologyRelease?.upstreamVersion ?? currentReleaseId} (current)
+                      </SelectItem>
+                    )}
+                  {releases.map((release) => (
+                    <SelectItem key={release.releaseId} value={release.releaseId}>
+                      {releaseVersionLabel(release)}
+                      {release.releaseId === stable ? ' (stable, default)' : ''}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </>
+          )}
           {offersAutonomy && (
             <div>
               <label className="flex items-center gap-2 text-sm">
@@ -250,9 +277,26 @@ export function IntentInitialConfiguration({
             </div>
           )}
           {loadError && (
-            <p role="alert" className="text-sm text-destructive">
-              {loadError}
-            </p>
+            <div className="space-y-2">
+              <p
+                role={defaultFallback ? 'status' : 'alert'}
+                className={
+                  defaultFallback ? 'text-sm text-muted-foreground' : 'text-sm text-destructive'
+                }
+              >
+                {defaultFallback
+                  ? 'AI-DLC versions could not be loaded. You can continue with the platform default or retry version selection.'
+                  : loadError}
+              </p>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={loading || disabled || saving}
+                onClick={() => setLoadAttempt((attempt) => attempt + 1)}
+              >
+                Retry version selection
+              </Button>
+            </div>
           )}
         </div>
       )}
@@ -275,7 +319,9 @@ export function IntentInitialConfiguration({
             (editing &&
               selected !== null &&
               !releases.some((release) => release.releaseId === selected)) ||
-            (engine === 'native' ? !primaryRepo : loading || Boolean(loadError))
+            (engine === 'native'
+              ? !primaryRepo
+              : loading || (Boolean(loadError) && !defaultFallback))
           }
         >
           {saving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}

@@ -1456,6 +1456,55 @@ describe('business draft wizard', () => {
       expect(meta).not.toHaveProperty(field);
     expect(orchestratorInvokes()).toHaveLength(0);
   });
+  it('keeps release-test entry choices when reopening an unconfigured draft', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const draftSetup = {
+      requestedReleaseId: 'aidlc:test-release',
+      testReleaseMode: true,
+      fromIntentId: 'source-intent',
+    };
+    const created = await createIntent(sub, projectId, {
+      draftOnly: true,
+      title: 'Version test',
+      draftSetup,
+    });
+    expect(created.statusCode).toBe(201);
+    const intent = JSON.parse(created.body);
+    expect(intent.draftSetup).toEqual(draftSetup);
+    const reopened = await request(sub, projectId, intent.id, 'GET');
+    expect(JSON.parse(reopened.body).intent.draftSetup).toEqual(draftSetup);
+    const meta = procStore.get(keyOf(`EXEC#${intent.id}`, 'META'));
+    expect(meta).not.toHaveProperty('methodologyRelease');
+    expect(meta).not.toHaveProperty('methodologyReleaseTest');
+    const configure = await request(sub, projectId, intent.id, 'PATCH', {
+      ifDraftRevision: 0,
+      configuration: {
+        kind: 'aidlc',
+        initial: true,
+        methodologyReleaseId: draftSetup.requestedReleaseId,
+        methodologyReleaseTest: true,
+      },
+    });
+    expect(configure.statusCode).toBe(403);
+    expect(meta.configurationPending).toBe(true);
+  });
+  it.each([
+    [],
+    { testReleaseMode: 'true' },
+    { requestedReleaseId: '' },
+    { fromIntentId: 42 },
+    { constructionGateAutonomy: 'autonomous' },
+  ])('rejects invalid draft setup metadata %j', async (draftSetup) => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const created = await createIntent(sub, projectId, {
+      draftOnly: true,
+      title: 'Version test',
+      draftSetup,
+    });
+    expect(created.statusCode).toBe(400);
+  });
   it('returns the persisted draft creator on a later read and omits it after the intent starts', async () => {
     const { sub, projectId, intent } = await draft();
     const getIntent = async () => {
@@ -1615,6 +1664,110 @@ describe('business draft wizard', () => {
         })
       ).statusCode,
     ).toBe(409);
+  });
+  it('refuses a stale initial configuration even when it carries the latest revision', async () => {
+    const { sub, projectId, intent } = await draft();
+    const configured = await request(sub, projectId, intent.id, 'PATCH', {
+      ifDraftRevision: 0,
+      configuration: { kind: 'aidlc', initial: true },
+    });
+    expect(configured.statusCode).toBe(200);
+    const before = structuredClone(procStore.get(keyOf(`EXEC#${intent.id}`, 'META')));
+    const staleForm = await request(sub, projectId, intent.id, 'PATCH', {
+      ifDraftRevision: before.draftRevision,
+      configuration: { kind: 'aidlc', initial: true },
+    });
+    expect(staleForm.statusCode).toBe(409);
+    expect(JSON.parse(staleForm.body).code).toBe('edit_conflict');
+    expect(procStore.get(keyOf(`EXEC#${intent.id}`, 'META'))).toEqual(before);
+  });
+  it.each(['platform', 'native'])(
+    'captures the same %s settings through the wizard as direct creation',
+    async (engine) => {
+      const { sub, projectId, intent } = await draft();
+      if (engine === 'native') {
+        ssmMock
+          .on(GetParameterCommand, { Name: '/collab/dev/native-execution' })
+          .resolves({ Parameter: { Value: 'enabled' } });
+      }
+      const configuration = engine === 'native' ? { engine: 'native' } : {};
+      const direct = await createIntent(sub, projectId, {
+        title: intent.title,
+        prompt: intent.prompt,
+        ...configuration,
+      });
+      expect(direct.statusCode).toBe(201);
+      const configured = await request(sub, projectId, intent.id, 'PATCH', {
+        ifDraftRevision: 0,
+        configuration: { kind: 'aidlc', initial: true, ...configuration },
+      });
+      expect(configured.statusCode).toBe(200);
+      const directMeta = procStore.get(keyOf(`EXEC#${JSON.parse(direct.body).id}`, 'META'));
+      const configuredMeta = procStore.get(keyOf(`EXEC#${intent.id}`, 'META'));
+      // Derived identifiers, timestamps and generated branch names vary per intent.
+      // Attachment state belongs to the business draft and is tested separately.
+      // Every other captured field must survive the configure field allowlist;
+      // absent lifecycle fields have the same meaning as their null defaults.
+      const identity =
+        /^(pk|sk|GSI\d(PK|SK)|executionId|intentId|startedAt|updatedAt|branch|draftRevision|attachments|attachmentRevision|pendingAttachmentUploads|pendingAttachmentDeletions)$/;
+      for (const [field, value] of Object.entries(directMeta)) {
+        if (identity.test(field)) continue;
+        expect(configuredMeta[field] ?? null, field).toEqual(value ?? null);
+      }
+    },
+  );
+  it('starts a configured business draft and preserves the selected configuration', async () => {
+    const { sub, projectId, intent } = await draft();
+    const configure = await request(sub, projectId, intent.id, 'PATCH', {
+      ifDraftRevision: 0,
+      configuration: { kind: 'aidlc', initial: true },
+    });
+    expect(configure.statusCode).toBe(200);
+    const start = await request(sub, projectId, intent.id, 'POST', { agentCli: 'kiro' }, '/start');
+    expect(start.statusCode).toBe(202);
+    expect(JSON.parse(start.body)).toMatchObject({
+      id: intent.id,
+      status: 'CREATED',
+      workflowId: 'aidlc-v2',
+      workflowVersion: 4,
+      scope: 'feature',
+    });
+    expect(orchestratorInvokes()).toHaveLength(1);
+  });
+  it('refuses Start if a teammate changes the draft while launch is being prepared', async () => {
+    const { sub, projectId, intent } = await draft();
+    const configure = await request(sub, projectId, intent.id, 'PATCH', {
+      ifDraftRevision: 0,
+      configuration: { kind: 'aidlc', initial: true },
+    });
+    expect(configure.statusCode).toBe(200);
+    ddbMock.on(TransactWriteCommand).callsFake(async (input) => {
+      const update = input.TransactItems.find(
+        (item) =>
+          item.Update?.Key.sk === 'META' &&
+          item.Update.ExpressionAttributeValues?.[':status'] === 'CREATED',
+      )?.Update;
+      if (!update) return procTransact(input);
+      expect(update.ConditionExpression).toContain('draftRevision = :ifDraftRevision');
+      expect(update.ExpressionAttributeValues[':ifDraftRevision']).toBe(
+        JSON.parse(configure.body).draftRevision,
+      );
+      const meta = procStore.get(keyOf(`EXEC#${intent.id}`, 'META'));
+      meta.draftRevision += 1;
+      meta.prompt = 'New brief from teammate';
+      throw Object.assign(new Error('draft changed'), {
+        name: 'TransactionCanceledException',
+        CancellationReasons: input.TransactItems.map((item) => ({
+          Code: item.Update === update ? 'ConditionalCheckFailed' : 'None',
+        })),
+      });
+    });
+    const start = await request(sub, projectId, intent.id, 'POST', { agentCli: 'kiro' }, '/start');
+    expect(start.statusCode).toBe(409);
+    const meta = procStore.get(keyOf(`EXEC#${intent.id}`, 'META'));
+    expect(meta.status).toBe('DRAFT');
+    expect(meta.prompt).toBe('New brief from teammate');
+    expect(orchestratorInvokes()).toHaveLength(0);
   });
   it('rejects another member without access, foreign repositories, and configuration after Start', async () => {
     const { sub, projectId, intent } = await draft();
@@ -5759,6 +5912,8 @@ describe('POST /start', () => {
     const sub = `u-${randomUUID()}`;
     const projectId = await seedV2Project(sub);
     const intent = JSON.parse((await createIntent(sub, projectId)).body);
+    const member = `u-${randomUUID()}`;
+    await seedMembership(projectId, member, 'member');
     // Hand-off throws (e.g. unqualified-ARN / transient invoke error).
     lambdaMock
       .on(InvokeCommand, { FunctionName: 'orchestrator-test' })
@@ -5768,7 +5923,7 @@ describe('POST /start', () => {
       path: `/projects/${projectId}/intents/${intent.id}/start`,
       pathParameters: { projectId, intentId: intent.id },
       body: JSON.stringify({ agentCli: 'kiro' }),
-      ...claims(sub),
+      ...claims(member),
     });
     expect(failed.statusCode).toBe(500);
     // Intent must be back to DRAFT, not stranded in CREATED.
@@ -5785,6 +5940,7 @@ describe('POST /start', () => {
     expect(after.intent.status).toBe('DRAFT');
     expect(after.intent.agentCli).toBeNull();
     expect(after.intent.credentialSource).toBeNull();
+    expect(after.intent.draftCreatorId).toBe(sub);
     // Retry now succeeds (invoke mock is back to resolving).
     const retry = await handler({
       httpMethod: 'POST',
@@ -13474,14 +13630,21 @@ describe('AI-DLC per-intent release selection', () => {
     expect(meta.scope).toBe(SCOPE_ONLY_IN_B);
   });
 
-  const changeDraftRelease = (sub, projectId, intent, releaseId, revision = intent.draftRevision) =>
+  const changeDraftRelease = (
+    sub,
+    projectId,
+    intent,
+    releaseId,
+    revision = intent.draftRevision,
+    overrides = {},
+  ) =>
     handler({
       httpMethod: 'PATCH',
       path: `/projects/${projectId}/intents/${intent.id}`,
       pathParameters: { projectId, intentId: intent.id },
       body: JSON.stringify({
         ifDraftRevision: revision,
-        configuration: { kind: 'aidlc', methodologyReleaseId: releaseId },
+        configuration: { kind: 'aidlc', methodologyReleaseId: releaseId, ...overrides },
       }),
       ...claims(sub),
     });
@@ -13564,6 +13727,120 @@ describe('AI-DLC per-intent release selection', () => {
     expect(response.statusCode).toBe(400);
     expect(JSON.parse(response.body).error).toContain('Unknown scope');
     expect(metaFor(intent.id)).toEqual(before);
+  });
+
+  const seedModernRelease = () => {
+    const bundle = bundleFor('v2.11.3');
+    const pin = methodologyReleasePinFromManifest(bundle.manifest);
+    seedRegistryRecord(bundle, 'v2.11.3');
+    releaseStore.set(pin.manifestKey, JSON.stringify(bundle.manifest));
+    releaseStore.set(pin.catalogKey, JSON.stringify(bundle.catalog));
+    return pin;
+  };
+
+  it('requires a new owner autonomy grant when changing releases, but retains it for the same release', async () => {
+    const owner = `u-${randomUUID()}`;
+    const member = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(owner);
+    await seedMembership(projectId, member, 'member');
+    seedDeploymentWorkflowAtV1();
+    seedRegistryRecord(bundleB, 'v2.9.0');
+    const modern = seedModernRelease();
+    const created = await createIntent(owner, projectId, {
+      title: 'Autonomous',
+      prompt: 'Build',
+      scope: 'feature',
+      methodologyReleaseId: pinB.releaseId,
+      constructionGateAutonomy: 'autonomous',
+    });
+    expect(created.statusCode).toBe(201);
+    const intent = JSON.parse(created.body);
+    const originalGrant = structuredClone(metaFor(intent.id).constructionGateAutonomyGrant);
+    const same = await changeDraftRelease(member, projectId, intent, pinB.releaseId);
+    expect(same.statusCode).toBe(200);
+    expect(metaFor(intent.id).constructionGateAutonomyGrant).toEqual(originalGrant);
+    const current = JSON.parse(same.body);
+    const before = structuredClone(metaFor(intent.id));
+    const denied = await changeDraftRelease(member, projectId, current, modern.releaseId);
+    expect(denied.statusCode).toBe(403);
+    expect(metaFor(intent.id)).toEqual(before);
+
+    const ownerChange = await changeDraftRelease(owner, projectId, current, modern.releaseId);
+    expect(ownerChange.statusCode).toBe(200);
+    expect(metaFor(intent.id).constructionGateAutonomyGrant).toMatchObject({
+      source: 'configure',
+      grantedBy: owner,
+    });
+    expect([...procStore.values()]).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          eventType: 'v2.intent.settings.changed',
+          summary: `AI-DLC version changed from ${pinB.releaseId} to ${modern.releaseId}`,
+        }),
+      ]),
+    );
+    const cleared = await changeDraftRelease(
+      member,
+      projectId,
+      JSON.parse(ownerChange.body),
+      modern.releaseId,
+      undefined,
+      { constructionGateAutonomy: null },
+    );
+    expect(cleared.statusCode).toBe(200);
+    expect(metaFor(intent.id).constructionGateAutonomy).toBeNull();
+    expect(metaFor(intent.id).constructionGateAutonomyGrant).toBeNull();
+  });
+
+  it('refuses an initial autonomous wizard configuration by a nonowner', async () => {
+    const owner = `u-${randomUUID()}`;
+    const member = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(owner);
+    await seedMembership(projectId, member, 'member');
+    seedDeploymentWorkflowAtV1();
+    seedRegistryRecord(bundleB, 'v2.9.0');
+    const created = await createIntent(member, projectId, {
+      draftOnly: true,
+      title: 'Autonomous',
+      prompt: 'Build',
+    });
+    const intent = JSON.parse(created.body);
+    const before = structuredClone(metaFor(intent.id));
+    const denied = await changeDraftRelease(member, projectId, intent, pinB.releaseId, undefined, {
+      initial: true,
+      constructionGateAutonomy: 'autonomous',
+    });
+    expect(denied.statusCode).toBe(403);
+    expect(metaFor(intent.id)).toEqual(before);
+  });
+
+  it('records settings removed when the selected release supports none of the old overrides', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    seedDeploymentWorkflowAtV1();
+    seedRegistryRecord(bundleB, 'v2.9.0');
+    const modern = seedModernRelease();
+    const created = await createIntent(sub, projectId, {
+      title: 'Settings',
+      prompt: 'Build',
+      scope: 'feature',
+      methodologyReleaseId: modern.releaseId,
+      aidlcSettings: { guardPolicy: 'strict' },
+    });
+    expect(created.statusCode).toBe(201);
+    const intent = JSON.parse(created.body);
+    expect(metaFor(intent.id).aidlcSettings).toEqual({ guardPolicy: 'strict' });
+    const changed = await changeDraftRelease(sub, projectId, intent, pinB.releaseId);
+    expect(changed.statusCode).toBe(200);
+    expect(JSON.parse(changed.body)).not.toHaveProperty('aidlcSettings');
+    expect([...procStore.values()]).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          eventType: 'v2.intent.settings.changed',
+          summary: expect.stringMatching(/guard.?policy.*withdrawn/i),
+        }),
+      ]),
+    );
   });
 
   it('pins the closure workflow version when the current workflow version has no user fork', async () => {

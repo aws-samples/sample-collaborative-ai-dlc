@@ -133,7 +133,7 @@ export function IntentAgentPicker({
                 <span className="block pr-5 text-xs font-semibold">
                   {AGENT_CLI_METADATA[cli].label}
                 </span>
-                <span className="mt-2 flex flex-wrap gap-1 text-[10px] text-muted-foreground">
+                <span className="mt-2 flex flex-wrap gap-1 text-2xs text-muted-foreground">
                   {recommendedCli === cli && (
                     <span className="rounded bg-primary/10 px-1.5 py-0.5 text-primary">
                       recommended
