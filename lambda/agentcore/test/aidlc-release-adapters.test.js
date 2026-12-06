@@ -322,6 +322,37 @@ describe('scope policy in the stage prompt', () => {
     );
   });
 
+  // Stage bodies such as build-and-test tell the agent to consult the "active
+  // test strategy"; without these lines the prompt never says what it is.
+  it('states the scope depth and test strategy in the stage prompt', () => {
+    const prompt = buildStagePrompt({
+      stage: {
+        ...STAGE,
+        policy: POLICY,
+        scopeLevels: { depth: 'Standard', testStrategy: 'Minimal' },
+      },
+      stageBody: 'x',
+    });
+
+    expect(prompt).toContain('## Scope policy (authoritative for these rituals)');
+    expect(prompt).toContain('**Depth: STANDARD.**');
+    expect(prompt).toContain('**Test strategy: MINIMAL.**');
+    expect(prompt).toContain('one test per requirement');
+    expect(prompt).toContain('wherever a stage says to read them from `aidlc-state.md`');
+  });
+
+  it('states no level the plan did not resolve', () => {
+    const rendered = renderScopePolicy(POLICY, { depth: null, testStrategy: null });
+
+    expect(rendered).not.toContain('Depth:');
+    expect(rendered).not.toContain('Test strategy:');
+    expect(rendered).not.toContain('active depth');
+  });
+
+  it('states no level on a stage that resolved no policy', () => {
+    expect(renderScopePolicy(null, { depth: 'Standard', testStrategy: 'Standard' })).toBe('');
+  });
+
   it('injects the block into the prompt when the plan resolved a policy', () => {
     const prompt = buildStagePrompt({
       stage: { ...STAGE, policy: { ...POLICY, summaryConfirmation: 'required' } },

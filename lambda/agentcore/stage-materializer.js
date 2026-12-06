@@ -395,13 +395,62 @@ export const renderUnitScope = (unit) => {
   ].join('\n');
 };
 
-// Render the resolved per-scope execution policy. PURE,
-// and '' unless the plan actually resolved a policy — so a legacy plan's prompt
-// is unchanged. Only the rituals the AGENT can honour are stated; the platform
-// enforces the rest (sensor selection, reviewer class) before the prompt exists.
-export const renderScopePolicy = (policy) => {
-  if (!policy) return '';
+// What each AI-DLC level means, condensed from the upstream stage protocol
+// (§3 and §8). The protocol itself never reaches the prompt, so without these
+// the level would be a bare word.
+const DEPTH_GUIDANCE = Object.freeze({
+  Minimal: 'core essentials only: short artifacts, key decisions, about 2-4 questions per stage',
+  Standard: 'complete artifacts at moderate detail, about 5-8 questions per stage',
+  Comprehensive: 'exhaustive artifacts with deep analysis, about 8-12 or more questions per stage',
+});
+const TEST_STRATEGY_GUIDANCE = Object.freeze({
+  Minimal:
+    'one test per requirement plus a happy-path unit test per component, unit tests by default; a bugfix or security-patch regression test may use the narrowest level that reproduces the defect',
+  Standard:
+    'about 5-8 tests per component: unit tests plus integration tests at key boundaries; E2E, performance and security tests only where NFRs call for them',
+  Comprehensive:
+    'about 10-15 tests per component: unit, integration and E2E tests, plus performance and security tests where NFRs call for them',
+});
+
+const guidanceFor = (table, level) => (Object.hasOwn(table, level) ? table[level] : null);
+
+// The scope's depth and test strategy. Stage instructions call them the
+// "active" depth and test strategy and point at upstream's state file or
+// run-stage directive, neither of which exists here, so the prompt says where
+// they are.
+const renderScopeLevels = (levels) => {
+  const depthGuidance = guidanceFor(DEPTH_GUIDANCE, levels?.depth);
+  const testGuidance = guidanceFor(TEST_STRATEGY_GUIDANCE, levels?.testStrategy);
   const lines = [];
+  if (depthGuidance) {
+    lines.push(
+      `- **Depth: ${levels.depth.toUpperCase()}.** How much detail each artifact carries`,
+      `  (${depthGuidance}). Question counts are guidelines, not quotas: ask fewer as`,
+      '  the lifecycle advances, and in construction only for a genuine gap.',
+    );
+  }
+  if (testGuidance) {
+    lines.push(
+      `- **Test strategy: ${levels.testStrategy.toUpperCase()}.** How many tests to write`,
+      `  (${testGuidance}). These are soft guidelines.`,
+    );
+  }
+  if (lines.length > 0) {
+    lines.push(
+      '- These are the active depth and test strategy the stage instructions refer to;',
+      '  use them wherever a stage says to read them from `aidlc-state.md` or the run-stage.',
+    );
+  }
+  return lines;
+};
+
+// Render the resolved per-scope execution policy and the scope's levels. PURE,
+// and '' unless the plan actually resolved a policy — so a legacy plan's prompt
+// is unchanged. Only what the AGENT can honour is stated; the platform enforces
+// the rest (sensor selection, reviewer class) before the prompt exists.
+export const renderScopePolicy = (policy, levels = null) => {
+  if (!policy) return '';
+  const lines = renderScopeLevels(levels);
   if (policy.summaryConfirmation === 'required') {
     lines.push(
       '- **Summary confirmation is REQUIRED.** Before you record ANY stage output,',
@@ -545,7 +594,7 @@ export const buildStagePrompt = ({
   const workspaceDetectionContract = renderWorkspaceDetectionContract(stage.stageId, stage.policy);
   if (workspaceDetectionContract) sections.push('', workspaceDetectionContract);
   if (describeChanges) sections.push('', CHANGE_DESCRIPTION_CONTRACT);
-  const scopePolicy = renderScopePolicy(stage.policy);
+  const scopePolicy = renderScopePolicy(stage.policy, stage.scopeLevels);
   if (scopePolicy) sections.push('', scopePolicy);
   sections.push(
     '',
