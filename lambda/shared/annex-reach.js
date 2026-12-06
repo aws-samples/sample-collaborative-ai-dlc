@@ -23,6 +23,12 @@
 // leads one stage is frequently a support persona in another. All three builders
 // therefore gate on the same two parts, which is what lets this module name the
 // block types rather than the roles.
+//
+// One exception errs on the safe side: `loadMethodologyKnowledge` leaves the
+// shared format references of the runtime-owned bookkeeping out of every prompt
+// (`RUNTIME_OWNED_FORMAT_DOCS`), yet they stay in this set. A command only they
+// carry is instructed to no session, so counting it answered cannot leave an
+// authored step undone.
 
 /**
  * The blocks of one mapped catalog whose bodies reach a prompt carrying the
