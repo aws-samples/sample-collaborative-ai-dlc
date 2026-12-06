@@ -553,6 +553,27 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
       expect(world.turns()).toEqual([{ kind: 'start' }]);
     });
 
+    // A start does not ask whether the runtime has the workspace storage. The
+    // job that prepares the workspace finds out, and reports it.
+    it('fails the intent with the reason of the runtime when it has no workspace storage', async () => {
+      const world = await nativeWorld(store, {
+        jobs: [{ ok: false, reason: 'native_storage_unavailable' }],
+      });
+      await expect(start(world).result).resolves.toEqual({
+        ok: false,
+        reason: 'native_storage_unavailable',
+        detail: null,
+      });
+      expect(await world.row()).toMatchObject({
+        status: 'FAILED',
+        failureReason: 'native_storage_unavailable',
+        failure: { code: 'native_storage_unavailable', message: 'native_storage_unavailable' },
+      });
+      expect(world.commands()).toEqual(['native-prepare-start']);
+      // The intent never ran: the pages hear of the failure and of nothing before.
+      expect(world.broadcasts.map((sent) => sent.status).filter(Boolean)).toEqual(['FAILED']);
+    });
+
     it.each([
       [
         'a dispatch the runtime refuses',
@@ -935,7 +956,7 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
       const world = await nativeWorld(store, { jobs: [PREPARED, accepted] });
       const { ctx, result } = start(world);
       const first = await eventually(() => ctx.timers.get('native-turn-0-timer-0'));
-      expect(first.duration).toEqual({ seconds: 600 });
+      expect(first.duration).toEqual({ seconds: 300 });
       const before = await world.row();
 
       await new Promise((resolve) => setTimeout(resolve, 5));
