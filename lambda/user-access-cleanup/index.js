@@ -1,7 +1,7 @@
 import { CognitoIdentityProviderClient } from '@aws-sdk/client-cognito-identity-provider';
 import { Logger } from '@aws-lambda-powertools/logger';
 import { membershipStore } from '../shared/space-membership.js';
-import { createUserDeletionService } from '../shared/user-deletion.js';
+import { createUserDeletionService, requireScheduledTime } from '../shared/user-deletion.js';
 import { deletionDdb, openUserDeletionGraph } from '../shared/user-deletion-clients.js';
 
 const cognito = new CognitoIdentityProviderClient({});
@@ -9,6 +9,8 @@ const logger = new Logger({ persistentKeys: { component: 'user-access-cleanup' }
 
 export const handler = async (event, context) => {
   if (context) logger.addContext(context);
+  // Reject a malformed event before opening a Neptune connection.
+  requireScheduledTime(event?.scheduledTime);
   const graph = await openUserDeletionGraph();
   try {
     const result = await createUserDeletionService({
