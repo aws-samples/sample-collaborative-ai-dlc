@@ -11,6 +11,7 @@ import { ApiError } from '@/services/api';
 import { projectsService, type ProjectRole, type SpacePermissions } from '@/services/projects';
 
 const denied: SpacePermissions = { read: false, write: false, manage: false };
+const isHidden = () => document.visibilityState === 'hidden';
 const SpacePermissionsContext = createContext({
   // Off space routes this context imposes no space-specific restriction.
   readOnly: false,
@@ -133,17 +134,24 @@ function ScopedPermissions({ projectId, children }: { projectId: string; childre
         }
       } finally {
         pending = false;
-        if (active) timer = window.setTimeout(load, nextDelay);
+        // A hidden tab stops polling; returning to it reads the access again.
+        if (active && !isHidden()) timer = window.setTimeout(load, nextDelay);
       }
+    };
+    const onVisibilityChange = () => {
+      if (isHidden()) window.clearTimeout(timer);
+      else void load();
     };
     void load();
     window.addEventListener('focus', load);
     window.addEventListener('online', load);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       active = false;
       window.clearTimeout(timer);
       window.removeEventListener('focus', load);
       window.removeEventListener('online', load);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [projectId, revision, applyAccess]);
   return (
