@@ -16,7 +16,7 @@
 // before the timer fires. Completed before the wait begins, or once the
 // execution has suspended, it is. So every completion in this file comes after
 // a pause (`world.delayMs`, `suspended`), never in that moment. The loop
-// itself looks again at every mark, so such a completion would be taken ten
+// itself looks again at every mark, so such a completion would be taken five
 // minutes late and not be lost.
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -165,7 +165,7 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)(
 
     it('marks a long turn as alive on a timer that races its callback, and still takes the result', async () => {
       const world = await nativeWorld(store, { jobs: [PREPARED, accepted, done()] });
-      // One second in the place of ten minutes.
+      // One second in the place of five minutes.
       world.deps.nativeAliveSeconds = 1;
       const { execution } = startOnRunner(world);
 

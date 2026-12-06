@@ -17587,13 +17587,12 @@ describe('native engine', () => {
         });
       const runtimeCalls = () =>
         agentcoreMock.commandCalls(InvokeAgentRuntimeCommand).map((call) => call.args[0].input);
-      // A native draft in a space whose runtime has the workspace storage.
+      // A native draft in a space with a runtime of its own.
       const seedDraft = async (over = {}) => {
         const sub = `u-${randomUUID()}`;
         const projectId = await seedV2Project(sub);
         const { id } = JSON.parse((await createNative(sub, projectId, over)).body);
         setStatus(id, { environment: RUNTIME });
-        runtimeAnswers({ ok: true, nativeWorkspace: true });
         return { sub, projectId, id };
       };
       const saveMethodology = (projectId, stored) =>
@@ -17669,19 +17668,8 @@ describe('native engine', () => {
         expect(invokes[0].InvocationType).toBe('Event');
         expect(invokes[0].DurableExecutionName).toMatch(new RegExp(`^intent-${id}-[0-9a-f]{16}$`));
         expect(meta.durableExecutionName).toBe(invokes[0].DurableExecutionName);
-        // The storage was asked for in the intent's own session, which is the
-        // one the workspace is prepared in, with the policy the start captured.
-        const calls = runtimeCalls();
-        expect(calls).toHaveLength(1);
-        expect(calls[0]).toMatchObject({
-          agentRuntimeArn: RUNTIME.runtimeArn,
-          qualifier: RUNTIME.runtimeEndpoint,
-          runtimeSessionId: intentSessionIdFor(id),
-        });
-        expect(JSON.parse(Buffer.from(calls[0].payload).toString())).toEqual({
-          command: 'capabilities',
-          agentSandbox: meta.agentSandbox,
-        });
+        // Without a sandbox policy a start asks the runtime nothing.
+        expect(runtimeCalls()).toEqual([]);
         // The default methodology names no repository of a provider.
         expect(asked).toEqual([]);
 
@@ -17690,7 +17678,7 @@ describe('native engine', () => {
         expect(again.statusCode).toBe(409);
         expect(JSON.parse(again.body).code).toBe('native_restart_unavailable');
         expect(orchestratorInvokes()).toHaveLength(1);
-        expect(runtimeCalls()).toHaveLength(1);
+        expect(runtimeCalls()).toEqual([]);
       });
 
       it('captures the methodology the space saved, once its repositories are connected', async () => {
@@ -17711,7 +17699,7 @@ describe('native engine', () => {
         expect(metaOf(id).nativeMethodology).toEqual(SETTING);
       });
 
-      it('captures the sandbox policy that is switched on, and asks the runtime with it', async () => {
+      it('captures the sandbox policy that is switched on, once the runtime enforces it', async () => {
         const { sub, projectId, id } = await seedDraft();
         const settings = {
           network: { strictAllowlist: true, allowedDomains: ['example.com'], deniedDomains: [] },
@@ -17723,19 +17711,15 @@ describe('native engine', () => {
         });
         const before = structuredClone(metaOf(id));
 
-        // A runtime that has the storage and does not enforce a sandbox.
+        // A runtime that does not enforce a sandbox.
+        runtimeAnswers({ ok: true });
         const refused = await start(sub, projectId, id);
         expectRefused(refused, 409, 'AGENT_SANDBOX_RUNTIME_UNSUPPORTED');
         expect(metaOf(id)).toEqual(before);
 
-        runtimeAnswers({ ok: true, nativeWorkspace: true, sandboxEnforcement: true });
+        runtimeAnswers({ ok: true, sandboxEnforcement: true });
         expect((await start(sub, projectId, id)).statusCode).toBe(202);
-        const pinned = { enabled: true, version: 9, settings };
-        expect(metaOf(id).agentSandbox).toEqual(pinned);
-        const probe = runtimeCalls().find(
-          (input) => input.runtimeSessionId === intentSessionIdFor(id),
-        );
-        expect(JSON.parse(Buffer.from(probe.payload).toString()).agentSandbox).toEqual(pinned);
+        expect(metaOf(id).agentSandbox).toEqual({ enabled: true, version: 9, settings });
       });
 
       it.each(['FAILED', 'CREATED', 'RUNNING', 'WAITING', 'SUCCEEDED', 'CANCELLED'])(
@@ -18063,123 +18047,31 @@ describe('native engine', () => {
         expect(agentcoreMock.calls()).toHaveLength(0);
       });
 
+      // Only the runtime knows whether it has the workspace storage, and it
+      // says so when the loop prepares the workspace: the intent then fails
+      // with `native_storage_unavailable`. A start does not ask.
       it.each([
-        ['an image from before the storage', { ok: true }],
-        ['a runtime without the mount', { ok: true, nativeWorkspace: false }],
-        ['a runtime that refuses the question', { ok: false, nativeWorkspace: true }],
-      ])('refuses a space whose runtime answers as %s', async (_label, answer) => {
-        const { sub, projectId, id } = await seedDraft();
-        runtimeAnswers(answer);
-        const before = structuredClone(metaOf(id));
-
-        const res = await start(sub, projectId, id);
-
-        expectRefused(res, 409, 'native_storage_unavailable');
-        expect(JSON.parse(res.body).error).toBe(
-          'The runtime of this space has no workspace storage for native intents',
-        );
-        expect(metaOf(id)).toEqual(before);
-        expect(runtimeCalls()).toHaveLength(1);
-      });
-
-      it.each([
-        ['on the Instances compute type', { ...RUNTIME, capacityProviderArn: 'arn:aws:cp/1' }],
-        ['without a runtime', { environmentId: 'default' }],
-      ])('refuses a space %s without asking a runtime', async (_label, environment) => {
-        const { sub, projectId, id } = await seedDraft();
-        setStatus(id, { environment });
-        const before = structuredClone(metaOf(id));
-
-        const res = await start(sub, projectId, id);
-
-        expectRefused(res, 409, 'native_storage_unavailable');
-        expect(metaOf(id)).toEqual(before);
-        expect(agentcoreMock.calls()).toHaveLength(0);
-      });
-
-      it.each([
+        ['reports no workspace storage', RUNTIME, { ok: true, nativeWorkspace: false }],
         [
-          'cannot be reached',
-          () =>
-            agentcoreMock
-              .on(InvokeAgentRuntimeCommand)
-              .rejects(Object.assign(new Error('throttled'), { name: 'ThrottlingException' })),
+          'is on the Instances compute type',
+          { ...RUNTIME, capacityProviderArn: 'arn:aws:cp/1' },
+          { ok: true },
         ],
-        [
-          'answers what cannot be read',
-          () =>
-            agentcoreMock.on(InvokeAgentRuntimeCommand).resolves({
-              response: { transformToString: async () => '<html>Bad Gateway</html>' },
-            }),
-        ],
-      ])('asks to retry when the runtime %s', async (_label, arrange) => {
-        const { sub, projectId, id } = await seedDraft();
-        arrange();
-        const before = structuredClone(metaOf(id));
-
-        const res = await start(sub, projectId, id);
-
-        expectRefused(res, 503, 'native_storage_check_failed');
-        expect(JSON.parse(res.body)).toEqual({
-          error: 'The workspace storage of the runtime could not be checked',
-          code: 'native_storage_check_failed',
-          retryable: true,
-        });
-        expect(metaOf(id)).toEqual(before);
-
-        // The same draft starts once the runtime answers.
-        runtimeAnswers({ ok: true, nativeWorkspace: true });
-        expect((await start(sub, projectId, id)).statusCode).toBe(202);
-      });
-
-      it('asks to retry, without asking the runtime, when the time of the request is used up', async () => {
-        const { sub, projectId, id } = await seedDraft();
-        await saveMethodology(projectId, JSON.stringify(SETTING));
-        const before = structuredClone(metaOf(id));
-        vi.useFakeTimers({ toFake: ['Date'] });
-        try {
-          // A check before the storage check takes 26 of the request's seconds.
-          methodologyStatusHandler = () => {
-            vi.setSystemTime(Date.now() + 26_000);
-            return lambdaAnswer({ ok: true, connections: [connection()] });
-          };
+      ])(
+        'starts in a space whose runtime %s, without asking it',
+        async (_label, environment, answer) => {
+          const { sub, projectId, id } = await seedDraft();
+          setStatus(id, { environment });
+          runtimeAnswers(answer);
 
           const res = await start(sub, projectId, id);
 
-          expectRefused(res, 503, 'native_storage_check_failed');
-          expect(JSON.parse(res.body).retryable).toBe(true);
-          // A start that went on now would begin after the member saw an error.
+          expect(res.statusCode).toBe(202);
+          expect(metaOf(id).status).toBe('CREATED');
+          expect(orchestratorInvokes()).toHaveLength(1);
           expect(runtimeCalls()).toEqual([]);
-          expect(metaOf(id)).toEqual(before);
-        } finally {
-          vi.useRealTimers();
-        }
-      });
-
-      it('gives the storage check the time that is left of the request, at most twenty seconds', async () => {
-        const { sub, projectId, id } = await seedDraft();
-        await saveMethodology(projectId, JSON.stringify(SETTING));
-        const timeout = vi.spyOn(AbortSignal, 'timeout');
-        vi.useFakeTimers({ toFake: ['Date'] });
-        try {
-          methodologyStatusHandler = () => {
-            vi.setSystemTime(Date.now() + 18_000);
-            return lambdaAnswer({ ok: true, connections: [connection()] });
-          };
-
-          expect((await start(sub, projectId, id)).statusCode).toBe(202);
-
-          // Twenty-five seconds for the request, eighteen of them gone.
-          expect(timeout).toHaveBeenLastCalledWith(7_000);
-
-          const fresh = await seedDraft();
-          expect((await start(fresh.sub, fresh.projectId, fresh.id)).statusCode).toBe(202);
-          expect(timeout).toHaveBeenLastCalledWith(20_000);
-        } finally {
-          vi.useRealTimers();
-          timeout.mockRestore();
-        }
-      });
+        },
+      );
 
       it('fences a loop that began although the hand-off threw, so the draft stays a draft', async () => {
         const { sub, projectId, id } = await seedDraft();
@@ -18239,7 +18131,7 @@ describe('native engine', () => {
         await saveMethodology(projectId, '{not json');
         const { id } = JSON.parse((await createIntent(sub, projectId)).body);
 
-        // No flag, no methodology, no workspace storage: none of it is asked.
+        // No flag and no methodology: neither is asked.
         setNativeFlag('disabled');
         const res = await start(sub, projectId, id, { agentCli: 'kiro', skipStageIds: [] });
 
@@ -18674,17 +18566,6 @@ describe('native engine', () => {
         await seedMembership(projectId, member, 'member');
         await seedMembership(projectId, viewer, 'viewer');
         const { id } = JSON.parse((await createNative(owner, projectId)).body);
-        setStatus(id, {
-          environment: {
-            runtimeArn: 'arn:aws:bedrock-agentcore:eu-west-1:123:runtime/native',
-            runtimeEndpoint: 'revision_r_3',
-          },
-        });
-        agentcoreMock.on(InvokeAgentRuntimeCommand).resolves({
-          response: {
-            transformToString: async () => JSON.stringify({ ok: true, nativeWorkspace: true }),
-          },
-        });
         const before = structuredClone(metaOf(id));
         const reads = flagReads().length;
         const start = (sub, space = projectId) =>

@@ -170,10 +170,7 @@ import {
   parsePriceTable,
 } from '../shared/model-pricing.js';
 import { aggregateMetrics, rollupAggregates } from '../shared/metric-classification.js';
-import {
-  probeNativeWorkspace,
-  qualifyAgentAuthRuntime,
-} from '../shared/agent-auth-runtime-capabilities.js';
+import { qualifyAgentAuthRuntime } from '../shared/agent-auth-runtime-capabilities.js';
 import { broadcastToIntentChannel } from '../shared/ws-fanout.js';
 import {
   applyArtifactEdit,
@@ -4325,50 +4322,6 @@ const methodologyConnectionRefusal = async (projectId, captured, response) => {
   });
 };
 
-// A request of the API is answered within 29 seconds or not at all. A start
-// that wrote and handed off after that would begin behind the member's back:
-// the member has seen an error by then. The checks before the storage check
-// can ask the runtime as well, without a bound of their own, so the storage
-// check gets what is left of this time, and nothing is asked once it is used
-// up.
-const NATIVE_START_BUDGET_MS = 25_000;
-const NATIVE_STORAGE_CHECK_MS = 20_000;
-
-// The workspace of a native intent lives on storage that only some runtimes
-// have, and only the runtime can say whether it has it. Asked in the intent's
-// own session, which is the one the workspace is then prepared in. `deadline`
-// is when the time of the request is used up. Returns the response that
-// refuses, or null.
-const nativeStorageRefusal = async ({ meta, intentId, agentSandbox, deadline, response }) => {
-  const unchecked = () =>
-    response(503, {
-      error: 'The workspace storage of the runtime could not be checked',
-      code: 'native_storage_check_failed',
-      retryable: true,
-    });
-  const timeoutMs = Math.min(NATIVE_STORAGE_CHECK_MS, deadline - Date.now());
-  if (timeoutMs <= 0) {
-    logger.error('native start ran out of time before the workspace storage was checked');
-    return unchecked();
-  }
-  let available;
-  try {
-    available = await probeNativeWorkspace(meta.environment, {
-      sandbox: agentSandbox,
-      sessionId: intentSessionIdFor(intentId),
-      timeoutMs,
-    });
-  } catch (error) {
-    logger.error('native workspace storage could not be checked', error);
-    return unchecked();
-  }
-  if (available) return null;
-  return response(409, {
-    error: 'The runtime of this space has no workspace storage for native intents',
-    code: 'native_storage_unavailable',
-  });
-};
-
 const handleStartNativeIntent = async ({
   event,
   body,
@@ -4379,7 +4332,6 @@ const handleStartNativeIntent = async ({
   g,
   response,
 }) => {
-  const deadline = Date.now() + NATIVE_START_BUDGET_MS;
   const draftRefused = await nativeDraftRefusal(meta, response);
   if (draftRefused) return draftRefused;
   const agent = await resolveNativeStartAgent({
@@ -4407,16 +4359,6 @@ const handleStartNativeIntent = async ({
   );
   const sandboxRefused = await sandboxRuntimeRefusal(meta, agentSandbox, response);
   if (sandboxRefused) return sandboxRefused;
-  // Last before the write: in a session that is cold the answer can take
-  // about ten seconds.
-  const storageRefused = await nativeStorageRefusal({
-    meta,
-    intentId,
-    agentSandbox,
-    deadline,
-    response,
-  });
-  if (storageRefused) return storageRefused;
   const pendingRetirementRefused = await retirePendingGrantsOrRefuse(meta, response);
   if (pendingRetirementRefused) return pendingRetirementRefused;
   // The credential broker gives a Git credential only for an execution that

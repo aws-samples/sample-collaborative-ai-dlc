@@ -67,7 +67,7 @@ const CALLBACK_HEARTBEAT_TIMEOUT = { minutes: 15 };
 // writes nothing on the intent's row until it ends, and the pages call an
 // intent without activity for 30 minutes stalled. The mark is conditional on
 // the run still being this loop's, so it is also where a cancel shows.
-const ALIVE_SECONDS = 600;
+const ALIVE_SECONDS = 300;
 
 const DURABLE_EXECUTION_TIMEOUT_SECONDS = () =>
   Number(process.env.DURABLE_EXECUTION_TIMEOUT_SECONDS || 31622400);
