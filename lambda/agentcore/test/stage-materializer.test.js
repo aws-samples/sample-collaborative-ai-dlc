@@ -261,13 +261,37 @@ describe('buildStagePrompt — MCP execution annex binding', () => {
   it("carries the protocol's question and depth rules", () => {
     const prompt = buildStagePrompt({ stage: stage(), stageBody: upstreamBody });
     expect(prompt).toContain('Check the attachments and the team knowledge before you ask');
-    // "please specify" is what makes the gate UI open a text box for the option.
-    expect(prompt.replace(/\s+/g, ' ')).toContain(
-      '"Some need changing (please specify which and how)"',
-    );
     expect(prompt).toContain('Never re-ask what the record already answers');
     expect(prompt).toContain('side by side');
     expect(prompt).toContain('verifiable test per requirement');
+  });
+
+  // One confirmation question for every source: the team-knowledge block points
+  // here instead of asking for a second one.
+  it('confirms what the attachments and the team knowledge answer in one question', () => {
+    const prompt = buildStagePrompt({ stage: stage(), stageBody: upstreamBody }).replace(
+      /\s+/g,
+      ' ',
+    );
+    expect(prompt).toContain('a separate `single` question for the person to confirm');
+    expect(prompt).toContain('What the attachments and the team knowledge already answer:');
+    // "please specify" is what makes the gate UI open a text box for the option.
+    expect(prompt).toContain('"Some need changing (please specify which and how)"');
+    expect(prompt).toContain('Do not answer it yourself or fold it into another question');
+    expect(prompt).toContain(
+      "A change the person asks for is that question's answer in their words",
+    );
+  });
+
+  // A confirmation is a human task and a parked stage; settled answers alone
+  // must not create one.
+  it('never asks a question only to confirm what the sources answer', () => {
+    const prompt = buildStagePrompt({ stage: stage(), stageBody: upstreamBody }).replace(
+      /\s+/g,
+      ' ',
+    );
+    expect(prompt).toContain('never ask a question only to confirm one');
+    expect(prompt).toContain('When no question remains, do not ask one');
   });
 
   it("carries the protocol's artifact content rules", () => {
