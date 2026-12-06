@@ -738,13 +738,13 @@ on, EBS uses the account's default key. When that default key is customer
 managed, the deployment resolves it and grants the capacity provider operator
 role, which creates the volumes, use of it through EC2. The key's policy must
 let IAM policies in the account grant its use (the default key policy does). A
-default key in another account must be set by key ARN, not by alias, and its
-key policy must authorize both the operator role and the deployment principal.
+default key in another account needs a key policy that authorizes both the
+operator role and the deployment principal.
 The deployment principal needs `ec2:GetEbsDefaultKmsKeyId` on every plan, and
-`kms:DescribeKey` on a customer managed default key when `kms_key_arn` is
-empty. It also needs the instance profile actions (`iam:CreateInstanceProfile`,
-`iam:AddRoleToInstanceProfile`, `iam:TagInstanceProfile` and their removal
-counterparts) under `iam_role_path`. The lookup runs, and the role and profile
+`kms:DescribeKey` on the default key when `kms_key_arn` is empty and the
+default is not `alias/aws/ebs`. It also needs the instance profile actions (`iam:CreateInstanceProfile`,
+`iam:GetInstanceProfile`, `iam:AddRoleToInstanceProfile`,
+`iam:TagInstanceProfile` and their removal counterparts) under `iam_role_path`. The lookup runs, and the role and profile
 are created, even when `enable_instances_compute` is `false`.
 
 Like any other change to the capacity provider configuration, the instance
