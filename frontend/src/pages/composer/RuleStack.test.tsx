@@ -162,6 +162,32 @@ describe('RuleStack', () => {
     expect(within(team).queryByText(/filed under/)).not.toBeInTheDocument();
   });
 
+  it('shows only the skip warning for a ref filed at team whose block is now stage', () => {
+    // appliedLayer is stage here, so without the guard the misfiled note would show too.
+    renderStack({
+      workflow: workflow([{ ruleId: 'stage-rule', layer: 'team', ruleTenant: 'SYSTEM' }]),
+      unresolved: [],
+      inapplicable: [{ ruleId: 'stage-rule', layer: 'team', reason: 'stage_layer' }],
+    });
+    const stage = screen.getByTestId('rule-layer-stage');
+    expect(within(stage).getByText(/not applied to runs yet/)).toBeInTheDocument();
+    expect(within(stage).queryByText(/filed under/)).not.toBeInTheDocument();
+  });
+
+  it('notes a phase rule whose phase has no placed stage', () => {
+    renderStack({
+      workflow: workflow([{ ruleId: 'p-rule', layer: 'phase', ruleTenant: 'SYSTEM' }]),
+      ruleLib: [rule({ id: 'p-rule', name: 'Phase Rule', layer: 'phase', phase: 'operation' })],
+      unresolved: [],
+      unplaced: [{ ruleId: 'p-rule', layer: 'phase', phase: 'operation' }],
+    });
+    expect(
+      within(screen.getByTestId('rule-layer-phase')).getByText(
+        /no stage is placed in the operation phase yet/,
+      ),
+    ).toBeInTheDocument();
+  });
+
   it('names the release, not a missing block, for a ref the release does not ship', () => {
     renderStack({
       workflow: workflow([{ ruleId: 'legacy-rule', layer: 'org', ruleTenant: 'SYSTEM' }]),

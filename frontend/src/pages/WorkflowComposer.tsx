@@ -1169,6 +1169,7 @@ export default function WorkflowComposer() {
               ruleLib={ruleLib}
               unresolved={compiled?.rules.unresolved ?? []}
               inapplicable={compiled?.rules.inapplicable ?? []}
+              unplaced={compiled?.rules.unplaced ?? []}
               readOnly={readOnly}
               saving={saving}
               onAddRule={addRule}
@@ -1196,7 +1197,12 @@ export default function WorkflowComposer() {
                   Place stages and compile the workflow to preview execution.
                 </p>
               )}
-              <WorkflowInsights compiled={compiled} />
+              <WorkflowInsights
+                compiled={compiled}
+                notInReleaseRuleIds={ruleLib
+                  .filter((block) => block.notInRelease)
+                  .map((block) => block.id)}
+              />
             </div>
           )}
         </main>

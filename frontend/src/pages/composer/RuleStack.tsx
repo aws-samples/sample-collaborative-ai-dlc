@@ -5,7 +5,13 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import type { Block } from '@/services/blocks';
-import type { RuleInapplicable, RuleLayer, RuleRef, Workflow } from '@/services/workflows';
+import type {
+  RuleInapplicable,
+  RuleLayer,
+  RuleRef,
+  RuleUnplaced,
+  Workflow,
+} from '@/services/workflows';
 
 // V2's resolution chain. Authored rule bodies are concatenated into the
 // per-stage steering doc in this layer order (by rule id within a layer), so
@@ -27,6 +33,8 @@ interface RuleStackProps {
   unresolved: string[];
   // compiled.rules.inapplicable — refs whose block exists but that runs skip.
   inapplicable?: RuleInapplicable[];
+  // compiled.rules.unplaced — phase rules whose phase no placed stage has.
+  unplaced?: RuleUnplaced[];
   readOnly: boolean;
   // A rule write is in flight; a second attach would race the first.
   saving?: boolean;
@@ -83,6 +91,7 @@ export function RuleStack({
   ruleLib,
   unresolved,
   inapplicable = [],
+  unplaced = [],
   readOnly,
   saving = false,
   onAddRule,
@@ -150,6 +159,9 @@ export function RuleStack({
                       (entry) => entry.ruleId === ref.ruleId && entry.layer === ref.layer,
                     );
                     const misfiled = Boolean(block) && !ignored && appliedLayer(ref) !== ref.layer;
+                    const idle = unplaced.find(
+                      (entry) => entry.ruleId === ref.ruleId && entry.layer === ref.layer,
+                    );
                     return (
                       <li
                         key={`${ref.layer}:${ref.ruleId}`}
@@ -167,6 +179,11 @@ export function RuleStack({
                             {block?.notInRelease
                               ? 'not in the release new intents run, so runs skip it'
                               : 'unresolved — no rule block has this id, so runs skip it'}
+                          </span>
+                        )}
+                        {idle && (
+                          <span className="shrink-0 text-xs text-muted-foreground">
+                            no stage is placed in the {idle.phase} phase yet, so no run loads it
                           </span>
                         )}
                         {ignored && (

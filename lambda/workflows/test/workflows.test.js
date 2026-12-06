@@ -1270,6 +1270,8 @@ describe('workflows handler', () => {
     };
     seedRule('default', 'team-language', 'team');
     seedRule('SYSTEM', 'no-layer-rule', null);
+    seedRule('SYSTEM', 'stage-rule', 'stage');
+    seedRule('SYSTEM', 'odd-rule', 'galaxy');
     await createWorkflow({ id: 'wf', name: 'WF' });
     const addRule = (body) =>
       handler(event({ method: 'POST', workflowId: 'wf', path: 'rules', body }));
@@ -1284,9 +1286,17 @@ describe('workflows handler', () => {
     expect(foreignTenant.status).toBe(400);
     expect(foreignTenant.body.code).toBe('invalid_rule_tenant');
 
-    const stageLayer = parse(await addRule({ ruleId: 'team-language', layer: 'stage' }));
+    // The refusals are compileRules' reasons, so attach and runs agree.
+    const stageLayer = parse(await addRule({ ruleId: 'stage-rule', layer: 'stage' }));
     expect(stageLayer.status).toBe(400);
-    expect(stageLayer.body.code).toBe('rule_layer_unsupported');
+    expect(stageLayer.body.code).toBe('rule_stage_layer');
+    const outsideChain = parse(await addRule({ ruleId: 'odd-rule', layer: 'org' }));
+    expect(outsideChain.status).toBe(400);
+    expect(outsideChain.body.code).toBe('rule_layer_unsupported');
+    // A stage ref to a rule of another layer is a mismatch, not a stage refusal.
+    const stageRef = parse(await addRule({ ruleId: 'team-language', layer: 'stage' }));
+    expect(stageRef.status).toBe(400);
+    expect(stageRef.body.code).toBe('rule_layer_mismatch');
     const mismatch = parse(await addRule({ ruleId: 'team-language', layer: 'project' }));
     expect(mismatch.status).toBe(400);
     expect(mismatch.body.code).toBe('rule_layer_mismatch');

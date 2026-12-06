@@ -1,11 +1,12 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import { WorkflowInsights } from './WorkflowInsights';
-import type { CompiledWorkflow, RuleInapplicable } from '@/services/workflows';
+import type { CompiledWorkflow, RuleInapplicable, RuleUnplaced } from '@/services/workflows';
 
 const compiled = (
   unresolved: string[],
   inapplicable: RuleInapplicable[] = [],
+  unplaced: RuleUnplaced[] = [],
 ): CompiledWorkflow => ({
   scopeGrid: {},
   autonomy: { perStage: {}, rollup: { selfHalting: 0, mixed: 0, humanGated: 0, total: 0 } },
@@ -18,7 +19,15 @@ const compiled = (
     unknownArtifacts: [],
     acyclic: true,
   },
-  rules: { universal: [], phaseRules: {}, pairings: [], perStage: {}, unresolved, inapplicable },
+  rules: {
+    universal: [],
+    phaseRules: {},
+    pairings: [],
+    perStage: {},
+    unresolved,
+    inapplicable,
+    unplaced,
+  },
 });
 
 describe('WorkflowInsights', () => {
@@ -56,6 +65,27 @@ describe('WorkflowInsights', () => {
     } finally {
       consoleError.mockRestore();
     }
+  });
+
+  it('names the release for an unresolved ref the release does not ship', () => {
+    render(
+      <WorkflowInsights
+        compiled={compiled(['legacy-rule'])}
+        notInReleaseRuleIds={['legacy-rule']}
+      />,
+    );
+    expect(screen.getByText(/is not in the release new intents run/)).toBeInTheDocument();
+    expect(screen.queryByText(/matches no rule block/)).not.toBeInTheDocument();
+  });
+
+  it('notes an unplaced phase rule without making the workflow unclean', () => {
+    render(
+      <WorkflowInsights
+        compiled={compiled([], [], [{ ruleId: 'p-rule', layer: 'phase', phase: 'operation' }])}
+      />,
+    );
+    expect(screen.getByText(/where no stage is placed yet/)).toBeInTheDocument();
+    expect(screen.getByText(/No cycles, no orphan artifacts/)).toBeInTheDocument();
   });
 
   it('stays clean when every rule ref resolves', () => {

@@ -118,7 +118,7 @@ import {
   sha256,
   versionSk,
 } from '../shared/blocks.js';
-import { compileWorkflow } from '../shared/compile.js';
+import { compileWorkflow, inapplicableReason } from '../shared/compile.js';
 import { buildExecutionPlan, catalogAuthorsAidlcSettings } from '../shared/v2-execution-plan.js';
 import { normalizeComposedGrid } from '../shared/composed-grid.js';
 import { Logger } from '@aws-lambda-powertools/logger';
@@ -843,17 +843,6 @@ const ruleRefInputFailure = (input, tenant) => {
       body: { error: `layer must be one of ${[...VALID_RULE_LAYERS].join(', ')}` },
     };
   }
-  // compileRules applies the universal layers and phase rules only, so a
-  // stage-layer ref would be stored and never reach a run.
-  if (input.layer === 'stage') {
-    return {
-      status: 400,
-      body: {
-        error: 'Stage-layer rules are not applied to runs yet; attach the rule at another layer',
-        code: 'rule_layer_unsupported',
-      },
-    };
-  }
   if (
     input.ruleTenant != null &&
     input.ruleTenant !== SYSTEM_TENANT &&
@@ -897,9 +886,30 @@ const resolveRuleForRef = async (event, tenant, ruleId) => {
   }
 };
 
-// The resolved rule must exist and carry the layer the ref names: the compiler
-// applies a rule at its block's own layer, so a ref filed under another layer
-// would show the rule where it does not apply. Returns a failure or null.
+// Why attach refuses a rule that resolves, worded for the admin. The reasons are
+// compileRules' own (inapplicableReason), so attach accepts exactly the rules
+// runs load: when the compiler starts applying a layer, attach follows.
+const INAPPLICABLE_RULE_ERRORS = {
+  layer_unset: (ruleId) =>
+    `Rule '${ruleId}' has no layer; set the rule block's layer before attaching it`,
+  layer_unsupported: (ruleId, rule) =>
+    `Rule '${ruleId}' has layer '${rule.layer}', which runs do not apply; set one of ${[...VALID_RULE_LAYERS].filter((l) => l !== 'stage').join(', ')}`,
+  stage_layer: () =>
+    'Stage-layer rules are not applied to runs yet; attach a rule of another layer',
+  phase_unset: (ruleId) =>
+    `Phase rule '${ruleId}' has no phase; set the rule block's phase before attaching it`,
+};
+
+const inapplicableFailure = (rule, ruleId, reason) => ({
+  status: 400,
+  body: { error: INAPPLICABLE_RULE_ERRORS[reason](ruleId, rule), code: `rule_${reason}` },
+});
+
+// The resolved rule must exist, be one runs apply, and carry the layer the ref
+// names: the compiler applies a rule at its block's own layer, so a ref filed
+// under another layer would show the rule where it does not apply. A block with
+// no layer, or one outside the chain, fits no layer, so that is reported before
+// a mismatch. Returns a failure or null.
 const resolvedRuleFailure = (rule, ruleId, layer, libraryReleaseId) => {
   if (!rule) {
     return {
@@ -910,14 +920,9 @@ const resolvedRuleFailure = (rule, ruleId, layer, libraryReleaseId) => {
       },
     };
   }
-  if (!rule.layer) {
-    return {
-      status: 400,
-      body: {
-        error: `Rule '${ruleId}' has no layer; set the rule block's layer before attaching it`,
-        code: 'rule_layer_unset',
-      },
-    };
+  const reason = inapplicableReason(rule);
+  if (reason === 'layer_unset' || reason === 'layer_unsupported') {
+    return inapplicableFailure(rule, ruleId, reason);
   }
   if (rule.layer !== layer) {
     return {
@@ -928,17 +933,7 @@ const resolvedRuleFailure = (rule, ruleId, layer, libraryReleaseId) => {
       },
     };
   }
-  // A phase rule binds through its block's `phase`; without one no stage loads it.
-  if (rule.layer === 'phase' && !rule.phase) {
-    return {
-      status: 400,
-      body: {
-        error: `Phase rule '${ruleId}' has no phase; set the rule block's phase before attaching it`,
-        code: 'rule_phase_unset',
-      },
-    };
-  }
-  return null;
+  return reason ? inapplicableFailure(rule, ruleId, reason) : null;
 };
 
 const addRuleRef = async (event, res, tenant, workflowId) => {

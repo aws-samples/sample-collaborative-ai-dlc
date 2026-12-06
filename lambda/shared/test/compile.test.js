@@ -307,6 +307,27 @@ describe('compileRules', () => {
     expect(out.perStage.a).toEqual({ universal: ['r-org'], phase: [] });
   });
 
+  it('reports phase rules whose phase no placed stage has, whatever the scope', () => {
+    const refs = [
+      { ruleId: 'r-ideation', layer: 'phase' },
+      { ruleId: 'r-construction', layer: 'phase' },
+      { ruleId: 'r-org', layer: 'org' },
+    ];
+    // Only an ideation stage is placed, so the construction rule reaches no run.
+    const out = compileRules(
+      [placement('a', { feature: 'EXECUTE', bugfix: 'SKIP' })],
+      refs,
+      rulesById,
+      { a: phaseStage('a', 'ideation') },
+    );
+    expect(out.unplaced).toEqual([
+      { ruleId: 'r-construction', layer: 'phase', phase: 'construction' },
+    ]);
+    // It still applies where its phase is placed, and is not inapplicable.
+    expect(out.inapplicable).toEqual([]);
+    expect(out.perStage.a.phase).toEqual(['r-ideation']);
+  });
+
   it('flags a ref whose rule was moved to the stage layer after it was attached', () => {
     const refs = [{ ruleId: 'r-team', layer: 'team' }];
     const stages = { a: phaseStage('a', 'ideation') };

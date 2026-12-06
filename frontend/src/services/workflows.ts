@@ -144,7 +144,16 @@ export interface CompiledWorkflow {
     unresolved: string[];
     // Refs whose block exists but that no run applies. Absent from older backends.
     inapplicable?: RuleInapplicable[];
+    // Phase rules whose phase no placed stage has, so no run loads them yet.
+    unplaced?: RuleUnplaced[];
   };
+}
+
+// A phase rule that applies, but to a phase no stage of the workflow is placed in.
+export interface RuleUnplaced {
+  ruleId: string;
+  layer: RuleLayer;
+  phase: string;
 }
 
 // A ref that resolves to a rule runs never load, and why (shared/compile.js).
