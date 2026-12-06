@@ -720,16 +720,17 @@ stage fails with a rewind-eligible reason.
 - `skeleton: off` skips the walking-skeleton ceremony while retaining the
   ordinary approval gate.
 - `AGENT.maxTurns` maps to Claude's `--max-turns` and to the native OpenCode
-  turn limit; it remains inert on Kiro and Codex.
+  turn limit of the build agent; a repository OpenCode config that sets another
+  `default_agent` or overrides `mode.build` lifts the OpenCode limit. It
+  remains inert on Kiro and Codex.
 - `AGENT.disallowedTools` applies where upstream dispatches the agent as a
   subagent: every reviewer and ensemble persona session, and the fresh, resumed
   and repair runs of a non-inline lead. An inline lead keeps every tool, as in
   upstream's conductor session. On Claude it maps to `--disallowedTools`, with
   `Task` sent as `Agent`, the current Claude Code name of the subagent tool. On
   OpenCode it maps to a `deny` permission on the build agent, with `Task` sent
-  as `task`; a repository OpenCode config that sets another `default_agent` or
-  grants `task` again through `mode.build` overrides it. It remains inert on
-  Kiro and Codex.
+  as `task`, plus `subagent_depth: 0`, which stops every subagent whatever the
+  repository's OpenCode config says. It remains inert on Kiro and Codex.
 
 ### Per-intent AI-DLC settings
 
