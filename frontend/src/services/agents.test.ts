@@ -13,6 +13,8 @@ vi.mock('./api', () => ({
 
 import { QueryObserver } from '@tanstack/react-query';
 import { agentsService } from './agents';
+import { environmentsService } from './environments';
+import { projectsService } from './projects';
 import { projectCapabilitiesQuery } from '@/hooks/useProjectCapabilities';
 import { queryClient } from '@/lib/queryClient';
 import { qk } from '@/lib/queryKeys';
@@ -157,10 +159,10 @@ describe('agentsService credential writes', () => {
   );
 });
 
-// Which CLIs a space can run follows the reader's effective credential and the
-// platform agent settings, so the pages' shared capability answer must not
-// outlive a write to any of them.
-describe('agentsService capability answers after a write', () => {
+// Which CLIs a space can run follows the reader's effective credential, the
+// platform agent settings and the runtime of the space's environment, so the
+// pages' shared capability answer must not outlive a write to any of them.
+describe('capability answers after a write', () => {
   const before = { available: [] };
   const after = { available: ['kiro'] };
   const read = (projectId = 'p1') => queryClient.fetchQuery(projectCapabilitiesQuery(projectId));
@@ -168,6 +170,7 @@ describe('agentsService capability answers after a write', () => {
   beforeEach(() => {
     get.mockReset();
     put.mockReset().mockResolvedValue({ saved: true });
+    post.mockReset().mockResolvedValue({});
   });
 
   it.each([
@@ -182,6 +185,10 @@ describe('agentsService capability answers after a write', () => {
       'a sandbox change',
       () => agentsService.updateSandbox({ expectedRevision: 1, action: 'toggle', enabled: true }),
     ],
+    // The space then runs on another runtime, with its own CLIs.
+    ['another environment for the space', () => projectsService.assignEnvironment('p1', 'env-2')],
+    ['another default environment', () => environmentsService.setDefault('env-2')],
+    ['a published environment revision', () => environmentsService.publish('env-1', 'r-2')],
   ] as const)('%s makes the next reader ask again', async (_change, write) => {
     get.mockResolvedValueOnce(before).mockResolvedValue(after);
 
@@ -221,11 +228,14 @@ describe('agentsService capability answers after a write', () => {
     }
   });
 
-  it('a key save in another space leaves the answer in place', async () => {
+  it.each([
+    ['a key save', () => agentsService.updateProjectCredentials('p2', { kiroApiKey: 'k' })],
+    ['another environment', () => projectsService.assignEnvironment('p2', 'env-2')],
+  ] as const)('%s in another space leaves the answer in place', async (_change, write) => {
     get.mockResolvedValue(before);
     await read();
 
-    await agentsService.updateProjectCredentials('p2', { kiroApiKey: 'k' });
+    await write();
 
     await expect(read()).resolves.toEqual(before);
     expect(get).toHaveBeenCalledTimes(1);

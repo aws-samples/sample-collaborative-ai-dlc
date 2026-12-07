@@ -373,11 +373,13 @@ function invalidateAllCredentials(): void {
 }
 
 // Which CLIs a space can run follows the member's effective credential (their
-// own, the space's, the platform's) and the platform agent settings, so a
-// platform or personal write reaches the capabilities of every space. The
-// answer from before the write is dropped, not shown while the next read runs:
-// it would still call a CLI unavailable whose key was just saved.
-function dropAllCapabilities(): void {
+// own, the space's, the platform's), the platform agent settings and the
+// runtime of the space's environment, so a platform or personal write, a new
+// default environment and a published revision reach the capabilities of
+// every space. The answer from before the write is dropped, not shown while
+// the next read runs: it would still call a CLI unavailable whose key was
+// just saved, or offer the CLIs of the runtime the space has left.
+export function dropAllCapabilities(): void {
   dropAfterWrite(...spaceViewKeys('agent-capabilities'));
 }
 
