@@ -1124,29 +1124,25 @@ export const handler = async (event, context) => {
     // GET /projects/{projectId}/agent-capabilities — installed runtime CLIs
     // intersected with this member's effective user > space > platform keys.
     if (projectId && httpMethod === 'GET' && path.endsWith('/agent-capabilities')) {
-      // The member's effective credentials and the sandbox policy do not depend
-      // on the membership check, so they are read while it runs. Nothing of
-      // them is returned to a caller who is not a member.
-      const credentialsRead = credentialUserId
-        ? resolveEffectiveCredentialsViaBroker({
-            providers: AGENT_CREDENTIAL_PROVIDERS,
-            reserve: false,
-            projectId,
-            userId: credentialUserId,
-          }).then(
-            (value) => ({ value }),
-            (error) => ({ error }),
-          )
-        : null;
+      // The sandbox policy is a platform setting, so it is read while the
+      // membership check runs. The effective credentials are read from the
+      // space's and the caller's stored keys, so only for a member.
       const sandbox = currentSandbox(projectId);
       const access = await projectRuntimeAccess(event, projectId);
       if (access.denied) return response(access.statusCode, { error: access.error });
-      const credentials = await credentialsRead;
-      if (credentials.error) {
-        logger.error('[effective agent credentials] resolve failed', credentials.error);
+      let credentialBindings;
+      let revisions;
+      try {
+        ({ bindings: credentialBindings, revisions } = await resolveEffectiveCredentialsViaBroker({
+          providers: AGENT_CREDENTIAL_PROVIDERS,
+          reserve: false,
+          projectId,
+          userId: credentialUserId,
+        }));
+      } catch (error) {
+        logger.error('[effective agent credentials] resolve failed', error);
         return response(500, { error: 'Failed to resolve agent credentials' });
       }
-      const { bindings: credentialBindings, revisions } = credentials.value;
       const withModels = event.queryStringParameters?.models === '1';
       const { models, runtimeCaps, refreshing } = await capabilitiesFor({
         runtimeTarget: access.runtimeTarget,

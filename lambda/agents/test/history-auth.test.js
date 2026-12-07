@@ -1017,10 +1017,16 @@ describe('stored capability discoveries', () => {
     expect((await read(request)).available).toEqual(['claude']);
   });
 
-  it('tells a caller who is not a member nothing and probes nothing', async () => {
+  it('tells a caller who is not a member nothing, and reads no stored key and probes nothing for them', async () => {
+    // The metadata broker reads the space's and the caller's stored keys.
+    const brokerReads = () =>
+      lambdaMock
+        .commandCalls(InvokeCommand)
+        .filter((call) => call.args[0].input.InvocationType !== 'Event').length;
     runtimeAnswers(['claude']);
     const request = await member();
     await read(request);
+    expect(brokerReads()).toBe(1);
     const outsider = {
       ...request,
       requestContext: { authorizer: { claims: { sub: `u-${randomUUID()}` } } },
@@ -1030,6 +1036,7 @@ describe('stored capability discoveries', () => {
 
     expect(response.statusCode).toBe(403);
     expect(JSON.parse(response.body)).toEqual({ error: 'Not a project member' });
+    expect(brokerReads()).toBe(1);
     expect(probes()).toBe(1);
   });
 });
