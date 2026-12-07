@@ -105,6 +105,16 @@ const lastLines = (text) =>
     .join('\n')
     .slice(-DETAIL_CHARACTERS);
 
+// A resolved source in the words of a detail: the repository, the ref that
+// was taken for it, and the start of its commit. A setting without a ref
+// leaves the choice to the methodology, so only this says which version a
+// package was built from.
+const COMMIT_CHARACTERS = 8;
+const sourceName = ({ repository, ref, commit }) => {
+  const short = commit.slice(0, COMMIT_CHARACTERS);
+  return `${repository} at ${ref ? `${ref} (${short})` : short}`;
+};
+
 const isInside = (directory, target) => {
   const relative = path.relative(directory, target);
   return relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative);
@@ -399,9 +409,10 @@ const createHost = ({
   };
 
   // One command of the methodology, sandboxed, with a home directory of its
-  // own and one directory it may write.
+  // own and one directory it may write. `of` goes in front of what a failed
+  // command reports: the source it worked on, where that is not the workspace.
   const step =
-    ({ writable, home, reason, startIn }) =>
+    ({ writable, home, reason, startIn, of = '' }) =>
     async (command, args = [], { cwd = startIn } = {}) => {
       const result = await withSandbox(withOnlyWritable(currentSandbox(), writable), () =>
         capture({
@@ -422,7 +433,7 @@ const createHost = ({
         const said = lastLines(result.stderr) || lastLines(result.stdout);
         // The start of the command line, without the directories of this run.
         const words = [command, ...args.slice(0, 2)].map((word) => path.basename(word));
-        throw refusal(reason, `${words.join(' ')} ${how}${said ? `:\n${said}` : ''}`);
+        throw refusal(reason, `${of}${words.join(' ')} ${how}${said ? `:\n${said}` : ''}`);
       }
       return { stdout: result.stdout, stderr: result.stderr };
     };
@@ -442,8 +453,9 @@ const createHost = ({
     const work = await fetched(source);
     try {
       const home = path.join(work.directory, 'home');
+      const of = `${sourceName(source)}: `;
       const fail = (detail) => {
-        throw refusal(INSTALL_REASONS.invalid, `${source.repository}: ${lastLines(detail)}`);
+        throw refusal(INSTALL_REASONS.invalid, `${of}${lastLines(detail)}`);
       };
       const output = await build(work.checkout, {
         run: step({
@@ -451,6 +463,7 @@ const createHost = ({
           home,
           reason: INSTALL_REASONS.invalid,
           startIn: work.checkout,
+          of,
         }),
         fail,
       });

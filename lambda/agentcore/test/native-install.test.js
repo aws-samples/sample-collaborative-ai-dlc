@@ -160,12 +160,37 @@ const makeUnreleased = async (directory) => {
   git(fixtures, 'init', '--quiet', '--bare', path.join(directory, 'empty.git'));
 };
 
+// A fork, as it was found in dev: it holds the release tags of the day it was
+// forked, from before the methodology had anything to package. Its default
+// branch was brought up to date since, and that brought a preview tag and no
+// release.
+const makeFork = async (bare) => {
+  const work = await mkdtemp(path.join(fixtures, 'fork-'));
+  git(work, 'init', '--quiet', '--initial-branch=main');
+  const commit = async (version, script) => {
+    await writeFile(path.join(work, 'VERSION'), `${version}\n`);
+    await writeFile(path.join(work, 'build.sh'), script);
+    git(work, 'add', '-A');
+    git(work, 'commit', '--quiet', '-m', version);
+    return git(work, 'rev-parse', 'HEAD');
+  };
+  commits.forkRelease = await commit(
+    '0.1.8',
+    '#!/bin/sh\necho "nothing to package here" >&2\nexit 1\n',
+  );
+  git(work, 'tag', 'v0.1.8');
+  commits.forkMain = await commit('2.0.0-dev', BUILD);
+  git(work, 'tag', 'v2.0.0-preview.20261204.1');
+  git(fixtures, 'clone', '--quiet', '--bare', work, bare);
+};
+
 // Building the real Git histories can exceed the default 10s hook timeout when
 // the full suite is running. Give setup the same budget as the install tests.
 beforeAll(async () => {
   fixtures = await realpath(await mkdtemp(path.join(tmpdir(), 'native-install-fixtures-')));
   await makeMethod(path.join(fixtures, 'public', 'acme', 'method.git'));
   await makeUnreleased(path.join(fixtures, 'public', 'acme'));
+  await makeFork(path.join(fixtures, 'public', 'acme', 'fork.git'));
   git(
     fixtures,
     'clone',
@@ -233,6 +258,9 @@ afterEach(async () => {
 });
 
 const publicUrl = (name = 'method') => `${publicServer.url}/acme/${name}.git`;
+// A source the way a detail names it: with the ref that was taken, and the
+// start of its commit.
+const at = (ref, commit, url = publicUrl()) => `${url} at ${ref} (${commit.slice(0, 8)})`;
 
 const nativeMeta = (over = {}) => ({
   executionId: 'i1',
@@ -738,7 +766,9 @@ describe('installMethodology', () => {
         timedOut: false,
       });
       const { result } = await run(nativeMeta(), adapter, { capture });
-      expect(result.detail).toBe('sh build.sh ended with exit code 2:\nerror: no  such harness');
+      expect(result.detail).toBe(
+        `${at('refs/tags/v1.0.0', commits['v1.0.0'])}: sh build.sh ended with exit code 2:\nerror: no  such harness`,
+      );
     });
 
     it('reports a packaging script that fails, with its last lines', async () => {
@@ -747,7 +777,9 @@ describe('installMethodology', () => {
 
       expect(result).toMatchObject({ ok: false, reason: INSTALL_REASONS.invalid });
       const lines = result.detail.split('\n');
-      expect(lines[0]).toBe('sh build.sh ended with exit code 3:');
+      expect(lines[0]).toBe(
+        `${at('refs/tags/broken', commits.broken)}: sh build.sh ended with exit code 3:`,
+      );
       expect(lines.at(-1)).toBe('no such harness');
       // The end of the output, not all of it.
       expect(lines).toHaveLength(21);
@@ -782,7 +814,7 @@ describe('installMethodology', () => {
       expect(result).toEqual({
         ok: false,
         reason: INSTALL_REASONS.invalid,
-        detail: `${publicUrl()}: the packaging left no package`,
+        detail: `${at('refs/tags/v1.0.0', commits['v1.0.0'])}: the packaging left no package`,
       });
       expect(await cacheEntries()).toEqual([]);
       expect(await readdir(temporary)).toEqual([]);
@@ -827,7 +859,38 @@ describe('installMethodology', () => {
       const adapter = fixtureAdapter({ repository: publicUrl(), ref: 'empty' });
       const { result } = await run(nativeMeta(), adapter);
       expect(result).toMatchObject({ ok: false, reason: INSTALL_REASONS.invalid });
-      expect(result.detail).toBe(`${publicUrl()}: the packaging left no package`);
+      expect(result.detail).toBe(
+        `${at('refs/tags/empty', commits.empty)}: the packaging left no package`,
+      );
+    });
+
+    // Found in dev: a fork whose newest release is from before the methodology
+    // had a package, in a setting without a ref. The page showed what the
+    // packaging printed, and nothing said which version had been taken.
+    it('names the release it took for a setting without a ref, which the branch gets around', async () => {
+      const fork = publicUrl('fork');
+      const { result, store } = await run(nativeMeta(), fixtureAdapter({ repository: fork }));
+      expect(result).toEqual({
+        ok: false,
+        reason: INSTALL_REASONS.invalid,
+        detail: `${at('refs/tags/v0.1.8', commits.forkRelease, fork)}: sh build.sh ended with exit code 1:\nnothing to package here`,
+      });
+      expect(store.recordNativeInstall).not.toHaveBeenCalled();
+
+      const named = await run(nativeMeta(), fixtureAdapter({ repository: fork, ref: 'main' }));
+      expect(named.result.install).toMatchObject({
+        version: '2.0.0-dev',
+        sources: [{ ref: 'refs/heads/main', commit: commits.forkMain }],
+      });
+    });
+
+    it('names a source that the setting pins to a commit by that commit', async () => {
+      const adapter = fixtureAdapter({ repository: publicUrl(), ref: commits.broken });
+      const { result } = await run(nativeMeta(), adapter);
+      expect(result).toMatchObject({ ok: false, reason: INSTALL_REASONS.invalid });
+      expect(result.detail.split('\n')[0]).toBe(
+        `${publicUrl()} at ${commits.broken.slice(0, 8)}: sh build.sh ended with exit code 3:`,
+      );
     });
 
     it('lets the adapter say why a source is not one of its methodology', async () => {
@@ -837,7 +900,7 @@ describe('installMethodology', () => {
       expect(result).toEqual({
         ok: false,
         reason: INSTALL_REASONS.invalid,
-        detail: `${publicUrl()}: it has no manifest`,
+        detail: `${at('refs/tags/v1.0.0', commits['v1.0.0'])}: it has no manifest`,
       });
     });
 
@@ -1201,7 +1264,7 @@ describe('installMethodology', () => {
         fail('no\u0007 manifest'),
       );
       expect((await run(nativeMeta(), sourceWords)).result.detail).toBe(
-        `${publicUrl()}: no  manifest`,
+        `${at('refs/tags/v1.0.0', commits['v1.0.0'])}: no  manifest`,
       );
     });
   });
