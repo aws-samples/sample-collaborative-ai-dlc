@@ -2327,6 +2327,91 @@ describe('WP5 — parallel sections: lanes, skeleton, ladder, halt-and-ask', () 
     expect(deps.store.addPendingGrantRetirements).not.toHaveBeenCalled();
   });
 
+  it('deletes each unit branch once the engine has merged it, after releasing the lane', async () => {
+    deps.deleteIntegratedBranches = vi.fn(async ({ branch }) => [
+      { repoId: 'owner/repo', deleted: [branch], kept: [] },
+    ]);
+    expect((await start()).ok).toBe(true);
+    expect(deps.deleteIntegratedBranches.mock.calls.map(([args]) => args)).toEqual(
+      ['auth', 'billing'].map((slug) => ({
+        projectId: 'p1',
+        executionId: 'i1',
+        repos: ['owner/repo'],
+        gitProvider: 'github',
+        repoProviders: null,
+        branch: `aidlc/i1--s1-unit-${slug}`,
+        intentBranch: 'aidlc/i1',
+        expectedHeads: {},
+      })),
+    );
+    const authRelease = deps.stopSession.mock.calls.findIndex(
+      ([session]) => session === 'aidlc-intent-i1-s1-auth'.padEnd(33, '0'),
+    );
+    expect(deps.deleteIntegratedBranches.mock.invocationCallOrder[0]).toBeGreaterThan(
+      deps.stopSession.mock.invocationCallOrder[authRelease],
+    );
+    expect(unitStates).toContainEqual({
+      executionId: 'i1',
+      sectionIndex: 1,
+      slug: 'auth',
+      state: 'MERGED',
+      fromStates: ['MERGED'],
+      fields: { branchDeletedFrom: ['owner/repo'] },
+    });
+    expect(deps.store.appendEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'v2.unit.branch_deleted',
+        summary: 'Deleted aidlc/i1--s1-unit-auth from 1 repository: its work is on aidlc/i1',
+      }),
+    );
+  });
+
+  it('notes nothing when every unit branch was kept', async () => {
+    deps.deleteIntegratedBranches = vi.fn(async ({ branch }) => [
+      {
+        repoId: 'owner/repo',
+        deleted: [],
+        kept: [{ branch, reason: 'delete_failed', status: 403 }],
+      },
+    ]);
+    expect((await start()).ok).toBe(true);
+    expect(deps.deleteIntegratedBranches).toHaveBeenCalledTimes(2);
+    expect(unitStates.some((row) => row.fields?.branchDeletedFrom)).toBe(false);
+    expect(deps.store.appendEvent.mock.calls.map(([e]) => e.type)).not.toContain(
+      'v2.unit.branch_deleted',
+    );
+  });
+
+  it('keeps a merged lane merged when its branch cleanup fails', async () => {
+    deps.deleteIntegratedBranches = vi.fn(async () => {
+      throw new Error('source control unavailable');
+    });
+    expect((await start()).ok).toBe(true);
+    expect(deps.deleteIntegratedBranches).toHaveBeenCalledTimes(2);
+    expect(unitStates.map((row) => row.state)).not.toContain('FAILED');
+  });
+
+  it('takes no unit branch cleanup step in a history whose load-meta has no marker', async () => {
+    // A history recorded before this change replays load-meta without the
+    // marker, even though the dependency exists now.
+    deps.deleteIntegratedBranches = vi.fn(async () => []);
+    const step = ctx.step;
+    ctx.step = (name, fn, options) =>
+      name === 'load-meta'
+        ? step(
+            name,
+            async () => {
+              const { integratedUnitBranchCleanup, ...recorded } = await fn();
+              expect(integratedUnitBranchCleanup).toBe(true);
+              return recorded;
+            },
+            options,
+          )
+        : step(name, fn, options);
+    expect((await start()).ok).toBe(true);
+    expect(deps.deleteIntegratedBranches).not.toHaveBeenCalled();
+  });
+
   it('runs the full section lifecycle: skeleton lane solo, then remaining lanes, each with init-lane → stages → merge-lane', async () => {
     const res = await start();
     expect(res.ok).toBe(true);
@@ -3001,6 +3086,43 @@ describe('PR per unit delivery', () => {
         fields: expect.objectContaining({ repositoryOutcome: 'merged' }),
       }),
     );
+  });
+  it('deletes a squash-merged unit branch at the head its pull request delivered', async () => {
+    configure({ repos: ['owner/repo', 'owner/docs'], statusFor: squashMerged() });
+    deps.unitPrProvider.compare.mockImplementation(async ({ repoId }) => ({
+      status: repoId === 'owner/repo' ? 'ahead' : 'identical',
+    }));
+    deps.unitPrProvider.isAncestor.mockImplementation(async ({ ancestorSha }) =>
+      ancestorSha.startsWith('squash-'),
+    );
+    deps.deleteIntegratedBranches = vi.fn(async ({ repos, branch }) =>
+      repos.map((repoId) => ({ repoId, deleted: [branch], kept: [] })),
+    );
+    expect((await start()).ok).toBe(true);
+    expect(deps.deleteIntegratedBranches).toHaveBeenCalledOnce();
+    expect(deps.deleteIntegratedBranches.mock.calls[0][0]).toMatchObject({
+      repos: ['owner/repo', 'owner/docs'],
+      branch: 'aidlc/i1--s1-unit-auth',
+      intentBranch: 'aidlc/i1',
+      // The unchanged repository is checked by ancestry alone.
+      expectedHeads: { 'owner/repo': 'head-7' },
+    });
+    expect(unitStates.at(-1)).toMatchObject({
+      slug: 'auth',
+      state: 'MERGED',
+      fromStates: ['MERGED'],
+      fields: { branchDeletedFrom: ['owner/repo', 'owner/docs'] },
+    });
+  });
+  it('deletes the unit branch when no repository changed', async () => {
+    configure({ statusFor: async () => null });
+    deps.unitPrProvider.compare.mockResolvedValue({ status: 'identical' });
+    deps.deleteIntegratedBranches = vi.fn(async () => []);
+    expect(await start()).toMatchObject({ ok: true });
+    expect(deps.deleteIntegratedBranches.mock.calls[0][0]).toMatchObject({
+      branch: 'aidlc/i1--s1-unit-auth',
+      expectedHeads: {},
+    });
   });
   it('fails a merged unit PR whose head moved after promotion, saying a retry will not help', async () => {
     configure({ statusFor: squashMerged({ headSha: (number) => `pushed-after-${number}` }) });

@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { getProvider } from '../git-providers.js';
-import { deleteUnusedBranches } from '../unused-branch-cleanup.js';
-import { cleanupSummary, deleteUnusedIntentBranches } from '../intent-branch-cleanup.js';
+import { deleteIntegratedBranch, deleteUnusedBranches } from '../unused-branch-cleanup.js';
+import {
+  cleanupSummary,
+  deleteIntegratedUnitBranches,
+  deleteUnusedIntentBranches,
+} from '../intent-branch-cleanup.js';
 
 const BASE_SHA = 'base-sha';
 // An in-memory repository: branch -> head, the commits the base branch
@@ -430,5 +434,169 @@ describe('deleteUnusedIntentBranches', () => {
     ).toEqual([]);
     expect(operation).not.toHaveBeenCalled();
     expect(cleanupSummary([{ repoId: 'a', deleted: [], kept: [{ branch: INTENT }] }])).toBeNull();
+  });
+});
+
+describe('deleteIntegratedBranch', () => {
+  // `onIntent`: the commits the intent branch contains.
+  const integratedProvider = ({ head = 'unit-head', onIntent = ['unit-head'], ...rest } = {}) => {
+    const provider = fakeProvider({ branches: { main: BASE_SHA, [UNIT]: head }, ...rest });
+    provider.isCommitAncestor.mockImplementation(
+      async (_ctx, _repo, sha, ref) => ref === INTENT && onIntent.includes(sha),
+    );
+    return provider;
+  };
+  const run = (provider, args = {}) =>
+    deleteIntegratedBranch(provider, {}, 'org/repo', {
+      branch: UNIT,
+      intentBranch: INTENT,
+      ...args,
+    });
+
+  it('deletes a unit branch whose head is on the intent branch', async () => {
+    const provider = integratedProvider();
+    expect(await run(provider)).toEqual({ deleted: [UNIT], kept: [] });
+    expect(provider.isCommitAncestor).toHaveBeenCalledWith({}, 'org/repo', 'unit-head', INTENT);
+    expect(provider.heads.has(UNIT)).toBe(false);
+  });
+
+  it('deletes the delivered head of a squash or rebase merge, which is not on the intent branch', async () => {
+    const provider = integratedProvider({ onIntent: [] });
+    expect(await run(provider, { expectedHeadSha: 'unit-head' })).toEqual({
+      deleted: [UNIT],
+      kept: [],
+    });
+    expect(provider.isCommitAncestor).not.toHaveBeenCalled();
+  });
+
+  it('keeps a branch with commits that were never delivered', async () => {
+    const provider = integratedProvider({ head: 'later-work', onIntent: ['unit-head'] });
+    expect(await run(provider, { expectedHeadSha: 'unit-head' })).toEqual({
+      deleted: [],
+      kept: [{ branch: UNIT, reason: 'has_commits' }],
+    });
+    expect(provider.deleteBranch).not.toHaveBeenCalled();
+  });
+
+  it('keeps a branch that is the source of an open pull request', async () => {
+    const provider = integratedProvider({ openPrs: [UNIT] });
+    expect(await run(provider)).toEqual({
+      deleted: [],
+      kept: [{ branch: UNIT, reason: 'open_pull_request' }],
+    });
+    expect(provider.listPullRequests).toHaveBeenCalledWith({}, 'org/repo', {
+      sourceBranch: UNIT,
+      includeTerminal: false,
+    });
+  });
+
+  it('keeps a branch that moved after it was checked', async () => {
+    const provider = integratedProvider();
+    let reads = 0;
+    provider.getBranchHead.mockImplementation(async () => (++reads === 1 ? 'unit-head' : 'pushed'));
+    expect(await run(provider)).toEqual({
+      deleted: [],
+      kept: [{ branch: UNIT, reason: 'branch_changed' }],
+    });
+    expect(provider.deleteBranch).not.toHaveBeenCalled();
+  });
+
+  it('reports a refused deletion with its status, and a branch already gone as nothing to do', async () => {
+    expect(await run(integratedProvider({ refuse: [UNIT] }))).toEqual({
+      deleted: [],
+      kept: [{ branch: UNIT, reason: 'delete_failed', status: 403 }],
+    });
+    const gone = fakeProvider({ branches: { main: BASE_SHA } });
+    expect(await run(gone)).toEqual({ deleted: [], kept: [] });
+    expect(gone.deleteBranch).not.toHaveBeenCalled();
+  });
+
+  it('only deletes a branch derived from the intent branch', async () => {
+    const provider = integratedProvider();
+    for (const branch of [INTENT, `${INTENT}--`, 'main', 'aidlc/other--s0-unit-api'])
+      await expect(run(provider, { branch })).rejects.toMatchObject({ status: 400 });
+    await expect(run(provider, { intentBranch: '' })).rejects.toMatchObject({ status: 400 });
+    provider.getDefaultBranch.mockResolvedValue(UNIT);
+    expect(await run(provider)).toEqual({
+      deleted: [],
+      kept: [{ branch: UNIT, reason: 'base_branch' }],
+    });
+    expect(provider.deleteBranch).not.toHaveBeenCalled();
+  });
+
+  it.each(['github', 'gitlab', 'bitbucket', 'azure-devops', 'codecommit'])(
+    '%s implements every primitive it needs',
+    (name) => {
+      const provider = getProvider(name);
+      for (const primitive of [
+        'getDefaultBranch',
+        'getBranchHead',
+        'isCommitAncestor',
+        'listPullRequests',
+        'deleteBranch',
+      ])
+        expect(typeof provider[primitive]).toBe('function');
+    },
+  );
+});
+
+describe('deleteIntegratedUnitBranches', () => {
+  const input = {
+    projectId: 'proj-1',
+    executionId: 'exec-1',
+    gitProvider: 'gitlab',
+    repos: ['group/api', { url: 'org/web' }],
+    repoProviders: { 'org/web': 'github' },
+    branch: UNIT,
+    intentBranch: INTENT,
+  };
+
+  it("asks about every repository, with each repository's delivered head, and survives a failure", async () => {
+    const operation = vi.fn(async ({ repo }) => {
+      if (repo === 'org/web')
+        throw Object.assign(new Error('denied'), { code: 'PROVIDER_UNAUTHORIZED' });
+      return { deleted: [UNIT], kept: [] };
+    });
+    const logger = { info: vi.fn() };
+    const results = await deleteIntegratedUnitBranches({
+      ...input,
+      expectedHeads: { 'group/api': 'squash-head' },
+      operation,
+      logger,
+    });
+    expect(operation.mock.calls.map(([call]) => call)).toEqual([
+      {
+        projectId: 'proj-1',
+        provider: 'gitlab',
+        repo: 'group/api',
+        operation: 'delete-integrated-branch',
+        args: { branch: UNIT, intentBranch: INTENT, expectedHeadSha: 'squash-head' },
+      },
+      {
+        projectId: 'proj-1',
+        provider: 'github',
+        repo: 'org/web',
+        operation: 'delete-integrated-branch',
+        args: { branch: UNIT, intentBranch: INTENT },
+      },
+    ]);
+    expect(results).toEqual([
+      { repoId: 'group/api', deleted: [UNIT], kept: [] },
+      { repoId: 'org/web', deleted: [], kept: [], error: 'PROVIDER_UNAUTHORIZED' },
+    ]);
+    expect(logger.info).toHaveBeenCalledWith('integrated unit branch cleanup', {
+      executionId: 'exec-1',
+      branch: UNIT,
+      deleted: ['group/api'],
+      kept: [],
+      failedRepositories: [{ repoId: 'org/web', error: 'PROVIDER_UNAUTHORIZED' }],
+    });
+  });
+
+  it('does nothing without a branch, an intent branch or repositories', async () => {
+    const operation = vi.fn();
+    for (const missing of [{ branch: null }, { intentBranch: null }, { repos: undefined }])
+      expect(await deleteIntegratedUnitBranches({ ...input, ...missing, operation })).toEqual([]);
+    expect(operation).not.toHaveBeenCalled();
   });
 });

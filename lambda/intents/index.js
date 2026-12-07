@@ -10465,6 +10465,7 @@ const mapUnit = (u) => ({
   blockedOn: u.blockedOn ?? null,
   integrationOwner: Boolean(u.integrationOwner),
   blockedReason: u.blockedReason ?? null,
+  branchDeletedFrom: u.branchDeletedFrom ?? [],
   updatedAt: u.updatedAt ?? null,
 });
 

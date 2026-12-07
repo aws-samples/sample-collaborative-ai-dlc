@@ -390,6 +390,7 @@ export function timelineTone(event: IntentActivityEvent): TimelineTone {
     return 'success';
   }
   if (type === 'v2.unit.merged' || type === 'v2.unit.reconciled') return 'success';
+  if (type === 'v2.unit.branch_deleted') return 'success';
   if (
     type === 'v2.tracker.commented' ||
     type === 'v2.tracker.merged_commented' ||
@@ -928,6 +929,14 @@ function describeUnitLifecycleEvent(
     case 'v2.unit.merged':
       return {
         label: event.unitSlug ? `Unit ${unitName(ctx, event.unitSlug)} merged` : 'Unit merged',
+        category: 'delivery',
+      };
+    case 'v2.unit.branch_deleted':
+      return {
+        label: event.unitSlug
+          ? `Branch of unit ${unitName(ctx, event.unitSlug)} deleted`
+          : 'Unit branch deleted',
+        excerpt: sanitizedExcerpt(summary),
         category: 'delivery',
       };
     case 'v2.unit.failed':

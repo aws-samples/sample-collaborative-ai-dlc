@@ -2,7 +2,7 @@ import { spacePermissions, VIEWER_DENIED } from '../shared/space-permissions.js'
 import { fetchMembershipRole } from '../shared/space-membership.js';
 import gremlin from 'gremlin';
 import { inspectDelivery } from '../shared/delivery-provider.js';
-import { deleteUnusedBranches } from '../shared/unused-branch-cleanup.js';
+import { deleteIntegratedBranch, deleteUnusedBranches } from '../shared/unused-branch-cleanup.js';
 import { fromNodeProviderChain } from '@aws-sdk/credential-providers';
 import { getUrlAndHeaders } from 'gremlin-aws-sigv4/lib/utils.js';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
@@ -85,6 +85,7 @@ const SOURCE_CONTROL_OPERATIONS = Object.freeze({
   'azure-boards-project': 'read',
   'merge-branch': 'write',
   'delete-unused-branches': 'write',
+  'delete-integrated-branch': 'write',
 });
 
 const getConnection = async () => {
@@ -400,6 +401,12 @@ const callProvider = async (provider, operation, ctx, repo, args = {}) => {
         branch: args.branch,
         baseBranch: args.baseBranch,
         deadline: args.deadline ?? null,
+      });
+    case 'delete-integrated-branch':
+      return deleteIntegratedBranch(provider, ctx, repo, {
+        branch: args.branch,
+        intentBranch: args.intentBranch,
+        expectedHeadSha: args.expectedHeadSha ?? null,
       });
     default:
       throw Object.assign(new Error('Unsupported source-control operation'), {

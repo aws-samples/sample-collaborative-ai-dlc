@@ -9,6 +9,8 @@
 // never thrown: a refused delete (for example a protected branch) is not a
 // credential failure. With a `deadline` (epoch ms, the caller's fence), no
 // branch is checked or deleted once it has passed; what is left is kept.
+// deleteIntegratedBranch deletes one unit branch whose work is already on the
+// intent branch, in a repository the intent may have changed.
 import { ProviderError } from './git-providers/errors.js';
 
 const KEEP = Object.freeze({
@@ -119,4 +121,51 @@ export const deleteUnusedBranches = async (
     deleted,
     kept: [...kept, ...remaining.map((name) => ({ branch: name, reason: KEEP.FAMILY }))],
   };
+};
+
+// Delete a branch derived from the intent branch (`<intentBranch>--…`, a unit
+// lane) once its work is on the intent branch. Its head must be an ancestor of
+// the intent branch (a merge commit, an engine merge, or no changes), or the
+// head the caller confirmed was delivered (`expectedHeadSha`: a squash or
+// rebase merge never puts it on the intent branch). A branch with any other
+// head, or one that is the source of an open pull request, is kept. Failures
+// are reported, never thrown, as for deleteUnusedBranches.
+export const deleteIntegratedBranch = async (
+  provider,
+  ctx,
+  repo,
+  { branch, intentBranch, expectedHeadSha = null } = {},
+) => {
+  if (typeof intentBranch !== 'string' || !intentBranch.trim())
+    throw new ProviderError(400, 'An intent branch is required');
+  const prefix = `${intentBranch}--`;
+  if (typeof branch !== 'string' || !branch.startsWith(prefix) || branch.length === prefix.length)
+    throw new ProviderError(400, 'Only a branch derived from the intent branch can be deleted');
+  const keep = (reason, extra = {}) => ({ deleted: [], kept: [{ branch, reason, ...extra }] });
+
+  if (branch === (await provider.getDefaultBranch(ctx, repo))) return keep(KEEP.BASE);
+  const head = await provider.getBranchHead(ctx, repo, branch);
+  if (!head) return { deleted: [], kept: [] }; // already gone
+  const delivered =
+    (expectedHeadSha && head === expectedHeadSha) ||
+    (await provider.isCommitAncestor(ctx, repo, head, intentBranch));
+  if (!delivered) return keep(KEEP.COMMITS);
+  const prs = await provider.listPullRequests(ctx, repo, {
+    sourceBranch: branch,
+    includeTerminal: false,
+  });
+  if (prs.some((pr) => pr.state === 'open')) return keep(KEEP.OPEN_PR);
+
+  try {
+    // Re-read the head so a push since the checks above keeps the branch.
+    const current = await provider.getBranchHead(ctx, repo, branch);
+    if (!current) return { deleted: [], kept: [] };
+    if (current !== head) return keep(KEEP.CHANGED);
+    const removed = await provider.deleteBranch(ctx, repo, branch);
+    return { deleted: removed === false ? [] : [branch], kept: [] };
+  } catch (error) {
+    return keep(KEEP.DELETE_FAILED, {
+      status: Number.isInteger(error?.status) ? error.status : null,
+    });
+  }
 };

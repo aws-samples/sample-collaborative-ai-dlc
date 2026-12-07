@@ -50,10 +50,12 @@ export function buildUnitBranchItems(detail: IntentDetail): UnitBranchItem[] {
       const provider =
         unitPr?.provider ??
         gitProviderForRepo(repo, detail.intent.gitProvider, detail.intent.repoProviders);
+      // A merged unit's branch may have been deleted; a revision re-creates it.
+      const deleted = unit.state === 'MERGED' && (unit.branchDeletedFrom ?? []).includes(repo);
       return {
         repo: slug,
         provider,
-        url: unit.branch ? gitBranchWebUrl(provider, repo, unit.branch) : null,
+        url: unit.branch && !deleted ? gitBranchWebUrl(provider, repo, unit.branch) : null,
         prUrl: unitPr?.url ?? null,
         prNumber: unitPr?.number ?? null,
       };

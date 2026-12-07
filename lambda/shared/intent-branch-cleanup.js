@@ -62,6 +62,59 @@ export const deleteUnusedIntentBranches = async ({
   return results;
 };
 
+// When a unit is integrated, delete its unit branch from every repository of
+// the space (lanes publish it to all of them). The source-control service
+// keeps a branch whose head is neither on the intent branch nor the delivered
+// head of that repository (`expectedHeads`, by repository), or that is the
+// source of an open pull request (unused-branch-cleanup.js
+// deleteIntegratedBranch). Best-effort, like deleteUnusedIntentBranches; a
+// revision of the unit re-creates its branch from the intent branch.
+export const deleteIntegratedUnitBranches = async ({
+  projectId,
+  executionId = null,
+  repos,
+  gitProvider = null,
+  repoProviders = null,
+  branch,
+  intentBranch,
+  expectedHeads = {},
+  operation,
+  logger = null,
+}) => {
+  if (!branch || !intentBranch || !projectId || !Array.isArray(repos)) return [];
+  const results = [];
+  for (const entry of repos) {
+    const repoId = typeof entry === 'string' ? entry : entry?.url;
+    if (!repoId) continue;
+    try {
+      const result = await operation({
+        projectId,
+        provider: repoProvider(repoId, gitProvider, repoProviders),
+        repo: repoId,
+        operation: 'delete-integrated-branch',
+        args: {
+          branch,
+          intentBranch,
+          ...(expectedHeads?.[repoId] ? { expectedHeadSha: expectedHeads[repoId] } : {}),
+        },
+      });
+      results.push({ repoId, deleted: result?.deleted ?? [], kept: result?.kept ?? [] });
+    } catch (error) {
+      results.push({ repoId, deleted: [], kept: [], error: error?.code ?? 'cleanup_failed' });
+    }
+  }
+  logger?.info?.('integrated unit branch cleanup', {
+    executionId,
+    branch,
+    deleted: results.filter((r) => r.deleted.length).map((r) => r.repoId),
+    kept: results.flatMap((r) => r.kept.map((k) => ({ repoId: r.repoId, ...k }))),
+    failedRepositories: results
+      .filter((r) => r.error)
+      .map((r) => ({ repoId: r.repoId, error: r.error })),
+  });
+  return results;
+};
+
 // Repositories whose branches were all deleted, for a timeline summary.
 export const cleanupSummary = (results) => {
   const cleaned = results.filter((r) => r.deleted.length && !r.kept.length && !r.error);
