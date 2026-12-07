@@ -29,7 +29,13 @@ interface Props {
   canRedact?: boolean;
   onRedact?: (messageId: string) => void;
   onAssistRetry?: (messageId: string) => void;
+  /** The message to mark as the one a mention notification pointed at. */
+  highlightedMessageId?: string | null;
 }
+
+// An outline, not a fill: the text keeps the contrast it already has in both
+// themes. No transition, so nothing animates under reduced motion.
+const HIGHLIGHT_CLASS = 'rounded-sm outline-2 outline-offset-2 outline-primary';
 
 export function MessageBubble({
   scope,
@@ -38,6 +44,7 @@ export function MessageBubble({
   canRedact,
   onRedact,
   onAssistRetry,
+  highlightedMessageId = null,
 }: Props) {
   const isAgent = group.authorType === 'agent';
   const isSelf = group.authorId === currentUserId;
@@ -77,16 +84,30 @@ export function MessageBubble({
           </p>
         )}
         <div className="space-y-1">
-          {group.messages.map((m) =>
-            m.redacted ? (
-              <div key={m.id} className="text-xs italic text-muted-foreground">
+          {group.messages.map((m) => {
+            const highlighted = m.id === highlightedMessageId;
+            return m.redacted ? (
+              <div
+                key={m.id}
+                data-message-id={m.id}
+                data-highlighted={highlighted || undefined}
+                className={cn(
+                  'text-xs italic text-muted-foreground',
+                  highlighted && HIGHLIGHT_CLASS,
+                )}
+              >
                 {m.content}
                 {m.redactedAt && (
                   <span className="not-italic text-2xs"> · {relativeTime(m.redactedAt)}</span>
                 )}
               </div>
             ) : (
-              <div key={m.id} className="flex items-start gap-1">
+              <div
+                key={m.id}
+                data-message-id={m.id}
+                data-highlighted={highlighted || undefined}
+                className={cn('flex items-start gap-1', highlighted && HIGHLIGHT_CLASS)}
+              >
                 <div
                   className={cn(
                     'prose prose-sm dark:prose-invert max-w-none text-sm leading-relaxed break-words flex-1 min-w-0',
@@ -149,8 +170,8 @@ export function MessageBubble({
                   </DropdownMenu>
                 )}
               </div>
-            ),
-          )}
+            );
+          })}
         </div>
       </div>
     </div>

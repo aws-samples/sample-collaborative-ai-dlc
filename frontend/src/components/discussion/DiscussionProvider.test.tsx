@@ -9,6 +9,7 @@ vi.mock('react-router', async (importOriginal) => {
   return {
     ...actual,
     useParams: () => ({ projectId: 'project-1', intentId: 'intent-1' }),
+    useNavigate: () => vi.fn(),
   };
 });
 

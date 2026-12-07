@@ -80,6 +80,7 @@ export function DiscussionPanel({ onClose }: { onClose?: () => void } = {}) {
     messages,
     pending,
     synced,
+    seeded,
     hasMoreOlder,
     loadingOlder,
     loadOlder,
@@ -308,6 +309,9 @@ export function DiscussionPanel({ onClose }: { onClose?: () => void } = {}) {
               onRedact={redact}
               onAssistRetry={retryAssist}
               onBottomVisible={markRead}
+              highlightMessageId={ctx.highlightMessageId}
+              initialPageLoaded={seeded}
+              onHighlightSettled={ctx.clearHighlight}
             />
           </ScrollArea>
           {!synced && (
