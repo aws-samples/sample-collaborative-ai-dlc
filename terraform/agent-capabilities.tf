@@ -12,6 +12,11 @@
 # apply. An error of the invocation itself (the function does not start, or is
 # throttled) still does, like any other resource. Without this the first
 # request after a deployment makes the discovery itself.
+#
+# The runtime's default endpoint moves to the new version shortly after the
+# update, not with it. The probe runs after the functions and the API are
+# updated (depends_on); "Capability discovery" in docs/concepts/architecture.md
+# says what a probe that still reaches the previous version leaves behind.
 resource "aws_lambda_invocation" "agent_capabilities_fill" {
   function_name = "${var.project_name}-agents-${var.environment}"
   input         = jsonencode({ action = "refresh-capabilities", defer = true })
