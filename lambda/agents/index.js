@@ -623,11 +623,24 @@ const discoveryLookups = ({ runtimeCaps, keyClaude, kept = {} }) => {
   return lookups;
 };
 
-// False for a discovery with a failed lookup, which is stored for a shorter
-// time. A runtime that offers no Codex catalogue at all has answered.
+// The CLIs of a runtime answer whose installed check failed in the runtime
+// (agentcore cli/discover.js): the probe could not tell whether its image has
+// them, so their entries say nothing about it.
+const cliEntries = (runtimeCaps) => (Array.isArray(runtimeCaps?.clis) ? runtimeCaps.clis : []);
+const failedCliChecks = (runtimeCaps) =>
+  cliEntries(runtimeCaps).filter((cli) => cli?.checkFailed === true);
+
+// False for a discovery with a failed lookup or a failed CLI check, which is
+// stored for a shorter time. A runtime that offers no Codex catalogue at all
+// has answered.
 const discoveryComplete = (discovery) => {
   const { claude, kiro, codex } = discoveryLookups(discovery);
-  return claude.ok && kiro.ok && (codex.ok || codex.absent === true);
+  return (
+    claude.ok &&
+    kiro.ok &&
+    (codex.ok || codex.absent === true) &&
+    failedCliChecks(discovery.runtimeCaps).length === 0
+  );
 };
 
 // What the stored discovery offers for the lookups that failed in a new one:
@@ -643,13 +656,30 @@ const keptLists = (discovery, stored) => {
   );
 };
 
+// The runtime answer with, for each CLI whose installed check failed, the entry
+// the stored discovery has from a check that answered. Both were made for one
+// key, so on the same runtime version and with the same credentials.
+const withKeptCliChecks = (runtimeCaps, stored) => {
+  const answered = new Map(
+    cliEntries(stored)
+      .filter((cli) => !cli?.checkFailed)
+      .map((cli) => [cli.cli, cli]),
+  );
+  if (failedCliChecks(runtimeCaps).every((cli) => !answered.has(cli.cli))) return runtimeCaps;
+  return {
+    ...runtimeCaps,
+    clis: runtimeCaps.clis.map((cli) => (cli?.checkFailed && answered.get(cli.cli)) || cli),
+  };
+};
+
 // Best-effort. A probe that got no answer from the runtime says nothing about
 // it and is not stored, so the next request asks again.
 //
-// A discovery with a failed lookup must not take a list away that the one it
-// replaces had: every container answers from this record. It keeps that list
-// for the failed lookup (`kept`, reported as `cached`), takes everything else
-// from the new probe, and is read again after the shorter age.
+// A discovery with a failed lookup or CLI check must not take away what the
+// one it replaces had: every container answers from this record. It keeps the
+// stored list for a failed lookup (`kept`, reported as `cached`) and the stored
+// entry for a CLI whose check failed, takes everything else from the new
+// probe, and is read again after the shorter age.
 const storeDiscovery = async (key, { runtimeCaps, keyClaude }) => {
   if (!runtimeCaps) return false;
   const discovery = {
@@ -660,8 +690,10 @@ const storeDiscovery = async (key, { runtimeCaps, keyClaude }) => {
   try {
     const complete = discoveryComplete(discovery);
     if (!complete) {
-      const kept = keptLists(discovery, (await capabilitiesStore.read(key))?.discovery);
+      const stored = (await capabilitiesStore.read(key))?.discovery;
+      const kept = keptLists(discovery, stored);
       if (Object.keys(kept).length > 0) discovery.kept = kept;
+      discovery.runtimeCaps = withKeptCliChecks(runtimeCaps, stored?.runtimeCaps);
     }
     await capabilitiesStore.save(key, discovery, { complete });
     return true;

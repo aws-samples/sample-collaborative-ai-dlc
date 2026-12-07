@@ -585,18 +585,35 @@ describe('stored capability discoveries', () => {
     vi.resetModules();
     ({ handler: fresh } = await import('../index.js'));
   };
-  const runtimeAnswers = (clis, codexModels = { source: 'catalog', models: [] }) =>
+  // A CLI named by a string is installed and has a credential.
+  const runtimeAnswers = (
+    clis,
+    codexModels = { source: 'catalog', models: [] },
+    kiroModels = { models: [], default: null, source: 'catalog' },
+  ) =>
     agentcoreMock.on(InvokeAgentRuntimeCommand).resolves({
       response: {
         transformToString: async () =>
           JSON.stringify({
             ok: true,
-            clis: clis.map((cli) => ({ cli, installed: true, authed: true, available: true })),
-            kiroModels: { models: [], default: null, source: 'catalog' },
+            clis: clis.map((cli) =>
+              typeof cli === 'string'
+                ? { cli, installed: true, authed: true, available: true }
+                : cli,
+            ),
+            kiroModels,
             codexModels,
           }),
       },
     });
+  // What a runtime reports for a CLI whose `--version` check did not finish.
+  const checkFailed = (cli) => ({
+    cli,
+    installed: false,
+    authed: true,
+    available: false,
+    checkFailed: true,
+  });
   const probes = () => agentcoreMock.commandCalls(InvokeAgentRuntimeCommand).length;
   const member = async () => {
     const caller = `u-${randomUUID()}`;
@@ -908,6 +925,81 @@ describe('stored capability discoveries', () => {
     const answered = await reread(start + HOUR + 10 * 60 * 1000);
     expect(answered.models.codex).toEqual([]);
     expect(answered.models.sources).toMatchObject({ codex: 'catalog', claude: 'catalog' });
+  });
+
+  // A CLI check that timed out says nothing about the image. Stored for an
+  // hour, it would hide the CLI from every reader of the record.
+  it('reads a discovery with a failed CLI check again after five minutes, and offers the CLI once the check answers', async () => {
+    const start = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    // Every lookup answered; only `codex --version` did not finish.
+    const codexModels = { source: 'catalog', models: [model('openai.gpt-6.1-terra')] };
+    runtimeAnswers(['claude', checkFailed('codex')], codexModels);
+    const request = await member();
+    expect((await read(request)).available).toEqual(['claude']);
+
+    // The runtime has recovered; the stored answer is not an hour's truth.
+    runtimeAnswers(['claude', 'codex'], codexModels);
+    clock.mockReturnValue(start + 5 * 60 * 1000 - 1);
+    expect((await read(request)).refreshing).toBeUndefined();
+    clock.mockReturnValue(start + 5 * 60 * 1000);
+    expect(await read(request)).toMatchObject({ available: ['claude'], refreshing: true });
+    expect(await fresh(refreshEvents[0])).toEqual({ refreshed: true });
+
+    await loadHandler();
+    const recovered = await read(request);
+    expect(recovered.available).toEqual(['claude', 'codex']);
+    expect(recovered.refreshing).toBeUndefined();
+    // The complete answer is kept for the hour again.
+    clock.mockReturnValue(start + 5 * 60 * 1000 + HOUR - 1);
+    expect((await read(request)).refreshing).toBeUndefined();
+  });
+
+  it('keeps a CLI whose check fails in a re-read, with its model list', async () => {
+    const start = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    runtimeAnswers(['claude', 'kiro'], undefined, {
+      models: [model('auto')],
+      default: 'auto',
+      source: 'catalog',
+    });
+    const request = await member();
+    await read(request);
+    const reread = async (at) => {
+      clock.mockReturnValue(at);
+      refreshEvents.length = 0;
+      expect((await read(request)).refreshing).toBe(true);
+      await loadHandler();
+      expect(await fresh(refreshEvents[0])).toEqual({ refreshed: true });
+      await loadHandler();
+      return read(request);
+    };
+
+    // The Kiro check times out in the re-read; Codex is new in the image.
+    runtimeAnswers(['claude', 'codex', checkFailed('kiro')], undefined, {
+      models: [],
+      default: null,
+      source: 'error',
+    });
+    const kept = await reread(start + HOUR);
+
+    expect(kept.available).toEqual(['claude', 'codex', 'kiro']);
+    expect(kept.runtimeClis.find((entry) => entry.cli === 'kiro')).toMatchObject({
+      installed: true,
+      available: true,
+    });
+    expect(kept.models.kiro.map((m) => m.id)).toEqual(['auto']);
+    expect(kept.models.sources.kiro).toBe('cached');
+
+    // Asked again after five minutes; a check that answers "not there" is taken.
+    runtimeAnswers([
+      'claude',
+      'codex',
+      { cli: 'kiro', installed: false, authed: true, available: false },
+    ]);
+    const answered = await reread(start + HOUR + 5 * 60 * 1000);
+    expect(answered.available).toEqual(['claude', 'codex']);
+    expect(answered.models.sources.kiro).toBe('catalog');
   });
 
   it('takes only identifiers from a refresh event', async () => {

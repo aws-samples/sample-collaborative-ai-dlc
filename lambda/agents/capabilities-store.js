@@ -16,16 +16,17 @@
 // What no revision covers changes outside the platform: the model catalogues
 // of Kiro, bedrock-mantle and Bedrock, and a credential revoked at its
 // provider. For those a discovery older than CAPABILITIES_MAX_AGE_MS is read
-// again in the background by the request that finds it, and a discovery with a
-// failed lookup after CAPABILITIES_FAILED_MAX_AGE_MS, so a transient failure is
-// not kept for an hour.
+// again in the background by the request that finds it. An incomplete
+// discovery (a lookup failed, or the runtime could not check whether a CLI is
+// installed) is read again after CAPABILITIES_FAILED_MAX_AGE_MS, so a
+// transient failure is not kept for an hour.
 //
 // A background read does not take away what is stored (index.js
-// storeDiscovery): one with a failed lookup keeps the list the stored
-// discovery had for it, and one the runtime did not answer is not stored. The
-// last known answer is returned meanwhile and the read is tried again after
-// CAPABILITIES_FAILED_MAX_AGE_MS; a discovery that no read replaces is removed
-// when its retention ends.
+// storeDiscovery): an incomplete one keeps what the stored discovery had for
+// the part that failed (the list of the lookup, the entry of the CLI), and one
+// the runtime did not answer is not stored. The last known answer is returned
+// meanwhile and the read is tried again after CAPABILITIES_FAILED_MAX_AGE_MS;
+// a discovery that no read replaces is removed when its retention ends.
 //
 // An input without a known revision makes the discovery unstorable (the key is
 // null) and the caller probes as it did before this store existed.
@@ -128,8 +129,8 @@ export const createCapabilitiesStore = ({
     };
   };
 
-  // `complete` is false for a discovery with a failed lookup; it is read again
-  // sooner. The payload is one string: it is nested model lists that nothing
+  // `complete` is false for a discovery with a failed lookup or CLI check; it
+  // is read again sooner. The payload is one string: it is nested model lists that nothing
   // queries, and a string costs far less to write and read than a map.
   const save = async (key, discovery, { complete }) => {
     const storedAt = now();
