@@ -150,8 +150,10 @@ Explicitly choose one of the CLIs available to you through your effective person
 Shown when the platform offers selectable AI-DLC releases. Pick a release, or keep the default. The intent stays on the chosen version and is never migrated automatically. When the chosen release supports it, an **Autonomous construction** checkbox lets the remaining construction stages run without stopping for approval; the first construction stage, plan approvals, and failures still stop and ask.
 
 When editing a version, choosing a release without autonomy support or selecting
-**Platform default** saves gated construction instead. An existing autonomy choice is
-preserved when switching to another compatible release.
+**Platform default** saves gated construction instead. Switching to another compatible
+release requires a new autonomy grant: a space owner can keep **Autonomous construction**
+selected when saving the version. If a contributor changes the version, construction
+returns to gated mode until an owner enables autonomy again.
 
 ### Scope
 
@@ -187,7 +189,8 @@ The space's [output language](projects.md#agent) is snapshotted onto the draft a
 
 Keep the defaults or choose base branches and checkout directories for the captured repositories.
 Each repository shows its selected branch and directories in a compact summary. Choose **Change**
-to edit them side by side, then **Save** to keep the choices in the wizard and collapse the editor.
+to edit them side by side, then **Save** to persist the choices to the shared draft and collapse
+the editor. Save any repository edits before choosing **Start Intent**.
 
 ### Base branch
 
@@ -201,7 +204,7 @@ Optional — leave blank for a full checkout. For a large repository, enter one 
 for each repository, for example `services/api` and `packages/shared`. Include
 shared code and tooling needed to build and test the selected component.
 
-The selection is saved when you choose **Start Intent**, then reused by retries,
+The saved selection is reused by retries,
 parallel unit workspaces, and restoration after session storage expires. You can
 return between wizard steps before starting. Once started, create a new intent
 to change the selection. Existing API clients can still supply the same option
