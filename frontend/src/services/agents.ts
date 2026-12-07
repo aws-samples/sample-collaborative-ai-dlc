@@ -1,6 +1,6 @@
 import { api } from './api';
 import { queryClient, type FetchMode } from '../lib/queryClient';
-import { afterWrite, refreshAfterWrite } from '../lib/afterWrite';
+import { afterWrite, dropAfterWrite, refreshAfterWrite } from '../lib/afterWrite';
 import { qk } from '../lib/queryKeys';
 import { personalCredentialsQuery, projectCredentialsQuery } from '../lib/settingsQueries';
 import type { StructuredQuestion, StructuredAnswer } from './questions';
@@ -374,9 +374,11 @@ function invalidateAllCredentials(): void {
 
 // Which CLIs a space can run follows the member's effective credential (their
 // own, the space's, the platform's) and the platform agent settings, so a
-// platform or personal write reaches the capabilities of every space.
-function invalidateAllCapabilities(): void {
-  refreshAfterWrite(...spaceViewKeys('agent-capabilities'));
+// platform or personal write reaches the capabilities of every space. The
+// answer from before the write is dropped, not shown while the next read runs:
+// it would still call a CLI unavailable whose key was just saved.
+function dropAllCapabilities(): void {
+  dropAfterWrite(...spaceViewKeys('agent-capabilities'));
 }
 
 // A failed PUT may still have been applied; rereading is always safe.
@@ -384,11 +386,11 @@ const afterSettingsWrite = <T>(write: Promise<T>): Promise<T> =>
   write.finally(() => {
     invalidateSettings();
     invalidateAllCredentials();
-    invalidateAllCapabilities();
+    dropAllCapabilities();
   });
 
 const thenInvalidateSettings = <T>(write: Promise<T>): Promise<T> =>
-  afterWrite(write, qk.agentsSettings()).finally(invalidateAllCapabilities);
+  afterWrite(write, qk.agentsSettings()).finally(dropAllCapabilities);
 
 export const agentsService = {
   // Agent CLI capabilities — which CLIs are installed in the current image.
@@ -439,7 +441,7 @@ export const agentsService = {
     return afterWrite(
       api.put<{ saved: boolean }>('/users/me/agent-credentials', update),
       qk.personalCredentials(),
-    ).finally(invalidateAllCapabilities);
+    ).finally(dropAllCapabilities);
   },
 
   async getProjectCredentials(
@@ -456,8 +458,7 @@ export const agentsService = {
     return afterWrite(
       api.put<{ saved: boolean }>(`/projects/${projectId}/agent-credentials`, update),
       qk.projectCredentials(projectId),
-      qk.projectCapabilities(projectId),
-    );
+    ).finally(() => dropAfterWrite(qk.projectCapabilities(projectId)));
   },
 
   async previewCredentialUpdate(

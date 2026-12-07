@@ -11,6 +11,7 @@ vi.mock('./api', () => ({
   },
 }));
 
+import { QueryObserver } from '@tanstack/react-query';
 import { agentsService } from './agents';
 import { projectCapabilitiesQuery } from '@/hooks/useProjectCapabilities';
 import { queryClient } from '@/lib/queryClient';
@@ -191,7 +192,33 @@ describe('agentsService capability answers after a write', () => {
 
     await write();
 
+    // Nothing is left for a page opened now to show while it asks again.
+    expect(queryClient.getQueryData(qk.projectCapabilities('p1'))).toBeUndefined();
     await expect(read()).resolves.toEqual(after);
+  });
+
+  it('a page showing the answer during a key save goes back to loading and asks again', async () => {
+    let answerNewRead: (value: unknown) => void = () => {};
+    get.mockResolvedValueOnce(before).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answerNewRead = resolve;
+        }),
+    );
+    const page = new QueryObserver(queryClient, projectCapabilitiesQuery('p1'));
+    const leave = page.subscribe(() => {});
+    try {
+      await vi.waitFor(() => expect(page.getCurrentResult().data).toEqual(before));
+
+      await agentsService.updatePersonalCredentials({ kiroApiKey: 'k' });
+
+      expect(page.getCurrentResult()).toMatchObject({ isPending: true, data: undefined });
+      answerNewRead(after);
+      await vi.waitFor(() => expect(page.getCurrentResult().data).toEqual(after));
+      expect(get).toHaveBeenCalledTimes(2);
+    } finally {
+      leave();
+    }
   });
 
   it('a key save in another space leaves the answer in place', async () => {

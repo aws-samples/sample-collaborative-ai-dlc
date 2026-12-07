@@ -124,7 +124,7 @@ vi.mock('@/hooks/useCollaborativeIntentDraft', () => ({
   }),
 }));
 
-import { ApiError } from '@/services/api';
+import { ApiError, api } from '@/services/api';
 import IntentComposePage from './IntentComposePage';
 import { projectCapabilitiesQuery } from '@/hooks/useProjectCapabilities';
 import { queryClient } from '@/lib/queryClient';
@@ -892,6 +892,59 @@ describe('IntentComposePage', () => {
     expect(getProjectCapabilities).toHaveBeenCalledTimes(1);
   });
 
+  // The answer read before a key was saved says the CLI has no credential.
+  // Showing it while the next read runs would ask for the key just saved.
+  it('shows the loader, not the answer from before a key was saved, until the new one arrives', async () => {
+    const kiro = (available: boolean) => ({
+      available: available ? ['kiro'] : [],
+      runtimeClis: [
+        {
+          cli: 'kiro',
+          installed: true,
+          authed: available,
+          available,
+          credentialSource: available ? 'user' : null,
+        },
+      ],
+      credentialSources: { bedrock: null, kiro: available ? 'user' : null },
+    });
+    let answerNewRead: (value: unknown) => void = () => {};
+    getProjectCapabilities
+      .mockReset()
+      .mockResolvedValueOnce(kiro(false))
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            answerNewRead = resolve;
+          }),
+      );
+    // Read on an earlier visit; the key is then saved on the settings page.
+    await queryClient.prefetchQuery(projectCapabilitiesQuery('p1'));
+    const { agentsService: service } =
+      await vi.importActual<typeof import('@/services/agents')>('@/services/agents');
+    const put = vi.spyOn(api, 'put').mockResolvedValue({ saved: true });
+    try {
+      await service.updatePersonalCredentials({ kiroApiKey: 'k' });
+    } finally {
+      put.mockRestore();
+    }
+
+    renderPage();
+
+    expect(await screen.findByTestId('agent-cli-loader')).toBeInTheDocument();
+    expect(screen.queryByTestId('agent-cli-kiro')).not.toBeInTheDocument();
+    expect(screen.queryByText('Add credential')).not.toBeInTheDocument();
+    expect(getProjectCapabilities).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      answerNewRead(kiro(true));
+    });
+
+    expect(await screen.findByTestId('agent-cli-kiro')).toBeEnabled();
+    expect(screen.queryByTestId('agent-cli-loader')).not.toBeInTheDocument();
+    expect(screen.queryByText('Add credential')).not.toBeInTheDocument();
+  });
+
   it('reads the capabilities again while the model lists are being refreshed, and stops once they are', async () => {
     const answer = (refreshing?: boolean) => ({
       available: ['kiro'],
@@ -928,6 +981,39 @@ describe('IntentComposePage', () => {
         await vi.advanceTimersByTimeAsync(9_000);
       });
       expect(getProjectCapabilities).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // A failed re-read keeps the last answer, and with it its `refreshing` flag.
+  it('stops reading the capabilities again when a re-read fails', async () => {
+    getProjectCapabilities
+      .mockReset()
+      .mockResolvedValueOnce({
+        available: ['kiro'],
+        runtimeClis: [
+          { cli: 'kiro', installed: true, authed: true, available: true, credentialSource: 'user' },
+        ],
+        refreshing: true,
+      })
+      .mockRejectedValue(new ApiError(500, 'Internal Server Error'));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      renderPage();
+      expect(await screen.findByTestId('agent-cli-kiro')).toBeInTheDocument();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3_000);
+      });
+      expect(getProjectCapabilities).toHaveBeenCalledTimes(2);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      expect(getProjectCapabilities).toHaveBeenCalledTimes(2);
+      // The last answer stays on screen.
+      expect(screen.getByTestId('agent-cli-kiro')).toBeEnabled();
     } finally {
       vi.useRealTimers();
     }
