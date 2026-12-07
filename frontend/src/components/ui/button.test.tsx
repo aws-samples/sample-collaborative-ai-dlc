@@ -41,7 +41,8 @@ describe('Button', () => {
     expect(button.querySelector('svg')).toBeNull();
   });
 
-  // A disabled primary/destructive reads as a muted surface, not a faded primary;
+  // A disabled primary/destructive reads as a muted surface, not a faded primary,
+  // with an --input edge so it still looks like a button and not a badge;
   // secondary variants keep the plain fade.
   it.each([
     ['default', true],
@@ -58,10 +59,17 @@ describe('Button', () => {
     );
     const button = screen.getByRole('button', { name: 'Submit' });
     if (muted) {
-      expect(button).toHaveClass('disabled:bg-muted', 'disabled:opacity-100');
+      expect(button).toHaveClass(
+        'disabled:bg-muted',
+        'disabled:opacity-100',
+        'disabled:ring-1',
+        'disabled:ring-inset',
+        'disabled:ring-input',
+      );
     } else {
       expect(button).toHaveClass('disabled:opacity-50');
       expect(button).not.toHaveClass('disabled:bg-muted');
+      expect(button).not.toHaveClass('disabled:ring-input');
     }
   });
 
