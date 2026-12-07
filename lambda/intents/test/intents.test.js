@@ -20319,6 +20319,28 @@ describe('native engine', () => {
           decision: 'approve',
         });
       });
+
+      it('keeps the answer to the questions of a platform intent as it was sent, to the last space', async () => {
+        const sub = `u-${randomUUID()}`;
+        const projectId = await seedV2Project(sub);
+        const { id } = JSON.parse((await createIntent(sub, projectId)).body);
+        setStatus(id, { status: 'WAITING', pendingHumanTaskId: 'h1' });
+        // A question gate of a stage agent, in the shape a native gate has.
+        seedGate(id, 'h1', { callbackId: 'cb-h1' });
+        // What the read form of a native answer would change: a choice sent
+        // twice, the space around a text, and what came beside them.
+        const sent = {
+          answers: [{ selectedOptions: [0, 0], freeText: '  with a note \n', comment: 'kept' }],
+          source: 'editor',
+        };
+
+        const res = await answerGate(sub, projectId, id, 'h1', { answer: sent });
+
+        expect(res.statusCode).toBe(200);
+        expect(JSON.parse(res.body).answer).toEqual(sent);
+        expect(procStore.get(keyOf(`EXEC#${id}`, 'HUMAN#h1')).answer).toEqual(sent);
+        expect(JSON.parse(Buffer.from(callbacks()[0].Result).toString())).toEqual({ answer: sent });
+      });
     });
 
     describe('authorization', () => {
