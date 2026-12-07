@@ -41,8 +41,9 @@ export default function NewIntentPage() {
   const { project, loading } = useProjectCache(projectId ?? null);
   // Nothing here shows it: the compose page this form leads to needs the CLI
   // list at once, and a cold backend takes seconds to answer. Starting the
-  // read here lets that wait pass while the form is filled in.
-  useProjectCapabilities(projectId);
+  // read here lets that wait pass while the form is filled in. A viewer cannot
+  // create an intent, so nothing is read (or probed) ahead for one.
+  useProjectCapabilities(readOnly ? null : projectId);
   const [title, setTitle] = useState('');
   const [prompt, setPrompt] = useState('');
   const [source, setSource] = useState<SelectedSource>();

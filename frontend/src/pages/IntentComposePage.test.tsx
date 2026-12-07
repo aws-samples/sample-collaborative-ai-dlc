@@ -1805,6 +1805,73 @@ describe('IntentComposePage', () => {
     }
   });
 
+  // The answer on screen still says why no CLI can be chosen; the error of the
+  // re-read is not an answer to that.
+  it('keeps the credential message when a re-read fails', async () => {
+    getProjectCapabilities
+      .mockReset()
+      .mockResolvedValueOnce({
+        available: [],
+        runtimeClis: [],
+        credentialSources: { bedrock: null, kiro: null },
+        refreshing: true,
+      })
+      .mockRejectedValue(new ApiError(500, 'Internal Server Error'));
+    const credentialMessage =
+      'No agent credential is currently available. Add one before starting this draft.';
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      renderPage();
+      expect(await screen.findByText(credentialMessage)).toBeInTheDocument();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      expect(getProjectCapabilities).toHaveBeenCalledTimes(2);
+      expect(screen.getByText(credentialMessage)).toBeInTheDocument();
+      expect(screen.queryByText('Internal Server Error')).not.toBeInTheDocument();
+      expect(screen.getAllByText('no credential')).toHaveLength(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('holds Start for a selected CLI that a later read reports unavailable', async () => {
+    const answer = (available: boolean, refreshing: boolean) => ({
+      available: available ? ['kiro'] : [],
+      runtimeClis: [
+        { cli: 'kiro', installed: true, authed: available, available, credentialSource: 'user' },
+      ],
+      credentialSources: { kiro: 'user' },
+      refreshing,
+    });
+    getProjectCapabilities
+      .mockReset()
+      .mockResolvedValueOnce(answer(true, true))
+      .mockResolvedValue(answer(false, false));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      renderPage();
+      await user.click(await screen.findByTestId('agent-cli-kiro'));
+      expect(screen.getByTestId('agent-cli-kiro')).toHaveAttribute('aria-pressed', 'true');
+      expect(screen.getByTestId('start-intent')).toBeEnabled();
+
+      // The re-read of the refreshed lists no longer offers the CLI.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3_000);
+      });
+      expect(getProjectCapabilities).toHaveBeenCalledTimes(2);
+
+      expect(screen.getByTestId('agent-cli-kiro')).toHaveAttribute('aria-pressed', 'false');
+      expect(screen.getByTestId('agent-cli-kiro')).toBeDisabled();
+      expect(screen.getByTestId('start-intent')).toBeDisabled();
+      expect(discussions.setAssistAgentCli).toHaveBeenLastCalledWith(null);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('does not read again for an answer without the refresh flag', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {

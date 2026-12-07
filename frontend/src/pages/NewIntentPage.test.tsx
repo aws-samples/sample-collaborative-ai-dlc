@@ -327,6 +327,8 @@ describe('Intent wizard business step', () => {
     expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Attach files' })).toBeDisabled();
     expect(await screen.findByRole('button', { name: /PROJ-1/ })).toBeDisabled();
+    // Nothing is read ahead for someone who cannot create the intent.
+    expect(mocks.getProjectCapabilities).not.toHaveBeenCalled();
   });
   it('starts the capability read of the space as soon as the page opens', async () => {
     renderPage();

@@ -135,12 +135,20 @@ function IntentComposePageContent() {
   const agentCapabilities: AgentCapabilities | null = capabilities.data ?? null;
   // "No answer yet" — a re-read in the background keeps showing the last one.
   const capabilitiesLoading = capabilities.isPending;
-  const capabilitiesError = capabilities.error
-    ? capabilities.error instanceof Error
-      ? capabilities.error.message
-      : 'Failed to load agent CLIs'
-    : null;
-  const [selectedCli, setSelectedCli] = useState<AgentCli | null>(null);
+  // An error is shown only in place of an answer. A re-read that fails keeps
+  // the last answer on screen, and what that answer says still holds.
+  const capabilitiesError =
+    !agentCapabilities && capabilities.error
+      ? capabilities.error instanceof Error
+        ? capabilities.error.message
+        : 'Failed to load agent CLIs'
+      : null;
+  const [chosenCli, setSelectedCli] = useState<AgentCli | null>(null);
+  // The choice counts while the current answer offers that CLI. A later read
+  // (the re-read while `refreshing`, or the one after a save dropped the
+  // answer) can report a CLI unavailable that an earlier one offered, and a
+  // start with it would be refused by the server.
+  const selectedCli = chosenCli && cliAvailableIn(agentCapabilities, chosenCli) ? chosenCli : null;
   const [releaseSelectionFallback, setReleaseSelectionFallback] = useState(
     Boolean(
       (location.state as { releaseSelectionFallback?: boolean } | null)?.releaseSelectionFallback,
