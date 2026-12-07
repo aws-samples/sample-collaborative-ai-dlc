@@ -3116,7 +3116,9 @@ describe('PR per unit delivery', () => {
       }),
     );
   });
-  it('deletes a squash-merged unit branch at the head its pull request delivered', async () => {
+  // The only unit is the walking skeleton, so its branch goes after its gate,
+  // with the delivered head the integration recorded on its unit PR row.
+  it('deletes a squash-merged skeleton branch after its gate, at the head its pull request delivered', async () => {
     configure({ repos: ['owner/repo', 'owner/docs'], statusFor: squashMerged() });
     deps.unitPrProvider.compare.mockImplementation(async ({ repoId }) => ({
       status: repoId === 'owner/repo' ? 'ahead' : 'identical',
@@ -3129,6 +3131,15 @@ describe('PR per unit delivery', () => {
     );
     expect((await start()).ok).toBe(true);
     expect(deps.deleteIntegratedBranches).toHaveBeenCalledOnce();
+    const gate = deps.store.getHumanTask.mock.calls.findIndex(([, humanTaskId]) =>
+      String(humanTaskId).startsWith('eg-skeleton-s1-'),
+    );
+    expect(gate).toBeGreaterThan(-1);
+    expect(deps.deleteIntegratedBranches.mock.invocationCallOrder[0]).toBeGreaterThan(
+      deps.store.getHumanTask.mock.invocationCallOrder[gate],
+    );
+    // The squash-merged row carries the head the pull request delivered.
+    expect(unitPrRows.get('owner/repo')).toMatchObject({ state: 'MERGED', headSha: 'head-7' });
     expect(deps.deleteIntegratedBranches.mock.calls[0][0]).toMatchObject({
       repos: ['owner/repo', 'owner/docs'],
       branch: 'aidlc/i1--s1-unit-auth',
