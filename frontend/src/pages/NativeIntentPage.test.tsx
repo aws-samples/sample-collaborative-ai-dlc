@@ -1022,6 +1022,76 @@ describe('the questions of a native turn, apart from its message', () => {
     });
   });
 
+  // A run describes its choices in its own words. One that only mentions
+  // "other" is a choice like the rest: the row for the member's own words
+  // stays, and a pick of that choice opens no field.
+  const SHARED_TABLE: GateQuestion = {
+    text: 'Where do the limits live?',
+    type: 'single',
+    options: [
+      { label: 'A', description: 'A table of its own' },
+      { label: 'B', description: 'Share the table with the other services' },
+    ],
+  };
+
+  it('keeps "Other (free text)" beside a choice whose description only mentions other things', async () => {
+    get.mockResolvedValue(waitingAt(structuredGate([SHARED_TABLE], AGENT_MESSAGE)));
+
+    renderSection('Work');
+
+    await userEvent.click(await screen.findByRole('radio', { name: /Share the table/ }));
+    expect(choicesOf(questionBlocks()[0])).toEqual(['A', 'B', 'Other (free text)']);
+    // The pick is the answer: no field opens below it for a text that would
+    // be sent as that choice.
+    expect(screen.queryByRole('textbox', { name: /Answer for/ })).not.toBeInTheDocument();
+    const submit = screen.getByRole('button', { name: 'Submit answer' });
+    await waitFor(() => expect(submit).toBeEnabled());
+    await userEvent.click(submit);
+    expect(await sentAnswer()).toEqual({ answer: { answers: [{ selectedOptions: [1] }] } });
+  });
+
+  it('still opens a field under a choice that is labelled as the other answer', async () => {
+    get.mockResolvedValue(
+      waitingAt(
+        structuredGate(
+          [
+            {
+              ...SHARED_TABLE,
+              options: [...SHARED_TABLE.options, { label: 'X. Other (please specify)' }],
+            },
+          ],
+          AGENT_MESSAGE,
+        ),
+      ),
+    );
+
+    renderSection('Work');
+
+    await userEvent.click(await screen.findByText('X. Other (please specify)'));
+    expect(choicesOf(questionBlocks()[0])).toEqual(['A', 'B', 'X. Other (please specify)']);
+    expect(screen.getByRole('textbox', { name: /Answer for/ })).toBeInTheDocument();
+  });
+
+  it('leaves the rule of a platform intent as it was: a description that mentions other things takes the row', async () => {
+    get.mockResolvedValue(
+      platformDetail('WAITING', {
+        gates: [
+          {
+            ...nativeGate(),
+            humanTaskId: 'platform-question',
+            questions: JSON.stringify([SHARED_TABLE]),
+          },
+        ],
+      }),
+    );
+
+    renderSection('Work');
+
+    await userEvent.click(await screen.findByRole('radio', { name: /Share the table/ }));
+    expect(choicesOf(questionBlocks()[0])).toEqual(['A', 'B']);
+    expect(screen.getByRole('textbox', { name: /Answer for/ })).toBeInTheDocument();
+  });
+
   it('lets a viewer read the message, the questions and their choices, and answer nothing', async () => {
     space.role = 'viewer';
     get.mockResolvedValue(waitingAt(structuredGate(THREE_QUESTIONS, AGENT_MESSAGE)));
