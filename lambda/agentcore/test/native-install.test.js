@@ -10,7 +10,6 @@
 // runtime without the storage.
 import { execFileSync } from 'node:child_process';
 import {
-  chmod,
   lstat,
   mkdir,
   mkdtemp,
@@ -1142,18 +1141,17 @@ describe('installMethodology', () => {
   describe('a step in the workspace', () => {
     it('that fails ends the install, with its last lines, and records nothing', async () => {
       const adapter = fixtureAdapter({ repository: publicUrl(), ref: 'v1.0.0' });
-      await chmod(project, 0o555);
-      try {
-        const { result, store } = await run(nativeMeta(), adapter);
-        expect(result).toMatchObject({ ok: false, reason: INSTALL_REASONS.failed });
-        expect(result.detail.split('\n')[0]).toBe('sh install.sh app ended with exit code 1:');
-        expect(result.detail).toMatch(/METHOD_VERSION/);
-        expect(store.recordNativeInstall).not.toHaveBeenCalled();
-        // The package is in the cache all the same: the next run starts there.
-        expect(await cacheEntries()).toEqual([`${commits['v1.0.0']}/fixture`]);
-      } finally {
-        await chmod(project, 0o755);
-      }
+      // The installer's first file is a link to nowhere: cp does not write
+      // through it. A read-only project would not stop root, as whom the
+      // CodeBuild runner runs the suite.
+      await symlink(path.join(project, 'missing', 'file'), path.join(project, 'METHOD_VERSION'));
+      const { result, store } = await run(nativeMeta(), adapter);
+      expect(result).toMatchObject({ ok: false, reason: INSTALL_REASONS.failed });
+      expect(result.detail.split('\n')[0]).toBe('sh install.sh app ended with exit code 1:');
+      expect(result.detail).toMatch(/METHOD_VERSION/);
+      expect(store.recordNativeInstall).not.toHaveBeenCalled();
+      // The package is in the cache all the same: the next run starts there.
+      expect(await cacheEntries()).toEqual([`${commits['v1.0.0']}/fixture`]);
     });
 
     it.each([
