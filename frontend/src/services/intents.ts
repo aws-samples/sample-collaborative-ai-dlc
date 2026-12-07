@@ -881,6 +881,8 @@ export interface IntentUnit {
   blockedOn: string | null;
   integrationOwner?: boolean;
   blockedReason?: string | null;
+  // Repositories the engine deleted the unit branch from once it was integrated.
+  branchDeletedFrom?: string[];
   updatedAt: string | null;
 }
 

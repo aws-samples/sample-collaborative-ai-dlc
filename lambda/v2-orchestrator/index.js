@@ -121,7 +121,11 @@ import {
 import { runQuorumEdit } from './quorum-edit.js';
 import { openIntentPrs } from '../shared/intent-pr.js';
 import { publishFinalDelivery } from '../shared/final-delivery.js';
-import { cleanupSummary, deleteUnusedIntentBranches } from '../shared/intent-branch-cleanup.js';
+import {
+  cleanupSummary,
+  deleteIntegratedUnitBranches,
+  deleteUnusedIntentBranches,
+} from '../shared/intent-branch-cleanup.js';
 import { createIntentMethodologyLoader } from '../shared/intent-methodology.js';
 import {
   bindGateCallback,
@@ -339,6 +343,8 @@ const defaultDeps = () => ({
   loadPlan: (args) => loadExecutionPlan({ ddb, tableName: BLOCKS_TABLE(), ...args }),
   deleteUnusedBranches: (meta, { until } = {}) =>
     deleteUnusedIntentBranches({ meta, operation: defaultSourceControlOperation, logger, until }),
+  deleteIntegratedBranches: (args) =>
+    deleteIntegratedUnitBranches({ ...args, operation: defaultSourceControlOperation, logger }),
   invokeRuntime: defaultInvokeRuntime,
   // The flag of native execution, read before every turn of a native intent.
   // A read that fails counts as disabled, and says why in the log.
@@ -577,6 +583,7 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
     applicationUrl,
     prTitleTrackerKey = false,
     deleteUnusedBranches = null,
+    deleteIntegratedBranches = null,
   } = deps;
   const { intentId, executionId } = event;
   logger.resetKeys();
@@ -676,6 +683,8 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
     // steps (section.js waitForIntegrationTurn).
     // unusedBranchCleanup: the run ends with a branch-cleanup step; older
     // histories have none and replay without it.
+    // integratedUnitBranchCleanup: a lane deletes its unit branch once the unit
+    // is integrated (section.js cleanUpUnitBranch); older histories don't.
     // laneFailurePolicy 'ask': a failed lane stage asks at once whether to retry
     // it; older histories have none and keep halting (section.js runLaneBody).
     return loaded
@@ -686,6 +695,9 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
           autonomousLoopBackVersion: 1,
           deliveryPolicyVersion: 1,
           ...(typeof deleteUnusedBranches === 'function' ? { unusedBranchCleanup: true } : {}),
+          ...(typeof deleteIntegratedBranches === 'function'
+            ? { integratedUnitBranchCleanup: true }
+            : {}),
           laneFailurePolicy: 'ask',
         }
       : null;
@@ -1656,6 +1668,20 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
       deriveEnrichment,
       prStrategy: meta.prStrategy ?? 'intent-pr',
       unitPrProvider,
+      deleteUnitBranch:
+        meta.integratedUnitBranchCleanup && typeof deleteIntegratedBranches === 'function'
+          ? ({ branch, expectedHeads }) =>
+              deleteIntegratedBranches({
+                projectId,
+                executionId,
+                repos: meta.repos ?? [],
+                gitProvider,
+                repoProviders: meta.repoProviders ?? null,
+                branch,
+                intentBranch: meta.branch,
+                expectedHeads,
+              })
+          : null,
       applicationUrl,
       stageInstanceIdFor: (stageId, slug, sectionIndex = null) =>
         planStageInstanceId(namespace, stageId, slug, sectionIndex),
