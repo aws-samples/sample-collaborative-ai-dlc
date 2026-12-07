@@ -281,6 +281,7 @@ interface ReferenceInputsProps {
   // The way a `provider` row is connected (`authTypeOf`); null until it is known.
   authType: SourceControlAuthType | null;
   onGithubPickerOpen: () => void;
+  beforeConnect: () => void;
   // The state of the connection the space holds for the row, while the row is
   // what is saved.
   connectionState: ReactNode;
@@ -296,6 +297,7 @@ function ReferenceInputs({
   disabled,
   authType,
   onGithubPickerOpen,
+  beforeConnect,
   connectionState,
 }: ReferenceInputsProps) {
   const [picking, setPicking] = useState(false);
@@ -464,6 +466,7 @@ function ReferenceInputs({
                     value={draft.repository}
                     onChange={(repo) => onChange({ ...draft, repository: repo.fullName })}
                     repoSource={repoSource}
+                    beforeConnect={beforeConnect}
                   />
                 </div>
               ) : (
@@ -585,6 +588,8 @@ export function AidlcSourceCard({
   const [saving, setSaving] = useState(false);
   const [result, setResult] = useState<SaveResult>(null);
   const [error, setError] = useState<string | null>(null);
+  const beforeConnect = () =>
+    sessionStorage.setItem('oauth_return_to', `/space/${project.id}/settings?tab=general`);
 
   const providers = useMemo(
     () => sourceControlConnections(project.repos, project.gitProvider),
@@ -751,6 +756,7 @@ export function AidlcSourceCard({
             disabled={saving}
             authType={authTypeOf(form.source, githubAuthType)}
             onGithubPickerOpen={loadGithubAuthType}
+            beforeConnect={beforeConnect}
             connectionState={connectionStateOf(form.source)}
           />
           {providers.length === 0 && (
@@ -779,6 +785,7 @@ export function AidlcSourceCard({
                       disabled={saving}
                       authType={authTypeOf(plugin, githubAuthType)}
                       onGithubPickerOpen={loadGithubAuthType}
+                      beforeConnect={beforeConnect}
                       connectionState={connectionStateOf(plugin)}
                     />
                     <Button

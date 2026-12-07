@@ -2,11 +2,13 @@ import { useState } from 'react';
 import { Check } from 'lucide-react';
 import {
   getGitProviderService,
+  gitProviderTerminology,
   trackerIdForGitProvider,
   type OAuthGitProvider,
 } from '../services/gitProvider';
 import { ApiError } from '../services/api';
 import { useTrackerProviders } from '@/hooks/useTrackerProviders';
+import { Button } from './ui/button';
 
 // Only providers with a personal OAuth connection. CodeCommit uses the one
 // platform connection set by an admin, so it can never reach here.
@@ -17,44 +19,9 @@ export interface GitConnectButtonProps {
   reauthorizationRequired?: boolean;
   missingScopes?: string[];
   onDisconnect: () => void;
+  allowReconnect?: boolean;
+  beforeConnect?: () => void;
 }
-
-// Button styling + label per provider. The git→tracker association lives in
-// the gitProvider service (trackerIdForGitProvider) — not duplicated here.
-const PROVIDER_META = {
-  github: {
-    label: 'GitHub',
-    connectClass:
-      'px-4 py-2 bg-gray-900 text-white rounded hover:bg-gray-800 disabled:opacity-50 self-start',
-    disabledClass:
-      'px-4 py-2 bg-gray-900 text-white rounded opacity-50 cursor-not-allowed self-start',
-    connectedClass: 'text-green-600 text-sm',
-  },
-  gitlab: {
-    label: 'GitLab',
-    connectClass:
-      'px-4 py-2 bg-[#fc6d26] text-white rounded hover:bg-[#e24329] disabled:opacity-50 self-start',
-    disabledClass:
-      'px-4 py-2 bg-[#fc6d26] text-white rounded opacity-50 cursor-not-allowed self-start',
-    connectedClass: 'text-green-600 text-sm',
-  },
-  bitbucket: {
-    label: 'Bitbucket',
-    connectClass:
-      'px-4 py-2 bg-[#0052CC] text-white rounded hover:bg-[#0747A6] disabled:opacity-50 self-start',
-    disabledClass:
-      'px-4 py-2 bg-[#0052CC] text-white rounded opacity-50 cursor-not-allowed self-start',
-    connectedClass: 'text-green-600 text-sm',
-  },
-  'azure-devops': {
-    label: 'Azure Repos',
-    connectClass:
-      'px-4 py-2 bg-[#0078d4] text-white rounded hover:bg-[#106ebe] disabled:opacity-50 self-start',
-    disabledClass:
-      'px-4 py-2 bg-[#0078d4] text-white rounded opacity-50 cursor-not-allowed self-start',
-    connectedClass: 'text-green-600 text-sm',
-  },
-};
 
 export function GitConnectButton({
   provider,
@@ -63,10 +30,12 @@ export function GitConnectButton({
   reauthorizationRequired = false,
   missingScopes = [],
   onDisconnect,
+  allowReconnect = false,
+  beforeConnect,
 }: GitConnectButtonProps) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const meta = PROVIDER_META[provider];
+  const { label } = gitProviderTerminology(provider);
   const service = getGitProviderService(provider, instance);
 
   // Operator-side OAuth-app config — disable the Connect button when the
@@ -90,12 +59,19 @@ export function GitConnectButton({
     setError(null);
     try {
       const { url } = await service.getAuthUrl();
+      try {
+        beforeConnect?.();
+      } catch (saveError) {
+        setLoading(false);
+        setError(saveError instanceof Error ? saveError.message : 'Could not save your choices.');
+        return;
+      }
       window.location.href = url;
     } catch (err) {
       setLoading(false);
       const serverMsg =
         err instanceof ApiError && typeof err.body?.error === 'string' ? err.body.error : null;
-      setError(serverMsg ?? `Could not start ${meta.label} connection. Please try again.`);
+      setError(serverMsg ?? `Could not start ${label} connection. Please try again.`);
     }
   };
 
@@ -109,11 +85,11 @@ export function GitConnectButton({
     }
   };
 
-  if (connected) {
+  if (connected && !allowReconnect) {
     return (
       <div className="flex items-center gap-3">
-        <span className={`inline-flex items-center gap-1 ${meta.connectedClass}`}>
-          <Check className="w-4 h-4" /> {meta.label} Connected
+        <span className="inline-flex items-center gap-1 text-agent-success-fg text-sm">
+          <Check className="w-4 h-4" /> {label} Connected
         </span>
         <button
           type="button"
@@ -130,15 +106,18 @@ export function GitConnectButton({
   if (configured === false) {
     return (
       <div className="flex flex-col gap-2">
-        <button
+        <Button
+          type="button"
           disabled
-          title={`${meta.label} OAuth credentials are not configured for this deployment.`}
-          className={meta.disabledClass}
+          variant="outline"
+          size="sm"
+          title={`${label} OAuth credentials are not configured for this deployment.`}
+          className="self-start"
         >
-          Connect {meta.label}
-        </button>
+          Connect {label}
+        </Button>
         <p className="text-xs text-gray-600 max-w-md">
-          {meta.label} isn't configured for this deployment. Ask an administrator to add OAuth
+          {label} isn't configured for this deployment. Ask an administrator to add OAuth
           credentials in <strong>Platform Admin → Source Control</strong>.
         </p>
       </div>
@@ -147,23 +126,35 @@ export function GitConnectButton({
 
   return (
     <div className="flex flex-col gap-2">
-      <button
-        onClick={handleConnect}
-        disabled={loading || configured === null}
-        className={meta.connectClass}
-      >
-        {loading
-          ? reauthorizationRequired
-            ? 'Reauthorizing...'
-            : 'Connecting...'
-          : reauthorizationRequired
-            ? `Reauthorize ${meta.label}`
-            : `Connect ${meta.label}`}
-      </button>
+      <div className="flex flex-wrap items-center gap-3">
+        {connected && (
+          <span className="inline-flex items-center gap-1.5 text-sm text-agent-success-fg">
+            <Check className="h-4 w-4" aria-hidden="true" /> {label} connected
+          </span>
+        )}
+        <Button
+          type="button"
+          onClick={handleConnect}
+          disabled={loading || configured === null}
+          variant="outline"
+          size="sm"
+        >
+          {loading
+            ? reauthorizationRequired
+              ? 'Reauthorizing...'
+              : 'Connecting...'
+            : reauthorizationRequired
+              ? `Reauthorize ${label}`
+              : connected
+                ? `Reconnect ${label}`
+                : `Connect ${label}`}
+        </Button>
+      </div>
       {reauthorizationRequired && (
         <p className="text-xs text-amber-700 dark:text-amber-400 max-w-md">
-          Reauthorization is required to grant
-          {missingScopes.length > 0 ? ` ${missingScopes.join(', ')}` : ' the required'} permission.
+          {missingScopes.length > 0
+            ? `Reauthorization is required to grant ${missingScopes.join(', ')} permission.`
+            : 'Reauthorize your account to restore access.'}
         </p>
       )}
       {error && (

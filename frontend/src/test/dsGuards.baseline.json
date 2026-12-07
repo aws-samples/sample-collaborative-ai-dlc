@@ -150,7 +150,6 @@
     "pages/composer/ScopeBuilder.tsx": 1
   },
   "indigo-palette": {
-    "components/CreateProjectModal.tsx": 16,
     "components/OAuthCallbackShell.tsx": 3,
     "components/ProtectedRoute.tsx": 1,
     "components/ReviewEditor.tsx": 5,

@@ -1374,9 +1374,34 @@ describe('bitbucket provider — workspace listing + tree + ancestor + validatio
     expect(fetchImpl.calls.some((c) => /\/repositories\?role=member/.test(c.url))).toBe(false);
   });
 
-  it('listRepos surfaces a clear error when the token cannot enumerate workspaces (410)', async () => {
-    const fetchImpl = makeFetch([['/user/workspaces', { status: 410, json: {} }]]);
-    await expect(bb.listRepos({ token: 't', fetchImpl })).rejects.toThrow(ProviderError);
+  it.each([401, 403, 410])(
+    'listRepos preserves the upstream %s error without inferring a repository-scoped token',
+    async (status) => {
+      const fetchImpl = makeFetch([
+        ['/user/workspaces', { status, json: { error: { message: 'Upstream diagnostic' } } }],
+      ]);
+      const error = await bb.listRepos({ token: 't', fetchImpl }).catch((e) => e);
+      expect(error).toBeInstanceOf(ProviderError);
+      expect(error.status).toBe(status);
+      expect(error.message).not.toMatch(/repository-scoped|account-scoped/i);
+      expect(error.extra.providerMessage).toBe('Upstream diagnostic');
+      expect(error.extra.reconnect).toBe(status === 410 ? undefined : true);
+      expect(error.message).toContain(
+        status === 403 ? 'Account: Read' : status === 401 ? 'Reconnect Bitbucket' : 'unavailable',
+      );
+      expect(fetchImpl.calls).toHaveLength(1);
+    },
+  );
+
+  it('preserves a missing platform configuration error during Bitbucket refresh', async () => {
+    const fetchImpl = makeFetch([['/user/workspaces', { status: 401, json: {} }]]);
+    const error = Object.assign(new Error('Bitbucket OAuth is not configured'), {
+      statusCode: 503,
+      errorCode: 'OAUTH_NOT_CONFIGURED',
+    });
+    await expect(
+      bb.listRepos({ token: 'old-token', fetchImpl, onRefresh: vi.fn().mockRejectedValue(error) }),
+    ).rejects.toBe(error);
   });
 
   it('getTree walks subdirectories (max_depth) and paginates', async () => {

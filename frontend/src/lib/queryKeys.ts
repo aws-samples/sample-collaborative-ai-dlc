@@ -5,6 +5,9 @@ type Part = string | number | boolean | null;
 const norm = (value: Part | undefined): Part =>
   value === undefined || value === '' ? null : value;
 
+const gitRepositoriesKey = (provider: string, instance?: string, source = 'oauth') =>
+  ['git-repositories', provider, provider === 'gitlab' ? norm(instance) : null, source] as const;
+
 export interface CompiledRequest {
   version?: number | null;
   releaseId?: string | null;
@@ -19,6 +22,11 @@ export interface CompiledRequest {
 // way the service does (workflowsService.compiled, trackersService.listIssues),
 // so two different requests can never share an entry.
 export const qk = {
+  gitRepositories: gitRepositoriesKey,
+  gitRepositoryList: (provider: string, instance?: string, source = 'oauth') =>
+    [...gitRepositoriesKey(provider, instance, source), 'list'] as const,
+  gitRepositorySearch: (provider: string, instance: string | undefined, term: string) =>
+    [...gitRepositoriesKey(provider, instance), 'search', term.trim()] as const,
   projects: () => ['projects'] as const,
   agentsSettings: () => ['agents', 'settings'] as const,
   projectIntents: (projectId: string) => ['project', projectId, 'intents'] as const,

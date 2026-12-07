@@ -99,6 +99,7 @@ const bbFetch = async (ctx, url, options = {}) => {
       const newToken = await refreshFor(ctx, sentToken);
       return doFetch(url, withAuth(newToken));
     } catch (e) {
+      if (e.errorCode === 'OAUTH_NOT_CONFIGURED') throw e;
       logger.error('bbFetch token refresh failed, returning original 401', e, { url });
       return res;
     }
@@ -300,21 +301,27 @@ const listWorkspaceRepos = async (ctx, workspaceSlug) => {
 };
 
 // Cross-workspace repository listing. First get user's workspaces, then list repos per workspace.
-// Handle 401/403/410 with clear error for repo-scoped tokens that can't enumerate workspaces.
+// A failed workspace request does not identify the token type. Personal OAuth
+// can fail here too (revoked grant, missing consumer permission, upstream change).
 const listRepos = async (ctx) => {
   // First, get user workspaces
   const workspacesRes = await bbFetch(ctx, `${API_BASE}/user/workspaces?pagelen=100`);
   if (!workspacesRes.ok) {
-    if ([401, 403, 410].includes(workspacesRes.status)) {
-      throw new ProviderError(
-        workspacesRes.status,
-        'Repository-scoped tokens cannot enumerate workspaces. Please use an account-scoped token to list repositories across workspaces.',
-      );
-    }
     const data = await workspacesRes.json().catch(() => ({}));
+    const recovery = {
+      401: 'Bitbucket rejected the saved authorization. Reconnect Bitbucket to list repositories.',
+      403: 'Bitbucket denied access to workspaces. Reconnect Bitbucket. If this continues, ask an administrator to check the Account: Read permission on the Bitbucket OAuth consumer.',
+      410: 'The Bitbucket workspace listing endpoint is unavailable. Reconnecting will not resolve an unavailable endpoint.',
+    };
     throw new ProviderError(
       workspacesRes.status,
-      data.error?.message || 'Failed to fetch workspaces',
+      recovery[workspacesRes.status] ||
+        data.error?.message ||
+        'Failed to fetch Bitbucket workspaces',
+      {
+        ...(typeof data.error?.message === 'string' && { providerMessage: data.error.message }),
+        ...([401, 403].includes(workspacesRes.status) && { reconnect: true }),
+      },
     );
   }
 

@@ -30,13 +30,15 @@ const getOAuthCredentials = async (secretsClient, secretName, providerLabel) => 
   class OAuthNotConfiguredError extends Error {
     constructor() {
       super(
-        `${providerLabel} OAuth is not configured on this environment. See README §4 for setup instructions.`,
+        `${providerLabel} OAuth is not configured on this environment. Ask a platform administrator to configure it in Platform Admin → Source Control.`,
       );
       this.name = 'OAuthNotConfiguredError';
       this.statusCode = 503;
       this.errorCode = 'OAUTH_NOT_CONFIGURED';
     }
   }
+
+  if (!secretName) throw new OAuthNotConfiguredError();
 
   let result;
   try {

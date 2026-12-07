@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { render, screen, within } from '@/test/query';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router';
 
 const fixtures = vi.hoisted(() => ({
   projects: [] as unknown[],
@@ -35,32 +35,7 @@ vi.mock('@/hooks/useProjectsCache', () => ({
     p.project.lastActivityAt ?? null,
 }));
 vi.mock('@/App', () => ({ preloadRoute: fixtures.preloadRoute }));
-// A stand-in that keeps its own wizard state, so the test can tell a re-render
-// (state kept) from a remount (state lost).
-vi.mock('@/components/CreateProjectModal', async () => {
-  const React = await import('react');
-  return {
-    CreateProjectModal: ({ onClose }: { onClose: () => void }) => {
-      const [step, setStep] = React.useState(1);
-      return (
-        <div role="dialog" aria-label="Create space">
-          <span data-testid="create-space-step">Step {step}</span>
-          <input aria-label="Space name" />
-          <button type="button" onClick={() => setStep((s) => s + 1)}>
-            Next
-          </button>
-          <button type="button" onClick={onClose}>
-            Cancel
-          </button>
-        </div>
-      );
-    },
-  };
-});
-
-import { useState, type ReactNode } from 'react';
 import Spaces from './Spaces';
-import { CreateProjectModal } from '@/components/CreateProjectModal';
 import { CreateSpaceContext } from '@/components/layout/createSpaceDialog';
 import { queryClient } from '@/lib/queryClient';
 import { setProjectSort } from '@/hooks/useProjectSort';
@@ -119,13 +94,12 @@ function CurrentLocation() {
   return <span data-testid="current-location">{pathname + search}</span>;
 }
 
-// Stands in for AppShell, which owns the Create space dialog above the routes.
-function Shell({ children }: { children: ReactNode }) {
-  const [creating, setCreating] = useState(false);
+// Shell navigation is exercised fully in AppShell.test.tsx.
+function Shell({ children }: { children: React.ReactNode }) {
+  const navigate = useNavigate();
   return (
-    <CreateSpaceContext.Provider value={() => setCreating(true)}>
+    <CreateSpaceContext.Provider value={() => navigate('/spaces/new')}>
       {children}
-      {creating && <CreateProjectModal onClose={() => setCreating(false)} onCreated={() => {}} />}
     </CreateSpaceContext.Provider>
   );
 }
@@ -135,6 +109,7 @@ const spacesTree = (entries: string[]) => (
     <Shell>
       <CurrentLocation />
       <Routes>
+        <Route path="/spaces/new" element={<h1>New space</h1>} />
         <Route path="/spaces" element={<Spaces />} />
         <Route path="/dashboard" element={<Spaces />} />
       </Routes>
@@ -214,7 +189,7 @@ describe('Spaces — states', () => {
     expect(screen.queryByRole('link', { name: 'Intent q1' })).not.toBeInTheDocument();
   });
 
-  it('leaves a reopenCreateSpace link to the shell, which owns the Create space dialog', () => {
+  it('leaves a reopenCreateSpace link to the shell, which opens the creation page', () => {
     fixtures.projects = [space('retail', 'Retail', [])];
     renderSpaces(['/dashboard?reopenCreateSpace=1&gitProvider=github']);
     expect(screen.getByRole('heading', { level: 1, name: 'Spaces' })).toBeInTheDocument();
@@ -277,27 +252,17 @@ describe('Work status', () => {
   });
 });
 
-describe('Create space dialog', () => {
+describe('Create space navigation', () => {
   it.each(['New space', 'Create your first space'])(
-    'opens the shell\'s dialog from "%s", which keeps its step and values across a re-render',
+    'opens the creation page from "%s"',
     async (button) => {
       const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
       fixtures.projects = button === 'New space' ? [space('retail', 'Retail', [])] : [];
-      const { rerender } = renderSpaces();
+      renderSpaces();
       await user.click(screen.getByRole('button', { name: button }));
-      const dialog = screen.getByRole('dialog', { name: 'Create space' });
-      await user.click(within(dialog).getByRole('button', { name: 'Next' }));
-      await user.click(within(dialog).getByRole('button', { name: 'Next' }));
-      await user.type(within(dialog).getByRole('textbox', { name: 'Space name' }), 'Payments');
-
-      rerender(spacesTree(['/dashboard']));
-      const same = screen.getByRole('dialog', { name: 'Create space' });
-      expect(same).toBe(dialog);
-      expect(within(same).getByTestId('create-space-step')).toHaveTextContent('Step 3');
-      expect(within(same).getByRole('textbox', { name: 'Space name' })).toHaveValue('Payments');
-
-      await user.click(within(same).getByRole('button', { name: 'Cancel' }));
-      expect(screen.queryByRole('dialog', { name: 'Create space' })).not.toBeInTheDocument();
+      expect(screen.getByTestId('current-location')).toHaveTextContent('/spaces/new');
+      expect(screen.getByRole('heading', { name: 'New space' })).toBeInTheDocument();
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     },
   );
 });

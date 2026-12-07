@@ -228,6 +228,8 @@ export type TrackerMigrationStatus = TrackerMigrationResult;
 
 export interface CreateProjectInput {
   name: string;
+  // Omitted uses the platform default; explicit selections must be published.
+  environmentId?: string;
   // Optional; what the space is for, also shown in Browse spaces.
   description?: string;
   gitProvider: GitProvider;
