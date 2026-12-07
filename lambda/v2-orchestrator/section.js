@@ -1021,23 +1021,28 @@ export const runParallelSection = async (segment, toolkit) => {
   const cleanUpUnitBranch = async (laneCtx, slug, unitBranch, rTag, expectedHeads = {}) => {
     if (typeof deleteUnitBranch !== 'function') return;
     const deletedFrom = await laneCtx.step(`unit-branch-cleanup-${sk}-${slug}${rTag}`, async () => {
+      let repos = [];
       try {
         const results = await deleteUnitBranch({ branch: unitBranch, expectedHeads });
-        const repos = results.filter((r) => r.deleted.length).map((r) => r.repoId);
-        if (repos.length)
-          await store.updateUnitState({
-            executionId,
-            sectionIndex: segment.index,
-            slug,
-            state: 'MERGED',
-            fromStates: ['MERGED'],
-            fields: { branchDeletedFrom: repos },
-          });
-        return repos;
+        repos = results.filter((r) => r.deleted.length).map((r) => r.repoId);
       } catch (error) {
         ctx.logger?.error?.('unit branch cleanup failed', { slug, error: error?.message });
-        return [];
       }
+      // Written on every cleanup, even when nothing was deleted: a revision
+      // re-creates the branch, so an earlier round's list would be stale.
+      try {
+        await store.updateUnitState({
+          executionId,
+          sectionIndex: segment.index,
+          slug,
+          state: 'MERGED',
+          fromStates: ['MERGED'],
+          fields: { branchDeletedFrom: repos },
+        });
+      } catch (error) {
+        ctx.logger?.error?.('unit branch cleanup record failed', { slug, error: error?.message });
+      }
+      return repos;
     });
     if (deletedFrom.length)
       await emitEvent(

@@ -2366,7 +2366,7 @@ describe('WP5 — parallel sections: lanes, skeleton, ladder, halt-and-ask', () 
     );
   });
 
-  it('notes nothing when every unit branch was kept', async () => {
+  it('clears the deleted list and notes nothing when every unit branch was kept', async () => {
     deps.deleteIntegratedBranches = vi.fn(async ({ branch }) => [
       {
         repoId: 'owner/repo',
@@ -2376,7 +2376,17 @@ describe('WP5 — parallel sections: lanes, skeleton, ladder, halt-and-ask', () 
     ]);
     expect((await start()).ok).toBe(true);
     expect(deps.deleteIntegratedBranches).toHaveBeenCalledTimes(2);
-    expect(unitStates.some((row) => row.fields?.branchDeletedFrom)).toBe(false);
+    // A revision whose cleanup keeps its re-created branch must not leave an
+    // earlier round's list hiding the branch link.
+    expect(unitStates.filter((row) => row.fields?.branchDeletedFrom?.length)).toEqual([]);
+    expect(unitStates).toContainEqual({
+      executionId: 'i1',
+      sectionIndex: 1,
+      slug: 'auth',
+      state: 'MERGED',
+      fromStates: ['MERGED'],
+      fields: { branchDeletedFrom: [] },
+    });
     expect(deps.store.appendEvent.mock.calls.map(([e]) => e.type)).not.toContain(
       'v2.unit.branch_deleted',
     );
