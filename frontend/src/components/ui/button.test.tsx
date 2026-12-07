@@ -73,7 +73,7 @@ describe('Button', () => {
     }
   });
 
-  it('keeps the muted disabled surface when a caller overrides the colour', () => {
+  it('keeps the muted disabled surface and edge when a caller overrides the colour', () => {
     render(
       <Button disabled className="bg-agent-success text-white">
         Submit answer
@@ -82,6 +82,8 @@ describe('Button', () => {
     expect(screen.getByRole('button', { name: 'Submit answer' })).toHaveClass(
       'bg-agent-success',
       'disabled:bg-muted',
+      'disabled:ring-inset',
+      'disabled:ring-input',
     );
   });
 
