@@ -974,4 +974,15 @@ describe('AppShell keyboard access', () => {
     expect(activityHandle).toHaveAttribute('aria-valuemax', '540');
     expect(activityHandle.className).toMatch(/focus-visible:ring-2/);
   });
+
+  // jsdom does no layout, so this pins the class that keeps absolutely
+  // positioned page content (sr-only option inputs) inside the page scroller
+  // instead of overflowing the shell grid, which scrollIntoView then scrolls.
+  it('makes the page scroller the containing block of page content', async () => {
+    renderAtRoute('/space/p1/intent/i1');
+    await screen.findByTestId('intent-activity-panel');
+
+    const scroller = screen.getByRole('main').querySelector('[data-slot="page-scroller"]');
+    expect(scroller).toHaveClass('relative');
+  });
 });
