@@ -14,6 +14,11 @@ const get = vi.mocked(projectsService.get);
 const member = { userRole: 'member', permissions: { read: true, write: true, manage: false } };
 const viewer = { userRole: 'viewer', permissions: { read: true, write: false, manage: false } };
 
+function setVisibility(state: DocumentVisibilityState) {
+  Object.defineProperty(document, 'visibilityState', { value: state, configurable: true });
+  document.dispatchEvent(new Event('visibilitychange'));
+}
+
 function Controls({ save = async () => {} }: { save?: () => Promise<void> }) {
   const { readOnly, canManage, denyWrites } = useSpacePermissions();
   const { flushLatest } = useAutoSave(() => ({ content: 'draft' }), save, [], {
@@ -38,7 +43,10 @@ describe('current space permissions', () => {
     get.mockReset();
   });
 
-  afterEach(() => vi.useRealTimers());
+  afterEach(() => {
+    Reflect.deleteProperty(document, 'visibilityState');
+    vi.useRealTimers();
+  });
 
   it('backs off initial failures, retries immediately online, and cancels retries on unmount', async () => {
     vi.useFakeTimers();
@@ -80,6 +88,45 @@ describe('current space permissions', () => {
     expect(get).toHaveBeenCalledTimes(1);
     expect(screen.getByText('Change content')).toBeDisabled();
     unmount();
+  });
+
+  it('stops polling while the tab is hidden and reads the access again on return', async () => {
+    vi.useFakeTimers();
+    get.mockResolvedValue(member as Awaited<ReturnType<typeof projectsService.get>>);
+    render(
+      <SpacePermissionsProvider projectId="s">
+        <Controls />
+      </SpacePermissionsProvider>,
+    );
+    await act(async () => await vi.advanceTimersByTimeAsync(0));
+    expect(get).toHaveBeenCalledTimes(1);
+
+    await act(async () => setVisibility('hidden'));
+    await act(async () => await vi.advanceTimersByTimeAsync(60_000));
+    expect(get).toHaveBeenCalledTimes(1);
+
+    await act(async () => setVisibility('visible'));
+    expect(get).toHaveBeenCalledTimes(2);
+    await act(async () => await vi.advanceTimersByTimeAsync(15_000));
+    expect(get).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not resume polling when a read started before hiding the tab settles while hidden', async () => {
+    vi.useFakeTimers();
+    let resolve!: (value: Awaited<ReturnType<typeof projectsService.get>>) => void;
+    get.mockReturnValueOnce(new Promise((done) => (resolve = done)));
+    get.mockResolvedValue(member as Awaited<ReturnType<typeof projectsService.get>>);
+    render(
+      <SpacePermissionsProvider projectId="s">
+        <Controls />
+      </SpacePermissionsProvider>,
+    );
+    expect(get).toHaveBeenCalledTimes(1);
+
+    await act(async () => setVisibility('hidden'));
+    await act(async () => resolve(member as Awaited<ReturnType<typeof projectsService.get>>));
+    await act(async () => await vi.advanceTimersByTimeAsync(60_000));
+    expect(get).toHaveBeenCalledTimes(1);
   });
 
   it('keeps content readable and prevents explicit or retirement saves for a Viewer', async () => {
