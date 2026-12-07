@@ -1096,3 +1096,321 @@ describe('what an adapter can and cannot do', () => {
     expect((await readdir(root)).filter((name) => name.startsWith('aidlc-turn-'))).toEqual([]);
   });
 });
+
+// An adapter says what a turn waits for (`wait`). The host knows no question
+// of a methodology, and holds the questions to what a gate can hold: a list of
+// `text`, `type` and `options`, within the bounds of shared/native-gate.js.
+// What the adapter says was said beside them (`wait.message`) goes with them,
+// held to the bounds of a message, and never without them.
+describe('what a turn waits for, as an adapter found it', () => {
+  const MESSAGE = 'Two things to decide.';
+  const waitingFor = (wait) => ({
+    adapter: () => async () => ({
+      result: 'waiting',
+      message: MESSAGE,
+      ...(wait === undefined ? {} : { wait }),
+    }),
+  });
+  const questions = [
+    {
+      text: 'Which plan should I run?',
+      type: 'single',
+      options: [{ label: 'Express', description: 'Four stages' }, { label: 'Full' }],
+    },
+    {
+      text: 'Which checks apply?',
+      type: 'multi',
+      options: [{ label: 'Lint' }, { label: 'Tests' }],
+    },
+    { text: 'Any deadline?', type: 'single', options: [] },
+  ];
+  // What the runtime writes to its log while `operation` runs.
+  const logged = async (operation) => {
+    const lines = [];
+    const keep = (chunk) => {
+      lines.push(String(chunk));
+      return true;
+    };
+    const streams = [
+      vi.spyOn(process.stdout, 'write').mockImplementation(keep),
+      vi.spyOn(process.stderr, 'write').mockImplementation(keep),
+    ];
+    try {
+      return { answer: await operation(), log: lines.join('') };
+    } finally {
+      for (const stream of streams) stream.mockRestore();
+    }
+  };
+  const LEFT_OUT = 'the questions of a native turn do not fit a gate and are left out';
+
+  it('passes on the questions of a wait that a gate can hold, as the adapter gave them', async () => {
+    const wait = { kind: 'question', subject: 'requirements-analysis', questions };
+    const { answer, log } = await logged(() => turnWith({}, waitingFor(wait)));
+    expect(answer).toEqual({
+      ok: true,
+      methodology: 'fixture',
+      result: 'waiting',
+      message: MESSAGE,
+      wait: { kind: 'question', subject: 'requirements-analysis', questions },
+    });
+    expect(answer.wait).not.toHaveProperty('message');
+    expect(log).not.toContain(LEFT_OUT);
+  });
+
+  it('passes on what was said beside the questions with them, without the space around it', async () => {
+    const wait = { kind: 'question', questions, message: '  I read the request.\n\nTwo things.\n' };
+    expect(await turnWith({}, waitingFor(wait))).toEqual({
+      ok: true,
+      methodology: 'fixture',
+      result: 'waiting',
+      // The message of the turn is the adapter's other text, and stays.
+      message: MESSAGE,
+      wait: { kind: 'question', questions, message: 'I read the request.\n\nTwo things.' },
+    });
+  });
+
+  it.each([
+    ['is empty', ''],
+    ['is nothing but space', ' \n\t '],
+    ['is nothing but terminal controls', '\u001b[2J\u001b[0m'],
+    ['is not there', undefined],
+    ['is null', null],
+  ])('says nothing beside the questions when what the adapter gave %s', async (_name, message) => {
+    const answer = await turnWith({}, waitingFor({ kind: 'question', questions, message }));
+    expect(answer).toEqual({
+      ok: true,
+      methodology: 'fixture',
+      result: 'waiting',
+      message: MESSAGE,
+      wait: { kind: 'question', questions },
+    });
+    expect(answer.wait).not.toHaveProperty('message');
+  });
+
+  it('takes terminal controls out of the questions and of what was said beside them, for an adapter that left them in', async () => {
+    const wait = {
+      kind: 'question',
+      questions: [
+        {
+          text: 'Which \u001b[1mplan\u001b[0m should I run?',
+          type: 'single',
+          options: [
+            { label: '\u001b[32mExpress\u001b[0m', description: 'Four \u001b[2Jstages' },
+            // 200 characters once the controls are out, which is what counts.
+            { label: `\u001b[32m${'l'.repeat(200)}\u001b[0m` },
+          ],
+        },
+        { text: 'Any \u0007deadline?', type: 'multi', options: [] },
+      ],
+      message: '\u001b[31mTwo\u001b[0m things to \u001b[2Jdecide.',
+    };
+    const { answer, log } = await logged(() => turnWith({}, waitingFor(wait)));
+    expect(answer).toEqual({
+      ok: true,
+      methodology: 'fixture',
+      result: 'waiting',
+      message: MESSAGE,
+      wait: {
+        kind: 'question',
+        questions: [
+          {
+            text: 'Which plan should I run?',
+            type: 'single',
+            options: [{ label: 'Express', description: 'Four stages' }, { label: 'l'.repeat(200) }],
+          },
+          { text: 'Any deadline?', type: 'multi', options: [] },
+        ],
+        message: 'Two things to decide.',
+      },
+    });
+    expect(log).not.toContain(LEFT_OUT);
+  });
+
+  it('shows no more of what was said beside the questions than of a message: 30,000 characters, counted without controls', async () => {
+    const wait = {
+      kind: 'question',
+      questions,
+      message: `\u001b[31mred\u001b[0m ${'x'.repeat(40_000)}`,
+    };
+    const answer = await turnWith({}, waitingFor(wait));
+    expect(answer.wait.message).toHaveLength(30_000);
+    expect(answer).toEqual({
+      ok: true,
+      methodology: 'fixture',
+      result: 'waiting',
+      message: MESSAGE,
+      wait: { kind: 'question', questions, message: `red ${'x'.repeat(29_996)}` },
+    });
+    // One that is as long as a message can be is passed on whole.
+    const whole = 'y'.repeat(30_000);
+    expect(await turnWith({}, waitingFor({ kind: 'question', questions, message: whole }))).toEqual(
+      {
+        ok: true,
+        methodology: 'fixture',
+        result: 'waiting',
+        message: MESSAGE,
+        wait: { kind: 'question', questions, message: whole },
+      },
+    );
+  });
+
+  it.each([
+    [
+      'more questions than a gate has',
+      Array.from({ length: 33 }, (_unused, index) => ({
+        text: `Question ${index + 1}?`,
+        type: 'single',
+        options: [],
+      })),
+    ],
+    [
+      'a choice without a label',
+      [
+        {
+          text: 'Which plan should I run?',
+          type: 'single',
+          options: [{ label: 'Express' }, { description: 'Every stage of the workflow' }],
+        },
+      ],
+    ],
+    [
+      'a type that is neither one choice nor several',
+      [{ text: 'Which plan should I run?', type: 'several', options: [{ label: 'Express' }] }],
+    ],
+    [
+      'more than 32 KiB of them in sum',
+      // Each question is within the bounds of one: 9 of 3,700 characters.
+      Array.from({ length: 9 }, (_unused, index) => ({
+        text: `Question ${index + 1}? `.padEnd(3700, 'x'),
+        type: 'single',
+        options: [],
+      })),
+    ],
+    [
+      'questions in the words of a run, and not in those of a gate',
+      [{ question: 'Which plan should I run?', options: [{ label: 'Express' }], multiple: false }],
+    ],
+    ['a text in the place of the list', 'Which plan should I run?'],
+    ['a list without a question', []],
+    [
+      'a question whose text is nothing but terminal controls',
+      [
+        { text: 'Which plan should I run?', type: 'single', options: [] },
+        { text: '\u001b[2J\u001b[0m', type: 'single', options: [] },
+      ],
+    ],
+    [
+      'a choice whose label is longer than a gate holds, also without its controls',
+      [
+        {
+          text: 'Which plan should I run?',
+          type: 'single',
+          options: [{ label: `\u001b[32m${'l'.repeat(201)}\u001b[0m` }],
+        },
+      ],
+    ],
+  ])(
+    'leaves out questions a gate cannot hold, and keeps the rest of the wait: %s',
+    async (_name, asked) => {
+      const wait = {
+        kind: 'approval',
+        subject: 'intent-capture',
+        questions: asked,
+        message: 'What the run said beside its questions.',
+      };
+      const { answer, log } = await logged(() => turnWith({}, waitingFor(wait)));
+      // None of them is passed on: a member sees every question, or the
+      // message alone. What was said beside them is in that message, and is
+      // not passed on without them.
+      expect(answer).toEqual({
+        ok: true,
+        methodology: 'fixture',
+        result: 'waiting',
+        message: MESSAGE,
+        wait: { kind: 'approval', subject: 'intent-capture' },
+      });
+      expect(answer.wait).not.toHaveProperty('questions');
+      expect(answer.wait).not.toHaveProperty('message');
+      expect(log).toContain(LEFT_OUT);
+    },
+  );
+
+  it('passes on a list that is as large as a gate holds, and none that is a byte larger', async () => {
+    // Nine questions, of which the last one fills the list up to `bytes`.
+    const askedIn = (bytes) => {
+      const held = (texts) => texts.map((text) => ({ text, type: 'single', options: [] }));
+      const texts = Array.from({ length: 8 }, (_unused, index) =>
+        `Question ${index + 1}? `.padEnd(3600, 'x'),
+      );
+      const room = bytes - Buffer.byteLength(JSON.stringify(held([...texts, ''])));
+      return held([...texts, 'The last question? '.padEnd(room, 'x')]);
+    };
+    const fits = askedIn(32 * 1024);
+    expect(Buffer.byteLength(JSON.stringify(fits))).toBe(32_768);
+    expect(await turnWith({}, waitingFor({ kind: 'question', questions: fits }))).toEqual({
+      ok: true,
+      methodology: 'fixture',
+      result: 'waiting',
+      message: MESSAGE,
+      wait: { kind: 'question', questions: fits },
+    });
+    expect(
+      await turnWith({}, waitingFor({ kind: 'question', questions: askedIn(32 * 1024 + 1) })),
+    ).toEqual({
+      ok: true,
+      methodology: 'fixture',
+      result: 'waiting',
+      message: MESSAGE,
+      wait: { kind: 'question' },
+    });
+  });
+
+  it('passes on nothing that was said beside questions for a wait that names none', async () => {
+    const wait = {
+      kind: 'approval',
+      subject: 'intent-capture',
+      message: 'Intent capture is ready.',
+    };
+    const { answer, log } = await logged(() => turnWith({}, waitingFor(wait)));
+    expect(answer).toEqual({
+      ok: true,
+      methodology: 'fixture',
+      result: 'waiting',
+      message: MESSAGE,
+      wait: { kind: 'approval', subject: 'intent-capture' },
+    });
+    expect(answer.wait).not.toHaveProperty('message');
+    // No question was left out, so nothing is said of one.
+    expect(log).not.toContain(LEFT_OUT);
+  });
+
+  it('passes on a wait that names no question as it is, and says nothing of it', async () => {
+    const { answer, log } = await logged(() =>
+      turnWith({}, waitingFor({ kind: 'approval', subject: 'intent-capture' })),
+    );
+    expect(answer).toEqual({
+      ok: true,
+      methodology: 'fixture',
+      result: 'waiting',
+      message: MESSAGE,
+      wait: { kind: 'approval', subject: 'intent-capture' },
+    });
+    expect(log).not.toContain(LEFT_OUT);
+  });
+
+  it.each([
+    ['says nothing of a wait', undefined],
+    ['names its wait in a text', 'for an answer'],
+    ['names no wait', null],
+    ['counts its wait', 7],
+  ])('leaves a turn whose adapter %s without a wait', async (_name, wait) => {
+    const answer = await turnWith({}, waitingFor(wait));
+    expect(answer).toEqual({
+      ok: true,
+      methodology: 'fixture',
+      result: 'waiting',
+      message: MESSAGE,
+    });
+    expect(answer).not.toHaveProperty('wait');
+  });
+});

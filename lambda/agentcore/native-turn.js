@@ -43,6 +43,7 @@ import path from 'node:path';
 import { Logger } from '@aws-lambda-powertools/logger';
 import { inspectMcpSecretRefs } from '../shared/mcp-secret-policy.js';
 import { toMcpServerMap, validateMcpServers } from '../shared/mcp-validator.js';
+import { readNativeQuestions } from '../shared/native-gate.js';
 import { AIDLC_METHODOLOGY } from '../shared/native-methodology.js';
 import {
   gatewayOnlyMcp,
@@ -126,6 +127,25 @@ const withoutControls = (value) => {
   );
 };
 const shownMessage = (text) => withoutControls(String(text ?? '')).slice(0, MESSAGE_CHARACTERS);
+
+// What a turn waits for, as an adapter found it. The questions and what was
+// said beside them are the adapter's to report; their bounds are the host's,
+// which are those of the gate that shows them. Questions a gate cannot hold
+// are not passed on, and neither is what was said beside them: the message of
+// the turn holds all of it.
+const shownWait = (wait) => {
+  if (!wait || typeof wait !== 'object') return {};
+  const { questions: asked, message: beside, ...rest } = wait;
+  const questions = readNativeQuestions(withoutControls(asked));
+  if (!questions) {
+    if (asked !== undefined) {
+      logger.warn('the questions of a native turn do not fit a gate and are left out');
+    }
+    return { wait: rest };
+  }
+  const said = shownMessage(beside).trim();
+  return { wait: { ...rest, questions, ...(said ? { message: said } : {}) } };
+};
 
 const isInside = (directory, target) => {
   const relative = path.relative(directory, target);
@@ -614,6 +634,7 @@ export const runTurn = async (
     const found = await runAdapter(
       { ...turn, title: meta.title ?? null, prompt: meta.prompt ?? null, project, references },
       {
+        // A run that fails rejects with the reason of the turn (`turnReason`).
         cli: runCli,
         read: (file, options) => readWorkspaceFile(workspace, file, options),
         list: (directory) => listWorkspaceDirectory(workspace, directory),
@@ -627,7 +648,14 @@ export const runTurn = async (
       throw new TypeError('An adapter answers with how the turn ended and a message');
     }
     // The message is the adapter's to put together; its bounds are the host's.
-    return { ok: true, methodology, ...found, message: shownMessage(found.message) };
+    const { wait, ...ended } = found;
+    return {
+      ok: true,
+      methodology,
+      ...ended,
+      message: shownMessage(found.message),
+      ...shownWait(wait),
+    };
   } catch (error) {
     if (error.turnReason) return failed(error.turnReason, error.message);
     logger.error('the turn of a native intent failed', error);
