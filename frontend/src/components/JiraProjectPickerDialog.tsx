@@ -119,10 +119,14 @@ export function JiraProjectPickerDialog({
     setAuthorizing(true);
     try {
       await callback(signal);
-    } catch (error) {
+    } catch (authorizationError) {
       if (signal.aborted) return;
       setAuthorizing(false);
-      setError(error instanceof Error ? error.message : 'Failed to authorize Jira');
+      setError(
+        authorizationError instanceof Error
+          ? authorizationError.message
+          : 'Failed to authorize Jira',
+      );
     }
   }, []);
 
@@ -208,58 +212,17 @@ export function JiraProjectPickerDialog({
           </DialogDescription>
         </DialogHeader>
       )}
-      {!loading && !authorizing && !error && projects.length > 0 && (
-        <Input
-          value={filter}
-          onChange={(e) => changeFilter(e.target.value)}
-          placeholder={`Search ${projects.length} projects by name or key…`}
-          aria-label="Search Jira projects"
-          autoFocus
-        />
-      )}
-      <div className="space-y-2 py-2 max-h-80 overflow-y-auto">
-        {authorizing ? (
-          <p className="text-sm text-muted-foreground">Connecting to Jira…</p>
-        ) : loading ? (
-          <p className="text-sm text-muted-foreground">Loading projects…</p>
-        ) : error ? (
-          <p className="text-sm text-destructive">{error}</p>
-        ) : projects.length === 0 ? (
-          <p className="text-sm text-muted-foreground">
-            No Jira projects accessible. Check that your Atlassian user has read access.
-          </p>
-        ) : visible.length === 0 ? (
-          <p className="text-sm text-muted-foreground">No projects match "{filter.trim()}".</p>
-        ) : (
-          visible.map((p) => (
-            <label
-              key={p.key}
-              className={cn(
-                'flex items-start gap-3 p-3 rounded-md border cursor-pointer hover:bg-accent/30',
-                chosenKey === p.key && 'border-primary bg-primary/5',
-              )}
-            >
-              <input
-                type="radio"
-                name="jiraProject"
-                value={p.key}
-                checked={chosenKey === p.key}
-                onChange={() => chooseProject(p)}
-                className="mt-1 accent-primary"
-              />
-              <div className="flex-1 min-w-0">
-                <p className="font-medium text-sm wrap-anywhere">{p.name}</p>
-                <p className="text-xs text-muted-foreground">
-                  <span className="font-mono">{p.key}</span>
-                  {p.projectTypeKey && (
-                    <> · {PROJECT_TYPE_LABEL[p.projectTypeKey] ?? p.projectTypeKey}</>
-                  )}
-                </p>
-              </div>
-            </label>
-          ))
-        )}
-      </div>
+      <JiraProjectList
+        projects={projects}
+        visible={visible}
+        loading={loading}
+        authorizing={authorizing}
+        error={error}
+        filter={filter}
+        chosenKey={chosenKey}
+        onFilterChange={changeFilter}
+        onChooseProject={chooseProject}
+      />
       {(!inline || chosenKey) && (
         <label className="flex items-start gap-2 text-sm">
           <input
@@ -317,5 +280,86 @@ export function JiraProjectPickerDialog({
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="sm:max-w-2xl">{content}</DialogContent>
     </Dialog>
+  );
+}
+
+interface JiraProjectListProps {
+  projects: ExternalProject[];
+  visible: ExternalProject[];
+  loading: boolean;
+  authorizing: boolean;
+  error: string | null;
+  filter: string;
+  chosenKey: string | null;
+  onFilterChange: (value: string) => void;
+  onChooseProject: (project: ExternalProject) => void;
+}
+
+function JiraProjectList({
+  projects,
+  visible,
+  loading,
+  authorizing,
+  error,
+  filter,
+  chosenKey,
+  onFilterChange,
+  onChooseProject,
+}: JiraProjectListProps) {
+  return (
+    <>
+      {!loading && !authorizing && !error && projects.length > 0 && (
+        <Input
+          value={filter}
+          onChange={(e) => onFilterChange(e.target.value)}
+          placeholder={`Search ${projects.length} projects by name or key…`}
+          aria-label="Search Jira projects"
+          autoFocus
+        />
+      )}
+      <div className="space-y-2 py-2 max-h-80 overflow-y-auto">
+        {authorizing ? (
+          <p className="text-sm text-muted-foreground">Connecting to Jira…</p>
+        ) : loading ? (
+          <p className="text-sm text-muted-foreground">Loading projects…</p>
+        ) : error ? (
+          <p className="text-sm text-destructive">{error}</p>
+        ) : projects.length === 0 ? (
+          <p className="text-sm text-muted-foreground">
+            No Jira projects accessible. Check that your Atlassian user has read access.
+          </p>
+        ) : visible.length === 0 ? (
+          <p className="text-sm text-muted-foreground">No projects match "{filter.trim()}".</p>
+        ) : (
+          visible.map((p) => (
+            <label
+              key={p.key}
+              className={cn(
+                'flex items-start gap-3 p-3 rounded-md border cursor-pointer hover:bg-accent/30',
+                chosenKey === p.key && 'border-primary bg-primary/5',
+              )}
+            >
+              <input
+                type="radio"
+                name="jiraProject"
+                value={p.key}
+                checked={chosenKey === p.key}
+                onChange={() => onChooseProject(p)}
+                className="mt-1 accent-primary"
+              />
+              <div className="flex-1 min-w-0">
+                <p className="font-medium text-sm wrap-anywhere">{p.name}</p>
+                <p className="text-xs text-muted-foreground">
+                  <span className="font-mono">{p.key}</span>
+                  {p.projectTypeKey && (
+                    <> · {PROJECT_TYPE_LABEL[p.projectTypeKey] ?? p.projectTypeKey}</>
+                  )}
+                </p>
+              </div>
+            </label>
+          ))
+        )}
+      </div>
+    </>
   );
 }
