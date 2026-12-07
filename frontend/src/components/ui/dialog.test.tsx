@@ -18,6 +18,13 @@ describe('DialogContent', () => {
 
     const dialog = screen.getByRole('dialog', { name: 'Rename space' });
     expect(dialog).toHaveAttribute('aria-modal', 'true');
+    expect(dialog).toHaveClass(
+      'data-[state=open]:fade-in-0',
+      'data-[state=closed]:fade-out-0',
+      'data-[state=open]:zoom-in-95',
+      'data-[state=closed]:zoom-out-95',
+    );
+    expect(dialog.className).not.toMatch(/slide-(?:in|out)-/);
 
     const close = screen.getByRole('button', { name: 'Close' });
     expect(close).toHaveClass('h-6', 'w-6', 'inline-flex');

@@ -38,9 +38,14 @@ describe('AlertDialogAction', () => {
 
   it('is announced as modal', () => {
     renderDialog();
-    expect(screen.getByRole('alertdialog', { name: 'Delete rule?' })).toHaveAttribute(
-      'aria-modal',
-      'true',
+    const dialog = screen.getByRole('alertdialog', { name: 'Delete rule?' });
+    expect(dialog).toHaveAttribute('aria-modal', 'true');
+    expect(dialog).toHaveClass(
+      'data-[state=open]:fade-in-0',
+      'data-[state=closed]:fade-out-0',
+      'data-[state=open]:zoom-in-95',
+      'data-[state=closed]:zoom-out-95',
     );
+    expect(dialog.className).not.toMatch(/slide-(?:in|out)-/);
   });
 });
