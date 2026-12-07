@@ -1205,6 +1205,14 @@ describe('workflows handler', () => {
   });
 
   it('adds and removes rule refs, exposed in the composition and rejecting bad layers', async () => {
+    store.set('BLOCK#SYSTEM#RULE#aidlc-org|V#latest', {
+      pk: 'BLOCK#SYSTEM#RULE#aidlc-org',
+      sk: 'V#latest',
+      tenantId: 'SYSTEM',
+      blockType: 'RULE',
+      blockId: 'aidlc-org',
+      layer: 'org',
+    });
     await createWorkflow({ id: 'wf', name: 'WF' });
 
     const bad = parse(
@@ -1247,6 +1255,245 @@ describe('workflows handler', () => {
     expect(removed.statusCode).toBe(204);
     const after = parse(await handler(event({ method: 'GET', workflowId: 'wf' })));
     expect(after.body.ruleRefs).toEqual([]);
+  });
+
+  it('resolves rule refs the way runs do and rejects refs that would not apply', async () => {
+    const seedRule = (tenant, id, layer) => {
+      store.set(`BLOCK#${tenant}#RULE#${id}|V#latest`, {
+        pk: `BLOCK#${tenant}#RULE#${id}`,
+        sk: 'V#latest',
+        tenantId: tenant,
+        blockType: 'RULE',
+        blockId: id,
+        ...(layer ? { layer } : {}),
+      });
+    };
+    seedRule('default', 'team-language', 'team');
+    seedRule('SYSTEM', 'no-layer-rule', null);
+    seedRule('SYSTEM', 'stage-rule', 'stage');
+    seedRule('SYSTEM', 'odd-rule', 'galaxy');
+    await createWorkflow({ id: 'wf', name: 'WF' });
+    const addRule = (body) =>
+      handler(event({ method: 'POST', workflowId: 'wf', path: 'rules', body }));
+
+    const missing = parse(await addRule({ ruleId: 'ghost-rule', layer: 'team' }));
+    expect(missing.status).toBe(400);
+    expect(missing.body.code).toBe('rule_not_found');
+
+    const foreignTenant = parse(
+      await addRule({ ruleId: 'team-language', layer: 'team', ruleTenant: 'other-tenant' }),
+    );
+    expect(foreignTenant.status).toBe(400);
+    expect(foreignTenant.body.code).toBe('invalid_rule_tenant');
+
+    // The refusals are compileRules' reasons, so attach and runs agree.
+    const stageLayer = parse(await addRule({ ruleId: 'stage-rule', layer: 'stage' }));
+    expect(stageLayer.status).toBe(400);
+    expect(stageLayer.body.code).toBe('rule_stage_layer');
+    const outsideChain = parse(await addRule({ ruleId: 'odd-rule', layer: 'org' }));
+    expect(outsideChain.status).toBe(400);
+    expect(outsideChain.body.code).toBe('rule_layer_unsupported');
+    // A stage ref to a rule of another layer is a mismatch, not a stage refusal.
+    const stageRef = parse(await addRule({ ruleId: 'team-language', layer: 'stage' }));
+    expect(stageRef.status).toBe(400);
+    expect(stageRef.body.code).toBe('rule_layer_mismatch');
+    const mismatch = parse(await addRule({ ruleId: 'team-language', layer: 'project' }));
+    expect(mismatch.status).toBe(400);
+    expect(mismatch.body.code).toBe('rule_layer_mismatch');
+    const layerless = parse(await addRule({ ruleId: 'no-layer-rule', layer: 'org' }));
+    expect(layerless.status).toBe(400);
+    expect(layerless.body.code).toBe('rule_layer_unset');
+
+    // Runs find a user-library rule by id whatever ruleTenant says, so a ref
+    // without ruleTenant (or with SYSTEM) is accepted and records where the
+    // rule actually resolves.
+    const ok = parse(
+      await addRule({ ruleId: 'team-language', layer: 'team', ruleTenant: 'SYSTEM' }),
+    );
+    expect(ok.status).toBe(201);
+    expect(ok.body).toMatchObject({
+      ruleId: 'team-language',
+      layer: 'team',
+      ruleTenant: 'default',
+    });
+
+    const again = parse(await addRule({ ruleId: 'team-language', layer: 'team' }));
+    expect(again.status).toBe(409);
+    expect(again.body.code).toBe('rule_already_attached');
+
+    // None of the rejected calls persisted a ref or bumped the version.
+    const after = parse(await handler(event({ method: 'GET', workflowId: 'wf' })));
+    expect(after.body.ruleRefs).toEqual([
+      { ruleId: 'team-language', layer: 'team', ruleTenant: 'default' },
+    ]);
+    expect(after.body.version).toBe(2);
+  });
+
+  it('rejects a phase rule without a phase, and accepts it once the phase is set', async () => {
+    const key = 'BLOCK#SYSTEM#RULE#p-rule|V#latest';
+    const phaseRule = {
+      pk: 'BLOCK#SYSTEM#RULE#p-rule',
+      sk: 'V#latest',
+      tenantId: 'SYSTEM',
+      blockType: 'RULE',
+      blockId: 'p-rule',
+      layer: 'phase',
+    };
+    store.set(key, phaseRule);
+    await createWorkflow({ id: 'wf', name: 'WF' });
+    const addRule = async () =>
+      parse(
+        await handler(
+          event({
+            method: 'POST',
+            workflowId: 'wf',
+            path: 'rules',
+            body: { ruleId: 'p-rule', layer: 'phase' },
+          }),
+        ),
+      );
+
+    const unset = await addRule();
+    expect(unset.status).toBe(400);
+    expect(unset.body.code).toBe('rule_phase_unset');
+
+    store.set(key, { ...phaseRule, phase: 'inception' });
+    const ok = await addRule();
+    expect(ok.status).toBe(201);
+    expect(ok.body).toMatchObject({ ruleId: 'p-rule', layer: 'phase', ruleTenant: 'SYSTEM' });
+  });
+
+  it('reads the rule consistently on attach only, not in the compiled view', async () => {
+    store.set('BLOCK#default#RULE#team-language|V#latest', {
+      pk: 'BLOCK#default#RULE#team-language',
+      sk: 'V#latest',
+      tenantId: 'default',
+      blockType: 'RULE',
+      blockId: 'team-language',
+      layer: 'team',
+    });
+    await createWorkflow({ id: 'wf', name: 'WF' });
+    const ruleReads = () =>
+      ddbMock
+        .commandCalls(GetCommand)
+        .map((call) => call.args[0].input)
+        .filter((input) => String(input.Key.pk).includes('#RULE#'));
+
+    ddbMock.resetHistory();
+    const attached = await handler(
+      event({
+        method: 'POST',
+        workflowId: 'wf',
+        path: 'rules',
+        body: { ruleId: 'team-language', layer: 'team' },
+      }),
+    );
+    expect(parse(attached).status).toBe(201);
+    expect(ruleReads().length).toBeGreaterThan(0);
+    expect(ruleReads().every((input) => input.ConsistentRead === true)).toBe(true);
+
+    ddbMock.resetHistory();
+    const view = await handler(event({ method: 'GET', workflowId: 'wf', path: 'compiled' }));
+    expect(parse(view).status).toBe(200);
+    expect(ruleReads().length).toBeGreaterThan(0);
+    expect(ruleReads().some((input) => input.ConsistentRead)).toBe(false);
+  });
+
+  it("accepts an explicit 'default' ruleTenant and refuses an id already filed at another layer", async () => {
+    const key = 'BLOCK#default#RULE#team-language|V#latest';
+    const teamRule = {
+      pk: 'BLOCK#default#RULE#team-language',
+      sk: 'V#latest',
+      tenantId: 'default',
+      blockType: 'RULE',
+      blockId: 'team-language',
+      layer: 'team',
+    };
+    store.set(key, teamRule);
+    await createWorkflow({ id: 'wf', name: 'WF' });
+    const addRule = async (body) =>
+      parse(await handler(event({ method: 'POST', workflowId: 'wf', path: 'rules', body })));
+
+    const explicit = await addRule({
+      ruleId: 'team-language',
+      layer: 'team',
+      ruleTenant: 'default',
+    });
+    expect(explicit.status).toBe(201);
+    expect(explicit.body).toMatchObject({ ruleTenant: 'default' });
+
+    // The rule moves to another layer after it was attached: filing the same id
+    // again at its new layer would inject its body twice.
+    store.set(key, { ...teamRule, layer: 'org' });
+    const elsewhere = await addRule({ ruleId: 'team-language', layer: 'org' });
+    expect(elsewhere.status).toBe(409);
+    expect(elsewhere.body.code).toBe('rule_already_attached');
+  });
+
+  it('compiles a rule ref the way runs resolve it: by id, the user copy first', async () => {
+    store.set('BLOCK#default#RULE#team-language|V#latest', {
+      pk: 'BLOCK#default#RULE#team-language',
+      sk: 'V#latest',
+      tenantId: 'default',
+      blockType: 'RULE',
+      blockId: 'team-language',
+      layer: 'team',
+    });
+    store.set('BLOCK#SYSTEM#RULE#aidlc-org|V#latest', {
+      pk: 'BLOCK#SYSTEM#RULE#aidlc-org',
+      sk: 'V#latest',
+      tenantId: 'SYSTEM',
+      blockType: 'RULE',
+      blockId: 'aidlc-org',
+      layer: 'org',
+    });
+    store.set('BLOCK#default#RULE#aidlc-org|V#latest', {
+      pk: 'BLOCK#default#RULE#aidlc-org',
+      sk: 'V#latest',
+      tenantId: 'default',
+      blockType: 'RULE',
+      blockId: 'aidlc-org',
+      layer: 'team',
+    });
+    await createWorkflow({ id: 'wf', name: 'WF' });
+    // Stored before this change with the tenant defaulted to SYSTEM (issue #783).
+    for (const [layer, ruleId] of [
+      ['team', 'team-language'],
+      ['org', 'aidlc-org'],
+    ]) {
+      store.set(`WF#default#wf|RULEREF#${layer}#${ruleId}`, {
+        pk: 'WF#default#wf',
+        sk: `RULEREF#${layer}#${ruleId}`,
+        type: 'RuleRef',
+        ruleId,
+        layer,
+        ruleTenant: 'SYSTEM',
+      });
+    }
+    const res = parse(await handler(event({ method: 'GET', workflowId: 'wf', path: 'compiled' })));
+    expect(res.body.rules.unresolved).toEqual([]);
+    // The user copy of aidlc-org shadows SYSTEM's, at the user copy's layer.
+    expect(res.body.rules.universal.toSorted((a, b) => a.ruleId.localeCompare(b.ruleId))).toEqual([
+      { ruleId: 'aidlc-org', layer: 'team' },
+      { ruleId: 'team-language', layer: 'team' },
+    ]);
+  });
+
+  it('still compiles pre-existing unresolved rule refs into rules.unresolved', async () => {
+    await createWorkflow({ id: 'wf', name: 'WF' });
+    // Written directly to the table (as seed-blocks does), bypassing the API
+    // validation: the compiled view must keep reporting it, not fail.
+    store.set('WF#default#wf|RULEREF#team#ghost-rule', {
+      pk: 'WF#default#wf',
+      sk: 'RULEREF#team#ghost-rule',
+      type: 'RuleRef',
+      ruleId: 'ghost-rule',
+      layer: 'team',
+      ruleTenant: 'SYSTEM',
+    });
+    const res = parse(await handler(event({ method: 'GET', workflowId: 'wf', path: 'compiled' })));
+    expect(res.status).toBe(200);
+    expect(res.body.rules.unresolved).toEqual(['ghost-rule']);
   });
 
   it('compiles the rule view: universal layers everywhere, phase rules by phase match', async () => {
@@ -1667,6 +1914,13 @@ describe('platform-admin gating', () => {
       event({ method: 'DELETE', workflowId: 'wf-x' }),
       event({ method: 'POST', workflowId: 'wf-x', path: 'placements', body: {} }),
       event({ method: 'PUT', workflowId: 'wf-x', path: 'phases', body: { phases: [] } }),
+      event({
+        method: 'POST',
+        workflowId: 'wf-x',
+        path: 'rules',
+        body: { ruleId: 'r', layer: 'org' },
+      }),
+      event({ method: 'DELETE', workflowId: 'wf-x', path: 'rule', layer: 'org', ruleId: 'r' }),
     ]) {
       const res = parse(await handler(asNonAdmin(ev)));
       expect(res.status).toBe(403);

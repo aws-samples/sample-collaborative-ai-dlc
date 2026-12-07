@@ -128,6 +128,88 @@ describe('capabilities command', () => {
     expect(byCli.kiro).toMatchObject({ installed: false, available: false });
   });
 
+  it('does not start kiro-cli when Kiro has no credential for the invocation', async () => {
+    const capture = vi.fn(async () => ({ stdout: KIRO_LIST_JSON }));
+    const res = await capabilities(
+      {},
+      {
+        discoverInstalledClis: async () => ['claude', 'kiro'],
+        captureChild: capture,
+        // The invocation leased a Bedrock credential only.
+        authenticatedProviders: ['bedrock'],
+        env: { AWS_BEARER_TOKEN_BEDROCK: 't' },
+      },
+    );
+    // Without a credential the CLI only fails after trying to sign in.
+    expect(capture).not.toHaveBeenCalled();
+    // Nothing was looked up, so "no models" is an answer, not a failed lookup.
+    expect(res.kiroModels).toEqual({ models: [], default: null, source: 'catalog' });
+    const byCli = Object.fromEntries(res.clis.map((c) => [c.cli, c]));
+    expect(byCli.kiro).toMatchObject({ installed: true, authed: false, available: false });
+  });
+
+  it('marks a CLI whose installed check failed, and gives no answer about its models', async () => {
+    const capture = vi.fn(async () => ({ stdout: KIRO_LIST_JSON }));
+    const probe = (authenticatedProviders) =>
+      capabilities(
+        {},
+        {
+          discoverInstalledClis: async () => ['claude'],
+          // `kiro-cli --version` timed out; there is no codex binary.
+          failedCliChecks: ['kiro'],
+          captureChild: capture,
+          authenticatedProviders,
+          env: {},
+        },
+      );
+
+    const res = await probe(['bedrock', 'kiro']);
+    const byCli = Object.fromEntries(res.clis.map((c) => [c.cli, c]));
+    expect(byCli.kiro).toEqual({
+      cli: 'kiro',
+      installed: false,
+      authed: true,
+      available: false,
+      checkFailed: true,
+    });
+    // An absent binary is an answer about the image and carries no mark.
+    expect(byCli.codex).toEqual({ cli: 'codex', installed: false, authed: true, available: false });
+    expect(byCli.claude.checkFailed).toBeUndefined();
+    // The CLI was not asked, and "no models" would be read as its answer.
+    expect(capture).not.toHaveBeenCalled();
+    expect(res.kiroModels).toEqual({ models: [], default: null, source: 'error' });
+
+    // Without a Kiro credential there is nothing to list, whatever the check said.
+    expect((await probe(['bedrock'])).kiroModels.source).toBe('catalog');
+  });
+
+  it("runs the Kiro listing and the providers' lookups together", async () => {
+    // The Kiro listing only returns once the providers' lookup has started: a
+    // probe that ran them one after the other would never finish.
+    let contributionsStarted;
+    const started = new Promise((resolve) => {
+      contributionsStarted = resolve;
+    });
+    const res = await capabilities(
+      {},
+      {
+        discoverInstalledClis: async () => ['kiro'],
+        authenticatedProviders: ['kiro'],
+        captureChild: async () => {
+          await started;
+          return { stdout: KIRO_LIST_JSON };
+        },
+        capabilityContributions: async () => {
+          contributionsStarted();
+          return { codexModels: { source: 'catalog', models: [] } };
+        },
+        env: { KIRO_API_KEY: 'k' },
+      },
+    );
+    expect(res.kiroModels.source).toBe('catalog');
+    expect(res.codexModels).toEqual({ source: 'catalog', models: [] });
+  });
+
   it('degrades to no CLIs when discovery throws', async () => {
     const res = await capabilities(
       {},

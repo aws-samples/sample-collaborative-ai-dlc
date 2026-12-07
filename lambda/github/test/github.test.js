@@ -90,6 +90,7 @@ describe('github handler', () => {
     ddbMock.reset();
     secretsMock.reset();
     ssmMock.reset();
+    mockOAuthSecret();
     vi.stubEnv('GIT_CONNECTIONS_TABLE', CONNECTIONS_TABLE);
     vi.stubEnv('GIT_PROVIDER_CONNECTIONS_TABLE', PROVIDER_CONNECTIONS_TABLE);
     vi.stubEnv('GITHUB_OAUTH_SECRET_NAME', OAUTH_SECRET_NAME);

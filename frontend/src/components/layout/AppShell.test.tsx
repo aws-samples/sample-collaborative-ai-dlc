@@ -18,6 +18,8 @@ const shellTestState = vi.hoisted(() => ({
   uninstallNavIntent: vi.fn(),
   notifyNavigation: vi.fn(),
   useIdleNext: vi.fn(),
+  discussionList: vi.fn(),
+  discussionGetOrCreate: vi.fn(),
 }));
 
 vi.mock('@/contexts/AuthContext', () => ({
@@ -158,8 +160,8 @@ vi.mock('@/components/layout/AppSidebar', async () => {
     ),
   };
 });
-vi.mock('@/components/CreateProjectModal', () => ({
-  CreateProjectModal: ({
+vi.mock('@/components/CreateSpaceWizard', () => ({
+  CreateSpaceWizard: ({
     onClose,
     initialProvider = '',
     initialInstance,
@@ -168,16 +170,16 @@ vi.mock('@/components/CreateProjectModal', () => ({
     initialProvider?: string;
     initialInstance?: string;
   }) => (
-    <div
-      role="dialog"
+    <section
       aria-label="Create space"
       data-provider={initialProvider}
       data-instance={initialInstance}
     >
+      <input aria-label="Space name" />
       <button type="button" onClick={onClose}>
         Cancel
       </button>
-    </div>
+    </section>
   ),
 }));
 vi.mock('@/components/layout/AppHeader', () => ({
@@ -188,7 +190,7 @@ vi.mock('@/components/layout/AppHeader', () => ({
     activityPanelOpen,
   }: {
     onToggleSidebar: () => void;
-    onToggleActivity: () => void;
+    onToggleActivity?: () => void;
     onOpenCommand: () => void;
     sidebarCollapsed: boolean;
     activityPanelOpen: boolean;
@@ -203,9 +205,11 @@ vi.mock('@/components/layout/AppHeader', () => ({
       >
         toggle sidebar
       </button>
-      <button data-testid="toggle-activity" onClick={onToggleActivity}>
-        toggle
-      </button>
+      {onToggleActivity && (
+        <button data-testid="toggle-activity" onClick={onToggleActivity}>
+          toggle
+        </button>
+      )}
       <span data-testid="panel-state">{activityPanelOpen ? 'open' : 'closed'}</span>
     </header>
   ),
@@ -230,9 +234,48 @@ vi.mock('@/components/layout/StatusBar', () => ({ StatusBar: () => null }));
 vi.mock('@/components/layout/CommandPalette', () => ({
   CommandPalette: () => null,
 }));
-vi.mock('@/components/discussion/DiscussionProvider', () => ({
-  DiscussionProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+vi.mock('@/services/discussions', () => ({
+  discussionsService: {
+    list: (...args: unknown[]) => shellTestState.discussionList(...args),
+    getOrCreate: (...args: unknown[]) => shellTestState.discussionGetOrCreate(...args),
+  },
 }));
+vi.mock('@/services/projects', async (original) => {
+  const actual = await original<typeof import('@/services/projects')>();
+  return {
+    ...actual,
+    projectsService: {
+      ...actual.projectsService,
+      listMembers: vi.fn().mockResolvedValue([]),
+      get: vi.fn().mockResolvedValue({
+        permissions: { read: true, write: true, manage: true },
+        userRole: 'owner',
+      }),
+    },
+  };
+});
+vi.mock('@/components/discussion/DiscussionPanel', async () => {
+  const { useDiscussions } = await import('@/components/discussion/DiscussionProvider');
+  return {
+    DiscussionPanel: ({ onClose }: { onClose?: () => void }) => {
+      const discussion = useDiscussions();
+      return (
+        <div data-testid="discussion-panel">
+          {discussion?.loading ? 'Loading discussion' : discussion?.activeDiscussion?.entityTitle}
+          <button
+            aria-label="Close discussion"
+            onClick={() => {
+              discussion?.close();
+              onClose?.();
+            }}
+          >
+            close
+          </button>
+        </div>
+      );
+    },
+  };
+});
 vi.mock('@/contexts/IntentContext', () => ({
   IntentProvider: ({
     children,
@@ -260,7 +303,9 @@ vi.mock('@/hooks/useResizablePanel', () => ({
 }));
 
 import { AppShell } from './AppShell';
+import NewSpacePage from '@/pages/NewSpacePage';
 import { useOpenCreateSpace } from './createSpaceDialog';
+import { useDiscussions } from '@/components/discussion/DiscussionProvider';
 
 function CurrentLocation() {
   const { pathname, search } = useLocation();
@@ -285,11 +330,40 @@ function CreateSpaceOpener() {
   );
 }
 
+function DiscussionControls() {
+  const discussion = useDiscussions();
+  return (
+    <>
+      <button
+        onClick={() =>
+          discussion?.openDiscussion({ entityType: 'intent', entityTitle: 'Draft discussion' })
+        }
+      >
+        Discuss description
+      </button>
+      <button onClick={() => discussion?.openDiscussionById('thread-1')}>
+        Open mentioned discussion
+      </button>
+    </>
+  );
+}
+
+function DraftDiscussionControls() {
+  return (
+    <>
+      <DiscussionControls />
+      <Link to="/space/p1/intent/i1">Open workspace</Link>
+      <Link to="/space/p1/intent/i2/compose">Open another draft</Link>
+    </>
+  );
+}
+
 function renderAtRoute(path: string) {
   return render(
     <MemoryRouter initialEntries={[path]}>
       <Routes>
         <Route element={<AppShell />}>
+          <Route path="/space/:projectId/intent/new" element={<div>new intent</div>} />
           <Route
             path="/space/:projectId/intent/:intentId"
             element={
@@ -297,9 +371,12 @@ function renderAtRoute(path: string) {
                 <button data-testid="open-preview" onClick={() => shellTestState.onAgentFocus?.()}>
                   preview
                 </button>
+                <DiscussionControls />
                 <Link data-testid="navigate-dashboard" to="/dashboard">
                   Dashboard
                 </Link>
+                <Link to="/space/p1/intent/i1/compose">Edit draft</Link>
+                <CurrentLocation />
               </>
             }
           />
@@ -309,7 +386,10 @@ function renderAtRoute(path: string) {
           />
           <Route path="/space/:projectId/intent/:intentId/graph" element={<div>graph</div>} />
           <Route path="/space/:projectId/intent/:intentId/audit" element={<div>audit</div>} />
-          <Route path="/space/:projectId/intent/:intentId/compose" element={<div>compose</div>} />
+          <Route
+            path="/space/:projectId/intent/:intentId/compose"
+            element={<DraftDiscussionControls />}
+          />
           <Route
             path="/space/:projectId/intent/:intentId/observability"
             element={<div>observability</div>}
@@ -321,6 +401,15 @@ function renderAtRoute(path: string) {
               <>
                 <div>dashboard</div>
                 <HistoryBackButton />
+                <CurrentLocation />
+              </>
+            }
+          />
+          <Route
+            path="/spaces/new"
+            element={
+              <>
+                <NewSpacePage />
                 <CurrentLocation />
               </>
             }
@@ -378,6 +467,22 @@ beforeEach(() => {
   shellTestState.onAgentFocus = null;
   shellTestState.mediaListeners = [];
   shellTestState.sprintPipelineBarImported.mockClear();
+  shellTestState.discussionList.mockReset().mockResolvedValue([
+    {
+      id: 'thread-1',
+      entityType: 'intent',
+      entityTitle: 'Existing draft discussion',
+      messageCount: 1,
+      unreadCount: 0,
+    },
+  ]);
+  shellTestState.discussionGetOrCreate.mockReset().mockResolvedValue({
+    id: 'thread-1',
+    entityType: 'intent',
+    entityTitle: 'Draft discussion',
+    messageCount: 0,
+    unreadCount: 0,
+  });
   window.localStorage.clear();
   Object.defineProperty(window, 'matchMedia', {
     writable: true,
@@ -398,8 +503,8 @@ beforeEach(() => {
   });
 });
 
-describe('AppShell Create space dialog', () => {
-  it('closes the narrow drawer when New space opens the dialog, so the dialog can be reached', async () => {
+describe('AppShell Create space page', () => {
+  it('closes the narrow drawer when New space opens the page, so the page can be reached', async () => {
     const user = userEvent.setup();
     setViewport(false);
     renderAtRoute('/dashboard');
@@ -409,68 +514,76 @@ describe('AppShell Create space dialog', () => {
     await user.click(screen.getByRole('button', { name: 'New space' }));
 
     await waitFor(() => expect(screen.queryByTestId('sidebar')).not.toBeInTheDocument());
-    const dialog = screen.getByRole('dialog', { name: 'Create space' });
-    // Nothing modal is left to hide the dialog or block pointer and focus.
-    expect(dialog.closest('[aria-hidden="true"]')).toBeNull();
+    const page = screen.getByRole('region', { name: 'Create space' });
+    // Nothing modal is left to hide the page or block pointer and focus.
+    expect(page.closest('[aria-hidden="true"]')).toBeNull();
     expect(document.body).not.toHaveStyle('pointer-events: none');
-    dialog.querySelector('button')!.focus();
-    expect(dialog).toContainElement(document.activeElement as HTMLElement);
+    page.querySelector('button')!.focus();
+    expect(page).toContainElement(document.activeElement as HTMLElement);
   });
 
-  it('keeps the dialog opened from the sidebar mounted when the viewport narrows and the sidebar unmounts', async () => {
+  it('keeps the page opened from the sidebar mounted when the viewport narrows and the sidebar unmounts', async () => {
     renderAtRoute('/space/p1/intent/i1');
     await userEvent.click(screen.getByRole('button', { name: 'New space' }));
-    expect(screen.getByRole('dialog', { name: 'Create space' })).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Create space' })).toBeInTheDocument();
+    await userEvent.type(screen.getByRole('textbox', { name: 'Space name' }), 'Payments');
 
     setPanelsInline(false);
     expect(screen.queryByTestId('sidebar')).toBeNull();
-    expect(screen.getByRole('dialog', { name: 'Create space' })).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Create space' })).toBeInTheDocument();
 
     setPanelsInline(true);
-    expect(screen.getByRole('dialog', { name: 'Create space' })).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Create space' })).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Space name' })).toHaveValue('Payments');
     await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-    expect(screen.queryByRole('dialog', { name: 'Create space' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Create space' })).toBeNull();
+    expect(screen.getByTestId('current-location')).toHaveTextContent('/space/p1/intent/i1');
   });
 
-  it('opens its dialog for a page that asks through useOpenCreateSpace, across layout changes', async () => {
+  it('opens its page for a page that asks through useOpenCreateSpace, across layout changes', async () => {
     renderAtRoute('/opener');
     await userEvent.click(screen.getByRole('button', { name: 'Start a space' }));
-    const dialog = screen.getByRole('dialog', { name: 'Create space' });
+    const page = screen.getByRole('region', { name: 'Create space' });
     setPanelsInline(false);
     setPanelsInline(true);
-    expect(screen.getByRole('dialog', { name: 'Create space' })).toBe(dialog);
+    expect(screen.getByRole('region', { name: 'Create space' })).toBe(page);
   });
 
-  it('opens the dialog from ?reopenCreateSpace=1 on the page the reader lands on and clears the flag', async () => {
+  it('opens the page from ?reopenCreateSpace=1 on the page the reader lands on and clears the flag', async () => {
     renderAtRoute('/dashboard?reopenCreateSpace=1&gitProvider=gitlab&tab=x');
-    const dialog = await screen.findByRole('dialog', { name: 'Create space' });
-    expect(dialog).toHaveAttribute('data-provider', 'gitlab');
+    const page = await screen.findByRole('region', { name: 'Create space' });
+    expect(page).toHaveAttribute('data-provider', 'gitlab');
     await waitFor(() =>
-      expect(screen.getByTestId('current-location')).toHaveTextContent('/dashboard?tab=x'),
+      expect(screen.getByTestId('current-location')).toHaveTextContent(
+        '/spaces/new?gitProvider=gitlab',
+      ),
     );
     await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-    expect(screen.queryByRole('dialog', { name: 'Create space' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Create space' })).toBeNull();
+    expect(screen.getByTestId('current-location')).toHaveTextContent('/dashboard?tab=x');
   });
 
   it('reopens on the self-managed GitLab instance the connection returned from', async () => {
     renderAtRoute(
       '/dashboard?reopenCreateSpace=1&gitProvider=gitlab&gitlabInstance=git.example.org',
     );
-    const dialog = await screen.findByRole('dialog', { name: 'Create space' });
-    expect(dialog).toHaveAttribute('data-instance', 'git.example.org');
+    const page = await screen.findByRole('region', { name: 'Create space' });
+    expect(page).toHaveAttribute('data-instance', 'git.example.org');
     await waitFor(() =>
-      expect(screen.getByTestId('current-location')).toHaveTextContent(/^\/dashboard$/),
+      expect(screen.getByTestId('current-location')).toHaveTextContent(
+        '/spaces/new?gitProvider=gitlab&gitlabInstance=git.example.org',
+      ),
     );
   });
 
   it.each([true, false])(
-    'opens the dialog on /spaces whatever the layout (inline: %s)',
+    'opens the page on /spaces whatever the layout (inline: %s)',
     async (inline) => {
       setViewport(inline);
       renderAtRoute('/spaces?reopenCreateSpace=1');
-      expect(await screen.findByRole('dialog', { name: 'Create space' })).toBeInTheDocument();
+      expect(await screen.findByRole('region', { name: 'Create space' })).toBeInTheDocument();
       await waitFor(() =>
-        expect(screen.getByTestId('current-location')).toHaveTextContent(/^\/spaces$/),
+        expect(screen.getByTestId('current-location')).toHaveTextContent(/^\/spaces\/new$/),
       );
     },
   );
@@ -517,6 +630,130 @@ describe('AppShell panel default behavior', () => {
   it('closes panel on intent compose', () => {
     renderAtRoute('/space/p1/intent/i1/compose');
     expect(screen.getByTestId('panel-state').textContent).toBe('closed');
+  });
+
+  it.each([
+    '/space/p1/intent/new',
+    '/space/p1/intent/new/',
+    '/space/p1/intent/i1/compose',
+    '/space/p1/intent/i1/compose/',
+  ])('hides the activity panel and toggle throughout creation at %s', (path) => {
+    window.localStorage.setItem(ACTIVITY_PANEL_OPEN_STORAGE_KEY, 'true');
+    renderAtRoute(path);
+
+    const expectHidden = () => {
+      expect(screen.queryByRole('complementary', { name: 'Activity panel' })).toBeNull();
+      expect(screen.queryByRole('separator', { name: 'Resize activity panel' })).toBeNull();
+      expect(screen.queryByTestId('toggle-activity')).toBeNull();
+      expect(screen.getByTestId('panel-state')).toHaveTextContent('closed');
+    };
+    expectHidden();
+    expect(screen.getByRole('main').parentElement).toHaveStyle({
+      gridTemplateColumns: 'min(380px, 30vw) minmax(0, 1fr)',
+    });
+
+    act(() => shellTestState.onAgentFocus?.());
+    expectHidden();
+    setPanelsInline(false);
+    act(() => shellTestState.onAgentFocus?.());
+    expectHidden();
+    expect(window.localStorage.getItem(ACTIVITY_PANEL_OPEN_STORAGE_KEY)).toBe('true');
+  });
+
+  it('hides an open panel when entering the wizard and restores it in the workspace', async () => {
+    window.localStorage.setItem(ACTIVITY_PANEL_OPEN_STORAGE_KEY, 'true');
+    renderAtRoute('/space/p1/intent/i1');
+    expect(await screen.findByTestId('intent-activity-panel')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('link', { name: 'Edit draft' }));
+    expect(screen.queryByTestId('intent-activity-panel')).toBeNull();
+    expect(screen.queryByTestId('toggle-activity')).toBeNull();
+    expect(window.localStorage.getItem(ACTIVITY_PANEL_OPEN_STORAGE_KEY)).toBe('true');
+
+    await userEvent.click(screen.getByRole('link', { name: 'Open workspace' }));
+    expect(await screen.findByTestId('intent-activity-panel')).toBeInTheDocument();
+    expect(screen.getByTestId('toggle-activity')).toBeInTheDocument();
+  });
+
+  it.each([true, false])(
+    'opens only the requested discussion in the wizard and hides the panel when closed (inline: %s)',
+    async (inline) => {
+      setViewport(inline);
+      window.localStorage.setItem(ACTIVITY_PANEL_OPEN_STORAGE_KEY, 'true');
+      renderAtRoute('/space/p1/intent/i1/compose');
+      expect(screen.queryByTestId('discussion-panel')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('intent-activity-panel')).not.toBeInTheDocument();
+
+      await userEvent.click(screen.getByRole('button', { name: 'Discuss description' }));
+      expect(await screen.findByTestId('discussion-panel')).toHaveTextContent('Draft discussion');
+      expect(screen.getByRole('complementary', { name: 'Discussion panel' })).toBeInTheDocument();
+      expect(screen.queryByRole('complementary', { name: 'Activity panel' })).toBeNull();
+      if (inline)
+        expect(
+          screen.getByRole('separator', { name: 'Resize discussion panel' }),
+        ).toBeInTheDocument();
+      expect(screen.queryByTestId('intent-activity-panel')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('toggle-activity')).not.toBeInTheDocument();
+      expect(screen.getByTestId('panel-state')).toHaveTextContent('open');
+      expect(shellTestState.discussionGetOrCreate).toHaveBeenCalledWith(
+        { kind: 'intent', projectId: 'p1', intentId: 'i1' },
+        { entityType: 'intent', entityTitle: 'Draft discussion' },
+      );
+
+      await userEvent.click(screen.getByRole('button', { name: 'Close discussion' }));
+      expect(screen.queryByTestId('discussion-panel')).not.toBeInTheDocument();
+      expect(screen.getByTestId('panel-state')).toHaveTextContent('closed');
+      expect(window.localStorage.getItem(ACTIVITY_PANEL_OPEN_STORAGE_KEY)).toBe('true');
+    },
+  );
+
+  it('opens a mentioned thread during creation and closes it when changing drafts', async () => {
+    renderAtRoute('/space/p1/intent/i1/compose');
+    await userEvent.click(screen.getByRole('button', { name: 'Open mentioned discussion' }));
+    expect(await screen.findByTestId('discussion-panel')).toHaveTextContent(
+      'Existing draft discussion',
+    );
+    expect(shellTestState.discussionGetOrCreate).not.toHaveBeenCalled();
+
+    await userEvent.click(screen.getByRole('link', { name: 'Open another draft' }));
+    expect(screen.queryByTestId('discussion-panel')).not.toBeInTheDocument();
+    expect(screen.getByTestId('panel-state')).toHaveTextContent('closed');
+    expect(shellTestState.discussionList).toHaveBeenCalledWith({
+      kind: 'intent',
+      projectId: 'p1',
+      intentId: 'i2',
+    });
+  });
+
+  it('closes a narrow wizard discussion with Escape and restores focus to its opener', async () => {
+    setViewport(false);
+    renderAtRoute('/space/p1/intent/i1/compose');
+    const opener = screen.getByRole('button', { name: 'Discuss description' });
+    await userEvent.click(opener);
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Close discussion' })).toHaveFocus(),
+    );
+
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByTestId('discussion-panel')).not.toBeInTheDocument();
+    expect(screen.getByTestId('panel-state')).toHaveTextContent('closed');
+    await waitFor(() => expect(opener).toHaveFocus());
+  });
+
+  it('reopens the workspace panel when the same discussion is requested after closing the panel', async () => {
+    window.localStorage.setItem(ACTIVITY_PANEL_OPEN_STORAGE_KEY, 'false');
+    renderAtRoute('/space/p1/intent/i1');
+    expect(screen.queryByTestId('intent-activity-panel')).not.toBeInTheDocument();
+
+    const opener = screen.getByRole('button', { name: 'Discuss description' });
+    await userEvent.click(opener);
+    expect(await screen.findByTestId('intent-activity-panel')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Close activity panel' }));
+    expect(screen.queryByTestId('intent-activity-panel')).not.toBeInTheDocument();
+
+    await userEvent.click(opener);
+    expect(await screen.findByTestId('intent-activity-panel')).toBeInTheDocument();
+    expect(shellTestState.discussionGetOrCreate).toHaveBeenCalledTimes(2);
   });
 
   it('allows manual toggle on a closed-by-default route', async () => {
@@ -736,5 +973,16 @@ describe('AppShell keyboard access', () => {
     expect(activityHandle).toHaveAttribute('aria-valuemin', '300');
     expect(activityHandle).toHaveAttribute('aria-valuemax', '540');
     expect(activityHandle.className).toMatch(/focus-visible:ring-2/);
+  });
+
+  // jsdom does no layout, so this pins the class that keeps absolutely
+  // positioned page content (sr-only option inputs) inside the page scroller
+  // instead of overflowing the shell grid, which scrollIntoView then scrolls.
+  it('makes the page scroller the containing block of page content', async () => {
+    renderAtRoute('/space/p1/intent/i1');
+    await screen.findByTestId('intent-activity-panel');
+
+    const scroller = screen.getByRole('main').querySelector('[data-slot="page-scroller"]');
+    expect(scroller).toHaveClass('relative');
   });
 });

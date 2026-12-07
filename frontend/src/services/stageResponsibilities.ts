@@ -39,8 +39,8 @@ export interface StageResponsibilities {
   sectionGates?: Record<string, GateResponsibility>;
   unattributedAccess?: StageResponsibility['access'];
   previewOnly: boolean;
-  workflowId: string;
-  workflowVersion: number;
+  workflowId?: string;
+  workflowVersion?: number;
   roles: BusinessRole[];
   stages: StageResponsibility[];
 }

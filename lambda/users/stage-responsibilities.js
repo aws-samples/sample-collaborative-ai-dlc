@@ -386,6 +386,9 @@ export const getStageResponsibilities = async ({
     loadResponsibilityMeta({ projectId, params, g, ddb }),
     readSpaceStageRoleEnforcement(ddb, projectId),
   ]);
+  if (meta.status === 'DRAFT' && meta.configurationPending === true) {
+    return { previewOnly: true, enforceStageRoles, roles: BUSINESS_ROLES, stages: [] };
+  }
   if (actorAccess && !enforceStageRoles) {
     const { write } = spacePermissions(actorRole);
     return {

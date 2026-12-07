@@ -44,7 +44,7 @@ const ADMIN = '/admin';
 
 interface AppHeaderProps {
   onToggleSidebar: () => void;
-  onToggleActivity: () => void;
+  onToggleActivity?: () => void;
   onOpenCommand: () => void;
   sidebarCollapsed: boolean;
   activityPanelOpen: boolean;
@@ -232,7 +232,7 @@ export function AppHeader({
       {/* Right: theme + activity toggle + user */}
       <ThemeToggle />
 
-      {(params.sprintId || params.intentId) && (
+      {onToggleActivity && (params.sprintId || params.intentId) && (
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
@@ -321,6 +321,9 @@ function buildBreadcrumbs(
     return [{ label: 'Account Settings' }];
   }
 
+  if (pathname === '/spaces/new') {
+    return [{ label: 'Spaces', href: '/dashboard' }, { label: 'New space' }];
+  }
   if (pathname === '/dashboard' || pathname === '/spaces') {
     return [{ label: 'Spaces' }];
   }

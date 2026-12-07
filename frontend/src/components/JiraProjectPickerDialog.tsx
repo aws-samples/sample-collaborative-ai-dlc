@@ -14,17 +14,37 @@ import { trackersService, type ExternalProject } from '@/services/trackers';
 import { getTrackerProvider } from '@/lib/trackerProviders';
 import { cn } from '@/lib/utils';
 
-interface Props {
+export interface JiraProjectSelection {
+  project: ExternalProject | null;
+  confirmed: boolean;
+}
+
+interface CommonProps {
   open: boolean;
+  autoAuthorize?: boolean;
   projectKey?: string;
   projectId?: string;
-  onOpenChange: (open: boolean) => void;
-  // Called once the user has confirmed a Jira project. The parent persists
-  // the binding (so the dialog stays presentation-only).
-  onConfirm: (chosen: ExternalProject) => Promise<void>;
   // Omitted after returning from OAuth to prevent repeated redirects.
   onAuthorize?: (signal: AbortSignal) => Promise<void>;
 }
+
+type Props = CommonProps &
+  (
+    | {
+        inline: true;
+        selection: JiraProjectSelection;
+        onSelectionChange: (selection: JiraProjectSelection) => void;
+        onOpenChange?: never;
+        onConfirm?: never;
+      }
+    | {
+        inline?: false;
+        selection?: never;
+        onSelectionChange?: never;
+        onOpenChange: (open: boolean) => void;
+        onConfirm: (chosen: ExternalProject) => Promise<void>;
+      }
+  );
 
 // Lists Jira projects accessible to the connected user and lets them pick
 // one to bind to the current collaborative project. Self-contained so the
@@ -45,8 +65,12 @@ const matchesFilter = (project: ExternalProject, filter: string) => {
 
 export function JiraProjectPickerDialog({
   open,
+  inline,
+  autoAuthorize = true,
   onOpenChange,
   onConfirm,
+  selection,
+  onSelectionChange,
   onAuthorize,
   projectKey,
   projectId,
@@ -54,10 +78,13 @@ export function JiraProjectPickerDialog({
   const meta = getTrackerProvider('jira-cloud');
   const [projects, setProjects] = useState<ExternalProject[]>([]);
   const [loading, setLoading] = useState(false);
-  const [chosenKey, setChosenKey] = useState<string | null>(null);
+  const [dialogChosenKey, setDialogChosenKey] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [confirmed, setConfirmed] = useState(false);
+  const [dialogConfirmed, setDialogConfirmed] = useState(false);
+  const chosenKey = inline ? (selection.project?.key ?? null) : dialogChosenKey;
+  const confirmed = inline ? selection.confirmed : dialogConfirmed;
   const [error, setError] = useState<string | null>(null);
+  const [authorizationRequired, setAuthorizationRequired] = useState(false);
   const [filter, setFilter] = useState('');
 
   const visible = useMemo(
@@ -65,41 +92,57 @@ export function JiraProjectPickerDialog({
     [projects, filter],
   );
 
-  // A selection the search hides is cleared, so Add never submits a project
+  const chooseProject = (project: ExternalProject | null) => {
+    if (inline) onSelectionChange({ project, confirmed: false });
+    else setDialogChosenKey(project?.key ?? null);
+  };
+
+  // A selection the search hides is cleared, so we never submit a project
   // the user can no longer see.
   const changeFilter = (value: string) => {
     setFilter(value);
     const chosen = projects.find((p) => p.key === chosenKey);
-    if (chosen && !matchesFilter(chosen, value)) setChosenKey(null);
+    if (chosen && !matchesFilter(chosen, value)) chooseProject(null);
   };
   const [authorizing, setAuthorizing] = useState(false);
   const request = useRef<AbortController | null>(null);
+  const onAuthorizeRef = useRef(onAuthorize);
 
-  const authorize = useCallback(
-    async (signal: AbortSignal) => {
-      if (signal.aborted || !onAuthorize) return;
-      setAuthorizing(true);
-      try {
-        await onAuthorize(signal);
-      } catch (error) {
-        if (signal.aborted) return;
-        setAuthorizing(false);
-        setError(error instanceof Error ? error.message : 'Failed to authorize Jira');
-      }
-    },
-    [onAuthorize],
-  );
+  // Parent form edits update the OAuth draft without restarting the project list.
+  useEffect(() => {
+    onAuthorizeRef.current = onAuthorize;
+  }, [onAuthorize]);
+
+  const authorize = useCallback(async (signal: AbortSignal) => {
+    const callback = onAuthorizeRef.current;
+    if (signal.aborted || !callback) return;
+    setAuthorizing(true);
+    try {
+      await callback(signal);
+    } catch (authorizationError) {
+      if (signal.aborted) return;
+      setAuthorizing(false);
+      setError(
+        authorizationError instanceof Error
+          ? authorizationError.message
+          : 'Failed to authorize Jira',
+      );
+    }
+  }, []);
 
   const handleError = useCallback(
     async (err: unknown, signal: AbortSignal) => {
       if (signal.aborted) return;
-      if (err instanceof ApiError && err.body?.reconnect === true && onAuthorize) {
+      onSelectionChange?.({ project: null, confirmed: false });
+      const needsAuthorization = err instanceof ApiError && err.body?.reconnect === true;
+      setAuthorizationRequired(needsAuthorization);
+      if (needsAuthorization && onAuthorizeRef.current && autoAuthorize) {
         await authorize(signal);
         return;
       }
       setError(err instanceof Error ? err.message : 'Failed to load Jira projects');
     },
-    [onAuthorize, authorize],
+    [authorize, autoAuthorize, onSelectionChange],
   );
 
   useEffect(() => {
@@ -108,10 +151,11 @@ export function JiraProjectPickerDialog({
     request.current = controller;
     const { signal } = controller;
     setProjects([]);
-    setChosenKey(null);
-    setConfirmed(false);
+    setDialogChosenKey(null);
+    setDialogConfirmed(false);
     setFilter('');
     setError(null);
+    setAuthorizationRequired(false);
     setAuthorizing(false);
     setSaving(false);
     setLoading(true);
@@ -136,10 +180,11 @@ export function JiraProjectPickerDialog({
 
   const handleOpenChange = (nextOpen: boolean) => {
     if (!nextOpen) request.current?.abort();
-    onOpenChange(nextOpen);
+    onOpenChange?.(nextOpen);
   };
 
   const handleConfirm = async () => {
+    if (inline) return;
     const chosen = projects.find((p) => p.key === chosenKey);
     const signal = request.current?.signal;
     if (!chosen || !confirmed || !signal || signal.aborted) return;
@@ -156,9 +201,9 @@ export function JiraProjectPickerDialog({
     }
   };
 
-  return (
-    <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="sm:max-w-2xl">
+  const content = (
+    <>
+      {!inline && (
         <DialogHeader>
           <DialogTitle>{projectKey ? 'Reconnect Jira project' : 'Add Jira project'}</DialogTitle>
           <DialogDescription>
@@ -166,69 +211,35 @@ export function JiraProjectPickerDialog({
             Jira issue" panel will list issues from this project.
           </DialogDescription>
         </DialogHeader>
-        {!loading && !authorizing && !error && projects.length > 0 && (
-          <Input
-            value={filter}
-            onChange={(e) => changeFilter(e.target.value)}
-            placeholder={`Search ${projects.length} projects by name or key…`}
-            aria-label="Search Jira projects"
-            autoFocus
-          />
-        )}
-        <div className="space-y-2 py-2 max-h-80 overflow-y-auto">
-          {authorizing ? (
-            <p className="text-sm text-muted-foreground">Connecting to Jira…</p>
-          ) : loading ? (
-            <p className="text-sm text-muted-foreground">Loading projects…</p>
-          ) : error ? (
-            <p className="text-sm text-destructive">{error}</p>
-          ) : projects.length === 0 ? (
-            <p className="text-sm text-muted-foreground">
-              No Jira projects accessible. Check that your Atlassian user has read access.
-            </p>
-          ) : visible.length === 0 ? (
-            <p className="text-sm text-muted-foreground">No projects match "{filter.trim()}".</p>
-          ) : (
-            visible.map((p) => (
-              <label
-                key={p.key}
-                className={cn(
-                  'flex items-start gap-3 p-3 rounded-md border cursor-pointer hover:bg-accent/30',
-                  chosenKey === p.key && 'border-primary bg-primary/5',
-                )}
-              >
-                <input
-                  type="radio"
-                  name="jiraProject"
-                  value={p.key}
-                  checked={chosenKey === p.key}
-                  onChange={() => setChosenKey(p.key)}
-                  className="mt-1 accent-primary"
-                />
-                <div className="flex-1 min-w-0">
-                  <p className="font-medium text-sm wrap-anywhere">{p.name}</p>
-                  <p className="text-xs text-muted-foreground">
-                    <span className="font-mono">{p.key}</span>
-                    {p.projectTypeKey && (
-                      <> · {PROJECT_TYPE_LABEL[p.projectTypeKey] ?? p.projectTypeKey}</>
-                    )}
-                  </p>
-                </div>
-              </label>
-            ))
-          )}
-        </div>
+      )}
+      <JiraProjectList
+        projects={projects}
+        visible={visible}
+        loading={loading}
+        authorizing={authorizing}
+        error={error}
+        filter={filter}
+        chosenKey={chosenKey}
+        onFilterChange={changeFilter}
+        onChooseProject={chooseProject}
+      />
+      {(!inline || chosenKey) && (
         <label className="flex items-start gap-2 text-sm">
           <input
             type="checkbox"
             checked={confirmed}
-            onChange={(event) => setConfirmed(event.target.checked)}
+            onChange={(event) => {
+              if (inline) onSelectionChange({ ...selection, confirmed: event.target.checked });
+              else setDialogConfirmed(event.target.checked);
+            }}
           />
           Allow all space members and automated delivery to read issues and post comments through my
           Jira account for this project, including linked Product Discovery issues.
         </label>
+      )}
+      {(!inline || (onAuthorize && authorizationRequired)) && (
         <DialogFooter>
-          {onAuthorize && (
+          {onAuthorize && (!inline || authorizationRequired) && (
             <Button
               type="button"
               variant="outline"
@@ -238,26 +249,117 @@ export function JiraProjectPickerDialog({
                 if (signal) void authorize(signal);
               }}
             >
-              Connect another Jira account
+              {inline ? 'Connect Jira' : 'Connect another Jira account'}
             </Button>
           )}
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => handleOpenChange(false)}
-            disabled={saving}
-          >
-            Cancel
-          </Button>
-          <Button
-            type="button"
-            onClick={handleConfirm}
-            disabled={saving || authorizing || !chosenKey || !confirmed}
-          >
-            {saving ? 'Saving…' : projectKey ? 'Reconnect' : 'Add'}
-          </Button>
+          {!inline && (
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => handleOpenChange(false)}
+                disabled={saving}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                onClick={handleConfirm}
+                disabled={saving || authorizing || !chosenKey || !confirmed}
+              >
+                {saving ? 'Saving…' : projectKey ? 'Reconnect' : 'Add'}
+              </Button>
+            </>
+          )}
         </DialogFooter>
-      </DialogContent>
+      )}
+    </>
+  );
+  if (inline) return open ? <div className="space-y-3">{content}</div> : null;
+  return (
+    <Dialog open={open} onOpenChange={handleOpenChange}>
+      <DialogContent className="sm:max-w-2xl">{content}</DialogContent>
     </Dialog>
+  );
+}
+
+interface JiraProjectListProps {
+  projects: ExternalProject[];
+  visible: ExternalProject[];
+  loading: boolean;
+  authorizing: boolean;
+  error: string | null;
+  filter: string;
+  chosenKey: string | null;
+  onFilterChange: (value: string) => void;
+  onChooseProject: (project: ExternalProject) => void;
+}
+
+function JiraProjectList({
+  projects,
+  visible,
+  loading,
+  authorizing,
+  error,
+  filter,
+  chosenKey,
+  onFilterChange,
+  onChooseProject,
+}: JiraProjectListProps) {
+  return (
+    <>
+      {!loading && !authorizing && !error && projects.length > 0 && (
+        <Input
+          value={filter}
+          onChange={(e) => onFilterChange(e.target.value)}
+          placeholder={`Search ${projects.length} projects by name or key…`}
+          aria-label="Search Jira projects"
+          autoFocus
+        />
+      )}
+      <div className="space-y-2 py-2 max-h-80 overflow-y-auto">
+        {authorizing ? (
+          <p className="text-sm text-muted-foreground">Connecting to Jira…</p>
+        ) : loading ? (
+          <p className="text-sm text-muted-foreground">Loading projects…</p>
+        ) : error ? (
+          <p className="text-sm text-destructive">{error}</p>
+        ) : projects.length === 0 ? (
+          <p className="text-sm text-muted-foreground">
+            No Jira projects accessible. Check that your Atlassian user has read access.
+          </p>
+        ) : visible.length === 0 ? (
+          <p className="text-sm text-muted-foreground">No projects match "{filter.trim()}".</p>
+        ) : (
+          visible.map((p) => (
+            <label
+              key={p.key}
+              className={cn(
+                'flex items-start gap-3 p-3 rounded-md border cursor-pointer hover:bg-accent/30',
+                chosenKey === p.key && 'border-primary bg-primary/5',
+              )}
+            >
+              <input
+                type="radio"
+                name="jiraProject"
+                value={p.key}
+                checked={chosenKey === p.key}
+                onChange={() => onChooseProject(p)}
+                className="mt-1 accent-primary"
+              />
+              <div className="flex-1 min-w-0">
+                <p className="font-medium text-sm wrap-anywhere">{p.name}</p>
+                <p className="text-xs text-muted-foreground">
+                  <span className="font-mono">{p.key}</span>
+                  {p.projectTypeKey && (
+                    <> · {PROJECT_TYPE_LABEL[p.projectTypeKey] ?? p.projectTypeKey}</>
+                  )}
+                </p>
+              </div>
+            </label>
+          ))
+        )}
+      </div>
+    </>
   );
 }

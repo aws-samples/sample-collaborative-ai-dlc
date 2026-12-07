@@ -4,6 +4,7 @@ import { OAuthCallbackShell } from '@/components/OAuthCallbackShell';
 import { useOAuthReturnPath } from '@/hooks/useOAuthReturnPath';
 import { useOAuthExchange } from '@/hooks/useOAuthExchange';
 import { getTrackerProvider } from '@/lib/trackerProviders';
+import { clearGitRepositoryCache } from '@/services/gitProvider';
 
 export function GitOAuthCallback({ trackerProviderId }: { trackerProviderId: string }) {
   const navigate = useNavigate();
@@ -13,6 +14,7 @@ export function GitOAuthCallback({ trackerProviderId }: { trackerProviderId: str
   const provider = trackerProviderId.replace(/-issues$/, '');
   useEffect(() => {
     if (!result?.success) return;
+    clearGitRepositoryCache(provider, result.instance);
     const query = new URLSearchParams({ reopenCreateSpace: '1', gitProvider: provider });
     if (provider === 'gitlab' && result.instance) query.set('gitlabInstance', result.instance);
     const timer = setTimeout(() => navigate(resume ?? `${back}?${query}`, { replace: true }), 1500);

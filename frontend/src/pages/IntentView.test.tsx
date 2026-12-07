@@ -730,7 +730,7 @@ describe('IntentView', () => {
     await user.click(screen.getByLabelText('Intent actions'));
     await user.click(screen.getByText('Intent configuration'));
 
-    expect(await screen.findByText('Source: task TAS-01')).toBeInTheDocument();
+    expect(await screen.findByText('Source: Task TAS-01')).toBeInTheDocument();
     expect(screen.queryByText(/#TAS-01/)).not.toBeInTheDocument();
     expect(screen.getByRole('img', { name: 'Jira' })).toBeInTheDocument();
   });

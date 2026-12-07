@@ -82,6 +82,47 @@ import {
 
 const bySk = (a, b) => a.sk.localeCompare(b.sk);
 
+// Only the explicit DRAFT configuration operation can write these coordinates.
+// Business content, attachments, credentials and execution ownership stay out.
+const DRAFT_CONFIGURATION_FIELDS = new Set([
+  'configurationPending',
+  'engine',
+  'primaryRepo',
+  'workflowId',
+  'workflowVersion',
+  'aidlcRepoRef',
+  'methodologyPins',
+  'methodologyRelease',
+  'methodologyReleaseTest',
+  'scope',
+  'branch',
+  'baseBranch',
+  'baseBranches',
+  'sparseCheckout',
+  'repos',
+  'repoProviders',
+  'gitProvider',
+  'cliModels',
+  'tierModels',
+  'mcpServersByTier',
+  'customRules',
+  'conversationLanguage',
+  'environment',
+  'deriveEnrichment',
+  'parkReleaseSeconds',
+  'maxParallelUnits',
+  'prStrategy',
+  'laneSyncPolicy',
+  'constructionGateAutonomy',
+  'constructionGateAutonomyGrant',
+  'stageSkipping',
+  'skipStageIds',
+  'composedGrid',
+  'policyScope',
+  'aidlcSettings',
+  'planWarnings',
+]);
+
 // A DynamoDB Query returns at most 1MB per page; a long run's partition (agent
 // output chunks alone can exceed that) silently truncates without this loop.
 // Always drain LastEvaluatedKey so callers see the COMPLETE record set — the
@@ -831,6 +872,7 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     // intent is DRAFT; the store validates shape, not lifecycle.
     title,
     prompt,
+    source,
     scope,
     planWarnings,
     attachments,
@@ -843,6 +885,7 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     // clearing a resolved marker never drops a newer one for another gate.
     ifResumeRequiredFor = null,
     ifDraftRevision = null,
+    draftConfiguration,
     // A relaunch requires META to owe no Gateway grant retirement: the jti set
     // is removed once emptied (DynamoDB drops an empty set), so absence means
     // every recorded jti was retired.
@@ -853,6 +896,27 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     const removes = [];
     const names = {};
     const values = { ':ts': ts };
+    if (draftConfiguration !== undefined) {
+      if (
+        fromStatus !== 'DRAFT' ||
+        status !== undefined ||
+        !Number.isSafeInteger(ifDraftRevision) ||
+        ifDraftRevision < 0 ||
+        !draftConfiguration ||
+        typeof draftConfiguration !== 'object' ||
+        Array.isArray(draftConfiguration)
+      ) {
+        throw new Error('Draft configuration requires a DRAFT revision precondition');
+      }
+      for (const [field, value] of Object.entries(draftConfiguration)) {
+        if (!DRAFT_CONFIGURATION_FIELDS.has(field))
+          throw new Error(`Not a draft configuration field: ${field}`);
+        const key = `draftConfig${field}`;
+        names[`#${key}`] = field;
+        values[`:${key}`] = value;
+        sets.push(`#${key} = :${key}`);
+      }
+    }
     if (status !== undefined) {
       // The GSI1 projection (a project's executions by status) must be re-stamped
       // whenever status changes. It is built from projectId + startedAt, both of
@@ -1148,6 +1212,17 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
       }
       sets.push('prompt = :prm');
       values[':prm'] = prompt;
+    }
+    if (source !== undefined) {
+      if (fromStatus !== 'DRAFT' || !Number.isSafeInteger(ifDraftRevision) || ifDraftRevision < 0) {
+        throw new Error('Draft source changes require a DRAFT revision precondition');
+      }
+      if (!source || typeof source !== 'object' || Array.isArray(source)) {
+        throw new Error('source must be an object');
+      }
+      sets.push('#source = :source');
+      names['#source'] = 'source';
+      values[':source'] = source;
     }
     if (scope !== undefined) {
       if (typeof scope !== 'string' || !scope) {
@@ -4658,5 +4733,6 @@ export {
   isTransactionConflict,
   GIT_OBJECT_ID,
   NATIVE_INSTALL_LIMITS,
+  DRAFT_CONFIGURATION_FIELDS,
 };
 export default { createProcessStore };

@@ -40,6 +40,12 @@ async function showCallback(response: unknown) {
 }
 
 describe('Jira authorization return', () => {
+  it('returns to the space wizard after authorization', async () => {
+    sessionStorage.setItem('oauth_return_to', '/spaces/new?resumeJira=1');
+    await showCallback({ success: true });
+    await act(async () => vi.advanceTimersByTime(1200));
+    expect(navigate).toHaveBeenCalledWith('/spaces/new?resumeJira=1', { replace: true });
+  });
   it('resumes adding a project after single-site authorization', async () => {
     sessionStorage.setItem('oauth_return_to', returnPath);
     await showCallback({ success: true });

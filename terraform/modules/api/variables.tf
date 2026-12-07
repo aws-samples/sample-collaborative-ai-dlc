@@ -236,6 +236,12 @@ variable "runtime_compatibility_version" {
   type        = string
 }
 
+variable "core_runtime_version" {
+  description = "Version of the protected core runtime. It changes with every update of the runtime, image or configuration, and is part of the key the agents Lambda stores capability discoveries under. Empty: discoveries are not stored and every request probes the runtime."
+  type        = string
+  default     = ""
+}
+
 variable "enable_engine_data" {
   description = "Whether the engine's data access (process state, graph, catalog, blobs, realtime) goes through engine-data, with credentials/secrets through the broker and review operations through the source-control runtime alias; the intents Lambda then signs execution grants and verify-mcp a broker verification grant (static, for plan-time counts)"
   type        = bool

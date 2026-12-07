@@ -4,16 +4,16 @@ export interface TrackerSourceLabelInput {
   entityType?: string | null;
 }
 
-// GitHub and GitLab use issue numbers, while Jira keys already identify their
-// project. Jira's subtype is available while selecting a source but is not
-// persisted on intent provenance.
+// Numeric issue/work-item IDs use "#"; Jira keys already include their project.
 export function formatTrackerSourceLabel({
   provider,
   resourceId,
   entityType,
 }: TrackerSourceLabelInput): string {
+  const type = entityType?.trim();
+  const label = type ? type.charAt(0).toUpperCase() + type.slice(1) : 'Issue';
   if (provider === 'jira-cloud') {
-    return entityType ? `${entityType} ${resourceId}` : resourceId;
+    return type ? `${label} ${resourceId}` : resourceId;
   }
-  return `Issue #${resourceId}`;
+  return `${label} #${resourceId.replace(/^#/, '')}`;
 }
