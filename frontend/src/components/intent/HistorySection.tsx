@@ -236,6 +236,15 @@ function CompactQuestionRow({
 
       {expanded && (
         <div className="ml-7 mt-1 space-y-2 rounded-md border bg-card px-3 py-2">
+          {/* What the agent said when it asked, so the answer below reads against it. */}
+          {gate.message?.trim() && (
+            <div
+              data-slot="gate-message"
+              className="overflow-x-auto border-b pb-2 text-sm prose prose-sm dark:prose-invert max-w-none"
+            >
+              <ReactMarkdown remarkPlugins={[remarkGfm]}>{gate.message}</ReactMarkdown>
+            </div>
+          )}
           {questions.map((q, idx) => (
             <div key={idx} className="flex items-start gap-2">
               <div className="min-w-0 flex-1 text-sm prose prose-sm dark:prose-invert max-w-none">

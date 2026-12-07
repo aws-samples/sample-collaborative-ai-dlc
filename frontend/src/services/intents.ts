@@ -449,6 +449,10 @@ export interface IntentGate {
   questions: string | null;
   // The shared, unsubmitted answer to a pending question. Null once answered.
   draftAnswer?: DraftAnswer | null;
+  // What the agent said when it asked, as Markdown, where its questions were
+  // reported apart from it. The card shows it above the questions. Absent on
+  // every gate whose question text holds the whole message.
+  message?: string | null;
   answer: unknown;
   answeredBy: string | null;
   answeredByName?: string | null;

@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, render, screen, waitFor, within } from '@/test/query';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Routes, Route } from 'react-router';
-import type * as Y from 'yjs';
+import { Array as YArray, type Doc as YDoc } from 'yjs';
 
 // A native intent on its page: Work, Overview, Graph and the activity panel,
 // in every state, through the real IntentProvider. A native intent has no
@@ -14,6 +14,11 @@ import type * as Y from 'yjs';
 const yjsDocs = vi.hoisted(() => new Map<string, unknown>());
 const space = vi.hoisted(() => ({
   role: 'owner' as 'owner' | 'member' | 'viewer',
+}));
+// The handler the provider gives to the channel of the intent, so a test can
+// deliver an event as the channel would.
+const channel = vi.hoisted(() => ({
+  deliver: null as ((event: Record<string, unknown>) => void) | null,
 }));
 
 vi.mock('@/components/discussion/DiscussButton', () => ({
@@ -35,7 +40,15 @@ vi.mock('@/hooks/useYjsDocument', async () => {
     },
   };
 });
-vi.mock('@/hooks/useIntentEvents', () => ({ useIntentEvents: () => {} }));
+vi.mock('@/hooks/useIntentEvents', () => ({
+  useIntentEvents: (
+    _projectId: string,
+    _intentId: string,
+    onEvent: (event: Record<string, unknown>) => void,
+  ) => {
+    channel.deliver = onEvent;
+  },
+}));
 vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => ({ user: { displayName: 'Alex', email: 'alex@example.test' } }),
 }));
@@ -314,13 +327,99 @@ const waiting = (options?: Parameters<typeof nativeGate>[0]) =>
 
 // The answer field is an editor on the shared draft of the answer, which
 // members write together. The test writes into that draft, as the editor does.
-const writeIntoAnswerDraft = (text: string) => {
+// The draft holds the text of each question by the position of the question.
+const answerDraft = () => {
   const draft = [...yjsDocs.entries()].find(([id]) => id.includes('native-question'));
   expect(draft).toBeDefined();
+  return draft![1] as YDoc;
+};
+const writeIntoAnswerDraft = (text: string, question = 0) => {
+  const draft = answerDraft();
   act(() => {
-    (draft![1] as Y.Doc).getText('freeText:0').insert(0, text);
+    draft.getText(`freeText:${question}`).insert(0, text);
   });
 };
+// The choices of a question in the draft, as the editor of another member
+// writes them: the positions of the options, replaced as a whole.
+const pickInAnswerDraft = (question: number, picked: number[]) => {
+  const draft = answerDraft();
+  act(() => {
+    const choices = new YArray<number>();
+    choices.insert(0, picked);
+    draft.getMap('selections').set(String(question), choices);
+  });
+};
+
+type GateQuestion = {
+  text: string;
+  type: 'single' | 'multi';
+  options: { label: string; description?: string }[];
+};
+
+// What the agent said when it asked, apart from its questions: Markdown with
+// a heading and a table, as the summary of a finished stage has.
+const AGENT_MESSAGE = [
+  '## Requirements are drafted',
+  '',
+  'I read the request and the repository. Three points are open.',
+  '',
+  '| Area | Finding |',
+  '| --- | --- |',
+  '| Endpoint | No health route exists |',
+  '| Tests | The suite runs with `npm test` |',
+].join('\n');
+
+const THREE_QUESTIONS: GateQuestion[] = [
+  {
+    text: 'Which path should the endpoint have?',
+    type: 'single',
+    options: [
+      { label: '/health', description: 'The short form' },
+      { label: '/healthz', description: 'As the probes of the cluster name it' },
+      { label: '/status' },
+    ],
+  },
+  {
+    text: 'Which parts should it check?',
+    type: 'multi',
+    options: [{ label: 'Database' }, { label: 'Cache' }, { label: 'Queue' }],
+  },
+  {
+    text: 'Who may call it?',
+    type: 'single',
+    options: [
+      { label: 'Everyone', description: 'No sign-in' },
+      { label: 'Signed-in users', description: 'With the session of the shop' },
+    ],
+  },
+];
+
+// The gate of a turn that reported its questions apart from its message.
+const structuredGate = (questions: GateQuestion[], message?: string) => ({
+  ...nativeGate(),
+  prompt: questions[0].text,
+  questions: JSON.stringify(questions),
+  ...(message === undefined ? {} : { message }),
+});
+
+const waitingAt = (gate: ReturnType<typeof nativeGate>) =>
+  nativeDetail('WAITING', { gates: [gate] }, 'native-question');
+
+// The block of the agent's message, and the questions below it, on the page.
+const messageBlocks = () => [
+  ...document.querySelectorAll<HTMLElement>('[data-slot="gate-message"]'),
+];
+const questionBlocks = () => [
+  ...document.querySelectorAll<HTMLElement>('[data-slot="structured-question"]'),
+];
+// The choices of one question as a member reads them, top to bottom. A choice
+// with a description reads "label — description".
+const choicesOf = (block: HTMLElement) =>
+  [...block.querySelectorAll('input[type="radio"], input[type="checkbox"]')].map((input) =>
+    (input.closest('label')?.textContent ?? '').split('—')[0].trim(),
+  );
+const isAbove = (upper: Element, lower: Element) =>
+  Boolean(upper.compareDocumentPosition(lower) & Node.DOCUMENT_POSITION_FOLLOWING);
 
 // Created, and not claimed by the orchestrator within its time.
 function neverPickedUp<T extends { intent: Record<string, unknown> }>(detail: T): T {
@@ -359,6 +458,7 @@ beforeEach(() => {
   clearIntentCache();
   yjsDocs.clear();
   space.role = 'owner';
+  channel.deliver = null;
   get.mockReset();
   outputs.mockReset().mockResolvedValue({ outputs: [] });
   graph.mockReset().mockResolvedValue({ nodes: [], edges: [] });
@@ -498,6 +598,10 @@ describe('Work of a native intent', () => {
 
     const submit = screen.getByRole('button', { name: 'Submit answer' });
     expect(submit).toBeDisabled();
+    // The message is the text of the question: no block of its own above it.
+    expect(messageBlocks()).toHaveLength(0);
+    expect(questionBlocks()).toHaveLength(1);
+    expect(choicesOf(questionBlocks()[0])).toEqual(['Other (free text)']);
     // The answer is the only field: a note to the agent is not offered.
     expect(screen.getAllByRole('textbox')).toHaveLength(1);
     expect(screen.queryByText('Add a note to the agent (optional)')).toBeNull();
@@ -695,6 +799,419 @@ describe('Work of a native intent', () => {
       await screen.findByText(/^Stalled before the first stage — never picked up/),
     ).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Restart workflow/ })).toBeInTheDocument();
+  });
+});
+
+// A turn that reports its questions apart from its message: the gate holds
+// the message beside the questions, each question with its choices.
+describe('the questions of a native turn, apart from its message', () => {
+  const submitAll = () => screen.getByRole('button', { name: 'Submit all answers' });
+  const sentAnswer = async () => {
+    await waitFor(() => expect(answerGate).toHaveBeenCalledTimes(1));
+    expect(answerGate.mock.calls[0].slice(0, 3)).toEqual(['p1', 'i1', 'native-question']);
+    return answerGate.mock.calls[0][3];
+  };
+
+  it('shows the message once, above the questions with their choices, and sends one answer for each', async () => {
+    space.role = 'member';
+    get.mockResolvedValue(waitingAt(structuredGate(THREE_QUESTIONS, AGENT_MESSAGE)));
+
+    renderSection('Work');
+
+    expect(
+      await screen.findByRole('heading', { name: 'Requirements are drafted' }),
+    ).toBeInTheDocument();
+    const [message, ...noOther] = messageBlocks();
+    expect(noOther).toHaveLength(0);
+    // Markdown, with its table.
+    const table = within(message).getByRole('table');
+    expect(within(table).getByRole('columnheader', { name: 'Finding' })).toBeInTheDocument();
+    expect(within(table).getByRole('cell', { name: 'No health route exists' })).toBeInTheDocument();
+    expect(message).not.toHaveTextContent('| Area |');
+
+    // One card: the message, then the questions, then the bar that submits.
+    const blocks = questionBlocks();
+    expect(blocks).toHaveLength(3);
+    const card = message.closest('[data-slot="question-editor"]');
+    expect(card).not.toBeNull();
+    expect(blocks.every((block) => card!.contains(block))).toBe(true);
+    expect(isAbove(message, blocks[0])).toBe(true);
+    expect(
+      isAbove(blocks[2], card!.querySelector('[data-slot="question-editor-submit-bar"]')!),
+    ).toBe(true);
+
+    expect(within(blocks[0]).getByText('Which path should the endpoint have?')).toBeInTheDocument();
+    expect(choicesOf(blocks[0])).toEqual(['/health', '/healthz', '/status', 'Other (free text)']);
+    expect(within(blocks[0]).getByText(/As the probes of the cluster name it/)).toBeInTheDocument();
+    expect(within(blocks[1]).getByText('Which parts should it check?')).toBeInTheDocument();
+    expect(choicesOf(blocks[1])).toEqual(['Database', 'Cache', 'Queue', 'Other (free text)']);
+    expect(within(blocks[2]).getByText('Who may call it?')).toBeInTheDocument();
+    expect(choicesOf(blocks[2])).toEqual(['Everyone', 'Signed-in users', 'Other (free text)']);
+    // The message stands once on the page: no question repeats it.
+    expect(screen.getAllByText(/Three points are open/)).toHaveLength(1);
+
+    expect(screen.getByText('0 of 3 answered')).toBeInTheDocument();
+    expect(submitAll()).toBeDisabled();
+    await userEvent.click(within(blocks[0]).getByText('/healthz'));
+    expect(await screen.findByText('1 of 3 answered')).toBeInTheDocument();
+    expect(submitAll()).toBeDisabled();
+    await userEvent.click(within(blocks[1]).getByText('Database'));
+    expect(await screen.findByText('2 of 3 answered')).toBeInTheDocument();
+    expect(submitAll()).toBeDisabled();
+    await userEvent.click(within(blocks[2]).getByText('Signed-in users'));
+    expect(await screen.findByText('3 of 3 answered')).toBeInTheDocument();
+    await waitFor(() => expect(submitAll()).toBeEnabled());
+    await userEvent.click(submitAll());
+
+    expect(await sentAnswer()).toEqual({
+      answer: {
+        answers: [{ selectedOptions: [1] }, { selectedOptions: [0] }, { selectedOptions: [1] }],
+      },
+    });
+  });
+
+  it('still shows the question of a platform intent without a block for a message', async () => {
+    // A platform agent has no message apart from its question: what it says is
+    // the text of the question, title and body, as a checkpoint writes it.
+    get.mockResolvedValue(
+      platformDetail('WAITING', {
+        gates: [
+          {
+            ...nativeGate(),
+            humanTaskId: 'platform-question',
+            questions: JSON.stringify([
+              {
+                text: 'Requirements are drafted\n\nDo you approve the summary?',
+                type: 'single',
+                options: [{ label: 'Approve' }, { label: 'Revise' }],
+              },
+            ]),
+          },
+        ],
+      }),
+    );
+
+    renderSection('Work');
+
+    expect(await screen.findByText('Requirements are drafted')).toBeInTheDocument();
+    expect(screen.getByText('Do you approve the summary?')).toBeInTheDocument();
+    expect(questionBlocks()).toHaveLength(1);
+    expect(choicesOf(questionBlocks()[0])).toEqual(['Approve', 'Revise', 'Other (free text)']);
+    expect(messageBlocks()).toHaveLength(0);
+  });
+
+  it('sends every choice of a question that allows several', async () => {
+    get.mockResolvedValue(waitingAt(structuredGate([THREE_QUESTIONS[1]], AGENT_MESSAGE)));
+
+    renderSection('Work');
+
+    expect(await screen.findByText('Select all that apply')).toBeInTheDocument();
+    expect(screen.getAllByRole('checkbox')).toHaveLength(4);
+    await userEvent.click(screen.getByText('Database'));
+    await userEvent.click(screen.getByText('Queue'));
+    expect(screen.getByRole('checkbox', { name: 'Database' })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: 'Cache' })).not.toBeChecked();
+    expect(screen.getByRole('checkbox', { name: 'Queue' })).toBeChecked();
+    const submit = screen.getByRole('button', { name: 'Submit answer' });
+    await waitFor(() => expect(submit).toBeEnabled());
+    await userEvent.click(submit);
+
+    expect(await sentAnswer()).toEqual({ answer: { answers: [{ selectedOptions: [0, 2] }] } });
+  });
+
+  it('opens a field under "Request Changes" of an approval, and adds no row of its own', async () => {
+    get.mockResolvedValue(
+      waitingAt(
+        structuredGate(
+          [
+            {
+              text: 'Do you approve the requirements?',
+              type: 'single',
+              options: [
+                { label: 'Approve', description: 'Continue to Code Generation' },
+                { label: 'Request Changes', description: 'Provide revision feedback' },
+              ],
+            },
+          ],
+          AGENT_MESSAGE,
+        ),
+      ),
+    );
+
+    renderSection('Work');
+
+    expect(await screen.findByText('Do you approve the requirements?')).toBeInTheDocument();
+    expect(choicesOf(questionBlocks()[0])).toEqual(['Approve', 'Request Changes']);
+    expect(screen.getByText(/Continue to Code Generation/)).toBeInTheDocument();
+    expect(screen.getByText(/Provide revision feedback/)).toBeInTheDocument();
+    // The choice that takes a text is the agent's: the editor adds none.
+    expect(screen.queryByText('Other (free text)')).toBeNull();
+    expect(screen.queryByRole('textbox')).toBeNull();
+
+    await userEvent.click(screen.getByText('Request Changes'));
+    const field = await screen.findByRole('textbox');
+    expect(field).toHaveAttribute('placeholder', 'Describe what needs to change...');
+    // Under the choice it belongs to, inside the question.
+    expect(questionBlocks()[0]).toContainElement(field);
+    expect(isAbove(screen.getByRole('radio', { name: /Request Changes/ }), field)).toBe(true);
+    writeIntoAnswerDraft('Name the route /healthz');
+    await waitFor(() => expect(field).toHaveValue('Name the route /healthz'));
+    await userEvent.click(screen.getByRole('button', { name: 'Submit answer' }));
+
+    expect(await sentAnswer()).toEqual({
+      answer: { answers: [{ selectedOptions: [1], freeText: 'Name the route /healthz' }] },
+    });
+  });
+
+  it('takes a text for a question without choices, beside questions with choices', async () => {
+    get.mockResolvedValue(
+      waitingAt(
+        structuredGate(
+          [
+            THREE_QUESTIONS[0],
+            { text: 'What should the answer of the endpoint say?', type: 'single', options: [] },
+            THREE_QUESTIONS[2],
+          ],
+          AGENT_MESSAGE,
+        ),
+      ),
+    );
+
+    renderSection('Work');
+
+    await screen.findByText('What should the answer of the endpoint say?');
+    const blocks = questionBlocks();
+    expect(choicesOf(blocks[1])).toEqual(['Other (free text)']);
+    expect(within(blocks[1]).getByRole('textbox')).toBeEnabled();
+
+    await userEvent.click(within(blocks[0]).getByText('/health'));
+    writeIntoAnswerDraft('The version and the time', 1);
+    await userEvent.click(within(blocks[2]).getByText('Everyone'));
+    await waitFor(() => expect(submitAll()).toBeEnabled());
+    await userEvent.click(submitAll());
+
+    expect(await sentAnswer()).toEqual({
+      answer: {
+        answers: [
+          { selectedOptions: [0] },
+          { selectedOptions: [], freeText: 'The version and the time' },
+          { selectedOptions: [0] },
+        ],
+      },
+    });
+  });
+
+  it('offers "Other (free text)" beside choices, and sends its text without a choice', async () => {
+    get.mockResolvedValue(waitingAt(structuredGate([THREE_QUESTIONS[2]], AGENT_MESSAGE)));
+
+    renderSection('Work');
+
+    // A choice first, then the other answer: the choice does not stay.
+    await userEvent.click(await screen.findByText('Everyone'));
+    expect(screen.getByRole('radio', { name: /Everyone/ })).toBeChecked();
+    await userEvent.click(screen.getByText('Other (free text)'));
+    expect(screen.getByRole('radio', { name: /Everyone/ })).not.toBeChecked();
+    writeIntoAnswerDraft('Only the gateway');
+    const submit = screen.getByRole('button', { name: 'Submit answer' });
+    await waitFor(() => expect(submit).toBeEnabled());
+    expect(screen.getByRole('radio', { name: 'Other (free text)' })).toBeChecked();
+    await userEvent.click(submit);
+
+    expect(await sentAnswer()).toEqual({
+      answer: { answers: [{ selectedOptions: [], freeText: 'Only the gateway' }] },
+    });
+  });
+
+  it('lets a viewer read the message, the questions and their choices, and answer nothing', async () => {
+    space.role = 'viewer';
+    get.mockResolvedValue(waitingAt(structuredGate(THREE_QUESTIONS, AGENT_MESSAGE)));
+
+    renderSection('Work');
+
+    expect(
+      await screen.findByRole('heading', { name: 'Requirements are drafted' }),
+    ).toBeInTheDocument();
+    expect(within(messageBlocks()[0]).getByRole('table')).toBeInTheDocument();
+    const blocks = questionBlocks();
+    expect(choicesOf(blocks[0])).toEqual(['/health', '/healthz', '/status', 'Other (free text)']);
+    expect(choicesOf(blocks[1])).toEqual(['Database', 'Cache', 'Queue', 'Other (free text)']);
+    expect(choicesOf(blocks[2])).toEqual(['Everyone', 'Signed-in users', 'Other (free text)']);
+    expect(screen.getByText('You have read-only access to this stage.')).toBeInTheDocument();
+
+    const card = within(blocks[0].closest<HTMLElement>('[data-slot="question-editor"]')!);
+    const choices = [...card.getAllByRole('radio'), ...card.getAllByRole('checkbox')];
+    expect(choices).toHaveLength(11);
+    for (const choice of choices) expect(choice).toBeDisabled();
+    for (const field of card.getAllByRole('textbox')) expect(field).toBeDisabled();
+    await userEvent.click(within(blocks[0]).getByText('/healthz'));
+    await userEvent.click(within(blocks[1]).getByText('Database'));
+    for (const choice of choices) expect(choice).not.toBeChecked();
+    expect(screen.getByText('0 of 3 answered')).toBeInTheDocument();
+    expect(submitAll()).toBeDisabled();
+    await userEvent.click(submitAll());
+    expect(answerGate).not.toHaveBeenCalled();
+  });
+
+  it('shows a question that arrives while the page is open, with its message, before any reload', async () => {
+    get.mockResolvedValue(nativeDetail('RUNNING'));
+    renderSection('Work');
+    expect(await screen.findByText('Starting the agent…')).toBeInTheDocument();
+    expect(questionBlocks()).toHaveLength(0);
+
+    // What the orchestrator broadcasts when it opens the gate.
+    act(() => {
+      channel.deliver!({
+        action: 'agent.question',
+        intentId: 'i1',
+        executionId: 'i1',
+        humanTaskId: 'native-question',
+        stageInstanceId: null,
+        unitSlug: null,
+        sectionIndex: null,
+        kind: 'question',
+        prompt: THREE_QUESTIONS[0].text,
+        options: null,
+        questions: JSON.stringify(THREE_QUESTIONS),
+        message: AGENT_MESSAGE,
+      });
+    });
+
+    expect(
+      await screen.findByRole('heading', { name: 'Requirements are drafted' }),
+    ).toBeInTheDocument();
+    expect(messageBlocks()).toHaveLength(1);
+    expect(within(messageBlocks()[0]).getByRole('table')).toBeInTheDocument();
+    const blocks = questionBlocks();
+    expect(blocks).toHaveLength(3);
+    expect(isAbove(messageBlocks()[0], blocks[0])).toBe(true);
+    expect(choicesOf(blocks[1])).toEqual(['Database', 'Cache', 'Queue', 'Other (free text)']);
+    // The intent was read once, when the page opened: the event alone shows this.
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the message it holds when the question is announced again without it', async () => {
+    get.mockResolvedValue(waitingAt(structuredGate(THREE_QUESTIONS, AGENT_MESSAGE)));
+    renderSection('Work');
+    expect(
+      await screen.findByRole('heading', { name: 'Requirements are drafted' }),
+    ).toBeInTheDocument();
+
+    act(() => {
+      channel.deliver!({
+        action: 'agent.question',
+        intentId: 'i1',
+        humanTaskId: 'native-question',
+        stageInstanceId: null,
+        kind: 'question',
+        prompt: THREE_QUESTIONS[0].text,
+        options: null,
+        questions: JSON.stringify(THREE_QUESTIONS),
+      });
+    });
+
+    expect(questionBlocks()).toHaveLength(3);
+    expect(messageBlocks()).toHaveLength(1);
+    expect(within(messageBlocks()[0]).getByRole('table')).toBeInTheDocument();
+  });
+
+  it('shows what another member put into the draft, for each question', async () => {
+    get.mockResolvedValue(waitingAt(structuredGate(THREE_QUESTIONS, AGENT_MESSAGE)));
+    renderSection('Work');
+    await screen.findByText('Which path should the endpoint have?');
+    const blocks = questionBlocks();
+    expect(screen.getByText('0 of 3 answered')).toBeInTheDocument();
+
+    pickInAnswerDraft(0, [1]);
+    writeIntoAnswerDraft('The storage of the uploads', 1);
+
+    // The first question: its second choice, and no other.
+    const first = within(blocks[0]).getAllByRole<HTMLInputElement>('radio');
+    await waitFor(() => expect(first[1]).toBeChecked());
+    expect(first.map((choice) => choice.checked)).toEqual([false, true, false, false]);
+    expect(within(blocks[1]).getByRole('textbox')).toHaveValue('The storage of the uploads');
+    expect(within(blocks[1]).getByRole('checkbox', { name: 'Other (free text)' })).toBeChecked();
+    // The third question is still open, and its field holds nothing of the others.
+    expect(within(blocks[2]).getByRole('textbox')).toHaveValue('');
+    expect(screen.getByText('2 of 3 answered')).toBeInTheDocument();
+    expect(submitAll()).toBeDisabled();
+
+    await userEvent.click(within(blocks[2]).getByText('Everyone'));
+    await waitFor(() => expect(submitAll()).toBeEnabled());
+    await userEvent.click(submitAll());
+
+    expect(await sentAnswer()).toEqual({
+      answer: {
+        answers: [
+          { selectedOptions: [1] },
+          { selectedOptions: [], freeText: 'The storage of the uploads' },
+          { selectedOptions: [0] },
+        ],
+      },
+    });
+  });
+
+  it('shows the message on the page of the one question', async () => {
+    get.mockResolvedValue(waitingAt(structuredGate(THREE_QUESTIONS, AGENT_MESSAGE)));
+
+    renderSection('Review');
+
+    expect(await screen.findByRole('heading', { name: 'Questions' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Requirements are drafted' })).toBeInTheDocument();
+    expect(messageBlocks()).toHaveLength(1);
+    expect(within(messageBlocks()[0]).getByRole('table')).toBeInTheDocument();
+    const blocks = questionBlocks();
+    expect(blocks).toHaveLength(3);
+    expect(isAbove(messageBlocks()[0], blocks[0])).toBe(true);
+  });
+
+  it('keeps the message with an answered question under the past questions', async () => {
+    get.mockResolvedValue(
+      nativeDetail('RUNNING', {
+        gates: [
+          {
+            ...structuredGate(THREE_QUESTIONS, AGENT_MESSAGE),
+            status: 'answered',
+            answer: {
+              answers: [
+                { selectedOptions: [1] },
+                { selectedOptions: [0, 2] },
+                { selectedOptions: [], freeText: 'Only the gateway' },
+              ],
+            },
+            answeredBy: 'u1',
+            answeredByName: 'Alex',
+            answeredAt: ago(2 * MINUTE),
+          },
+        ],
+      }),
+    );
+    renderSection('Work');
+
+    await userEvent.click(
+      await screen.findByRole('button', { name: /Past questions & corrections/ }),
+    );
+    const row = within(await screen.findByTestId('history-row-native-question'));
+    // Closed, the row is one line: the first question.
+    const toggle = row.getByRole('button', { name: /Which path should the endpoint have\?/ });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(messageBlocks()).toHaveLength(0);
+
+    await userEvent.click(toggle);
+
+    expect(row.getByRole('heading', { name: 'Requirements are drafted' })).toBeInTheDocument();
+    const [message, ...noOther] = messageBlocks();
+    expect(noOther).toHaveLength(0);
+    expect(within(message).getByRole('table')).toBeInTheDocument();
+    // Then the questions, numbered.
+    expect(isAbove(message, row.getByText('Q1.'))).toBe(true);
+    const second = row.getByText('Which parts should it check?');
+    expect(isAbove(row.getByText('Q1.'), second)).toBe(true);
+    expect(row.getByText('Who may call it?')).toBeInTheDocument();
+    // The answer names the choices by their labels, one line for each question.
+    const answer = row.getByText(/^Q1: /);
+    expect(answer.textContent).toBe('Q1: /healthz\nQ2: Database, Queue\nQ3: Only the gateway');
+    expect(isAbove(second, answer)).toBe(true);
+    expect(row.getByText(/^by Alex/)).toBeInTheDocument();
   });
 });
 

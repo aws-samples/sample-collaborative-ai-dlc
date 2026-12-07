@@ -412,6 +412,7 @@ export function GateCard({
         canEdit={!cannotEdit}
         canSubmit={!readOnly}
         question={question}
+        message={gate.message}
         references={references}
         scope={{ kind: 'intent', id: intentId, projectId }}
         userName={userName}

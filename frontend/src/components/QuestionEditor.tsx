@@ -65,6 +65,11 @@ interface Props {
   canEdit?: boolean;
   canSubmit?: boolean;
   question: Question;
+  /**
+   * What the agent said when it asked, as Markdown. Shown above the questions,
+   * in the same card. Without it the card holds the questions alone.
+   */
+  message?: string | null;
   references?: QuestionReferences;
   scope: CollabScope;
   userName: string;
@@ -83,6 +88,7 @@ interface Props {
 
 export default function QuestionEditor({
   question,
+  message,
   children,
   attachmentsBusy = false,
   hasAttachments = false,
@@ -191,6 +197,8 @@ export default function QuestionEditor({
           className="mb-3"
         />
       )}
+
+      <QuestionMessage message={message} references={references} />
 
       {remoteCount > 0 && (
         <div className="mb-3 flex items-center gap-1">
@@ -324,6 +332,25 @@ function QuestionMarkdown({
 }) {
   if (!references) return <ReactMarkdown remarkPlugins={[remarkGfm]}>{content}</ReactMarkdown>;
   return <ArtifactMarkdown content={content} {...references} preserveReferenceText />;
+}
+
+/** The agent's message above its questions; nothing for a gate without one. */
+function QuestionMessage({
+  message,
+  references,
+}: {
+  message?: string | null;
+  references?: QuestionReferences;
+}) {
+  if (!message?.trim()) return null;
+  return (
+    <div
+      data-slot="gate-message"
+      className="mb-3 border-b border-agent-waiting/30 pb-3 prose prose-sm max-w-none text-sm text-foreground dark:prose-invert"
+    >
+      <QuestionMarkdown content={message} references={references} />
+    </div>
+  );
 }
 
 function QuestionOptionText({
