@@ -356,6 +356,45 @@ describe('IntentComposePage', () => {
     useProjectCache.mockReturnValue({ project: baseProject(), loading: false });
   });
 
+  it.each([
+    { name: 'default', baseBranches: {}, sparseCheckout: {} },
+    {
+      name: 'saved',
+      baseBranches: { 'owner/repo': 'release' },
+      sparseCheckout: { 'owner/repo': ['services/api'] },
+    },
+  ])('starts from step 2 without rewriting $name Git settings', async (git) => {
+    get.mockResolvedValue(
+      draftIntent({ baseBranches: git.baseBranches, sparseCheckout: git.sparseCheckout }),
+    );
+    let finishFlush!: () => void;
+    flushDraft.mockReturnValue(
+      new Promise<void>((resolve) => {
+        finishFlush = resolve;
+      }),
+    );
+    renderPage(undefined, { wizardStep: 2 });
+    const startButton = await screen.findByRole('button', { name: 'Start Intent' });
+    const nextButton = screen.getByRole('button', { name: 'Next' });
+    expect(startButton).toBeDisabled();
+    expect(nextButton).toBeDisabled();
+
+    await userEvent.click(await screen.findByTestId('agent-cli-kiro'));
+    await waitFor(() => expect(startButton).toBeEnabled());
+    expect(nextButton).toBeEnabled();
+    await userEvent.click(startButton);
+    expect(flushDraft).toHaveBeenCalledOnce();
+    expect(start).not.toHaveBeenCalled();
+    expect(startButton).toBeDisabled();
+    expect(nextButton).toBeDisabled();
+
+    await act(async () => finishFlush());
+    expect(start).toHaveBeenCalledWith('p1', 'i1', { agentCli: 'kiro' });
+    expect(configure).not.toHaveBeenCalled();
+    expect(reloadIntent).toHaveBeenCalledOnce();
+    expect(await screen.findByTestId('intent-view')).toBeInTheDocument();
+  });
+
   it('keeps the created issue visible through the intent read and draft hydration', async () => {
     const createdIntent = draftIntent({
       title: 'Imported title',
@@ -1274,7 +1313,7 @@ describe('IntentComposePage', () => {
           }),
         );
       });
-      expect(screen.getByText(/AI-DLC version:/).parentElement).toHaveTextContent('release-new');
+      expect(screen.getByText(/AI-DLC version/).parentElement).toHaveTextContent('release-new');
       await act(async () => {
         await vi.advanceTimersByTimeAsync(10_000);
       });
@@ -1315,7 +1354,7 @@ describe('IntentComposePage', () => {
     await act(async () => {
       window.dispatchEvent(new Event('focus'));
     });
-    expect(screen.getByText(/AI-DLC version:/).parentElement).toHaveTextContent('release-new');
+    expect(screen.getByText(/AI-DLC version/).parentElement).toHaveTextContent('release-new');
     expect(get).toHaveBeenCalledTimes(2);
   });
 

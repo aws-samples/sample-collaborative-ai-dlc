@@ -227,7 +227,12 @@ export function IntentInitialConfiguration({
         <div className="space-y-2">
           {!defaultFallback && (
             <>
-              <Label htmlFor="intent-methodology-release">AI-DLC version</Label>
+              <div className="flex items-center gap-1">
+                <Label htmlFor="intent-methodology-release">AI-DLC version</Label>
+                <span className="text-destructive" title="Required" aria-hidden="true">
+                  *
+                </span>
+              </div>
               <Select
                 value={selected ?? '__default__'}
                 disabled={loading || disabled || saving}

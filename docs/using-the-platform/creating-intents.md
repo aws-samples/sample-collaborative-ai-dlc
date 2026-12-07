@@ -266,6 +266,10 @@ trees; it does not provide general support for repositories over the limit.
 
 ### Start the intent
 
+From **AI-DLC configuration**, choose **Start Intent** to start with the current Git settings,
+or **Next** to review them in **Git (optional)**. Previously saved Git choices are kept; any
+unsaved repository edits must be saved before starting from either step.
+
 **Start Intent** is enabled once the draft has a prompt, a scope, and an agent CLI. Starting the intent:
 
 1. Uses the workflow, runtime settings, and exact managed-environment revision

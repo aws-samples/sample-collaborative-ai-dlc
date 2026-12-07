@@ -309,7 +309,12 @@ export default function NewIntentPage() {
       )}
       <div className="space-y-5">
         <div className="space-y-1.5">
-          <Label htmlFor="intent-title">Title</Label>
+          <div className="flex items-center gap-1">
+            <Label htmlFor="intent-title">Title</Label>
+            <span className="text-destructive" title="Required" aria-hidden="true">
+              *
+            </span>
+          </div>
           <Input
             id="intent-title"
             className="bg-card"
@@ -321,7 +326,12 @@ export default function NewIntentPage() {
         </div>
         <div className="space-y-1.5">
           <div className="flex items-center gap-2">
-            <Label htmlFor="intent-prompt">Description</Label>
+            <div className="flex items-center gap-1">
+              <Label htmlFor="intent-prompt">Description</Label>
+              <span className="text-destructive" title="Required" aria-hidden="true">
+                *
+              </span>
+            </div>
             {busy && source && (
               <span
                 role="status"

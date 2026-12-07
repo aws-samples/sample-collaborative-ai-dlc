@@ -49,9 +49,12 @@ export function IntentScopeConfiguration({
     <section className="rounded-md border" aria-labelledby="scope-heading">
       <h2
         id="scope-heading"
-        className="flex min-h-10 items-center rounded-t-md bg-accent/60 px-2 py-2 text-sm font-medium"
+        className="flex min-h-10 items-center gap-1 rounded-t-md bg-accent/60 px-2 py-2 text-sm font-medium"
       >
         Scope
+        <span className="text-destructive" title="Required" aria-hidden="true">
+          *
+        </span>
       </h2>
       <div className="space-y-4 px-3 pb-3 pt-1">
         <div className="grid gap-3 lg:grid-cols-3">

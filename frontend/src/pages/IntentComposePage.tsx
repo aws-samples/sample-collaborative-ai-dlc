@@ -704,7 +704,12 @@ function IntentComposePageContent() {
               />
             )}
             <div>
-              <Label htmlFor="draft-title">Title</Label>
+              <div className="flex items-center gap-1">
+                <Label htmlFor="draft-title">Title</Label>
+                <span className="text-destructive" title="Required" aria-hidden="true">
+                  *
+                </span>
+              </div>
               <CollaborativeTextarea
                 id="draft-title"
                 yText={draft.hydrated ? draft.titleText : undefined}
@@ -719,7 +724,12 @@ function IntentComposePageContent() {
 
             <div>
               <div className="flex items-center gap-2">
-                <Label htmlFor="draft-prompt">Description</Label>
+                <div className="flex items-center gap-1">
+                  <Label htmlFor="draft-prompt">Description</Label>
+                  <span className="text-destructive" title="Required" aria-hidden="true">
+                    *
+                  </span>
+                </div>
                 <DiscussButton entityType="intent" entityTitle={displayedTitle || 'Intent'} />
                 {changingSource && (
                   <span
@@ -835,7 +845,13 @@ function IntentComposePageContent() {
                 {!native && (
                   <div className="flex items-center gap-2 text-sm">
                     <p>
-                      <span className="font-medium">AI-DLC version: </span>
+                      <span className="font-medium">
+                        AI-DLC version{' '}
+                        <span className="text-destructive" title="Required" aria-hidden="true">
+                          *
+                        </span>
+                        :{' '}
+                      </span>
                       {intent?.methodologyRelease?.upstreamVersion ??
                         intent?.methodologyRelease?.releaseId ??
                         'Platform default'}

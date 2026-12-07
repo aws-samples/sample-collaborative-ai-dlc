@@ -71,7 +71,12 @@ export function IntentAgentPicker({
     <div className="space-y-2">
       <div className="flex items-center gap-2">
         <Bot className="h-4 w-4 text-muted-foreground" />
-        <Label className="text-sm font-medium">Agent CLI</Label>
+        <div className="flex items-center gap-1">
+          <Label className="text-sm font-medium">Agent CLI</Label>
+          <span className="text-destructive" title="Required" aria-hidden="true">
+            *
+          </span>
+        </div>
         {capabilitiesLoading && (
           <Loader2
             className="h-3.5 w-3.5 animate-spin text-muted-foreground"

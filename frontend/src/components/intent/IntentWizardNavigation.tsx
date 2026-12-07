@@ -101,11 +101,15 @@ export function IntentWizardNavigation({
       )}
       <Tooltip>
         <TooltipTrigger asChild>
-          <span className="inline-flex" tabIndex={hints.length > 0 ? 0 : undefined}>
+          <span className="inline-flex gap-2" tabIndex={hints.length > 0 ? 0 : undefined}>
             {wizardStep < 3 ? (
               <Button
+                variant={wizardStep === 2 ? 'outline' : 'default'}
                 disabled={
                   readOnly ||
+                  starting ||
+                  advancing ||
+                  savingGit ||
                   !draftReady ||
                   uploadBusy ||
                   trackerImportBusy ||
@@ -123,13 +127,14 @@ export function IntentWizardNavigation({
                 Next
               </Button>
             ) : null}
-            <div hidden={wizardStep !== 3}>
+            <div hidden={wizardStep < 2}>
               <Button
                 type="button"
                 onClick={onStart}
                 disabled={
                   readOnly ||
                   starting ||
+                  advancing ||
                   savingGit ||
                   gitDirty ||
                   validationStartBlocked ||
@@ -199,7 +204,7 @@ function navigationHints({
   if (wizardStep >= 2 && languageRejected) {
     hints.push('Choose the output language again in AI-DLC options to continue');
   }
-  if (wizardStep === 3 && gitDirty) {
+  if (wizardStep >= 2 && gitDirty) {
     hints.push('Save your repository settings before starting');
   }
   if (!starting && !hasDescription) {
