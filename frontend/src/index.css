@@ -107,7 +107,7 @@
   --warning: oklch(0.7 0.18 50);
   --warning-fg: oklch(0.5 0.15 50);
   --border: oklch(0.915 0.006 286);
-  --input: oklch(0.915 0.006 286);
+  --input: oklch(0.64 0.014 286);
   --ring: oklch(0.553 0.013 286);
   --selection: oklch(0.87 0.04 286);
 
@@ -184,7 +184,7 @@
   --warning: oklch(0.78 0.17 55);
   --warning-fg: oklch(0.82 0.15 55);
   --border: oklch(0.28 0.014 286);
-  --input: oklch(0.28 0.014 286);
+  --input: oklch(0.5 0.014 286);
   --ring: oklch(0.553 0.013 286);
   --selection: oklch(0.4 0.03 286);
 

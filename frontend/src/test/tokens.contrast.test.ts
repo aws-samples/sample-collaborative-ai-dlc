@@ -314,6 +314,32 @@ describe('--muted-foreground-on-tint', () => {
   }
 });
 
+// WCAG 1.4.11: the border of a field or outline button and the track of an
+// unchecked Switch are the only cue that the control is there, so they need
+// 3:1 on the surfaces controls sit on. The Switch thumb is painted with
+// --background on that track.
+const NON_TEXT = 3;
+
+describe('--input (control boundary and unchecked Switch track)', () => {
+  for (const [name, vars] of THEMES) {
+    describe(name, () => {
+      for (const surface of ['--card', '--background']) {
+        it(`reads at >= ${NON_TEXT}:1 on ${surface}`, () => {
+          const input = parseColor('var(--input)', vars);
+          const ratio = round(contrast(input, parseColor(`var(${surface})`, vars)));
+          expect(ratio, `--input on ${surface}: ${ratio}`).toBeGreaterThanOrEqual(NON_TEXT);
+        });
+      }
+
+      it(`keeps the Switch thumb at >= ${NON_TEXT}:1 on the unchecked track`, () => {
+        const thumb = parseColor('var(--background)', vars);
+        const ratio = round(contrast(thumb, parseColor('var(--input)', vars)));
+        expect(ratio, `--background on --input: ${ratio}`).toBeGreaterThanOrEqual(NON_TEXT);
+      });
+    });
+  }
+});
+
 describe('phase tokens', () => {
   for (const [name, vars] of THEMES) {
     describe(name, () => {
