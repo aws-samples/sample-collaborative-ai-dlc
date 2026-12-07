@@ -77,7 +77,7 @@ Signing in after a session ended, or switching users, still reloads the whole pa
 Saves go through `afterWrite(write, ...prefixes)` in `lib/afterWrite.ts`. When the save finishes, it marks every key under each given prefix as out of date. It also restarts any read of those keys that started before the save, so whoever waits on that read gets the data after the save. Data a screen is showing reloads at once; other data reloads the next time it is needed.
 
 - Workflow saves refresh the workflow's keys (including its compiled views) and the workflow list.
-- Agent settings and credential saves refresh the settings and credential views they change.
+- Agent settings and credential saves refresh the settings and credential views they change. They also drop the cached capability answers with `dropAfterWrite`, which removes the data instead of marking it out of date: use it only where showing the answer from before the save, while the next read runs, would be wrong.
 - Successful intent changes (create, cancel, delete, and so on) refresh the space's intent lists, including the lists filtered by status. The spaces view behind the sidebar, the dashboard, and the command palette shows those lists without reloading them on its own, so it re-reads a list it shows as soon as that list is marked out of date.
 - Deleting an intent removes all of that intent's data from the cache.
 
@@ -131,7 +131,7 @@ The intent detail query starts loading the compiled workflow as soon as the deta
 
 Never load these early:
 
-- capability checks and composer previews of how a workflow will run (the page asks for these itself, when it needs them);
+- capability checks and composer previews of how a workflow will run (a page asks for these itself; the one page that asks ahead is described below);
 - OAuth callbacks and verification links;
 - saves of any kind;
 - realtime tokens;
@@ -140,9 +140,11 @@ Never load these early:
 
 The graph and the audit log are never loaded while the browser is idle.
 
+The New Intent page is the one place that asks for a capability check ahead of the page that shows it. The compose page it leads to needs the list of agent CLIs at once, and a backend that has been idle takes seconds to answer, so the New Intent page starts the read when it opens. Both pages read `projectCapabilitiesQuery` (`hooks/useProjectCapabilities.ts`), so the compose page uses the request the New Intent page started instead of sending its own. This query does not pass the `signal` on: TanStack cancels a request that used the signal when its last reader unmounts, and that would drop a request still running while the compose page loads. For a viewer, who cannot create an intent, the New Intent page starts no read. Saving an agent credential or an agent setting drops its cached answer with `dropAfterWrite` instead of marking it out of date: the answer from before the save would still call a CLI unavailable whose key was just saved, so a page opened after the save shows its loading state until the new answer arrives. The same holds for the writes that put a space on another runtime: assigning an environment to the space, choosing another default environment, and publishing an environment revision. The compose page shows a read error only while it has no answer; when a reload fails, the last answer stays and so does what it says. A CLI the member selected counts as selected only while the current answer offers it.
+
 ## Polling
 
-To reload data on a timer, set `refetchInterval` on the query that owns it. Leave `refetchIntervalInBackground` off, so polling pauses while the tab is hidden. The interval can depend on the data: a running intent reloads every 8 seconds, a waiting intent every 30 seconds, and a finished intent stops. Realtime events are the main way data stays current; polling only catches events that were missed.
+To reload data on a timer, set `refetchInterval` on the query that owns it. Leave `refetchIntervalInBackground` off, so polling pauses while the tab is hidden. The interval can depend on the data: a running intent reloads every 8 seconds, a waiting intent every 30 seconds, and a finished intent stops. The capability check reloads every 3 seconds while its response says the backend is still refreshing its model lists (`refreshing`), and stops when it no longer does or when a reload fails. Realtime events are the main way data stays current; polling only catches events that were missed.
 
 `useVisiblePoll` is only for work that is not a query, such as catching up the transcript panes that are on screen. Do not add another timer to refresh an ordinary query.
 

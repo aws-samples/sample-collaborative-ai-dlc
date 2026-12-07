@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor } from '@/test/query';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { act } from 'react';
@@ -180,9 +180,11 @@ vi.mock('@/hooks/useCollaborativeIntentDraft', () => ({
   }),
 }));
 
-import { ApiError } from '@/services/api';
+import { ApiError, api } from '@/services/api';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import IntentComposePage from './IntentComposePage';
+import { projectCapabilitiesQuery } from '@/hooks/useProjectCapabilities';
+import { queryClient } from '@/lib/queryClient';
 
 const baseProject = (over: Record<string, unknown> = {}) => ({
   id: 'p1',
@@ -1662,6 +1664,236 @@ describe('IntentComposePage', () => {
     expect(await screen.findByTestId('agent-cli-kiro')).toBeInTheDocument();
     expect(screen.queryByTestId('agent-cli-loader')).not.toBeInTheDocument();
     expect(screen.queryByTestId('agent-cli-placeholders')).not.toBeInTheDocument();
+  });
+
+  it('shows the CLIs at once from a capability read the New Intent page already finished', async () => {
+    await queryClient.prefetchQuery(projectCapabilitiesQuery('p1'));
+    expect(getProjectCapabilities).toHaveBeenCalledTimes(1);
+
+    renderPage();
+
+    expect(await screen.findByTestId('agent-cli-kiro')).toBeInTheDocument();
+    expect(screen.queryByTestId('agent-cli-loader')).not.toBeInTheDocument();
+    await screen.findByTestId('start-intent');
+    expect(getProjectCapabilities).toHaveBeenCalledTimes(1);
+  });
+
+  // The answer read before a key was saved says the CLI has no credential.
+  // Showing it while the next read runs would ask for the key just saved.
+  it('shows the loader, not the answer from before a key was saved, until the new one arrives', async () => {
+    const kiro = (available: boolean) => ({
+      available: available ? ['kiro'] : [],
+      runtimeClis: [
+        {
+          cli: 'kiro',
+          installed: true,
+          authed: available,
+          available,
+          credentialSource: available ? 'user' : null,
+        },
+      ],
+      credentialSources: { bedrock: null, kiro: available ? 'user' : null },
+    });
+    let answerNewRead: (value: unknown) => void = () => {};
+    getProjectCapabilities
+      .mockReset()
+      .mockResolvedValueOnce(kiro(false))
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            answerNewRead = resolve;
+          }),
+      );
+    // Read on an earlier visit; the key is then saved on the settings page.
+    await queryClient.prefetchQuery(projectCapabilitiesQuery('p1'));
+    const { agentsService: service } =
+      await vi.importActual<typeof import('@/services/agents')>('@/services/agents');
+    const put = vi.spyOn(api, 'put').mockResolvedValue({ saved: true });
+    try {
+      await service.updatePersonalCredentials({ kiroApiKey: 'k' });
+    } finally {
+      put.mockRestore();
+    }
+
+    renderPage();
+
+    expect(await screen.findByTestId('agent-cli-loader')).toBeInTheDocument();
+    expect(screen.queryByTestId('agent-cli-kiro')).not.toBeInTheDocument();
+    expect(screen.queryByText('Add credential')).not.toBeInTheDocument();
+    expect(getProjectCapabilities).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      answerNewRead(kiro(true));
+    });
+
+    expect(await screen.findByTestId('agent-cli-kiro')).toBeEnabled();
+    expect(screen.queryByTestId('agent-cli-loader')).not.toBeInTheDocument();
+    expect(screen.queryByText('Add credential')).not.toBeInTheDocument();
+  });
+
+  it('reads the capabilities again while the model lists are being refreshed, and stops once they are', async () => {
+    const answer = (refreshing?: boolean) => ({
+      available: ['kiro'],
+      runtimeClis: [
+        { cli: 'kiro', installed: true, authed: true, available: true, credentialSource: 'user' },
+      ],
+      ...(refreshing === undefined ? {} : { refreshing }),
+    });
+    getProjectCapabilities
+      .mockReset()
+      .mockResolvedValueOnce(answer(true))
+      .mockResolvedValueOnce(answer(true))
+      .mockResolvedValue(answer(false));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      renderPage();
+      expect(await screen.findByTestId('agent-cli-kiro')).toBeInTheDocument();
+      expect(getProjectCapabilities).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3_000);
+      });
+      expect(getProjectCapabilities).toHaveBeenCalledTimes(2);
+      // A re-read keeps the list on screen instead of falling back to the loader.
+      expect(screen.getByTestId('agent-cli-kiro')).toBeInTheDocument();
+      expect(screen.queryByTestId('agent-cli-loader')).not.toBeInTheDocument();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3_000);
+      });
+      expect(getProjectCapabilities).toHaveBeenCalledTimes(3);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(9_000);
+      });
+      expect(getProjectCapabilities).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // A failed re-read keeps the last answer, and with it its `refreshing` flag.
+  it('stops reading the capabilities again when a re-read fails', async () => {
+    getProjectCapabilities
+      .mockReset()
+      .mockResolvedValueOnce({
+        available: ['kiro'],
+        runtimeClis: [
+          { cli: 'kiro', installed: true, authed: true, available: true, credentialSource: 'user' },
+        ],
+        refreshing: true,
+      })
+      .mockRejectedValue(new ApiError(500, 'Internal Server Error'));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      renderPage();
+      expect(await screen.findByTestId('agent-cli-kiro')).toBeInTheDocument();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3_000);
+      });
+      expect(getProjectCapabilities).toHaveBeenCalledTimes(2);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      expect(getProjectCapabilities).toHaveBeenCalledTimes(2);
+      // The last answer stays on screen.
+      expect(screen.getByTestId('agent-cli-kiro')).toBeEnabled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // The answer on screen still says why no CLI can be chosen; the error of the
+  // re-read is not an answer to that.
+  it('keeps the credential message when a re-read fails', async () => {
+    getProjectCapabilities
+      .mockReset()
+      .mockResolvedValueOnce({
+        available: [],
+        runtimeClis: [],
+        credentialSources: { bedrock: null, kiro: null },
+        refreshing: true,
+      })
+      .mockRejectedValue(new ApiError(500, 'Internal Server Error'));
+    const credentialMessage =
+      'No agent credential is currently available. Add one before starting this draft.';
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      renderPage();
+      expect(await screen.findByText(credentialMessage)).toBeInTheDocument();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      expect(getProjectCapabilities).toHaveBeenCalledTimes(2);
+      expect(screen.getByText(credentialMessage)).toBeInTheDocument();
+      expect(screen.queryByText('Internal Server Error')).not.toBeInTheDocument();
+      expect(screen.getAllByText('no credential')).toHaveLength(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('holds Start for a selected CLI that a later read reports unavailable', async () => {
+    const answer = (available: boolean, refreshing: boolean) => ({
+      available: available ? ['kiro'] : [],
+      runtimeClis: [
+        { cli: 'kiro', installed: true, authed: available, available, credentialSource: 'user' },
+      ],
+      credentialSources: { kiro: 'user' },
+      refreshing,
+    });
+    getProjectCapabilities
+      .mockReset()
+      .mockResolvedValueOnce(answer(true, true))
+      .mockResolvedValue(answer(false, false));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      renderPage();
+      await user.click(await screen.findByTestId('agent-cli-kiro'));
+      expect(screen.getByTestId('agent-cli-kiro')).toHaveAttribute('aria-pressed', 'true');
+      expect(screen.getByTestId('start-intent')).toBeEnabled();
+
+      // The re-read of the refreshed lists no longer offers the CLI.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3_000);
+      });
+      expect(getProjectCapabilities).toHaveBeenCalledTimes(2);
+
+      expect(screen.getByTestId('agent-cli-kiro')).toHaveAttribute('aria-pressed', 'false');
+      expect(screen.getByTestId('agent-cli-kiro')).toBeDisabled();
+      expect(screen.getByTestId('start-intent')).toBeDisabled();
+      expect(discussions.setAssistAgentCli).toHaveBeenLastCalledWith(null);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not read again for an answer without the refresh flag', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      renderPage();
+      expect(await screen.findByTestId('agent-cli-kiro')).toBeInTheDocument();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(9_000);
+      });
+      expect(getProjectCapabilities).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('shows why the CLIs could not be loaded', async () => {
+    getProjectCapabilities.mockRejectedValue(new Error('Failed to resolve agent credentials'));
+
+    renderPage();
+
+    expect(await screen.findByText('Failed to resolve agent credentials')).toBeInTheDocument();
+    expect(screen.queryByTestId('agent-cli-loader')).not.toBeInTheDocument();
+    expect(screen.getByTestId('start-intent')).toBeDisabled();
   });
 
   it('shows a Stages loader while the compiled workflow is loading', async () => {

@@ -3,6 +3,7 @@ import { useLocation, useNavigate, useParams, useSearchParams } from 'react-rout
 import { Loader2, Ticket } from 'lucide-react';
 import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
 import { useProjectCache } from '@/hooks/useProjectsCache';
+import { useProjectCapabilities } from '@/hooks/useProjectCapabilities';
 import { intentsService, type CreateIntentInput, type Intent } from '@/services/intents';
 import type { TrackerIssue } from '@/services/trackers';
 import type { TrackerBinding } from '@/services/projects';
@@ -38,6 +39,11 @@ export default function NewIntentPage() {
   const { projectId } = useParams<{ projectId: string }>();
   const { readOnly } = useSpacePermissions();
   const { project, loading } = useProjectCache(projectId ?? null);
+  // Nothing here shows it: the compose page this form leads to needs the CLI
+  // list at once, and a cold backend takes seconds to answer. Starting the
+  // read here lets that wait pass while the form is filled in. A viewer cannot
+  // create an intent, so nothing is read (or probed) ahead for one.
+  useProjectCapabilities(readOnly ? null : projectId);
   const [title, setTitle] = useState('');
   const [prompt, setPrompt] = useState('');
   const [source, setSource] = useState<SelectedSource>();

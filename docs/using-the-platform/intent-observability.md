@@ -165,8 +165,8 @@ unavailable**, and a model picker shows "Cost estimate unavailable for this
 model" below such a model when it is selected. It can still be selected and
 its usage is still recorded.
 
-- **Refresh.** The price table is rebuilt every hour, and when a model picker is
-  opened if the last refresh is more than an hour old. Costs are computed when a
+- **Refresh.** The price table is rebuilt every hour. Opening a model picker
+  starts a rebuild only while no table exists yet. Costs are computed when a
   page is read, so a price that AWS publishes later also prices usage that was
   recorded earlier, and a price change applies to earlier usage as well.
 - **After an upgrade or first deployment** costs show as unavailable until the

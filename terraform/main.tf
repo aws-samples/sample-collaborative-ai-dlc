@@ -765,6 +765,7 @@ module "api" {
   v2_executions_table_name                 = module.agentcore.v2_executions_table_name
   environment_registry_table_name          = module.dynamodb.environment_registry_table_name
   runtime_compatibility_version            = module.agentcore.runtime_compatibility_version
+  core_runtime_version                     = module.agentcore.runtime_version
   enable_engine_data                       = var.enable_engine_data
   runtime_mcp_credentials                  = var.runtime_mcp_credentials
   private_subnet_ids                       = module.networking.private_subnet_ids

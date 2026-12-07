@@ -62,6 +62,8 @@ export const qk = {
   // --- settings (admin, space and account settings; factories in lib/settingsQueries.ts) ---
   // Space-scoped views stay under ['project', id] so deleting a space reaches them.
   projectCredentials: (projectId: string) => ['project', projectId, 'agent-credentials'] as const,
+  // CLI availability and model lists of a space (hooks/useProjectCapabilities.ts).
+  projectCapabilities: (projectId: string) => ['project', projectId, 'agent-capabilities'] as const,
   personalCredentials: () => ['me', 'agent-credentials'] as const,
   // --- end settings ---
 } satisfies Record<string, (...args: never[]) => QueryKey>;

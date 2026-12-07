@@ -1,6 +1,6 @@
 import { api } from './api';
 import { queryClient, type FetchMode } from '../lib/queryClient';
-import { afterWrite, refreshAfterWrite } from '../lib/afterWrite';
+import { afterWrite, dropAfterWrite, refreshAfterWrite } from '../lib/afterWrite';
 import { qk } from '../lib/queryKeys';
 import { personalCredentialsQuery, projectCredentialsQuery } from '../lib/settingsQueries';
 import type { StructuredQuestion, StructuredAnswer } from './questions';
@@ -201,6 +201,10 @@ export interface AgentCapabilities {
   credentialSources?: Partial<Record<'bedrock' | 'kiro', AgentCredentialSource | null>>;
   /** CLIs a platform admin disabled for selection (excluded from `available`). */
   disabledClis?: AgentCli[];
+  /** True while the backend answered from stored model lists older than its
+   *  limit and is re-reading them; CLI availability is already exact. Absent
+   *  from backends that probe on every request. */
+  refreshing?: boolean;
   /** Present only with `?models=1`: selectable models per CLI. Claude/OpenCode
    *  are region-valid Bedrock inference profiles; Kiro uses its own namespace. */
   models?: Partial<Record<AgentCli, AgentModel[]>> & {
@@ -355,14 +359,28 @@ const SETTINGS_STALE_MS = 30_000;
 
 const invalidateSettings = () => refreshAfterWrite(qk.agentsSettings());
 
+const spaceViewKeys = (view: string) =>
+  queryClient
+    .getQueryCache()
+    .findAll({ predicate: ({ queryKey }) => queryKey[0] === 'project' && queryKey[2] === view })
+    .map((query) => query.queryKey);
+
 // Space credential views embed the platform fallback and every view carries
 // the platform authentication mode, so platform writes reach all of them.
 // Like the views' own saves, they restart a read that began before the write.
 function invalidateAllCredentials(): void {
-  const spaceViews = queryClient.getQueryCache().findAll({
-    predicate: ({ queryKey }) => queryKey[0] === 'project' && queryKey[2] === 'agent-credentials',
-  });
-  refreshAfterWrite(qk.personalCredentials(), ...spaceViews.map((view) => view.queryKey));
+  refreshAfterWrite(qk.personalCredentials(), ...spaceViewKeys('agent-credentials'));
+}
+
+// Which CLIs a space can run follows the member's effective credential (their
+// own, the space's, the platform's), the platform agent settings and the
+// runtime of the space's environment, so a platform or personal write, a new
+// default environment and a published revision reach the capabilities of
+// every space. The answer from before the write is dropped, not shown while
+// the next read runs: it would still call a CLI unavailable whose key was
+// just saved, or offer the CLIs of the runtime the space has left.
+export function dropAllCapabilities(): void {
+  dropAfterWrite(...spaceViewKeys('agent-capabilities'));
 }
 
 // A failed PUT may still have been applied; rereading is always safe.
@@ -370,10 +388,11 @@ const afterSettingsWrite = <T>(write: Promise<T>): Promise<T> =>
   write.finally(() => {
     invalidateSettings();
     invalidateAllCredentials();
+    dropAllCapabilities();
   });
 
 const thenInvalidateSettings = <T>(write: Promise<T>): Promise<T> =>
-  afterWrite(write, qk.agentsSettings());
+  afterWrite(write, qk.agentsSettings()).finally(dropAllCapabilities);
 
 export const agentsService = {
   // Agent CLI capabilities — which CLIs are installed in the current image.
@@ -424,7 +443,7 @@ export const agentsService = {
     return afterWrite(
       api.put<{ saved: boolean }>('/users/me/agent-credentials', update),
       qk.personalCredentials(),
-    );
+    ).finally(dropAllCapabilities);
   },
 
   async getProjectCredentials(
@@ -441,7 +460,7 @@ export const agentsService = {
     return afterWrite(
       api.put<{ saved: boolean }>(`/projects/${projectId}/agent-credentials`, update),
       qk.projectCredentials(projectId),
-    );
+    ).finally(() => dropAfterWrite(qk.projectCapabilities(projectId)));
   },
 
   async previewCredentialUpdate(

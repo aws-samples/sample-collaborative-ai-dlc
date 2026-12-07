@@ -1,11 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@/test/query';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 const mocks = vi.hoisted(() => ({
   create: vi.fn(),
   get: vi.fn(),
   getIssue: vi.fn(),
+  getProjectCapabilities: vi.fn(),
   listComments: vi.fn(),
   listIssuePages: vi.fn(),
   preloadRoute: vi.fn(),
@@ -15,6 +16,10 @@ vi.mock('@/services/intents', () => ({
   intentsService: { create: mocks.create, get: mocks.get },
 }));
 vi.mock('@/services/trackers', () => ({ trackersService: mocks }));
+// The page starts the space's capability read for the compose page it leads to.
+vi.mock('@/services/agents', () => ({
+  agentsService: { getProjectCapabilities: mocks.getProjectCapabilities },
+}));
 vi.mock('@/routes/registry', () => ({ preloadRoute: mocks.preloadRoute }));
 vi.mock('@/contexts/SpacePermissionsContext', () => ({
   useSpacePermissions: () => ({ readOnly: mocks.readOnly }),
@@ -30,6 +35,7 @@ vi.mock('@/hooks/useProjectsCache', () => ({
   }),
 }));
 import NewIntentPage from './NewIntentPage';
+import { useProjectCapabilities } from '@/hooks/useProjectCapabilities';
 function Destination() {
   const { state } = useLocation();
   return (
@@ -65,6 +71,7 @@ beforeEach(() => {
   mocks.create.mockReset().mockResolvedValue({ id: 'i1' });
   mocks.get.mockReset();
   mocks.getIssue.mockReset().mockResolvedValue(issue);
+  mocks.getProjectCapabilities.mockReset().mockResolvedValue({ available: [] });
   mocks.listComments.mockReset().mockResolvedValue([]);
   mocks.listIssuePages.mockReset().mockImplementation(async function* () {
     yield { items: [issue], done: true };
@@ -320,5 +327,41 @@ describe('Intent wizard business step', () => {
     expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Attach files' })).toBeDisabled();
     expect(await screen.findByRole('button', { name: /PROJ-1/ })).toBeDisabled();
+    // Nothing is read ahead for someone who cannot create the intent.
+    expect(mocks.getProjectCapabilities).not.toHaveBeenCalled();
+  });
+  it('starts the capability read of the space as soon as the page opens', async () => {
+    renderPage();
+    await screen.findByRole('button', { name: /PROJ-1/ });
+    expect(mocks.getProjectCapabilities).toHaveBeenCalledExactlyOnceWith('p1', true);
+  });
+  it('hands a capability read that is still running to the compose page instead of repeating it', async () => {
+    // A cold backend: the answer arrives only after the draft was created.
+    let answer!: (value: unknown) => void;
+    mocks.getProjectCapabilities.mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+    const ComposePage = () => {
+      const { data } = useProjectCapabilities('p1');
+      return <output data-testid="compose-page">{data?.available.join(',') ?? 'loading'}</output>;
+    };
+    render(
+      <MemoryRouter initialEntries={['/space/p1/intent/new']}>
+        <Routes>
+          <Route path="/space/:projectId/intent/new" element={<NewIntentPage />} />
+          <Route path="/space/:projectId/intent/:intentId/compose" element={<ComposePage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    await userEvent.type(screen.getByLabelText('Description'), 'Build X');
+    await userEvent.click(screen.getByRole('button', { name: 'Next' }));
+    expect(await screen.findByTestId('compose-page')).toHaveTextContent('loading');
+
+    await act(async () => answer({ available: ['kiro'] }));
+
+    await waitFor(() => expect(screen.getByTestId('compose-page')).toHaveTextContent('kiro'));
+    expect(mocks.getProjectCapabilities).toHaveBeenCalledTimes(1);
   });
 });
