@@ -925,6 +925,35 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
       }
     });
 
+    // What the cancel in dev showed on 2026-12-07: stopping the session takes
+    // seconds, and the turn that dies with it reports before it is gone.
+    it.each([
+      ['its CLI was ended', failedTurn('cli_error', 'the CLI ended without an exit code')],
+      ['its workspace is gone', failedTurn('native_storage_unavailable')],
+    ])(
+      'writes no failure for a turn that reports after the cancel that %s',
+      async (_name, late) => {
+        const world = await nativeWorld(store, { jobs: [PREPARED, accepted] });
+        const { ctx, result } = start(world);
+        const callback = await eventually(() => ctx.callbacks.get('cb-native-turn-0-cb'));
+        await eventually(() => world.turns().length === 1);
+        const cancelled = await world.cancel();
+        const sent = world.broadcasts.length;
+        callback.resolve(JSON.stringify(late));
+
+        await expect(result).resolves.toEqual({
+          ok: false,
+          reason: 'retired',
+          intentId: world.executionId,
+        });
+        expect(await world.row()).toEqual(cancelled);
+        expect((await world.events()).map((event) => event.type)).not.toContain(
+          'v2.execution.failed',
+        );
+        expect(world.broadcasts.slice(sent)).toEqual([]);
+      },
+    );
+
     it.each([
       // What is left of the job fails: the session is gone.
       ['fails', { ok: false, reason: 'checkout_failed' }],

@@ -4621,7 +4621,10 @@ const handleStartNativeIntent = async ({
 // stops the CLI. Its orchestrator loop can be awake at that moment, which a
 // platform run never is when it is cancelled. Every write of the loop is
 // conditional on its run id, so the CANCELLED write clears the id on the row:
-// the loop then writes nothing more.
+// the loop then writes nothing more. That write comes before the session is
+// stopped. Stopping takes seconds, and what dies with the session still
+// reports: the CLI that was ended, or a turn that was dispatched meanwhile and
+// found no workspace. The loop would record that as the failure of the run.
 const CANCELLABLE = new Set(['WAITING', 'CREATED', 'FAILED']);
 const mayBeCancelled = (meta) =>
   CANCELLABLE.has(meta.status) || (isNativeExecution(meta) && meta.status === 'RUNNING');
@@ -4635,8 +4638,9 @@ const cancelledRunFence = (meta) => (isNativeExecution(meta) ? { orchestratorRun
 // itself cancellable; any other change (a relaunch, a resume) is a conflict.
 // The loop of a native intent is awake, so the same run can also have moved
 // between waiting and running meanwhile: an answer started a turn, or a turn
-// ended at a question. Its session is stopped and its grants are retired by
-// now, so the cancel is finished from the status the run has reached.
+// ended at a question. Its grants are retired by now, so the cancel is
+// finished from the status the run has reached, and its session is stopped
+// after that.
 const cancelAfterConflict = async ({ meta, intentId, responder, cancelFrom, response }) => {
   const current = await store.getExecution(intentId, { consistentRead: true });
   const cancellableNow =
@@ -4711,7 +4715,9 @@ const handleCancelIntent = async ({ event, projectId, intentId, response, role }
   await retireParkedRun(intentId, `cancelled by ${responder.displayName || responder.sub}`);
   // The run is over — free the warm microVM now instead of waiting for the
   // idle reap (the persistent mount survives for a later rewind relaunch).
-  await stopRuntimeSessions(intentId, meta);
+  // The session of a native intent is stopped once its row is cancelled.
+  const native = isNativeExecution(meta);
+  if (!native) await stopRuntimeSessions(intentId, meta);
   // Cancelling withdraws a construction autonomy grant, so a later rewind
   // relaunches the intent gated. The grant's provenance keeps who gave it and
   // gains who withdrew it. An intent without a grant writes nothing extra.
@@ -4760,6 +4766,7 @@ const handleCancelIntent = async ({ event, projectId, intentId, response, role }
       summary: `Run cancelled by ${responder.displayName || 'a project member'}`,
     })
     .catch((err) => logger.error('Cancel event append failed', err));
+  if (native) await stopRuntimeSessions(intentId, meta);
   await cleanUpUnusedIntentBranches({ ...meta, ...updated, executionId: intentId });
   return response(200, mapIntent(updated));
 };

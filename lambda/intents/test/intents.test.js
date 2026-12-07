@@ -19723,6 +19723,17 @@ describe('native engine', () => {
         [...procStore.values()].filter(
           (row) => row.pk === `EXEC#${intentId}` && String(row.sk).startsWith('EVENT#'),
         );
+      const eventTypesOf = (intentId) =>
+        eventsOf(intentId).map((event) => event.eventType ?? event.type);
+      // What the row and the timeline hold in the moment the session is stopped.
+      const seenAtStop = (intentId) => {
+        const seen = [];
+        agentcoreMock.on(StopRuntimeSessionCommand).callsFake(async () => {
+          seen.push({ meta: structuredClone(metaOf(intentId)), events: eventTypesOf(intentId) });
+          return {};
+        });
+        return seen;
+      };
 
       it('cancels a native intent during a turn: stops its session and fences its loop', async () => {
         const { sub, projectId, id } = await running();
@@ -19751,6 +19762,21 @@ describe('native engine', () => {
         expect(eventsOf(id).map((event) => event.eventType ?? event.type)).toContain(
           'v2.execution.cancelled',
         );
+      });
+
+      // Stopping a session takes seconds in a deployment. What dies with it
+      // reports meanwhile, and the loop writes that as the failure of the run
+      // for as long as the row names its run.
+      it('fences the loop of a native intent before it stops the session', async () => {
+        const { sub, projectId, id } = await running();
+        const stops = seenAtStop(id);
+
+        const res = await cancel(sub, projectId, id);
+
+        expect(res.statusCode).toBe(200);
+        expect(stops).toHaveLength(1);
+        expect(stops[0].meta).toMatchObject({ status: 'CANCELLED', orchestratorRunId: null });
+        expect(stops[0].events).toContain('v2.execution.cancelled');
       });
 
       it('takes the run id off a native intent that is cancelled while it waits', async () => {
@@ -19825,6 +19851,24 @@ describe('native engine', () => {
         expect(metaOf(id).orchestratorRunId).toBeNull();
       });
 
+      it('stops the session after the write that finishes a cancel which lost against the loop', async () => {
+        const { sub, projectId, id } = await running();
+        setStatus(id, { status: 'WAITING', pendingHumanTaskId: 'native-question' });
+        seedGate(id, 'native-question', { stageInstanceId: null, status: 'answered' });
+        beforeMetaUpdate = () => {
+          beforeMetaUpdate = null;
+          setStatus(id, { status: 'RUNNING', pendingHumanTaskId: null });
+        };
+        const stops = seenAtStop(id);
+
+        const res = await cancel(sub, projectId, id);
+
+        expect(res.statusCode).toBe(200);
+        // The turn that the answer started is the one the stop ends.
+        expect(stops).toHaveLength(1);
+        expect(stops[0].meta).toMatchObject({ status: 'CANCELLED', orchestratorRunId: null });
+      });
+
       it('leaves a platform intent that moved on meanwhile refused, as before', async () => {
         const { sub, projectId, id } = await running(createIntent);
         setStatus(id, { status: 'WAITING' });
@@ -19854,6 +19898,8 @@ describe('native engine', () => {
 
         expect(res.statusCode).toBe(409);
         expect(metaOf(id)).toMatchObject({ orchestratorRunId: 'run-7', ...patch });
+        // The session is the intent's, so it may serve the run that took over.
+        expect(agentcoreMock.commandCalls(StopRuntimeSessionCommand)).toHaveLength(0);
       });
 
       it.each(['DRAFT', 'SUCCEEDED', 'CANCELLED'])(
@@ -19887,10 +19933,13 @@ describe('native engine', () => {
       it('leaves the cancel of a parked platform intent as it was', async () => {
         const { sub, projectId, id } = await running(createIntent);
         setStatus(id, { status: 'WAITING' });
+        const stops = seenAtStop(id);
 
         const res = await cancel(sub, projectId, id);
 
         expect(res.statusCode).toBe(200);
+        // Its session is stopped first: no agent runs in it.
+        expect(stops.map((stop) => stop.meta.status)).toEqual(['WAITING']);
         // The run id stays, and the orchestrator is asked to clean up branches.
         expect(metaOf(id)).toMatchObject({ status: 'CANCELLED', orchestratorRunId: 'run-7' });
         const cleanups = orchestratorInvokes().map((call) =>
