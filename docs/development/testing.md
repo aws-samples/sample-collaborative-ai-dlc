@@ -905,6 +905,8 @@ converts the colors to sRGB, and checks WCAG contrast ratios:
 - `--input`, the border of fields and outline buttons and the track of an
   unchecked Switch, reads at 3:1 or better on `--card` and `--background`, and
   the Switch thumb (`--background`) reads at 3:1 or better on that track.
+- The focus ring `--ring` reads at 3:1 or better on `--card`, `--background`
+  and `--input`, so focus does not look like a thicker control border.
 - Phase tokens (the colour-blind-safe Okabe-Ito palette) differ from every
   status color and from one another, and their foreground reads at 4.5:1 or
   better on its fill.

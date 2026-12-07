@@ -340,6 +340,23 @@ describe('--input (control boundary and unchecked Switch track)', () => {
   }
 });
 
+// The 1px focus ring sits right outside the --input border, so it has to
+// stand apart from that border as well as from the surface, or focus only
+// looks like a thicker border.
+describe('--ring (focus indicator)', () => {
+  for (const [name, vars] of THEMES) {
+    describe(name, () => {
+      for (const surface of ['--card', '--background', '--input']) {
+        it(`reads at >= ${NON_TEXT}:1 on ${surface}`, () => {
+          const ring = parseColor('var(--ring)', vars);
+          const ratio = round(contrast(ring, parseColor(`var(${surface})`, vars)));
+          expect(ratio, `--ring on ${surface}: ${ratio}`).toBeGreaterThanOrEqual(NON_TEXT);
+        });
+      }
+    });
+  }
+});
+
 describe('phase tokens', () => {
   for (const [name, vars] of THEMES) {
     describe(name, () => {

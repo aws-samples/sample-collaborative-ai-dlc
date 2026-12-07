@@ -11,7 +11,7 @@ const PRESENCE_COLORS = [
   'bg-amber-500',
   'bg-cyan-500',
   'bg-rose-500',
-  'bg-ring',
+  'bg-zinc-500',
 ];
 
 interface PresenceUser {
