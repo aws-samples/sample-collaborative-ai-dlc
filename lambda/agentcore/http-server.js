@@ -6,7 +6,7 @@ import {
 //
 // Bedrock AgentCore Runtime requires a container that listens on 0.0.0.0:8080
 // (ARM64) and serves:
-//   GET  /ping         → 200 { status: "Healthy" | "HealthyBusy", time_of_last_update }
+//   GET  /ping         → 200 { status: "Healthy" | "HealthyBusy" }
 //                        HealthyBusy keeps the runtime SESSION alive while a stage
 //                        runs (a stage can take many minutes).
 //   POST /invocations  → run a command; JSON in, JSON out.
@@ -239,10 +239,11 @@ export const createServer = ({
     };
 
     if (req.method === 'GET' && req.url === '/ping') {
-      return send(200, {
-        status: busy.status,
-        time_of_last_update: Math.floor(Date.parse(now()) / 1000),
-      });
+      // No time_of_last_update: a value that advances on every ping reads as a
+      // continuous status change, so AgentCore never applies the idle timeout
+      // and every session lives until its maximum lifetime. Without the field
+      // the platform tracks status changes itself.
+      return send(200, { status: busy.status });
     }
     if (req.method === 'POST' && req.url === '/invocations') {
       let payload;
@@ -445,7 +446,12 @@ const main = async () => {
           env: context.env,
         },
       ),
-    inspect: (p) => inspect(p, { ...graphDeps, engineData }),
+    inspect: (p) =>
+      inspect(p, {
+        ...graphDeps,
+        engineData,
+        maintenance: process.env.AIDLC_RUNTIME_MAINTENANCE === 'true',
+      }),
     capabilities: (p, context) =>
       capabilities(p, {
         env: context.env,

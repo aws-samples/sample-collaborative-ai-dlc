@@ -849,8 +849,10 @@ its two-value vocabulary, the first-stage carve-out and the halt-and-ask set are
 all reproduced.
 
 - The grant is per-intent and two-valued. Absent and `gated` both read as gated;
-  only `autonomous` waives anything. It is frozen onto the intent at create by
-  the human creating it, or escalated later by an explicit human answer: the
+  only `autonomous` waives anything. A human selects it during AI-DLC
+  configuration (or in an API request that creates a configured draft), and it
+  can still be changed while the intent is a draft. Once running, it can be
+  escalated by an explicit human answer: the
   `grant-autonomy` option, offered at the one construction gate that always stays
   human. The answer API rejects it on a gate that does not offer it. The
   release listing reports `constructionAutonomy` for each release, read from

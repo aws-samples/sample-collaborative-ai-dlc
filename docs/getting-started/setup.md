@@ -209,6 +209,38 @@ The plan is rejected if it would destroy a Cognito user pool, Neptune cluster, S
 Manual deployments honor the same [proxy variables](#proxy-settings) documented for the managed
 installer. You can also define `docker_build_args` in the `.tfvars` file.
 
+#### Destroy protected resources on purpose
+
+The deploy script and the installer refuse a plan that destroys a protected resource. The refusal lists the resources and prints the value that allows them:
+
+```text
+Refusing Terraform plan: protected persistent resources would be destroyed:
+  - module.dynamodb.aws_dynamodb_table.example (delete)
+To destroy them on purpose, set AIDLC_ALLOW_DESTROY='module.dynamodb.aws_dynamodb_table.example' for this run.
+```
+
+Read the list. To go ahead, set `AIDLC_ALLOW_DESTROY` to these resource addresses, separated by commas, in the environment of the deploy script or the installer:
+
+```bash
+AIDLC_ALLOW_DESTROY='module.dynamodb.aws_dynamodb_table.example' ./scripts/deploy-terraform.sh dev
+```
+
+The variable allows only the resources it names. A plan that destroys another protected resource, for example after a newer release or an edited `.tfvars` file, is refused again and marks the resource that is not named. With `--phase plan` and `--phase apply`, set the variable for both commands.
+
+The variable only lifts the script's refusal. What Terraform then does depends on the resource:
+
+- **S3 bucket outside `prod`.** Terraform deletes the bucket together with all its objects and object versions: every bucket has `force_destroy` on unless [`environment`](#environment) is `prod`.
+- **S3 bucket in `prod`.** Terraform cannot delete a bucket that holds objects or object versions. Empty the bucket first.
+- **Resource with [`deletion_protection`](#deletion_protection) on**, which is the default for durable DynamoDB tables, Neptune and the Cognito user pool. The apply fails when it reaches the delete, and other changes of the same plan may already be applied. This holds for a removal and for a replacement (`delete, create`).
+
+To destroy or replace a resource with deletion protection, turn the protection off in a deployment of its own. `deletion_protection = false` in the same deployment does not help: Terraform cannot update a resource that the new code no longer contains, and it deletes a replaced resource before it would update it.
+
+1. Set `deletion_protection = false` and deploy the version that is currently deployed. On a managed installation, [edit the setting and run `update --reapply`](#change-settings-on-a-managed-installation). This removes the protection from every durable table, Neptune and the user pool.
+2. Deploy the change with `AIDLC_ALLOW_DESTROY` set.
+3. Set `deletion_protection = true` again and deploy.
+
+To remove a whole environment, see [Destroy infrastructure](#destroy-infrastructure).
+
 ### Deployment environment variables
 
 These environment variables are useful when iterating:
@@ -220,6 +252,7 @@ These environment variables are useful when iterating:
 | <code style="white-space: nowrap">AIDLC_TFVARS_FILE</code>   | Path to an alternative `.tfvars`, overriding the `<environment>.tfvars` convention.                        |
 | <code style="white-space: nowrap">AIDLC_BACKEND_FILE</code>  | Path to an alternative `.s3.tfbackend`.                                                                    |
 | <code style="white-space: nowrap">AIDLC_CONFIG_DIR</code>    | Directory holding `environments/`, if you keep Terraform configuration outside the checkout.               |
+| <code style="white-space: nowrap">AIDLC_ALLOW_DESTROY</code> | Protected resources a plan may [destroy on purpose](#destroy-protected-resources-on-purpose).              |
 
 ### Skip updating built-in blocks and workflows
 
@@ -836,6 +869,45 @@ ignored once the file sets the key. Values are up to 64 letters, digits, dots,
 underscores, colons, or hyphens; empty (the default) rebuilds the images only on
 source changes. Pre-built images are not built during apply: refresh them in the
 pipeline that builds them.
+
+### Roll back an update
+
+A rollback is an `update` to the previous code, and the previous code plans and checks it: the installer runs that release's `deploy-terraform.sh`, with that release's plan safeguards, then the apply, baseline reseed and frontend deployment.
+
+For a release installation, select the previous version. The installer refuses a lower version without `--allow-downgrade`:
+
+```bash
+bash /tmp/aidlc-install.sh update --version <previous-version> --allow-downgrade
+```
+
+`--version` without `--ref` also moves a branch-tracking installation back to release tags. When the branch has the same package version as the selected release, as `main` does between releases, the installer reports that it is already on that version and changes nothing; add `--reapply`:
+
+```bash
+bash /tmp/aidlc-install.sh update --version <release-version> --reapply
+```
+
+A branch-tracking installation resolves `--ref` to the branch head in the repository it tracks (`--repo-url`), so push a branch that points at the previous commit to that repository and update to it. The installer records the tracked branch, and later updates follow it, so switch back once the fix is ready:
+
+```bash
+git push origin <previous-commit>:refs/heads/rollback-<previous-commit>
+bash /tmp/aidlc-install.sh update --ref rollback-<previous-commit>
+bash /tmp/aidlc-install.sh update --ref <original-branch>
+```
+
+If you cannot push to the tracked repository, for example when the installation tracks `aws-samples/sample-collaborative-ai-dlc`, push the branch to a fork and add `--repo-url <fork-url>` to the rollback update. The installer records the repository too, so add `--repo-url <original-url>` when you switch back.
+
+If the previous commit has a lower root package version, the branch update also needs `--allow-downgrade`.
+
+For an advanced manual installation, check out the previous commit and run `./scripts/deploy-terraform.sh <environment>`, then `./scripts/deploy-frontend.sh <environment>`.
+
+A rollback does not undo everything the newer code did:
+
+- **Data migrations.** Records written or moved by the newer release stay as they are. Read the release notes and the migration guide before going back across a release that migrated data.
+- **Persistent resources.** The plan is refused when it would destroy a Cognito user pool, a Neptune cluster or instance, an S3 bucket or a DynamoDB table. A rollback across a release that added one of these stops at the plan, with no override. Release 2.4.0 added the access and audit DynamoDB tables, so this procedure cannot roll back from 2.4.x to 2.3.x or earlier; the [Space membership rollback](../development/membership-migration.md#rollback) is a separate procedure.
+- **Settings.** The environment `.tfvars` file is kept. Terraform only warns about a variable that the previous code does not declare, so a setting added by the newer release stops taking effect. With [`existing_vpc_id`](#deploy-into-an-existing-vpc), for example, code that does not declare it plans a new VPC, subnets and NAT gateways. That plan is not refused: no protected resource is deleted, the Neptune security group is replaced and the subnet group changes in place, and the installer continues to the apply. The apply can then fail partway, after the changes that do not depend on the VPC, and leave the rollback half applied. Before a rollback, check every key in the `.tfvars` file against the target release's `terraform/variables.tf`. Do not roll back an installation that sets `existing_vpc_id` to a release that does not declare it.
+- **Baseline.** The reseed rewrites the SYSTEM workflow and building blocks from the previous code. Customer forks, release approvals and the versions pinned by existing intents are not changed.
+- **Running intents.** Let executions finish first. From 2.3.0, the plan is refused when it switches the agent runtime's engine-data or MCP Gateway path while executions are created, running or waiting; 2.4.0 adds the Bedrock gateway path. Earlier releases do not check.
+- **Terraform state.** Each managed update writes a copy of the state to `${XDG_DATA_HOME:-~/.local/share}/collaborative-ai-dlc/backups/terraform-<UTC timestamp>.tfstate` before planning. It covers Terraform state only, not application data.
 
 ### Test an unreleased branch
 

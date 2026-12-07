@@ -1336,6 +1336,10 @@ module "source_control_lambda" {
   handler       = "index.handler"
   runtime       = "nodejs24.x"
   timeout       = 120
+  # At the 128 MB default this function ran at its memory limit. Lambda CPU
+  # scales with memory; 512 MB cut its warm GET duration 4-8x at about the same
+  # cost per invocation.
+  memory_size = 512
 
   source_path = [
     {
@@ -1733,6 +1737,10 @@ module "projects_lambda" {
   # Project vertex LAST, so a client-side timeout on a big project leaves it
   # listed and the delete simply re-runs to completion.
   timeout = 300
+  # At the 128 MB default this function ran at its memory limit. Lambda CPU
+  # scales with memory; 512 MB cut its warm GET duration 4-8x at about the same
+  # cost per invocation.
+  memory_size = 512
 
   source_path = [
     {
@@ -2791,6 +2799,9 @@ module "trackers_lambda" {
   handler       = "index.handler"
   runtime       = "nodejs24.x"
   timeout       = 60
+  # At the 128 MB default this function ran at its memory limit, and Lambda
+  # CPU scales with memory.
+  memory_size = 512
 
   source_path = [
     {
@@ -3087,6 +3098,9 @@ module "discussions_lambda" {
   handler       = "index.handler"
   runtime       = "nodejs24.x"
   timeout       = 30
+  # At the 128 MB default this function ran at its memory limit, and Lambda
+  # CPU scales with memory.
+  memory_size = 512
 
   source_path = [
     {
@@ -3471,6 +3485,10 @@ module "workflows_lambda" {
   handler       = "index.handler"
   runtime       = "nodejs24.x"
   timeout       = 30
+  # At the 128 MB default this function ran at its memory limit. Lambda CPU
+  # scales with memory; 512 MB cut its warm GET duration 4-8x at about the same
+  # cost per invocation.
+  memory_size = 512
 
   source_path = [
     {
@@ -4184,6 +4202,9 @@ module "v2_orchestrator_lambda" {
   # A single run-stage invoke can be long; the durable runtime suspends across
   # waits, but one step (a stage) must fit the function timeout.
   timeout = 900
+  # At the 128 MB default this function ran at its memory limit, and Lambda
+  # CPU scales with memory.
+  memory_size = 512
 
   # Enable durable execution (checkpoint/replay + zero-compute waits).
   durable_config_execution_timeout = 31622400

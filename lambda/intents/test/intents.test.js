@@ -917,6 +917,115 @@ describe('tracker attachment import API', () => {
   );
 });
 
+describe('DELETE /projects/{id}/intents/{intentId}/attachments/{attachmentId}', () => {
+  const file = (intentId, attachmentId) => ({
+    attachmentId,
+    filename: `${attachmentId}.md`,
+    mimeType: 'text/markdown',
+    size: 4,
+    s3Key: `intent-attachments/committed/${intentId}/${attachmentId}.md`,
+    s3VersionId: `${attachmentId}-version`,
+  });
+  const remove = (sub, projectId, intentId, attachmentId, attachmentRevision) =>
+    handler({
+      httpMethod: 'DELETE',
+      path: `/projects/${projectId}/intents/${intentId}/attachments/${attachmentId}`,
+      pathParameters: { projectId, intentId },
+      queryStringParameters: { attachmentRevision: String(attachmentRevision) },
+      ...claims(sub),
+    });
+  const seedDraft = async (attachments, attachmentRevision) => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const { id } = JSON.parse((await createIntent(sub, projectId)).body);
+    const metaKey = keyOf(`EXEC#${id}`, 'META');
+    procStore.set(metaKey, {
+      ...procStore.get(metaKey),
+      attachments: attachments.map((name) => file(id, name)),
+      attachmentRevision,
+    });
+    s3Mock.on(DeleteObjectCommand).resolves({});
+    return { sub, projectId, id, metaKey };
+  };
+
+  it('works from the latest list, not from a stale replica read, when the caller names the next revision', async () => {
+    const { sub, projectId, id, metaKey } = await seedDraft(['keep', 'gone'], 5);
+    // Another collaborator already removed "gone" (revision 6). A replica
+    // that has not caught up still serves revision 5 with both files.
+    const stale = structuredClone(procStore.get(metaKey));
+    procStore.set(metaKey, {
+      ...procStore.get(metaKey),
+      attachments: [file(id, 'keep')],
+      attachmentRevision: 6,
+    });
+    ddbMock.on(GetCommand, { Key: { pk: `EXEC#${id}`, sk: 'META' } }).callsFake(async (input) => ({
+      Item: input.ConsistentRead ? structuredClone(procStore.get(metaKey)) : stale,
+    }));
+    const res = await remove(sub, projectId, id, 'keep', 6);
+    expect(res.statusCode).toBe(200);
+    // The earlier removal of "gone" is not undone.
+    expect(JSON.parse(res.body).attachments).toEqual([]);
+    expect(procStore.get(metaKey).attachments).toEqual([]);
+    expect(procStore.get(metaKey).attachmentRevision).toBe(7);
+  });
+
+  it('409s when another removal lands between the read and the write', async () => {
+    const { sub, projectId, id, metaKey } = await seedDraft(['keep', 'gone'], 5);
+    // The route's access check and then the handler read revision 5 (two
+    // consistent reads); right after the handler's read, another collaborator
+    // removes "gone" and the stored revision becomes 6, the one this caller named.
+    let consistentReads = 0;
+    ddbMock.on(GetCommand, { Key: { pk: `EXEC#${id}`, sk: 'META' } }).callsFake(async (input) => {
+      const read = structuredClone(procStore.get(metaKey));
+      if (input.ConsistentRead) consistentReads += 1;
+      if (consistentReads === 2) {
+        procStore.set(metaKey, { ...read, attachments: [file(id, 'keep')], attachmentRevision: 6 });
+      }
+      return { Item: read };
+    });
+    const res = await remove(sub, projectId, id, 'keep', 6);
+    expect(consistentReads).toBeGreaterThanOrEqual(2);
+    expect(res.statusCode).toBe(409);
+    // The other removal is not undone.
+    expect(procStore.get(metaKey).attachments.map((a) => a.attachmentId)).toEqual(['keep']);
+    expect(procStore.get(metaKey).attachmentRevision).toBe(6);
+  });
+
+  it('409s a revision that does not exist yet and leaves the list alone', async () => {
+    const { sub, projectId, id, metaKey } = await seedDraft(['keep', 'other'], 5);
+    const res = await remove(sub, projectId, id, 'keep', 6);
+    expect(res.statusCode).toBe(409);
+    expect(procStore.get(metaKey).attachments.map((a) => a.attachmentId)).toEqual([
+      'keep',
+      'other',
+    ]);
+    expect(procStore.get(metaKey).attachmentRevision).toBe(5);
+  });
+
+  it('409s a stale revision, and removes with the current one', async () => {
+    const { sub, projectId, id, metaKey } = await seedDraft(['keep', 'other'], 5);
+    expect((await remove(sub, projectId, id, 'keep', 4)).statusCode).toBe(409);
+    const res = await remove(sub, projectId, id, 'keep', 5);
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body).attachmentRevision).toBe(6);
+    expect(procStore.get(metaKey).attachments.map((a) => a.attachmentId)).toEqual(['other']);
+  });
+
+  it('removes from an intent that predates the revision counter', async () => {
+    const { sub, projectId, id, metaKey } = await seedDraft(['keep'], undefined);
+    delete procStore.get(metaKey).attachmentRevision;
+    const res = await remove(sub, projectId, id, 'keep', 0);
+    expect(res.statusCode).toBe(200);
+    expect(procStore.get(metaKey).attachments).toEqual([]);
+  });
+
+  it('rejects a missing or negative revision', async () => {
+    const { sub, projectId, id } = await seedDraft(['keep'], 0);
+    expect((await remove(sub, projectId, id, 'keep', -1)).statusCode).toBe(400);
+    expect((await remove(sub, projectId, id, 'keep', 'x')).statusCode).toBe(400);
+  });
+});
+
 describe('POST /projects/{id}/intents/{intentId}/attachments/upload', () => {
   const documentTypes = [
     ['pdf', 'application/pdf'],
@@ -1301,6 +1410,400 @@ describe('S3 attachment ingestion', () => {
     );
     expect(procStore.get(metaKey).pendingAttachmentUploads).toEqual([allocation]);
     expect(procStore.get(metaKey).attachments).toEqual([]);
+  });
+});
+
+describe('business draft wizard', () => {
+  const request = (sub, projectId, intentId, method, body, suffix = '') =>
+    handler({
+      httpMethod: method,
+      path: `/projects/${projectId}/intents/${intentId}${suffix}`,
+      pathParameters: { projectId, intentId },
+      body: JSON.stringify(body),
+      ...claims(sub),
+    });
+  const draft = async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const res = await createIntent(sub, projectId, {
+      draftOnly: true,
+      title: 'Business request',
+      prompt: 'Build X',
+    });
+    expect(res.statusCode).toBe(201);
+    return { sub, projectId, intent: JSON.parse(res.body) };
+  };
+  it('creates title and prompt without resolving or capturing execution configuration', async () => {
+    const { sub, intent } = await draft();
+    expect(intent.draftCreatorId).toBe(sub);
+    const meta = procStore.get(keyOf(`EXEC#${intent.id}`, 'META'));
+    expect(meta).toMatchObject({
+      title: 'Business request',
+      prompt: 'Build X',
+      status: 'DRAFT',
+      configurationPending: true,
+    });
+    for (const field of [
+      'workflowId',
+      'workflowVersion',
+      'scope',
+      'repos',
+      'branch',
+      'environment',
+      'cliModels',
+      'methodologyRelease',
+    ])
+      expect(meta).not.toHaveProperty(field);
+    expect(orchestratorInvokes()).toHaveLength(0);
+  });
+  it('keeps release-test entry choices when reopening an unconfigured draft', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const draftSetup = {
+      requestedReleaseId: 'aidlc:test-release',
+      testReleaseMode: true,
+      fromIntentId: 'source-intent',
+    };
+    const created = await createIntent(sub, projectId, {
+      draftOnly: true,
+      title: 'Version test',
+      draftSetup,
+    });
+    expect(created.statusCode).toBe(201);
+    const intent = JSON.parse(created.body);
+    expect(intent.draftSetup).toEqual(draftSetup);
+    const reopened = await request(sub, projectId, intent.id, 'GET');
+    expect(JSON.parse(reopened.body).intent.draftSetup).toEqual(draftSetup);
+    const meta = procStore.get(keyOf(`EXEC#${intent.id}`, 'META'));
+    expect(meta).not.toHaveProperty('methodologyRelease');
+    expect(meta).not.toHaveProperty('methodologyReleaseTest');
+    const configure = await request(sub, projectId, intent.id, 'PATCH', {
+      ifDraftRevision: 0,
+      configuration: {
+        kind: 'aidlc',
+        initial: true,
+        methodologyReleaseId: draftSetup.requestedReleaseId,
+        methodologyReleaseTest: true,
+      },
+    });
+    expect(configure.statusCode).toBe(403);
+    expect(meta.configurationPending).toBe(true);
+  });
+  it.each([
+    [],
+    { testReleaseMode: 'true' },
+    { requestedReleaseId: '' },
+    { fromIntentId: 42 },
+    { constructionGateAutonomy: 'autonomous' },
+  ])('rejects invalid draft setup metadata %j', async (draftSetup) => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const created = await createIntent(sub, projectId, {
+      draftOnly: true,
+      title: 'Version test',
+      draftSetup,
+    });
+    expect(created.statusCode).toBe(400);
+  });
+  it('returns the persisted draft creator on a later read and omits it after the intent starts', async () => {
+    const { sub, projectId, intent } = await draft();
+    const getIntent = async () => {
+      const res = await request(sub, projectId, intent.id, 'GET');
+      expect(res.statusCode).toBe(200);
+      return JSON.parse(res.body).intent;
+    };
+    expect((await getIntent()).draftCreatorId).toBe(sub);
+    const meta = procStore.get(keyOf(`EXEC#${intent.id}`, 'META'));
+    // Start updates startedBy to the starter, which may be another member.
+    Object.assign(meta, { status: 'CREATED', startedBy: 'another-member' });
+    expect(await getIntent()).not.toHaveProperty('draftCreatorId');
+  });
+  it('returns no creator for an old draft whose creator was not recorded', async () => {
+    const { sub, projectId, intent } = await draft();
+    delete procStore.get(keyOf(`EXEC#${intent.id}`, 'META')).startedBy;
+    const res = await request(sub, projectId, intent.id, 'GET');
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body).intent.draftCreatorId).toBeNull();
+  });
+  it('saves the business text but refuses Start and Compose before configuration', async () => {
+    const { sub, projectId, intent } = await draft();
+    expect(
+      (await request(sub, projectId, intent.id, 'PATCH', { ifDraftRevision: 0, title: 'Changed' }))
+        .statusCode,
+    ).toBe(200);
+    for (const suffix of ['/start', '/compose']) {
+      const res = await request(sub, projectId, intent.id, 'POST', {}, suffix);
+      expect(res.statusCode).toBe(409);
+      expect(JSON.parse(res.body).code).toBe('intent_configuration_required');
+    }
+  });
+  it.each(['github-issues', 'gitlab-issues', 'jira-cloud', 'azure-boards'])(
+    'changes the source and brief of a business draft from %s',
+    async (provider) => {
+      const { sub, projectId, intent } = await draft();
+      const bindingId = await seedTrackerBinding(projectId, { provider });
+      const res = await request(sub, projectId, intent.id, 'PATCH', {
+        ifDraftRevision: 0,
+        title: 'New issue',
+        prompt: 'New brief',
+        source: { bindingId, resourceId: '42', resourceType: 'issue', provider: 'spoofed' },
+      });
+      expect(res.statusCode).toBe(200);
+      const saved = JSON.parse(res.body);
+      expect(saved).toMatchObject({
+        id: intent.id,
+        title: 'New issue',
+        prompt: 'New brief',
+        configurationPending: true,
+        source: { bindingId, provider, resourceId: '42' },
+        draftRevision: 1,
+      });
+      expect(procStore.get(keyOf(`EXEC#${intent.id}`, 'META')).source).toEqual(saved.source);
+    },
+  );
+  it('preserves configured runtime and Git choices when replacing the source', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const bindingId = await seedTrackerBinding(projectId);
+    const created = await createIntent(sub, projectId, {
+      title: 'Original',
+      prompt: 'Build X',
+      scope: 'feature',
+    });
+    expect(created.statusCode).toBe(201);
+    const intent = JSON.parse(created.body);
+    const before = { ...procStore.get(keyOf(`EXEC#${intent.id}`, 'META')) };
+    const res = await request(sub, projectId, intent.id, 'PATCH', {
+      ifDraftRevision: before.draftRevision ?? 0,
+      source: { bindingId, resourceId: '42' },
+      title: 'New issue',
+      prompt: 'New brief',
+    });
+    expect(res.statusCode).toBe(200);
+    const after = procStore.get(keyOf(`EXEC#${intent.id}`, 'META'));
+    for (const field of [
+      'scope',
+      'workflowId',
+      'workflowVersion',
+      'repos',
+      'branch',
+      'baseBranch',
+      'environment',
+    ])
+      expect(after[field]).toEqual(before[field]);
+  });
+  it.each(['foreign binding', 'not a member', 'stale revision', 'started'])(
+    'refuses changing the source with %s and preserves the brief',
+    async (scenario) => {
+      const { sub, projectId, intent } = await draft();
+      const bindingId = await seedTrackerBinding(projectId);
+      const meta = procStore.get(keyOf(`EXEC#${intent.id}`, 'META'));
+      if (scenario === 'started') meta.status = 'RUNNING';
+      const res = await request(
+        scenario === 'not a member' ? `u-${randomUUID()}` : sub,
+        projectId,
+        intent.id,
+        'PATCH',
+        {
+          ifDraftRevision: scenario === 'stale revision' ? 1 : 0,
+          source: {
+            bindingId: scenario === 'foreign binding' ? 'foreign' : bindingId,
+            resourceId: '42',
+          },
+          title: 'Do not save',
+          prompt: 'Do not save',
+        },
+      );
+      expect(res.statusCode).toBe(
+        scenario === 'foreign binding' ? 400 : scenario === 'not a member' ? 403 : 409,
+      );
+      const after = procStore.get(keyOf(`EXEC#${intent.id}`, 'META'));
+      expect(after.title).toBe('Business request');
+      expect(after.prompt).toBe('Build X');
+      expect(after.source).toBeUndefined();
+    },
+  );
+  it('configures the same draft, preserves its attachments, then accepts optional Git choices', async () => {
+    const { sub, projectId, intent } = await draft();
+    const meta = procStore.get(keyOf(`EXEC#${intent.id}`, 'META'));
+    meta.attachments = [{ attachmentId: 'kept-file', filename: 'brief.md' }];
+    const configure = await request(sub, projectId, intent.id, 'PATCH', {
+      ifDraftRevision: 0,
+      configuration: { kind: 'aidlc' },
+    });
+    expect(configure.statusCode).toBe(200);
+    const configured = JSON.parse(configure.body);
+    expect(configured).toMatchObject({
+      id: intent.id,
+      status: 'DRAFT',
+      workflowId: 'aidlc-v2',
+      workflowVersion: 4,
+      scope: 'feature',
+      repos: ['owner/repo'],
+    });
+    expect(configured.configurationPending).not.toBe(true);
+    expect(configured.attachments).toEqual(meta.attachments);
+    const git = await request(sub, projectId, intent.id, 'PATCH', {
+      ifDraftRevision: configured.draftRevision,
+      configuration: {
+        kind: 'git',
+        baseBranches: { 'owner/repo': 'develop' },
+        sparseCheckout: { 'owner/repo': ['services/api'] },
+      },
+    });
+    expect(git.statusCode).toBe(200);
+    expect(JSON.parse(git.body)).toMatchObject({
+      baseBranches: { 'owner/repo': 'develop' },
+      sparseCheckout: { 'owner/repo': ['services/api'] },
+    });
+    expect(
+      (
+        await request(sub, projectId, intent.id, 'PATCH', {
+          ifDraftRevision: 0,
+          configuration: { kind: 'git' },
+        })
+      ).statusCode,
+    ).toBe(409);
+  });
+  it('refuses a stale initial configuration even when it carries the latest revision', async () => {
+    const { sub, projectId, intent } = await draft();
+    const configured = await request(sub, projectId, intent.id, 'PATCH', {
+      ifDraftRevision: 0,
+      configuration: { kind: 'aidlc', initial: true },
+    });
+    expect(configured.statusCode).toBe(200);
+    const before = structuredClone(procStore.get(keyOf(`EXEC#${intent.id}`, 'META')));
+    const staleForm = await request(sub, projectId, intent.id, 'PATCH', {
+      ifDraftRevision: before.draftRevision,
+      configuration: { kind: 'aidlc', initial: true },
+    });
+    expect(staleForm.statusCode).toBe(409);
+    expect(JSON.parse(staleForm.body).code).toBe('edit_conflict');
+    expect(procStore.get(keyOf(`EXEC#${intent.id}`, 'META'))).toEqual(before);
+  });
+  it.each(['platform', 'native'])(
+    'captures the same %s settings through the wizard as direct creation',
+    async (engine) => {
+      const { sub, projectId, intent } = await draft();
+      if (engine === 'native') {
+        ssmMock
+          .on(GetParameterCommand, { Name: '/collab/dev/native-execution' })
+          .resolves({ Parameter: { Value: 'enabled' } });
+      }
+      const configuration = engine === 'native' ? { engine: 'native' } : {};
+      const direct = await createIntent(sub, projectId, {
+        title: intent.title,
+        prompt: intent.prompt,
+        ...configuration,
+      });
+      expect(direct.statusCode).toBe(201);
+      const configured = await request(sub, projectId, intent.id, 'PATCH', {
+        ifDraftRevision: 0,
+        configuration: { kind: 'aidlc', initial: true, ...configuration },
+      });
+      expect(configured.statusCode).toBe(200);
+      const directMeta = procStore.get(keyOf(`EXEC#${JSON.parse(direct.body).id}`, 'META'));
+      const configuredMeta = procStore.get(keyOf(`EXEC#${intent.id}`, 'META'));
+      // Derived identifiers, timestamps and generated branch names vary per intent.
+      // Attachment state belongs to the business draft and is tested separately.
+      // Every other captured field must survive the configure field allowlist;
+      // absent lifecycle fields have the same meaning as their null defaults.
+      const identity =
+        /^(pk|sk|GSI\d(PK|SK)|executionId|intentId|startedAt|updatedAt|branch|draftRevision|attachments|attachmentRevision|pendingAttachmentUploads|pendingAttachmentDeletions)$/;
+      for (const [field, value] of Object.entries(directMeta)) {
+        if (identity.test(field)) continue;
+        expect(configuredMeta[field] ?? null, field).toEqual(value ?? null);
+      }
+    },
+  );
+  it('starts a configured business draft and preserves the selected configuration', async () => {
+    const { sub, projectId, intent } = await draft();
+    const configure = await request(sub, projectId, intent.id, 'PATCH', {
+      ifDraftRevision: 0,
+      configuration: { kind: 'aidlc', initial: true },
+    });
+    expect(configure.statusCode).toBe(200);
+    const start = await request(sub, projectId, intent.id, 'POST', { agentCli: 'kiro' }, '/start');
+    expect(start.statusCode).toBe(202);
+    expect(JSON.parse(start.body)).toMatchObject({
+      id: intent.id,
+      status: 'CREATED',
+      workflowId: 'aidlc-v2',
+      workflowVersion: 4,
+      scope: 'feature',
+    });
+    expect(orchestratorInvokes()).toHaveLength(1);
+  });
+  it('refuses Start if a teammate changes the draft while launch is being prepared', async () => {
+    const { sub, projectId, intent } = await draft();
+    const configure = await request(sub, projectId, intent.id, 'PATCH', {
+      ifDraftRevision: 0,
+      configuration: { kind: 'aidlc', initial: true },
+    });
+    expect(configure.statusCode).toBe(200);
+    ddbMock.on(TransactWriteCommand).callsFake(async (input) => {
+      const update = input.TransactItems.find(
+        (item) =>
+          item.Update?.Key.sk === 'META' &&
+          item.Update.ExpressionAttributeValues?.[':status'] === 'CREATED',
+      )?.Update;
+      if (!update) return procTransact(input);
+      expect(update.ConditionExpression).toContain('draftRevision = :ifDraftRevision');
+      expect(update.ExpressionAttributeValues[':ifDraftRevision']).toBe(
+        JSON.parse(configure.body).draftRevision,
+      );
+      const meta = procStore.get(keyOf(`EXEC#${intent.id}`, 'META'));
+      meta.draftRevision += 1;
+      meta.prompt = 'New brief from teammate';
+      throw Object.assign(new Error('draft changed'), {
+        name: 'TransactionCanceledException',
+        CancellationReasons: input.TransactItems.map((item) => ({
+          Code: item.Update === update ? 'ConditionalCheckFailed' : 'None',
+        })),
+      });
+    });
+    const start = await request(sub, projectId, intent.id, 'POST', { agentCli: 'kiro' }, '/start');
+    expect(start.statusCode).toBe(409);
+    const meta = procStore.get(keyOf(`EXEC#${intent.id}`, 'META'));
+    expect(meta.status).toBe('DRAFT');
+    expect(meta.prompt).toBe('New brief from teammate');
+    expect(orchestratorInvokes()).toHaveLength(0);
+  });
+  it('rejects another member without access, foreign repositories, and configuration after Start', async () => {
+    const { sub, projectId, intent } = await draft();
+    expect(
+      (
+        await request('outsider', projectId, intent.id, 'PATCH', {
+          ifDraftRevision: 0,
+          configuration: { kind: 'aidlc' },
+        })
+      ).statusCode,
+    ).toBe(403);
+    const configured = JSON.parse(
+      (
+        await request(sub, projectId, intent.id, 'PATCH', {
+          ifDraftRevision: 0,
+          configuration: { kind: 'aidlc' },
+        })
+      ).body,
+    );
+    expect(
+      (
+        await request(sub, projectId, intent.id, 'PATCH', {
+          ifDraftRevision: configured.draftRevision,
+          configuration: { kind: 'git', baseBranches: { 'foreign/repo': 'main' } },
+        })
+      ).statusCode,
+    ).toBe(400);
+    procStore.get(keyOf(`EXEC#${intent.id}`, 'META')).status = 'RUNNING';
+    expect(
+      (
+        await request(sub, projectId, intent.id, 'PATCH', {
+          ifDraftRevision: configured.draftRevision,
+          configuration: { kind: 'git' },
+        })
+      ).statusCode,
+    ).toBe(409);
   });
 });
 
@@ -5409,6 +5912,8 @@ describe('POST /start', () => {
     const sub = `u-${randomUUID()}`;
     const projectId = await seedV2Project(sub);
     const intent = JSON.parse((await createIntent(sub, projectId)).body);
+    const member = `u-${randomUUID()}`;
+    await seedMembership(projectId, member, 'member');
     // Hand-off throws (e.g. unqualified-ARN / transient invoke error).
     lambdaMock
       .on(InvokeCommand, { FunctionName: 'orchestrator-test' })
@@ -5418,7 +5923,7 @@ describe('POST /start', () => {
       path: `/projects/${projectId}/intents/${intent.id}/start`,
       pathParameters: { projectId, intentId: intent.id },
       body: JSON.stringify({ agentCli: 'kiro' }),
-      ...claims(sub),
+      ...claims(member),
     });
     expect(failed.statusCode).toBe(500);
     // Intent must be back to DRAFT, not stranded in CREATED.
@@ -5435,6 +5940,7 @@ describe('POST /start', () => {
     expect(after.intent.status).toBe('DRAFT');
     expect(after.intent.agentCli).toBeNull();
     expect(after.intent.credentialSource).toBeNull();
+    expect(after.intent.draftCreatorId).toBe(sub);
     // Retry now succeeds (invoke mock is back to resolving).
     const retry = await handler({
       httpMethod: 'POST',
@@ -13124,6 +13630,219 @@ describe('AI-DLC per-intent release selection', () => {
     expect(meta.scope).toBe(SCOPE_ONLY_IN_B);
   });
 
+  const changeDraftRelease = (
+    sub,
+    projectId,
+    intent,
+    releaseId,
+    revision = intent.draftRevision,
+    overrides = {},
+  ) =>
+    handler({
+      httpMethod: 'PATCH',
+      path: `/projects/${projectId}/intents/${intent.id}`,
+      pathParameters: { projectId, intentId: intent.id },
+      body: JSON.stringify({
+        ifDraftRevision: revision,
+        configuration: { kind: 'aidlc', methodologyReleaseId: releaseId, ...overrides },
+      }),
+      ...claims(sub),
+    });
+
+  it('changes a draft version while preserving its business data, plan and captured runtime/Git settings', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    seedDeploymentWorkflowAtV1();
+    seedRegistryRecord(bundleA, 'current-stable');
+    seedRegistryRecord(bundleB, 'v2.9.0');
+    const created = await createIntent(sub, projectId, {
+      title: 'Keep this title',
+      prompt: 'Keep this prompt',
+      scope: 'feature',
+      methodologyReleaseId: pinA.releaseId,
+    });
+    expect(created.statusCode).toBe(201);
+    const intent = JSON.parse(created.body);
+    const before = metaFor(intent.id);
+    Object.assign(before, {
+      attachments: [{ attachmentId: 'brief', filename: 'brief.md' }],
+      baseBranches: { 'owner/repo': 'develop' },
+      sparseCheckout: { 'owner/repo': ['src'] },
+      cliModels: { claude: 'captured-model' },
+      environment: { environmentId: 'captured-environment', revisionId: 'captured-revision' },
+      conversationLanguage: { tag: 'fr', label: 'French' },
+    });
+    const retained = structuredClone(before);
+    const response = await changeDraftRelease(sub, projectId, intent, pinB.releaseId);
+    expect(response.statusCode).toBe(200);
+    const after = metaFor(intent.id);
+    expect(after.methodologyRelease).toEqual(pinB);
+    expect(after.aidlcRepoRef).toBe(shaB);
+    for (const field of [
+      'title',
+      'prompt',
+      'scope',
+      'composedGrid',
+      'skipStageIds',
+      'attachments',
+      'branch',
+      'baseBranch',
+      'baseBranches',
+      'sparseCheckout',
+      'repos',
+      'cliModels',
+      'environment',
+      'conversationLanguage',
+      'prStrategy',
+      'stageSkipping',
+    ])
+      expect(after[field], field).toEqual(retained[field]);
+    expect(after.draftRevision).toBe(intent.draftRevision + 1);
+    expect((await changeDraftRelease(sub, projectId, intent, pinA.releaseId)).statusCode).toBe(409);
+    expect(metaFor(intent.id).methodologyRelease).toEqual(pinB);
+    after.status = 'RUNNING';
+    expect(
+      (await changeDraftRelease(sub, projectId, intent, pinA.releaseId, after.draftRevision))
+        .statusCode,
+    ).toBe(409);
+    expect(metaFor(intent.id).methodologyRelease).toEqual(pinB);
+  });
+
+  it('keeps the old draft version when its scope does not exist in the requested release', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    seedDeploymentWorkflowAtV1();
+    seedRegistryRecord(bundleA, 'current-stable');
+    seedRegistryRecord(bundleB, 'v2.9.0');
+    const created = await createIntent(sub, projectId, {
+      title: 'Keep',
+      prompt: 'Build',
+      scope: SCOPE_ONLY_IN_B,
+      methodologyReleaseId: pinB.releaseId,
+    });
+    expect(created.statusCode).toBe(201);
+    const intent = JSON.parse(created.body);
+    const before = structuredClone(metaFor(intent.id));
+    const response = await changeDraftRelease(sub, projectId, intent, pinA.releaseId);
+    expect(response.statusCode).toBe(400);
+    expect(JSON.parse(response.body).error).toContain('Unknown scope');
+    expect(metaFor(intent.id)).toEqual(before);
+  });
+
+  const seedModernRelease = () => {
+    const bundle = bundleFor('v2.11.3');
+    const pin = methodologyReleasePinFromManifest(bundle.manifest);
+    seedRegistryRecord(bundle, 'v2.11.3');
+    releaseStore.set(pin.manifestKey, JSON.stringify(bundle.manifest));
+    releaseStore.set(pin.catalogKey, JSON.stringify(bundle.catalog));
+    return pin;
+  };
+
+  it('requires a new owner autonomy grant when changing releases, but retains it for the same release', async () => {
+    const owner = `u-${randomUUID()}`;
+    const member = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(owner);
+    await seedMembership(projectId, member, 'member');
+    seedDeploymentWorkflowAtV1();
+    seedRegistryRecord(bundleB, 'v2.9.0');
+    const modern = seedModernRelease();
+    const created = await createIntent(owner, projectId, {
+      title: 'Autonomous',
+      prompt: 'Build',
+      scope: 'feature',
+      methodologyReleaseId: pinB.releaseId,
+      constructionGateAutonomy: 'autonomous',
+    });
+    expect(created.statusCode).toBe(201);
+    const intent = JSON.parse(created.body);
+    const originalGrant = structuredClone(metaFor(intent.id).constructionGateAutonomyGrant);
+    const same = await changeDraftRelease(member, projectId, intent, pinB.releaseId);
+    expect(same.statusCode).toBe(200);
+    expect(metaFor(intent.id).constructionGateAutonomyGrant).toEqual(originalGrant);
+    const current = JSON.parse(same.body);
+    const before = structuredClone(metaFor(intent.id));
+    const denied = await changeDraftRelease(member, projectId, current, modern.releaseId);
+    expect(denied.statusCode).toBe(403);
+    expect(metaFor(intent.id)).toEqual(before);
+
+    const ownerChange = await changeDraftRelease(owner, projectId, current, modern.releaseId);
+    expect(ownerChange.statusCode).toBe(200);
+    expect(metaFor(intent.id).constructionGateAutonomyGrant).toMatchObject({
+      source: 'configure',
+      grantedBy: owner,
+    });
+    expect([...procStore.values()]).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          eventType: 'v2.intent.settings.changed',
+          summary: `AI-DLC version changed from ${pinB.releaseId} to ${modern.releaseId}`,
+        }),
+      ]),
+    );
+    const cleared = await changeDraftRelease(
+      member,
+      projectId,
+      JSON.parse(ownerChange.body),
+      modern.releaseId,
+      undefined,
+      { constructionGateAutonomy: null },
+    );
+    expect(cleared.statusCode).toBe(200);
+    expect(metaFor(intent.id).constructionGateAutonomy).toBeNull();
+    expect(metaFor(intent.id).constructionGateAutonomyGrant).toBeNull();
+  });
+
+  it('refuses an initial autonomous wizard configuration by a nonowner', async () => {
+    const owner = `u-${randomUUID()}`;
+    const member = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(owner);
+    await seedMembership(projectId, member, 'member');
+    seedDeploymentWorkflowAtV1();
+    seedRegistryRecord(bundleB, 'v2.9.0');
+    const created = await createIntent(member, projectId, {
+      draftOnly: true,
+      title: 'Autonomous',
+      prompt: 'Build',
+    });
+    const intent = JSON.parse(created.body);
+    const before = structuredClone(metaFor(intent.id));
+    const denied = await changeDraftRelease(member, projectId, intent, pinB.releaseId, undefined, {
+      initial: true,
+      constructionGateAutonomy: 'autonomous',
+    });
+    expect(denied.statusCode).toBe(403);
+    expect(metaFor(intent.id)).toEqual(before);
+  });
+
+  it('records settings removed when the selected release supports none of the old overrides', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    seedDeploymentWorkflowAtV1();
+    seedRegistryRecord(bundleB, 'v2.9.0');
+    const modern = seedModernRelease();
+    const created = await createIntent(sub, projectId, {
+      title: 'Settings',
+      prompt: 'Build',
+      scope: 'feature',
+      methodologyReleaseId: modern.releaseId,
+      aidlcSettings: { guardPolicy: 'strict' },
+    });
+    expect(created.statusCode).toBe(201);
+    const intent = JSON.parse(created.body);
+    expect(metaFor(intent.id).aidlcSettings).toEqual({ guardPolicy: 'strict' });
+    const changed = await changeDraftRelease(sub, projectId, intent, pinB.releaseId);
+    expect(changed.statusCode).toBe(200);
+    expect(JSON.parse(changed.body)).not.toHaveProperty('aidlcSettings');
+    expect([...procStore.values()]).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          eventType: 'v2.intent.settings.changed',
+          summary: expect.stringMatching(/guard.?policy.*withdrawn/i),
+        }),
+      ]),
+    );
+  });
+
   it('pins the closure workflow version when the current workflow version has no user fork', async () => {
     const sub = `u-${randomUUID()}`;
     const projectId = await seedV2Project(sub);
@@ -18122,6 +18841,107 @@ describe('files supplied with a human answer', () => {
     expect(procStore.get(keyOf(`EXEC#${id}`, 'META')).pendingGateAttachments).toEqual([]);
     procStore.get(keyOf(`EXEC#${id}`, 'HUMAN#h1')).status = 'answered';
     expect((await remove(b)).statusCode).toBe(409);
+  });
+  const seedGateFiles = async (attachmentRevision, attachmentIds) => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const { id } = JSON.parse((await createIntent(sub, projectId)).body);
+    seedGate(id, 'h1');
+    const metaKey = keyOf(`EXEC#${id}`, 'META');
+    const gateFile = (attachmentId) => ({
+      attachmentId,
+      humanTaskId: 'h1',
+      uploadedBy: sub,
+      s3Key: `intent-attachments/committed/${id}/${attachmentId}.pdf`,
+      uploadedAt: new Date().toISOString(),
+    });
+    Object.assign(procStore.get(metaKey), {
+      attachmentRevision,
+      pendingGateAttachments: attachmentIds.map(gateFile),
+    });
+    const remove = (attachmentId, revision) =>
+      handler({
+        httpMethod: 'DELETE',
+        path: `/projects/${projectId}/intents/${id}/attachments/${attachmentId}`,
+        pathParameters: { projectId, intentId: id },
+        queryStringParameters: { humanTaskId: 'h1', attachmentRevision: String(revision) },
+        ...claims(sub),
+      });
+    return { id, metaKey, gateFile, remove };
+  };
+  const gateFileIds = (metaKey) =>
+    procStore.get(metaKey).pendingGateAttachments.map((file) => file.attachmentId);
+  it('409s a gate file removal when another removal lands between the read and the write', async () => {
+    const { id, metaKey, gateFile, remove } = await seedGateFiles(5, ['keep', 'gone']);
+    // The route's access check and then the handler read revision 5; right
+    // after the handler's read, another collaborator removes "gone" and the
+    // stored revision becomes 6, the one this caller named.
+    let consistentReads = 0;
+    ddbMock.on(GetCommand, { Key: { pk: `EXEC#${id}`, sk: 'META' } }).callsFake(async (input) => {
+      const read = structuredClone(procStore.get(metaKey));
+      if (input.ConsistentRead) consistentReads += 1;
+      if (consistentReads === 2) {
+        procStore.set(metaKey, {
+          ...read,
+          pendingGateAttachments: [gateFile('keep')],
+          attachmentRevision: 6,
+        });
+      }
+      return { Item: read };
+    });
+
+    const res = await remove('keep', 6);
+
+    expect(res.statusCode).toBe(409);
+    // The other removal is not undone.
+    expect(gateFileIds(metaKey)).toEqual(['keep']);
+    expect(procStore.get(metaKey).attachmentRevision).toBe(6);
+  });
+  it('removes a gate file from the latest list, not from a stale replica read', async () => {
+    const { id, metaKey, gateFile, remove } = await seedGateFiles(5, ['keep', 'gone']);
+    // Another collaborator already removed "gone" (revision 6). A replica
+    // that has not caught up still serves revision 5 with both files.
+    const stale = structuredClone(procStore.get(metaKey));
+    Object.assign(procStore.get(metaKey), {
+      attachmentRevision: 6,
+      pendingGateAttachments: [gateFile('keep')],
+    });
+    ddbMock.on(GetCommand, { Key: { pk: `EXEC#${id}`, sk: 'META' } }).callsFake(async (input) => ({
+      Item: input.ConsistentRead ? structuredClone(procStore.get(metaKey)) : stale,
+    }));
+
+    const res = await remove('keep', 6);
+
+    expect(res.statusCode).toBe(200);
+    // The earlier removal of "gone" is not undone.
+    expect(procStore.get(metaKey).pendingGateAttachments).toEqual([]);
+    expect(procStore.get(metaKey).attachmentRevision).toBe(7);
+  });
+  it('conditions a gate file removal on the revision it read and on a pending gate', async () => {
+    const { id, metaKey, remove } = await seedGateFiles(5, ['keep', 'other']);
+    // The general process-store fake does not evaluate ConditionCheck items:
+    // check the conditions the write carries, then reject it as DynamoDB
+    // would when a writer lands between the read and the write.
+    ddbMock.on(TransactWriteCommand).callsFake(async (input) => {
+      const update = input.TransactItems.find((item) => item.Update).Update;
+      expect(update.ExpressionAttributeValues[':ifAttachmentRevision']).toBe(5);
+      expect(input.TransactItems).toContainEqual({
+        ConditionCheck: expect.objectContaining({
+          Key: { pk: `EXEC#${id}`, sk: 'HUMAN#h1' },
+          ConditionExpression: '#status = :pending',
+        }),
+      });
+      throw Object.assign(new Error('transaction cancelled'), {
+        name: 'TransactionCanceledException',
+        CancellationReasons: [{ Code: 'None' }, { Code: 'ConditionalCheckFailed' }],
+      });
+    });
+
+    const res = await remove('keep', 5);
+
+    expect(res.statusCode).toBe(409);
+    expect(gateFileIds(metaKey)).toEqual(['keep', 'other']);
+    expect(procStore.get(metaKey).attachmentRevision).toBe(5);
   });
   it.each(['pendingGateAttachments', 'pendingAttachmentDeletions'])(
     'cannot remove another gate’s file from %s',

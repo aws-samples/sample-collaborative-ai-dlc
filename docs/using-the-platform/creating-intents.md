@@ -2,9 +2,14 @@
 
 An **intent** is the unit of agent work: a title and a prompt, scoped to a space, executed by the space's workflow. This page covers creating, starting, and managing intents. For what happens after you start one, see [Observing intents](intent-observability.md).
 
-Creating an intent takes two steps. **New Intent** captures the title and prompt and creates a draft. On the **Compose** page, which teammates can edit with you live, you then pick the agent CLI, scope, and stages, and start the intent.
+The **New Intent** wizard has three steps: **Intent definition**, **AI-DLC configuration**, and **Git (optional)**. Start with the business request; no workflow version, runtime, or Git settings are needed to save that draft. Once saved, teammates can edit the title, description, and plan with you live.
 
-## Step 1: New Intent
+The right panel stays hidden until you open a discussion. On a saved draft, use
+**Discuss** beside **Description** to open the intent's conversation, including
+existing messages from earlier sessions. The panel shows only the discussion
+during the wizard; closing it returns the form to its full width.
+
+## Step 1: Intent definition
 
 Inside a space, choose **New Intent**. This page has these fields:
 
@@ -12,7 +17,7 @@ Inside a space, choose **New Intent**. This page has these fields:
 
 A short human name, for example "Add user authentication". The title also names the intent's git branch: the platform derives a readable slug, so this intent works on `aidlc/add-user-authentication` (name collisions get a short suffix).
 
-### Prompt
+### Description
 
 What you want built, in free-form text. This is the brief every stage receives, so make it count:
 
@@ -21,11 +26,17 @@ What you want built, in free-form text. This is the brief every stage receives, 
 - **Constraints** or technical decisions
 - **Scope** — what is in and what is out
 
-You can keep refining the prompt with your teammates on the Compose page.
+You can return to this step to refine the title and description with your teammates before starting. Click a previous step's circle or label in the wizard header to return directly to it; your inputs and selections are kept.
+
+**Cancel** on the first step returns to the space immediately. If you are a space owner
+and created the draft, it is deleted in the background, including when you reopen it
+in a later session. Drafts created by someone else, drafts whose creator cannot be
+determined, and drafts cancelled by members without deletion rights remain available.
+If background deletion fails, the draft also remains available.
 
 ### Import from tracker
 
-If the space has one or more trackers bound (GitHub Issues, GitLab Issues, Jira Cloud, Azure Boards), a tracker panel appears next to the form. Browse open issues and pick one to seed the intent:
+If the space has one or more trackers bound (GitHub Issues, GitLab Issues, Jira Cloud, Azure Boards), **Start from an issue** opens by default. Browse open issues and pick one to seed the intent. The picker collapses after selection:
 
 - The issue title becomes the intent title.
 - The issue body and all comments are imported into the prompt (Jira's rich-text body is converted to Markdown; comments are appended chronologically). For GitHub Issues the first 1,000 comments are read, one page of 100 per request; if a later page fails, the comments already read are kept.
@@ -41,6 +52,12 @@ If the space has one or more trackers bound (GitHub Issues, GitLab Issues, Jira 
   checks again and imports only files missing from the draft.
 
 You can edit the imported prompt freely before starting.
+
+Reopen **Start from an issue** to see the linked issue number and original title.
+The pencil button opens issue selection again. Selecting another issue replaces
+the source, title, and description in the same draft, keeping your AI-DLC and Git
+choices. Its supported attachments are imported too; files already attached to
+the draft remain available and can be removed individually.
 
 File imports use the same [formats and limits](#attachments) as manual
 uploads. A file failure leaves the imported title, prompt, and comments intact.
@@ -75,26 +92,123 @@ For a Jira Cloud binding the panel follows the bound project's own issue types a
 
 GitHub and GitLab bindings are unchanged.
 
+### Attachments
+
+Choose **Attach files** to provide reference material
+for the agents. Supported formats are PDF, DOCX, XLSX, TXT, Markdown, CSV,
+HTML, PNG, JPEG, WebP, and SVG. You can attach up to **50 files**, each at most
+**5 MB**, with **25 MB** combined (limits use 1 MB = 1,048,576 bytes).
+
+You can select files before typing a title or description. They stay in the browser
+until you continue or select an issue, then upload to the saved draft.
+
+Click an uploaded file to open it. PNG, JPEG, WebP, and SVG images open in a preview
+with a **Download** button; documents download directly. This also
+works for files attached to a question or the whole batch before submitting an answer.
+
+The original files are made available read-only in the agent workspace.
+Agents decide when to read them; the platform does not automatically convert
+them. For PDF, DOCX, and XLSX, the runtime includes MarkItDown to extract text
+and tables. This does not include OCR for scanned PDFs or guarantee extraction
+of images, charts, or visual layout. Attach important visuals separately as
+images and explain their relevance in the prompt.
+
+MarkItDown requires an updated runtime image. For custom environments created
+before it was included, an administrator must rebuild on the updated Standard
+base and publish the new revision before you configure the intent. Existing
+intents keep their pinned environment.
+
+#### Attach files to answers and reviews
+
+- **One question:** use the paperclip at the top-right of its answer field to add
+  documents or images. A file can serve as the answer without text.
+- **Whole batch:** use **Attach files** under **Attachments (optional)** for shared
+  context. These files do not replace individual answers.
+- **Review:** attach files in the **Decision** section.
+
+The formats and limits above apply across the intent's original inputs and later
+answers. Wait for all uploads to finish, including collaborators' uploads, then
+submit to share the files with the agent. Accepted files remain downloadable
+from question history and completed reviews.
+
+Choose **Next** to save the draft and continue. Selecting an issue also saves a draft while keeping you on the Intent definition step. Attachments are optional.
+
+## Step 2: AI-DLC configuration
+
+Choose the agent CLI and AI-DLC version, then **Use this configuration** to prepare the scope and stage choices. This pins the workflow version and the space's runtime, environment, repository list, and other execution defaults to the draft. Later space changes do not retarget it. While it is a draft, use the pen beside the version to select another release. The existing scope and stages are validated before saving; an incompatible selection leaves the current version unchanged. Editing the version preserves the business inputs, attachments, Git choices, and captured runtime settings. Opening a saved draft from the space list returns to this step, and **Previous** returns to its business inputs.
+
+Scope, **Compose with AI**, and stages share one block. Expand **AI-DLC options** to change the methodology settings or output language. It starts collapsed when using defaults, and opens for existing overrides.
+
+Select the desired published environment in **Space Settings -> Environment** before using the configuration. See [Managed tools and environments](managed-environments.md#select-an-environment-for-a-space).
+
+### Agent CLI
+
+Explicitly choose one of the CLIs available to you through your effective personal, space, or platform credentials. The space recommendation is labeled **recommended** but is not selected for you. Unavailable CLIs show why: disabled by an admin, not installed, no credential, or not supported by the [Bedrock gateway](bedrock-gateway.md).
+
 ### AI-DLC version
 
 Shown when the platform offers selectable AI-DLC releases. Pick a release, or keep the default. The intent stays on the chosen version and is never migrated automatically. When the chosen release supports it, an **Autonomous construction** checkbox lets the remaining construction stages run without stopping for approval; the first construction stage, plan approvals, and failures still stop and ask.
 
+When editing a version, choosing a release without autonomy support or selecting
+**Platform default** saves gated construction instead. Switching to another compatible
+release requires a new autonomy grant: a space owner can keep **Autonomous construction**
+selected when saving the version. If a contributor changes the version, construction
+returns to gated mode until an owner enables autonomy again.
+
+### Scope
+
+The scope decides **which workflow stages execute**. The **Predefined** picker offers the pinned workflow's built-in scopes ("Built-in stage sets for common work"). Alternatively, **Compose with AI** proposes a scope or a custom stage selection from your prompt (see [AI-DLC terms, mapped to the platform](../getting-started/methodology-map.md)). Pick the smallest scope that honestly covers the work.
+
+The default `aidlc-v2` workflow, seeded from AI-DLC at the platform's pinned version, has 32 stages across five phases and offers these scopes:
+
+| Scope            | Purpose                                        | Stages |
+| ---------------- | ---------------------------------------------- | ------ |
+| `bugfix`         | Fix a specific bug                             | 7      |
+| `poc`            | Prove feasibility fast                         | 8      |
+| `refactor`       | Clean up existing code                         | 8      |
+| `security-patch` | CVE response                                   | 10     |
+| `infra`          | Infrastructure changes                         | 13     |
+| `mvp`            | Skip operations, ship the core                 | 22     |
+| `workshop`       | Facilitated group session with mandatory gates | 25     |
+| `feature`        | Default for new features, practical depth      | 32     |
+| `enterprise`     | Regulated enterprise feature, full audit trail | 32     |
+
+`mvp` leaves out market research, team formation, the approval handoff, and every Operation stage; `workshop` leaves out Ideation. A forked workflow or another AI-DLC version can offer different scopes (newer AI-DLC releases, for example, add `classic` and `express`), so treat the Compose page as the source of truth.
+
+There is no greenfield or brownfield scope: the **workspace detection** stage classifies the repository, and stages such as reverse engineering run only for existing code.
+
+### Stages
+
+The stage grid shows the stages of the selected scope. Deselect stages you don't need; a summary line shows how many stages will run and how many fan out per unit of work. **reset to scope** returns a customized selection to its original scope.
+
+### Output language
+
+The space's [output language](projects.md#agent) is snapshotted onto the draft and can be overridden here: pick a language from the list, choose **Other** to enter any other BCP 47 tag, or pick **Default (not set)** for the default behaviour. The choice is collaborative like the scope, applies to agent prose only (artifacts, questions, summaries, review findings — code and commit messages stay in English), and locks when the intent starts. Changing the space setting later does not affect this intent.
+
+## Step 3: Git (optional)
+
+Keep the defaults or choose base branches and checkout directories for the captured repositories.
+Each repository shows its selected branch and directories in a compact summary. Choose **Change**
+to edit them side by side, then **Save** to persist the choices to the shared draft and collapse
+the editor. Save any repository edits before choosing **Start Intent**.
+
 ### Base branch
 
-Optional — collapsed by default, and defaulting to each repository's own default branch. Expand the section to pick a different base branch **per repository**: the platform fetches the live branch list from the code host (GitHub and GitLab) and marks each repository's actual default. The intent branch is created off the chosen base, and the pull request opens back onto it.
+Optional — defaulting to each repository's own default branch. Pick a different base branch **per repository**: the platform fetches the live branch list from the code host (GitHub and GitLab) and marks each repository's actual default. The intent branch is created off the chosen base, and the pull request opens back onto it.
 
 Only repositories where you explicitly picked a branch are overridden; all others use their default.
 
 ### Repository directories
 
-Optional — leave blank for a full checkout. For a large repository, expand
-**Repository directories** and enter one repository-relative directory per line
+Optional — leave blank for a full checkout. For a large repository, enter one repository-relative directory per line
 for each repository, for example `services/api` and `packages/shared`. Include
 shared code and tooling needed to build and test the selected component.
 
-The selection is fixed when you create the intent and reused by retries, parallel
-unit workspaces, and restoration after session storage expires. Create a new
-intent to change it. API clients can supply the same option on intent creation:
+The saved selection is reused by retries,
+parallel unit workspaces, and restoration after session storage expires. You can
+return between wizard steps before starting. Once started, create a new intent
+to change the selection. Existing API clients can still supply the same option
+on intent creation:
 
 ```json
 {
@@ -150,95 +264,16 @@ new work. Large history, large root files, or merge conflicts that materialize
 additional files can still exceed it. This option mitigates oversized working
 trees; it does not provide general support for repositories over the limit.
 
-Choose **Continue to Compose**. The platform creates the intent in **DRAFT** state and opens its Compose page.
-
-Select the desired published environment in **Space Settings -> Environment**
-before creating the intent. Reassigning the space or publishing a newer
-revision afterward does not change an existing intent's image, runtime, or
-endpoint. See [Managed tools and environments](managed-environments.md#select-an-environment-for-a-space).
-
-## Step 2: Compose
-
-The Compose page is where a draft is finished and started. It is **collaborative**: anyone who opens the same draft edits it with you live, and the header shows how many others are editing. Opening a draft intent from the space page always brings you here.
-
-The title and prompt from step 1 stay editable. The page also has:
-
-### Attachments
-
-Choose **Attach files** to provide reference material
-for the agents. Supported formats are PDF, DOCX, XLSX, TXT, Markdown, CSV,
-HTML, PNG, JPEG, WebP, and SVG. You can attach up to **50 files**, each at most
-**5 MB**, with **25 MB** combined (limits use 1 MB = 1,048,576 bytes).
-
-Click an uploaded file to open it. PNG, JPEG, WebP, and SVG images open in a preview
-with a **Download** button; documents download directly. This also
-works for files attached to a question or the whole batch before submitting an answer.
-
-The original files are made available read-only in the agent workspace.
-Agents decide when to read them; the platform does not automatically convert
-them. For PDF, DOCX, and XLSX, the runtime includes MarkItDown to extract text
-and tables. This does not include OCR for scanned PDFs or guarantee extraction
-of images, charts, or visual layout. Attach important visuals separately as
-images and explain their relevance in the prompt.
-
-MarkItDown requires an updated runtime image. For custom environments created
-before it was included, an administrator must rebuild on the updated Standard
-base and publish the new revision before you create the intent. Existing
-intents keep their pinned environment.
-
-#### Attach files to answers and reviews
-
-- **One question:** use the paperclip at the top-right of its answer field to add
-  documents or images. A file can serve as the answer without text.
-- **Whole batch:** use **Attach files** under **Attachments (optional)** for shared
-  context. These files do not replace individual answers.
-- **Review:** attach files in the **Decision** section.
-
-The formats and limits above apply across the intent's original inputs and later
-answers. Wait for all uploads to finish, including collaborators' uploads, then
-submit to share the files with the agent. Accepted files remain downloadable
-from question history and completed reviews.
-
-### Agent CLI
-
-Explicitly choose one of the CLIs available to you through your effective personal, space, or platform credentials. The space recommendation is labeled **recommended** but is not selected for you. Unavailable CLIs show why: disabled by an admin, not installed, no credential, or not supported by the [Bedrock gateway](bedrock-gateway.md).
-
-### Scope
-
-The scope decides **which workflow stages execute**. The **Predefined** picker offers the pinned workflow's built-in scopes ("Built-in stage sets for common work"). Alternatively, **Compose with AI** proposes a scope or a custom stage selection from your prompt (see [AI-DLC terms, mapped to the platform](../getting-started/methodology-map.md)). Pick the smallest scope that honestly covers the work.
-
-The default `aidlc-v2` workflow, seeded from AI-DLC at the platform's pinned version, has 32 stages across five phases and offers these scopes:
-
-| Scope            | Purpose                                        | Stages |
-| ---------------- | ---------------------------------------------- | ------ |
-| `bugfix`         | Fix a specific bug                             | 7      |
-| `poc`            | Prove feasibility fast                         | 8      |
-| `refactor`       | Clean up existing code                         | 8      |
-| `security-patch` | CVE response                                   | 10     |
-| `infra`          | Infrastructure changes                         | 13     |
-| `mvp`            | Skip operations, ship the core                 | 22     |
-| `workshop`       | Facilitated group session with mandatory gates | 25     |
-| `feature`        | Default for new features, practical depth      | 32     |
-| `enterprise`     | Regulated enterprise feature, full audit trail | 32     |
-
-`mvp` leaves out market research, team formation, the approval handoff, and every Operation stage; `workshop` leaves out Ideation. A forked workflow or another AI-DLC version can offer different scopes (newer AI-DLC releases, for example, add `classic` and `express`), so treat the Compose page as the source of truth.
-
-There is no greenfield or brownfield scope: the **workspace detection** stage classifies the repository, and stages such as reverse engineering run only for existing code.
-
-### Stages
-
-The stage grid shows the stages of the selected scope. Deselect stages you don't need; a summary line shows how many stages will run and how many fan out per unit of work. **reset to scope** returns a customized selection to its original scope.
-
-### Output language
-
-The space's [output language](projects.md#agent) is snapshotted onto the draft and can be overridden here: pick a language from the list, choose **Other** to enter any other BCP 47 tag, or pick **Default (not set)** for the default behaviour. The choice is collaborative like the scope, applies to agent prose only (artifacts, questions, summaries, review findings — code and commit messages stay in English), and locks when the intent starts. Changing the space setting later does not affect this intent.
-
 ### Start the intent
+
+From **AI-DLC configuration**, choose **Start Intent** to start with the current Git settings,
+or **Next** to review them in **Git (optional)**. Previously saved Git choices are kept; any
+unsaved repository edits must be saved before starting from either step.
 
 **Start Intent** is enabled once the draft has a prompt, a scope, and an agent CLI. Starting the intent:
 
 1. Uses the workflow, runtime settings, and exact managed-environment revision
-   snapshotted when the intent was created.
+   snapshotted when the draft was configured.
 2. Compiles the execution plan for the chosen scope and stage selection.
 3. Checks the repositories out, creates the intent branch, and begins the first stage.
 

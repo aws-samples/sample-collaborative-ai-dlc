@@ -18,6 +18,8 @@ const shellTestState = vi.hoisted(() => ({
   uninstallNavIntent: vi.fn(),
   notifyNavigation: vi.fn(),
   useIdleNext: vi.fn(),
+  discussionList: vi.fn(),
+  discussionGetOrCreate: vi.fn(),
 }));
 
 vi.mock('@/contexts/AuthContext', () => ({
@@ -188,7 +190,7 @@ vi.mock('@/components/layout/AppHeader', () => ({
     activityPanelOpen,
   }: {
     onToggleSidebar: () => void;
-    onToggleActivity: () => void;
+    onToggleActivity?: () => void;
     onOpenCommand: () => void;
     sidebarCollapsed: boolean;
     activityPanelOpen: boolean;
@@ -203,9 +205,11 @@ vi.mock('@/components/layout/AppHeader', () => ({
       >
         toggle sidebar
       </button>
-      <button data-testid="toggle-activity" onClick={onToggleActivity}>
-        toggle
-      </button>
+      {onToggleActivity && (
+        <button data-testid="toggle-activity" onClick={onToggleActivity}>
+          toggle
+        </button>
+      )}
       <span data-testid="panel-state">{activityPanelOpen ? 'open' : 'closed'}</span>
     </header>
   ),
@@ -230,9 +234,48 @@ vi.mock('@/components/layout/StatusBar', () => ({ StatusBar: () => null }));
 vi.mock('@/components/layout/CommandPalette', () => ({
   CommandPalette: () => null,
 }));
-vi.mock('@/components/discussion/DiscussionProvider', () => ({
-  DiscussionProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+vi.mock('@/services/discussions', () => ({
+  discussionsService: {
+    list: (...args: unknown[]) => shellTestState.discussionList(...args),
+    getOrCreate: (...args: unknown[]) => shellTestState.discussionGetOrCreate(...args),
+  },
 }));
+vi.mock('@/services/projects', async (original) => {
+  const actual = await original<typeof import('@/services/projects')>();
+  return {
+    ...actual,
+    projectsService: {
+      ...actual.projectsService,
+      listMembers: vi.fn().mockResolvedValue([]),
+      get: vi.fn().mockResolvedValue({
+        permissions: { read: true, write: true, manage: true },
+        userRole: 'owner',
+      }),
+    },
+  };
+});
+vi.mock('@/components/discussion/DiscussionPanel', async () => {
+  const { useDiscussions } = await import('@/components/discussion/DiscussionProvider');
+  return {
+    DiscussionPanel: ({ onClose }: { onClose?: () => void }) => {
+      const discussion = useDiscussions();
+      return (
+        <div data-testid="discussion-panel">
+          {discussion?.loading ? 'Loading discussion' : discussion?.activeDiscussion?.entityTitle}
+          <button
+            aria-label="Close discussion"
+            onClick={() => {
+              discussion?.close();
+              onClose?.();
+            }}
+          >
+            close
+          </button>
+        </div>
+      );
+    },
+  };
+});
 vi.mock('@/contexts/IntentContext', () => ({
   IntentProvider: ({
     children,
@@ -261,6 +304,7 @@ vi.mock('@/hooks/useResizablePanel', () => ({
 
 import { AppShell } from './AppShell';
 import { useOpenCreateSpace } from './createSpaceDialog';
+import { useDiscussions } from '@/components/discussion/DiscussionProvider';
 
 function CurrentLocation() {
   const { pathname, search } = useLocation();
@@ -285,11 +329,40 @@ function CreateSpaceOpener() {
   );
 }
 
+function DiscussionControls() {
+  const discussion = useDiscussions();
+  return (
+    <>
+      <button
+        onClick={() =>
+          discussion?.openDiscussion({ entityType: 'intent', entityTitle: 'Draft discussion' })
+        }
+      >
+        Discuss description
+      </button>
+      <button onClick={() => discussion?.openDiscussionById('thread-1')}>
+        Open mentioned discussion
+      </button>
+    </>
+  );
+}
+
+function DraftDiscussionControls() {
+  return (
+    <>
+      <DiscussionControls />
+      <Link to="/space/p1/intent/i1">Open workspace</Link>
+      <Link to="/space/p1/intent/i2/compose">Open another draft</Link>
+    </>
+  );
+}
+
 function renderAtRoute(path: string) {
   return render(
     <MemoryRouter initialEntries={[path]}>
       <Routes>
         <Route element={<AppShell />}>
+          <Route path="/space/:projectId/intent/new" element={<div>new intent</div>} />
           <Route
             path="/space/:projectId/intent/:intentId"
             element={
@@ -297,9 +370,11 @@ function renderAtRoute(path: string) {
                 <button data-testid="open-preview" onClick={() => shellTestState.onAgentFocus?.()}>
                   preview
                 </button>
+                <DiscussionControls />
                 <Link data-testid="navigate-dashboard" to="/dashboard">
                   Dashboard
                 </Link>
+                <Link to="/space/p1/intent/i1/compose">Edit draft</Link>
               </>
             }
           />
@@ -309,7 +384,10 @@ function renderAtRoute(path: string) {
           />
           <Route path="/space/:projectId/intent/:intentId/graph" element={<div>graph</div>} />
           <Route path="/space/:projectId/intent/:intentId/audit" element={<div>audit</div>} />
-          <Route path="/space/:projectId/intent/:intentId/compose" element={<div>compose</div>} />
+          <Route
+            path="/space/:projectId/intent/:intentId/compose"
+            element={<DraftDiscussionControls />}
+          />
           <Route
             path="/space/:projectId/intent/:intentId/observability"
             element={<div>observability</div>}
@@ -378,6 +456,22 @@ beforeEach(() => {
   shellTestState.onAgentFocus = null;
   shellTestState.mediaListeners = [];
   shellTestState.sprintPipelineBarImported.mockClear();
+  shellTestState.discussionList.mockReset().mockResolvedValue([
+    {
+      id: 'thread-1',
+      entityType: 'intent',
+      entityTitle: 'Existing draft discussion',
+      messageCount: 1,
+      unreadCount: 0,
+    },
+  ]);
+  shellTestState.discussionGetOrCreate.mockReset().mockResolvedValue({
+    id: 'thread-1',
+    entityType: 'intent',
+    entityTitle: 'Draft discussion',
+    messageCount: 0,
+    unreadCount: 0,
+  });
   window.localStorage.clear();
   Object.defineProperty(window, 'matchMedia', {
     writable: true,
@@ -517,6 +611,130 @@ describe('AppShell panel default behavior', () => {
   it('closes panel on intent compose', () => {
     renderAtRoute('/space/p1/intent/i1/compose');
     expect(screen.getByTestId('panel-state').textContent).toBe('closed');
+  });
+
+  it.each([
+    '/space/p1/intent/new',
+    '/space/p1/intent/new/',
+    '/space/p1/intent/i1/compose',
+    '/space/p1/intent/i1/compose/',
+  ])('hides the activity panel and toggle throughout creation at %s', (path) => {
+    window.localStorage.setItem(ACTIVITY_PANEL_OPEN_STORAGE_KEY, 'true');
+    renderAtRoute(path);
+
+    const expectHidden = () => {
+      expect(screen.queryByRole('complementary', { name: 'Activity panel' })).toBeNull();
+      expect(screen.queryByRole('separator', { name: 'Resize activity panel' })).toBeNull();
+      expect(screen.queryByTestId('toggle-activity')).toBeNull();
+      expect(screen.getByTestId('panel-state')).toHaveTextContent('closed');
+    };
+    expectHidden();
+    expect(screen.getByRole('main').parentElement).toHaveStyle({
+      gridTemplateColumns: 'min(380px, 30vw) minmax(0, 1fr)',
+    });
+
+    act(() => shellTestState.onAgentFocus?.());
+    expectHidden();
+    setPanelsInline(false);
+    act(() => shellTestState.onAgentFocus?.());
+    expectHidden();
+    expect(window.localStorage.getItem(ACTIVITY_PANEL_OPEN_STORAGE_KEY)).toBe('true');
+  });
+
+  it('hides an open panel when entering the wizard and restores it in the workspace', async () => {
+    window.localStorage.setItem(ACTIVITY_PANEL_OPEN_STORAGE_KEY, 'true');
+    renderAtRoute('/space/p1/intent/i1');
+    expect(await screen.findByTestId('intent-activity-panel')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('link', { name: 'Edit draft' }));
+    expect(screen.queryByTestId('intent-activity-panel')).toBeNull();
+    expect(screen.queryByTestId('toggle-activity')).toBeNull();
+    expect(window.localStorage.getItem(ACTIVITY_PANEL_OPEN_STORAGE_KEY)).toBe('true');
+
+    await userEvent.click(screen.getByRole('link', { name: 'Open workspace' }));
+    expect(await screen.findByTestId('intent-activity-panel')).toBeInTheDocument();
+    expect(screen.getByTestId('toggle-activity')).toBeInTheDocument();
+  });
+
+  it.each([true, false])(
+    'opens only the requested discussion in the wizard and hides the panel when closed (inline: %s)',
+    async (inline) => {
+      setViewport(inline);
+      window.localStorage.setItem(ACTIVITY_PANEL_OPEN_STORAGE_KEY, 'true');
+      renderAtRoute('/space/p1/intent/i1/compose');
+      expect(screen.queryByTestId('discussion-panel')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('intent-activity-panel')).not.toBeInTheDocument();
+
+      await userEvent.click(screen.getByRole('button', { name: 'Discuss description' }));
+      expect(await screen.findByTestId('discussion-panel')).toHaveTextContent('Draft discussion');
+      expect(screen.getByRole('complementary', { name: 'Discussion panel' })).toBeInTheDocument();
+      expect(screen.queryByRole('complementary', { name: 'Activity panel' })).toBeNull();
+      if (inline)
+        expect(
+          screen.getByRole('separator', { name: 'Resize discussion panel' }),
+        ).toBeInTheDocument();
+      expect(screen.queryByTestId('intent-activity-panel')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('toggle-activity')).not.toBeInTheDocument();
+      expect(screen.getByTestId('panel-state')).toHaveTextContent('open');
+      expect(shellTestState.discussionGetOrCreate).toHaveBeenCalledWith(
+        { kind: 'intent', projectId: 'p1', intentId: 'i1' },
+        { entityType: 'intent', entityTitle: 'Draft discussion' },
+      );
+
+      await userEvent.click(screen.getByRole('button', { name: 'Close discussion' }));
+      expect(screen.queryByTestId('discussion-panel')).not.toBeInTheDocument();
+      expect(screen.getByTestId('panel-state')).toHaveTextContent('closed');
+      expect(window.localStorage.getItem(ACTIVITY_PANEL_OPEN_STORAGE_KEY)).toBe('true');
+    },
+  );
+
+  it('opens a mentioned thread during creation and closes it when changing drafts', async () => {
+    renderAtRoute('/space/p1/intent/i1/compose');
+    await userEvent.click(screen.getByRole('button', { name: 'Open mentioned discussion' }));
+    expect(await screen.findByTestId('discussion-panel')).toHaveTextContent(
+      'Existing draft discussion',
+    );
+    expect(shellTestState.discussionGetOrCreate).not.toHaveBeenCalled();
+
+    await userEvent.click(screen.getByRole('link', { name: 'Open another draft' }));
+    expect(screen.queryByTestId('discussion-panel')).not.toBeInTheDocument();
+    expect(screen.getByTestId('panel-state')).toHaveTextContent('closed');
+    expect(shellTestState.discussionList).toHaveBeenCalledWith({
+      kind: 'intent',
+      projectId: 'p1',
+      intentId: 'i2',
+    });
+  });
+
+  it('closes a narrow wizard discussion with Escape and restores focus to its opener', async () => {
+    setViewport(false);
+    renderAtRoute('/space/p1/intent/i1/compose');
+    const opener = screen.getByRole('button', { name: 'Discuss description' });
+    await userEvent.click(opener);
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Close discussion' })).toHaveFocus(),
+    );
+
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByTestId('discussion-panel')).not.toBeInTheDocument();
+    expect(screen.getByTestId('panel-state')).toHaveTextContent('closed');
+    await waitFor(() => expect(opener).toHaveFocus());
+  });
+
+  it('reopens the workspace panel when the same discussion is requested after closing the panel', async () => {
+    window.localStorage.setItem(ACTIVITY_PANEL_OPEN_STORAGE_KEY, 'false');
+    renderAtRoute('/space/p1/intent/i1');
+    expect(screen.queryByTestId('intent-activity-panel')).not.toBeInTheDocument();
+
+    const opener = screen.getByRole('button', { name: 'Discuss description' });
+    await userEvent.click(opener);
+    expect(await screen.findByTestId('intent-activity-panel')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Close activity panel' }));
+    expect(screen.queryByTestId('intent-activity-panel')).not.toBeInTheDocument();
+
+    await userEvent.click(opener);
+    expect(await screen.findByTestId('intent-activity-panel')).toBeInTheDocument();
+    expect(shellTestState.discussionGetOrCreate).toHaveBeenCalledTimes(2);
   });
 
   it('allows manual toggle on a closed-by-default route', async () => {

@@ -10,6 +10,7 @@ import { signRealtimeToken } from '../shared/realtime-token.js';
 import { fetchMembershipRole } from '../shared/space-membership.js';
 import { credentialProviderForCli } from '../shared/agent-credentials.js';
 import { createProcessStore } from '../shared/v2-process-store.js';
+import { ensureIntentVertex } from '../shared/engine-graph-ops.js';
 import { legacyQuestionAnchors } from '../shared/question-discussion.js';
 import {
   resolveSelectedAgentCredential,
@@ -212,6 +213,32 @@ const fetchGateRow = (executionId, humanTaskId) =>
 const releaseGuard = (lockId) =>
   ddb.send(new DeleteCommand({ TableName: locksTable(), Key: { lockId } })).catch(() => {});
 
+// Business-only drafts have no graph projection until it is needed. Opening
+// their description discussion creates just its anchor, never run configuration.
+const ensureDraftIntentAnchor = async (scope) => {
+  if (await query((g) => g.V().has('Intent', 'id', scope.rootId).hasNext())) return true;
+  const meta = processTable()
+    ? await processStore.getExecution(scope.rootId, { consistentRead: true })
+    : null;
+  if (
+    meta?.status !== 'DRAFT' ||
+    meta.projectId !== scope.projectId ||
+    meta.discussionAttachmentsClosed
+  ) {
+    return false;
+  }
+  await query((g) =>
+    ensureIntentVertex({
+      g,
+      projectId: meta.projectId,
+      intentId: scope.rootId,
+      title: meta.title,
+      now: meta.startedAt ?? new Date().toISOString(),
+    }),
+  );
+  return true;
+};
+
 // The gate row is authoritative and the Question vertex is a projection of it, so a
 // missing vertex is rebuilt from the gate; opening Discuss never answers the gate.
 const repairQuestionAnchor = async (scope, entityId) => {
@@ -326,9 +353,8 @@ export const getOrCreateDiscussion = async (event, res) => {
     return res(400, { error: 'Choose a questionIndex to start a question discussion' });
   }
 
-  // Validate the anchor lives in this scope before creating anything. A missing
-  // Question vertex is the one repairable anchor: a checkpoint parks its gate
-  // without a mirror, so the graph can be rebuilt from the gate row below.
+  // Validate child anchors before creating anything. Missing question and draft
+  // intent projections are rebuilt from their authoritative rows under the guard.
   const anchorOk = await query((g) => anchorExistsInScope(g, scope, entityType, entityId));
   const missingAnchor = { error: `${entityType} "${entityId}" not found in ${scope.kind}` };
   if (!anchorOk && !intentQuestion) return res(404, missingAnchor);
@@ -344,6 +370,15 @@ export const getOrCreateDiscussion = async (event, res) => {
   if (recheck) {
     await releaseGuard(guardKey);
     return res(200, recheck);
+  }
+
+  if (
+    scope.kind === 'intent' &&
+    entityType === 'intent' &&
+    !(await ensureDraftIntentAnchor(scope))
+  ) {
+    await releaseGuard(guardKey);
+    return res(404, missingAnchor);
   }
 
   if (!anchorOk && !(await repairQuestionAnchor(scope, entityId))) {

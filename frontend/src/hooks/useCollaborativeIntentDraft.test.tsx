@@ -1055,3 +1055,76 @@ describe('useCollaborativeIntentDraft — a native save that outlives its docume
     expect(page.result.current.cliModels).toEqual({ claude: 'model-a' });
   });
 });
+
+describe('business draft configuration', () => {
+  it('recovers configured defaults after remount without replacing live text or later cleared choices', async () => {
+    const a = member('Alice');
+    act(() => {
+      a.result.current.initFromIntent(intent({ configurationPending: true, scope: null }));
+      a.result.current.setPrompt('Updated business request');
+    });
+    await act(async () => {
+      await a.result.current.flushDraft();
+    });
+    a.unmount();
+    // REST configuration succeeded, but the browser never received its response.
+    // The remounted editor receives the persisted Yjs document plus fresh metadata.
+    const configured = intent({
+      engine: 'native',
+      scope: null,
+      conversationLanguage: { tag: 'fr' },
+      cliModels: { claude: 'model-a' },
+    });
+    const reopened = renderHook(() => useCollaborativeIntentDraft('p1', 'i1', 'Alice'));
+    act(() => reopened.result.current.initFromIntent(configured));
+    expect(reopened.result.current.prompt).toBe('Updated business request');
+    expect(reopened.result.current.conversationLanguage).toBe('fr');
+    expect(reopened.result.current.cliModels).toEqual({ claude: 'model-a' });
+    act(() => {
+      reopened.result.current.setConversationLanguage(null);
+      reopened.result.current.setCliModel('claude', null);
+      reopened.result.current.initFromIntent(configured);
+    });
+    expect(reopened.result.current.conversationLanguage).toBeNull();
+    expect(reopened.result.current.cliModels).toEqual({});
+    await act(async () => {
+      await reopened.result.current.flushDraft();
+    });
+    expect(api.update.mock.calls.at(-1)?.[2]).toMatchObject({
+      prompt: 'Updated business request',
+      conversationLanguage: null,
+      cliModels: { claude: null },
+    });
+    expect(api.update.mock.calls.at(-1)?.[2]).not.toHaveProperty('scope');
+  });
+
+  it('persists only business fields before configuration and preserves text when configuration arrives', async () => {
+    const { a, b } = bothSeeded({ configurationPending: true, scope: null });
+    act(() => {
+      a.result.current.setPrompt('Edited by Alice');
+      sync(a.doc, b.doc);
+    });
+    await act(async () => {
+      await a.result.current.flushDraft();
+    });
+    expect(api.update).toHaveBeenLastCalledWith('p1', 'i1', {
+      title: 'An intent',
+      prompt: 'Edited by Alice',
+      ifDraftRevision: 7,
+    });
+    act(() => {
+      a.result.current.initFromIntent(intent({ scope: 'feature', prompt: 'stale snapshot' }));
+      sync(a.doc, b.doc);
+    });
+    expect(a.result.current.prompt).toBe('Edited by Alice');
+    expect(b.result.current.prompt).toBe('Edited by Alice');
+    expect(a.result.current.scope).toBe('feature');
+    // The other member still has the business-only snapshot; its autosave
+    // cannot clear the configured plan with the old empty selection.
+    act(() => b.result.current.setTitle('Edited by Bob'));
+    await act(async () => {
+      await b.result.current.flushDraft();
+    });
+    expect(api.update.mock.calls.at(-1)?.[2]).not.toHaveProperty('composedGrid');
+  });
+});

@@ -23,6 +23,11 @@ const IntentActivityPanel = lazy(() =>
     default: m.IntentActivityPanel,
   })),
 );
+const DiscussionPanel = lazy(() =>
+  import('@/components/discussion/DiscussionPanel').then((m) => ({
+    default: m.DiscussionPanel,
+  })),
+);
 // Lazy: the v1 sprint bar (and its v1 services/hooks) only renders on sprint
 // routes; v2 pages must not pay for it in the shell chunk.
 const SprintPipelineBar = lazyWithPreload(() =>
@@ -32,7 +37,7 @@ const SprintPipelineBar = lazyWithPreload(() =>
 );
 import { StatusBar } from '@/components/layout/StatusBar';
 import { CommandPalette } from '@/components/layout/CommandPalette';
-import { DiscussionProvider } from '@/components/discussion/DiscussionProvider';
+import { DiscussionProvider, useDiscussions } from '@/components/discussion/DiscussionProvider';
 import { IntentProvider } from '@/contexts/IntentContext';
 import { useProjectSprintsCache, useProjectsCache } from '@/hooks/useProjectsCache';
 import { CreateProjectModal } from '@/components/CreateProjectModal';
@@ -55,14 +60,18 @@ import { useIdleNext } from '@/hooks/useIdleNext';
 // Exported for testing.
 // ---------------------------------------------------------------------------
 
-const NON_WORK_SUFFIXES = ['/graph', '/audit', '/compose', '/observability'];
+const NON_WORK_SUFFIXES = ['/graph', '/audit', '/observability'];
+
+function isIntentCreationRoute(pathname: string): boolean {
+  return /\/intent\/(?:new|[^/]+\/compose)\/?$/.test(pathname);
+}
 
 /** True when the given pathname represents a "work" route where the panel opens. */
 export function shouldDefaultOpen(pathname: string): boolean {
   // Sprint routes are always work routes.
   if (/\/sprint\//.test(pathname)) return true;
   // Intent creation is a focused form, not an active intent workspace.
-  if (/\/intent\/new(?:\/|$)/.test(pathname)) return false;
+  if (isIntentCreationRoute(pathname)) return false;
   // Intent routes: open unless the path ends with a non-work section.
   if (/\/intent\//.test(pathname)) {
     return !NON_WORK_SUFFIXES.some((suffix) => pathname.endsWith(suffix));
@@ -144,6 +153,17 @@ const SIDEBAR_SIZING = {
   anchor: 'left',
 } as const;
 
+function DraftDiscussionPanel({ onClose }: { onClose: () => void }) {
+  const discussions = useDiscussions();
+  return (
+    <Suspense fallback={null}>
+      <div className="flex h-full w-full min-w-0 bg-sidebar">
+        <DiscussionPanel key={discussions?.activeDiscussion?.id} onClose={onClose} />
+      </div>
+    </Suspense>
+  );
+}
+
 export function AppShell() {
   const { sprintId, projectId, intentId } = useParams<{
     sprintId: string;
@@ -171,6 +191,7 @@ export function AppShell() {
   // v2 intent pages get their own 3-tab activity panel (IntentActivityPanel),
   // mounted in the same slots as the sprint one and backed by IntentProvider.
   const inIntent = !!intentId;
+  const creatingIntent = isIntentCreationRoute(location.pathname);
   const onProjectPage = !!projectId && !inSprint && !inIntent;
   // Graph pages render a full-bleed canvas with their own toolbar: the shell's
   // content padding would float that toolbar mid-pane, so drop it there.
@@ -226,6 +247,7 @@ export function AppShell() {
       route: location.pathname,
     }),
   );
+  const [discussionOpen, setDiscussionOpen] = useState(false);
   const [desktopSidebarCollapsed, setDesktopSidebarCollapsed] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
@@ -266,7 +288,10 @@ export function AppShell() {
   }, [location.pathname]);
 
   const showSidebar = !sidebarCollapsed;
-  const showActivity = (inSprint || inIntent || onProjectPage) && activityPanelOpen;
+  const showActivity =
+    (inSprint || inIntent || onProjectPage) &&
+    activityPanelOpen &&
+    (!creatingIntent || (inIntent && discussionOpen));
 
   const toggleSidebar = useCallback(() => {
     if (panelsInline) setDesktopSidebarCollapsed((prev) => !prev);
@@ -307,16 +332,16 @@ export function AppShell() {
   }, []);
   // Opening a discussion pops the activity panel (the thread renders there).
   const showActivityPanel = useCallback(() => {
-    if (!activityPanelOpen && !panelsInline) {
+    if (!showActivity && (creatingIntent || !panelsInline)) {
       const activeElement = document.activeElement;
       activityReturnFocusRef.current =
         activeElement instanceof HTMLElement && activeElement !== document.body
           ? activeElement
           : null;
-      shouldFocusActivityOverlayRef.current = true;
+      shouldFocusActivityOverlayRef.current = !panelsInline;
     }
     setActivityPanelOpen(true);
-  }, [activityPanelOpen, panelsInline]);
+  }, [showActivity, creatingIntent, panelsInline]);
   const toggleActivity = useCallback(() => {
     if (panelsInline) writePersistedActivityPanelOpen(!activityPanelOpen);
     if (activityPanelOpen) closeActivityPanel();
@@ -328,7 +353,9 @@ export function AppShell() {
     const frame = window.requestAnimationFrame(() => {
       const overlay = activityOverlayRef.current;
       if (!overlay) return;
-      const closeButton = overlay.querySelector<HTMLElement>('[aria-label="Close activity panel"]');
+      const closeButton = overlay.querySelector<HTMLElement>(
+        '[aria-label="Close activity panel"], [aria-label="Close discussion"]',
+      );
       (closeButton ?? overlay).focus();
       shouldFocusActivityOverlayRef.current = false;
     });
@@ -362,7 +389,7 @@ export function AppShell() {
           IntentProvider is likewise always mounted (inert off intent routes)
           so the routed IntentView and the AppShell-hosted IntentActivityPanel
           share one fetch/realtime/output-buffer state. */}
-          <DiscussionProvider onDiscussionOpen={showActivityPanel}>
+          <DiscussionProvider onDiscussionOpen={showActivityPanel} onOpenChange={setDiscussionOpen}>
             <IntentProvider onAgentFocus={showActivityPanel}>
               <div className="flex h-screen flex-col bg-background">
                 <a
@@ -378,10 +405,10 @@ export function AppShell() {
                 {/* Header */}
                 <AppHeader
                   onToggleSidebar={toggleSidebar}
-                  onToggleActivity={toggleActivity}
+                  onToggleActivity={creatingIntent ? undefined : toggleActivity}
                   onOpenCommand={() => setCommandOpen(true)}
                   sidebarCollapsed={sidebarCollapsed}
-                  activityPanelOpen={activityPanelOpen}
+                  activityPanelOpen={showActivity}
                 />
                 <SpacePermissionsNotice />
 
@@ -442,13 +469,15 @@ export function AppShell() {
                   {showActivity && panelsInline && (
                     <aside
                       id={ACTIVITY_PANEL_ID}
-                      aria-label="Activity panel"
+                      aria-label={creatingIntent ? 'Discussion panel' : 'Activity panel'}
                       className="relative flex min-w-0 overflow-hidden border-l border-border shadow-[-4px_0_12px_-4px_rgba(0,0,0,0.08)] dark:shadow-[-4px_0_12px_-4px_rgba(0,0,0,0.4)]"
                     >
                       <div
                         role="separator"
                         aria-orientation="vertical"
-                        aria-label="Resize activity panel"
+                        aria-label={
+                          creatingIntent ? 'Resize discussion panel' : 'Resize activity panel'
+                        }
                         aria-controls={ACTIVITY_PANEL_ID}
                         aria-valuenow={activityPanel.width}
                         aria-valuemin={ACTIVITY_PANEL_SIZING.minWidth}
@@ -460,7 +489,9 @@ export function AppShell() {
                         onDoubleClick={activityPanel.resetWidth}
                         className={cn(RESIZE_HANDLE_CLASS, 'left-0')}
                       />
-                      {inIntent ? (
+                      {creatingIntent ? (
+                        <DraftDiscussionPanel onClose={closeActivityPanel} />
+                      ) : inIntent ? (
                         <Suspense fallback={null}>
                           <IntentActivityPanel onClose={closeActivityPanel} />
                         </Suspense>
@@ -502,11 +533,13 @@ export function AppShell() {
                         closeActivityPanel();
                       }}
                       id={ACTIVITY_PANEL_ID}
-                      aria-label="Activity panel"
+                      aria-label={creatingIntent ? 'Discussion panel' : 'Activity panel'}
                       tabIndex={-1}
                       className="absolute inset-y-0 right-0 z-40 flex w-full max-w-md overflow-hidden bg-background shadow-2xl"
                     >
-                      {inIntent ? (
+                      {creatingIntent ? (
+                        <DraftDiscussionPanel onClose={closeActivityPanel} />
+                      ) : inIntent ? (
                         <Suspense fallback={null}>
                           <IntentActivityPanel onClose={closeActivityPanel} />
                         </Suspense>
