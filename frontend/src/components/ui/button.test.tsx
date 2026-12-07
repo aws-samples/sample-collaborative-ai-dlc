@@ -87,6 +87,19 @@ describe('Button', () => {
     );
   });
 
+  // A ring right against a dark fill only looks like a slightly bigger
+  // button; a 1px gap in the page colour makes focus visible on filled buttons.
+  it.each(['default', 'destructive'] as const)(
+    '%s: draws the focus ring off the fill',
+    (variant) => {
+      render(<Button variant={variant}>Save</Button>);
+      expect(screen.getByRole('button', { name: 'Save' })).toHaveClass(
+        'focus-visible:ring-offset-1',
+        'focus-visible:ring-offset-background',
+      );
+    },
+  );
+
   it('passes disabled through to an asChild element', () => {
     render(
       <Button asChild disabled>
