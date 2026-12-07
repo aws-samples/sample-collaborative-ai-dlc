@@ -865,6 +865,51 @@ describe('stored capability discoveries', () => {
     expect(probes()).toBe(1);
   });
 
+  // A re-read with a failed lookup is stored for every container, so it must
+  // not take away a list the stored discovery had.
+  it('keeps the list of a lookup that fails in a re-read, and takes the rest from it', async () => {
+    const start = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    const claudeList = { inferenceProfileSummaries: [profile('us.anthropic.claude-sonnet-4-6')] };
+    bedrockMock.on(ListInferenceProfilesCommand).resolves(claudeList);
+    runtimeAnswers(['claude'], { source: 'catalog', models: [model('openai.gpt-6.1-terra')] });
+    const request = await member();
+    await read(request);
+    // The due re-read, in a container that read nothing before.
+    const reread = async (at) => {
+      clock.mockReturnValue(at);
+      refreshEvents.length = 0;
+      expect((await read(request)).refreshing).toBe(true);
+      await loadHandler();
+      expect(await fresh(refreshEvents[0])).toEqual({ refreshed: true });
+      await loadHandler();
+      return read(request);
+    };
+
+    // The Codex catalogue and the Claude list both fail; the runtime now has Codex.
+    runtimeAnswers(['claude', 'codex'], { source: 'error', models: [] });
+    bedrockMock.on(ListInferenceProfilesCommand).rejects(new Error('ThrottlingException'));
+    const kept = await reread(start + HOUR);
+
+    expect(kept.available).toEqual(['claude', 'codex']);
+    expect(kept.models.codex.map((m) => m.id)).toEqual(['openai.gpt-6.1-terra']);
+    expect(kept.models.claude.map((m) => m.id)).toEqual(['us.anthropic.claude-sonnet-4-6']);
+    expect(kept.models.sources).toMatchObject({ codex: 'cached', claude: 'cached' });
+    expect(kept.refreshing).toBeUndefined();
+
+    // Read again after five minutes, not an hour; a second failure keeps the list too.
+    const keptAgain = await reread(start + HOUR + 5 * 60 * 1000);
+    expect(keptAgain.models.codex.map((m) => m.id)).toEqual(['openai.gpt-6.1-terra']);
+    expect(keptAgain.models.sources).toMatchObject({ codex: 'cached', claude: 'cached' });
+
+    // A lookup that answers again replaces the kept list, an empty answer included.
+    runtimeAnswers(['claude', 'codex'], { source: 'catalog', models: [] });
+    bedrockMock.on(ListInferenceProfilesCommand).resolves(claudeList);
+    const answered = await reread(start + HOUR + 10 * 60 * 1000);
+    expect(answered.models.codex).toEqual([]);
+    expect(answered.models.sources).toMatchObject({ codex: 'catalog', claude: 'catalog' });
+  });
+
   it('takes only identifiers from a refresh event', async () => {
     runtimeAnswers(['claude']);
     const request = await member();

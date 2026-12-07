@@ -20,6 +20,13 @@
 // failed lookup after CAPABILITIES_FAILED_MAX_AGE_MS, so a transient failure is
 // not kept for an hour.
 //
+// A background read does not take away what is stored (index.js
+// storeDiscovery): one with a failed lookup keeps the list the stored
+// discovery had for it, and one the runtime did not answer is not stored. The
+// last known answer is returned meanwhile and the read is tried again after
+// CAPABILITIES_FAILED_MAX_AGE_MS; a discovery that no read replaces is removed
+// when its retention ends.
+//
 // An input without a known revision makes the discovery unstorable (the key is
 // null) and the caller probes as it did before this store existed.
 

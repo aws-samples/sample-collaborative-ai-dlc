@@ -611,19 +611,45 @@ const discoverCapabilities = async ({
   return { runtimeCaps, keyClaude };
 };
 
+// The model list lookups of a discovery (model-catalog.js). `keyClaude` is the
+// Claude list where this Lambda reads it; a lookup that failed offers the list
+// an earlier discovery had for it (`kept`, see storeDiscovery).
+const discoveryLookups = ({ runtimeCaps, keyClaude, kept = {} }) => {
+  const lookups = runtimeLookups(runtimeCaps);
+  if (keyClaude) lookups.claude = keyClaude;
+  for (const [cli, models] of Object.entries(kept)) {
+    if (lookups[cli]?.ok === false) lookups[cli] = { ...lookups[cli], stale: models };
+  }
+  return lookups;
+};
+
 // False for a discovery with a failed lookup, which is stored for a shorter
 // time. A runtime that offers no Codex catalogue at all has answered.
-const discoveryComplete = ({ runtimeCaps, keyClaude }) => {
-  const lookups = runtimeLookups(runtimeCaps);
-  return (
-    (keyClaude ?? lookups.claude).ok &&
-    lookups.kiro.ok &&
-    (lookups.codex.ok || lookups.codex.absent === true)
+const discoveryComplete = (discovery) => {
+  const { claude, kiro, codex } = discoveryLookups(discovery);
+  return claude.ok && kiro.ok && (codex.ok || codex.absent === true);
+};
+
+// What the stored discovery offers for the lookups that failed in a new one:
+// its own answer, or the list it had kept itself.
+const keptLists = (discovery, stored) => {
+  if (!stored) return {};
+  const before = discoveryLookups(stored);
+  return Object.fromEntries(
+    Object.entries(discoveryLookups(discovery))
+      .filter(([, lookup]) => !lookup.ok && !lookup.absent)
+      .map(([cli]) => [cli, before[cli].ok ? before[cli].models : before[cli].stale])
+      .filter(([, models]) => models),
   );
 };
 
 // Best-effort. A probe that got no answer from the runtime says nothing about
 // it and is not stored, so the next request asks again.
+//
+// A discovery with a failed lookup must not take a list away that the one it
+// replaces had: every container answers from this record. It keeps that list
+// for the failed lookup (`kept`, reported as `cached`), takes everything else
+// from the new probe, and is read again after the shorter age.
 const storeDiscovery = async (key, { runtimeCaps, keyClaude }) => {
   if (!runtimeCaps) return false;
   const discovery = {
@@ -632,7 +658,12 @@ const storeDiscovery = async (key, { runtimeCaps, keyClaude }) => {
     keyClaude: keyClaude && (keyClaude.ok ? keyClaude : { ok: false }),
   };
   try {
-    await capabilitiesStore.save(key, discovery, { complete: discoveryComplete(discovery) });
+    const complete = discoveryComplete(discovery);
+    if (!complete) {
+      const kept = keptLists(discovery, (await capabilitiesStore.read(key))?.discovery);
+      if (Object.keys(kept).length > 0) discovery.kept = kept;
+    }
+    await capabilitiesStore.save(key, discovery, { complete });
     return true;
   } catch (error) {
     logger.warn('[capabilities] discovery could not be stored', { error: error?.message });
@@ -758,7 +789,6 @@ const assembleModels = ({
   userId,
   credentialBindings,
 }) => {
-  const lookups = runtimeLookups(discovery.runtimeCaps);
   const models = modelCatalog.assemble({
     key: JSON.stringify([
       runtimeTarget?.agentRuntimeArn ?? null,
@@ -766,8 +796,7 @@ const assembleModels = ({
       userId ?? null,
       credentialBindings,
     ]),
-    ...lookups,
-    claude: discovery.keyClaude ?? lookups.claude,
+    ...discoveryLookups(discovery),
     priceFor,
   });
   const failed = Object.entries(models.sources).filter(
