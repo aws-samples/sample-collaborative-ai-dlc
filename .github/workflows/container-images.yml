@@ -48,13 +48,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # AgentCore Runtime runs ARM64; the build context is lambda/ (see the Dockerfile).
+          # AgentCore Runtime runs ARM64, the architecture of the CodeBuild
+          # project; the build context is lambda/ (see the Dockerfile).
           - image: agentcore
-            runner: ubuntu-24.04-arm
+            runner: codebuild-collaborative-github-${{ github.run_id }}-${{ github.run_attempt }}
             context: lambda
             dockerfile: lambda/agentcore/Dockerfile
+          # The Yjs server is deployed as linux/amd64, so its image is built on
+          # an x86 image. The override is part of the one label, so the runner
+          # started for this job cannot take another job of the run.
           - image: yjs-server
-            runner: ubuntu-24.04
+            runner: codebuild-collaborative-github-${{ github.run_id }}-${{ github.run_attempt }}-linux-5.0-large
             context: lambda
             dockerfile: lambda/yjs-server/Dockerfile
     permissions:
@@ -107,7 +111,8 @@ jobs:
   report:
     needs: scan
     if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.repository == 'aws-samples/sample-collaborative-ai-dlc' }}
-    runs-on: ubuntu-latest
+    runs-on:
+      - codebuild-collaborative-github-${{ github.run_id }}-${{ github.run_attempt }}
     timeout-minutes: 5
     permissions:
       actions: read

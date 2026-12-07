@@ -19,7 +19,8 @@ concurrency:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on:
+      - codebuild-collaborative-github-${{ github.run_id }}-${{ github.run_attempt }}
     timeout-minutes: 30
     strategy:
       fail-fast: false

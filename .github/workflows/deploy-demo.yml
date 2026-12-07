@@ -69,7 +69,8 @@ jobs:
   # Environment variables are available only after a job starts. Capture the
   # backend before the deployment job's concurrency group is evaluated.
   resolve-backend:
-    runs-on: ubuntu-latest
+    runs-on:
+      - codebuild-collaborative-github-${{ github.run_id }}-${{ github.run_attempt }}
     timeout-minutes: 5
     permissions: {}
     environment:
@@ -112,7 +113,8 @@ jobs:
 
   deploy:
     needs: resolve-backend
-    runs-on: ubuntu-latest
+    runs-on:
+      - codebuild-collaborative-github-${{ github.run_id }}-${{ github.run_attempt }}
     timeout-minutes: 180
     concurrency:
       group: ${{ needs.resolve-backend.outputs.concurrency_group }}

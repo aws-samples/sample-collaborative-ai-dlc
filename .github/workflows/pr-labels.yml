@@ -20,13 +20,15 @@ concurrency:
 jobs:
   area:
     if: github.event.action != 'edited'
-    runs-on: ubuntu-latest
+    runs-on:
+      - codebuild-collaborative-github-${{ github.run_id }}-${{ github.run_attempt }}
     timeout-minutes: 5
     steps:
       - uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0
 
   fix:
-    runs-on: ubuntu-latest
+    runs-on:
+      - codebuild-collaborative-github-${{ github.run_id }}-${{ github.run_attempt }}
     timeout-minutes: 5
     steps:
       - uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
@@ -45,7 +47,8 @@ jobs:
   size:
     needs: area
     if: github.event.action != 'edited'
-    runs-on: ubuntu-latest
+    runs-on:
+      - codebuild-collaborative-github-${{ github.run_id }}-${{ github.run_attempt }}
     timeout-minutes: 5
     steps:
       - uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7

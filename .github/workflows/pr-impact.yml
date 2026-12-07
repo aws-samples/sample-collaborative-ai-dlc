@@ -14,7 +14,8 @@ concurrency:
 
 jobs:
   analyze:
-    runs-on: ubuntu-latest
+    runs-on:
+      - codebuild-collaborative-github-${{ github.run_id }}-${{ github.run_attempt }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -60,7 +61,8 @@ jobs:
 
   publish:
     needs: analyze
-    runs-on: ubuntu-latest
+    runs-on:
+      - codebuild-collaborative-github-${{ github.run_id }}-${{ github.run_attempt }}
     timeout-minutes: 5
     permissions:
       contents: write

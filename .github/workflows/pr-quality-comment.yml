@@ -21,7 +21,8 @@ jobs:
       github.event.workflow_run.event == 'pull_request' &&
       (github.event.workflow_run.head_repository.id != github.event.repository.id ||
        github.event.workflow_run.actor.login == 'dependabot[bot]')
-    runs-on: ubuntu-latest
+    runs-on:
+      - codebuild-collaborative-github-${{ github.run_id }}-${{ github.run_attempt }}
     timeout-minutes: 5
     steps:
       # workflow_run uses the default branch. Never check out the PR here, run

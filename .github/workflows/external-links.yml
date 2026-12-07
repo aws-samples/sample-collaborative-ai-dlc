@@ -25,7 +25,8 @@ concurrency:
 jobs:
   check:
     if: github.repository == 'aws-samples/sample-collaborative-ai-dlc'
-    runs-on: ubuntu-latest
+    runs-on:
+      - codebuild-collaborative-github-${{ github.run_id }}-${{ github.run_attempt }}
     timeout-minutes: 20
     outputs:
       exit_code: ${{ steps.lychee.outputs.exit_code }}
@@ -79,7 +80,8 @@ jobs:
   report:
     needs: check
     if: github.repository == 'aws-samples/sample-collaborative-ai-dlc'
-    runs-on: ubuntu-latest
+    runs-on:
+      - codebuild-collaborative-github-${{ github.run_id }}-${{ github.run_attempt }}
     timeout-minutes: 5
     permissions:
       contents: read
