@@ -355,6 +355,7 @@ describe('scope policy in the stage prompt', () => {
     });
 
     expect(prompt).toContain('Depth and tests (from `stage-protocol.md` §8)');
+    expect(prompt).toContain('**Depth: MINIMAL.**');
     expect(prompt).toContain('Scope policy block of this prompt states is this run');
   });
 
