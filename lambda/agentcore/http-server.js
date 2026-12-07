@@ -364,6 +364,21 @@ export const createSandboxPreparation =
     return sandbox;
   };
 
+// The `capabilities` handler of this server. `cliChecks` is the CLI check made
+// once at start (cli/discover.js); the CLIs with a credential are the providers
+// this invocation leased one for, so a call that carries no credential reports
+// every CLI as not authed and starts none.
+export const capabilitiesHandlerFor =
+  ({ capabilities, cliChecks }) =>
+  (payload, context) =>
+    capabilities(payload, {
+      env: context.env,
+      discoverInstalledClis: async () => cliChecks.installed,
+      failedCliChecks: cliChecks.failed,
+      authenticatedProviders: context.resolvedProviders,
+      materialTypes: context.materialTypes ?? [],
+    });
+
 // Container entry: wire the real commands + clients, then listen on 8080.
 const main = async () => {
   const {
@@ -400,7 +415,7 @@ const main = async () => {
   const { catalogAccessFor } = await import('./block-loader.js');
   const { materializeStage, renderRulesDoc } = await import('./stage-materializer.js');
   const { checkoutRepos } = await import('./workspace.js');
-  const { discoverInstalledClis } = await import('./cli/discover.js');
+  const { checkInstalledClis } = await import('./cli/discover.js');
 
   const workspaceDir = process.env.V2_WORKSPACE_DIR || '/mnt/workspace';
   const mcpEntry = process.env.V2_MCP_ENTRY || new URL('./mcp/index.js', import.meta.url).pathname;
@@ -415,7 +430,8 @@ const main = async () => {
   }
   const catalog = catalogAccessFor({ env: process.env });
   const customRulePins = customRulePinsFor({ env: process.env, s3 });
-  const installedClis = await discoverInstalledClis();
+  const cliChecks = await checkInstalledClis();
+  const installedClis = cliChecks.installed;
   const invocationContext = (payload, authMode) =>
     prepareCredentialInvocation({ payload, authMode, store, ddb, env: process.env, installedClis });
 
@@ -452,13 +468,7 @@ const main = async () => {
         engineData,
         maintenance: process.env.AIDLC_RUNTIME_MAINTENANCE === 'true',
       }),
-    capabilities: (p, context) =>
-      capabilities(p, {
-        env: context.env,
-        discoverInstalledClis: async () => installedClis,
-        authenticatedProviders: context.resolvedProviders,
-        materialTypes: context.materialTypes ?? [],
-      }),
+    capabilities: capabilitiesHandlerFor({ capabilities, cliChecks }),
     managedRuntimeCheck: (p) => managedRuntimeCheck(p, { workspaceDir }),
     verifyMcp: (p) => verifyMcp(p),
     ...authenticationCommandHandlers(),

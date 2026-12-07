@@ -8,19 +8,30 @@ import { SUPPORTED_CLIS, getDriver } from './drivers.js';
 
 const execFileAsync = promisify(execFile);
 
+// 'installed' when `--version` ran, 'absent' when there is no such binary, and
+// 'failed' when the check itself did not work out: it timed out, or the binary
+// could not be started or exited with an error. A failed check says nothing
+// about the image, so it is reported apart from an absent binary.
 const probe = async (cli, exec = execFileAsync) => {
   const command = getDriver(cli).buildInvocation({ prompt: '', mcpConfigPath: '' }).command;
   try {
     await exec(command, ['--version'], { timeout: 10_000 });
-    return true;
-  } catch {
-    return false;
+    return 'installed';
+  } catch (error) {
+    return error?.code === 'ENOENT' ? 'absent' : 'failed';
   }
 };
 
-export const discoverInstalledClis = async ({ execFileFn = execFileAsync } = {}) => {
+// `installed`: the CLIs that can be run. `failed`: the ones whose check failed.
+// Neither list has a CLI whose binary is absent.
+export const checkInstalledClis = async ({ execFileFn = execFileAsync } = {}) => {
   const results = await Promise.all(
     SUPPORTED_CLIS.map(async (cli) => [cli, await probe(cli, execFileFn)]),
   );
-  return results.filter(([, ok]) => ok).map(([cli]) => cli);
+  const clisWith = (outcome) =>
+    results.filter(([, result]) => result === outcome).map(([cli]) => cli);
+  return { installed: clisWith('installed'), failed: clisWith('failed') };
 };
+
+export const discoverInstalledClis = async (options) =>
+  (await checkInstalledClis(options)).installed;

@@ -56,6 +56,9 @@ export const capabilities = async (_payload, deps = {}) => {
       (provider) => env[credentialEnvName(provider)],
     ),
     materialTypes = [],
+    // The CLIs whose installed check failed (cli/discover.js): this runtime
+    // could not tell whether the image has them.
+    failedCliChecks = [],
     agentAuthModes = RUNTIME_AGENT_AUTH_MODES,
     agentAuthVerification = RUNTIME_VERIFICATION_MODES,
     capabilityContributions = runtimeCapabilityContributions,
@@ -73,6 +76,10 @@ export const capabilities = async (_payload, deps = {}) => {
   // selection (running an un-authed CLI just fails), and surfaces `installed` /
   // `authed` so it can explain WHY a CLI is unavailable. A CLI whose key belongs
   // to a Bedrock gateway it cannot reach is authed but not available, and says so.
+  // A CLI whose installed check failed cannot be run by this invocation either,
+  // but `checkFailed` marks its entry as no statement about the image, so the
+  // control plane does not keep it as one.
+  const checkFailed = (cli) => !installed.includes(cli) && failedCliChecks.includes(cli);
   const clis = SUPPORTED_CLIS.map((cli) => {
     const isInstalled = installed.includes(cli);
     const provider = credentialProviderForCli(cli);
@@ -84,6 +91,7 @@ export const capabilities = async (_payload, deps = {}) => {
       authed: isAuthed,
       available: isInstalled && isAuthed && !gatewayBlocked,
       ...(gatewayBlocked ? { unavailableReason: 'bedrock-gateway' } : {}),
+      ...(checkFailed(cli) ? { checkFailed: true } : {}),
     };
   });
 
@@ -92,15 +100,15 @@ export const capabilities = async (_payload, deps = {}) => {
   // anything and only fails after trying to sign in, so it is not started.
   // `source` tells the control plane whether the list is an answer (`catalog`,
   // which includes "Kiro is not installed or has no credential, so there are no
-  // models") or a failed lookup (`error`: the CLI could not be run, or printed
-  // something that is not a model list); without it an empty list could mean
-  // either.
+  // models") or a failed lookup (`error`: the CLI could not be run, printed
+  // something that is not a model list, or could not be checked for at all);
+  // without it an empty list could mean either.
   const listKiroModels = async () => {
-    if (
-      !installed.includes('kiro') ||
-      !authenticatedProviders.includes(credentialProviderForCli('kiro'))
-    ) {
+    if (!authenticatedProviders.includes(credentialProviderForCli('kiro'))) {
       return { models: [], default: null, source: 'catalog' };
+    }
+    if (!installed.includes('kiro')) {
+      return { models: [], default: null, source: checkFailed('kiro') ? 'error' : 'catalog' };
     }
     try {
       const list = buildKiroListModels();
