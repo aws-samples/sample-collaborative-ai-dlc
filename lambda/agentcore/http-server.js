@@ -446,7 +446,12 @@ const main = async () => {
           env: context.env,
         },
       ),
-    inspect: (p) => inspect(p, { ...graphDeps, engineData }),
+    inspect: (p) =>
+      inspect(p, {
+        ...graphDeps,
+        engineData,
+        maintenance: process.env.AIDLC_RUNTIME_MAINTENANCE === 'true',
+      }),
     capabilities: (p, context) =>
       capabilities(p, {
         env: context.env,
