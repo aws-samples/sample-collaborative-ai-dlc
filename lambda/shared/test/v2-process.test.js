@@ -489,6 +489,39 @@ describe('stage attempt ownership transactions', () => {
       ),
     ).toBe(false);
   });
+  it('keeps what the agent said beside the questions of a gate, and writes nothing of it for any other gate', async () => {
+    const { ddb, store } = setup();
+    const gateOf = (humanTaskId) =>
+      ddb.send.mock.calls
+        .map(([cmd]) => cmd.input?.TransactItems?.[0]?.Put?.Item)
+        .find((item) => item?.humanTaskId === humanTaskId);
+    const questions = JSON.stringify([{ text: 'Which plan?', type: 'single', options: [] }]);
+
+    const created = await store.createHumanTask({
+      executionId: 'e1',
+      humanTaskId: 'eg-with',
+      orchestratorRunId: 'run1',
+      kind: 'question',
+      questions,
+      message: '# Requirements are captured\n\nThree points decide the design.',
+    });
+    expect(created.message).toBe('# Requirements are captured\n\nThree points decide the design.');
+    expect(gateOf('eg-with')).toMatchObject({
+      kind: 'question',
+      questions,
+      message: '# Requirements are captured\n\nThree points decide the design.',
+    });
+
+    await store.createHumanTask({
+      executionId: 'e1',
+      humanTaskId: 'eg-without',
+      orchestratorRunId: 'run1',
+      kind: 'question',
+      questions,
+    });
+    expect(gateOf('eg-without')).toMatchObject({ kind: 'question', questions });
+    expect(gateOf('eg-without')).not.toHaveProperty('message');
+  });
   it('creates a lane gate under the run check without parking META', async () => {
     const { ddb, store } = setup();
     await store.createHumanTask({

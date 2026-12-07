@@ -163,6 +163,54 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)(
       }
     }, 60_000);
 
+    it('asks the questions a turn reported once across suspensions, and gives the picks to one turn', async () => {
+      const questions = [
+        {
+          text: 'Q1. Which scene?',
+          type: 'single',
+          options: [
+            { label: 'A', description: 'Daytime skyline' },
+            { label: 'B', description: 'Night skyline' },
+          ],
+        },
+        { text: 'Q2. What is it called?', type: 'single', options: [] },
+      ];
+      const world = await nativeWorld(store, {
+        jobs: [
+          PREPARED,
+          waiting('Two points decide the design.\n\n**Q1. Which scene?**\n1. A\n2. B', {
+            wait: { kind: 'question', questions, message: 'Two points decide the design.' },
+          }),
+          done(),
+        ],
+        answers: [{ answers: [{ selectedOptions: [1] }, { freeText: 'Skyline Flap' }] }],
+      });
+      const { execution } = startOnRunner(world);
+      const finished = await execution;
+
+      expect(finished.getResult()).toEqual({ ok: true, intentId: world.executionId, turns: 2 });
+      expect(finished.getInvocations().length).toBeGreaterThan(1);
+      // One gate with the questions as they were reported, announced once.
+      expect(world.gates).toHaveLength(1);
+      const gate = await world.gate(world.gates[0]);
+      expect(JSON.parse(gate.questions)).toEqual(questions);
+      expect(gate).toMatchObject({ status: 'answered', message: 'Two points decide the design.' });
+      const asked = world.broadcasts.filter((payload) => payload.action === 'agent.question');
+      expect(asked).toHaveLength(1);
+      expect(asked[0].message).toBe('Two points decide the design.');
+      expect((await world.events()).filter(({ type }) => type === 'v2.question.asked')).toEqual([
+        { type: 'v2.question.asked', summary: 'Agent asked 2 questions', actor: 'orchestrator' },
+      ]);
+      // The reply is made from the gate the step read back, in one turn.
+      expect(world.turns()).toEqual([
+        { kind: 'start' },
+        {
+          kind: 'answer',
+          reply: 'Q1. Which scene?\nB — Night skyline\n\nQ2. What is it called?\nSkyline Flap',
+        },
+      ]);
+    }, 60_000);
+
     it('marks a long turn as alive on a timer that races its callback, and still takes the result', async () => {
       const world = await nativeWorld(store, { jobs: [PREPARED, accepted, done()] });
       // One second in the place of five minutes.

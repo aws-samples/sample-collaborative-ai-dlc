@@ -6,8 +6,9 @@
 //                install of the methodology. Accept-then-callback, as init-ws.
 //   2. TURNS   — `native-turn-start`, one run of the coding CLI each. The loop
 //                acts on how a turn ended and on nothing else:
-//                  waiting          a gate with the turn's message; the answer
-//                                   of a member starts the next turn
+//                  waiting          a gate with the turn's message and the
+//                                   questions it reported; the answer of a
+//                                   member starts the next turn
 //                  continue         the next turn, up to a limit in a row
 //                  done             the intent succeeded
 //                  failed           the intent failed, with the reason
@@ -36,6 +37,7 @@ import {
   nativeGatePrompt,
   nativeGateQuestions,
   nativeGateReply,
+  nativeTurnGate,
   readNativeGateAnswer,
 } from '../shared/native-gate.js';
 import { nativeMethodologyName } from '../shared/native-methodology.js';
@@ -404,14 +406,22 @@ const runJob = async (run, job) => {
   return result;
 };
 
+// A gate the loop words itself: one question that holds the text, with the
+// options beside a reply in free text.
+const textGate = (text, options = []) => ({
+  questions: nativeGateQuestions(text, options),
+  message: null,
+  prompt: nativeGatePrompt(text),
+  count: 1,
+});
+
 // Open a gate and wait for its answer. Returns what the answer says (see
 // readNativeGateAnswer), null for an answer that does not fit the gate, or
 // RETIRED when the gate was superseded: a cancel, or a run that is no longer
 // this loop's.
-const ask = async (run, { text, options = [], eventType, eventSummary }) => {
+const ask = async (run, { gate, eventType, eventSummary }) => {
   const index = run.gates;
   run.gates += 1;
-  const prompt = nativeGatePrompt(text);
   const outcome = await awaitEngineGate(
     run.ctx,
     {
@@ -432,8 +442,9 @@ const ask = async (run, { text, options = [], eventType, eventSummary }) => {
     {
       name: `native-gate-${index}`,
       kind: 'question',
-      prompt,
-      questions: nativeGateQuestions(text, options),
+      prompt: gate.prompt,
+      questions: gate.questions,
+      message: gate.message,
       stageLabel: 'Question',
     },
   );
@@ -443,12 +454,15 @@ const ask = async (run, { text, options = [], eventType, eventSummary }) => {
 
 // Ask until an answer can be read. The answer route refuses one that does
 // not fit, so a second round is for a row that was written another way.
-const askUntilRead = async (run, gate) => {
-  let read = await ask(run, gate);
+const askUntilRead = async (run, asked) => {
+  let read = await ask(run, asked);
   while (read === null) {
     read = await ask(run, {
-      ...gate,
-      text: paragraphs('The answer could not be read. Answer again.', gate.text),
+      ...asked,
+      gate: {
+        ...asked.gate,
+        message: paragraphs('The answer could not be read. Answer again.', asked.gate.message),
+      },
     });
   }
   return read;
@@ -458,8 +472,7 @@ const askUntilRead = async (run, gate) => {
 // says why, with Continue beside a reply in free text.
 const askForAttention = (run, why, text) =>
   askUntilRead(run, {
-    text,
-    options: [CONTINUE_OPTION],
+    gate: textGate(text, [CONTINUE_OPTION]),
     eventType: 'v2.native.attention',
     eventSummary: `The run needs a member: ${why}`,
   });
@@ -572,15 +585,14 @@ const mayStartTurn = async (run) => {
   // Switched off, no new turn starts. The one that is due waits behind a
   // gate, and nothing of the intent is lost: whatever the answer says, the
   // turn that was due is the one that runs.
-  const read = await askUntilRead(run, {
-    text: paragraphs(
+  const read = await askForAttention(
+    run,
+    'native execution is switched off',
+    paragraphs(
       'Native execution is switched off for this platform, so the agent was not started again.',
       'Choose Continue once an administrator has switched it on.',
     ),
-    options: [CONTINUE_OPTION],
-    eventType: 'v2.native.attention',
-    eventSummary: 'The run needs a member: native execution is switched off',
-  });
+  );
   return read === RETIRED ? RETIRED : false;
 };
 
@@ -640,11 +652,14 @@ const stopOf = (result) => {
 // no member started.
 const nextTurn = async (run, result, state) => {
   if (result.result === RESULT_WAITING) {
+    // The questions the turn reported, each with its choices, below what it
+    // said; or its message alone, with a reply in free text.
+    const gate = nativeTurnGate(result, 'The agent waits for an answer.');
     const read = await askUntilRead(run, {
-      text: result.message || 'The agent waits for an answer.',
+      gate,
       eventType: 'v2.question.asked',
       // The words the timeline reads the number of questions from.
-      eventSummary: 'Agent asked 1 question',
+      eventSummary: `Agent asked ${plural(gate.count, 'question', 'questions')}`,
     });
     if (read === RETIRED) return RETIRED;
     state.continues = 0;

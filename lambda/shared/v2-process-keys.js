@@ -942,6 +942,11 @@ const buildHumanTaskRow = ({
   // An engine gate owned by one unit lane, which leaves META running for the
   // sibling lanes. Written only when set, so every other gate row is unchanged.
   laneGate = undefined,
+  // What the agent said when it asked, as Markdown, for a gate whose
+  // `questions` hold the questions alone (the gate of a native intent, see
+  // native-gate.js). The page shows it above them. Written only when supplied,
+  // so every other gate row is unchanged.
+  message = undefined,
   status = 'pending',
   now,
 }) => ({
@@ -968,6 +973,7 @@ const buildHumanTaskRow = ({
   ...(loopBackStatus === undefined ? {} : { loopBackStatus }),
   ...(loopBackNote === undefined ? {} : { loopBackNote }),
   ...(laneGate === undefined ? {} : { laneGate }),
+  ...(message === undefined ? {} : { message }),
   // The v1-shaped structured-questions payload (JSON) when kind==='question'.
   questions,
   answer: null,

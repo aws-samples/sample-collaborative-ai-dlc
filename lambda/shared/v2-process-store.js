@@ -1789,6 +1789,7 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     loopBackReason,
     loopBackStatus,
     loopBackNote,
+    message,
     humanTaskId,
     ownership = null,
     orchestratorRunId = null,
@@ -1816,6 +1817,7 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
       loopBackReason,
       loopBackStatus,
       loopBackNote,
+      message,
       ...(laneGate ? { laneGate: true } : {}),
       now: now(),
     });
