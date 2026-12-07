@@ -70,6 +70,23 @@ const withParallelCheckout = (runner) => (command, args, options) =>
 const failure = (reason, detail) => ({ ok: false, reason, ...(detail ? { detail } : {}) });
 const named = (rows) => rows.map((row) => row.repo).join(', ');
 
+// Why repositories were not cloned, for the page of the intent. A clone that
+// Git ended says what Git printed last: that names the cause, where a guess
+// would name the wrong one. A clone that never ran, because the space has no
+// credential for the repository, printed nothing.
+const cloneFailures = (rows) => {
+  const said = rows
+    .filter((row) => row.detail)
+    .map((row) => `clone failed for ${row.repo}:\n${row.detail}`);
+  const silent = rows.filter((row) => !row.detail);
+  if (silent.length > 0) {
+    said.push(
+      `clone failed for ${named(silent)}: the repository is unreachable or the space has no working connection to it`,
+    );
+  }
+  return said.join('\n');
+};
+
 // Walk from the workspace down a path, never through a link: `true` when every
 // level is a real directory, `false` when one is something else, `null` when a
 // level is not there. The runtime sees the whole storage, and a turn can leave
@@ -138,10 +155,7 @@ const freshCheckouts = async ({
   }
   const notCloned = checkedOut.filter((row) => row.cloned === false);
   if (notCloned.length > 0) {
-    return failure(
-      'checkout_failed',
-      `clone failed for ${named(notCloned)}: the repository is unreachable or the space has no working connection to it`,
-    );
+    return failure('checkout_failed', cloneFailures(notCloned));
   }
   const noBranch = checkedOut.filter((row) => row.branchOk === false);
   if (noBranch.length > 0) {

@@ -469,7 +469,45 @@ describe('nativePrepare', () => {
       [
         'a repository that cannot be cloned',
         { 'acme/web': { cloned: false, branchOk: false, error: 'clone_failed' } },
-        { reason: 'checkout_failed', detail: expect.stringContaining('acme/web') },
+        {
+          reason: 'checkout_failed',
+          detail:
+            'clone failed for acme/web: the repository is unreachable or the space has no working connection to it',
+        },
+      ],
+      // What Git said last names the cause; the page gets that and no guess.
+      [
+        'a clone that Git ended',
+        {
+          'acme/web': {
+            cloned: false,
+            branchOk: false,
+            error: 'clone_failed',
+            detail: 'fatal: early EOF\nfatal: fetch-pack: invalid index-pack output',
+          },
+        },
+        {
+          reason: 'checkout_failed',
+          detail:
+            'clone failed for acme/web:\nfatal: early EOF\nfatal: fetch-pack: invalid index-pack output',
+        },
+      ],
+      [
+        'a clone that Git ended beside one that never ran',
+        {
+          'acme/api': { cloned: false, branchOk: false, error: 'credential_unavailable' },
+          'acme/web': {
+            cloned: false,
+            branchOk: false,
+            error: 'clone_failed',
+            detail: "fatal: repository 'https://github.com/acme/web/' not found",
+          },
+        },
+        {
+          reason: 'checkout_failed',
+          detail:
+            "clone failed for acme/web:\nfatal: repository 'https://github.com/acme/web/' not found\nclone failed for acme/api: the repository is unreachable or the space has no working connection to it",
+        },
       ],
       [
         'a base branch that does not exist',
