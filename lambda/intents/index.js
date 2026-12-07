@@ -136,7 +136,7 @@ import {
   normalizeEngine,
   readNativeExecution,
 } from '../shared/native-execution.js';
-import { nativeGateAnswerIssue } from '../shared/native-gate.js';
+import { nativeGateAnswerIssue, storedNativeGateAnswer } from '../shared/native-gate.js';
 import {
   DEFAULT_NATIVE_METHODOLOGY,
   parseStoredNativeMethodology,
@@ -3505,15 +3505,16 @@ const handleGateDraft = async ({
   return response(200, mapHumanTask(saved));
 };
 
-// The gate of a native intent holds the question a turn of the coding CLI
+// The gate of a native intent holds the questions a turn of the coding CLI
 // ended with, and its answer starts the next turn (shared/native-gate.js).
 // What the answer route refuses for it, once it has checked who answers and
 // before it records anything: the gate stays pending. An answer is a new turn,
 // so none is taken while native execution is off. A note to the agent beside
 // an answer is a course correction for a stage, which a native intent does not
-// have. The answer has to be one a turn can be given. Null for an answer it
-// takes, and for every gate of a platform intent.
-const nativeGateAnswerRefusal = async ({
+// have. The answer has to be one a turn can be given, and the gate keeps what
+// was read of it and nothing else. `{ refusal }`, or `{ answer }` with the
+// answer to record: for every gate of a platform intent the one that was sent.
+const nativeGateAnswer = async ({
   meta,
   gate,
   answer,
@@ -3521,22 +3522,28 @@ const nativeGateAnswerRefusal = async ({
   steeringMessage,
   response,
 }) => {
-  if (!isNativeExecution(meta)) return null;
-  if (!(await nativeExecutionEnabled())) return nativeExecutionDisabled(response);
+  if (!isNativeExecution(meta)) return { answer };
+  if (!(await nativeExecutionEnabled())) return { refusal: nativeExecutionDisabled(response) };
   if (steeringMessage) {
-    return response(409, {
-      error: 'A note to the agent is not supported for a native intent',
-      code: 'not_supported_for_native',
-    });
+    return {
+      refusal: response(409, {
+        error: 'A note to the agent is not supported for a native intent',
+        code: 'not_supported_for_native',
+      }),
+    };
   }
   if (answerStatus !== 'answered') {
-    return response(400, {
-      error: 'status must be answered for the question of a native intent',
-      code: 'invalid_gate_status',
-    });
+    return {
+      refusal: response(400, {
+        error: 'status must be answered for the question of a native intent',
+        code: 'invalid_gate_status',
+      }),
+    };
   }
   const issue = nativeGateAnswerIssue(gate, answer);
-  return issue ? response(400, issue) : null;
+  return issue
+    ? { refusal: response(400, issue) }
+    : { answer: storedNativeGateAnswer(gate, answer) };
 };
 
 // POST /projects/{projectId}/intents/{intentId}/gates/{humanTaskId}/answer
@@ -3684,7 +3691,7 @@ const handleGateAnswer = async ({
     )
       throw stageForbidden();
   }
-  const nativeRefused = await nativeGateAnswerRefusal({
+  const native = await nativeGateAnswer({
     meta,
     gate,
     answer: data.answer,
@@ -3692,7 +3699,8 @@ const handleGateAnswer = async ({
     steeringMessage,
     response,
   });
-  if (nativeRefused) return nativeRefused;
+  if (native.refusal) return native.refusal;
+  data.answer = native.answer;
   // A live Quorum edit is mutating this intent's artifacts; answering the
   // gate would resume the parked stage RIGHT INTO those writes. The run is
   // already parked — waiting for the edit to finish costs nothing (mirror
@@ -10591,6 +10599,9 @@ const mapHumanTask = (h) => ({
   questions: h.questions ?? null,
   // The shared, unsubmitted answer (and note), only while it can still be used.
   draftAnswer: h.status === 'pending' ? (h.draftAnswer ?? null) : null,
+  // What the agent said when it asked, on a gate whose questions hold the
+  // questions alone (the gate of a native intent). Absent on every other gate.
+  ...('message' in h ? { message: h.message ?? null } : {}),
   answer: h.answer ?? null,
   attachments: h.attachments ?? [],
   answeredBy: h.answeredBy ?? null,
