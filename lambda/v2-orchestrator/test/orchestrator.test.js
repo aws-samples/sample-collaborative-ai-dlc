@@ -2366,6 +2366,24 @@ describe('WP5 — parallel sections: lanes, skeleton, ladder, halt-and-ask', () 
     );
   });
 
+  it("keeps the walking skeleton's branch until its gate is approved", async () => {
+    deps.deleteIntegratedBranches = vi.fn(async () => []);
+    expect((await start()).ok).toBe(true);
+    // The skeleton gate's prompt names the skeleton's branch, so the branch
+    // goes only once the gate's answer has been read.
+    const gate = deps.store.getHumanTask.mock.calls.findIndex(([, humanTaskId]) =>
+      String(humanTaskId).startsWith('eg-skeleton-s1-'),
+    );
+    expect(gate).toBeGreaterThan(-1);
+    const authCleanup = deps.deleteIntegratedBranches.mock.calls.findIndex(
+      ([args]) => args.branch === 'aidlc/i1--s1-unit-auth',
+    );
+    expect(deps.deleteIntegratedBranches).toHaveBeenCalledTimes(2);
+    expect(deps.deleteIntegratedBranches.mock.invocationCallOrder[authCleanup]).toBeGreaterThan(
+      deps.store.getHumanTask.mock.invocationCallOrder[gate],
+    );
+  });
+
   it('clears the deleted list and notes nothing when every unit branch was kept', async () => {
     deps.deleteIntegratedBranches = vi.fn(async ({ branch }) => [
       {
@@ -2799,6 +2817,7 @@ describe('PR per unit delivery', () => {
     deps.store.getUnitPr = vi.fn(async (_executionId, _sectionIndex, _slug, repository) =>
       unitPrRows.get(repository),
     );
+    deps.store.listUnitPrs = vi.fn(async () => [...unitPrRows.values()]);
     deps.store.createUnitPr = vi.fn(async (args) => {
       const row = { ...args, unitSlug: args.slug };
       unitPrRows.set(args.repository, row);
