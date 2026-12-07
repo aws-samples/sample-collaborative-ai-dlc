@@ -880,7 +880,7 @@ For a release installation, select the previous version. The installer refuses a
 bash /tmp/aidlc-install.sh update --version <previous-version> --allow-downgrade
 ```
 
-`--version` without `--ref` also moves a branch-tracking installation back to release tags. When the branch has the same package version as the selected release, as `main` does between releases, the installer reports that it is already on that version and changes nothing; add `--reapply`:
+`--version` without `--ref` also moves a branch-tracking installation back to release tags. `main` carries the development version of the next release, such as `2.6.0-dev`, which is higher than every published version, so a move from `main` to a release needs `--allow-downgrade` too. When the branch has the same package version as the selected release, as a release line branch such as `release/2.5.x` does, the installer reports that it is already on that version and changes nothing; add `--reapply`:
 
 ```bash
 bash /tmp/aidlc-install.sh update --version <release-version> --reapply
