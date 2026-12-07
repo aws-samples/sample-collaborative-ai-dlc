@@ -43,15 +43,14 @@ jobs:
         with:
           persist-credentials: false
 
+      # uv provides Python: actions/setup-python has no build for the Amazon
+      # Linux image of the CodeBuild runner.
       - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
         with:
           version: '0.12.17'
+          python-version: '3.12'
           enable-cache: true
           cache-dependency-glob: uv.lock
-
-      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
-        with:
-          python-version: '3.12'
 
       - name: Install dependencies
         run: uv sync --group docs --locked

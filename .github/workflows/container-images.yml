@@ -65,6 +65,11 @@ jobs:
     permissions:
       contents: read
       security-events: write
+    env:
+      # Trivy reads the image from the Docker daemon of the runner, so the
+      # image is built there and not on the build server of the CodeBuild
+      # project.
+      BUILDX_BUILDER: default
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
