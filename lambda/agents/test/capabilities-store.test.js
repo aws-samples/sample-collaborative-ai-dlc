@@ -103,6 +103,19 @@ describe('the key of a stored capability discovery', () => {
     );
   });
 
+  // A personal key's revision is a version and a write time, which two users'
+  // keys can share; the binding names the user.
+  it('keeps the personal keys of two users apart', () => {
+    const personalKey = (userId) => ({
+      credentialBindings: {
+        bedrock: { provider: 'bedrock', source: 'user', userId },
+        kiro: platformKey('kiro'),
+      },
+    });
+    expect(keyOf(personalKey('u-1'))).toBe(keyOf(personalKey('u-1')));
+    expect(keyOf(personalKey('u-2'))).not.toBe(keyOf(personalKey('u-1')));
+  });
+
   it('follows the revisions a connection binding carries itself', () => {
     const withConnection = (connectionRevision, policyRevision) =>
       keyOf({

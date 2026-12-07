@@ -19,9 +19,9 @@ import { discoverAgentModels } from '../shared/agent-model-discovery.js';
 //   - `{ action: 'refresh-model-pricing' }`    — hourly schedule: rebuild the
 //     model-pricing SSM table from the AWS Price List API
 //   - `{ action: 'refresh-capabilities' }`     — read a capability discovery
-//     again and store it: sent by this function for a stored one that is due,
-//     and by writers of its inputs (a saved credential, a new runtime version,
-//     a published environment) to fill the new key before the first reader
+//     again and store it: sent by this function for a stored one that is due
+//     and after a credential was saved, and by a deployment for a new runtime
+//     version, to fill the new key before the first reader
 //   - GET/PUT /agents/settings                 — Admin CLI auth + model defaults
 //     (SSM parameters consumed by the v2 AgentCore runtime and intents lambda)
 //   - POST /agents/authentication-setup        — Admin setup steps of registered
@@ -73,10 +73,7 @@ import { listClaudeModels } from '../shared/bedrock-models.js';
 import { PRICE_LIST_PROVIDERS, PRICE_LIST_SERVICE_CODE } from '../shared/model-pricing.js';
 import { createModelCatalog, createModelPricing, runtimeLookups } from './model-catalog.js';
 import { capabilitiesKey, createCapabilitiesStore } from './capabilities-store.js';
-import {
-  REFRESH_CAPABILITIES_ACTION,
-  requestCapabilitiesRefresh,
-} from '../shared/capabilities-refresh.js';
+import { REFRESH_CAPABILITIES_ACTION, requestCapabilitiesRefresh } from './capabilities-refresh.js';
 import {
   isEnvironmentResolutionError,
   resolveEnvironmentSnapshot,
@@ -126,8 +123,13 @@ const ssm = new SSMClient({ region: process.env.AWS_REGION || 'us-east-1' });
 const inferenceRegion = () => process.env.BEDROCK_REGION || process.env.AWS_REGION || 'us-east-1';
 const bedrock = new BedrockClient({ region: inferenceRegion(), maxAttempts: 3 });
 const agentcore = new BedrockAgentCoreClient({ region: process.env.AWS_REGION || 'us-east-1' });
-// Sends this function its own `refresh-capabilities` events.
-const lambda = new LambdaClient({});
+// Sends this function its own `refresh-capabilities` events. A request waits
+// for that send (a picker read, a credential save) and nothing depends on it,
+// so it is one short attempt.
+const lambda = new LambdaClient({
+  maxAttempts: 1,
+  requestHandler: { connectionTimeout: 2_000, requestTimeout: 3_000 },
+});
 const capabilitiesStore = createCapabilitiesStore({ ddb });
 // The Bedrock gateway that API-key inference is sent to (Terraform bedrock_gateway_url). The
 // credential views report it so a Bedrock key is entered and described as a gateway key.
@@ -666,15 +668,18 @@ const discoveryKey = async ({
 };
 
 // Ask this function to read a discovery again in an invocation of its own.
-const startCapabilitiesRefresh = (request) =>
-  requestCapabilitiesRefresh(lambda, process.env.AWS_LAMBDA_FUNCTION_NAME, request);
+// `scope` names whose discovery it is ({ projectId?, userId? }); the runtime,
+// the credentials and the key are resolved again by that invocation
+// (refreshRequestFor), never taken from the event.
+const startCapabilitiesRefresh = (scope) =>
+  requestCapabilitiesRefresh(lambda, process.env.AWS_LAMBDA_FUNCTION_NAME, scope);
 
 // Start the background read that is due for a stored discovery. True while one
 // is running, whichever request started it.
-const refreshStoredDiscovery = async (key, record, request) => {
+const refreshStoredDiscovery = async (key, record, scope) => {
   try {
     if (!(await capabilitiesStore.claimRefresh(key, record))) return true;
-    await startCapabilitiesRefresh({ key, ...request });
+    await startCapabilitiesRefresh(scope);
     return true;
   } catch (error) {
     logger.warn('[capabilities] background read could not be started', { error: error?.message });
@@ -687,7 +692,8 @@ const refreshStoredDiscovery = async (key, record, request) => {
 // read again. The stored one is returned as it is: what the platform can
 // change is in its key, and only the model catalogues outside the platform can
 // be newer than it. Without a key, or when the store fails, this is the probe
-// every request made before discoveries were stored.
+// every request made before discoveries were stored. `scope` is whose runtime
+// and credentials these are, for the background read (startCapabilitiesRefresh).
 const capabilityDiscovery = async ({
   runtimeTarget,
   runtimeRevision: revision,
@@ -696,6 +702,7 @@ const capabilityDiscovery = async ({
   projectId = null,
   withModels,
   sandbox,
+  scope,
 }) => {
   const request = { runtimeTarget, credentialBindings, projectId };
   const probe = async () => ({
@@ -727,7 +734,7 @@ const capabilityDiscovery = async ({
   return {
     discovery: record.discovery,
     refreshing: capabilitiesStore.due(record)
-      ? await refreshStoredDiscovery(key, record, request)
+      ? await refreshStoredDiscovery(key, record, scope)
       : record.refreshing,
   };
 };
@@ -774,7 +781,8 @@ const assembleModels = ({
 
 // What a capabilities response is built from: the runtime's answer, with
 // `withModels` the `models` block, and whether the discovery is being read
-// again in the background.
+// again in the background. `scope` is what the runtime and the credentials
+// were resolved for: a member of a space, or nothing for the platform's.
 const capabilitiesFor = async ({
   runtimeTarget,
   runtimeRevision: revision,
@@ -784,6 +792,7 @@ const capabilitiesFor = async ({
   userId = null,
   withModels,
   sandbox = currentSandbox(projectId),
+  scope = {},
 }) => {
   const [{ discovery, refreshing }, priceFor] = await Promise.all([
     capabilityDiscovery({
@@ -794,6 +803,7 @@ const capabilitiesFor = async ({
       projectId,
       withModels,
       sandbox,
+      scope,
     }),
     withModels ? pickerPrices() : null,
   ]);
@@ -815,18 +825,17 @@ const capabilitiesFor = async ({
   };
 };
 
-// The runtime, bindings and key of the discovery a writer wants filled: a
-// space's (with the saving member's bindings), a user's or the platform's on
-// the core runtime, or the platform's on one published environment.
-const refreshRequestFor = async ({ projectId = null, userId = null, environmentId = null }) => {
+// The runtime, bindings and key of the discovery a scope leads to now: a
+// member's on their space's runtime, or a user's or the platform's on the core
+// runtime. These are the lookups a capabilities request makes for that scope,
+// so a refresh stores under the key the next such request reads.
+const refreshRequestFor = async ({ projectId = null, userId = null }) => {
   const runtime = projectId
     ? await withNeptune((g) => resolveProjectRuntime(g, projectId))
-    : environmentId
-      ? await resolveEnvironmentRuntime(environmentId)
-      : {
-          runtimeTarget: coreRuntimeTarget(),
-          runtimeRevision: runtimeRevision(coreRuntimeTarget()),
-        };
+    : {
+        runtimeTarget: coreRuntimeTarget(),
+        runtimeRevision: runtimeRevision(coreRuntimeTarget()),
+      };
   if (!runtime) return null;
   const { bindings: credentialBindings, revisions } = await resolveEffectiveCredentialsViaBroker({
     providers: AGENT_CREDENTIAL_PROVIDERS,
@@ -844,34 +853,34 @@ const refreshRequestFor = async ({ projectId = null, userId = null, environmentI
   return { key, runtimeTarget: runtime.runtimeTarget, credentialBindings, projectId };
 };
 
+// The scope a `refresh-capabilities` event names, or null when it is not one.
+// Only these two identifiers are taken from an event.
+const absentOrIdentifier = (value) => value == null || (typeof value === 'string' && value !== '');
+const refreshScope = ({ projectId, userId }) => {
+  if (!absentOrIdentifier(projectId) || !absentOrIdentifier(userId)) return null;
+  return { ...(projectId ? { projectId } : {}), ...(userId ? { userId } : {}) };
+};
+
 // `{ action: 'refresh-capabilities' }`: probe once and store the discovery.
-//   { key, runtimeTarget, credentialBindings, projectId } — a stored discovery
-//       that is due, sent by the request that found it;
-//   { projectId?, userId?, environmentId? }               — a writer of an input
-//       fills the key its change leads to (refreshRequestFor);
-//   { ..., defer: true }                                  — a deployment: only
-//       queue the read, so a runtime that is slow to start its first session
-//       cannot fail the apply.
+//   { projectId?, userId? } — the discovery of that scope (refreshRequestFor):
+//       a stored one that is due, sent by the request that found it, or the
+//       one a saved credential or a new runtime version leads to;
+//   { ..., defer: true }    — a deployment: only queue the read, so a runtime
+//       that is slow to start its first session cannot fail the apply.
+// The event says whose discovery to read and nothing about it: the runtime,
+// the credentials and the key are resolved here, as for a request, so a
+// payload cannot name them.
 // Never throws: a failed read leaves what is stored, and the next due request
 // starts another.
 const refreshCapabilities = async (event) => {
   try {
+    const scope = refreshScope(event);
+    if (!scope) return { refreshed: false };
     if (event.defer === true) {
-      await startCapabilitiesRefresh({
-        projectId: event.projectId,
-        userId: event.userId,
-        environmentId: event.environmentId,
-      });
+      await startCapabilitiesRefresh(scope);
       return { queued: true };
     }
-    const request = event.key
-      ? {
-          key: event.key,
-          runtimeTarget: event.runtimeTarget,
-          credentialBindings: event.credentialBindings,
-          projectId: event.projectId ?? null,
-        }
-      : await refreshRequestFor(event);
+    const request = await refreshRequestFor(scope);
     if (!request?.key) return { refreshed: false };
     return { refreshed: await storeDiscovery(request.key, await discoverCapabilities(request)) };
   } catch (error) {
@@ -1119,6 +1128,7 @@ export const handler = async (event, context) => {
         userId: credentialUserId,
         withModels,
         sandbox,
+        scope: { projectId, userId: credentialUserId },
       });
       const credentialSources = credentialSourcesFromBindings(credentialBindings);
       const { disabledClis, clis: runtimeClis } = await applyDisabledClis(
@@ -1822,6 +1832,9 @@ export const handler = async (event, context) => {
         projectId: capabilitiesProjectId || null,
         userId: credentialUserId,
         withModels,
+        scope: capabilitiesProjectId
+          ? { projectId: capabilitiesProjectId, userId: credentialUserId }
+          : {},
       });
       const { disabledClis, clis: markedClis } = await applyDisabledClis(runtimeCaps?.clis ?? []);
       const available = markedClis

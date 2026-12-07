@@ -747,13 +747,14 @@ describe('stored capability discoveries', () => {
     expect(due).toMatchObject({ status: 200, available: ['claude'], refreshing: true });
     expect(again).toMatchObject({ available: ['claude'], refreshing: true });
     expect(probes()).toBe(1);
-    expect(refreshEvents).toHaveLength(1);
-    expect(refreshEvents[0]).toMatchObject({
-      action: 'refresh-capabilities',
-      key: expect.stringMatching(/^[0-9a-f]{64}$/),
-      runtimeTarget: { agentRuntimeArn: 'arn:aws:bedrock-agentcore:eu:1:runtime/test' },
-      credentialBindings: { bedrock: { provider: 'bedrock', source: 'platform' } },
-    });
+    // The event names whose discovery is due and nothing else.
+    expect(refreshEvents).toEqual([
+      {
+        action: 'refresh-capabilities',
+        projectId: request.pathParameters.projectId,
+        userId: request.requestContext.authorizer.claims.sub,
+      },
+    ]);
 
     // The event this function sent itself reads the runtime and stores the answer.
     runtimeAnswers(['claude', 'codex']);
@@ -864,7 +865,47 @@ describe('stored capability discoveries', () => {
     expect(probes()).toBe(1);
   });
 
-  it('fills the discovery of a published environment, which a space on it then reads', async () => {
+  it('takes only identifiers from a refresh event', async () => {
+    runtimeAnswers(['claude']);
+    const request = await member();
+    await read(request);
+    const stored = [...records.keys()];
+
+    // What an earlier form of the event carried is not read any more: the
+    // runtime, the credentials and the key are the ones this function resolves.
+    expect(
+      await fresh({
+        action: 'refresh-capabilities',
+        key: 'f'.repeat(64),
+        runtimeTarget: { agentRuntimeArn: 'arn:aws:bedrock-agentcore:eu:1:runtime/other' },
+        credentialBindings: { bedrock: { provider: 'bedrock', source: 'user', userId: 'u-other' } },
+      }),
+    ).toEqual({ refreshed: true });
+    expect([...records.keys()]).toEqual(stored);
+    const probe = JSON.parse(
+      Buffer.from(
+        agentcoreMock.commandCalls(InvokeAgentRuntimeCommand).at(-1).args[0].input.payload,
+      ),
+    );
+    expect(
+      agentcoreMock.commandCalls(InvokeAgentRuntimeCommand).at(-1).args[0].input,
+    ).toMatchObject({ agentRuntimeArn: 'arn:aws:bedrock-agentcore:eu:1:runtime/test' });
+    expect(probe.credentialBindings).toEqual({
+      bedrock: { provider: 'bedrock', source: 'platform' },
+      kiro: { provider: 'kiro', source: 'platform' },
+    });
+
+    // An identifier that is not one is refused before anything is read.
+    const before = probes();
+    for (const scope of [{ projectId: { $ne: '' } }, { userId: ['u-1'] }, { projectId: 7 }]) {
+      expect(await fresh({ action: 'refresh-capabilities', ...scope })).toEqual({
+        refreshed: false,
+      });
+    }
+    expect(probes()).toBe(before);
+  });
+
+  it('reads the due discovery of a space on a managed environment again on its runtime', async () => {
     const managedRuntime = 'arn:aws:bedrock-agentcore:eu:1:runtime/managed';
     const registry = {
       META: {
@@ -891,25 +932,33 @@ describe('stored capability discoveries', () => {
           ? { Item: registry[input.Key.sk] }
           : { Item: records.get(input.Key.pk) },
       );
+    const start = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
     runtimeAnswers(['claude']);
-
-    // Sent by the environments function after a publish.
-    expect(await fresh({ action: 'refresh-capabilities', environmentId: 'env-1' })).toEqual({
-      refreshed: true,
-    });
-    expect(agentcoreMock.commandCalls(InvokeAgentRuntimeCommand)[0].args[0].input).toMatchObject({
-      agentRuntimeArn: managedRuntime,
-      qualifier: 'r-1',
-    });
-
     const request = await member();
     await g
       .V()
       .has('Project', 'id', request.pathParameters.projectId)
       .property('environment_id', 'env-1')
       .next();
+    // The first member of a space on the environment makes its discovery.
+    expect(await read(request)).toMatchObject({ status: 200, available: ['claude'] });
     expect(await read(request)).toMatchObject({ status: 200, available: ['claude'] });
     expect(probes()).toBe(1);
+
+    clock.mockReturnValue(start + HOUR);
+    expect((await read(request)).refreshing).toBe(true);
+    runtimeAnswers(['claude', 'codex']);
+    expect(await fresh(refreshEvents[0])).toEqual({ refreshed: true });
+
+    // The event carried no runtime: the space's environment was resolved again,
+    // and the answer is stored where the member's next request reads it.
+    expect(
+      agentcoreMock.commandCalls(InvokeAgentRuntimeCommand).at(-1).args[0].input,
+    ).toMatchObject({ agentRuntimeArn: managedRuntime, qualifier: 'r-1' });
+    expect(await read(request)).toMatchObject({ available: ['claude', 'codex'] });
+    expect(probes()).toBe(2);
+    expect(records.size).toBe(1);
   });
 
   it('reports a fill that fails without throwing, and keeps what is stored', async () => {

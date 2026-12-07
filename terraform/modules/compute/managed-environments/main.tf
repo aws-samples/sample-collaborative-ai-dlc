@@ -415,14 +415,6 @@ resource "aws_iam_role_policy" "control" {
         ]
         Resource = "*"
       },
-      {
-        # After a revision is published, ask the agents function for the
-        # capability discovery of the new runtime (`refresh-capabilities`), so
-        # the first member of a space on it does not wait for the probe.
-        Effect   = "Allow"
-        Action   = ["lambda:InvokeFunction"]
-        Resource = "arn:${local.partition}:lambda:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:function:${var.project_name}-agents-${var.environment}"
-      },
     ]
   })
 }
@@ -474,8 +466,6 @@ module "control_lambda" {
     RUNTIME_COMPATIBILITY_VERSION   = var.runtime_compatibility_version
     MAX_ENVIRONMENT_IMAGE_MB        = "2048"
     CORS_ALLOWED_ORIGINS            = var.cors_allowed_origins
-    # Receives `refresh-capabilities` after a revision is published.
-    AGENTS_FUNCTION_NAME = "${var.project_name}-agents-${var.environment}"
 
     # amd64 core image for x86_64 environments (empty when not built)
     CORE_IMAGE_URI_AMD64    = var.core_image_uri_amd64

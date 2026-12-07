@@ -7,9 +7,11 @@
 # the core runtime whenever that version changes, so the first member to
 # create an intent after a deployment finds it instead of waiting for the
 # probe. The function only queues the probe and answers at once (`defer`), and
-# reports a failure in its answer instead of raising it, so a runtime that is
-# slow to start its first session cannot fail the apply. Without this the
-# first request after a deployment makes the discovery itself.
+# reports a failure in its answer instead of raising it, so neither a probe
+# that fails nor a runtime that is slow to start its first session fails the
+# apply. An error of the invocation itself (the function does not start, or is
+# throttled) still does, like any other resource. Without this the first
+# request after a deployment makes the discovery itself.
 resource "aws_lambda_invocation" "agent_capabilities_fill" {
   function_name = "${var.project_name}-agents-${var.environment}"
   input         = jsonencode({ action = "refresh-capabilities", defer = true })
