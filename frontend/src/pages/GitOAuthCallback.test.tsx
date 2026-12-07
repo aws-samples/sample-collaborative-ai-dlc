@@ -53,7 +53,7 @@ it('clears discovery only for the reauthorized GitLab host', async () => {
   queryClient.setQueryData(unchanged, []);
   show('code=sample&state=s', 'gitlab-issues');
   await waitFor(() => expect(screen.getByRole('heading', { name: /connected$/ })).toBeVisible());
-  expect(queryClient.getQueryData(changed)).toBeUndefined();
+  await waitFor(() => expect(queryClient.getQueryData(changed)).toBeUndefined());
   expect(queryClient.getQueryData(unchanged)).toEqual([]);
 });
 
