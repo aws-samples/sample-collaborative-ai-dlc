@@ -960,8 +960,12 @@ changes space assignments.
 Compatibility warnings compare detected repository stacks with the tools in
 the selected environment. They are advisory; assignment is still allowed.
 
-New spaces are assigned the [default environment](#set-the-default-environment-for-new-spaces),
-which is Standard unless a platform administrator has chosen another.
+In the **Details** step of [space creation](projects.md#creating-a-space), choose
+a published environment under **Workflow settings**, or keep the environment marked **(default)**.
+The [default environment](#set-the-default-environment-for-new-spaces) is Standard
+unless a platform administrator has chosen another. An explicit choice must pass
+the published-runtime compatibility check when the space is created; if it no
+longer does, creation stops so you can select another environment.
 
 The assignment stores the environment ID, not a mutable container reference.
 When a business draft is first configured in the AI-DLC step, the platform
@@ -987,8 +991,8 @@ Choose the environment before configuring the intent that should use it.
 
 ### Set the default environment for new spaces
 
-New spaces use Standard unless a platform administrator chooses
-another default:
+Spaces created with the environment marked **(default)** use Standard unless a platform
+administrator chooses another default:
 
 1. Open **Admin -> Environments -> Environments**.
 2. Select a published environment and choose **Set as default**. A star marks
@@ -1005,17 +1009,20 @@ The default is read when a space is created and stored as that space's
 assignment, so:
 
 - Existing spaces keep their environment when the default changes.
-- Space owners can still assign another environment afterwards.
+- Space creators can choose another environment during creation, and space
+  owners can change the assignment afterwards.
 - If the default stops passing the check later, for example after a platform
   upgrade raises the runtime compatibility version, new spaces use Standard and
-  the projects Lambda logs a warning. Space creation is never blocked.
+  the projects Lambda logs a warning. Creation with the default environment is never
+  blocked by an unavailable default.
 
 The default environment cannot be retired: retiring it returns
 `DEFAULT_ENVIRONMENT`. Choose another default first.
 
-Platform administrators can also read and change the setting with `GET` and
-`PUT /environments/settings/default`, using a body of
-`{ "environmentId": "<id>" }`.
+Signed-in users can read the default environment ID with
+`GET /environments/settings/default`. Platform administrators can also read its
+audit details and change the setting with `PUT /environments/settings/default`,
+using a body of `{ "environmentId": "<id>" }`.
 
 ### Audit an intent's environment
 

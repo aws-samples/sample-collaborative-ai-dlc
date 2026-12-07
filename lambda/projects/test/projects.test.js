@@ -1221,6 +1221,60 @@ describe('GET/PUT /projects/:id/environment', () => {
     });
   });
 
+  it('persists the explicitly selected environment instead of the platform default', async () => {
+    installPublishedEnvironment('java');
+    installPublishedEnvironment('polyglot');
+    setDefaultEnvironment('polyglot');
+    await withRegistryTable(async () => {
+      const owner = `u-${randomUUID()}`;
+      const created = await createProject(owner, { name: 'Java space', environmentId: 'java' });
+      expect(created.environmentId).toBe('java');
+      const fetched = await handler(event('GET', created.id, owner));
+      expect(JSON.parse(fetched.body)).toMatchObject({
+        environmentId: 'java',
+        revision: { revisionId: 'r-7' },
+      });
+    });
+  });
+
+  it.each(['missing', 'retired', 'incompatible'])(
+    'rejects an explicit %s environment without creating a space or falling back',
+    async (state) => {
+      if (state !== 'missing') {
+        installPublishedEnvironment(
+          'chosen',
+          state === 'incompatible' ? { runtimeCompatibilityVersion: '999' } : {},
+        );
+      }
+      if (state === 'retired') {
+        environmentRegistryItems.get('ENV#chosen|META').status = 'RETIRED';
+      }
+      await withRegistryTable(async () => {
+        const name = `Rejected-${randomUUID()}`;
+        const result = await handler({
+          httpMethod: 'POST',
+          body: JSON.stringify({ name, environmentId: 'chosen' }),
+          ...claims(`u-${randomUUID()}`),
+        });
+        expect(result.statusCode).toBe(409);
+        expect(await g.V().has('Project', 'name', name).count().next()).toMatchObject({ value: 0 });
+      });
+    },
+  );
+
+  it.each([null, '', '   ', 1, {}])(
+    'rejects an invalid environment selection %j',
+    async (environmentId) => {
+      const result = await handler({
+        httpMethod: 'POST',
+        body: JSON.stringify({ name: 'Invalid environment', environmentId }),
+        ...claims(`u-${randomUUID()}`),
+      });
+      expect(result.statusCode).toBe(400);
+      expect(JSON.parse(result.body).error).toBe('environmentId must be a non-empty string');
+    },
+  );
+
   it('creates new spaces in Standard when the default is no longer published', async () => {
     installPublishedEnvironment();
     environmentRegistryItems.set('ENV#polyglot|META', {

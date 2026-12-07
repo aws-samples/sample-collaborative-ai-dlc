@@ -3,7 +3,7 @@
 
 import { useState } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@/test/query';
 import userEvent from '@testing-library/user-event';
 import { ApiError } from '@/services/api';
 import type { AidlcSource, MethodologyConnection, Project } from '@/services/projects';

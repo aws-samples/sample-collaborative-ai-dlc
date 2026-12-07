@@ -321,6 +321,9 @@ function buildBreadcrumbs(
     return [{ label: 'Account Settings' }];
   }
 
+  if (pathname === '/spaces/new') {
+    return [{ label: 'Spaces', href: '/dashboard' }, { label: 'New space' }];
+  }
   if (pathname === '/dashboard' || pathname === '/spaces') {
     return [{ label: 'Spaces' }];
   }

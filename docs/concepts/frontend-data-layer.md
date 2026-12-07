@@ -49,6 +49,8 @@ To show a preview while the real data loads (for example a row from a list), use
 
 Fresh data is used as is; older data is reloaded the next time a screen needs it. `staleTime` is not a polling interval: nothing reloads just because time passed. "Unused" means no mounted component is reading the data. If two readers ask for different `gcTime` values for the same key, the longest one wins.
 
+Repository discovery uses `lib/gitRepositoryQueries.ts`: lists and searches stay fresh for five minutes and are kept for five minutes after their last reader leaves. The keys include the Git provider, GitLab instance, and repository source (personal OAuth or GitHub App). The repository picker loads pages progressively and offers a manual refresh beside search. OAuth reconnection and disconnection cancel and remove the affected personal connection's discovery queries, since its identity or access may have changed.
+
 On top of that, a small listener in `queryClient.ts` limits how much unused data stays in memory, by count and by approximate size. When the limit is reached it removes the data that was used least recently. It only removes data that no screen is reading and that has no request running, so it never takes data away from a screen. Data counts as used when it changes or when a component starts or stops reading it; a `fetchQuery` that is answered from the cache does not count. The limit gets tighter after the tab has been hidden for 60 seconds. Size is an estimate taken when the data changes, not an exact memory measurement.
 
 ### Shared requests and cancellation

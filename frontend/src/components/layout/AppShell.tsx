@@ -2,7 +2,7 @@ import {
   SpacePermissionsProvider,
   SpacePermissionsNotice,
 } from '@/contexts/SpacePermissionsContext';
-import { Outlet, useParams, useLocation, useSearchParams } from 'react-router';
+import { Outlet, useParams, useLocation, useSearchParams, useNavigate } from 'react-router';
 import { cn } from '@/lib/utils';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet';
@@ -39,12 +39,11 @@ import { StatusBar } from '@/components/layout/StatusBar';
 import { CommandPalette } from '@/components/layout/CommandPalette';
 import { DiscussionProvider, useDiscussions } from '@/components/discussion/DiscussionProvider';
 import { IntentProvider } from '@/contexts/IntentContext';
-import { useProjectSprintsCache, useProjectsCache } from '@/hooks/useProjectsCache';
-import { CreateProjectModal } from '@/components/CreateProjectModal';
+import { useProjectSprintsCache } from '@/hooks/useProjectsCache';
 import { CreateSpaceContext } from './createSpaceDialog';
 import { useState, useCallback, useMemo, useEffect, useRef, lazy, Suspense } from 'react';
 import { PANELS_INLINE_MIN_WIDTH, usePanelsInline } from '@/hooks/usePanelsInline';
-import { isGitProvider, type GitProvider } from '@/services/gitProvider';
+import { isGitProvider } from '@/services/gitProvider';
 import { useResizablePanel } from '@/hooks/useResizablePanel';
 import { lazyWithPreload } from '@/lib/lazyWithPreload';
 import { setLastIntentSection } from '@/lib/intentSectionPreference';
@@ -202,32 +201,34 @@ export function AppShell() {
   }, [intentId, location.pathname]);
 
   const panelsInline = usePanelsInline();
-  // The Create space dialog lives here so it survives the sidebar unmounting
-  // when the viewport crosses the inline breakpoint, and so a
-  // `?reopenCreateSpace=1` link (OAuth return, command palette, empty states)
-  // opens it on whatever page the reader lands.
-  const [createSpaceOpen, setCreateSpaceOpen] = useState(false);
-  const [createSpaceProvider, setCreateSpaceProvider] = useState<GitProvider | ''>('');
-  const [createSpaceInstance, setCreateSpaceInstance] = useState<string>();
+  const navigate = useNavigate();
   const openCreateSpace = useCallback(() => {
-    setCreateSpaceProvider('');
-    setCreateSpaceInstance(undefined);
-    setCreateSpaceOpen(true);
-  }, []);
-  const { refresh: refreshProjects } = useProjectsCache();
-  const [searchParams, setSearchParams] = useSearchParams();
+    if (location.pathname === '/spaces/new') return;
+    navigate('/spaces/new', { state: { returnTo: location.pathname + location.search } });
+  }, [navigate, location.pathname, location.search]);
+  const [searchParams] = useSearchParams();
+  // Older links and OAuth callbacks still use this flag. Replace the callback
+  // entry so Back cannot reopen creation, and retain its provider and instance.
   useEffect(() => {
     if (searchParams.get('reopenCreateSpace') !== '1') return;
     const provider = searchParams.get('gitProvider');
-    setCreateSpaceProvider(isGitProvider(provider) ? provider : '');
-    setCreateSpaceInstance(searchParams.get('gitlabInstance') || undefined);
-    setCreateSpaceOpen(true);
+    const creation = new URLSearchParams();
+    if (isGitProvider(provider)) creation.set('gitProvider', provider);
+    const instance = searchParams.get('gitlabInstance');
+    if (provider === 'gitlab' && instance) creation.set('gitlabInstance', instance);
     const rest = new URLSearchParams(searchParams);
     rest.delete('reopenCreateSpace');
     rest.delete('gitProvider');
     rest.delete('gitlabInstance');
-    setSearchParams(rest, { replace: true });
-  }, [searchParams, setSearchParams]);
+    const returnTo =
+      location.pathname === '/spaces/new'
+        ? '/dashboard'
+        : location.pathname + (rest.size ? `?${rest}` : '');
+    navigate(`/spaces/new${creation.size ? `?${creation}` : ''}`, {
+      replace: true,
+      state: { returnTo },
+    });
+  }, [searchParams, navigate, location.pathname]);
 
   // On a project page (not in a sprint) the activity panel surfaces the
   // latest active sprint so it stays useful outside a sprint context.
@@ -305,12 +306,10 @@ export function AppShell() {
   }, []);
 
   // A drawer belongs to the current narrow-screen view. Close it when the
-  // user navigates, switches back to the inline desktop layout, or opens the
-  // Create space dialog (the modal drawer would keep it behind its scrim and
-  // outside its focus trap).
+  // user navigates or switches back to the inline desktop layout.
   useEffect(() => {
     setMobileSidebarOpen(false);
-  }, [location.key, panelsInline, createSpaceOpen]);
+  }, [location.key, panelsInline]);
 
   // Below the breakpoint the activity panel is an overlay that never opens by
   // itself: a panel docked in a wider window closes when it narrows.
@@ -554,15 +553,6 @@ export function AppShell() {
                     </aside>
                   )}
                 </div>
-
-                {createSpaceOpen && (
-                  <CreateProjectModal
-                    initialProvider={createSpaceProvider}
-                    initialInstance={createSpaceInstance}
-                    onClose={() => setCreateSpaceOpen(false)}
-                    onCreated={refreshProjects}
-                  />
-                )}
 
                 {/* Status bar */}
                 <StatusBar />

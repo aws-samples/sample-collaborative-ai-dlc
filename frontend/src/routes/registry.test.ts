@@ -6,6 +6,7 @@ const pages = vi.hoisted(() => {
     'SprintLayout',
     'MyWork',
     'Spaces',
+    'NewSpacePage',
     'BrowseSpaces',
     'Project',
     'ProjectSettings',
@@ -79,6 +80,7 @@ describe('APP_ROUTES', () => {
       ]),
     ).toEqual([
       ['/dashboard', 'Spaces', null, null],
+      ['/spaces/new', 'NewSpacePage', null, null],
       ['/spaces', 'Spaces', null, null],
       ['/my-work', 'MyWork', null, null],
       ['/browse-spaces', 'BrowseSpaces', null, null],

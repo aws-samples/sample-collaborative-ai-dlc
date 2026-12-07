@@ -160,8 +160,8 @@ vi.mock('@/components/layout/AppSidebar', async () => {
     ),
   };
 });
-vi.mock('@/components/CreateProjectModal', () => ({
-  CreateProjectModal: ({
+vi.mock('@/components/CreateSpaceWizard', () => ({
+  CreateSpaceWizard: ({
     onClose,
     initialProvider = '',
     initialInstance,
@@ -170,16 +170,16 @@ vi.mock('@/components/CreateProjectModal', () => ({
     initialProvider?: string;
     initialInstance?: string;
   }) => (
-    <div
-      role="dialog"
+    <section
       aria-label="Create space"
       data-provider={initialProvider}
       data-instance={initialInstance}
     >
+      <input aria-label="Space name" />
       <button type="button" onClick={onClose}>
         Cancel
       </button>
-    </div>
+    </section>
   ),
 }));
 vi.mock('@/components/layout/AppHeader', () => ({
@@ -303,6 +303,7 @@ vi.mock('@/hooks/useResizablePanel', () => ({
 }));
 
 import { AppShell } from './AppShell';
+import NewSpacePage from '@/pages/NewSpacePage';
 import { useOpenCreateSpace } from './createSpaceDialog';
 import { useDiscussions } from '@/components/discussion/DiscussionProvider';
 
@@ -375,6 +376,7 @@ function renderAtRoute(path: string) {
                   Dashboard
                 </Link>
                 <Link to="/space/p1/intent/i1/compose">Edit draft</Link>
+                <CurrentLocation />
               </>
             }
           />
@@ -399,6 +401,15 @@ function renderAtRoute(path: string) {
               <>
                 <div>dashboard</div>
                 <HistoryBackButton />
+                <CurrentLocation />
+              </>
+            }
+          />
+          <Route
+            path="/spaces/new"
+            element={
+              <>
+                <NewSpacePage />
                 <CurrentLocation />
               </>
             }
@@ -492,8 +503,8 @@ beforeEach(() => {
   });
 });
 
-describe('AppShell Create space dialog', () => {
-  it('closes the narrow drawer when New space opens the dialog, so the dialog can be reached', async () => {
+describe('AppShell Create space page', () => {
+  it('closes the narrow drawer when New space opens the page, so the page can be reached', async () => {
     const user = userEvent.setup();
     setViewport(false);
     renderAtRoute('/dashboard');
@@ -503,68 +514,76 @@ describe('AppShell Create space dialog', () => {
     await user.click(screen.getByRole('button', { name: 'New space' }));
 
     await waitFor(() => expect(screen.queryByTestId('sidebar')).not.toBeInTheDocument());
-    const dialog = screen.getByRole('dialog', { name: 'Create space' });
-    // Nothing modal is left to hide the dialog or block pointer and focus.
-    expect(dialog.closest('[aria-hidden="true"]')).toBeNull();
+    const page = screen.getByRole('region', { name: 'Create space' });
+    // Nothing modal is left to hide the page or block pointer and focus.
+    expect(page.closest('[aria-hidden="true"]')).toBeNull();
     expect(document.body).not.toHaveStyle('pointer-events: none');
-    dialog.querySelector('button')!.focus();
-    expect(dialog).toContainElement(document.activeElement as HTMLElement);
+    page.querySelector('button')!.focus();
+    expect(page).toContainElement(document.activeElement as HTMLElement);
   });
 
-  it('keeps the dialog opened from the sidebar mounted when the viewport narrows and the sidebar unmounts', async () => {
+  it('keeps the page opened from the sidebar mounted when the viewport narrows and the sidebar unmounts', async () => {
     renderAtRoute('/space/p1/intent/i1');
     await userEvent.click(screen.getByRole('button', { name: 'New space' }));
-    expect(screen.getByRole('dialog', { name: 'Create space' })).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Create space' })).toBeInTheDocument();
+    await userEvent.type(screen.getByRole('textbox', { name: 'Space name' }), 'Payments');
 
     setPanelsInline(false);
     expect(screen.queryByTestId('sidebar')).toBeNull();
-    expect(screen.getByRole('dialog', { name: 'Create space' })).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Create space' })).toBeInTheDocument();
 
     setPanelsInline(true);
-    expect(screen.getByRole('dialog', { name: 'Create space' })).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Create space' })).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Space name' })).toHaveValue('Payments');
     await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-    expect(screen.queryByRole('dialog', { name: 'Create space' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Create space' })).toBeNull();
+    expect(screen.getByTestId('current-location')).toHaveTextContent('/space/p1/intent/i1');
   });
 
-  it('opens its dialog for a page that asks through useOpenCreateSpace, across layout changes', async () => {
+  it('opens its page for a page that asks through useOpenCreateSpace, across layout changes', async () => {
     renderAtRoute('/opener');
     await userEvent.click(screen.getByRole('button', { name: 'Start a space' }));
-    const dialog = screen.getByRole('dialog', { name: 'Create space' });
+    const page = screen.getByRole('region', { name: 'Create space' });
     setPanelsInline(false);
     setPanelsInline(true);
-    expect(screen.getByRole('dialog', { name: 'Create space' })).toBe(dialog);
+    expect(screen.getByRole('region', { name: 'Create space' })).toBe(page);
   });
 
-  it('opens the dialog from ?reopenCreateSpace=1 on the page the reader lands on and clears the flag', async () => {
+  it('opens the page from ?reopenCreateSpace=1 on the page the reader lands on and clears the flag', async () => {
     renderAtRoute('/dashboard?reopenCreateSpace=1&gitProvider=gitlab&tab=x');
-    const dialog = await screen.findByRole('dialog', { name: 'Create space' });
-    expect(dialog).toHaveAttribute('data-provider', 'gitlab');
+    const page = await screen.findByRole('region', { name: 'Create space' });
+    expect(page).toHaveAttribute('data-provider', 'gitlab');
     await waitFor(() =>
-      expect(screen.getByTestId('current-location')).toHaveTextContent('/dashboard?tab=x'),
+      expect(screen.getByTestId('current-location')).toHaveTextContent(
+        '/spaces/new?gitProvider=gitlab',
+      ),
     );
     await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-    expect(screen.queryByRole('dialog', { name: 'Create space' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Create space' })).toBeNull();
+    expect(screen.getByTestId('current-location')).toHaveTextContent('/dashboard?tab=x');
   });
 
   it('reopens on the self-managed GitLab instance the connection returned from', async () => {
     renderAtRoute(
       '/dashboard?reopenCreateSpace=1&gitProvider=gitlab&gitlabInstance=git.example.org',
     );
-    const dialog = await screen.findByRole('dialog', { name: 'Create space' });
-    expect(dialog).toHaveAttribute('data-instance', 'git.example.org');
+    const page = await screen.findByRole('region', { name: 'Create space' });
+    expect(page).toHaveAttribute('data-instance', 'git.example.org');
     await waitFor(() =>
-      expect(screen.getByTestId('current-location')).toHaveTextContent(/^\/dashboard$/),
+      expect(screen.getByTestId('current-location')).toHaveTextContent(
+        '/spaces/new?gitProvider=gitlab&gitlabInstance=git.example.org',
+      ),
     );
   });
 
   it.each([true, false])(
-    'opens the dialog on /spaces whatever the layout (inline: %s)',
+    'opens the page on /spaces whatever the layout (inline: %s)',
     async (inline) => {
       setViewport(inline);
       renderAtRoute('/spaces?reopenCreateSpace=1');
-      expect(await screen.findByRole('dialog', { name: 'Create space' })).toBeInTheDocument();
+      expect(await screen.findByRole('region', { name: 'Create space' })).toBeInTheDocument();
       await waitFor(() =>
-        expect(screen.getByTestId('current-location')).toHaveTextContent(/^\/spaces$/),
+        expect(screen.getByTestId('current-location')).toHaveTextContent(/^\/spaces\/new$/),
       );
     },
   );

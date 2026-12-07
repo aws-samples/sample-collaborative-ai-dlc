@@ -1,18 +1,30 @@
 import { useState, useEffect, useId, useMemo } from 'react';
 import {
   getGitProviderService,
-  githubAppService,
   repoDisplayName,
   type GitProvider,
   type GitRepo,
 } from '../services/gitProvider';
-import { MAX_LIST_ROWS, readListPages } from '../services/pagination';
+import { MAX_LIST_PAGES, MAX_LIST_ROWS } from '../services/pagination';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { RefreshCw } from 'lucide-react';
+import { queryClient, querySessionOpen } from '@/lib/queryClient';
+import { qk } from '@/lib/queryKeys';
+import {
+  gitRepositoryListQuery,
+  gitRepositorySearchQuery,
+  type RepoSource,
+} from '@/lib/gitRepositoryQueries';
+import { Skeleton } from './ui/skeleton';
+import { Button } from './ui/button';
+import { Alert } from './ui/alert';
+import { ApiError } from '../services/api';
+import { GitConnectButton } from './GitConnectButton';
 
 // Where the repo list comes from: 'oauth' (default) lists the caller's own
 // repos via their personal connection; 'github-app' lists repos across the
 // platform App's installations — no personal connection needed. Every other
 // provider, CodeCommit included, uses the default per-provider listRepos path.
-type RepoSource = 'oauth' | 'github-app';
 
 // GitLab ignores shorter search terms.
 const MIN_SERVER_SEARCH_LENGTH = 3;
@@ -23,6 +35,8 @@ interface BaseProps {
   instance?: string;
   exclude?: string[];
   repoSource?: RepoSource;
+  onAuthorizationRequired?: (required: boolean) => void;
+  onReviewConnection?: () => void;
 }
 
 // One repository: the list shows radio buttons, and a pick replaces the value.
@@ -52,112 +66,81 @@ export function GitRepoSelect(props: GitRepoSelectProps) {
   const service = useMemo(() => getGitProviderService(provider, instance), [provider, instance]);
   const repoSource = props.repoSource ?? 'oauth';
 
-  const [repos, setRepos] = useState<GitRepo[]>([]);
-  const [fetching, setFetching] = useState(true);
-  const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
-  // Groups the radio buttons of the single mode.
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const radioName = useId();
-  const [loadingMore, setLoadingMore] = useState(false);
-  // Why the list stopped short: the page cap, or a page after the first failed.
-  const [incomplete, setIncomplete] = useState<'capped' | 'failed' | null>(null);
-
+  const catalog = useInfiniteQuery({
+    ...gitRepositoryListQuery(provider, instance, repoSource),
+    enabled: querySessionOpen,
+  });
   useEffect(() => {
-    let cancelled = false;
-    const listReposPage = repoSource === 'oauth' ? service.listReposPage : undefined;
-    setFetching(true);
-    setError(null);
-    setIncomplete(null);
-    setLoadingMore(false);
-    if (!listReposPage) {
-      const listRepos =
-        repoSource === 'github-app' ? githubAppService.listRepos : service.listRepos;
-      listRepos()
-        .then((rows) => {
-          if (!cancelled) setRepos(rows);
-        })
-        .catch((e) => {
-          if (!cancelled) setError(e.message);
-        })
-        .finally(() => {
-          if (!cancelled) setFetching(false);
-        });
-      return () => {
-        cancelled = true;
-      };
-    }
-    // One request per page: the list shows after page 1 and grows as the
-    // next pages arrive.
-    void (async () => {
-      let pagesRead = 0;
-      let done = false;
-      try {
-        const pages = readListPages((page) =>
-          listReposPage(page).then((r) =>
-            // A server that predates paging answers with the bare first page.
-            Array.isArray(r) ? { rows: r } : { rows: r.repos, nextPage: r.nextPage },
-          ),
-        );
-        for await (const page of pages) {
-          if (cancelled) return;
-          // sort=updated: a repo updated while the pages are read moves to
-          // page 1, so it can be listed twice (merged once here) or, if it
-          // moved from a page not yet read, missed until the picker reopens.
-          const { rows } = page;
-          const firstPage = pagesRead === 0;
-          setRepos((current) => (firstPage ? rows : mergeRepos(current, rows)));
-          pagesRead += 1;
-          done = page.done;
-          setFetching(false);
-          setLoadingMore(!done);
-        }
-        if (!cancelled && !done) setIncomplete('capped');
-      } catch (e) {
-        if (cancelled) return;
-        if (pagesRead === 0)
-          setError(e instanceof Error ? e.message : 'Failed to load repositories');
-        else setIncomplete('failed');
-      } finally {
-        if (!cancelled) {
-          setFetching(false);
-          setLoadingMore(false);
-        }
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [service, repoSource]);
+    const timer = setTimeout(() => setDebouncedSearch(search.trim()), SERVER_SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [search]);
+  const canSearch = repoSource === 'oauth' && Boolean(service.searchRepos);
+  const matches = useQuery({
+    ...gitRepositorySearchQuery(provider, instance, debouncedSearch),
+    enabled: querySessionOpen && canSearch && debouncedSearch.length >= MIN_SERVER_SEARCH_LENGTH,
+  });
 
-  // Providers that cap the unfiltered list (GitLab: large group trees exceed
-  // it) expose `searchRepos`; a typed search is sent there and the matches are
-  // merged into the list. Merging, rather than replacing, keeps earlier
-  // selections resolvable.
-  const searchRepos = repoSource === 'oauth' ? service.searchRepos : undefined;
-  const [searching, setSearching] = useState(false);
+  // As before, show page 1 immediately and read the remaining pages in order.
+  // Cached pages survive leaving the step; a cancelled next page resumes on return.
+  const { hasNextPage, isFetching, isError, fetchNextPage } = catalog;
   useEffect(() => {
-    const term = search.trim();
-    if (!searchRepos || term.length < MIN_SERVER_SEARCH_LENGTH) return;
-    let cancelled = false;
-    const timer = setTimeout(() => {
-      setSearching(true);
-      searchRepos(term)
-        .then((matches) => {
-          if (cancelled) return;
-          setRepos((current) => mergeRepos(current, matches));
-        })
-        // The unfiltered list is still usable, so a failed search is not fatal.
-        .catch(() => {})
-        .finally(() => {
-          if (!cancelled) setSearching(false);
-        });
-    }, SERVER_SEARCH_DEBOUNCE_MS);
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-      setSearching(false);
-    };
-  }, [search, searchRepos]);
+    if (querySessionOpen && hasNextPage && !isFetching && !isError)
+      void fetchNextPage({ cancelRefetch: false });
+  }, [hasNextPage, isFetching, isError, fetchNextPage]);
+
+  // Keep search discoveries resolvable when the search is cleared or the picker
+  // reopens. These are the same query entries, not a second repository cache.
+  const discoveries =
+    repoSource === 'oauth'
+      ? queryClient
+          .getQueriesData<GitRepo[]>({
+            queryKey: [...qk.gitRepositories(provider, instance), 'search'],
+          })
+          .flatMap(([, rows]) => rows ?? [])
+      : [];
+  const repos = mergeRepos(
+    (catalog.data?.pages ?? []).reduce<GitRepo[]>((rows, page) => mergeRepos(rows, page.repos), []),
+    discoveries,
+  );
+  const fetching = !catalog.data && catalog.isPending;
+  const loadError = catalog.error ?? matches.error;
+  const authorizationRequired =
+    repoSource === 'oauth' &&
+    provider !== 'codecommit' &&
+    loadError instanceof ApiError &&
+    (typeof loadError.body?.reconnect === 'boolean'
+      ? loadError.body.reconnect
+      : [401, 403].includes(loadError.status));
+  const accessDenied =
+    loadError instanceof ApiError && [401, 403, 404, 410].includes(loadError.status);
+  const error = authorizationRequired || accessDenied || !catalog.data ? loadError : null;
+  const loadingMore = hasNextPage && !isError;
+  const incomplete =
+    catalog.error && catalog.data
+      ? 'failed'
+      : catalog.data &&
+          catalog.data.pages.length >= MAX_LIST_PAGES &&
+          catalog.data.pages.at(-1)?.nextPage
+        ? 'capped'
+        : null;
+  const searching =
+    canSearch &&
+    search.trim().length >= MIN_SERVER_SEARCH_LENGTH &&
+    (search.trim() !== debouncedSearch || matches.isFetching);
+  const refresh = () => {
+    void catalog.refetch();
+    if (canSearch)
+      void queryClient.resetQueries({
+        queryKey: [...qk.gitRepositories(provider, instance), 'search'],
+      });
+  };
+  const { onAuthorizationRequired } = props;
+  useEffect(() => {
+    if (!fetching) onAuthorizationRequired?.(authorizationRequired);
+  }, [fetching, authorizationRequired, onAuthorizationRequired]);
 
   const excludeSet = useMemo(() => new Set(props.exclude ?? []), [props.exclude]);
 
@@ -173,8 +156,40 @@ export function GitRepoSelect(props: GitRepoSelectProps) {
     });
   }, [repos, excludeSet, search, provider]);
 
-  if (fetching) return <div className="text-sm text-gray-500">Loading repositories...</div>;
-  if (error) return <div className="text-sm text-red-600">{error}</div>;
+  if (fetching)
+    return (
+      <div role="status" aria-busy="true" aria-label="Loading repositories" className="space-y-2">
+        <span className="sr-only">Loading repositories...</span>
+        <Skeleton className="h-10 w-full bg-muted" />
+        <Skeleton className="h-60 w-full bg-muted" />
+      </div>
+    );
+  if (error)
+    return (
+      <div className="space-y-3">
+        <Alert tone="danger" live>
+          {error.message}
+          {error instanceof ApiError && typeof error.body?.providerMessage === 'string' && (
+            <p className="mt-1 text-xs">{error.body.providerMessage}</p>
+          )}
+        </Alert>
+        <Button type="button" variant="outline" size="sm" onClick={refresh}>
+          Retry loading repositories
+        </Button>
+        {authorizationRequired && props.onReviewConnection ? (
+          <Button type="button" variant="outline" size="sm" onClick={props.onReviewConnection}>
+            Review connection
+          </Button>
+        ) : provider === 'bitbucket' && authorizationRequired ? (
+          <GitConnectButton
+            provider="bitbucket"
+            connected={false}
+            reauthorizationRequired
+            onDisconnect={() => {}}
+          />
+        ) : null}
+      </div>
+    );
 
   // CodeCommit has no self-service way to widen access from here; when the role
   // sees nothing, point the user at their AWS admin (works for the tag and the
@@ -207,13 +222,30 @@ export function GitRepoSelect(props: GitRepoSelectProps) {
 
   return (
     <div className="space-y-2">
-      <input
-        type="text"
-        value={search}
-        onChange={(e) => setSearch(e.target.value)}
-        placeholder="Search repositories..."
-        className="w-full border dark:border-gray-600 rounded px-3 py-2 text-sm dark:bg-gray-700 dark:text-white"
-      />
+      <div className="flex items-center gap-2">
+        <input
+          type="text"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder="Search repositories..."
+          className="min-w-0 flex-1 border dark:border-gray-600 rounded px-3 py-2 text-sm dark:bg-gray-700 dark:text-white"
+        />
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          aria-label="Refresh repositories"
+          title="Refresh repositories"
+          aria-busy={isFetching || searching}
+          disabled={isFetching || searching}
+          onClick={refresh}
+        >
+          <RefreshCw
+            aria-hidden="true"
+            className={isFetching || searching ? 'motion-safe:animate-spin' : undefined}
+          />
+        </Button>
+      </div>
       <div className="max-h-60 overflow-y-auto border dark:border-gray-600 rounded divide-y dark:divide-gray-600">
         {filtered.length === 0 ? (
           <div role="status" className="px-3 py-4 text-center text-sm text-gray-500">
@@ -259,7 +291,7 @@ export function GitRepoSelect(props: GitRepoSelectProps) {
       )}
       {incomplete === 'failed' && (
         <p role="alert" className="text-xs text-amber-600">
-          Some repositories could not be loaded. Reopen the picker to try again.
+          Some repositories could not be loaded. Refresh to try again.
         </p>
       )}
       {props.multiple && selected.size > 0 && (

@@ -437,20 +437,20 @@ export const createHandler = ({
       // Default environment for new spaces. Unset means Standard. A two-segment
       // path no environment route uses, so no existing environment id is shadowed.
       if (tail.length === 2 && environmentId === 'settings' && tail[1] === 'default') {
+        if (event.httpMethod === 'GET') {
+          const current = await store.getDefaultEnvironment();
+          return response(200, {
+            environmentId: current?.environmentId ?? STANDARD_ENVIRONMENT_ID,
+            updatedAt: admin ? (current?.updatedAt ?? null) : null,
+            updatedBy: admin ? (current?.updatedBy ?? null) : null,
+          });
+        }
         const denied = requirePlatformAdmin(event);
         if (denied)
           return response(denied.statusCode, {
             error: denied.error,
             code: denied.code,
           });
-        if (event.httpMethod === 'GET') {
-          const current = await store.getDefaultEnvironment();
-          return response(200, {
-            environmentId: current?.environmentId ?? STANDARD_ENVIRONMENT_ID,
-            updatedAt: current?.updatedAt ?? null,
-            updatedBy: current?.updatedBy ?? null,
-          });
-        }
         if (event.httpMethod === 'PUT') {
           const requested = String(parseBody(event).environmentId ?? '').trim();
           if (!requested) return response(400, { error: 'environmentId is required' });
