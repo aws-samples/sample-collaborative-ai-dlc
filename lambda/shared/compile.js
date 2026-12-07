@@ -275,8 +275,21 @@ const LAYER_PRIORITY = {
 };
 
 const compileRules = (placements, ruleRefs, rulesById, stagesById) => {
-  const resolved = ruleRefs.map((ref) => rulesById[ref.ruleId]).filter(Boolean);
-  const unresolved = ruleRefs.filter((ref) => !rulesById[ref.ruleId]).map((ref) => ref.ruleId);
+  // A rule may have duplicate refs (for example, after concurrent attaches).
+  // Resolve each stored block once and trust the block's layer, not the ref's.
+  const resolvedById = new Map();
+  const unresolvedIds = new Set();
+  for (const ref of ruleRefs) {
+    const rule = rulesById[ref.ruleId];
+    if (!rule) {
+      unresolvedIds.add(ref.ruleId);
+      continue;
+    }
+    const ruleId = rule.blockId ?? rule.id ?? ref.ruleId;
+    if (!resolvedById.has(ruleId)) resolvedById.set(ruleId, rule);
+  }
+  const resolved = [...resolvedById.values()];
+  const unresolved = [...unresolvedIds];
 
   const universal = resolved
     .filter((rule) => UNIVERSAL_LAYERS.includes(rule.layer))
