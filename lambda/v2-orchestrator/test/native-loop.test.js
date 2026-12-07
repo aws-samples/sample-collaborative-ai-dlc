@@ -81,14 +81,24 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
         'native-turn-start',
       ]);
       expect(world.invokes.every(({ sessionId }) => sessionId === world.sessionId)).toBe(true);
-      // Prepare is handed ids and its callback, and nothing of the intent.
+      // Prepare is handed ids, the run and its callback, and nothing of the
+      // intent.
+      const runId = seen.whilePreparing.orchestratorRunId;
       expect(world.invokes[0].payload).toEqual({
         command: 'native-prepare-start',
         projectId: 'p1',
         intentId: world.executionId,
         executionId: world.executionId,
+        orchestratorRunId: runId,
         callbackId: 'cb-native-prepare-cb',
       });
+      // Every job names the run that the row holds: the runtime starts none
+      // whose run has gone.
+      expect(world.invokes.map(({ payload }) => payload.orchestratorRunId)).toEqual([
+        runId,
+        runId,
+        runId,
+      ]);
       expect(world.turns()).toEqual([
         { kind: 'start' },
         { kind: 'answer', reply: 'the small plan' },
@@ -930,6 +940,8 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
     it.each([
       ['its CLI was ended', failedTurn('cli_error', 'the CLI ended without an exit code')],
       ['its workspace is gone', failedTurn('native_storage_unavailable')],
+      // What the runtime answers a turn that arrives after the cancel.
+      ['its run is no longer the one on the row', failedTurn('retired')],
     ])(
       'writes no failure for a turn that reports after the cancel that %s',
       async (_name, late) => {

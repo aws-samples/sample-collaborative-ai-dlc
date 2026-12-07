@@ -451,7 +451,13 @@ const prepare = async (run) => {
     key: 'prepare',
     failure: 'native_prepare',
     timeout: PREPARE_CALLBACK_TIMEOUT,
-    payload: { command: 'native-prepare-start', projectId, intentId, executionId },
+    payload: {
+      command: 'native-prepare-start',
+      projectId,
+      intentId,
+      executionId,
+      orchestratorRunId: run.runId,
+    },
   });
   if (prepared === RETIRED) return retired(run);
   if (prepared.ok !== true) {
@@ -620,7 +626,14 @@ const runTurns = async (run) => {
       key: `turn-${turn}`,
       failure: 'native_turn',
       timeout: TURN_CALLBACK_TIMEOUT,
-      payload: { command: 'native-turn-start', projectId, intentId, executionId, turn: next },
+      payload: {
+        command: 'native-turn-start',
+        projectId,
+        intentId,
+        executionId,
+        orchestratorRunId: run.runId,
+        turn: next,
+      },
     });
     turn += 1;
     if (result === RETIRED) return retired(run);

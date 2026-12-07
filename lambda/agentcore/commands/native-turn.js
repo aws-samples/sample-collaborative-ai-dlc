@@ -6,7 +6,9 @@
 // invocation's grant, and not from the payload. The payload names the intent
 // and says what kind of turn this is: the first one, the answer of a member,
 // a continuation without a member, or a resume after a turn that failed. The
-// answer is the one thing a payload brings.
+// answer is the one thing a payload brings. Where the payload names the run of
+// the loop that dispatched it, the row has to name the same one: a turn of a
+// run that was cancelled meanwhile starts no CLI.
 //
 // A turn runs only in a workspace that prepare has finished: the row holds the
 // record of the checkouts and the record of the install. Without them the
@@ -15,7 +17,7 @@
 import path from 'node:path';
 import { Logger } from '@aws-lambda-powertools/logger';
 import { NATIVE_REPLY_CHARACTERS } from '../../shared/native-gate.js';
-import { isNativeExecution } from '../../shared/v2-process-keys.js';
+import { isNativeExecution, nativeRunRetired } from '../../shared/v2-process-keys.js';
 import { attachmentReferences } from '../attachments.js';
 import { runTurn, TURN_FAILED } from '../native-turn.js';
 import {
@@ -54,7 +56,10 @@ const requestedTurn = (turn) => {
   return { kind: 'answer', reply };
 };
 
-export const nativeTurn = async ({ projectId, intentId, executionId, turn }, deps) => {
+export const nativeTurn = async (
+  { projectId, intentId, executionId, turn, orchestratorRunId },
+  deps,
+) => {
   const {
     store,
     // `root`, and the two that follow from it, are for tests.
@@ -81,6 +86,8 @@ export const nativeTurn = async ({ projectId, intentId, executionId, turn }, dep
     return failure('execution_not_found');
   }
   if (!isNativeExecution(meta)) return failure('native_execution_required');
+  // Before the CLI: a turn of a run that was cancelled starts nothing.
+  if (nativeRunRetired(meta, orchestratorRunId)) return failure('retired');
   const requested = requestedTurn(turn);
   if (!requested) return failure('native_turn_invalid', 'the payload names no turn that can run');
   // Both records: prepare removes and clones until the first is written, and

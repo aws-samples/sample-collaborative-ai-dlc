@@ -5,7 +5,9 @@
 //
 // What it works from is the execution row, read under the invocation's grant,
 // and not the payload: the payload names the intent, the row says what belongs
-// to it. The row has to be a native execution of that space and intent.
+// to it. The row has to be a native execution of that space and intent. Where
+// the payload names the run of the loop that dispatched it, the row has to
+// name the same one: a run that was cancelled meanwhile prepares nothing.
 //
 // The first run clones. It then records the commit each repository starts on,
 // on the execution row (`nativeWorkspace`). That record is written once, and no
@@ -31,7 +33,7 @@ import path from 'node:path';
 import { Logger } from '@aws-lambda-powertools/logger';
 import { validateSandboxConfig } from '../../shared/sandbox-config.js';
 import { DEFAULT_SANDBOX_CONFIG } from '../../shared/sandbox-settings.js';
-import { isNativeExecution } from '../../shared/v2-process-keys.js';
+import { isNativeExecution, nativeRunRetired } from '../../shared/v2-process-keys.js';
 import { GIT_OBJECT_ID } from '../../shared/v2-process-store.js';
 import {
   ATTACHMENTS_DIR,
@@ -274,7 +276,10 @@ const methodologyInstalled = async ({
   }
 };
 
-export const nativePrepare = async ({ projectId, intentId, executionId }, deps) => {
+export const nativePrepare = async (
+  { projectId, intentId, executionId, orchestratorRunId },
+  deps,
+) => {
   const {
     store,
     checkoutRepos,
@@ -301,6 +306,8 @@ export const nativePrepare = async ({ projectId, intentId, executionId }, deps) 
     return failure('execution_not_found');
   }
   if (!isNativeExecution(meta)) return failure('native_execution_required');
+  // Before the workspace is touched: the run was cancelled meanwhile.
+  if (nativeRunRetired(meta, orchestratorRunId)) return failure('retired');
   if (!Array.isArray(meta.repos) || meta.repos.length === 0) {
     return failure('native_repository_required');
   }

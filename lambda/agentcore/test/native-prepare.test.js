@@ -231,6 +231,23 @@ describe('nativePrepare', () => {
       await untouched(deps);
     });
 
+    // Cancel takes the run id off the row before it stops the session. A
+    // prepare that was dispatched in that moment arrives afterwards.
+    it.each([
+      ['a row without a run, as Cancel leaves it', null],
+      ['a row that never had one', undefined],
+      ['a row of another run', 'run-8'],
+    ])('a run that is no longer the one on the row: %s', async (_name, orchestratorRunId) => {
+      const storageAvailable = vi.fn(async () => true);
+      const deps = depsFor(nativeMeta({ orchestratorRunId }), { storageAvailable });
+      expect(await nativePrepare({ ...ids, orchestratorRunId: 'run-7' }, deps)).toEqual({
+        ok: false,
+        reason: 'retired',
+      });
+      expect(storageAvailable).not.toHaveBeenCalled();
+      await untouched(deps);
+    });
+
     it('a native execution without a repository', async () => {
       const deps = depsFor(nativeMeta({ repos: [] }));
       expect(await nativePrepare(ids, deps)).toEqual({
@@ -262,7 +279,7 @@ describe('nativePrepare', () => {
   describe('the first run', () => {
     it('checks out inside the scope of the intent, from what the execution row says', async () => {
       mounted();
-      const meta = nativeMeta();
+      const meta = nativeMeta({ orchestratorRunId: 'run-1' });
       const seen = [];
       const deps = depsFor(meta);
       const { enterScope: _, ...withRealScope } = deps;
@@ -282,7 +299,8 @@ describe('nativePrepare', () => {
         });
         return fakeCheckoutRepos()(args);
       });
-      // A payload cannot choose a repository, a branch or a directory.
+      // A payload cannot choose a repository, a branch or a directory. The run
+      // it names is the one on the row.
       const result = await nativePrepare(
         {
           ...ids,
@@ -334,6 +352,16 @@ describe('nativePrepare', () => {
       expect(withRealScope.store.getExecution).toHaveBeenCalledWith('i1', {
         consistentRead: true,
       });
+    });
+
+    it('prepares for the run that the row names', async () => {
+      mounted();
+      const deps = depsFor(nativeMeta({ orchestratorRunId: 'run-7' }));
+      expect(await nativePrepare({ ...ids, orchestratorRunId: 'run-7' }, deps)).toMatchObject({
+        ok: true,
+        reused: false,
+      });
+      expect(deps.checkoutRepos).toHaveBeenCalledTimes(1);
     });
 
     // The engine's own checkout inside the real scope, with the processes it
