@@ -9,7 +9,7 @@ import {
   useState,
 } from 'react';
 import type { ReactNode } from 'react';
-import { useParams } from 'react-router';
+import { useNavigate, useParams } from 'react-router';
 import { discussionsService } from '@/services/discussions';
 import type {
   Discussion,
@@ -22,7 +22,7 @@ import type { AgentCli, Member } from '@/services/projects';
 import { realtimeService } from '@/services/realtime';
 import { useAuth } from '@/contexts/AuthContext';
 import { MentionToasts } from './MentionToasts';
-import type { MentionToast } from './MentionToasts';
+import type { MentionJumpOutcome, MentionToast } from './MentionToasts';
 
 // DiscussionProvider — mounted once in AppShell so both the sprint
 // pages (entry-point buttons) and the ActivityPanel-hosted thread share the
@@ -32,7 +32,8 @@ import type { MentionToast } from './MentionToasts';
 //   - the sprint's discussions list incl. per-caller unreadCounts, refreshed
 //     on discussion.message / discussion.updated fanout
 //   - project members (mention combobox + the caller's role for redaction)
-//   - mention toasts (online users, in-app only) with jump-to-thread
+//   - mention toasts (online users, in-app only) with jump-to-thread, which
+//     works from any page: it navigates to the thread's intent when needed
 
 export type { OpenDiscussionArgs } from '@/services/discussions';
 
@@ -79,6 +80,9 @@ interface DiscussionContextValue {
   /** Explicit CLI selected on the DRAFT compose page for Quorum assists. */
   assistAgentCli: AgentCli | null;
   setAssistAgentCli: (cli: AgentCli | null) => void;
+  /** The mentioned message a toast jump asked to highlight; one-shot. */
+  highlightMessageId: string | null;
+  clearHighlight: () => void;
 }
 
 const DiscussionContext = createContext<DiscussionContextValue | null>(null);
@@ -91,7 +95,24 @@ export function useDiscussions(): DiscussionContextValue | null {
   return useContext(DiscussionContext);
 }
 
-const TOAST_TTL_MS = 8000;
+// A thread belongs to one sprint or intent; sub-pages of an intent share it.
+const rootKeyOf = (scope: DiscussionScope | null): string => {
+  if (!scope) return '';
+  return scope.kind === 'sprint' ? `sprint:${scope.sprintId}` : `intent:${scope.intentId}`;
+};
+
+// Realtime payloads are untyped: keep a field only when it is a usable string.
+const textField = (value: unknown): string | undefined =>
+  typeof value === 'string' && value ? value : undefined;
+
+interface PendingJump {
+  token: number;
+  rootKey: string;
+  discussion: Discussion;
+  messageId: string;
+  resolve: (outcome: MentionJumpOutcome) => void;
+}
+
 // Trailing-debounce window for fanout-triggered list refreshes (see below).
 const RELOAD_DEBOUNCE_MS = 600;
 
@@ -122,6 +143,8 @@ export function DiscussionProvider({
     if (intentId && projectId) return { kind: 'intent', projectId, intentId };
     return null;
   }, [sprintId, intentId, projectId]);
+  const rootKey = rootKeyOf(scope);
+  const navigate = useNavigate();
   const { user } = useAuth();
   const { readOnly } = useSpacePermissions();
   const [open, setOpen] = useState(false);
@@ -133,6 +156,8 @@ export function DiscussionProvider({
   const [members, setMembers] = useState<Member[]>([]);
   const [toasts, setToasts] = useState<MentionToast[]>([]);
   const [assistAgentCli, setAssistAgentCli] = useState<AgentCli | null>(null);
+  const [highlightMessageId, setHighlightMessageId] = useState<string | null>(null);
+  const clearHighlight = useCallback(() => setHighlightMessageId(null), []);
   const activeScope = useRef(scope);
   const latestOpen = useRef(0);
   const latestList = useRef(0);
@@ -225,16 +250,20 @@ export function DiscussionProvider({
     const unsub = realtimeService.on('notification', (data) => {
       if (data.type !== 'discussion.mention') return;
       const id = `${data.messageId}-${Date.now()}`;
+      // Expiry is owned by the toast, so it can stop once a jump starts.
       setToasts((prev) => [
         ...prev.slice(-2),
         {
           id,
-          discussionId: data.discussionId,
+          discussionId: textField(data.discussionId) ?? '',
+          messageId: textField(data.messageId) ?? '',
           byName: data.byName || 'Someone',
           excerpt: data.excerpt || '',
+          scopeRootId: textField(data.sprintId) ?? '',
+          projectId: textField(data.projectId),
+          intentId: textField(data.intentId),
         },
       ]);
-      setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), TOAST_TTL_MS);
     });
     return unsub;
   }, []);
@@ -252,6 +281,7 @@ export function DiscussionProvider({
       setLoading(true);
       setError(null);
       setDiscussion(null);
+      setHighlightMessageId(null);
       setPendingTitle(title);
       onDiscussionOpen?.();
       try {
@@ -306,6 +336,7 @@ export function DiscussionProvider({
     setOpen(false);
     setDiscussion(null);
     setError(null);
+    setHighlightMessageId(null);
     // Pick up the read-cursor advance the thread made while open.
     reloadDiscussions();
   }, [reloadDiscussions]);
@@ -330,6 +361,106 @@ export function DiscussionProvider({
     [discussionFor],
   );
 
+  // A thread is only ever shown on the route of its own sprint or intent:
+  // leaving that route, or moving to another one, closes it. Reset while
+  // rendering (not in an effect) so the new route never paints the old thread.
+  const [threadRootKey, setThreadRootKey] = useState(rootKey);
+  if (threadRootKey !== rootKey) {
+    setThreadRootKey(rootKey);
+    setOpen(false);
+    setDiscussion(null);
+    setError(null);
+    setHighlightMessageId(null);
+  }
+
+  // ── Jump to thread from a mention toast ──
+  // Read after an await, where the callback's own closure is stale.
+  const rootKeyRef = useRef(rootKey);
+  rootKeyRef.current = rootKey;
+  const scopeRef = useRef(scope);
+  scopeRef.current = scope;
+  const jumpTokenRef = useRef(0);
+  const pendingJumpRef = useRef<PendingJump | null>(null);
+  const [jumpTick, setJumpTick] = useState(0);
+
+  const jumpToMention = useCallback(
+    async (toast: MentionToast): Promise<MentionJumpOutcome> => {
+      // The last click wins: an earlier jump still waiting is told it lost.
+      const token = ++jumpTokenRef.current;
+      pendingJumpRef.current?.resolve('superseded');
+      pendingJumpRef.current = null;
+
+      const located = !!toast.projectId && !!toast.intentId;
+      const current = scopeRef.current;
+      let target: DiscussionScope | null = null;
+      if (located) {
+        target = { kind: 'intent', projectId: toast.projectId!, intentId: toast.intentId! };
+      } else if (current && toast.scopeRootId) {
+        // No location (sprint thread, older backend): only openable from the
+        // page of the sprint or intent the thread belongs to.
+        const currentRootId = current.kind === 'sprint' ? current.sprintId : current.intentId;
+        if (currentRootId === toast.scopeRootId) target = current;
+      }
+      if (!target || !toast.discussionId) return 'failed';
+      const targetKey = rootKeyOf(target);
+
+      // Authorized lookup BEFORE any route change: a non-member, a missing
+      // intent or a deleted thread leaves the user where they are.
+      let found: Discussion | undefined;
+      try {
+        found = (await discussionsService.list(target)).find((d) => d.id === toast.discussionId);
+      } catch (err) {
+        console.error('Failed to open the mentioned thread:', err);
+        return 'failed';
+      }
+      if (!found) return 'failed';
+      if (token !== jumpTokenRef.current) return 'superseded';
+
+      if (rootKeyRef.current !== targetKey) {
+        if (target.kind !== 'intent' || !located) return 'failed';
+        navigate(
+          `/space/${encodeURIComponent(target.projectId)}/intent/${encodeURIComponent(target.intentId)}`,
+        );
+      }
+      const discussionToOpen = found;
+      return new Promise<MentionJumpOutcome>((resolve) => {
+        pendingJumpRef.current = {
+          token,
+          rootKey: targetKey,
+          discussion: discussionToOpen,
+          messageId: toast.messageId,
+          resolve,
+        };
+        setJumpTick((tick) => tick + 1);
+      });
+    },
+    [navigate],
+  );
+
+  // Completes a jump once the route belongs to the thread's sprint or intent,
+  // so its thread is never shown on another intent's route.
+  useEffect(() => {
+    const pending = pendingJumpRef.current;
+    if (!pending || pending.rootKey !== rootKey) return;
+    if (discussion && discussion.id !== pending.discussion.id) {
+      // Another thread is open: close it first so the panel starts the new
+      // one from a clean state; the next commit opens it.
+      setDiscussion(null);
+      return;
+    }
+    pendingJumpRef.current = null;
+    // An open still loading must not replace this thread when it answers.
+    latestOpen.current++;
+    setOpen(true);
+    setLoading(false);
+    setError(null);
+    setPendingTitle('');
+    setDiscussion(pending.discussion);
+    setHighlightMessageId(pending.messageId || null);
+    onDiscussionOpen?.();
+    pending.resolve('opened');
+  }, [rootKey, discussion, jumpTick, onDiscussionOpen]);
+
   const value = useMemo(
     () => ({
       scope,
@@ -350,6 +481,8 @@ export function DiscussionProvider({
       role,
       assistAgentCli,
       setAssistAgentCli,
+      highlightMessageId,
+      clearHighlight,
     }),
     [
       scope,
@@ -369,13 +502,15 @@ export function DiscussionProvider({
       members,
       role,
       assistAgentCli,
+      highlightMessageId,
+      clearHighlight,
     ],
   );
 
   return (
     <DiscussionContext.Provider value={value}>
       {children}
-      <MentionToasts toasts={toasts} onOpen={openDiscussionById} onDismiss={dismissToast} />
+      <MentionToasts toasts={toasts} onOpen={jumpToMention} onDismiss={dismissToast} />
     </DiscussionContext.Provider>
   );
 }

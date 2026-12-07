@@ -41,7 +41,9 @@ those conversations there or open them from their existing links.
 
 Threads open **non-modally** in the activity panel's Discuss tab on the right,
 so the rest of the app stays fully usable while a discussion is open. The back
-arrow in the thread header returns to the thread list.
+arrow in the thread header returns to the thread list. An open thread stays
+open while you move between the pages of its intent and closes when you leave
+that intent.
 
 ## Messages
 
@@ -55,9 +57,25 @@ arrow in the thread header returns to the thread list.
   data is enabled, an ask that waits too long to leave time for a response
   is marked failed as busy and can be retried.
 - `@` opens a mention picker over the space members. Mentioned users who are
-  **currently online** get an in-app notification with a jump-to-thread link.
-  Offline users see the unread badge on their next visit — there is no email
-  or push delivery yet.
+  **currently online** get an in-app notification with a **Jump to thread**
+  link. Offline users see the unread badge on their next visit — there is no
+  email or push delivery yet.
+- **Jump to thread** works from any page. It takes you to the intent the
+  thread belongs to (the Back button returns to where you were), opens the
+  thread in the activity panel and briefly outlines the message that mentioned
+  you. If you are already on that intent, including its compose, graph,
+  observability, audit and review pages, the thread opens in place. A mention
+  that is not among the newest 100 messages opens the thread at its usual
+  position without an outline.
+- The notification stays until the thread is shown. If the thread cannot be
+  opened — for example you no longer have access to the space, or the
+  thread is gone — you stay on the current page and the notification shows
+  **Could not open the thread**; click **Jump to thread** again to retry, or
+  dismiss it. A notification you do not act on disappears after 8 seconds,
+  and at most three are shown at once.
+- A mention in a read-only sprint (v1) thread can be opened from that
+  sprint's own page only; from any other page its notification reports that
+  the thread could not be opened.
 - Messages are persisted first, then delivered: even if your tab crashes right
   after sending, the message reaches everyone.
 - Quorum gives the conversation, its anchor, and the intent overview priority

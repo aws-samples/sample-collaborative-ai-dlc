@@ -513,6 +513,10 @@ const publishPostedMessage = async (scope, discussion, projectId, message) => {
     previewContent.length > MENTION_EXCERPT_LENGTH
       ? `${previewContent.slice(0, MENTION_EXCERPT_LENGTH)}…`
       : previewContent;
+  // Where the thread lives, so a recipient on any page can navigate to it.
+  // projectId is the one the membership check resolved, never the path
+  // value. Sprint threads have no intent route, so they carry the anchor only.
+  const mentionLocation = scope.kind === 'intent' ? { projectId, intentId: scope.rootId } : {};
   await Promise.all(
     mentions
       .filter((userId) => userId !== authorId)
@@ -525,6 +529,9 @@ const publishPostedMessage = async (scope, discussion, projectId, message) => {
           messageId,
           byName: authorName,
           excerpt,
+          entityType: getVal(discussion, 'entity_type'),
+          entityId: getVal(discussion, 'entity_id'),
+          ...mentionLocation,
         }),
       ),
   );
