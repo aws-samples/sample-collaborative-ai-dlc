@@ -4,6 +4,7 @@
 
 import { GetObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
 import {
+  BatchWriteCommand,
   DeleteCommand,
   GetCommand,
   PutCommand,
@@ -87,6 +88,23 @@ const installReleaseStoreFakes = ({ s3Mock, ddbMock, objects, rows }) => {
     }
     rows.delete(key);
     return {};
+  });
+  // Workflow version snapshots are published through BatchWrite; every request
+  // is applied, so nothing comes back unprocessed.
+  ddbMock.on(BatchWriteCommand).callsFake((input) => {
+    for (const requests of Object.values(input.RequestItems)) {
+      for (const request of requests) {
+        if (request.PutRequest) {
+          const { Item } = request.PutRequest;
+          rows.set(keyOf(Item.pk, Item.sk), structuredClone(Item));
+        }
+        if (request.DeleteRequest) {
+          const { Key } = request.DeleteRequest;
+          rows.delete(keyOf(Key.pk, Key.sk));
+        }
+      }
+    }
+    return { UnprocessedItems: {} };
   });
   ddbMock.on(TransactWriteCommand).callsFake((input) => {
     const reasons = input.TransactItems.map((entry) => {
