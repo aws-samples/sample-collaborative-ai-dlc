@@ -646,6 +646,22 @@ describe('EnvironmentsTab', () => {
     );
   });
 
+  it('saves whether the environment is shared with agents', async () => {
+    const user = userEvent.setup();
+    render(<EnvironmentsTab />);
+    await screen.findByLabelText('Name');
+
+    const share = screen.getByRole('switch', { name: 'Share with agents' });
+    expect(share).not.toBeChecked();
+    await user.click(share);
+    await user.click(screen.getByRole('button', { name: 'Save as new revision' }));
+
+    expect(update).toHaveBeenCalledWith(
+      'custom',
+      expect.objectContaining({ shareWithAgents: true }),
+    );
+  });
+
   it('shows a successful image build and lets an admin accept security findings', async () => {
     const user = userEvent.setup();
     const securityEnvironment = {

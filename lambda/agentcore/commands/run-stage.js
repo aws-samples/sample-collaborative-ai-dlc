@@ -4008,6 +4008,9 @@ const runStageAttempt = async (
         : { scope },
       // Conversation language (#784) from the dispatch; null renders nothing.
       conversationLanguage,
+      // The environment pinned on META at create; it describes itself to the
+      // agent only when its administrator shared it.
+      environment: intentMeta?.environment ?? null,
       stageBody,
       agentPersona,
       knowledge,

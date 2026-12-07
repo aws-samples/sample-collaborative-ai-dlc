@@ -119,6 +119,7 @@ export interface EnvironmentForm {
   environmentId: string;
   name: string;
   description: string;
+  shareWithAgents: boolean;
   baseEnvironmentId: string;
   compute: ComputeSelection;
   toolVersionIds: string[];
@@ -159,6 +160,7 @@ export const emptyEnvironmentForm = (): EnvironmentForm => ({
   environmentId: '',
   name: '',
   description: '',
+  shareWithAgents: false,
   baseEnvironmentId: 'standard',
   compute: DEFAULT_COMPUTE,
   toolVersionIds: [],
@@ -198,6 +200,7 @@ export const formFromRevision = (
     environmentId: environment.environmentId,
     name: environment.name,
     description: environment.description ?? '',
+    shareWithAgents: environment.shareWithAgents === true,
     baseEnvironmentId:
       environment.environmentId === 'standard'
         ? ''
