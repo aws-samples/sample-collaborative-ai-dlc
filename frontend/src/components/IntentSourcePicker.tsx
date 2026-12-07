@@ -31,6 +31,7 @@ interface Props {
   // binding is tracked alongside because resourceIds aren't unique across
   // bindings (PROJ-1 vs OTHER-1).
   selected: { bindingId: string; resourceId: string } | null;
+  disabled?: boolean;
   onSelect: (issue: TrackerIssue, binding: TrackerBinding) => void;
 }
 
@@ -81,7 +82,7 @@ const formatError = (err: unknown): string => {
 // Embeddable tracker-issue picker for seeding a v2 intent. Mirrors
 // TrackerIssueListPanel's binding-tabs + search + infinite-scroll pattern but
 // returns the chosen issue via onSelect instead of starting a sprint.
-export function IntentSourcePicker({ project, selected, onSelect }: Props) {
+export function IntentSourcePicker({ project, selected, disabled = false, onSelect }: Props) {
   const trackers = project.trackers;
   const [bindingId, setBindingId] = useState(trackers[0]?.id ?? '');
   const binding = useMemo(
@@ -419,7 +420,7 @@ export function IntentSourcePicker({ project, selected, onSelect }: Props) {
         </div>
       )}
 
-      <div className="max-h-64 min-h-0 flex-1 space-y-1.5 overflow-y-auto pr-0.5 lg:max-h-none lg:basis-0">
+      <div className="min-h-0 flex-auto space-y-1.5 overflow-y-auto pr-0.5">
         {error ? (
           <div className="flex items-start gap-2 text-xs text-destructive bg-destructive/5 border border-destructive/20 rounded-md p-2.5">
             <AlertCircle className="h-3.5 w-3.5 mt-0.5 shrink-0" />
@@ -462,16 +463,17 @@ export function IntentSourcePicker({ project, selected, onSelect }: Props) {
                 >
                   <button
                     type="button"
+                    disabled={disabled}
                     onClick={() => onSelect(issue, binding)}
                     aria-pressed={isSelected}
-                    className="flex-1 min-w-0 text-left p-2.5 rounded-md hover:bg-accent/40"
+                    className="flex-1 min-w-0 text-left p-2.5 rounded-md enabled:hover:bg-accent/40 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <div className="flex items-center gap-2 flex-wrap">
                       {issue.entityIconUrl && (
                         <img src={issue.entityIconUrl} alt="" className="h-3.5 w-3.5 shrink-0" />
                       )}
                       {issue.entityType && (
-                        <Badge variant="secondary" className="text-[9px] h-4 px-1.5">
+                        <Badge variant="secondary" size="sm">
                           {issue.entityType}
                         </Badge>
                       )}

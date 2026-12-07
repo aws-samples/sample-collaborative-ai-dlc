@@ -79,7 +79,11 @@ import {
   laneSessionIdFor,
 } from '../shared/runtime-session-ids.js';
 import { createSessionCleanupStore } from '../shared/session-cleanup-store.js';
-import { createProcessStore, isTransactionConflict } from '../shared/v2-process-store.js';
+import {
+  createProcessStore,
+  isTransactionConflict,
+  DRAFT_CONFIGURATION_FIELDS,
+} from '../shared/v2-process-store.js';
 import {
   CONSTRUCTION_AUTONOMY_MODES,
   isHumanTaskAnswerStatus,
@@ -1604,6 +1608,10 @@ const mapIntent = (meta) => ({
   title: meta.title ?? null,
   prompt: meta.prompt ?? null,
   draftRevision: meta.draftRevision ?? 0,
+  // startedBy is the creator until Start replaces it with the run's starter.
+  ...(meta.status === 'DRAFT' ? { draftCreatorId: meta.startedBy ?? null } : {}),
+  ...(meta.configurationPending ? { configurationPending: true } : {}),
+  ...(meta.configurationPending && meta.draftSetup ? { draftSetup: meta.draftSetup } : {}),
   status: meta.status,
   // Only a native intent carries `engine` and `primaryRepo`. OMITTED, not
   // nulled, for a platform intent, so its DTO stays byte-identical.
@@ -3845,6 +3853,12 @@ const handleStartIntent = async ({ event, body, projectId, intentId, sub, g, res
   if (!meta || meta.projectId !== projectId) {
     return response(404, { error: 'Intent not found' });
   }
+  if (meta.configurationPending) {
+    return response(409, {
+      error: 'Configure the intent before starting it',
+      code: 'intent_configuration_required',
+    });
+  }
   const validationDenied = validationIntentDenied(event, meta, response);
   if (validationDenied) return validationDenied;
   // A native intent has no run loop yet, and the launch below would hand it to
@@ -4019,6 +4033,7 @@ const handleStartIntent = async ({ event, body, projectId, intentId, sub, g, res
           projectId,
           status: 'CREATED',
           fromStatus: priorStatus,
+          ...(priorStatus === 'DRAFT' ? { ifDraftRevision: meta.draftRevision ?? 0 } : {}),
           ifAttachmentRevision: Number(meta.attachmentRevision ?? 0),
           ifNoPendingGrantRetirements: true,
           repairRelaunch: null,
@@ -4075,6 +4090,9 @@ const handleStartIntent = async ({ event, body, projectId, intentId, sub, g, res
       status: priorStatus,
       fromStatus: 'CREATED',
       startedAt: meta.startedAt,
+      startedBy: meta.startedBy ?? null,
+      starterName: meta.starterName ?? null,
+      starterEmail: meta.starterEmail ?? null,
       ...(priorStatus === 'DRAFT'
         ? {
             agentCli: meta.agentCli ?? null,
@@ -4615,6 +4633,12 @@ const handleComposeIntent = async ({ event, body, projectId, intentId, sub, resp
   if (!meta || meta.projectId !== projectId) {
     return response(404, { error: 'Intent not found' });
   }
+  if (meta.configurationPending) {
+    return response(409, {
+      error: 'Choose the AI-DLC configuration before composing',
+      code: 'intent_configuration_required',
+    });
+  }
   // A native intent has no stage plan, and a proposal could not be applied to
   // it: `scope` and `composedGrid` are refused on a native draft. Refused here,
   // whatever the flag says, so that no mode of this route reaches the composer
@@ -4974,12 +4998,25 @@ const handleListComposes = async ({ projectId, intentId, response }) => {
 // Everything is re-validated exactly like create; a non-DRAFT intent is
 // immutable through this route (its plan is pinned by the running/finished
 // execution).
-const handleUpdateIntent = async ({ event, body, projectId, intentId, response }) => {
+const handleUpdateIntent = async ({ event, body, projectId, intentId, response, sub, g, role }) => {
   let meta = await store.getExecution(intentId);
   if (!meta || meta.projectId !== projectId) {
     return response(404, { error: 'Intent not found' });
   }
   const data = body ? JSON.parse(body) : {};
+  if (data.configuration !== undefined) {
+    return handleConfigureIntent({ event, data, projectId, intentId, response, sub, g, role });
+  }
+  if (meta.configurationPending) {
+    const unexpected = Object.keys(data).filter(
+      (key) => !['title', 'prompt', 'source', 'ifDraftRevision'].includes(key),
+    );
+    if (unexpected.length)
+      return response(400, {
+        error: 'Configure the intent before editing execution settings',
+        fields: unexpected,
+      });
+  }
   // The engine is fixed when the intent is created. Refused by name rather
   // than ignored, so a caller never believes it switched engines.
   if (data.engine !== undefined) {
@@ -5072,6 +5109,11 @@ const handleUpdateIntent = async ({ event, body, projectId, intentId, response }
       return response(400, { error: 'prompt must be a string or null' });
     }
     patch.prompt = data.prompt === null ? null : data.prompt.trim() || null;
+  }
+  if (data.source !== undefined) {
+    patch.source = await readDraftSource(g, projectId, data.source);
+    if (!patch.source)
+      return response(400, { error: 'Choose an issue from a tracker connected to this space' });
   }
   if (data.composedGrid !== undefined) {
     const { value, error: gridError } = normalizeComposedGrid(data.composedGrid);
@@ -7631,11 +7673,218 @@ const resolveNativeRepositories = (requestedPrimary, spaceRepos) => {
   };
 };
 
+const readDraftSource = async (g, projectId, raw) => {
+  if (!raw) return null;
+  const bindings = await g
+    .V()
+    .has('Project', 'id', projectId)
+    .flatMap(projectTrackersFoldStep())
+    .next();
+  return normalizeSource(raw, (bindings.value ?? []).map(mapBinding));
+};
+
+const handleCreateBusinessDraft = async ({ data, projectId, sub, g, response }) => {
+  if (
+    (data.title != null && typeof data.title !== 'string') ||
+    (data.prompt != null && typeof data.prompt !== 'string') ||
+    (!data.title?.trim() && !data.prompt?.trim())
+  )
+    return response(400, { error: 'A title or prompt is required' });
+  const unexpected = Object.keys(data).filter(
+    (key) => !['draftOnly', 'title', 'prompt', 'source', 'draftSetup'].includes(key),
+  );
+  if (unexpected.length)
+    return response(400, { error: 'Configure the draft after creating it', fields: unexpected });
+  if (data.draftSetup != null) {
+    const setup = data.draftSetup;
+    if (
+      typeof setup !== 'object' ||
+      Array.isArray(setup) ||
+      Object.keys(setup).some(
+        (key) => !['requestedReleaseId', 'testReleaseMode', 'fromIntentId'].includes(key),
+      ) ||
+      ['requestedReleaseId', 'fromIntentId'].some(
+        (key) =>
+          setup[key] !== undefined &&
+          (typeof setup[key] !== 'string' || !setup[key].trim() || setup[key].length > 512),
+      ) ||
+      (setup.testReleaseMode !== undefined && typeof setup.testReleaseMode !== 'boolean')
+    )
+      return response(400, { error: 'draftSetup contains invalid setup choices' });
+  }
+  const project = await g.V().has('Project', 'id', projectId).valueMap(true).next();
+  if (project.done || getVal(project.value, 'kind') !== 'v2')
+    return response(400, { error: 'Project is not a v2 project' });
+  const id = randomUUID();
+  const meta = await store.createExecution({
+    executionId: id,
+    intentId: id,
+    projectId,
+    status: 'DRAFT',
+    configurationPending: true,
+    title: data.title?.trim() || null,
+    prompt: data.prompt?.trim() || null,
+    source: await readDraftSource(g, projectId, data.source),
+    // Navigation choices only: configuration still validates and pins the release.
+    ...(data.draftSetup ? { draftSetup: data.draftSetup } : {}),
+    startedBy: sub,
+  });
+  return response(201, mapIntent(meta));
+};
+
+const handleConfigureIntent = async ({
+  event,
+  data,
+  projectId,
+  intentId,
+  response,
+  sub,
+  g,
+  role,
+}) => {
+  const meta = await store.getExecution(intentId, { consistentRead: true });
+  if (!meta || meta.projectId !== projectId) return response(404, { error: 'Intent not found' });
+  if (meta.status !== 'DRAFT')
+    return response(409, {
+      error: 'Configuration is locked after starting',
+      code: 'settings_locked',
+    });
+  if (!Number.isSafeInteger(data.ifDraftRevision) || data.ifDraftRevision < 0)
+    return response(428, {
+      error: 'Read the draft before configuring it',
+      code: 'edit_precondition_required',
+    });
+  if ((meta.draftRevision ?? 0) !== data.ifDraftRevision)
+    return response(409, { error: 'Draft changed. Reload and retry.', code: 'edit_conflict' });
+  const configuration = data.configuration;
+  if (!configuration || typeof configuration !== 'object' || Array.isArray(configuration))
+    return response(400, { error: 'configuration must be an object' });
+  const save = async (patch) =>
+    store.updateExecution({
+      executionId: intentId,
+      fromStatus: 'DRAFT',
+      ifDraftRevision: data.ifDraftRevision,
+      draftConfiguration: patch,
+    });
+  try {
+    if (configuration.kind === 'git') {
+      if (meta.configurationPending)
+        return response(409, { error: 'Choose the AI-DLC configuration first' });
+      const branches = validateBaseBranches(configuration.baseBranches, meta.repos);
+      if (branches.error) return response(400, { error: branches.error });
+      if (isNativeExecution(meta) && configuration.sparseCheckout != null)
+        return response(400, { error: 'Native intents do not support folder restrictions' });
+      const folders = validateSparseCheckout(configuration.sparseCheckout, meta.repos);
+      if (folders.error) return response(400, { error: folders.error });
+      return response(
+        200,
+        mapIntent(
+          await save({
+            baseBranches: branches.value,
+            sparseCheckout: folders.value,
+          }),
+        ),
+      );
+    }
+    if (configuration.kind !== 'aidlc')
+      return response(400, { error: 'Unknown configuration kind' });
+    const changingVersion = !meta.configurationPending;
+    if (configuration.initial === true && changingVersion)
+      return response(409, {
+        error: 'This draft was already configured. Reload before changing its version.',
+        code: 'edit_conflict',
+      });
+    if (changingVersion && (isNativeExecution(meta) || configuration.engine === 'native'))
+      return response(409, {
+        error: 'The execution engine is already selected',
+        code: 'settings_locked',
+      });
+    const input = {
+      title: meta.title,
+      prompt: meta.prompt,
+      ...(changingVersion
+        ? {
+            scope: meta.scope,
+            composedGrid: meta.composedGrid,
+            policyScope: meta.policyScope,
+            skipStageIds: meta.skipStageIds,
+            aidlcSettings: meta.aidlcSettings,
+          }
+        : {}),
+      ...(configuration.engine === 'native'
+        ? { engine: 'native', primaryRepo: configuration.primaryRepo }
+        : {
+            methodologyReleaseId: configuration.methodologyReleaseId,
+            methodologyReleaseTest:
+              configuration.methodologyReleaseTest ?? meta.methodologyReleaseTest,
+            constructionGateAutonomy:
+              configuration.constructionGateAutonomy !== undefined
+                ? configuration.constructionGateAutonomy
+                : meta.constructionGateAutonomy,
+          }),
+      branch: meta.branch ?? undefined,
+      baseBranch: meta.baseBranch ?? undefined,
+      baseBranches: meta.baseBranches ?? undefined,
+      ...(!isNativeExecution(meta) && configuration.engine !== 'native'
+        ? { sparseCheckout: meta.sparseCheckout ?? undefined }
+        : {}),
+    };
+    return await handleCreateIntent({
+      event,
+      body: JSON.stringify(input),
+      projectId,
+      sub,
+      g,
+      role,
+      intentIdOverride: intentId,
+      draftSnapshot: changingVersion ? meta : undefined,
+      response: (status, result) => response(status === 201 ? 200 : status, result),
+      save: async (prepared) => {
+        // Editing a version must not recapture the space's runtime, repositories,
+        // Git choices or language. Only methodology and its validated plan change.
+        const fields = changingVersion
+          ? new Set([
+              'workflowVersion',
+              'aidlcRepoRef',
+              'methodologyPins',
+              'methodologyRelease',
+              'methodologyReleaseTest',
+              'policyScope',
+              'aidlcSettings',
+              'planWarnings',
+              'constructionGateAutonomy',
+              'constructionGateAutonomyGrant',
+            ])
+          : DRAFT_CONFIGURATION_FIELDS;
+        const patch = Object.fromEntries(
+          Object.entries(prepared).filter(([field]) => fields.has(field)),
+        );
+        if (changingVersion)
+          patch.methodologyReleaseTest = prepared.methodologyReleaseTest === true;
+        patch.configurationPending = false;
+        return save(patch);
+      },
+    });
+  } catch (error) {
+    if (error?.name === 'ConditionalCheckFailedException')
+      return response(409, { error: 'Draft changed. Reload and retry.', code: 'edit_conflict' });
+    throw error;
+  }
+};
+
 // Create a native DRAFT (`engine: "native"`, shared/native-execution.js). It
 // has no workflow, scope, release or stage plan: AI-DLC itself decides what
 // runs. Everything else a platform draft snapshots from the space is
 // snapshotted here too, so later space edits do not retarget the intent.
-const handleCreateNativeIntent = async ({ data, projectId, sub, g, response }) => {
+const handleCreateNativeIntent = async ({
+  data,
+  projectId,
+  sub,
+  g,
+  response,
+  intentIdOverride,
+  save = store.createExecution,
+}) => {
   // The flag is checked before the request is looked at any further, so a
   // deployment with native execution off answers every native create the same
   // way and writes nothing.
@@ -7672,7 +7921,7 @@ const handleCreateNativeIntent = async ({ data, projectId, sub, g, response }) =
   const branchError = newIntentBranchError(data);
   if (branchError) return response(400, branchError);
   const source = normalizeSource(data.source, cfg.trackers);
-  const newIntentId = randomUUID();
+  const newIntentId = intentIdOverride ?? randomUUID();
   const branch = await resolveNewIntentBranch({ data, projectId, intentId: newIntentId });
   const resolvedEnvironment = await resolveNewIntentEnvironment(cfg);
   if (resolvedEnvironment.error) return response(409, resolvedEnvironment.error);
@@ -7680,7 +7929,7 @@ const handleCreateNativeIntent = async ({ data, projectId, sub, g, response }) =
   // it is refused here on the same terms.
   const resolvedPrStrategy = await resolveNewIntentPrStrategy(cfg);
   if (resolvedPrStrategy.error) return response(409, resolvedPrStrategy.error);
-  const meta = await store.createExecution({
+  const meta = await save({
     executionId: newIntentId,
     projectId,
     intentId: newIntentId,
@@ -7717,15 +7966,29 @@ const handleCreateNativeIntent = async ({ data, projectId, sub, g, response }) =
   return response(201, mapIntent(meta));
 };
 
-const handleCreateIntent = async ({ event, body, projectId, sub, g, response, role }) => {
+const handleCreateIntent = async ({
+  event,
+  body,
+  projectId,
+  sub,
+  g,
+  response,
+  role,
+  intentIdOverride,
+  draftSnapshot,
+  save = store.createExecution,
+}) => {
   // Create a DRAFT intent (no Neptune anchor yet — init-ws makes it at Start).
   const data = body ? JSON.parse(body) : {};
+  if (data.draftOnly === true) {
+    return handleCreateBusinessDraft({ data, projectId, sub, g, response });
+  }
   // A request without `engine` is a platform intent and runs the code below
   // exactly as before native execution existed.
   const engine = normalizeEngine(data.engine);
   if (engine.error) return response(400, engine.error);
   if (engine.value === NATIVE_ENGINE) {
-    return handleCreateNativeIntent({ data, projectId, sub, g, response });
+    return handleCreateNativeIntent({ data, projectId, sub, g, response, intentIdOverride, save });
   }
   const releaseTest = validateAdminReleaseTest(event, data);
   if (releaseTest.error) return response(releaseTest.error.status, releaseTest.error.body);
@@ -7733,11 +7996,11 @@ const handleCreateIntent = async ({ event, body, projectId, sub, g, response, ro
   if (!data.title && !data.prompt) {
     return response(400, { error: 'title or prompt is required' });
   }
-  const cfg = await fetchProjectConfig(g, projectId);
+  const cfg = draftSnapshot ?? (await fetchProjectConfig(g, projectId));
   if (!cfg) {
     return response(400, { error: 'Project is not a v2 project' });
   }
-  const newIntentId = randomUUID();
+  const newIntentId = intentIdOverride ?? randomUUID();
   // Pin the workflow version now (reproducibility) — project pin wins, else
   // resolve the workflow's current latest version.
   const workflowId = cfg.workflowId;
@@ -7816,7 +8079,7 @@ const handleCreateIntent = async ({ event, body, projectId, sub, g, response, ro
   // has, so it is stored as no grant and accepted on any release.
   const requestedAutonomyMode =
     data.constructionGateAutonomy === 'autonomous' ? 'autonomous' : null;
-  if (requestedAutonomyMode && role !== 'owner') throw stageForbidden();
+  if (requestedAutonomyMode && role !== 'owner' && !draftSnapshot) throw stageForbidden();
   // A null id follows the stable channel; if pinning is off, the legacy path
   // remains unchanged and no registry lookup occurs.
   const releaseSelection = await resolveIntentRelease({
@@ -7883,10 +8146,9 @@ const handleCreateIntent = async ({ event, body, projectId, sub, g, response, ro
   // (CONDITIONAL-only, in-scope, never initialization). The effective mode
   // is snapshotted onto META either way — it also gates the run's
   // gate-time "skip to stage X" options.
-  const stageSkipping = effectiveStageSkipping(
-    await fetchPlatformStageSkipping(),
-    cfg.stageSkipping,
-  );
+  const stageSkipping =
+    draftSnapshot?.stageSkipping ??
+    effectiveStageSkipping(await fetchPlatformStageSkipping(), cfg.stageSkipping);
   const rawSkipStageIds = normalizeSkipStageIds(data.skipStageIds);
   if (rawSkipStageIds && stageSkipping !== 'enabled') {
     return response(400, {
@@ -7901,16 +8163,20 @@ const handleCreateIntent = async ({ event, body, projectId, sub, g, response, ro
     // Capture the current user forks before release mode replaces the
     // mutable SYSTEM library with the immutable closure. SYSTEM coordinates
     // are intentionally discarded; only user-tenant versions can overlay it.
-    const currentPlan = await loadExecutionPlan({
-      ddb,
-      tableName: BLOCKS_TABLE(),
-      workflowId,
-      workflowVersion,
-      scope,
-      ...(skipStageIds ? { skipStageIds } : {}),
-      ...(composedGrid ? { composedGrid } : {}),
-    });
-    const methodologyPins = await snapshotUserMethodologyPins(currentPlan.methodologyPins);
+    const currentPlan = draftSnapshot
+      ? { methodologyPins: draftSnapshot.methodologyPins }
+      : await loadExecutionPlan({
+          ddb,
+          tableName: BLOCKS_TABLE(),
+          workflowId,
+          workflowVersion,
+          scope,
+          ...(skipStageIds ? { skipStageIds } : {}),
+          ...(composedGrid ? { composedGrid } : {}),
+        });
+    const methodologyPins = draftSnapshot
+      ? userMethodologyPins(currentPlan.methodologyPins)
+      : await snapshotUserMethodologyPins(currentPlan.methodologyPins);
     if (methodologyPins) {
       selectedReleaseOptions = { ...selectedReleaseOptions, methodologyPins };
     }
@@ -8313,12 +8579,29 @@ const handleCreateIntent = async ({ event, body, projectId, sub, g, response, ro
   // only the back-link. Validated against the project's actual bindings.
   const source = normalizeSource(data.source, cfg.trackers);
   const branch = await resolveNewIntentBranch({ data, projectId, intentId: newIntentId });
-  const resolvedEnvironment = await resolveNewIntentEnvironment(cfg);
+  const resolvedEnvironment = draftSnapshot
+    ? { environment: draftSnapshot.environment }
+    : await resolveNewIntentEnvironment(cfg);
   if (resolvedEnvironment.error) return response(409, resolvedEnvironment.error);
   const { environment } = resolvedEnvironment;
-  const resolvedPrStrategy = await resolveNewIntentPrStrategy(cfg);
+  const resolvedPrStrategy = draftSnapshot
+    ? { prStrategy: draftSnapshot.prStrategy }
+    : await resolveNewIntentPrStrategy(cfg);
   if (resolvedPrStrategy.error) return response(409, resolvedPrStrategy.error);
   const { prStrategy } = resolvedPrStrategy;
+  const sameRelease =
+    draftSnapshot &&
+    draftSnapshot.aidlcRepoRef === aidlcRepoRef &&
+    draftSnapshot.methodologyRelease?.releaseId === methodologyRelease?.releaseId &&
+    draftSnapshot.methodologyRelease?.closureDigest === methodologyRelease?.closureDigest &&
+    Boolean(draftSnapshot.methodologyReleaseTest) === methodologyReleaseTest;
+  const retainedAutonomyGrant =
+    sameRelease &&
+    draftSnapshot.constructionGateAutonomy === requestedAutonomyMode &&
+    draftSnapshot.constructionGateAutonomyGrant;
+  // A grant applies to the selected methodology. Changing that methodology
+  // needs a fresh owner decision, even when the prior draft was autonomous.
+  if (requestedAutonomyMode && role !== 'owner' && !retainedAutonomyGrant) throw stageForbidden();
   // Refuse the grant the resolved methodology cannot honour, before the
   // execution exists. An unpinned intent, or a release whose closure ships no
   // construction protocol, has no authored autonomy to reproduce — accepting
@@ -8334,7 +8617,7 @@ const handleCreateIntent = async ({ event, body, projectId, sub, g, response, ro
       code: 'construction_autonomy_unavailable',
     });
   }
-  const meta = await store.createExecution({
+  const meta = await save({
     executionId: newIntentId,
     projectId,
     intentId: newIntentId,
@@ -8372,12 +8655,14 @@ const handleCreateIntent = async ({ event, body, projectId, sub, g, response, ro
     ),
     constructionGateAutonomy: requestedAutonomyMode,
     constructionGateAutonomyGrant: requestedAutonomyMode
-      ? {
-          source: 'create',
-          grantedAt: new Date().toISOString(),
-          grantedBy: sub,
-          grantedByName: getResponder(event).displayName || null,
-        }
+      ? retainedAutonomyGrant
+        ? retainedAutonomyGrant
+        : {
+            source: draftSnapshot ? 'configure' : 'create',
+            grantedAt: new Date().toISOString(),
+            grantedBy: sub,
+            grantedByName: getResponder(event).displayName || null,
+          }
       : null,
     stageSkipping,
     skipStageIds,
@@ -8387,10 +8672,22 @@ const handleCreateIntent = async ({ event, body, projectId, sub, g, response, ro
     source,
     planWarnings,
   });
-  if (aidlcSettings) {
+  if (draftSnapshot && !sameRelease) {
+    const previous = draftSnapshot.methodologyRelease?.releaseId ?? draftSnapshot.aidlcRepoRef;
+    const next = methodologyRelease?.releaseId ?? aidlcRepoRef;
+    await store
+      .appendEvent({
+        executionId: newIntentId,
+        type: 'v2.intent.settings.changed',
+        actor: getResponder(event).displayName || sub,
+        summary: `AI-DLC version changed from ${previous} to ${next}`,
+      })
+      .catch((err) => logger.error('AI-DLC version event append failed', err));
+  }
+  if (aidlcSettings || draftSnapshot?.aidlcSettings) {
     const creator = getResponder(event);
     for (const summary of describeAidlcSettingsChange({
-      previous: null,
+      previous: draftSnapshot?.aidlcSettings ?? null,
       next: aidlcSettings,
       authored: planCheck.plan?.aidlcSettingsAuthored ?? {},
       scope,
@@ -8705,7 +9002,16 @@ export const handler = async (event, context) => {
     }
 
     if (intentId && httpMethod === 'PATCH') {
-      return await handleUpdateIntent({ event, body, projectId, intentId, response });
+      return await handleUpdateIntent({
+        event,
+        body,
+        projectId,
+        intentId,
+        response,
+        sub,
+        g,
+        role: auth.role,
+      });
     }
 
     if (intentId && httpMethod === 'DELETE' && path?.endsWith(`/intents/${intentId}`)) {

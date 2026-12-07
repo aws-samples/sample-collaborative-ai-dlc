@@ -98,10 +98,13 @@ const RELOAD_DEBOUNCE_MS = 600;
 export function DiscussionProvider({
   children,
   onDiscussionOpen,
+  onOpenChange,
 }: {
   children: ReactNode;
   /** Called whenever a thread opens — the shell uses it to show the activity panel. */
   onDiscussionOpen?: () => void;
+  /** Keeps discussion-only layouts hidden when the thread closes or its scope changes. */
+  onOpenChange?: (open: boolean) => void;
 }) {
   const {
     sprintId = '',
@@ -133,6 +136,10 @@ export function DiscussionProvider({
   const activeScope = useRef(scope);
   const latestOpen = useRef(0);
   const latestList = useRef(0);
+
+  useEffect(() => {
+    onOpenChange?.(open);
+  }, [open, onOpenChange]);
 
   useEffect(() => {
     setAssistAgentCli(null);

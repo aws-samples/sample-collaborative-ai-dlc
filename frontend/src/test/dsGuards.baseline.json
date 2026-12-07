@@ -7,8 +7,7 @@
     "components/intent/UnitLaneBoard.tsx": 1,
     "components/intent/WorkProductsSection.tsx": 1,
     "components/settings/AuthenticationImpactReview.tsx": 1,
-    "components/settings/agent-auth/bedrock-iam/BedrockIamWizard.tsx": 3,
-    "pages/NewIntentPage.tsx": 1
+    "components/settings/agent-auth/bedrock-iam/BedrockIamWizard.tsx": 3
   },
   "window-confirm": {
     "components/intent/StageReviewPanel.tsx": 3,
@@ -17,8 +16,6 @@
   },
   "font-size-below-11px": {
     "components/CodeFileViewer.tsx": 1,
-    "components/CreateProjectModal.tsx": 2,
-    "components/IntentSourcePicker.tsx": 1,
     "components/PrCheckoutCommand.tsx": 2,
     "components/QuestionEditor.tsx": 1,
     "components/TrackerIssueListPanel.tsx": 2,
@@ -35,7 +32,6 @@
     "components/blocks/StageEditor.tsx": 1,
     "components/discussion/DiscussButton.tsx": 1,
     "components/discussion/DiscussionInput.tsx": 3,
-    "components/discussion/DiscussionPanel.tsx": 3,
     "components/discussion/DiscussionThread.tsx": 4,
     "components/discussion/DiscussionsTab.tsx": 6,
     "components/discussion/MessageBubble.tsx": 6,
@@ -108,7 +104,6 @@
     "pages/MyWork.tsx": 4,
     "pages/InceptionPage.tsx": 10,
     "pages/IntentAuditPage.tsx": 8,
-    "pages/IntentComposePage.tsx": 1,
     "pages/IntentGraphPage.tsx": 2,
     "pages/IntentObservabilityPage.tsx": 4,
     "pages/ObservabilityDashboard.tsx": 1,

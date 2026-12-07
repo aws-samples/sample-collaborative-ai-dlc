@@ -161,6 +161,8 @@ const makeUnreleased = async (directory) => {
   git(fixtures, 'init', '--quiet', '--bare', path.join(directory, 'empty.git'));
 };
 
+// Building the real Git histories can exceed the default 10s hook timeout when
+// the full suite is running. Give setup the same budget as the install tests.
 beforeAll(async () => {
   fixtures = await realpath(await mkdtemp(path.join(tmpdir(), 'native-install-fixtures-')));
   await makeMethod(path.join(fixtures, 'public', 'acme', 'method.git'));
@@ -200,7 +202,7 @@ beforeAll(async () => {
     path.join(fixtures, 'private'),
     `x-access-token:${fakeToken}`,
   );
-});
+}, 60_000);
 afterAll(async () => {
   await publicServer?.close();
   await privateServer?.close();

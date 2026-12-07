@@ -149,6 +149,31 @@ it.each([
   await expect(loadActor()).rejects.toMatchObject({ statusCode: 404 });
 });
 
+it.each([undefined, 'true'])(
+  'returns an empty preview for an unconfigured draft without loading a workflow (actorAccess: %s)',
+  async (actorAccess) => {
+    const meta = { projectId: 'space', status: 'DRAFT', configurationPending: true };
+    ddb.send.mockImplementation(async ({ input }) => {
+      if (input.TableName === 'executions') return { Item: meta };
+      if (input.TableName === 'blocks') throw new Error('No workflow selected yet');
+      return { Item: { enabled: true } };
+    });
+    const request = {
+      ...event,
+      queryStringParameters: { intentId: 'intent', actorAccess },
+    };
+    expect(await load(request)).toMatchObject({
+      previewOnly: true,
+      enforceStageRoles: true,
+      stages: [],
+    });
+    expect(store.listMembers).not.toHaveBeenCalled();
+    expect(loadPlan).not.toHaveBeenCalled();
+    meta.projectId = 'another-space';
+    await expect(load(request)).rejects.toMatchObject({ statusCode: 404 });
+  },
+);
+
 describe('release-pinned intents', () => {
   const upstreamWorkflow = {
     id: 'aidlc-v2',

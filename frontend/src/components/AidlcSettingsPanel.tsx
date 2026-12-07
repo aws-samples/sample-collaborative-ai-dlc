@@ -59,13 +59,7 @@ export function AidlcSettingsPanel({
 
   return (
     <div className="space-y-2" data-testid="aidlc-settings">
-      <Label className="text-sm font-medium">AI-DLC settings</Label>
-      <p className="text-xs text-muted-foreground">
-        Chosen for this intent by anyone on the project, saved with the rest of the selection, and
-        locked when the run starts. A setting the selected scope does not offer follows that
-        scope&rsquo;s defaults instead. The intent timeline records which member&rsquo;s save stored
-        a change.
-      </p>
+      <p className="text-xs text-muted-foreground">Customize how AI-DLC runs this intent.</p>
       <div className="grid gap-3 lg:grid-cols-2">
         {rows.map((definition) => {
           const authoredValue = authored![definition.key];
