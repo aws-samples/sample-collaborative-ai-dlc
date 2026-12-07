@@ -8,11 +8,11 @@
 //     intents lambda reads to compute cost (see shared/model-pricing.js).
 //
 // Caching is per Lambda container, like the intents lambda's price resolver. A
-// lookup that fails falls back to the last answer this container read for the
-// same runtime and credentials — an empty list included, so models that a
-// successful answer removed do not come back — and otherwise to an empty list
-// the picker reports. A price that cannot be read is never replaced by a
-// made-up one.
+// lookup that fails falls back to the last answer this container read under
+// the same catalogue key (index.js assembleModels: the runtime and credentials
+// with their revisions) — an empty list included, so models that a successful
+// answer removed do not come back — and otherwise to an empty list the picker
+// reports. A price that cannot be read is never replaced by a made-up one.
 //
 // Pure of the AWS SDK: index.js injects the calls.
 

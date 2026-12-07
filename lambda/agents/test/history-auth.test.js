@@ -1009,6 +1009,20 @@ describe('stored capability discoveries', () => {
     expect(answered.models.sources.kiro).toBe('catalog');
   });
 
+  it('does not fall back to a model list read before a key was saved', async () => {
+    runtimeAnswers(['codex'], { source: 'catalog', models: [model('openai.gpt-6.1-terra')] });
+    const request = await member();
+    expect((await read(request)).models.codex.map((m) => m.id)).toEqual(['openai.gpt-6.1-terra']);
+
+    // The same container; the first discovery with the new key has a failed lookup.
+    keyRevisions = { ...keyRevisions, bedrock: '2:1700000900000' };
+    runtimeAnswers(['codex'], { source: 'error', models: [] });
+    const after = await read(request);
+
+    expect(after.models.codex).toEqual([]);
+    expect(after.models.sources.codex).toBe('error');
+  });
+
   it('uses a personal key in a space only for a member of that space', async () => {
     // The broker resolves a user's own key ahead of the platform's.
     credentialMetadataHandler = (request) => ({

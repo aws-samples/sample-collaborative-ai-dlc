@@ -751,12 +751,13 @@ const refreshStoredDiscovery = async (key, record, scope) => {
   }
 };
 
-// The discovery for one runtime and set of bindings, and whether it is being
-// read again. The stored one is returned as it is: what the platform can
-// change is in its key, and only the model catalogues outside the platform can
-// be newer than it. Without a key, or when the store fails, this is the probe
-// every request made before discoveries were stored. `scope` is whose runtime
-// and credentials these are, for the background read (startCapabilitiesRefresh).
+// The discovery for one runtime and set of bindings, whether it is being read
+// again, and the key it is stored under (null when it cannot be stored). The
+// stored one is returned as it is: what the platform can change is in its key,
+// and only the model catalogues outside the platform can be newer than it.
+// Without a key, or when the store fails, this is the probe every request made
+// before discoveries were stored. `scope` is whose runtime and credentials
+// these are, for the background read (startCapabilitiesRefresh).
 const capabilityDiscovery = async ({
   runtimeTarget,
   runtimeRevision: revision,
@@ -768,9 +769,10 @@ const capabilityDiscovery = async ({
   scope,
 }) => {
   const request = { runtimeTarget, credentialBindings, projectId };
-  const probe = async () => ({
+  const probe = async (key = null) => ({
     discovery: await discoverCapabilities({ ...request, withModels }),
     refreshing: false,
+    key,
   });
   const key = await discoveryKey({
     runtimeTarget,
@@ -786,19 +788,20 @@ const capabilityDiscovery = async ({
     record = await capabilitiesStore.read(key);
   } catch (error) {
     logger.warn('[capabilities] stored discovery could not be read', { error: error?.message });
-    return probe();
+    return probe(key);
   }
   if (!record) {
     // Stored with the model lists whatever this request asked for.
     const discovery = await discoverCapabilities(request);
     await storeDiscovery(key, discovery);
-    return { discovery, refreshing: false };
+    return { discovery, refreshing: false, key };
   }
   return {
     discovery: record.discovery,
     refreshing: capabilitiesStore.due(record)
       ? await refreshStoredDiscovery(key, record, scope)
       : record.refreshing,
+    key,
   };
 };
 
@@ -813,21 +816,30 @@ const pickerPrices = async () => {
 
 // The `models` block of a capabilities response, built from a discovery and
 // the price table already stored.
+//
+// A failed lookup falls back to the list this container read before for the
+// same discovery key (model-catalog.js), so never to one read before a key was
+// saved or the runtime changed. A discovery that cannot be stored has no key
+// and is told apart by its runtime, space, user and bindings, as it was before
+// discoveries were stored.
 const assembleModels = ({
   discovery,
   priceFor,
+  key,
   runtimeTarget,
   projectId,
   userId,
   credentialBindings,
 }) => {
   const models = modelCatalog.assemble({
-    key: JSON.stringify([
-      runtimeTarget?.agentRuntimeArn ?? null,
-      projectId ?? null,
-      userId ?? null,
-      credentialBindings,
-    ]),
+    key:
+      key ??
+      JSON.stringify([
+        runtimeTarget?.agentRuntimeArn ?? null,
+        projectId ?? null,
+        userId ?? null,
+        credentialBindings,
+      ]),
     ...discoveryLookups(discovery),
     priceFor,
   });
@@ -855,7 +867,7 @@ const capabilitiesFor = async ({
   sandbox = currentSandbox(projectId),
   scope = {},
 }) => {
-  const [{ discovery, refreshing }, priceFor] = await Promise.all([
+  const [{ discovery, refreshing, key }, priceFor] = await Promise.all([
     capabilityDiscovery({
       runtimeTarget,
       runtimeRevision: revision,
@@ -876,6 +888,7 @@ const capabilitiesFor = async ({
           models: assembleModels({
             discovery,
             priceFor,
+            key,
             runtimeTarget,
             projectId,
             userId,
