@@ -454,9 +454,16 @@ export function AppShell() {
                         <SprintPipelineBar />
                       </Suspense>
                     )}
+                    {/* `relative` makes the page scroller the containing block of
+                    absolutely positioned page content (the `sr-only` inputs of
+                    question options, for one). Without it that content resolves
+                    against the grid, gives the grid scrollable overflow, and a
+                    `scrollIntoView` near the end of the page scrolls the whole
+                    grid out of view. */}
                     <div
+                      data-slot="page-scroller"
                       className={cn(
-                        'flex-1 overflow-y-auto min-w-0',
+                        'relative flex-1 overflow-y-auto min-w-0',
                         onGraphPage ? 'overflow-hidden' : 'px-6 py-6',
                       )}
                     >
