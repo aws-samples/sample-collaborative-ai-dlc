@@ -673,9 +673,10 @@ describe('what a run of AI-DLC reports of its end', () => {
   });
 
   // A wait holds the questions of the run twice. Its message is whole: the
-  // message of the report with the questions and their choices after it,
-  // without what that message already shows. And the wait carries each
-  // question on its own, with what the run said beside them.
+  // message of the report with every question and its choices after it, also
+  // where that message holds one already, so that no reader of the one text
+  // misses a question. And the wait carries each question on its own, with
+  // what the run said beside them.
   it.each([
     [
       'adds the text alone of a question without choices',
@@ -690,33 +691,72 @@ describe('what a run of AI-DLC reports of its end', () => {
       [planAsked],
     ],
     [
-      'does not repeat a question the message holds, and lists its choices',
+      'adds a question and its choices also where the message holds the question',
       { message: 'I propose a plan. Which plan should I run?', questions: [plan] },
-      ['I propose a plan. Which plan should I run?', '', ...planChoices].join('\n'),
+      [
+        'I propose a plan. Which plan should I run?',
+        '',
+        '**Which plan should I run?**',
+        ...planChoices,
+      ].join('\n'),
       [planAsked],
     ],
     [
-      'does not list the choices again that the message already shows',
+      'adds a question and its choices also where the message lists them',
       {
         message: 'Which plan should I run?\n\n1. **Express**\n2. **Full**\n3. Something else',
         questions: [plan],
       },
-      'Which plan should I run?\n\n1. **Express**\n2. **Full**\n3. Something else',
+      [
+        'Which plan should I run?\n\n1. **Express**\n2. **Full**\n3. Something else',
+        '',
+        '**Which plan should I run?**',
+        ...planChoices,
+      ].join('\n'),
       [planAsked],
     ],
     [
-      'lists the choices of a question when the message shows only some of them',
-      { message: 'Express looks right to me. Which plan should I run?', questions: [plan] },
-      ['Express looks right to me. Which plan should I run?', '', ...planChoices].join('\n'),
-      [planAsked],
+      'adds a question whose choices are letters, which every message holds',
+      {
+        message: 'Application Design is drafted. Before I Continue, three Decisions are open.',
+        questions: [
+          {
+            question: 'Which store?',
+            options: [
+              { label: 'A', description: 'A table of its own' },
+              { label: 'B', description: 'The table of the orders' },
+              { label: 'C' },
+            ],
+          },
+        ],
+      },
+      [
+        'Application Design is drafted. Before I Continue, three Decisions are open.',
+        '',
+        '**Which store?**',
+        '1. A — A table of its own',
+        '2. B — The table of the orders',
+        '3. C',
+      ].join('\n'),
+      [
+        {
+          text: 'Which store?',
+          type: 'single',
+          options: [
+            { label: 'A', description: 'A table of its own' },
+            { label: 'B', description: 'The table of the orders' },
+            { label: 'C' },
+          ],
+        },
+      ],
     ],
     [
-      'adds nothing for a question without choices that the message holds',
+      'adds a question without choices also where the message holds it',
       {
         message: 'Which port does it listen on?',
         questions: [{ question: 'Which port does it listen on?' }],
       },
-      'Which port does it listen on?',
+      'Which port does it listen on?\n\n**Which port does it listen on?**',
       [{ text: 'Which port does it listen on?', type: 'single', options: [] }],
     ],
     [
@@ -783,30 +823,36 @@ describe('what a run of AI-DLC reports of its end', () => {
       ['I propose a plan.', '', '**Which plan should I run?**', ...planChoices].join('\n'),
     ],
     [
-      'does not repeat a question the message holds, and lists its choices',
+      'adds a question and its choices also where the message holds the question',
       { message: 'I propose a plan. Which plan should I run?', questions: [plan] },
-      ['I propose a plan. Which plan should I run?', '', ...planChoices].join('\n'),
+      [
+        'I propose a plan. Which plan should I run?',
+        '',
+        '**Which plan should I run?**',
+        ...planChoices,
+      ].join('\n'),
     ],
     [
-      'does not list the choices again that the message already shows',
+      'adds a question whose choices are letters, which every message holds',
       {
-        message: 'Which plan should I run?\n\n1. **Express**\n2. **Full**\n3. Something else',
-        questions: [plan],
+        message: 'Application Design is drafted. Before I Continue, three Decisions are open.',
+        questions: [{ question: 'Which store?', options: [{ label: 'A' }, { label: 'B' }] }],
       },
-      'Which plan should I run?\n\n1. **Express**\n2. **Full**\n3. Something else',
+      [
+        'Application Design is drafted. Before I Continue, three Decisions are open.',
+        '',
+        '**Which store?**',
+        '1. A',
+        '2. B',
+      ].join('\n'),
     ],
     [
-      'lists the choices of a question when the message shows only some of them',
-      { message: 'Express looks right to me. Which plan should I run?', questions: [plan] },
-      ['Express looks right to me. Which plan should I run?', '', ...planChoices].join('\n'),
-    ],
-    [
-      'adds nothing for a question without choices that the message holds',
+      'adds a question without choices also where the message holds it',
       {
         message: 'Which port does it listen on?',
         questions: [{ question: 'Which port does it listen on?' }],
       },
-      'Which port does it listen on?',
+      'Which port does it listen on?\n\n**Which port does it listen on?**',
     ],
     [
       'shows the questions alone of a report without a message',
@@ -1880,6 +1926,86 @@ describe('the question of AI-DLC how its questions are to be answered', () => {
       message: 'Two questions about the health endpoint.',
     },
   };
+  // A turn of two runs says what both said: what the first run did and found
+  // before it asked how to answer stays above what the run after the reply
+  // says, in the one text and beside the questions.
+  const EARLIER = 'I wrote three questions for intent capture.';
+  const afterTheReply = (end) => ({
+    ...end,
+    message: `${EARLIER}\n\n${end.message}`,
+    ...(end.wait?.questions
+      ? { wait: { ...end.wait, message: `${EARLIER}\n\n${end.wait.message}` } }
+      : {}),
+  });
+  // The question the adapter answers is not put to the member, so what the
+  // first run said to put it is left out. The rest of what it said stays.
+  it.each([
+    [
+      'the question alone',
+      'How would you like to answer them?',
+      waitsAtTheStage.message,
+      waitsAtTheStage.wait.message,
+    ],
+    [
+      'the question in other marks, space and case',
+      "I've created 3 questions at `the file`.\n**how would you   like to\nanswer them?**",
+      waitsAtTheStage.message,
+      waitsAtTheStage.wait.message,
+    ],
+    [
+      'what it found, and then the question',
+      'The folder holds no code yet.\n\nI wrote 3 questions.\n\nHow would you like to answer them?\n\nSay if you would rather switch.',
+      `The folder holds no code yet.\n\nI wrote 3 questions.\n\nSay if you would rather switch.\n\n${waitsAtTheStage.message}`,
+      `The folder holds no code yet.\n\nI wrote 3 questions.\n\nSay if you would rather switch.\n\n${waitsAtTheStage.wait.message}`,
+    ],
+    [
+      'the question in words of its own',
+      'Tell me how you want to answer.',
+      `Tell me how you want to answer.\n\n${waitsAtTheStage.message}`,
+      `Tell me how you want to answer.\n\n${waitsAtTheStage.wait.message}`,
+    ],
+  ])(
+    'keeps of a first run that said %s what it said beside the question',
+    async (_name, said, message, beside) => {
+      await withRecords('question');
+      const first = { ...asksTheMode, report: { ...asksTheMode.report, message: said } };
+      const host = hostThatTakesTheReply([first, asksTheStage]);
+      expect(await turnAidlc(turn({ kind: 'answer', reply: 'poc' }), host)).toEqual({
+        ...waitsAtTheStage,
+        message,
+        wait: { ...waitsAtTheStage.wait, message: beside },
+      });
+    },
+  );
+
+  it('leaves out the question as AI-DLC words it, with the questions file in the marks of a path', async () => {
+    await withRecords('question');
+    const file = 'aidlc/spaces/default/intents/261203-health-endpoint/intent-capture-questions.md';
+    const first = {
+      ...asksTheMode,
+      report: {
+        state: 'waiting',
+        message: [
+          'The folder has no code yet. If the work is on existing code, tell me.',
+          `I've created 3 questions at \`${file}\`. How would you like to answer them?`,
+        ].join('\n\n'),
+        questions: [
+          {
+            ...mode,
+            question: `I've created 3 questions at ${file}. How would you like to answer them?`,
+          },
+        ],
+      },
+    };
+    const host = hostThatTakesTheReply([first, asksTheStage]);
+    const found = 'The folder has no code yet. If the work is on existing code, tell me.';
+    expect(await turnAidlc(turn({ kind: 'answer', reply: 'poc' }), host)).toEqual({
+      ...waitsAtTheStage,
+      message: `${found}\n\n${waitsAtTheStage.message}`,
+      wait: { ...waitsAtTheStage.wait, message: `${found}\n\n${waitsAtTheStage.wait.message}` },
+    });
+  });
+
   // A host whose CLI does with the reply what AI-DLC does: it logs the answer.
   const hostThatTakesTheReply = (answers, leaves = async () => {}) => {
     const host = hostWith(answers, async () => {
@@ -1926,7 +2052,7 @@ describe('the question of AI-DLC how its questions are to be answered', () => {
     const host = hostThatTakesTheReply([asksTheMode, asksTheStage]);
     const references = [{ path: '.aidlc/references/a1-contract.md', filename: 'contract.md' }];
     expect(await turnAidlc(turn({ kind: 'answer', reply: 'poc', references }), host)).toEqual(
-      waitsAtTheStage,
+      afterTheReply(waitsAtTheStage),
     );
     expect(host.runs).toEqual([
       {
@@ -1987,7 +2113,7 @@ describe('the question of AI-DLC how its questions are to be answered', () => {
     async (_name, over, before, runs) => {
       await withRecords('question');
       const host = hostThatTakesTheReply([...before, asksTheStage]);
-      expect(await turnAidlc(turn(over), host)).toEqual(waitsAtTheStage);
+      expect(await turnAidlc(turn(over), host)).toEqual(afterTheReply(waitsAtTheStage));
       expect(given(host)).toEqual([...runs, ['Guide me', 'continue', {}]]);
     },
   );
@@ -1996,7 +2122,7 @@ describe('the question of AI-DLC how its questions are to be answered', () => {
     const host = hostThatTakesTheReply([asksTheMode, asksTheStage], async (run) => {
       if (run === 1) await withRecords('question');
     });
-    expect(await turnAidlc(turn(), host)).toEqual(waitsAtTheStage);
+    expect(await turnAidlc(turn(), host)).toEqual(afterTheReply(waitsAtTheStage));
     expect(given(host)).toEqual([
       [
         '/aidlc Add a health endpoint\n\nAdd GET /health to the HTTP service, with a test.',
@@ -2041,7 +2167,7 @@ describe('the question of AI-DLC how its questions are to be answered', () => {
     );
     const host = hostWith([asksTheMode, asksTheStage]);
     expect(await turnAidlc(turn({ kind: 'answer', reply: 'Looks correct' }), host)).toEqual(
-      waitsAtTheStage,
+      afterTheReply(waitsAtTheStage),
     );
     expect(given(host)).toEqual([
       ['Looks correct', 'continue', {}],
@@ -2061,6 +2187,8 @@ describe('the question of AI-DLC how its questions are to be answered', () => {
     expect(await turnAidlc(turn({ kind: 'answer', reply: 'poc' }), host)).toEqual({
       result: 'waiting',
       message: [
+        EARLIER,
+        '',
         'Please choose one of the three.',
         '',
         '**How would you like to answer them?**',
@@ -2070,7 +2198,7 @@ describe('the question of AI-DLC how its questions are to be answered', () => {
         kind: 'question',
         subject: 'intent-capture',
         questions: [modeAsked],
-        message: 'Please choose one of the three.',
+        message: `${EARLIER}\n\nPlease choose one of the three.`,
       },
     });
     expect(given(host)).toEqual([
@@ -2090,7 +2218,9 @@ describe('the question of AI-DLC how its questions are to be answered', () => {
     );
     expect(await turnAidlc(turn({ kind: 'answer', reply: 'poc' }), host)).toEqual({
       result: 'waiting',
-      message: 'Intent capture is ready. Approve?',
+      // What the first run said stays above it; a wait without questions has
+      // nothing said beside them.
+      message: `${EARLIER}\n\nIntent capture is ready. Approve?`,
       wait: { kind: 'approval', subject: 'intent-capture' },
     });
     // And one that leaves work without a member is no wait.
@@ -2107,7 +2237,7 @@ describe('the question of AI-DLC how its questions are to be answered', () => {
     );
     expect(await turnAidlc(turn({ kind: 'answer', reply: 'poc' }), working)).toEqual({
       result: 'continue',
-      message: 'Half way.',
+      message: `${EARLIER}\n\nHalf way.`,
     });
     expect(given(working)).toEqual([
       ['poc', 'continue', {}],
@@ -2310,7 +2440,9 @@ describe('the question of AI-DLC how its questions are to be answered', () => {
   ])('gives the reply for an entry of the audit log when %s', async (_name, fields) => {
     await recordedWith(fields);
     const host = hostWith([asksTheMode, asksTheStage]);
-    expect(await turnAidlc(turn({ kind: 'answer', reply: 'poc' }), host)).toEqual(waitsAtTheStage);
+    expect(await turnAidlc(turn({ kind: 'answer', reply: 'poc' }), host)).toEqual(
+      afterTheReply(waitsAtTheStage),
+    );
     expect(given(host)).toEqual([
       ['poc', 'continue', {}],
       ['Guide me', 'continue', {}],

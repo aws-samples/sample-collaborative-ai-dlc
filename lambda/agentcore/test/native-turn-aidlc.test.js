@@ -475,7 +475,17 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
     await turn({ kind: 'start' });
     // The run of the reply asks how to answer. The member is not asked that:
     // the turn ends with the questions of the run after it.
-    expect(await turn({ kind: 'answer', reply: '1' })).toEqual(waitsForTheQuestions);
+    // The turn says what both of its runs said: what the first one did before
+    // it asked how to answer, and then the questions of the stage.
+    const earlier = 'I wrote three questions for intent capture.';
+    expect(await turn({ kind: 'answer', reply: '1' })).toEqual({
+      ...waitsForTheQuestions,
+      message: `${earlier}\n\n${waitsForTheQuestions.message}`,
+      wait: {
+        ...waitsForTheQuestions.wait,
+        message: `${earlier}\n\n${waitsForTheQuestions.wait.message}`,
+      },
+    });
     // The answers of the member go into the same conversation.
     expect(await turn({ kind: 'answer', reply: 'Yes\n\nAuthentication' })).toEqual({
       ok: true,
@@ -627,7 +637,10 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
     ]);
     const answer = await turn({ kind: 'start' });
     expect(answer).toMatchObject({ ok: true, result: 'waiting' });
-    expect(answer.message.length).toBeLessThanOrEqual(30_000);
+    expect(answer.message).toHaveLength(30_000);
+    expect(
+      answer.message.endsWith('_The message ends here: it was too long to be shown in full._'),
+    ).toBe(true);
   });
 
   it('takes terminal controls out of what a run reports: its message and its questions', async () => {

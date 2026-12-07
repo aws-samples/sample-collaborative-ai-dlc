@@ -169,6 +169,10 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 
+// What a message that was cut ends with: a member has to know that more was
+// said.
+const CUT = '\n\n_The message ends here: it was too long to be shown in full._';
+
 describe('a turn of a native intent', () => {
   it('runs the CLI in the directory the adapter names, with the input on stdin', async () => {
     claude = await scriptedClaude([waits()]);
@@ -396,11 +400,17 @@ describe('a turn of a native intent', () => {
     expect(outputs.map(({ content }) => content)).toEqual(['The last thing the CLI says.']);
   });
 
-  it('caps the message and takes terminal controls out of it', async () => {
+  it('caps the message, says where it was cut, and takes terminal controls out of it', async () => {
     claude = await scriptedClaude([waits(`\u001b[31mred\u001b[0m ${'x'.repeat(40_000)}`)]);
     const { message } = await turnWith();
-    expect(message.startsWith('red x')).toBe(true);
     expect(message).toHaveLength(30_000);
+    expect(message).toBe(`red ${'x'.repeat(30_000 - 4 - CUT.length)}${CUT}`);
+  });
+
+  it('passes on a message that is as long as a turn may say as it is', async () => {
+    claude = await scriptedClaude([waits('x'.repeat(30_000))]);
+    const { message } = await turnWith();
+    expect(message).toBe('x'.repeat(30_000));
   });
 
   it('runs no Git and holds no way to a remote: the host imports none of the engine Git', async () => {
@@ -1226,7 +1236,7 @@ describe('what a turn waits for, as an adapter found it', () => {
     expect(log).not.toContain(LEFT_OUT);
   });
 
-  it('shows no more of what was said beside the questions than of a message: 30,000 characters, counted without controls', async () => {
+  it('shows no more of what was said beside the questions than of a message, and says where it was cut: 30,000 characters, counted without controls', async () => {
     const wait = {
       kind: 'question',
       questions,
@@ -1239,7 +1249,11 @@ describe('what a turn waits for, as an adapter found it', () => {
       methodology: 'fixture',
       result: 'waiting',
       message: MESSAGE,
-      wait: { kind: 'question', questions, message: `red ${'x'.repeat(29_996)}` },
+      wait: {
+        kind: 'question',
+        questions,
+        message: `red ${'x'.repeat(30_000 - 4 - CUT.length)}${CUT}`,
+      },
     });
     // One that is as long as a message can be is passed on whole.
     const whole = 'y'.repeat(30_000);

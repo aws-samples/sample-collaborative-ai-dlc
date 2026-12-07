@@ -577,24 +577,24 @@ const gateQuestions = (report) =>
     })),
   );
 
-// Everything a member has to read of a turn, for where its questions are not
-// shown on their own: the message of the report with its questions and their
-// choices after it, or, without a report, the last message of the CLI. A run
-// is told to leave its questions out of the message and does not always do
-// so: what the message already shows is not added a second time.
+// Everything a member has to read of a turn, in one text: the message of the
+// report with every question of the run and the choices of each after it,
+// or, without a report, the last message of the CLI. A loop that shows the
+// questions on their own shows what the run said beside them in its place
+// (readEnd). This text is for every other reader, so it leaves no question
+// out, also where the message of the run already holds one.
 const shown = (said, report) => {
   if (!report) return said.message;
-  const held = (words) => report.message.includes(words);
-  const parts = report.message ? [report.message] : [];
-  for (const { question, options } of report.questions) {
-    if (options.length > 0 && options.every(({ label }) => held(label))) continue;
-    const lines = held(question) ? [] : [`**${question}**`];
-    options.forEach(({ label, description }, index) => {
-      lines.push(`${index + 1}. ${label}${description ? ` — ${description}` : ''}`);
-    });
-    if (lines.length > 0) parts.push(lines.join('\n'));
-  }
-  return parts.join('\n\n') || said.message;
+  const asked = report.questions.map(({ question, options }) =>
+    [
+      `**${question}**`,
+      ...options.map(
+        ({ label, description }, index) =>
+          `${index + 1}. ${label}${description ? ` — ${description}` : ''}`,
+      ),
+    ].join('\n'),
+  );
+  return [report.message, ...asked].filter(Boolean).join('\n\n') || said.message;
 };
 
 // The workflow the end of a turn is read from, with its state: the one the
@@ -691,6 +691,52 @@ const workflowBefore = async (kind, project, host) => {
   };
 };
 
+// What the first run of a turn said beside the question the adapter answers
+// in the member's place: its message without the paragraphs that put that
+// question, which the member is not asked. The words are compared without
+// the marks of Markdown and without regard to space and case.
+const plainWords = (words) => words.replace(/[`*_]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+const besideAnswered = (first) => {
+  const asked = (first.wait?.questions ?? []).map(({ text }) => plainWords(text));
+  return (first.wait?.message ?? '')
+    .split(/\n{2,}/)
+    .filter((paragraph) => !asked.some((question) => plainWords(paragraph).includes(question)))
+    .join('\n\n');
+};
+
+// What a turn of two runs says. The first run said what it did and found
+// before it asked how to answer; the second asks the questions. A member
+// reads both, in that order.
+const withEarlier = (first, next) => {
+  const earlier = besideAnswered(first);
+  if (!earlier) return next;
+  const both = (later) => [earlier, later].filter(Boolean).join('\n\n');
+  const wait = next.wait?.questions
+    ? { ...next.wait, message: both(next.wait.message) }
+    : next.wait;
+  return { ...next, message: both(next.message), ...(wait ? { wait } : {}) };
+};
+
+// The end of a turn whose run ended at the question how the questions of
+// AI-DLC are to be answered. The platform has one way, so the member is not
+// asked: the adapter gives the reply, and the run that follows asks the
+// questions themselves. It is a reply and not a continuation, because AI-DLC
+// takes this choice from a person only. The turn has ended at a question
+// either way: a reply that cannot be given, or a run of it that fails, leaves
+// the question to the member, and the turn does not fail for it.
+const afterAnswerMode = async (end, { cli, read }) => {
+  let answered;
+  try {
+    answered = await cli(ANSWER_MODE_REPLY, { conversation: 'continue', attended: true });
+  } catch (error) {
+    // The host fails a run with the reason of the turn; anything else that is
+    // thrown is not a run that failed.
+    if (!error?.turnReason) throw error;
+    return end;
+  }
+  return answered.lost ? end : withEarlier(end, await read(answered));
+};
+
 export const turnAidlc = async ({ kind, title, prompt, reply, project, references }, host) => {
   const instructions = instructionsFor(references ?? [], project);
   const cli = (input, { conversation, attended }) =>
@@ -732,22 +778,8 @@ export const turnAidlc = async ({ kind, title, prompt, reply, project, reference
     said = await carryOn('new');
   }
   if (said.lost) host.fail('the conversation with the coding CLI could not be continued');
-  const end = await readEnd(project, said, host, before.finished);
-  if (end.result !== 'waiting' || !(await answerModeAsked(project, host))) return end;
-  // AI-DLC asks how its questions are to be answered. The platform has one
-  // way, so the member is not asked: the run that follows asks the questions
-  // themselves. It is a reply and not a continuation, because AI-DLC takes
-  // this choice from a person only. The turn has ended at a question either
-  // way: a reply that cannot be given, or a run of it that fails, leaves the
-  // question to the member, and the turn does not fail for it.
-  let answered;
-  try {
-    answered = await cli(ANSWER_MODE_REPLY, { conversation: 'continue', attended: true });
-  } catch (error) {
-    // The host fails a run with the reason of the turn; anything else that is
-    // thrown is not a run that failed.
-    if (!error?.turnReason) throw error;
-    return end;
-  }
-  return answered.lost ? end : readEnd(project, answered, host, before.finished);
+  const read = (run) => readEnd(project, run, host, before.finished);
+  const end = await read(said);
+  const asked = end.result === 'waiting' && (await answerModeAsked(project, host));
+  return asked ? afterAnswerMode(end, { cli, read }) : end;
 };

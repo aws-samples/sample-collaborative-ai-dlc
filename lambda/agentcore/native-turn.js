@@ -126,7 +126,15 @@ const withoutControls = (value) => {
     Object.entries(value).map(([name, held]) => [name, withoutControls(held)]),
   );
 };
-const shownMessage = (text) => withoutControls(String(text ?? '')).slice(0, MESSAGE_CHARACTERS);
+// What a message ends with when it is longer than a turn may say: a member
+// has to know that more was said, and can ask for it.
+const MESSAGE_CUT = '\n\n_The message ends here: it was too long to be shown in full._';
+const shownMessage = (text) => {
+  const whole = withoutControls(String(text ?? ''));
+  return whole.length > MESSAGE_CHARACTERS
+    ? `${whole.slice(0, MESSAGE_CHARACTERS - MESSAGE_CUT.length)}${MESSAGE_CUT}`
+    : whole;
+};
 
 // What a turn waits for, as an adapter found it. The questions and what was
 // said beside them are the adapter's to report; their bounds are the host's,
