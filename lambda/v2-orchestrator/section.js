@@ -2931,27 +2931,27 @@ export const runParallelSection = async (segment, toolkit) => {
         await publishCheckpoint(
           `checkpoint-section-${segment.index}-skeleton${revision ? `-v${revision}` : ''}`,
         );
-        heldBranchCleanup.delete(skeleton);
-        await cleanUpUnitBranch(
-          ctx,
-          skeleton,
-          unitBranchFor(intentBranch, segment.index, skeleton),
-          `-skeleton-approved${revision ? `-v${revision}` : ''}`,
-          // A squash-merged unit PR's delivered head, recorded at integration.
-          async () =>
-            usesUnitPrs
-              ? Object.fromEntries(
-                  (
-                    await store.listUnitPrs(executionId, {
-                      sectionIndex: segment.index,
-                      slug: skeleton,
-                    })
+        if (heldBranchCleanup.delete(skeleton))
+          await cleanUpUnitBranch(
+            ctx,
+            skeleton,
+            unitBranchFor(intentBranch, segment.index, skeleton),
+            `-skeleton-approved${revision ? `-v${revision}` : ''}`,
+            // A squash-merged unit PR's delivered head, recorded at integration.
+            async () =>
+              usesUnitPrs
+                ? Object.fromEntries(
+                    (
+                      await store.listUnitPrs(executionId, {
+                        sectionIndex: segment.index,
+                        slug: skeleton,
+                      })
+                    )
+                      .filter((row) => row.state === 'MERGED' && row.headSha)
+                      .map((row) => [row.repository, row.headSha]),
                   )
-                    .filter((row) => row.state === 'MERGED' && row.headSha)
-                    .map((row) => [row.repository, row.headSha]),
-                )
-              : {},
-        );
+                : {},
+          );
         break;
       }
       revision += 1;
