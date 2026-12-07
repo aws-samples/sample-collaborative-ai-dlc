@@ -17,6 +17,9 @@
 //   { projectId, userId } a member's effective credentials on a space's runtime;
 //                         for a user who is not a member, the space's
 //   { ..., defer: true }  only queue the read and answer at once (deployments)
+//
+// Lambda does not retry the event (terraform: aws_lambda_function_event_invoke_config
+// "agents"): a read that timed out would open a runtime session per attempt.
 import { InvokeCommand } from '@aws-sdk/client-lambda';
 
 export const REFRESH_CAPABILITIES_ACTION = 'refresh-capabilities';

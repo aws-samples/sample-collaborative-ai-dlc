@@ -88,6 +88,23 @@ module "agents_lambda" {
   cloudwatch_logs_retention_in_days = var.environment == "prod" ? 30 : 7
 }
 
+# The function is invoked asynchronously by its own `refresh-capabilities`
+# events (lambda/agents/capabilities-refresh.js) and by the hourly price
+# refresh below. Both handlers catch their errors, so what Lambda would retry
+# is a run that reached the function's timeout: a capability probe on a
+# runtime that is slow to start a session. Each retry would open another
+# runtime session and credential lease for a read that one reader claimed
+# once, so there are none. Nothing is lost without them: the next request
+# after the retry age asks for the read again, and the next hourly event
+# refreshes the prices. An event that waited a minute for a throttled function
+# is dropped for the same reason; a started read is reported as running for
+# that long.
+resource "aws_lambda_function_event_invoke_config" "agents" {
+  function_name                = module.agents_lambda.lambda_function_name
+  maximum_retry_attempts       = 0
+  maximum_event_age_in_seconds = 60
+}
+
 
 # Rebuild the model-pricing SSM table from the AWS Price List API every hour, so
 # a price AWS publishes later is picked up without anyone opening a model
