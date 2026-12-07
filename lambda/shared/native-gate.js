@@ -187,13 +187,12 @@ export const readNativeGateAnswer = (gate, answer) => {
 };
 
 // The words of the member as a turn is given them. The answer to one question
-// is the text as it was written, after what was chosen. The answers to several
-// questions stand each below the first line of its question, so that a turn
-// reads them whatever numbers its questions carry.
+// is the text as it was written, after what was chosen, one choice a line: a
+// choice can hold a comma. The answers to several questions stand each below
+// the first line of its question, so that a turn reads them whatever numbers
+// its questions carry.
 export const nativeGateReply = (read) => {
-  const parts = read.map(({ choices, text }) =>
-    [choices.join(', '), text].filter(Boolean).join('\n'),
-  );
+  const parts = read.map(({ choices, text }) => [...choices, text].filter(Boolean).join('\n'));
   return parts.length === 1
     ? parts[0]
     : parts.map((part, index) => `${read[index].question}\n${part}`).join('\n\n');

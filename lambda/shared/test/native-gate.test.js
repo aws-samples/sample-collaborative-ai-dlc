@@ -274,6 +274,24 @@ describe('reading the answer to a native gate', () => {
     expect(nativeGateReply(read)).toBe('Continue');
   });
 
+  it('says each of several choices on a line of its own, since a choice can hold a comma', () => {
+    const picked = {
+      text: 'Which parts?',
+      type: 'multi',
+      options: [
+        { label: 'A', description: 'Auth, with SSO' },
+        { label: 'B', description: 'Audit log, exported nightly' },
+        { label: 'C' },
+      ],
+    };
+    const read = readNativeGateAnswer(gateOf(picked), {
+      answers: [{ selectedOptions: [0, 1, 2], freeText: 'in that order' }],
+    });
+    expect(nativeGateReply(read)).toBe(
+      'A — Auth, with SSO\nB — Audit log, exported nightly\nC\nin that order',
+    );
+  });
+
   it('says a choice with what its label stands for', () => {
     const read = readNativeGateAnswer(gateOf(PLAN), { answers: [{ selectedOptions: [1] }] });
     expect(read).toEqual([
@@ -306,7 +324,7 @@ describe('reading the answer to a native gate', () => {
     expect(nativeGateReply(read)).toBe(
       [
         'Which plan should this run?\npoc — Four stages',
-        'Which checks should run?\nLint, Other (please specify)\nand a link check',
+        'Which checks should run?\nLint\nOther (please specify)\nand a link check',
         'What is the service called?\nledger\n\nfor now',
       ].join('\n\n'),
     );

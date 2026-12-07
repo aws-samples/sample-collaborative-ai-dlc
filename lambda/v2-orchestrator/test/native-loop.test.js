@@ -432,7 +432,7 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
           kind: 'answer',
           reply: [
             'Q1. [Product] What should the scene look like?\nB — Night skyline',
-            'Q2. [Product] Which extras does it get?\nBest score, Start screen\nand a mute key',
+            'Q2. [Product] Which extras does it get?\nBest score\nStart screen\nand a mute key',
             'Q3. [Developer] What is the game called?\nSkyline Flap',
           ].join('\n\n'),
         },
