@@ -9,12 +9,12 @@ import {
   type CreateSpaceDraft,
 } from './space/createSpaceDraft';
 import { useGitProviderStatus } from '../hooks/useGitProviderStatus';
+import { useSpaceIntegrations } from '../hooks/useSpaceIntegrations';
 import { Alert } from './ui/alert';
+import { Button } from './ui/button';
 import { PageHeader } from './ui/page-header';
 import { StepProgress } from './ui/step-progress';
 import {
-  codecommitStatus,
-  githubAppService,
   repoDisplayName,
   trackerIdForGitProvider,
   type GitProvider,
@@ -30,7 +30,11 @@ import { SpaceGitProviderStep, providerStepNavigation } from './space/SpaceGitPr
 import { SpaceRepositoriesStep } from './space/SpaceRepositoriesStep';
 import { SpaceTrackersStep } from './space/SpaceTrackersStep';
 import { SpaceDetailsStep } from './space/SpaceDetailsStep';
-import { SpaceWizardNavigation } from './space/SpaceWizardNavigation';
+import {
+  SpaceWizardNavigation,
+  repositoryStepNavigation,
+  currentStepNavigation,
+} from './space/SpaceWizardNavigation';
 
 interface Props {
   onClose: () => void;
@@ -45,7 +49,7 @@ interface Props {
   gitAuthorizationFailed?: boolean;
 }
 
-const STEPS = ['Git Provider', 'Git Repositories', 'Issue Trackers', 'Details'] as const;
+const STEP_LABELS = ['Git Provider', 'Git Repositories', 'Issue Trackers', 'Details'] as const;
 
 // Short name for space naming: the last path segment for owner/repo ids, the
 // repository name for a CodeCommit ARN (whose last ':' segment is the name).
@@ -70,7 +74,7 @@ export function CreateSpaceWizard({
   gitAuthorizationFailed = false,
 }: Props) {
   const resumingGit = resumeDraft?.oauthTarget === 'git';
-  const [step, setStep] = useState(
+  const [requestedStep, setStep] = useState(
     resumingGit ? (gitAuthorizationFailed ? 1 : 2) : resumeDraft ? 3 : 1,
   );
   const [authorizationRequired, setAuthorizationRequired] = useState(
@@ -103,12 +107,14 @@ export function CreateSpaceWizard({
     resumeDraft?.authType ?? defaultAuthTypeFor(provider),
   );
   const usesGitHubApp = sourceControlAuthType === 'github-app';
-  // Whether the platform GitHub App is configured — gates the App option in
-  // step 1. null = still loading.
-  const [appConfigured, setAppConfigured] = useState<boolean | null>(null);
-  // The configured CodeCommit region, for the repository access summary. null until the
-  // status route answers (or when the provider is not CodeCommit).
-  const [codecommitRegion, setCodecommitRegion] = useState<string | null>(null);
+  const integrations = useSpaceIntegrations();
+  const { appConfigured, codecommitRegion, jiraConfigured } = integrations;
+  const integrationsReady = !integrations.loading && !integrations.failed;
+  const providerAvailable = integrations.availableProviders.includes(
+    formData.gitProvider as GitProvider,
+  );
+  const githubOAuthConfigured = integrations.oauthConfigured('github');
+  const publicGitlabConfigured = integrations.oauthConfigured('gitlab');
   const [delegationConfirmed, setDelegationConfirmed] = useState(
     !resumingGit && (resumeDraft?.delegationConfirmed ?? false),
   );
@@ -119,13 +125,14 @@ export function CreateSpaceWizard({
   const [jiraEnabled, setJiraEnabled] = useState(
     !!resumeDraft && (!resumingGit || !!resumeDraft.jiraProject),
   );
-  const jiraProject = jiraSelection.confirmed ? jiraSelection.project : null;
-  const canProceedTrackers = !jiraEnabled || jiraProject !== null;
+  const jiraProject =
+    jiraConfigured && jiraEnabled && jiraSelection.confirmed ? jiraSelection.project : null;
+  const canProceedTrackers = !jiraConfigured || !jiraEnabled || jiraProject !== null;
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const needsBoardsAvailability =
-    step >= 2 && formData.gitProvider === 'azure-devops' && selectedRepos.length > 0;
+    requestedStep >= 2 && formData.gitProvider === 'azure-devops' && selectedRepos.length > 0;
 
   useEffect(() => {
     if (!needsBoardsAvailability) return;
@@ -156,48 +163,75 @@ export function CreateSpaceWizard({
       ? boardsAvailability.projectKeys
       : [];
   const canEnableBoards = boardsProjectKeys.length > 0;
+  const boardsLoading = needsBoardsAvailability && boardsAvailability?.repos !== selectedRepos;
+  const hasTrackers =
+    jiraConfigured ||
+    formData.gitProvider === 'github' ||
+    formData.gitProvider === 'gitlab' ||
+    canEnableBoards;
+  const stepIds = hasTrackers ? [1, 2, 3, 4] : [1, 2, 4];
+  // Stored OAuth drafts identify their purpose, so removing an unavailable
+  // tracker never turns the resumed tracker's step number into a different page.
+  const step = requestedStep === 3 && !hasTrackers ? 4 : requestedStep;
+  const stepIndex = stepIds.indexOf(step);
+  const steps = stepIds.map((id) => STEP_LABELS[id - 1]);
 
   useEffect(() => {
-    if (formData.gitProvider !== 'github') return;
-    let cancelled = false;
-    githubAppService
-      .getStatus()
-      .then(({ configured }) => {
-        if (!cancelled) setAppConfigured(configured);
-      })
-      .catch(() => {
-        if (!cancelled) setAppConfigured(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [formData.gitProvider]);
-
-  // The configured CodeCommit region drives the repository access summary.
-  useEffect(() => {
-    if (formData.gitProvider !== 'codecommit') {
-      setCodecommitRegion(null);
-      return;
+    if (integrationsReady && formData.gitProvider && !providerAvailable) {
+      setFormData((prev) => ({ ...prev, gitProvider: '', gitRepo: '' }));
+      setSelectedRepos([]);
+      setPrimaryRepo('');
+      setDelegationConfirmed(false);
+      setStep(1);
     }
-    let cancelled = false;
-    codecommitStatus()
-      .then((status) => {
-        if (!cancelled) setCodecommitRegion(status.region);
-      })
-      .catch(() => {
-        if (!cancelled) setCodecommitRegion(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [formData.gitProvider]);
+  }, [integrationsReady, formData.gitProvider, providerAvailable]);
 
-  // If the App turns out to be unconfigured, fall back to the OAuth path.
+  // A deployment may configure only one of GitHub's two authentication options.
   useEffect(() => {
-    if (appConfigured === false && usesGitHubApp) {
-      setSourceControlAuthType('github-oauth');
+    if (!integrationsReady || formData.gitProvider !== 'github' || !providerAvailable) return;
+    const next = appConfigured ? 'github-app' : 'github-oauth';
+    if ((usesGitHubApp && !appConfigured) || (!usesGitHubApp && !githubOAuthConfigured)) {
+      setSourceControlAuthType(next);
+      setSelectedRepos([]);
+      setPrimaryRepo('');
+      setDelegationConfirmed(false);
+      setFormData((prev) => ({ ...prev, gitRepo: '' }));
     }
-  }, [appConfigured, usesGitHubApp]);
+  }, [
+    integrationsReady,
+    formData.gitProvider,
+    providerAvailable,
+    appConfigured,
+    usesGitHubApp,
+    githubOAuthConfigured,
+  ]);
+
+  const defaultGitlabInstance = integrations.gitlabInstances[0];
+  const gitlabInstanceAvailable = instance
+    ? integrations.gitlabInstances.includes(instance)
+    : publicGitlabConfigured;
+  useEffect(() => {
+    if (
+      integrationsReady &&
+      formData.gitProvider === 'gitlab' &&
+      providerAvailable &&
+      !gitlabInstanceAvailable
+    ) {
+      setInstance(publicGitlabConfigured ? undefined : defaultGitlabInstance);
+      setSelectedRepos([]);
+      setPrimaryRepo('');
+      setDelegationConfirmed(false);
+      setFormData((prev) => ({ ...prev, gitRepo: '' }));
+      setStep(1);
+    }
+  }, [
+    integrationsReady,
+    formData.gitProvider,
+    providerAvailable,
+    gitlabInstanceAvailable,
+    publicGitlabConfigured,
+    defaultGitlabInstance,
+  ]);
 
   const [workflowId, setWorkflowId] = useState(resumeDraft?.workflowId ?? '');
   const [environmentId, setEnvironmentId] = useState(resumeDraft?.environmentId ?? '');
@@ -375,7 +409,7 @@ export function CreateSpaceWizard({
     }
   };
 
-  const { canProceed: canProceedStep1, hint: step1Hint } = providerStepNavigation(
+  const providerNavigation = providerStepNavigation(
     formData.gitProvider,
     usesGitHubApp,
     appConfigured,
@@ -383,29 +417,25 @@ export function CreateSpaceWizard({
     authorizationRequired,
   );
   const hasRepositories = selectedRepos.length > 0 && selectedRepos.includes(primaryRepo);
-  const canProceedStep2 =
-    !authorizationRequired &&
-    hasRepositories &&
-    (!sourceControlAuthType.endsWith('-oauth') || delegationConfirmed);
-  const step2Hint = authorizationRequired
-    ? 'Review your Git Provider connection to continue'
-    : !hasRepositories
-      ? 'Select at least one repository'
-      : !canProceedStep2
-        ? 'Confirm repository access to continue'
-        : null;
-  const nextHint =
-    step === 1
-      ? step1Hint
-      : step === 2
-        ? step2Hint
-        : !canProceedTrackers
-          ? jiraSelection.project
-            ? 'Confirm Jira account access to continue'
-            : 'Select a Jira project to continue'
-          : null;
-  const canProceed =
-    step === 1 ? canProceedStep1 : step === 2 ? canProceedStep2 : canProceedTrackers;
+  const repositoryNavigation = repositoryStepNavigation({
+    integrationsReady,
+    providerAvailable,
+    boardsLoading,
+    authorizationRequired,
+    hasRepositories,
+    requiresDelegation: sourceControlAuthType.endsWith('-oauth'),
+    delegationConfirmed,
+  });
+  const canProceedStep2 = repositoryNavigation.canProceed;
+  const { canProceed, hint: nextHint } = currentStepNavigation({
+    step,
+    integrationsReady,
+    providerAvailable,
+    providerNavigation,
+    repositoryNavigation,
+    canProceedTrackers,
+    jiraProjectSelected: jiraSelection.project !== null,
+  });
 
   const saveAuthorizationDraft = useCallback(
     (oauthTarget: 'git' | 'jira', savedJiraProject?: ExternalProject) => {
@@ -458,9 +488,14 @@ export function CreateSpaceWizard({
       <PageHeader title="New space" />
       <div className="flex justify-center">
         <h2 ref={headingRef} tabIndex={-1} className="sr-only">
-          Step {step} of {STEPS.length}: {STEPS[step - 1]}
+          Step {stepIndex + 1} of {steps.length}: {STEP_LABELS[step - 1]}
         </h2>
-        <StepProgress step={step} steps={STEPS} onStepClick={setStep} disabled={submitting} />
+        <StepProgress
+          step={stepIndex + 1}
+          steps={steps}
+          onStepClick={(index) => setStep(stepIds[index - 1])}
+          disabled={submitting || !integrationsReady}
+        />
       </div>
       {error && (
         <Alert tone="danger" live>
@@ -468,12 +503,39 @@ export function CreateSpaceWizard({
         </Alert>
       )}
 
-      {step === 1 && (
+      {integrations.loading && (
+        <p role="status" className="text-sm text-muted-foreground">
+          Loading integrations…
+        </p>
+      )}
+      {integrations.failed && (
+        <Alert
+          tone="danger"
+          action={
+            <Button type="button" variant="outline" size="sm" onClick={integrations.refresh}>
+              Retry
+            </Button>
+          }
+        >
+          Could not load integration configuration. Retry to see the available providers.
+        </Alert>
+      )}
+      {integrationsReady && integrations.availableProviders.length === 0 && (
+        <Alert tone="warning">
+          No Git providers are configured. Ask a platform admin to configure one in Platform Admin ›
+          Source Control.
+        </Alert>
+      )}
+      {step === 1 && integrationsReady && (
         <SpaceGitProviderStep
           provider={formData.gitProvider}
           instance={instance}
           authType={sourceControlAuthType}
           appConfigured={appConfigured}
+          availableProviders={integrations.availableProviders}
+          gitlabInstances={integrations.gitlabInstances}
+          publicGitlabConfigured={publicGitlabConfigured}
+          githubOAuthConfigured={githubOAuthConfigured}
           connection={gitConnection}
           authorizationRequired={authorizationRequired}
           onProviderChange={handleProviderChange}
@@ -487,7 +549,7 @@ export function CreateSpaceWizard({
           beforeConnect={() => saveAuthorizationDraft('git', jiraProject ?? undefined)}
         />
       )}
-      {step === 2 && formData.gitProvider && (
+      {step === 2 && integrationsReady && formData.gitProvider && (
         <SpaceRepositoriesStep
           provider={formData.gitProvider}
           instance={instance}
@@ -504,12 +566,13 @@ export function CreateSpaceWizard({
           onReviewConnection={() => setStep(1)}
         />
       )}
-      {step === 3 && (
+      {step === 3 && integrationsReady && (
         <SpaceTrackersStep
           provider={formData.gitProvider}
           hasRepositories={hasRepositories}
           repoCount={selectedRepos.length}
           canEnableBoards={canEnableBoards}
+          jiraConfigured={jiraConfigured}
           enableAzureBoards={enableAzureBoards}
           issueIntegrationEnabled={formData.issueIntegrationEnabled ?? false}
           jiraEnabled={jiraEnabled}
@@ -528,7 +591,7 @@ export function CreateSpaceWizard({
           onAuthorizeJira={authorizeJira}
         />
       )}
-      {step === 4 && (
+      {step === 4 && integrationsReady && (
         <SpaceDetailsStep
           name={formData.name}
           description={formData.description}
@@ -543,14 +606,15 @@ export function CreateSpaceWizard({
         />
       )}
       <SpaceWizardNavigation
-        step={step}
+        step={stepIndex + 1}
+        stepCount={steps.length}
         submitting={submitting}
         canProceed={canProceed}
         canCreate={!!workflowId && !!formData.name.trim() && canProceedStep2 && canProceedTrackers}
         nextHint={nextHint}
         onCancel={close}
-        onBack={() => setStep(step - 1)}
-        onNext={() => setStep(step + 1)}
+        onBack={() => setStep(stepIds[stepIndex - 1])}
+        onNext={() => setStep(stepIds[stepIndex + 1])}
       />
     </div>
   );

@@ -165,6 +165,7 @@ vi.mock('../services/trackers', () => ({
     getAzureBoardsProjectForRepo: vi.fn(),
     listExternalProjects: vi.fn(),
     getAuthUrl: vi.fn(),
+    listProviders: vi.fn(),
   },
 }));
 vi.mock('../services/gitProvider', async (importOriginal) => {
@@ -175,7 +176,10 @@ vi.mock('../services/gitProvider', async (importOriginal) => {
       getStatus: vi.fn().mockResolvedValue({ configured: true }),
       listRepos: vi.fn().mockResolvedValue([]),
     },
-    codecommitStatus: vi.fn().mockResolvedValue({ configured: true, region: 'eu-west-1' }),
+    codecommitStatus: vi.fn().mockImplementation(async () => ({
+      configured: codecommitConfigured,
+      region: 'eu-west-1',
+    })),
   };
 });
 vi.mock('../services/sourceControl', async (importOriginal) => {
@@ -197,7 +201,11 @@ import { projectsService } from '../services/projects';
 import { sourceControlService } from '../services/sourceControl';
 import { workflowsService } from '../services/workflows';
 import { environmentsService } from '../services/environments';
-import { githubAppService, gitProviderTerminology } from '../services/gitProvider';
+import {
+  codecommitStatus,
+  githubAppService,
+  gitProviderTerminology,
+} from '../services/gitProvider';
 import { api, ApiError } from '../services/api';
 import { useGitProviderStatus } from '../hooks/useGitProviderStatus';
 import type { GitProvider } from '../services/gitProvider';
@@ -219,6 +227,25 @@ describe('CreateSpaceWizard', () => {
     vi.mocked(githubAppService.getStatus).mockResolvedValue({
       configured: true,
     });
+    vi.mocked(codecommitStatus).mockImplementation(async () => ({
+      configured: codecommitConfigured,
+      region: 'eu-west-1',
+    }));
+    vi.mocked(trackersService.listProviders).mockImplementation(async () =>
+      [
+        'github-issues',
+        'gitlab-issues',
+        'bitbucket-issues',
+        'azure-devops',
+        'azure-boards',
+        'jira-cloud',
+      ].map((id) => ({
+        id,
+        label: id,
+        configured: id === 'jira-cloud' || oauthConfigured,
+        instances: id === 'gitlab-issues' ? ['public', 'git.example.org'] : ['public'],
+      })),
+    );
     vi.mocked(trackersService.listExternalProjects).mockResolvedValue([
       { key: 'ROAD', name: 'Roadmap', id: '10001' },
     ]);
@@ -246,6 +273,156 @@ describe('CreateSpaceWizard', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Create space' })).toBeEnabled());
     expect(projectsService.create).not.toHaveBeenCalled();
   };
+
+  const configureProviders = (...ids: string[]) => {
+    vi.mocked(trackersService.listProviders).mockResolvedValue(
+      ids.map((id) => ({ id, label: id, configured: true, instances: ['public'] })),
+    );
+  };
+
+  it('only lists configured Git providers and clears an unavailable restored selection', async () => {
+    configureProviders('bitbucket-issues');
+    vi.mocked(githubAppService.getStatus).mockResolvedValue({ configured: false });
+    codecommitConfigured = false;
+    const user = userEvent.setup();
+    await renderWizard(
+      <CreateSpaceWizard onClose={vi.fn()} onCreated={vi.fn()} initialProvider="azure-devops" />,
+    );
+    expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
+    HTMLElement.prototype.hasPointerCapture = () => false;
+    HTMLElement.prototype.scrollIntoView = vi.fn();
+    await user.click(screen.getByRole('combobox', { name: 'Git provider' }));
+    expect(screen.getAllByRole('option')).toHaveLength(1);
+    expect(screen.getByRole('option', { name: /Bitbucket/ })).toBeInTheDocument();
+    await user.click(screen.getByRole('option', { name: /Bitbucket/ }));
+    expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled();
+  });
+
+  it('keeps self-managed GitLab available without offering an unconfigured gitlab.com host', async () => {
+    configureProviders();
+    vi.mocked(trackersService.listProviders).mockResolvedValue([
+      {
+        id: 'gitlab-issues',
+        label: 'GitLab',
+        configured: false,
+        instances: ['public', 'git.example.org'],
+      },
+    ]);
+    HTMLElement.prototype.hasPointerCapture = () => false;
+    HTMLElement.prototype.scrollIntoView = vi.fn();
+    const user = userEvent.setup();
+    await renderWizard(
+      <CreateSpaceWizard onClose={vi.fn()} onCreated={vi.fn()} initialProvider="gitlab" />,
+    );
+    const select = screen.getByRole('combobox', { name: 'GitLab instance' });
+    expect(select).toHaveTextContent('git.example.org');
+    await user.click(select);
+    expect(screen.getAllByRole('option')).toHaveLength(1);
+    expect(screen.queryByRole('option', { name: 'gitlab.com' })).toBeNull();
+    await user.click(screen.getByRole('option', { name: 'git.example.org' }));
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    await user.click(screen.getByRole('button', { name: 'select-repo' }));
+    expect(screen.getByLabelText('Selected repositories')).toHaveTextContent(
+      'gitlab:git.example.org/acme/widgets',
+    );
+  });
+
+  it('explains an empty configuration instead of offering unusable providers', async () => {
+    configureProviders();
+    vi.mocked(githubAppService.getStatus).mockResolvedValue({ configured: false });
+    codecommitConfigured = false;
+    await renderWizard(<CreateSpaceWizard onClose={vi.fn()} onCreated={vi.fn()} />);
+    expect(screen.getByText(/No Git providers are configured/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: /connect-/ })).toBeNull();
+  });
+
+  it('retries configuration discovery without showing unconfigured choices after a failure', async () => {
+    const user = userEvent.setup();
+    vi.mocked(trackersService.listProviders).mockRejectedValueOnce(new Error('offline'));
+    await renderWizard(
+      <CreateSpaceWizard onClose={vi.fn()} onCreated={vi.fn()} initialProvider="github" />,
+    );
+    expect(screen.getByText(/Could not load integration configuration/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
+    expect(screen.queryByRole('combobox', { name: 'Git provider' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled());
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it.each(['bitbucket', 'codecommit'] as const)(
+    'creates a %s space in three steps when Jira is not configured, preserving back navigation',
+    async (provider) => {
+      configureProviders('bitbucket-issues');
+      const user = userEvent.setup();
+      const onCreated = vi.fn();
+      await renderWizard(
+        <CreateSpaceWizard onClose={vi.fn()} onCreated={onCreated} initialProvider={provider} />,
+      );
+      expect(
+        within(screen.getByRole('list', { name: 'Steps' })).getAllByRole('listitem'),
+      ).toHaveLength(3);
+      await user.click(screen.getByRole('button', { name: 'Next' }));
+      await user.click(screen.getByRole('button', { name: 'select-repo' }));
+      if (provider === 'bitbucket') {
+        await user.click(screen.getByRole('checkbox', { name: /I confirm that this space/ }));
+      }
+      await user.click(screen.getByRole('button', { name: 'Next' }));
+      expect(screen.getByRole('heading', { name: 'Step 3 of 3: Details' })).toHaveFocus();
+      expect(screen.queryByRole('checkbox', { name: /Enable Jira/ })).toBeNull();
+      await user.clear(screen.getByLabelText('Space name'));
+      await user.type(screen.getByLabelText('Space name'), 'Three steps');
+      await user.click(screen.getByRole('button', { name: 'Back' }));
+      expect(screen.getByRole('heading', { name: 'Step 2 of 3: Git Repositories' })).toHaveFocus();
+      await user.click(screen.getByRole('button', { name: 'Next' }));
+      expect(screen.getByLabelText('Space name')).toHaveValue('Three steps');
+      await waitFor(() =>
+        expect(screen.getByRole('button', { name: 'Create space' })).toBeEnabled(),
+      );
+      await user.click(screen.getByRole('button', { name: 'Create space' }));
+      await waitFor(() => expect(onCreated).toHaveBeenCalledOnce());
+      expect(trackersService.addToProject).not.toHaveBeenCalled();
+    },
+  );
+
+  it('keeps GitHub Issues in step 3 while hiding unconfigured Jira', async () => {
+    configureProviders('github-issues');
+    const user = userEvent.setup();
+    await renderWizard(
+      <CreateSpaceWizard onClose={vi.fn()} onCreated={vi.fn()} initialProvider="github" />,
+    );
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    await user.click(screen.getByRole('button', { name: 'select-repo' }));
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    expect(screen.getByRole('heading', { name: 'Step 3 of 4: Issue Trackers' })).toHaveFocus();
+    expect(
+      screen.getByRole('checkbox', { name: /Enable GitHub issue integration/ }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('Connect to Jira project')).toBeNull();
+    expect(trackersService.listExternalProjects).not.toHaveBeenCalled();
+  });
+
+  it('waits for Azure Boards availability before skipping an empty trackers step', async () => {
+    configureProviders('azure-devops', 'azure-boards');
+    let resolveBoards!: (value: { boards: null }) => void;
+    vi.mocked(trackersService.getAzureBoardsProjectForRepo).mockReturnValue(
+      new Promise((resolve) => {
+        resolveBoards = resolve;
+      }),
+    );
+    const user = userEvent.setup();
+    await renderWizard(
+      <CreateSpaceWizard onClose={vi.fn()} onCreated={vi.fn()} initialProvider="azure-devops" />,
+    );
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    await user.click(screen.getByRole('button', { name: 'select-repo' }));
+    await user.click(screen.getByRole('checkbox', { name: /I confirm that this space/ }));
+    expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
+    await act(async () => resolveBoards({ boards: null }));
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    expect(screen.getByRole('heading', { name: 'Step 3 of 3: Details' })).toHaveFocus();
+  });
 
   it('reuses repository discovery when returning to step 2 and refreshes on demand', async () => {
     useRealRepoPicker = true;
@@ -595,7 +772,7 @@ describe('CreateSpaceWizard', () => {
     expect((await create('   ')).description).toBeUndefined();
   });
 
-  it('shows the requested GitLab hostname even when it is absent from the registry', async () => {
+  it('replaces an unavailable requested GitLab hostname with a configured instance', async () => {
     await renderWizard(
       <CreateSpaceWizard
         onClose={() => {}}
@@ -605,7 +782,7 @@ describe('CreateSpaceWizard', () => {
       />,
     );
     expect(screen.getByRole('combobox', { name: 'GitLab instance' })).toHaveTextContent(
-      'retired.example.org',
+      'gitlab.com',
     );
   });
 
@@ -787,6 +964,97 @@ describe('CreateSpaceWizard', () => {
     environmentId: 'java',
   };
 
+  it('resumes at Details step 3 when Jira was disabled during authorization and creates no Jira binding', async () => {
+    configureProviders('bitbucket-issues');
+    const user = userEvent.setup();
+    const onCreated = vi.fn();
+    await renderWizard(
+      <CreateSpaceWizard
+        onClose={vi.fn()}
+        onCreated={onCreated}
+        resumeDraft={{
+          ...resumeDraft,
+          oauthTarget: 'jira',
+          jiraProject: { key: 'ROAD', name: 'Roadmap', id: '10001' },
+        }}
+      />,
+    );
+    expect(screen.getByRole('heading', { name: 'Step 3 of 3: Details' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Space name')).toHaveValue('Payments');
+    expect(trackersService.listExternalProjects).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Create space' })).toBeEnabled());
+    await user.click(screen.getByRole('button', { name: 'Create space' }));
+    await waitFor(() => expect(onCreated).toHaveBeenCalledOnce());
+    expect(trackersService.addToProject).not.toHaveBeenCalled();
+  });
+
+  it('resumes Git authorization at repositories in a three-step wizard', async () => {
+    configureProviders('bitbucket-issues');
+    await renderWizard(
+      <CreateSpaceWizard
+        onClose={vi.fn()}
+        onCreated={vi.fn()}
+        resumeDraft={{ ...resumeDraft, oauthTarget: 'git' }}
+      />,
+    );
+    expect(
+      screen.getByRole('heading', { name: 'Step 2 of 3: Git Repositories' }),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText('Selected repositories')).toHaveTextContent('acme/widgets');
+    expect(screen.getByRole('checkbox', { name: /I confirm that this space/ })).not.toBeChecked();
+    expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
+  });
+
+  it('returns an OAuth draft to step 1 when its provider is no longer configured', async () => {
+    configureProviders('github-issues');
+    await renderWizard(
+      <CreateSpaceWizard onClose={vi.fn()} onCreated={vi.fn()} resumeDraft={resumeDraft} />,
+    );
+    expect(screen.getByRole('heading', { name: 'Step 1 of 3: Git Provider' })).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: 'Git provider' })).toHaveTextContent(
+      'Select a git provider',
+    );
+    expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
+  });
+
+  it.each([true, false])(
+    'clears a removed GitLab instance and its repository delegation (public configured: %s)',
+    async (publicConfigured) => {
+      vi.mocked(trackersService.listProviders).mockResolvedValue([
+        {
+          id: 'gitlab-issues',
+          label: 'GitLab',
+          configured: publicConfigured,
+          instances: ['public', 'current.example.org'],
+        },
+      ]);
+      const user = userEvent.setup();
+      await renderWizard(
+        <CreateSpaceWizard
+          onClose={vi.fn()}
+          onCreated={vi.fn()}
+          resumeDraft={{
+            ...resumeDraft,
+            provider: 'gitlab',
+            authType: 'gitlab-oauth',
+            instance: 'removed.example.org',
+            repos: ['gitlab:removed.example.org/acme/widgets'],
+            primaryRepo: 'gitlab:removed.example.org/acme/widgets',
+          }}
+        />,
+      );
+      expect(
+        screen.getByRole('heading', { name: 'Step 1 of 4: Git Provider' }),
+      ).toBeInTheDocument();
+      expect(screen.getByRole('combobox', { name: 'GitLab instance' })).toHaveTextContent(
+        publicConfigured ? 'gitlab.com' : 'current.example.org',
+      );
+      await user.click(screen.getByRole('button', { name: 'Next' }));
+      expect(screen.getByLabelText('Selected repositories')).toBeEmptyDOMElement();
+      expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
+    },
+  );
+
   it.each(['unselected', 'selected without consent', 'authorization required'])(
     'can disable Jira and create a space without a Jira binding: %s',
     async (state) => {
@@ -912,7 +1180,9 @@ describe('CreateSpaceWizard', () => {
       expect(screen.getByRole('listitem', { current: 'step' })).toHaveTextContent(
         'Git Repositories',
       );
-      expect(screen.getByRole('checkbox', { name: /I confirm that this space/ })).not.toBeChecked();
+      expect(
+        await screen.findByRole('checkbox', { name: /I confirm that this space/ }),
+      ).not.toBeChecked();
       await user.click(screen.getByRole('button', { name: 'simulate-expired-connection' }));
       expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
       expect(screen.queryByRole('button', { name: /reauthorize-bitbucket/ })).toBeNull();
@@ -1188,14 +1458,15 @@ describe('CreateSpaceWizard', () => {
     await renderWizard(
       <CreateSpaceWizard onClose={vi.fn()} onCreated={vi.fn()} initialProvider="bitbucket" />,
     );
-    expect(screen.getByText('Bitbucket is not set up yet.')).toBeInTheDocument();
-    expect(screen.getByText(/Ask a platform admin to configure it/)).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: 'Git provider' })).toHaveTextContent(
+      'Select a git provider',
+    );
     expect(screen.queryByText('Bitbucket connected')).toBeNull();
     expect(screen.queryByRole('button', { name: 'connect-bitbucket' })).toBeNull();
     const next = screen.getByRole('button', { name: 'Next' });
     expect(next).toBeDisabled();
     await user.hover(next.parentElement!);
-    expect(await screen.findByRole('tooltip')).toHaveTextContent('Bitbucket is not configured');
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('Select a git provider');
   });
 
   it('keeps the GitHub App path available when personal OAuth is not configured', async () => {
@@ -1279,9 +1550,9 @@ describe('CreateSpaceWizard', () => {
       <CreateSpaceWizard onClose={() => {}} onCreated={() => {}} initialProvider="github" />,
     );
 
-    // App option disabled; selection fell back to OAuth, which is not
+    // App option hidden; selection fell back to OAuth, which is not
     // connected — so Next stays disabled.
-    await waitFor(() => expect(screen.getByRole('radio', { name: /GitHub App/ })).toBeDisabled());
+    expect(screen.queryByRole('radio', { name: /GitHub App/ })).not.toBeInTheDocument();
     expect(screen.getByRole('radio', { name: /My GitHub OAuth identity/ })).toBeChecked();
     expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
   });
@@ -1298,7 +1569,7 @@ describe('CreateSpaceWizard', () => {
 
     const next = screen.getByRole('button', { name: 'Next' });
     expect(next).toBeDisabled();
-    expect(screen.getByRole('status')).toHaveTextContent('Checking GitHub App configuration…');
+    expect(screen.getByRole('status')).toHaveTextContent('Loading integrations…');
 
     await act(async () => finishCheck({ configured: true }));
     expect(next).toBeEnabled();
@@ -1329,7 +1600,7 @@ describe('CreateSpaceWizard', () => {
     expect(projectsService.delete).not.toHaveBeenCalled();
     expect(onClose).toHaveBeenCalled();
   });
-  it('blocks Next and shows an admin message when CodeCommit is not configured', async () => {
+  it('clears an old CodeCommit choice when the platform connection is not configured', async () => {
     oauthConnected = false;
     codecommitConfigured = false;
     await renderWizard(
@@ -1339,8 +1610,9 @@ describe('CreateSpaceWizard', () => {
     // No per-user IAM form; a platform admin must set up the connection first,
     // so Next stays blocked (same pattern as the GitHub App path).
     expect(screen.queryByRole('button', { name: 'verify-codecommit' })).not.toBeInTheDocument();
-    expect(screen.getByText('CodeCommit is not set up yet.')).toBeInTheDocument();
-    expect(screen.getByText(/Ask a platform admin to set up CodeCommit/i)).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: 'Git provider' })).toHaveTextContent(
+      'Select a git provider',
+    );
     await waitFor(() => expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled());
   });
 

@@ -57,6 +57,23 @@ it('clears discovery only for the reauthorized GitLab host', async () => {
   expect(queryClient.getQueryData(unchanged)).toEqual([]);
 });
 
+it.each([
+  ['github-issues', 'source-control'],
+  ['gitlab-issues', 'general'],
+  ['bitbucket', 'source-control'],
+  ['bitbucket', 'general'],
+  ['azure-devops', 'source-control'],
+])('returns successful %s authorization to the %s settings tab', async (provider, tab) => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ json: async () => ({ success: true }) }));
+  const returnTo = `/space/example/settings?tab=${tab}`;
+  sessionStorage.setItem('oauth_return_to', returnTo);
+  show('code=sample&state=s', provider);
+  await waitFor(() => expect(screen.getByTestId('current-location')).toHaveTextContent(returnTo), {
+    timeout: 3000,
+  });
+  expect(sessionStorage.getItem('oauth_return_to')).toBeNull();
+});
+
 it('returns declined Git authorization to the connection step without restarting OAuth', () => {
   const exchange = vi.fn();
   vi.stubGlobal('fetch', exchange);

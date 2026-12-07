@@ -277,6 +277,12 @@ export function RepositoriesTab({ project, canEdit, reload }: Props) {
                 }}
                 exclude={repos.map((r) => r.url)}
                 repoSource={repoSource}
+                beforeConnect={() =>
+                  sessionStorage.setItem(
+                    'oauth_return_to',
+                    `/space/${project.id}/settings?tab=source-control`,
+                  )
+                }
               />
               {addError && <p className="text-sm text-destructive">{addError}</p>}
             </div>

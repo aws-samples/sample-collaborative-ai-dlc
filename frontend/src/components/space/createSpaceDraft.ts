@@ -23,10 +23,10 @@ export interface CreateSpaceDraft {
   jiraProject?: ExternalProject;
 }
 
-export function readCreateSpaceDraft(): CreateSpaceDraft | null {
-  const data = loadPersisted<CreateSpaceDraft>(KEY)?.data;
+function isCreateSpaceDraft(value: unknown): value is CreateSpaceDraft {
+  if (!value || typeof value !== 'object') return false;
+  const data = value as CreateSpaceDraft;
   if (
-    !data ||
     !isGitProvider(data.provider) ||
     !Array.isArray(data.repos) ||
     !data.repos.every((repo) => typeof repo === 'string') ||
@@ -57,13 +57,51 @@ export function readCreateSpaceDraft(): CreateSpaceDraft | null {
       (data.provider === 'codecommit' && data.authType === 'codecommit-role')
     )
   )
-    return null;
-  return data;
+    return false;
+  return true;
+}
+
+// Persist only the form choices needed to resume. In particular, the authorization
+// destination is a routing enum reconstructed from literals, never an OAuth token
+// or a provider response. Extra runtime fields must not enter browser storage.
+function formChoices(data: CreateSpaceDraft): CreateSpaceDraft {
+  return {
+    oauthTarget:
+      data.oauthTarget === 'git' ? 'git' : data.oauthTarget === 'jira' ? 'jira' : undefined,
+    provider: data.provider,
+    instance: data.instance,
+    repos: [...data.repos],
+    primaryRepo: data.primaryRepo,
+    name: data.name,
+    description: data.description,
+    authType: data.authType,
+    delegationConfirmed: data.delegationConfirmed,
+    issueIntegrationEnabled: data.issueIntegrationEnabled,
+    enableAzureBoards: data.enableAzureBoards,
+    workflowId: data.workflowId,
+    environmentId: data.environmentId,
+    jiraProject: data.jiraProject
+      ? {
+          key: data.jiraProject.key,
+          name: data.jiraProject.name,
+          id: data.jiraProject.id,
+          displayKey: data.jiraProject.displayKey,
+          projectTypeKey: data.jiraProject.projectTypeKey,
+        }
+      : undefined,
+  };
+}
+
+export function readCreateSpaceDraft(): CreateSpaceDraft | null {
+  const data = loadPersisted<unknown>(KEY)?.data;
+  return isCreateSpaceDraft(data) ? formChoices(data) : null;
 }
 
 export function saveCreateSpaceDraft(data: CreateSpaceDraft): void {
-  persist(KEY, { data, fetchedAt: Date.now() });
-  if (JSON.stringify(readCreateSpaceDraft()) !== JSON.stringify(data))
+  if (!isCreateSpaceDraft(data)) throw new Error('Could not save invalid space choices.');
+  const choices = formChoices(data);
+  persist(KEY, { data: choices, fetchedAt: Date.now() });
+  if (JSON.stringify(readCreateSpaceDraft()) !== JSON.stringify(choices))
     throw new Error(
       'Could not save your space choices. Allow session storage before connecting your account.',
     );

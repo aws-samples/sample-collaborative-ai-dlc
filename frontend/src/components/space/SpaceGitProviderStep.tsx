@@ -1,10 +1,4 @@
-import {
-  GitHubIcon,
-  GitLabIcon,
-  BitbucketIcon,
-  AzureReposIcon,
-  CodeCommitIcon,
-} from '@/components/icons/git-providers';
+import { GitProviderIcon } from '@/components/icons/git-providers';
 import { GitConnectButton } from '@/components/GitConnectButton';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -25,6 +19,10 @@ interface Props {
   instance?: string;
   authType: SourceControlAuthType;
   appConfigured: boolean | null;
+  availableProviders: GitProvider[];
+  gitlabInstances: string[];
+  publicGitlabConfigured: boolean;
+  githubOAuthConfigured: boolean;
   connection: GitConnection;
   authorizationRequired: boolean;
   onProviderChange: (provider: GitProvider) => void;
@@ -38,6 +36,10 @@ export function SpaceGitProviderStep({
   instance,
   authType,
   appConfigured,
+  availableProviders,
+  gitlabInstances,
+  publicGitlabConfigured,
+  githubOAuthConfigured,
   connection,
   authorizationRequired,
   onProviderChange,
@@ -46,7 +48,7 @@ export function SpaceGitProviderStep({
   beforeConnect,
 }: Props) {
   const usesGitHubApp = authType === 'github-app';
-  const { instances: gitlabInstances, error: gitStatusError, refresh: gitRefresh } = connection;
+  const { error: gitStatusError, refresh: gitRefresh } = connection;
   return (
     <div className="space-y-4">
       <div className="space-y-1.5">
@@ -62,36 +64,14 @@ export function SpaceGitProviderStep({
             <SelectValue placeholder="Select a git provider" />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="github">
-              <span className="flex items-center gap-2">
-                <GitHubIcon className="h-4 w-4" />
-                GitHub
-              </span>
-            </SelectItem>
-            <SelectItem value="gitlab">
-              <span className="flex items-center gap-2">
-                <GitLabIcon className="h-4 w-4" />
-                GitLab
-              </span>
-            </SelectItem>
-            <SelectItem value="bitbucket">
-              <span className="flex items-center gap-2">
-                <BitbucketIcon className="h-4 w-4" />
-                Bitbucket
-              </span>
-            </SelectItem>
-            <SelectItem value="azure-devops">
-              <span className="flex items-center gap-2">
-                <AzureReposIcon className="h-4 w-4" />
-                Azure Repos
-              </span>
-            </SelectItem>
-            <SelectItem value="codecommit">
-              <span className="flex items-center gap-2">
-                <CodeCommitIcon className="h-4 w-4" />
-                AWS CodeCommit
-              </span>
-            </SelectItem>
+            {availableProviders.map((choice) => (
+              <SelectItem key={choice} value={choice}>
+                <span className="flex items-center gap-2">
+                  <GitProviderIcon provider={choice} className="h-4 w-4" />
+                  {gitProviderTerminology(choice).label}
+                </span>
+              </SelectItem>
+            ))}
           </SelectContent>
         </Select>
       </div>
@@ -111,12 +91,7 @@ export function SpaceGitProviderStep({
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="gitlab.com">gitlab.com</SelectItem>
-              {instance && !gitlabInstances?.includes(instance) && (
-                <SelectItem value={instance} disabled>
-                  {instance}
-                </SelectItem>
-              )}
+              {publicGitlabConfigured && <SelectItem value="gitlab.com">gitlab.com</SelectItem>}
               {(gitlabInstances ?? []).map((host) => (
                 <SelectItem key={host} value={host}>
                   {host}
@@ -146,41 +121,42 @@ export function SpaceGitProviderStep({
               *
             </span>
           </legend>
-          <label className="flex cursor-pointer items-start gap-2">
-            <input
-              type="radio"
-              name="sourceControlAuthType"
-              required
-              checked={usesGitHubApp}
-              onChange={() => onAuthTypeChange('github-app')}
-              disabled={appConfigured === false}
-              className="mt-1 accent-primary"
-            />
-            <span className="text-sm">
-              <span className="font-medium">GitHub App</span>
-              <span className="block text-xs text-muted-foreground">
-                {appConfigured === false
-                  ? 'Not configured — ask a platform admin to set up the GitHub App.'
-                  : 'Uses the platform GitHub App installation. No personal GitHub connection needed.'}
+          {appConfigured && (
+            <label className="flex cursor-pointer items-start gap-2">
+              <input
+                type="radio"
+                name="sourceControlAuthType"
+                required
+                checked={usesGitHubApp}
+                onChange={() => onAuthTypeChange('github-app')}
+                className="mt-1 accent-primary"
+              />
+              <span className="text-sm">
+                <span className="font-medium">GitHub App</span>
+                <span className="block text-xs text-muted-foreground">
+                  Uses the platform GitHub App installation. No personal GitHub connection needed.
+                </span>
               </span>
-            </span>
-          </label>
-          <label className="flex cursor-pointer items-start gap-2">
-            <input
-              type="radio"
-              name="sourceControlAuthType"
-              required
-              checked={authType === 'github-oauth'}
-              onChange={() => onAuthTypeChange('github-oauth')}
-              className="mt-1 accent-primary"
-            />
-            <span className="text-sm">
-              <span className="font-medium">My GitHub OAuth identity</span>
-              <span className="block text-xs text-muted-foreground">
-                The space delegates your personal connection for repository access.
+            </label>
+          )}
+          {githubOAuthConfigured && (
+            <label className="flex cursor-pointer items-start gap-2">
+              <input
+                type="radio"
+                name="sourceControlAuthType"
+                required
+                checked={authType === 'github-oauth'}
+                onChange={() => onAuthTypeChange('github-oauth')}
+                className="mt-1 accent-primary"
+              />
+              <span className="text-sm">
+                <span className="font-medium">My GitHub OAuth identity</span>
+                <span className="block text-xs text-muted-foreground">
+                  The space delegates your personal connection for repository access.
+                </span>
               </span>
-            </span>
-          </label>
+            </label>
+          )}
         </fieldset>
       )}
       <ProviderConnectionNotice

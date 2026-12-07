@@ -21,6 +21,48 @@ beforeEach(() => {
 });
 
 describe('space choices saved for authorization', () => {
+  it.each(['git', 'jira'] as const)(
+    'restores the %s authorization destination',
+    async (oauthTarget) => {
+      (await import('@/lib/persistentCache')).bindUserCache('user-a');
+      const storage = await import('./createSpaceDraft');
+      const saved = { ...draft, oauthTarget };
+      storage.saveCreateSpaceDraft(saved);
+      expect(storage.readCreateSpaceDraft()).toEqual(saved);
+    },
+  );
+
+  it('persists only form choices, excluding extra fields on the draft and Jira response', async () => {
+    const cache = await import('@/lib/persistentCache');
+    cache.bindUserCache('user-a');
+    const storage = await import('./createSpaceDraft');
+    const jiraProject = { key: 'ROAD', name: 'Roadmap', id: '10001' };
+    storage.saveCreateSpaceDraft({
+      ...draft,
+      oauthTarget: 'jira',
+      authorizationCode: 'must-not-enter-browser-storage',
+      jiraProject: { ...jiraProject, providerResponse: 'also-not-a-form-choice' },
+    } as CreateSpaceDraft);
+    const saved = { ...draft, oauthTarget: 'jira', jiraProject };
+    expect(storage.readCreateSpaceDraft()).toEqual(saved);
+    expect(cache.loadPersisted('create-space-jira-draft')?.data).toEqual(saved);
+    expect(sessionStorage.getItem(sessionStorage.key(0)!)).not.toContain('authorizationCode');
+    expect(sessionStorage.getItem(sessionStorage.key(0)!)).not.toContain('providerResponse');
+  });
+
+  it('rejects an invalid authorization destination before writing any draft', async () => {
+    const cache = await import('@/lib/persistentCache');
+    cache.bindUserCache('user-a');
+    const storage = await import('./createSpaceDraft');
+    expect(() =>
+      storage.saveCreateSpaceDraft({
+        ...draft,
+        oauthTarget: 'unexpected',
+      } as unknown as CreateSpaceDraft),
+    ).toThrow('Could not save invalid space choices');
+    expect(cache.loadPersisted('create-space-jira-draft')).toBeNull();
+  });
+
   it('saves a first Git connection before any repositories have been selected', async () => {
     (await import('@/lib/persistentCache')).bindUserCache('user-a');
     const storage = await import('./createSpaceDraft');

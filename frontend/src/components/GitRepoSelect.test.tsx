@@ -6,17 +6,31 @@ import { ApiError } from '@/services/api';
 import { REPOSITORIES_STALE_MS } from '@/lib/gitRepositoryQueries';
 
 vi.mock('./GitConnectButton', () => ({
-  GitConnectButton: ({ provider }: { provider: string }) => <button>Reauthorize {provider}</button>,
+  GitConnectButton: ({
+    provider,
+    instance,
+    beforeConnect,
+  }: {
+    provider: string;
+    instance?: string;
+    beforeConnect?: () => void;
+  }) => (
+    <button data-instance={instance} onClick={beforeConnect}>
+      Reauthorize {provider}
+    </button>
+  ),
 }));
 
 const listRepos = vi.hoisted(() => vi.fn());
 const searchRepos = vi.hoisted(() => vi.fn());
 const listReposPage = vi.hoisted(() => vi.fn());
+const listAppRepos = vi.hoisted(() => vi.fn());
 
 vi.mock('@/services/gitProvider', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/services/gitProvider')>();
   return {
     ...actual,
+    githubAppService: { ...actual.githubAppService, listRepos: listAppRepos },
     getGitProviderService: (provider: GitProvider) => {
       const service = actual.getGitProviderService(provider);
       // Only mock searchRepos and listReposPage where the real service offers
@@ -49,6 +63,7 @@ beforeEach(() => {
   listRepos.mockReset();
   searchRepos.mockReset();
   listReposPage.mockReset();
+  listAppRepos.mockReset();
 });
 
 afterEach(() => {
@@ -56,8 +71,20 @@ afterEach(() => {
 });
 
 // Render and settle the initial listRepos fetch.
-const renderPicker = async (provider: GitProvider, onChange = vi.fn()) => {
-  render(<GitRepoSelect provider={provider} multiple value={[]} onChange={onChange} />);
+const renderPicker = async (
+  provider: GitProvider,
+  onChange = vi.fn(),
+  beforeConnect?: () => void,
+) => {
+  render(
+    <GitRepoSelect
+      provider={provider}
+      multiple
+      value={[]}
+      onChange={onChange}
+      beforeConnect={beforeConnect}
+    />,
+  );
   await act(async () => {});
   return onChange;
 };
@@ -244,6 +271,7 @@ describe('GitRepoSelect cached discovery', () => {
         value=""
         onChange={vi.fn()}
         onAuthorizationRequired={onAuthorizationRequired}
+        beforeConnect={vi.fn()}
       />,
     );
     await act(async () => {});
@@ -298,7 +326,7 @@ describe('GitRepoSelect server-side search', () => {
         }),
       )
       .mockResolvedValueOnce([recent]);
-    await renderPicker('bitbucket');
+    await renderPicker('bitbucket', vi.fn(), vi.fn());
     expect(screen.getByRole('alert')).toHaveTextContent('Token expired');
     expect(screen.getByRole('button', { name: 'Reauthorize bitbucket' })).toBeInTheDocument();
     await act(async () =>
@@ -307,6 +335,61 @@ describe('GitRepoSelect server-side search', () => {
     expect(screen.getByTitle(recent.fullName)).toBeInTheDocument();
     expect(screen.queryByRole('alert')).toBeNull();
     expect(listRepos).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['github', 'gitlab', 'bitbucket', 'azure-devops'] as const)(
+    'preserves the return destination when reauthorizing %s',
+    async (provider) => {
+      const denied = new ApiError(401, 'Authorization expired', { reconnect: true });
+      listRepos.mockRejectedValue(denied);
+      listReposPage.mockRejectedValue(denied);
+      const beforeConnect = vi.fn();
+      render(
+        <GitRepoSelect
+          provider={provider}
+          instance={provider === 'gitlab' ? 'gitlab.example.com' : undefined}
+          value=""
+          onChange={vi.fn()}
+          beforeConnect={beforeConnect}
+        />,
+      );
+      await act(async () => {});
+      const button = screen.getByRole('button', { name: `Reauthorize ${provider}` });
+      if (provider === 'gitlab')
+        expect(button).toHaveAttribute('data-instance', 'gitlab.example.com');
+      fireEvent.click(button);
+      expect(beforeConnect).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('does not start OAuth without a return destination', async () => {
+    listRepos.mockRejectedValue(new ApiError(401, 'Authorization expired', { reconnect: true }));
+    await renderPicker('bitbucket');
+    expect(screen.queryByRole('button', { name: /Reauthorize/ })).toBeNull();
+  });
+
+  it('does not offer personal OAuth for CodeCommit failures', async () => {
+    listRepos.mockRejectedValue(new ApiError(403, 'Access denied', { reconnect: true }));
+    await renderPicker('codecommit', vi.fn(), vi.fn());
+    expect(screen.queryByRole('button', { name: /Reauthorize/ })).toBeNull();
+  });
+
+  it('does not offer personal OAuth for GitHub App failures', async () => {
+    listAppRepos.mockRejectedValue(
+      new ApiError(401, 'App installation unavailable', { reconnect: true }),
+    );
+    render(
+      <GitRepoSelect
+        provider="github"
+        repoSource="github-app"
+        value=""
+        onChange={vi.fn()}
+        beforeConnect={vi.fn()}
+      />,
+    );
+    await act(async () => {});
+    expect(screen.getByRole('alert')).toHaveTextContent('App installation unavailable');
+    expect(screen.queryByRole('button', { name: /Reauthorize/ })).toBeNull();
   });
 
   it('does not offer reauthorization for a Bitbucket 410', async () => {
@@ -331,6 +414,7 @@ describe('GitRepoSelect server-side search', () => {
         value={[]}
         onChange={vi.fn()}
         onAuthorizationRequired={onAuthorizationRequired}
+        beforeConnect={vi.fn()}
       />,
     );
     await act(async () => {});

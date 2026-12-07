@@ -1,20 +1,9 @@
-import { useState, useEffect, useId, useMemo } from 'react';
-import {
-  getGitProviderService,
-  repoDisplayName,
-  type GitProvider,
-  type GitRepo,
-} from '../services/gitProvider';
-import { MAX_LIST_PAGES, MAX_LIST_ROWS } from '../services/pagination';
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { useEffect, useId, useMemo } from 'react';
+import { repoDisplayName, type GitProvider, type GitRepo } from '../services/gitProvider';
+import { MAX_LIST_ROWS } from '../services/pagination';
 import { RefreshCw } from 'lucide-react';
-import { queryClient, querySessionOpen } from '@/lib/queryClient';
-import { qk } from '@/lib/queryKeys';
-import {
-  gitRepositoryListQuery,
-  gitRepositorySearchQuery,
-  type RepoSource,
-} from '@/lib/gitRepositoryQueries';
+import type { RepoSource } from '@/lib/gitRepositoryQueries';
+import { useGitRepositoryDiscovery } from '@/hooks/useGitRepositoryDiscovery';
 import { Skeleton } from './ui/skeleton';
 import { Button } from './ui/button';
 import { Alert } from './ui/alert';
@@ -26,10 +15,6 @@ import { GitConnectButton } from './GitConnectButton';
 // platform App's installations — no personal connection needed. Every other
 // provider, CodeCommit included, uses the default per-provider listRepos path.
 
-// GitLab ignores shorter search terms.
-const MIN_SERVER_SEARCH_LENGTH = 3;
-const SERVER_SEARCH_DEBOUNCE_MS = 300;
-
 interface BaseProps {
   provider: GitProvider;
   instance?: string;
@@ -37,6 +22,7 @@ interface BaseProps {
   repoSource?: RepoSource;
   onAuthorizationRequired?: (required: boolean) => void;
   onReviewConnection?: () => void;
+  beforeConnect?: () => void;
 }
 
 // One repository: the list shows radio buttons, and a pick replaces the value.
@@ -54,90 +40,22 @@ interface MultiProps extends BaseProps {
 
 export type GitRepoSelectProps = SingleProps | MultiProps;
 
-// Appends the repos not already listed, keeping earlier selections resolvable.
-const mergeRepos = (current: GitRepo[], more: GitRepo[]) => {
-  const known = new Set(current.map((r) => r.id));
-  const added = more.filter((r) => !known.has(r.id));
-  return added.length ? [...current, ...added] : current;
-};
-
 export function GitRepoSelect(props: GitRepoSelectProps) {
-  const { provider, instance } = props;
-  const service = useMemo(() => getGitProviderService(provider, instance), [provider, instance]);
-  const repoSource = props.repoSource ?? 'oauth';
-
-  const [search, setSearch] = useState('');
-  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const { provider, instance, onAuthorizationRequired } = props;
   const radioName = useId();
-  const catalog = useInfiniteQuery({
-    ...gitRepositoryListQuery(provider, instance, repoSource),
-    enabled: querySessionOpen,
-  });
-  useEffect(() => {
-    const timer = setTimeout(() => setDebouncedSearch(search.trim()), SERVER_SEARCH_DEBOUNCE_MS);
-    return () => clearTimeout(timer);
-  }, [search]);
-  const canSearch = repoSource === 'oauth' && Boolean(service.searchRepos);
-  const matches = useQuery({
-    ...gitRepositorySearchQuery(provider, instance, debouncedSearch),
-    enabled: querySessionOpen && canSearch && debouncedSearch.length >= MIN_SERVER_SEARCH_LENGTH,
-  });
-
-  // As before, show page 1 immediately and read the remaining pages in order.
-  // Cached pages survive leaving the step; a cancelled next page resumes on return.
-  const { hasNextPage, isFetching, isError, fetchNextPage } = catalog;
-  useEffect(() => {
-    if (querySessionOpen && hasNextPage && !isFetching && !isError)
-      void fetchNextPage({ cancelRefetch: false });
-  }, [hasNextPage, isFetching, isError, fetchNextPage]);
-
-  // Keep search discoveries resolvable when the search is cleared or the picker
-  // reopens. These are the same query entries, not a second repository cache.
-  const discoveries =
-    repoSource === 'oauth'
-      ? queryClient
-          .getQueriesData<GitRepo[]>({
-            queryKey: [...qk.gitRepositories(provider, instance), 'search'],
-          })
-          .flatMap(([, rows]) => rows ?? [])
-      : [];
-  const repos = mergeRepos(
-    (catalog.data?.pages ?? []).reduce<GitRepo[]>((rows, page) => mergeRepos(rows, page.repos), []),
-    discoveries,
-  );
-  const fetching = !catalog.data && catalog.isPending;
-  const loadError = catalog.error ?? matches.error;
-  const authorizationRequired =
-    repoSource === 'oauth' &&
-    provider !== 'codecommit' &&
-    loadError instanceof ApiError &&
-    (typeof loadError.body?.reconnect === 'boolean'
-      ? loadError.body.reconnect
-      : [401, 403].includes(loadError.status));
-  const accessDenied =
-    loadError instanceof ApiError && [401, 403, 404, 410].includes(loadError.status);
-  const error = authorizationRequired || accessDenied || !catalog.data ? loadError : null;
-  const loadingMore = hasNextPage && !isError;
-  const incomplete =
-    catalog.error && catalog.data
-      ? 'failed'
-      : catalog.data &&
-          catalog.data.pages.length >= MAX_LIST_PAGES &&
-          catalog.data.pages.at(-1)?.nextPage
-        ? 'capped'
-        : null;
-  const searching =
-    canSearch &&
-    search.trim().length >= MIN_SERVER_SEARCH_LENGTH &&
-    (search.trim() !== debouncedSearch || matches.isFetching);
-  const refresh = () => {
-    void catalog.refetch();
-    if (canSearch)
-      void queryClient.resetQueries({
-        queryKey: [...qk.gitRepositories(provider, instance), 'search'],
-      });
-  };
-  const { onAuthorizationRequired } = props;
+  const {
+    search,
+    setSearch,
+    repos,
+    fetching,
+    error,
+    authorizationRequired,
+    loadingMore,
+    incomplete,
+    searching,
+    isFetching,
+    refresh,
+  } = useGitRepositoryDiscovery(provider, instance, props.repoSource);
   useEffect(() => {
     if (!fetching) onAuthorizationRequired?.(authorizationRequired);
   }, [fetching, authorizationRequired, onAuthorizationRequired]);
@@ -166,29 +84,12 @@ export function GitRepoSelect(props: GitRepoSelectProps) {
     );
   if (error)
     return (
-      <div className="space-y-3">
-        <Alert tone="danger" live>
-          {error.message}
-          {error instanceof ApiError && typeof error.body?.providerMessage === 'string' && (
-            <p className="mt-1 text-xs">{error.body.providerMessage}</p>
-          )}
-        </Alert>
-        <Button type="button" variant="outline" size="sm" onClick={refresh}>
-          Retry loading repositories
-        </Button>
-        {authorizationRequired && props.onReviewConnection ? (
-          <Button type="button" variant="outline" size="sm" onClick={props.onReviewConnection}>
-            Review connection
-          </Button>
-        ) : provider === 'bitbucket' && authorizationRequired ? (
-          <GitConnectButton
-            provider="bitbucket"
-            connected={false}
-            reauthorizationRequired
-            onDisconnect={() => {}}
-          />
-        ) : null}
-      </div>
+      <RepositoryLoadError
+        error={error}
+        refresh={refresh}
+        authorizationRequired={authorizationRequired}
+        {...props}
+      />
     );
 
   // CodeCommit has no self-service way to widen access from here; when the role
@@ -249,13 +150,7 @@ export function GitRepoSelect(props: GitRepoSelectProps) {
       <div className="max-h-60 overflow-y-auto border dark:border-gray-600 rounded divide-y dark:divide-gray-600">
         {filtered.length === 0 ? (
           <div role="status" className="px-3 py-4 text-center text-sm text-gray-500">
-            {searching
-              ? 'Searching...'
-              : loadingMore
-                ? 'Loading more repositories...'
-                : repos.length === 0
-                  ? 'No repositories available'
-                  : 'No matching repositories'}
+            {emptyRepositoryMessage(searching, loadingMore, repos.length)}
             {!searching && repos.length === 0 && emptyHint}
           </div>
         ) : (
@@ -299,4 +194,52 @@ export function GitRepoSelect(props: GitRepoSelectProps) {
       )}
     </div>
   );
+}
+
+function RepositoryLoadError({
+  error,
+  refresh,
+  authorizationRequired,
+  provider,
+  instance,
+  beforeConnect,
+  onReviewConnection,
+}: BaseProps & {
+  error: Error;
+  refresh: () => void;
+  authorizationRequired: boolean;
+}) {
+  return (
+    <div className="space-y-3">
+      <Alert tone="danger" live>
+        {error.message}
+        {error instanceof ApiError && typeof error.body?.providerMessage === 'string' && (
+          <p className="mt-1 text-xs">{error.body.providerMessage}</p>
+        )}
+      </Alert>
+      <Button type="button" variant="outline" size="sm" onClick={refresh}>
+        Retry loading repositories
+      </Button>
+      {authorizationRequired && onReviewConnection ? (
+        <Button type="button" variant="outline" size="sm" onClick={onReviewConnection}>
+          Review connection
+        </Button>
+      ) : provider !== 'codecommit' && authorizationRequired && beforeConnect ? (
+        <GitConnectButton
+          provider={provider}
+          instance={instance}
+          beforeConnect={beforeConnect}
+          connected={false}
+          reauthorizationRequired
+          onDisconnect={() => {}}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+function emptyRepositoryMessage(searching: boolean, loadingMore: boolean, repoCount: number) {
+  if (searching) return 'Searching...';
+  if (loadingMore) return 'Loading more repositories...';
+  return repoCount === 0 ? 'No repositories available' : 'No matching repositories';
 }

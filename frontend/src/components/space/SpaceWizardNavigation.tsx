@@ -3,6 +3,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 
 interface Props {
   step: number;
+  stepCount: number;
   submitting: boolean;
   canProceed: boolean;
   canCreate: boolean;
@@ -12,8 +13,89 @@ interface Props {
   onNext: () => void;
 }
 
+interface StepNavigation {
+  canProceed: boolean;
+  hint: string | null;
+}
+
+interface RepositoryNavigationInput {
+  integrationsReady: boolean;
+  providerAvailable: boolean;
+  boardsLoading: boolean;
+  authorizationRequired: boolean;
+  hasRepositories: boolean;
+  requiresDelegation: boolean;
+  delegationConfirmed: boolean;
+}
+
+export function repositoryStepNavigation({
+  integrationsReady,
+  providerAvailable,
+  boardsLoading,
+  authorizationRequired,
+  hasRepositories,
+  requiresDelegation,
+  delegationConfirmed,
+}: RepositoryNavigationInput): StepNavigation {
+  const canProceed =
+    integrationsReady &&
+    providerAvailable &&
+    !boardsLoading &&
+    !authorizationRequired &&
+    hasRepositories &&
+    (!requiresDelegation || delegationConfirmed);
+
+  if (authorizationRequired)
+    return { canProceed, hint: 'Review your Git Provider connection to continue' };
+  if (!hasRepositories) return { canProceed, hint: 'Select at least one repository' };
+  if (boardsLoading) return { canProceed, hint: 'Checking tracker availability…' };
+  return {
+    canProceed,
+    hint: canProceed ? null : 'Confirm repository access to continue',
+  };
+}
+
+interface CurrentStepNavigationInput {
+  step: number;
+  integrationsReady: boolean;
+  providerAvailable: boolean;
+  providerNavigation: StepNavigation;
+  repositoryNavigation: StepNavigation;
+  canProceedTrackers: boolean;
+  jiraProjectSelected: boolean;
+}
+
+export function currentStepNavigation({
+  step,
+  integrationsReady,
+  providerAvailable,
+  providerNavigation,
+  repositoryNavigation,
+  canProceedTrackers,
+  jiraProjectSelected,
+}: CurrentStepNavigationInput): StepNavigation {
+  if (step === 1)
+    return {
+      canProceed: integrationsReady && providerAvailable && providerNavigation.canProceed,
+      hint: providerNavigation.hint,
+    };
+  if (step === 2)
+    return {
+      canProceed: integrationsReady && repositoryNavigation.canProceed,
+      hint: repositoryNavigation.hint,
+    };
+  if (canProceedTrackers) return { canProceed: integrationsReady, hint: null };
+  return {
+    canProceed: false,
+    hint: jiraProjectSelected
+      ? 'Confirm Jira account access to continue'
+      : 'Select a Jira project to continue',
+  };
+}
+
 export function SpaceWizardNavigation({
   step,
+  stepCount,
   submitting,
   canProceed,
   canCreate,
@@ -33,7 +115,7 @@ export function SpaceWizardNavigation({
             Back
           </Button>
         )}
-        {step < 4 ? (
+        {step < stepCount ? (
           <Tooltip key="next">
             <TooltipTrigger asChild>
               <span
