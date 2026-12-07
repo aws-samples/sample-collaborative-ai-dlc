@@ -890,19 +890,32 @@ const capabilitiesFor = async ({
 // member's on their space's runtime, or a user's or the platform's on the core
 // runtime. These are the lookups a capabilities request makes for that scope,
 // so a refresh stores under the key the next such request reads.
+//
+// Like that request, it uses a user's own credentials in a space only for a
+// member of the space. For anyone else the scope is the space's alone, whoever
+// sent the event: a personal key is never leased into the runtime of a space
+// its owner does not belong to.
 const refreshRequestFor = async ({ projectId = null, userId = null }) => {
-  const runtime = projectId
-    ? await withNeptune((g) => resolveProjectRuntime(g, projectId))
-    : {
-        runtimeTarget: coreRuntimeTarget(),
-        runtimeRevision: runtimeRevision(coreRuntimeTarget()),
-      };
+  const [runtime, member] = projectId
+    ? await withNeptune((g) =>
+        Promise.all([
+          resolveProjectRuntime(g, projectId),
+          userId ? fetchMembershipRole(g, projectId, userId).then(Boolean) : false,
+        ]),
+      )
+    : [
+        {
+          runtimeTarget: coreRuntimeTarget(),
+          runtimeRevision: runtimeRevision(coreRuntimeTarget()),
+        },
+        true,
+      ];
   if (!runtime) return null;
   const { bindings: credentialBindings, revisions } = await resolveEffectiveCredentialsViaBroker({
     providers: AGENT_CREDENTIAL_PROVIDERS,
     reserve: false,
     ...(projectId ? { projectId } : {}),
-    ...(userId ? { userId } : {}),
+    ...(userId && member ? { userId } : {}),
   });
   const key = await discoveryKey({
     ...runtime,
@@ -1141,7 +1154,12 @@ export const handler = async (event, context) => {
             projectId,
             actorId: credentialUserId,
           });
-          await fillCapabilitiesAfterSave(input, { projectId, userId: credentialUserId });
+          // A platform admin may save a space's keys without belonging to
+          // it; the discovery to fill is then the space's, not theirs.
+          await fillCapabilitiesAfterSave(
+            input,
+            role ? { projectId, userId: credentialUserId } : { projectId },
+          );
           return response(200, saved);
         } catch (error) {
           logger.error('[space agent credentials] PUT failed', {

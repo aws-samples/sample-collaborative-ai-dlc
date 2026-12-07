@@ -250,6 +250,26 @@ describe('space credential administration remains separate from membership', () 
       expect(ssm.commandCalls(PutParameterCommand)).toHaveLength(0);
     },
   );
+  // The fill resolves the named user's own keys for the space's runtime, so it
+  // names the saver only when they belong to the space.
+  it.each([
+    [undefined, {}],
+    ['owner', { userId: 'reviewer' }],
+  ])(
+    'after an administrator with membership %s saves a space key, asks for the discovery of %o',
+    async (callerRole, user) => {
+      const projectId = `fill-after-save-${callerRole ?? 'none'}`;
+      await addSpace(projectId, { callerRole });
+      const input = { kiroApiKey: 'fixture-key' };
+      const preview = await invoke({ ...input, reviewAction: 'preview' }, { projectId });
+
+      expect((await invoke({ ...input, reviewId: preview.data.id }, { projectId })).status).toBe(
+        200,
+      );
+
+      expect(capabilityFills()).toEqual([{ action: 'refresh-capabilities', projectId, ...user }]);
+    },
+  );
   it.each(['viewer', 'member'])(
     'rejects non-admin %s credential reads and updates',
     async (callerRole) => {

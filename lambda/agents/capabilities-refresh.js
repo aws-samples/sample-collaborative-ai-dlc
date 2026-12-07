@@ -13,7 +13,9 @@
 //
 //   {}                    the platform's credentials on the core runtime
 //   { userId }            a user's effective credentials on the core runtime
-//   { projectId, userId } a member's effective credentials on a space's runtime
+//   { projectId }         a space's effective credentials on its runtime
+//   { projectId, userId } a member's effective credentials on a space's runtime;
+//                         for a user who is not a member, the space's
 //   { ..., defer: true }  only queue the read and answer at once (deployments)
 import { InvokeCommand } from '@aws-sdk/client-lambda';
 

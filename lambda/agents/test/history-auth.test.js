@@ -614,6 +614,13 @@ describe('stored capability discoveries', () => {
     available: false,
     checkFailed: true,
   });
+  // The requests the metadata broker got for effective credentials.
+  const brokerRequests = () =>
+    lambdaMock
+      .commandCalls(InvokeCommand)
+      .map((call) => call.args[0].input)
+      .filter((input) => input.InvocationType !== 'Event')
+      .map((input) => JSON.parse(Buffer.from(input.Payload).toString()));
   const probes = () => agentcoreMock.commandCalls(InvokeAgentRuntimeCommand).length;
   const member = async () => {
     const caller = `u-${randomUUID()}`;
@@ -1000,6 +1007,45 @@ describe('stored capability discoveries', () => {
     const answered = await reread(start + HOUR + 5 * 60 * 1000);
     expect(answered.available).toEqual(['claude', 'codex']);
     expect(answered.models.sources.kiro).toBe('catalog');
+  });
+
+  it('uses a personal key in a space only for a member of that space', async () => {
+    // The broker resolves a user's own key ahead of the platform's.
+    credentialMetadataHandler = (request) => ({
+      ok: true,
+      bindings: {
+        bedrock: request.userId
+          ? { provider: 'bedrock', source: 'user', userId: request.userId }
+          : { provider: 'bedrock', source: 'platform' },
+        kiro: { provider: 'kiro', source: 'platform' },
+      },
+      revisions: keyRevisions,
+    });
+    runtimeAnswers(['claude']);
+    const request = await member();
+    const { projectId } = request.pathParameters;
+    const memberId = request.requestContext.authorizer.claims.sub;
+    const leased = () =>
+      JSON.parse(
+        Buffer.from(
+          agentcoreMock.commandCalls(InvokeAgentRuntimeCommand).at(-1).args[0].input.payload,
+        ),
+      ).credentialBindings.bedrock;
+
+    // Whoever sent the event: a user outside the space is not resolved or leased.
+    const outsider = `u-${randomUUID()}`;
+    expect(await fresh({ action: 'refresh-capabilities', projectId, userId: outsider })).toEqual({
+      refreshed: true,
+    });
+    expect(brokerRequests().at(-1)).not.toHaveProperty('userId');
+    expect(brokerRequests().at(-1)).toMatchObject({ projectId });
+    expect(leased()).toEqual({ provider: 'bedrock', source: 'platform' });
+
+    expect(await fresh({ action: 'refresh-capabilities', projectId, userId: memberId })).toEqual({
+      refreshed: true,
+    });
+    expect(brokerRequests().at(-1)).toMatchObject({ projectId, userId: memberId });
+    expect(leased()).toEqual({ provider: 'bedrock', source: 'user', userId: memberId });
   });
 
   it('takes only identifiers from a refresh event', async () => {
