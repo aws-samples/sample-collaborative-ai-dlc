@@ -247,39 +247,60 @@ const projectRootOf = (file, projectRoots) => {
 // Project-scoped analyzers compile an entire project and may report a diagnostic
 // against an untouched consumer. Widen changed-file provenance to every matched
 // file in each affected project so those diagnostics cannot become false PASSes.
-const expandToAffectedProjects = ({ globbed, changed, allFiles, configFile }) => {
+// Only a changed config, a changed glob match, or a removed path that matched the
+// glob marks a project. The repository root is a project only when it has its
+// own config; files outside every configured project are not selected.
+const expandToAffectedProjects = ({
+  globbed,
+  changed,
+  allFiles,
+  configFile,
+  matches = () => true,
+}) => {
   const rootOfConfig = (file) =>
     file === configFile ? '' : file.slice(0, -(configFile.length + 1));
   const isConfig = (file) => file === configFile || file.endsWith(`/${configFile}`);
   const projectRoots = allFiles.filter(isConfig).map(rootOfConfig);
   const allRoots = new Set(projectRoots);
+  const existing = new Set(allFiles);
   const globbedSet = new Set(globbed);
   const affected = new Set();
+  const ownerOf = (file, roots) => {
+    const root = projectRootOf(file, roots);
+    return root === '' && !allRoots.has('') ? null : root;
+  };
 
   for (const file of changed) {
     if (isConfig(file)) {
       const root = rootOfConfig(file);
       allRoots.add(root);
       affected.add(root);
-    } else if (globbedSet.has(file)) {
-      affected.add(projectRootOf(file, [...allRoots]));
-    } else {
-      // Deleted paths are absent from the workspace walk but still affect the
+    } else if (globbedSet.has(file) || (!existing.has(file) && matches(file))) {
+      // Removed paths are absent from the workspace walk but still affect the
       // deepest surviving project root that owned them.
-      affected.add(projectRootOf(file, [...allRoots]));
+      const root = ownerOf(file, [...allRoots]);
+      if (root !== null) affected.add(root);
     }
   }
 
   if (affected.size === 0) return [];
   const roots = [...allRoots];
-  return globbed.filter((file) => affected.has(projectRootOf(file, roots)));
+  return globbed.filter((file) => affected.has(ownerOf(file, roots)));
 };
 
 // Select runnable files and preserve whether that selection was proven or had
 // to be widened. Unknown provenance scans every glob match and stays UNKNOWN so
 // a blocking harness failure cannot be mistaken for an irrelevant check. Only
 // a known provenance set with no relevant files is NOT_APPLICABLE.
-const selectSensorFiles = ({ globbed, provenance, scope, allFiles, configFile, enumeration }) => {
+const selectSensorFiles = ({
+  globbed,
+  provenance,
+  scope,
+  allFiles,
+  configFile,
+  matches,
+  enumeration,
+}) => {
   const normalized = normalizeChangedFileProvenance(provenance);
   if (!enumeration?.complete) {
     return {
@@ -305,6 +326,7 @@ const selectSensorFiles = ({ globbed, provenance, scope, allFiles, configFile, e
           changed: normalized.files,
           allFiles,
           configFile,
+          matches,
         })
       : scopeToChangedFiles(globbed, normalized);
   return {
@@ -793,6 +815,7 @@ export const createSensorRunner = ({
       scope,
       allFiles: all,
       configFile: spec.projectConfig,
+      matches: matcher ? (file) => matcher.test(file) : undefined,
       enumeration,
     });
 
