@@ -7386,6 +7386,86 @@ describe('POST /gates/{humanTaskId}/answer', () => {
     expect((await answerGate(sub, projectId, intent.id, 'h1')).statusCode).toBe(200);
   });
 
+  // The orchestrator checkpoints the gate row, answer included, and a step
+  // result above 1 MiB fails the execution.
+  it('refuses an oversized answer without consuming the pending gate', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const intent = JSON.parse((await createIntent(sub, projectId)).body);
+    const humanKey = keyOf(`EXEC#${intent.id}`, 'HUMAN#h-large');
+    seedGate(intent.id, 'h-large');
+
+    const tooLarge = await answerGate(sub, projectId, intent.id, 'h-large', {
+      answer: { decision: 'approve', note: 'A'.repeat(330_000) },
+    });
+
+    expect(tooLarge.statusCode).toBe(400);
+    expect(JSON.parse(tooLarge.body)).toMatchObject({ code: 'gate_answer_too_large' });
+    expect(procStore.get(humanKey).status).toBe('pending');
+    expect(procStore.get(humanKey).answer).toBeNull();
+  });
+
+  it('measures the answer limit in UTF-8 bytes, not characters', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const intent = JSON.parse((await createIntent(sub, projectId)).body);
+    seedGate(intent.id, 'h-multibyte');
+
+    const tooLarge = await answerGate(sub, projectId, intent.id, 'h-multibyte', {
+      answer: { note: 'é'.repeat(40_000) },
+    });
+
+    expect(tooLarge.statusCode).toBe(400);
+    expect(JSON.parse(tooLarge.body)).toMatchObject({ code: 'gate_answer_too_large' });
+  });
+
+  // A control character takes 1 byte in DynamoDB and 6 in the JSON checkpoint.
+  it('measures the answer limit on the serialized JSON, escapes included', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const intent = JSON.parse((await createIntent(sub, projectId)).body);
+    seedGate(intent.id, 'h-escaped');
+
+    const tooLarge = await answerGate(sub, projectId, intent.id, 'h-escaped', {
+      answer: { note: '\u0001'.repeat(12_000) },
+    });
+
+    expect(tooLarge.statusCode).toBe(400);
+    expect(JSON.parse(tooLarge.body)).toMatchObject({ code: 'gate_answer_too_large' });
+  });
+
+  // `{"note":""}` is 11 bytes, so these notes make the answer exactly 64 KiB
+  // and one byte more.
+  it('records an answer of exactly 64 KiB', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const intent = JSON.parse((await createIntent(sub, projectId)).body);
+    const humanKey = keyOf(`EXEC#${intent.id}`, 'HUMAN#h-at-limit');
+    seedGate(intent.id, 'h-at-limit');
+    const note = 'n'.repeat(65_536 - 11);
+
+    const accepted = await answerGate(sub, projectId, intent.id, 'h-at-limit', {
+      answer: { note },
+    });
+
+    expect(accepted.statusCode).toBe(200);
+    expect(procStore.get(humanKey).answer.note).toBe(note);
+  });
+
+  it('refuses an answer one byte over 64 KiB', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const intent = JSON.parse((await createIntent(sub, projectId)).body);
+    seedGate(intent.id, 'h-over-limit');
+
+    const tooLarge = await answerGate(sub, projectId, intent.id, 'h-over-limit', {
+      answer: { note: 'n'.repeat(65_536 - 10) },
+    });
+
+    expect(tooLarge.statusCode).toBe(400);
+    expect(JSON.parse(tooLarge.body)).toMatchObject({ code: 'gate_answer_too_large' });
+  });
+
   it('requires a bounded non-blank reason before recording override-and-approve', async () => {
     const sub = `u-${randomUUID()}`;
     const projectId = await seedV2Project(sub);
