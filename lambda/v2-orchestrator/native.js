@@ -270,18 +270,31 @@ const dispatchJob = (run, key, payload, gatewayGrantId) =>
     }
   });
 
+// Stop the session of the intent. A session that cannot be stopped does not
+// keep the loop from what it does next.
+const stopSessionOf = async (run) => {
+  try {
+    await run.stopSession(run.sessionId);
+  } catch (error) {
+    logger.error('the session of a native job could not be stopped', {
+      error: error?.name ?? 'Error',
+    });
+  }
+};
+
 // A timeout, a heartbeat that stopped, or an explicit failure of a job's
 // callback. The job has no deadline of its own: stop the session, so that
 // what is left of it cannot run beside the next attempt.
-const stopJob = (run, key) =>
-  run.ctx.step(`native-${key}-stop`, async () => {
-    try {
-      await run.stopSession(run.sessionId);
-    } catch (error) {
-      logger.error('the session of a native job could not be stopped', {
-        error: error?.name ?? 'Error',
-      });
-    }
+const stopJob = (run, key) => run.ctx.step(`native-${key}-stop`, () => stopSessionOf(run));
+
+// A dispatch that brought no answer. The runtime starts a job before it
+// answers, so one may be running with nobody waiting for it, in a workspace
+// the intent is about to give up as failed. Stop the session while the run is
+// this loop's; a run that was retired leaves the session to whoever retired
+// it, and the failure it reports next is not written.
+const stopUnanswered = (run, key) =>
+  run.ctx.step(`native-${key}-unanswered`, async () => {
+    if (await stillOwned(run)) await stopSessionOf(run);
   });
 
 // What a job that was accepted comes to: its result, a failure in the job's
@@ -330,6 +343,7 @@ const runJob = async (run, job) => {
   try {
     dispatch = await dispatchJob(run, key, { ...payload, callbackId }, gatewayGrantId);
   } catch (error) {
+    await stopUnanswered(run, key);
     await retireGrant('error', error);
     return { ok: false, reason: `${failure}_dispatch_failed`, detail: error?.message ?? null };
   }

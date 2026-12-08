@@ -613,14 +613,6 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
         'native_runtime_unsupported',
         /does not know this command/,
       ],
-      [
-        'a dispatch that cannot be sent',
-        () => {
-          throw new Error('socket hang up');
-        },
-        'native_turn_dispatch_failed',
-        /^socket hang up$/,
-      ],
     ])('fails the intent on %s', async (_name, dispatch, reason, detailPattern) => {
       const world = await nativeWorld(store, { jobs: [PREPARED, dispatch] });
       const outcome = await start(world).result;
@@ -628,8 +620,113 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
       if (detailPattern) expect(outcome.detail).toMatch(detailPattern);
       else expect(outcome.detail).toBeNull();
       expect(await world.row()).toMatchObject({ status: 'FAILED', failure: { code: reason } });
-      // Nothing ran, so there is no session to stop.
+      // The runtime answered and started nothing, so there is no session to stop.
       expect(world.stops).toEqual([]);
+    });
+
+    // The runtime starts a job before it answers its dispatch. A dispatch that
+    // brought no answer may have left one running, with nobody waiting for it.
+    const noAnswer = () => {
+      throw new Error('socket hang up');
+    };
+
+    it.each([
+      ['the workspace', [noAnswer], 'native_prepare', 'native-prepare-unanswered', 'CREATED'],
+      ['a turn', [PREPARED, noAnswer], 'native_turn', 'native-turn-0-unanswered', 'RUNNING'],
+    ])(
+      'stops the session before it fails the intent when the dispatch of %s brought no answer',
+      async (_name, jobs, failure, operation, statusBefore) => {
+        const world = await nativeWorld(store, { jobs });
+        const statusAtStop = [];
+        world.deps.stopSession = async (sessionId) => {
+          statusAtStop.push((await world.row()).status);
+          world.stops.push(sessionId);
+        };
+        const { ctx, result } = start(world);
+
+        await expect(result).resolves.toEqual({
+          ok: false,
+          reason: `${failure}_dispatch_failed`,
+          detail: 'socket hang up',
+        });
+        expect(world.stops).toEqual([world.sessionId]);
+        expect(statusAtStop).toEqual([statusBefore]);
+        expect(ctx.names).toContain(operation);
+        expect(await world.row()).toMatchObject({
+          status: 'FAILED',
+          failure: { code: `${failure}_dispatch_failed`, message: 'socket hang up' },
+        });
+      },
+    );
+
+    it('stops a job that the runtime accepted when every answer to its dispatch was lost', async () => {
+      // The runtime as it takes a dispatch: the job starts before the answer
+      // leaves, and a repeat of the same dispatch joins the job that runs.
+      const running = new Set();
+      const lost = (payload) => {
+        running.add(payload.callbackId);
+        throw new Error('socket hang up');
+      };
+      const world = await nativeWorld(store, { jobs: [PREPARED, lost, lost, lost] });
+      world.deps.stopSession = async (sessionId) => {
+        running.clear();
+        world.stops.push(sessionId);
+      };
+      // A step that is tried three times before it fails, as the service
+      // tries one.
+      const ctx = directCtx(world);
+      const once = ctx.step;
+      ctx.step = async (name, fn) => {
+        if (!name.endsWith('-dispatch')) return once(name, fn);
+        let failed;
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          try {
+            return await once(name, fn);
+          } catch (error) {
+            failed = error;
+          }
+        }
+        throw failed;
+      };
+
+      await expect(start(world, ctx).result).resolves.toMatchObject({
+        ok: false,
+        reason: 'native_turn_dispatch_failed',
+      });
+      const sent = world.turns().map((payload) => payload.callbackId);
+      expect(sent).toHaveLength(3);
+      expect(new Set(sent).size).toBe(1);
+      expect(running.size).toBe(0);
+      expect(world.stops).toEqual([world.sessionId]);
+      expect(await world.row()).toMatchObject({
+        status: 'FAILED',
+        failure: { code: 'native_turn_dispatch_failed' },
+      });
+    });
+
+    it('leaves the session to the cancel when the run was cancelled before the dispatch brought no answer', async () => {
+      let cancelled;
+      const world = await nativeWorld(store, {
+        jobs: [
+          PREPARED,
+          async (_payload, self) => {
+            cancelled = await self.cancel();
+            throw new Error('socket hang up');
+          },
+        ],
+      });
+
+      await expect(start(world).result).resolves.toEqual({
+        ok: false,
+        reason: 'retired',
+        intentId: world.executionId,
+      });
+      // The stop of the cancel, and none of the loop.
+      expect(world.stops).toEqual([world.sessionId]);
+      expect(await world.row()).toEqual(cancelled);
+      expect((await world.events()).map((event) => event.type)).not.toContain(
+        'v2.execution.failed',
+      );
     });
 
     it('fails the turn when its callback fails, and stops the session of the job', async () => {
