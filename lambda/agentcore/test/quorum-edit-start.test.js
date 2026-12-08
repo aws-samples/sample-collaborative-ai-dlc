@@ -666,7 +666,7 @@ describe('checkRewriteStructure', () => {
       artifactType: 'requirements',
       artifactId: 'requirements',
       before: REQ_DOC,
-      after: REQ_DOC_NO_BLOCK + '\n' + `${YAML_FENCE}yaml\nrequirements: []\n${YAML_FENCE}\n`,
+      after: `${REQ_DOC_NO_BLOCK}\n${YAML_FENCE}yaml\nrequirements: []\n${YAML_FENCE}\n`,
     });
     expect(emptied.ok).toBe(false);
     expect(emptied.problems.join(' ')).toContain('lost all of its entries');
