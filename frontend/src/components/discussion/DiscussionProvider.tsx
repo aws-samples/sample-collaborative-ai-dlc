@@ -83,6 +83,8 @@ interface DiscussionContextValue {
   /** The mentioned message a toast jump asked to highlight; one-shot. */
   highlightMessageId: string | null;
   clearHighlight: () => void;
+  /** Advances on every toast jump that shows a thread, even one already open. */
+  jumpSeq: number;
 }
 
 const DiscussionContext = createContext<DiscussionContextValue | null>(null);
@@ -382,6 +384,7 @@ export function DiscussionProvider({
   const jumpTokenRef = useRef(0);
   const pendingJumpRef = useRef<PendingJump | null>(null);
   const [jumpTick, setJumpTick] = useState(0);
+  const [jumpSeq, setJumpSeq] = useState(0);
 
   const jumpToMention = useCallback(
     async (toast: MentionToast): Promise<MentionJumpOutcome> => {
@@ -457,6 +460,9 @@ export function DiscussionProvider({
     setPendingTitle('');
     setDiscussion(pending.discussion);
     setHighlightMessageId(pending.messageId || null);
+    // The thread may already be open behind another activity-panel tab, where
+    // none of the state above changes: this is what brings it forward.
+    setJumpSeq((seq) => seq + 1);
     onDiscussionOpen?.();
     pending.resolve('opened');
   }, [rootKey, discussion, jumpTick, onDiscussionOpen]);
@@ -483,6 +489,7 @@ export function DiscussionProvider({
       setAssistAgentCli,
       highlightMessageId,
       clearHighlight,
+      jumpSeq,
     }),
     [
       scope,
@@ -504,6 +511,7 @@ export function DiscussionProvider({
       assistAgentCli,
       highlightMessageId,
       clearHighlight,
+      jumpSeq,
     ],
   );
 

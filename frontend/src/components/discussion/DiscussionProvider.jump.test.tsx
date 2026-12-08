@@ -78,6 +78,7 @@ function Probe() {
       <span data-testid="open">{String(ctx.isOpen)}</span>
       <span data-testid="highlight">{ctx.highlightMessageId ?? 'none'}</span>
       <span data-testid="error">{ctx.error ?? 'none'}</span>
+      <span data-testid="jump-seq">{ctx.jumpSeq}</span>
       <button type="button" onClick={() => ctx.openDiscussionById('disc-other')}>
         open other thread
       </button>
@@ -474,6 +475,37 @@ describe('mention toasts and other ways to open a thread', () => {
     expect(toasts()).toHaveLength(3);
     expect(toasts()[0]).toHaveTextContent('User 2 mentioned you');
     expect(toasts()[2]).toHaveTextContent('User 4 mentioned you');
+  });
+
+  it('signals every shown jump, even to the thread already open, and nothing else', async () => {
+    const jumpSeq = () => Number(screen.getByTestId('jump-seq').textContent);
+    renderAt(INTENT_2);
+    fireEvent.click(screen.getByRole('button', { name: 'open other thread' }));
+    await waitFor(() => expect(openThread()).toBe('disc-other'));
+    expect(jumpSeq()).toBe(0);
+
+    const toOpenThread = { sprintId: 'intent-2', intentId: 'intent-2', discussionId: 'disc-other' };
+    // The thread is open throughout, so the highlight is what marks each jump.
+    deliver(mention({ ...toOpenThread, messageId: 'dm-a' }));
+    clickJump();
+    await waitFor(() => expect(highlight()).toBe('dm-a'));
+    await expectOpened(INTENT_2, 'disc-other', 'dm-a');
+    await waitFor(() => expect(toasts()).toHaveLength(0));
+    expect(jumpSeq()).toBe(1);
+
+    deliver(mention({ ...toOpenThread, messageId: 'dm-b' }));
+    clickJump();
+    await waitFor(() => expect(highlight()).toBe('dm-b'));
+    await expectOpened(INTENT_2, 'disc-other', 'dm-b');
+    await waitFor(() => expect(toasts()).toHaveLength(0));
+    expect(jumpSeq()).toBe(2);
+
+    // A jump that fails shows nothing, so it signals nothing.
+    deliver(mention({ ...toOpenThread, messageId: 'dm-c' }));
+    listDiscussions.mockRejectedValueOnce(new Error('network down'));
+    clickJump();
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(jumpSeq()).toBe(2);
   });
 
   it('opens a thread by id without any highlight, and drops a highlight left by a jump', async () => {
