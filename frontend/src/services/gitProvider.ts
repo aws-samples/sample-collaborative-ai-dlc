@@ -1,4 +1,7 @@
-import { api } from './api';
+import { api, type ApiGetOptions } from './api';
+import { afterWrite } from '@/lib/afterWrite';
+import { qk } from '@/lib/queryKeys';
+import { queryClient } from '@/lib/queryClient';
 
 // =============================================================================
 // Shared types — provider-agnostic shapes returned by every git provider.
@@ -8,6 +11,14 @@ import { api } from './api';
 // enum) because the values are wire strings sent to/from the API and stored in
 // the DB — a union assigns directly from those strings with zero runtime cost.
 export type GitProvider = 'github' | 'gitlab' | 'bitbucket' | 'azure-devops' | 'codecommit';
+
+// Connection changes can replace the OAuth identity. Drop its discovery data,
+// including unfinished reads, instead of showing the previous account's repos.
+export function clearGitRepositoryCache(provider: string, instance?: string): void {
+  const queryKey = qk.gitRepositories(provider, instance);
+  void queryClient.cancelQueries({ queryKey });
+  queryClient.removeQueries({ queryKey });
+}
 
 export const GIT_PROVIDER_WEB_URL: Record<Exclude<GitProvider, 'codecommit'>, string> = {
   github: 'https://github.com',
@@ -133,6 +144,8 @@ export interface GitRepo {
 
 export interface GitProviderStatus {
   connected: boolean;
+  // Explicitly false when the platform OAuth app is missing or incomplete.
+  configured?: boolean;
   instances?: string[];
   provider?: string;
   reauthorizationRequired?: boolean;
@@ -158,7 +171,10 @@ export interface GitHubAdminConfigUpdate {
 export const githubAdminService = {
   getConfig: () => api.get<GitHubAdminConfig>('/github/admin/config'),
   updateConfig: (update: GitHubAdminConfigUpdate) =>
-    api.put<GitHubAdminConfig>('/github/admin/config', update),
+    afterWrite(
+      api.put<GitHubAdminConfig>('/github/admin/config', update),
+      qk.gitRepositories('github', undefined, 'github-app'),
+    ),
 };
 
 // App-credentialed discovery for the create-space GitHub App path. These
@@ -166,7 +182,7 @@ export const githubAdminService = {
 // connection), so they work for users who never connected GitHub personally.
 export const githubAppService = {
   getStatus: () => api.get<{ configured: boolean }>('/github/app/status'),
-  listRepos: () => api.get<GitRepo[]>('/github/app/repos'),
+  listRepos: (options?: ApiGetOptions) => api.get<GitRepo[]>('/github/app/repos', options),
 };
 
 export interface GitFile {
@@ -205,14 +221,15 @@ export interface GitComment {
 export interface GitProviderService {
   getAuthUrl: () => Promise<{ url: string }>;
   getStatus: () => Promise<GitProviderStatus>;
-  listRepos: () => Promise<GitRepo[]>;
+  listRepos: (options?: ApiGetOptions) => Promise<GitRepo[]>;
   // Implemented only by providers that can search server-side (GitLab), for
   // projects the capped `listRepos` result leaves out.
-  searchRepos?: (q: string) => Promise<GitRepo[]>;
+  searchRepos?: (q: string, options?: ApiGetOptions) => Promise<GitRepo[]>;
   // Implemented only by providers whose repository list has more pages than
   // one request reads (GitHub): the picker asks for each page in turn.
   listReposPage?: (
     page: number,
+    options?: ApiGetOptions,
   ) => Promise<{ repos: GitRepo[]; nextPage: number | null } | GitRepo[]>;
   disconnect: () => Promise<unknown>;
 }
@@ -225,12 +242,14 @@ export interface GitProviderService {
 export const githubService: GitProviderService = {
   getAuthUrl: () => api.get<{ url: string }>('/github/auth'),
   getStatus: () => api.get<GitProviderStatus>('/github/status'),
-  listRepos: () => api.get<GitRepo[]>('/github/repos'),
-  listReposPage: (page: number) =>
+  listRepos: (options) => api.get<GitRepo[]>('/github/repos', options),
+  listReposPage: (page: number, options) =>
     api.get<{ repos: GitRepo[]; nextPage: number | null } | GitRepo[]>(
       `/github/repos?page=${page}`,
+      options,
     ),
-  disconnect: () => api.delete('/github/disconnect'),
+  disconnect: () =>
+    api.delete('/github/disconnect').finally(() => clearGitRepositoryCache('github')),
 };
 
 // =============================================================================
@@ -250,11 +269,12 @@ const gitlabConnectionService = (instance?: string): GitProviderService => {
   return {
     getAuthUrl: () => api.get<{ url: string }>(endpoint('auth')),
     getStatus: () => api.get<GitProviderStatus>(endpoint('status')),
-    listRepos: () => api.get<GitRepo[]>(endpoint('repos')),
+    listRepos: (options) => api.get<GitRepo[]>(endpoint('repos'), options),
     // The unfiltered list is capped server-side, so the picker also sends its
     // search text for GitLab to match across every project the user can push to.
-    searchRepos: (q: string) => api.get<GitRepo[]>(endpoint('repos', q)),
-    disconnect: () => api.delete(endpoint('disconnect')),
+    searchRepos: (q: string, options) => api.get<GitRepo[]>(endpoint('repos', q), options),
+    disconnect: () =>
+      api.delete(endpoint('disconnect')).finally(() => clearGitRepositoryCache('gitlab', instance)),
   };
 };
 export const gitlabService = gitlabConnectionService();
@@ -269,8 +289,9 @@ export const gitlabService = gitlabConnectionService();
 const oauthService = (provider: 'bitbucket' | 'azure-devops'): GitProviderService => ({
   getAuthUrl: () => api.get<{ url: string }>(`/${provider}/auth`),
   getStatus: () => api.get<GitProviderStatus>(`/${provider}/status`),
-  listRepos: () => api.get<GitRepo[]>(`/${provider}/repos`),
-  disconnect: () => api.delete(`/${provider}/disconnect`),
+  listRepos: (options) => api.get<GitRepo[]>(`/${provider}/repos`, options),
+  disconnect: () =>
+    api.delete(`/${provider}/disconnect`).finally(() => clearGitRepositoryCache(provider)),
 });
 export const bitbucketService = oauthService('bitbucket');
 const azureService = oauthService('azure-devops');
@@ -321,7 +342,7 @@ export const codecommitStatusService: GitProviderService = {
   // Lists the repositories the platform role can read in the configured region,
   // as a bare GitRepo[] like the other providers — GitRepoSelect uses its
   // generic path. The backend filters to readable repositories.
-  listRepos: () => api.get<GitRepo[]>('/codecommit/repos'),
+  listRepos: (options) => api.get<GitRepo[]>('/codecommit/repos', options),
   disconnect: () => Promise.resolve(),
 };
 

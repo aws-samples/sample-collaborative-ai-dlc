@@ -69,18 +69,40 @@ module "agents_lambda" {
     AGENT_CREDENTIAL_GRANT_SECRET_PARAM = var.agent_credential_grant_secret_param_name
     CREDENTIAL_BROKER_ROLE_ARN          = var.credential_broker_role_arn
     CORS_ALLOWED_ORIGINS                = var.cors_allowed_origins
-    # v2 model discovery: lets GET /agents/capabilities?models=1 invoke the
-    # runtime's `capabilities` command for Kiro's model list + auth state.
+    # v2 model discovery: lets the agents Lambda invoke the runtime's
+    # `capabilities` command for Kiro's model list + auth state when it has no
+    # stored discovery for the request's inputs.
     AGENTCORE_RUNTIME_ARN         = var.agentcore_runtime_arn
     BEDROCK_REGION                = var.bedrock_region
     BEDROCK_GATEWAY_URL           = var.bedrock_gateway_url
     ENVIRONMENT_REGISTRY_TABLE    = var.environment_registry_table_name
     RUNTIME_COMPATIBILITY_VERSION = var.runtime_compatibility_version
+    # What the core runtime serves: part of the key of a stored capability
+    # discovery (lambda/agents/capabilities-store.js), so a discovery made on
+    # an older runtime version is never read after an update.
+    CORE_RUNTIME_VERSION = var.core_runtime_version
     }, var.enable_engine_data ? { ENGINE_DATA_ENABLED = "true" } : {},
     # Set only in the strict profile (lambda/shared/runtime-mcp-policy.js).
   var.runtime_mcp_credentials == "gateway_only" ? { RUNTIME_MCP_CREDENTIALS = "gateway_only" } : {})
 
   cloudwatch_logs_retention_in_days = var.environment == "prod" ? 30 : 7
+}
+
+# The function is invoked asynchronously by its own `refresh-capabilities`
+# events (lambda/agents/capabilities-refresh.js) and by the hourly price
+# refresh below. Both handlers catch their errors, so what Lambda would retry
+# is a run that reached the function's timeout: a capability probe on a
+# runtime that is slow to start a session. Each retry would open another
+# runtime session and credential lease for a read that one reader claimed
+# once, so there are none. Nothing is lost without them: the next request
+# after the retry age asks for the read again, and the next hourly event
+# refreshes the prices. An event that waited a minute for a throttled function
+# is dropped for the same reason; a started read is reported as running for
+# that long.
+resource "aws_lambda_function_event_invoke_config" "agents" {
+  function_name                = module.agents_lambda.lambda_function_name
+  maximum_retry_attempts       = 0
+  maximum_event_age_in_seconds = 60
 }
 
 

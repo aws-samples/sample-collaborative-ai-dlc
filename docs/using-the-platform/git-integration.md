@@ -13,7 +13,11 @@ GitHub and GitLab each use one connection for code hosting and issue tracking. A
 
 Before users can connect their accounts, an administrator registers OAuth apps with each provider and pastes the credentials into the platform. See [Setup → Configure provider OAuth apps](../getting-started/setup.md#configure-provider-oauth-apps) for the full walkthrough. Admin pages require the Cognito `platform-admin` group.
 
-The status of each provider is visible in **Admin → Trackers**. Until a provider shows **Configured**, the corresponding **Connect** button in Space Settings stays disabled with a hint pointing back to the admin panel.
+Git provider configuration is visible in **Platform Admin → Source Control**; Jira configuration is in **Platform Admin → Trackers**. Until a provider shows **Configured**, the corresponding **Connect** button in Space Settings stays disabled with a hint pointing back to the admin panel.
+
+New space creation shows only configured Git providers and authentication methods. Jira is offered only when its platform OAuth app is configured. If the selected Git provider has no available issue tracker and Jira is not configured, the wizard goes directly from **Git Repositories** to **Details** as step 3.
+
+A saved personal OAuth connection does not replace the platform OAuth app configuration. If its credentials are missing or incomplete, connection status reports the provider as unconfigured and space creation blocks the OAuth path. Existing personal connection records are preserved. Ordinary personal Git requests use the stored access token without reading the platform app secret; they need that secret only when refreshing an expired token. Bitbucket reports `OAUTH_NOT_CONFIGURED` if a refresh needs missing app credentials. Restore the platform app credentials first, then reauthorize the personal connection if necessary. Removing the app credentials does not revoke existing access tokens; revoke them at the Git provider to stop their use. GitHub App access is configured independently and remains available when GitHub OAuth is not configured.
 
 ### Static egress IPs
 
@@ -56,12 +60,14 @@ Every repository is verified before any binding is written. Existing repository-
 
 Each user connects their own account on each provider instance they use. A personal connection is available for repository discovery, but a space uses it only after an Owner explicitly delegates it.
 
+During space creation, connecting and reauthorizing happen in **Git Provider** (step 1). A repository authorization error in step 2 offers **Review connection** to return there. Successful authorization resumes **Git Repositories** with your choices preserved; confirm repository delegation again before continuing. Cancelling authorization returns to the Git Provider step with your choices retained. Saved choices expire after ten minutes.
+
 - **GitHub**: from the **Spaces** page (or the space-creation flow), click **Connect GitHub** and approve the OAuth flow. The connection requests `repo`, `workflow`, and `read:user` so the engine can also push workflow-file changes. After upgrading an older connection that lacks `workflow`, click **Reauthorize GitHub** when prompted. The button stays disabled if your administrator hasn't configured GitHub OAuth credentials yet.
 - **GitLab**: choose **GitLab** as the provider in the space-creation flow, then click **Connect GitLab** and approve the OAuth flow. The required `api` scope covers repository writes, including `.gitlab-ci.yml`; GitLab has no separate workflow-file scope. The button stays disabled until your administrator has configured GitLab OAuth credentials. GitLab access tokens are short-lived; the platform refreshes them automatically using the stored refresh token, so you don't need to reconnect periodically.
 - **Bitbucket**: choose **Bitbucket** as the provider in the space-creation flow, then click **Connect Bitbucket** and approve the OAuth flow. The connection requests the `account`, `email`, `repository`, `repository:write`, `pullrequest` and `pullrequest:write` scopes (the `email` scope is used for commit attribution). The button stays disabled until your administrator has configured Bitbucket OAuth credentials. Bitbucket access tokens are short-lived (~2h); the platform refreshes them automatically from the stored refresh token, so you don't need to reconnect periodically.
 - **Azure Repos**: choose **Connect Azure Repos** and authorize the Entra application. Select an `organization/project/repository` and confirm personal delegation. The connection requires repository write access. Pull requests, drafts and review threads appear in Azure DevOps Services. The platform periodically checks pull request state. [Entra app setup](../getting-started/setup.md#azure-repos-code-host)
 - **AWS CodeCommit**: there is nothing to connect on your account, and no role to supply. Once a platform admin has set the CodeCommit connection, choose **AWS CodeCommit** in the space-creation flow and pick repositories from the usual list, like any other provider. See [CodeCommit](#codecommit).
-- **Jira Cloud**: open **Space Settings → Trackers → Connect Jira Cloud**. After the Atlassian consent screen, if your account has access to multiple Atlassian sites you'll be asked to pick one. The chosen site is remembered; you can disconnect and reconnect later to change it.
+- **Jira Cloud**: add a Jira project in the **Issue Trackers** step when creating a space, or open **Space Settings → Trackers → Connect Jira Cloud**. After the Atlassian consent screen, if your account has access to multiple Atlassian sites you'll be asked to pick one. The chosen site is remembered; you can disconnect and reconnect later to change it.
 
 A connection is scoped to its provider and instance: connecting GitHub does not satisfy a GitLab-backed space (and vice versa). Each space uses the connection matching its selected code host.
 
@@ -159,7 +165,9 @@ Jira delivery comments require `write:jira-work`. For connections created before
 
 If an OAuth token or refresh token is revoked, every dependent space source-control binding is marked invalid. Reconnect the personal account, then have a Space Owner explicitly rebind the affected repositories. Removing the delegating member or uninstalling a GitHub App installation also invalidates dependent bindings.
 
-For GitLab, Bitbucket and Azure Repos, the platform automatically refreshes expired access tokens. If Microsoft Entra requires you to sign in again or renew consent during an Azure Repos refresh, reconnect your personal account and have a Space Owner rebind the affected repositories.
+For GitLab, Bitbucket and Azure Repos, the platform automatically refreshes expired access tokens. If personal Git repository discovery reports that authorization is required, use **Review connection** in the wizard to return to **Git Provider**, then **Reauthorize** for that provider. Repository pickers in Space Settings offer reauthorization for GitHub OAuth, GitLab, Bitbucket, and Azure Repos beside the error. Authorization returns to the **Source Control** settings tab, or **General** when choosing an AI-DLC source or plugin repository. GitHub App and CodeCommit access are managed by the platform administrator and do not use personal OAuth reauthorization.
+
+A 403 from Bitbucket means workspace access was denied; if reauthorization does not resolve it, ask an administrator to check **Account: Read** on the OAuth consumer. These responses do not establish that a repository-scoped token was used. **Retry loading repositories** retries discovery without leaving the picker. If Microsoft Entra requires you to sign in again or renew consent during an Azure Repos refresh, reconnect your personal account and have a Space Owner rebind the affected repositories.
 
 ## Migrating from legacy issue integration
 

@@ -41,7 +41,7 @@ import { intentStatusLabel, useIntentStatus } from '@/lib/statusModel';
 interface CommandPaletteProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** Opens the shell's Create space dialog on the current page. */
+  /** Opens the New space page. */
   onCreateSpace: () => void;
 }
 

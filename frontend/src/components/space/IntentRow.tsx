@@ -11,6 +11,8 @@ import { useQueryData } from '@/hooks/useQueryData';
 import { qk } from '@/lib/queryKeys';
 import { isUntitledIntent } from './intentGrouping';
 import { intentRowMeta } from './intentRowMeta';
+import { NativeBadge } from '@/components/intent/NativeBadge';
+import { isNativeIntent } from '@/lib/nativeIntent';
 
 export interface IntentRowProps {
   projectId: string;
@@ -43,7 +45,9 @@ export function IntentRow({ projectId, intent, now, actions, deleting = false }:
   const untitled = isUntitledIntent(intent.title);
   const meta = intentRowMeta(intent, { now, gates, since: derived.since, derived });
   const metaParts = meta.parts;
-  const hasMeta = metaParts.length > 0 || meta.time !== null;
+  // The mark of a native intent stands in front of the meta line, so the line
+  // shows for a native intent that has nothing else to say.
+  const hasMeta = isNativeIntent(intent) || metaParts.length > 0 || meta.time !== null;
 
   return (
     <li
@@ -88,6 +92,7 @@ export function IntentRow({ projectId, intent, now, actions, deleting = false }:
             data-testid="intent-row-meta"
             className="pointer-events-none min-w-0 basis-full break-words text-xs text-muted-foreground sm:col-start-1 sm:row-start-2 sm:basis-auto sm:truncate"
           >
+            <NativeBadge intent={intent} className="mr-1.5 align-middle" />
             {metaParts.map((part, index) => (
               <span key={part}>
                 {index > 0 ? <span aria-hidden="true"> · </span> : null}

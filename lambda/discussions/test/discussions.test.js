@@ -1419,6 +1419,109 @@ describe('intent-scoped discussions', () => {
 
   const intentPath = (suffix) => `/api/projects/{projectId}/intents/{intentId}${suffix}`;
 
+  describe('business-only draft discussions', () => {
+    const seedDraft = async () => {
+      const { projectId } = await seedDefaultProject();
+      const intentId = randomUUID();
+      const meta = {
+        pk: `EXEC#${intentId}`,
+        sk: 'META',
+        executionId: intentId,
+        intentId,
+        projectId,
+        status: 'DRAFT',
+        configurationPending: true,
+        title: 'Discuss the intent before configuring it',
+        prompt: 'Agree on what to build.',
+        startedBy: MEMBER_SUB,
+        startedAt: NOW.toISOString(),
+      };
+      processStore.set(`${meta.pk}/${meta.sk}`, meta);
+      return { projectId, intentId, meta };
+    };
+
+    const open = (pathParameters, opts = {}) =>
+      call('POST', intentPath('/discussions'), {
+        pathParameters,
+        body: { entityType: 'intent' },
+        ...opts,
+      });
+
+    it('creates, reopens and messages the description thread without configuring the draft', async () => {
+      const { projectId, intentId, meta } = await seedDraft();
+      const pathParameters = { projectId, intentId };
+      const originalMeta = { ...meta };
+      expect(await g.V().has('Intent', 'id', intentId).hasNext()).toBe(false);
+
+      const created = await open(pathParameters);
+      expect(created.statusCode).toBe(200);
+      expect(json(created)).toMatchObject({
+        entityType: 'intent',
+        entityId: intentId,
+        entityTitle: meta.title,
+      });
+      const discussionId = json(created).id;
+      const posted = await call('POST', intentPath('/discussions/{discussionId}/messages'), {
+        pathParameters: { ...pathParameters, discussionId },
+        body: { id: 'dm-draft-description', content: 'Should this also cover SSO?' },
+      });
+      expect(posted.statusCode).toBe(201);
+      expect(
+        json(
+          await call('GET', intentPath('/discussions/{discussionId}/messages'), {
+            pathParameters: { ...pathParameters, discussionId },
+          }),
+        ).messages,
+      ).toEqual([expect.objectContaining({ content: 'Should this also cover SSO?' })]);
+      expect(json(await open(pathParameters)).id).toBe(discussionId);
+      expect(json(await call('GET', intentPath('/discussions'), { pathParameters }))).toEqual([
+        expect.objectContaining({ id: discussionId, messageCount: 1 }),
+      ]);
+      expect(await g.V().has('Intent', 'id', intentId).count().next()).toMatchObject({ value: 1 });
+      expect(processStore.get(`${meta.pk}/${meta.sk}`)).toEqual(originalMeta);
+      expect(
+        ddbMock
+          .commandCalls(GetCommand)
+          .some(
+            ({ args: [input] }) =>
+              input.input.TableName === PROCESS_TABLE &&
+              input.input.Key.pk === meta.pk &&
+              input.input.ConsistentRead === true,
+          ),
+      ).toBe(true);
+      expect(agentcoreMock.calls()).toHaveLength(0);
+      expect(lambdaMock.calls()).toHaveLength(0);
+      expect(lockStore.has(`create:${intentId}:intent:${intentId}`)).toBe(false);
+    });
+
+    it.each(['missing', 'different project', 'running', 'deleting'])(
+      'does not create a graph anchor for a %s draft',
+      async (reason) => {
+        const { projectId, intentId, meta } = await seedDraft();
+        if (reason === 'missing') processStore.delete(`${meta.pk}/${meta.sk}`);
+        if (reason === 'different project') meta.projectId = randomUUID();
+        if (reason === 'running') meta.status = 'RUNNING';
+        if (reason === 'deleting') meta.discussionAttachmentsClosed = true;
+
+        const response = await open({ projectId, intentId });
+        expect(response.statusCode).toBe(404);
+        expect(await g.V().has('Intent', 'id', intentId).hasNext()).toBe(false);
+        expect(await g.V().hasLabel('Discussion').hasNext()).toBe(false);
+        expect(lockStore.size).toBe(0);
+      },
+    );
+
+    it('requires project write access before creating the draft anchor', async () => {
+      const { projectId, intentId } = await seedDraft();
+      await seedMembership(projectId, MEMBER_SUB, 'viewer');
+      for (const sub of [MEMBER_SUB, OUTSIDER_SUB]) {
+        expect((await open({ projectId, intentId }, { sub })).statusCode).toBe(403);
+      }
+      expect(await g.V().has('Intent', 'id', intentId).hasNext()).toBe(false);
+      expect(lockStore.size).toBe(0);
+    });
+  });
+
   it('keeps discussions readable after demotion but refuses posting, resolution and assistance', async () => {
     const { projectId, intentId } = await seedIntent();
     const created = await call('POST', intentPath('/discussions'), {

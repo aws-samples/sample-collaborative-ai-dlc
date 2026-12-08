@@ -1,6 +1,6 @@
 import { GetCommand } from '@aws-sdk/lib-dynamodb';
 import { GetParameterCommand } from '@aws-sdk/client-ssm';
-import { executionMetaKey, stageKey } from '../shared/v2-process-keys.js';
+import { executionMetaKey, isNativeExecution, stageKey } from '../shared/v2-process-keys.js';
 import { stageInstanceId } from '../shared/v2-execution-plan.js';
 import { mcpSecretsBase } from '../shared/mcp-secrets-store.js';
 import { loadAgentCredentialGrantSecret } from '../shared/agent-credential-grants.js';
@@ -54,26 +54,9 @@ const failure = (code) => ({
   }[code],
 });
 
-const stageAuthority = async (request, { ddbClient, env, verifyGrant }) => {
-  if (Object.hasOwn(request, 'unsavedSecrets')) throw mcpSecretError('MCP_SECRET_REQUEST_INVALID');
-  const grant = await verifyGrant(request.gatewayGrant);
-  if (
-    grant.mode !== 'stage' ||
-    !grant.stageId ||
-    !isMcpProjectId(grant.projectId) ||
-    (Object.hasOwn(request, 'projectId') && request.projectId !== grant.projectId)
-  )
-    throw gatewayScopeDenied();
-  const { Item: meta } = await ddbClient.send(
-    new GetCommand({
-      TableName: env.V2_PROCESS_TABLE,
-      Key: executionMetaKey(grant.executionId),
-      ConsistentRead: true,
-    }),
-  );
-  assertGatewayExecution(grant, meta);
-  if (meta.executionId !== undefined && meta.executionId !== grant.executionId)
-    throw gatewayScopeDenied();
+// A stage grant stands for a stage of a workflow: the execution carries the
+// workflow pin, and the STAGE row the grant names exists.
+const assertWorkflowStage = async ({ grant, meta, ddbClient, env }) => {
   if (
     typeof meta.workflowId !== 'string' ||
     !meta.workflowId ||
@@ -102,6 +85,57 @@ const stageAuthority = async (request, { ddbClient, env, verifyGrant }) => {
     stage.stageInstanceId !== instanceId
   )
     throw gatewayScopeDenied();
+};
+
+// An execution grant stands for a native intent, which has no workflow and no
+// stages: its coding CLI runs in turns under the grant of the execution, and a
+// turn gets the space's MCP servers as a stage does. A turn runs only once
+// prepare has installed the methodology, which the row records as
+// `nativeInstall`. Until then nothing of the intent gets a secret. The grant
+// names no command, so it is the execution that is served and not the turn:
+// any command of a prepared native execution may ask under its grant. A
+// platform execution is refused under this grant: it gets MCP secrets for its
+// stages, under their stage grants, and nowhere else.
+const assertPreparedNativeExecution = ({ meta }) => {
+  if (!isNativeExecution(meta) || !isMcpRecord(meta.nativeInstall)) throw gatewayScopeDenied();
+};
+
+// Which check of the execution applies to a grant. A grant of any other mode
+// (the resolution of a conflict, a discussion) gets no secret, and neither
+// does a stage grant that names no stage.
+const executionCheckFor = (grant) => {
+  if (grant.mode === 'stage') return grant.stageId ? assertWorkflowStage : null;
+  if (grant.mode === 'execution') return assertPreparedNativeExecution;
+  return null;
+};
+
+// The authority of a runtime request is its Gateway grant. The grant names the
+// execution, the check of its mode says whether that execution is served, and
+// the references that may be read are those of the configuration the execution
+// row captured: a request brings no secret of its own, and a configuration it
+// sends only has to equal the captured one. The row's status is not looked at:
+// a grant stops acting when it expires or is retired (verifyGrant).
+const runtimeAuthority = async (request, { ddbClient, env, verifyGrant }) => {
+  if (Object.hasOwn(request, 'unsavedSecrets')) throw mcpSecretError('MCP_SECRET_REQUEST_INVALID');
+  const grant = await verifyGrant(request.gatewayGrant);
+  const assertExecution = executionCheckFor(grant);
+  if (
+    !assertExecution ||
+    !isMcpProjectId(grant.projectId) ||
+    (Object.hasOwn(request, 'projectId') && request.projectId !== grant.projectId)
+  )
+    throw gatewayScopeDenied();
+  const { Item: meta } = await ddbClient.send(
+    new GetCommand({
+      TableName: env.V2_PROCESS_TABLE,
+      Key: executionMetaKey(grant.executionId),
+      ConsistentRead: true,
+    }),
+  );
+  assertGatewayExecution(grant, meta);
+  if (meta.executionId !== undefined && meta.executionId !== grant.executionId)
+    throw gatewayScopeDenied();
+  await assertExecution({ grant, meta, ddbClient, env });
   const authority = mcpSecretConfigAuthority(
     meta.mcpServersByTier ??
       (meta.customMcpServers ? { global: {}, project: meta.customMcpServers } : null),
@@ -175,9 +209,10 @@ export const authorizeMcpSecretRequest = async (
     throw mcpSecretError('MCP_SECRET_AUTHORITY_REQUIRED');
   if (!engineDataEnabled(env)) throw mcpSecretError('MCP_SECRETS_DISABLED');
   // runtime_mcp_credentials = gateway_only: no MCP secret is ever resolved for
-  // the runtime, under either authority. A config naming servers (or typed
-  // secrets) is refused before any read; the pinned config is checked again
-  // once the authority resolved it. An empty config resolves nothing.
+  // the runtime, under either authority: not for a stage or a native turn, and
+  // not for a verification. A config naming servers (or typed secrets) is
+  // refused before any read; the pinned config is checked again once the
+  // authority resolved it. An empty config resolves nothing.
   const gatewayOnly = gatewayOnlyMcp(env);
   if (
     gatewayOnly &&
@@ -186,7 +221,7 @@ export const authorizeMcpSecretRequest = async (
   )
     throw mcpSecretError('MCP_SECRETS_GATEWAY_ONLY');
   const authority = Object.hasOwn(request, 'gatewayGrant')
-    ? await stageAuthority(request, { ddbClient, env, verifyGrant })
+    ? await runtimeAuthority(request, { ddbClient, env, verifyGrant })
     : await verificationAuthority(request, { ssmClient, env, now });
   if (gatewayOnly && hasDirectMcpServers(authority.config))
     throw mcpSecretError('MCP_SECRETS_GATEWAY_ONLY');
@@ -200,7 +235,8 @@ export const authorizeMcpSecretRequest = async (
   )
     throw mcpSecretError('MCP_SECRET_NOT_CONFIGURED');
 
-  // Stage failure must precede all reads; verification keeps unrelated servers usable.
+  // For the runtime (a stage, a native turn) a failure must precede all reads;
+  // verification keeps unrelated servers usable.
   if (!verification && policy.reservedRefs.size) throw mcpSecretError('MCP_SECRET_RESERVED');
   if (!verification && policy.collidingRefs.size) throw mcpSecretError('MCP_SECRET_COLLISION');
   const secretEnv = {};

@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { L2Intelligence } from '../lib/observability/l2Intelligence';
 import { fetchProjectInfos } from '../lib/observability/fetchProjectInfos';
 import { useObservabilityEvents } from '../lib/observability/useObservabilityEvents';
+import { useVisiblePoll } from './useVisiblePoll';
 import type { StuckDetection, VelocityMetrics } from '../lib/observability/l2Intelligence';
 import type { Project } from '../services/projects';
 import type { Sprint } from '../services/sprints';
@@ -164,9 +165,8 @@ export function useObservability() {
 
   useEffect(() => {
     refreshProjects();
-    const timer = setInterval(() => refreshProjects(), 20000);
-    return () => clearInterval(timer);
   }, [refreshProjects]);
+  useVisiblePoll(refreshProjects, 20_000);
 
   const refreshOnEvent = useCallback(() => {
     // Agent lifecycle events must FORCE a refresh: the non-forced path can return

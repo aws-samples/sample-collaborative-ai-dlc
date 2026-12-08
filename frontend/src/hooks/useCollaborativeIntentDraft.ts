@@ -141,6 +141,7 @@ export function useCollaborativeIntentDraft(
   // the intent, which is also what first allows a save. Keyed by the document
   // for the reason `hadSettingsRef` below is.
   const nativeDocsRef = useRef(new WeakSet<Y.Doc>());
+  const businessDocsRef = useRef(new WeakSet<Y.Doc>());
   // A conversation language the server refused to store (#784): the API saves
   // the rest of the draft and names the tag it dropped. Kept until a member
   // picks the language again, so nobody starts the run on a language the page
@@ -209,7 +210,32 @@ export function useCollaborativeIntentDraft(
   // empty, so peers' live edits are never overwritten by a stale row.
   const initFromIntent = useCallback(
     (intent: Intent) => {
-      if (!doc || !synced || seededRef.current) return;
+      if (!doc || !synced) return;
+      const existingConfig = doc.getMap('config');
+      if (
+        !intent.configurationPending &&
+        (businessDocsRef.current.has(doc) || existingConfig.get('configurationPending') === true)
+      ) {
+        // Initial configuration does not replace the shared title or prompt.
+        // The marker survives a remount or a lost configuration response.
+        doc.transact(() => {
+          if (intent.scope && !existingConfig.has('scope'))
+            existingConfig.set('scope', intent.scope);
+          if (intent.conversationLanguage?.tag && !existingConfig.has('conversationLanguage'))
+            existingConfig.set('conversationLanguage', intent.conversationLanguage.tag);
+          if (intent.engine === 'native') {
+            nativeDocsRef.current.add(doc);
+            for (const cli of AGENT_CLIS) {
+              if (intent.cliModels?.[cli] && !existingConfig.has(cliModelKey(cli)))
+                existingConfig.set(cliModelKey(cli), intent.cliModels[cli]);
+            }
+          }
+          existingConfig.delete('configurationPending');
+        });
+        businessDocsRef.current.delete(doc);
+      }
+      if (seededRef.current) return;
+      if (intent.configurationPending) businessDocsRef.current.add(doc);
       seededRef.current = true;
       const native = intent.engine === 'native';
       if (native) nativeDocsRef.current.add(doc);
@@ -217,6 +243,7 @@ export function useCollaborativeIntentDraft(
         if (intent.title) seed.getText('title').insert(0, intent.title);
         if (intent.prompt) seed.getText('prompt').insert(0, intent.prompt);
         const config = seed.getMap('config');
+        if (intent.configurationPending) config.set('configurationPending', true);
         if (intent.scope) config.set('scope', intent.scope);
         if (intent.composedGrid) {
           config.set('composedGrid', JSON.stringify(intent.composedGrid));
@@ -486,6 +513,7 @@ export function useCollaborativeIntentDraft(
     const cfg = readConfig(config);
     const title = doc.getText('title').toString().trim() || null;
     const prompt = doc.getText('prompt').toString().trim() || null;
+    if (businessDocsRef.current.has(doc)) return { title, prompt };
     // OMITTED while the key has never existed, so older drafts keep sending
     // the body they always sent; '' (explicit clear) is sent as null.
     const conversationLanguage = config.has('conversationLanguage')

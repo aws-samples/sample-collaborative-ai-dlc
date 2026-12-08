@@ -377,7 +377,7 @@ describe('nativePrepare', () => {
       expect(launches.map(({ git: command }) => command)).toEqual([
         ['clone', 'https://git.example.invalid/acme/api.git', checkout],
         ['remote', 'set-url', 'origin', 'https://git.example.invalid/acme/api.git'],
-        ['checkout', 'aidlc/add-search', '--'],
+        ['checkout', '--end-of-options', 'aidlc/add-search', '--'],
         ['checkout', '-b', 'aidlc/add-search', 'origin/develop'],
         ['symbolic-ref', '--quiet', 'HEAD'],
         ['for-each-ref', '--format=%(objectname)', 'refs/heads/aidlc/add-search'],
@@ -1304,7 +1304,8 @@ describe('native-prepare-start', () => {
       ok: true,
       accepted: true,
       callbackId: 'cb-prepare',
-      jobKey: 'i1:native-prepare',
+      // The reservation prepare shares with a turn of the execution.
+      jobKey: 'i1:native-workspace',
       command: 'native-prepare-start',
     });
     await flush();
@@ -1361,7 +1362,7 @@ describe('native-prepare-start', () => {
     expect(await running.start({ ...payload, callbackId: 'cb-other' })).toEqual({
       ok: false,
       reason: 'native_prepare_already_running',
-      detail: 'i1:native-prepare',
+      detail: 'i1:native-workspace',
     });
     finish({ ok: true });
     await flush();

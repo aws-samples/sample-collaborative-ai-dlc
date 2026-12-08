@@ -69,6 +69,8 @@ export const createGitHandler = (provider, routes, instance) => {
       ctx.onRefresh = async () => {
         let refreshed;
         try {
+          // Valid access tokens do not need the app secret. Resolve it only
+          // when refreshing, so ordinary requests do not depend on Secrets Manager.
           const creds = await getOAuthCredentials(secrets, secretName(), providerLabel);
           refreshed = await provider.oauth.refreshAccessToken({
             clientId: creds.client_id,
@@ -216,9 +218,20 @@ export const createGitHandler = (provider, routes, instance) => {
   };
 
   const handleConnectionStatus = async (userId, response) => {
-    const Item = await getConnection(userId);
     const instances = provider.listInstances?.() ?? [];
     const statusDetails = instances.length ? { instances } : {};
+    try {
+      await getOAuthCredentials(secrets, secretName(), providerLabel);
+    } catch (error) {
+      if (error.errorCode !== 'OAUTH_NOT_CONFIGURED') throw error;
+      return response(200, {
+        connected: false,
+        configured: false,
+        provider: provider.id,
+        ...statusDetails,
+      });
+    }
+    const Item = await getConnection(userId);
     const missingScopes = missingConnectionScopes(Item?.scope, provider.oauth);
     if (Item && missingScopes.length > 0) {
       await invalidateBindingsByCredentialRef(

@@ -49,6 +49,7 @@ nav = [
     "development/local-frontend.md",
     "development/demo-deployment.md",
     "development/testing.md",
+    "development/ci-runners.md",
     "development/ui-conventions.md",
     "development/membership-migration.md",
     "development/pr-quality.md",

@@ -1,6 +1,7 @@
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@/test/query';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
+import { ApiError } from '@/services/api';
 import type { Project } from '@/services/projects';
 import type { ProjectSourceControlStatus, SourceControlAuthType } from '@/services/sourceControl';
 import type { GitProvider, GitRepo } from '@/services/gitProvider';
@@ -40,6 +41,7 @@ vi.mock('@/services/sourceControl', async (importOriginal) => {
 
 const appListRepos = vi.hoisted(() => vi.fn());
 const githubOauthListRepos = vi.hoisted(() => vi.fn());
+const getAuthUrl = vi.hoisted(() => vi.fn());
 vi.mock('@/services/gitProvider', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/services/gitProvider')>();
   return {
@@ -50,6 +52,7 @@ vi.mock('@/services/gitProvider', async (importOriginal) => {
       return {
         ...service,
         listRepos: githubOauthListRepos,
+        getAuthUrl,
         // GitHub pages its OAuth list: serve it as a single page.
         ...(service.listReposPage
           ? {
@@ -64,12 +67,24 @@ vi.mock('@/services/gitProvider', async (importOriginal) => {
   };
 });
 
+const connectionStatus = vi.hoisted(() => ({ connected: true }));
 vi.mock('@/hooks/useGitProviderStatus', () => ({
   useGitProviderStatus: () => ({
-    status: { connected: true },
+    status: connectionStatus,
     loading: false,
     error: null,
     refresh: vi.fn(),
+  }),
+}));
+
+vi.mock('@/hooks/useTrackerProviders', () => ({
+  useTrackerProviders: () => ({
+    providers: ['github-issues', 'gitlab-issues', 'bitbucket-issues', 'azure-devops'].map((id) => ({
+      id,
+      configured: true,
+    })),
+    loading: false,
+    failed: false,
   }),
 }));
 
@@ -116,12 +131,104 @@ const openAddDialog = async () => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  connectionStatus.connected = true;
+  sourceStatus.value = {
+    ready: false,
+    repositories: [
+      {
+        ...boundStatus('github', 'github-app', 'acme/api').repositories[0],
+        authType: null,
+        status: 'unbound',
+        invalidReason: 'binding_required',
+        capabilities: {},
+      },
+    ],
+  };
   getStatus.mockReset().mockImplementation(() => Promise.resolve(sourceStatus.value));
   appListRepos.mockResolvedValue([]);
   githubOauthListRepos.mockResolvedValue([]);
 });
 
+afterEach(() => {
+  vi.unstubAllGlobals();
+  sessionStorage.clear();
+});
+
 describe('RepositoriesTab', () => {
+  it('returns the source-control binding connection to its settings tab too', async () => {
+    sourceStatus.value = boundStatus('bitbucket', 'bitbucket-oauth', 'acme/api');
+    connectionStatus.connected = false;
+    const location = { href: 'http://localhost/space/project-1/settings?tab=source-control' };
+    vi.stubGlobal('location', location);
+    getAuthUrl.mockResolvedValue({ url: 'https://bitbucket.org/authorize' });
+    render(
+      <RepositoriesTab
+        project={{
+          ...project,
+          gitProvider: 'bitbucket',
+          repos: [
+            {
+              url: 'acme/api',
+              provider: 'bitbucket',
+              role: 'primary',
+              detectedStack: '',
+              addedAt: '2026-12-01T00:00:00Z',
+            },
+          ],
+        }}
+        canEdit
+        reload={vi.fn()}
+      />,
+    );
+    await userEvent.click(await screen.findByRole('button', { name: 'Connect Bitbucket' }));
+    await waitFor(() => expect(location.href).toBe('https://bitbucket.org/authorize'));
+    expect(sessionStorage.getItem('oauth_return_to')).toBe(
+      '/space/project-1/settings?tab=source-control',
+    );
+  });
+
+  it.each([
+    ['github', 'GitHub', 'github-oauth'],
+    ['gitlab', 'GitLab', 'gitlab-oauth'],
+    ['bitbucket', 'Bitbucket', 'bitbucket-oauth'],
+    ['azure-devops', 'Azure Repos', 'azure-devops-oauth'],
+  ] as const)(
+    'returns %s repository reauthorization to Source Control settings',
+    async (provider, label, authType) => {
+      sourceStatus.value = boundStatus(provider, authType, 'acme/api');
+      githubOauthListRepos.mockRejectedValue(new ApiError(401, 'Connection expired'));
+      const location = { href: 'http://localhost/space/project-1/settings?tab=source-control' };
+      vi.stubGlobal('location', location);
+      getAuthUrl.mockResolvedValue({ url: 'https://provider.example/authorize' });
+      render(
+        <RepositoriesTab
+          project={{
+            ...project,
+            gitProvider: provider,
+            repos: [
+              {
+                url: 'acme/api',
+                provider,
+                role: 'primary',
+                detectedStack: '',
+                addedAt: '2026-12-01T00:00:00Z',
+              },
+            ],
+          }}
+          canEdit
+          reload={vi.fn()}
+        />,
+      );
+      await openAddDialog();
+      const dialog = within(screen.getByRole('dialog'));
+      await userEvent.click(await dialog.findByRole('button', { name: `Reauthorize ${label}` }));
+      await waitFor(() => expect(location.href).toBe('https://provider.example/authorize'));
+      expect(sessionStorage.getItem('oauth_return_to')).toBe(
+        '/space/project-1/settings?tab=source-control',
+      );
+    },
+  );
+
   it('shows explicit project binding setup for an unbound repository', async () => {
     render(<RepositoriesTab project={project} canEdit reload={vi.fn()} />);
 

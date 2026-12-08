@@ -1,4 +1,4 @@
-import { Link, useLocation, useParams } from 'react-router';
+import { Link, useLocation, useParams, useNavigate } from 'react-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpDown,
@@ -23,7 +23,6 @@ import { useIntentOptional } from '@/contexts/IntentContext';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { StatusPill } from '@/components/ui/status-pill';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
-import { CreateProjectModal } from '@/components/CreateProjectModal';
 import { useOfferIdleCandidates } from '@/hooks/useIdleNext';
 import { useSidebarSpaces } from '@/hooks/useSidebarSpaces';
 import { intentEntryPath } from '@/lib/intentEntry';
@@ -136,11 +135,7 @@ function projectIntentList({
 }
 
 export interface AppSidebarProps {
-  /**
-   * Opens the Create space dialog somewhere that outlives this sidebar: the
-   * inline sidebar unmounts when the viewport narrows, and a dialog it owned
-   * went with it mid-form. Without it the sidebar hosts its own.
-   */
+  /** Opens the New space page. */
   onCreateSpace?: () => void;
   /**
    * `drawer` (narrow screens): My work, a link to the Spaces page and the
@@ -189,7 +184,7 @@ export function AppSidebar({ onCreateSpace, variant = 'inline' }: AppSidebarProp
     return projects.toSorted((a, b) => cmp(fields(a), fields(b)));
   }, [projects, projectSort]);
 
-  const [showCreateProject, setShowCreateProject] = useState(false);
+  const navigate = useNavigate();
 
   // The feed is the portfolio's intent lists: one failed list means rows may be missing.
   const feedFailed =
@@ -533,7 +528,13 @@ export function AppSidebar({ onCreateSpace, variant = 'inline' }: AppSidebarProp
                     </DropdownMenuContent>
                   </DropdownMenu>
                   <button
-                    onClick={() => (onCreateSpace ? onCreateSpace() : setShowCreateProject(true))}
+                    onClick={() =>
+                      onCreateSpace
+                        ? onCreateSpace()
+                        : navigate('/spaces/new', {
+                            state: { returnTo: location.pathname + location.search },
+                          })
+                    }
                     title="New space"
                     aria-label="New space"
                     className={cn(
@@ -607,10 +608,6 @@ export function AppSidebar({ onCreateSpace, variant = 'inline' }: AppSidebarProp
             </>
           )}
         </div>
-
-        {showCreateProject && !onCreateSpace && (
-          <CreateProjectModal onClose={() => setShowCreateProject(false)} onCreated={refresh} />
-        )}
       </div>
     </TooltipProvider>
   );

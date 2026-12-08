@@ -1,4 +1,6 @@
 import { api, type ApiGetOptions } from './api';
+import { dropAfterWrite } from '../lib/afterWrite';
+import { qk } from '../lib/queryKeys';
 import type { GitProvider } from './gitProvider';
 import type { ProjectEnvironmentAssignment } from './environments';
 // Types only: sourceControl.ts takes `ProjectRepo` from here, also as a type.
@@ -228,6 +230,8 @@ export type TrackerMigrationStatus = TrackerMigrationResult;
 
 export interface CreateProjectInput {
   name: string;
+  // Omitted uses the platform default; explicit selections must be published.
+  environmentId?: string;
   // Optional; what the space is for, also shown in Browse spaces.
   description?: string;
   gitProvider: GitProvider;
@@ -373,10 +377,15 @@ export const projectsService = {
   delete: (id: string) => api.delete(`/projects/${id}`),
   getEnvironment: (id: string) =>
     api.get<ProjectEnvironmentAssignment>(`/projects/${id}/environment`),
+  // The environment decides which runtime answers the space's capability
+  // check, so the answer of the previous one is dropped, not shown while the
+  // next read runs (see dropAllCapabilities in agents.ts).
   assignEnvironment: (id: string, environmentId: string) =>
-    api.put<ProjectEnvironmentAssignment>(`/projects/${id}/environment`, {
-      environmentId,
-    }),
+    api
+      .put<ProjectEnvironmentAssignment>(`/projects/${id}/environment`, {
+        environmentId,
+      })
+      .finally(() => dropAfterWrite(qk.projectCapabilities(id))),
 
   // Repos
   listRepos: (projectId: string) => api.get<ProjectRepo[]>(`/projects/${projectId}/repos`),

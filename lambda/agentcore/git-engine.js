@@ -334,8 +334,9 @@ const readStagedEntries = async ({ dir, git }) => {
 // changes and unmerged paths). null when it cannot be read.
 export const captureStagedBaseline = ({ dir, git = runGit }) => readStagedEntries({ dir, git });
 
+const unverifiable = (detail) => ({ state: 'unverifiable', paths: [], detail });
+
 export const checkSparseSelection = async ({ dir, git = runGit, baseline, allowed = [] }) => {
-  const unverifiable = (detail) => ({ state: 'unverifiable', paths: [], detail });
   const flag = await git(['config', '--bool', 'core.sparseCheckout'], { cwd: dir });
   const flagValue = (flag.stdout ?? '').trim();
   if ((flag.exitCode === 1 && flagValue === '') || (flag.exitCode === 0 && flagValue === 'false')) {
@@ -604,7 +605,9 @@ export const seedInitialCommit = async ({
   // Fork the intent branch off the freshly-rooted base so the working state
   // matches a normal repo (intent branch = base + zero lane commits).
   if (branch && branch !== base) {
-    const onIntent = await git(['checkout', '-B', branch, base], { cwd: dir });
+    const onIntent = await git(['checkout', '-B', branch, '--end-of-options', base], {
+      cwd: dir,
+    });
     if (onIntent.exitCode !== 0) {
       return { seeded: false, reason: 'intent_checkout_failed', detail: onIntent.stderr.trim() };
     }
@@ -816,6 +819,9 @@ export const pushBranch = async ({
   log = (...a) => logger.error(...a), // TODO: remove this (only used in tests)
 }) => {
   if (!branch) return { pushed: false, reason: 'no_branch' };
+  // An option-shaped name stored before branch names were validated would
+  // publish a ref named like a git option; refuse it instead.
+  if (String(branch).startsWith('-')) return { pushed: false, reason: 'invalid_branch' };
 
   // Empty-repo guard (v1: an expected no-op, not an error).
   const head = await git(['rev-parse', 'HEAD'], { cwd: dir });
@@ -1191,7 +1197,7 @@ export const ensureLaneBranch = async ({
         { cwd: dir },
       );
       if (remoteIsAncestor.exitCode === 0) {
-        const checkout = await git(['checkout', unitBranch], { cwd: dir });
+        const checkout = await git(['checkout', '--end-of-options', unitBranch], { cwd: dir });
         if (checkout.exitCode !== 0) {
           return { ready: false, reason: 'checkout_failed', detail: checkout.stderr.trim() };
         }
@@ -1222,7 +1228,7 @@ export const ensureLaneBranch = async ({
   }
 
   if (localUnit.exitCode === 0) {
-    const checkout = await git(['checkout', unitBranch], { cwd: dir });
+    const checkout = await git(['checkout', '--end-of-options', unitBranch], { cwd: dir });
     if (checkout.exitCode !== 0) {
       return { ready: false, reason: 'checkout_failed', detail: checkout.stderr.trim() };
     }
@@ -1340,6 +1346,8 @@ const restartLaneBranch = async ({
     }
     return { ready: true, created: true, sha: intentSha, restarted: true };
   }
+  // Same refusal as pushBranch: never publish a ref named like a git option.
+  if (unitBranch.startsWith('-')) return { ready: false, reason: 'invalid_branch' };
   try {
     return await withAuthenticatedRemote(
       {

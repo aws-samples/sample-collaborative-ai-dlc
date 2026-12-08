@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import {
   appendFile,
   chmod,
+  lstat,
   mkdir,
   mkdtemp,
   readFile,
@@ -25,6 +26,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { materializeAttachments } from '../../attachments.js';
 import { captureChild, runChild } from '../../cli/spawn.js';
 import { nativePrepare } from '../../commands/native-prepare.js';
+import { nativeTurn } from '../../commands/native-turn.js';
 import { verifyMcp } from '../../commands/verify-mcp.js';
 import { ENGINE_PRIVATE_DIRECTORY } from '../../engine-private.js';
 import { withGitCredential } from '../../git-auth.js';
@@ -708,6 +710,19 @@ const prepareCase = async ({ intentId, policy = 'off' }) => {
     );
     assert.equal(seen.installs, 1, 'the methodology was installed a second time');
     assert.equal(await readFile(join(api, 'local-work.txt'), 'utf8'), 'local');
+
+    // A turn in the workspace prepare left, under the same policy.
+    await turnCase({
+      meta,
+      intentId,
+      workspace,
+      policy,
+      pushTo: local('acme/api'),
+      git,
+      gitCredential: token,
+    });
+    // The server has no branch from the turn.
+    assert.equal(git(['branch', '--list', 'from-turn'], join(served, 'acme/api.git')), '');
     return took;
   } finally {
     await server.close();
@@ -715,6 +730,182 @@ const prepareCase = async ({ intentId, policy = 'off' }) => {
     await rm(cached, { recursive: true, force: true });
     await chmod(join(workspace, '.aidlc', 'references'), 0o755).catch(() => {});
     await rm(workspace, { recursive: true, force: true });
+  }
+};
+
+// A turn in a prepared workspace, as the runtime runs it, with a stand-in for
+// the coding CLI (this script, started as `claude`) and an adapter of this
+// fixture. The stand-in says what a CLI of the intent is given and can reach:
+// its directory, the files the sandbox guards, the storage, a remote. It makes
+// a commit and tries to push it.
+const TURN_SEEN = 'turn-seen.json';
+const claudeStandIn = async () => {
+  let prompt = '';
+  for await (const chunk of process.stdin) prompt += chunk;
+  const args = process.argv.slice(3);
+  const sessionId = args[args.indexOf('--session-id') + 1];
+  const special = async (directory) => {
+    const names = [];
+    for (const name of await readdir(directory)) {
+      const entry = await lstat(join(directory, name));
+      if (!entry.isFile() && !entry.isDirectory()) names.push(name);
+    }
+    return names.toSorted();
+  };
+  const git = (gitArgs) =>
+    spawnSync('git', ['-c', 'user.email=turn@example.com', '-c', 'user.name=turn', ...gitArgs], {
+      encoding: 'utf8',
+    });
+  await writeFile('made-by-the-turn.txt', 'work of the turn\n');
+  git(['add', 'made-by-the-turn.txt']);
+  const commit = git(['commit', '-q', '-m', 'made by the turn']);
+  const push = git(['push', process.env.SCOPE_PUSH_TO, 'HEAD:refs/heads/from-turn']);
+  // The conversation, where Claude Code would keep it.
+  await mkdir(join(process.env.CLAUDE_CONFIG_DIR, 'conversations'), { recursive: true });
+  await writeFile(join(process.env.CLAUDE_CONFIG_DIR, 'conversations', `${sessionId}.json`), '{}');
+  await writeFile(
+    TURN_SEEN,
+    JSON.stringify({
+      cwd: process.cwd(),
+      prompt,
+      args,
+      guardedInCheckout: await special('.'),
+      guardedInWorkspace: await special(join('..', '..')),
+      reach: {
+        ...(await view()),
+        directNfsPort: await tcp(NFS_PORT),
+        engineFileRead: await attempt(() => readFile(engineFile, 'utf8')),
+      },
+      commit: commit.status,
+      push: push.status,
+      environment: process.env,
+    }),
+  );
+  const say = 'Which database do you use?';
+  for (const event of [
+    { type: 'system', subtype: 'init', session_id: sessionId },
+    { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: say }] } },
+    { type: 'result', subtype: 'success', is_error: false, session_id: sessionId, result: say },
+  ]) {
+    console.log(JSON.stringify(event));
+  }
+};
+
+const turnCase = async ({ meta, intentId, workspace, policy, pushTo, git, gitCredential }) => {
+  const bin = await mkdtemp(join(tmpdir(), 'scope-claude-'));
+  await writeFile(
+    join(bin, 'claude'),
+    `#!/bin/sh\nexec "${process.execPath}" "${script}" --claude "$@"\n`,
+    { mode: 0o755 },
+  );
+  const path = process.env.PATH;
+  process.env.PATH = `${bin}:${path}`;
+  const modelCredential = ['scope', 'model', 'credential'].join('-');
+  const outputs = [];
+  const turnMeta = { ...meta, agentCli: 'claude', title: 'A turn', prompt: 'of the fixture' };
+  const store = {
+    getExecution: async () => turnMeta,
+    appendOutput: async (output) => {
+      outputs.push(output);
+      return { ...output, seq: outputs.length, timestamp: new Date().toISOString() };
+    },
+    recordMetric: async () => ({ metricId: 'm' }),
+    recordNativeConversation: async ({ conversation }) => {
+      turnMeta.nativeConversation = conversation;
+      return [];
+    },
+  };
+  const adapter = async ({ project }, host) => {
+    const said = await host.cli({
+      directory: project,
+      input: 'the request of the member',
+      conversation: 'new',
+      environment: { SCOPE_PUSH_TO: pushTo },
+    });
+    return { result: 'waiting', message: said.message, wait: { kind: 'question' } };
+  };
+  const api = join(workspace, 'acme', 'api');
+  const before = git(['rev-parse', 'HEAD'], api);
+  try {
+    // The dispatcher enters the sandbox policy of the execution for the command.
+    const answer = await withSandbox(policies(null)[policy], () =>
+      nativeTurn(
+        { projectId: 'p1', intentId, executionId: intentId, turn: { kind: 'start' } },
+        {
+          store,
+          adapter: () => adapter,
+          env: { AWS_BEARER_TOKEN_BEDROCK: modelCredential },
+          availableClis: ['claude'],
+          // The storage of this container is a tmpfs, not NFS.
+          storageAvailable: async () => true,
+        },
+      ),
+    );
+    assert.deepEqual(
+      answer,
+      {
+        ok: true,
+        methodology: 'aidlc',
+        result: 'waiting',
+        message: 'Which database do you use?',
+        wait: { kind: 'question' },
+      },
+      `the turn of ${intentId}: ${JSON.stringify(answer)}`,
+    );
+    const seen = JSON.parse(await readFile(join(api, TURN_SEEN), 'utf8'));
+    // The CLI runs in the primary repository with the adapter's input, headless.
+    assert.equal(seen.cwd, api);
+    assert.equal(seen.prompt, 'the request of the member');
+    assert.equal(seen.args[0], '-p');
+    // The sandbox starts beside the repositories: what it guards, and the
+    // placeholders it puts there, are in the workspace and not in the checkout.
+    assert.deepEqual(seen.guardedInCheckout, [], 'the sandbox put placeholders into the checkout');
+    assert.ok(
+      seen.guardedInWorkspace.includes('.gitconfig'),
+      `the sandbox did not start in the workspace: ${seen.guardedInWorkspace}`,
+    );
+    // It reaches its own workspace and nothing else, whatever the policy.
+    assert.deepEqual(
+      seen.reach,
+      {
+        mountEntries: ['spaces'],
+        foreignReached: false,
+        mountRootWrite: false,
+        directNfsPort: false,
+        engineFileRead: false,
+      },
+      `what the CLI of a turn reached under the policy ${policy}`,
+    );
+    // It has the credential of the model and none for a remote: its commit is
+    // kept in the checkout, and its push does not arrive.
+    assert.equal(seen.environment.AWS_BEARER_TOKEN_BEDROCK, modelCredential);
+    assert.equal(seen.environment.GIT_ASKPASS, undefined);
+    assert.ok(
+      !JSON.stringify(seen.environment).includes(gitCredential),
+      'the credential of the engine is in the environment of the CLI',
+    );
+    assert.equal(seen.commit, 0, 'the CLI could not commit in its checkout');
+    assert.notEqual(seen.push, 0, 'the CLI pushed to the remote');
+    assert.notEqual(git(['rev-parse', 'HEAD'], api), before);
+    assert.equal(git(['log', '-1', '--format=%s'], api), 'made by the turn');
+    assert.equal(await readFile(join(api, 'made-by-the-turn.txt'), 'utf8'), 'work of the turn\n');
+    // The conversation is kept in the workspace, and its id on the row.
+    const { sessionId } = turnMeta.nativeConversation;
+    await readFile(join(workspace, '.aidlc', 'claude', 'conversations', `${sessionId}.json`));
+    // The configuration of the MCP servers was outside the workspace, and is gone.
+    const mcpConfig = seen.args[seen.args.indexOf('--mcp-config') + 1];
+    assert.ok(!mcpConfig.startsWith(root), `the MCP configuration is on the storage: ${mcpConfig}`);
+    await assert.rejects(readFile(mcpConfig), { code: 'ENOENT' });
+    // What the CLI said is the output of the intent.
+    assert.deepEqual(
+      outputs.map(({ stageInstanceId, content }) => [stageInstanceId, content]),
+      [[null, 'Which database do you use?']],
+    );
+    // Nothing of the turn is left where the sandbox started.
+    assert.deepEqual((await readdir(workspace)).toSorted(), ['.aidlc', 'acme']);
+  } finally {
+    process.env.PATH = path;
+    await rm(bin, { recursive: true, force: true });
   }
 };
 
@@ -826,6 +1017,8 @@ if (process.env.SCOPE_BRIDGE === '1') {
     content: [],
   }));
   await server.connect(new StdioServerTransport());
+} else if (process.argv[2] === '--claude') {
+  await claudeStandIn();
 } else if (process.argv[2] === '--workload') {
   await workload(process.argv.slice(3));
 } else {

@@ -14,9 +14,14 @@ import { discoverAgentModels } from '../shared/agent-model-discovery.js';
 //   - GET  /agents/{taskId}                    — execution status/output (read)
 //   - GET  /agents/{taskId}/questions          — recorded agent questions (read)
 //   - GET  /agents/capabilities                — CLI/model discovery for the v2
-//     model picker (probes the AgentCore runtime; refreshes model-pricing SSM)
+//     model picker (a stored discovery of the AgentCore runtime, see
+//     capabilities-store.js; a probe when there is none)
 //   - `{ action: 'refresh-model-pricing' }`    — hourly schedule: rebuild the
 //     model-pricing SSM table from the AWS Price List API
+//   - `{ action: 'refresh-capabilities' }`     — read a capability discovery
+//     again and store it: sent by this function for a stored one that is due
+//     and after a credential was saved, and by a deployment for a new runtime
+//     version, to fill the new key before the first reader
 //   - GET/PUT /agents/settings                 — Admin CLI auth + model defaults
 //     (SSM parameters consumed by the v2 AgentCore runtime and intents lambda)
 //   - POST /agents/authentication-setup        — Admin setup steps of registered
@@ -35,6 +40,7 @@ import {
   BedrockAgentCoreClient,
   InvokeAgentRuntimeCommand,
 } from '@aws-sdk/client-bedrock-agentcore';
+import { LambdaClient } from '@aws-sdk/client-lambda';
 import gremlin from 'gremlin';
 import { PartitionStrategy } from 'gremlin/lib/process/traversal-strategy.js';
 import { fromNodeProviderChain } from '@aws-sdk/credential-providers';
@@ -66,6 +72,8 @@ import {
 import { listClaudeModels } from '../shared/bedrock-models.js';
 import { PRICE_LIST_PROVIDERS, PRICE_LIST_SERVICE_CODE } from '../shared/model-pricing.js';
 import { createModelCatalog, createModelPricing, runtimeLookups } from './model-catalog.js';
+import { capabilitiesKey, createCapabilitiesStore } from './capabilities-store.js';
+import { REFRESH_CAPABILITIES_ACTION, requestCapabilitiesRefresh } from './capabilities-refresh.js';
 import {
   isEnvironmentResolutionError,
   resolveEnvironmentSnapshot,
@@ -84,7 +92,7 @@ import {
 } from '../shared/agent-credentials.js';
 import {
   readCredentialScopeStatusViaBroker,
-  resolveEffectiveCredentialBindingsViaBroker,
+  resolveEffectiveCredentialsViaBroker,
 } from '../shared/agent-credential-metadata.js';
 import { prepareAgentInvocation } from '../shared/agent-credential-service.js';
 import {
@@ -115,6 +123,14 @@ const ssm = new SSMClient({ region: process.env.AWS_REGION || 'us-east-1' });
 const inferenceRegion = () => process.env.BEDROCK_REGION || process.env.AWS_REGION || 'us-east-1';
 const bedrock = new BedrockClient({ region: inferenceRegion(), maxAttempts: 3 });
 const agentcore = new BedrockAgentCoreClient({ region: process.env.AWS_REGION || 'us-east-1' });
+// Sends this function its own `refresh-capabilities` events. A request waits
+// for that send (a picker read, a credential save) and nothing depends on it,
+// so it is one short attempt.
+const lambda = new LambdaClient({
+  maxAttempts: 1,
+  requestHandler: { connectionTimeout: 2_000, requestTimeout: 3_000 },
+});
+const capabilitiesStore = createCapabilitiesStore({ ddb });
 // The Bedrock gateway that API-key inference is sent to (Terraform bedrock_gateway_url). The
 // credential views report it so a Bedrock key is entered and described as a gateway key.
 const bedrockGatewayView = () =>
@@ -139,6 +155,21 @@ const RUNTIME_MODEL_OVERRIDE = {
 // The protected core runtime remains the target for global Admin discovery.
 // Project-scoped probes resolve the project's published environment below.
 const coreRuntimeTarget = () => runtimeTargetInput(null, process.env.AGENTCORE_RUNTIME_ARN || '');
+// What a runtime target serves, for the key of a stored capability discovery
+// (capabilities-store.js). The core runtime's version changes with every update
+// of that runtime, image or configuration, and its default endpoint serves the
+// newest one whatever revision the Standard environment has published; managed
+// runtimes run under the same configuration. Any other target is also named by
+// its environment revision. Null when the deployment does not pass the version:
+// discoveries are then not stored.
+const runtimeRevision = (target, revisionId = null) => {
+  const version = process.env.CORE_RUNTIME_VERSION;
+  if (!version) return null;
+  const coreDefault =
+    target.agentRuntimeArn === (process.env.AGENTCORE_RUNTIME_ARN || '') && !target.qualifier;
+  if (coreDefault) return `core:${version}`;
+  return revisionId ? `core:${version}/revision:${revisionId}` : null;
+};
 const PLATFORM_CREDENTIAL_BINDINGS = Object.fromEntries(
   AGENT_CREDENTIAL_PROVIDERS.map((provider) => [provider, { provider, source: 'platform' }]),
 );
@@ -379,11 +410,8 @@ async function withNeptune(fn) {
   }
 }
 
-export const resolveProjectRuntimeTarget = async (g, projectId) => {
-  const result = await g.V().has('Project', 'id', projectId).valueMap('environment_id').next();
-  if (result.done) return null;
-
-  const environmentId = getVal(result.value, 'environment_id') || 'standard';
+// The runtime target of a published environment and what it serves.
+const resolveEnvironmentRuntime = async (environmentId) => {
   const fallbackRuntimeArn = process.env.AGENTCORE_RUNTIME_ARN || '';
   const environment = await resolveEnvironmentSnapshot({
     ddb,
@@ -397,18 +425,36 @@ export const resolveProjectRuntimeTarget = async (g, projectId) => {
   // SDK-shaped, plus the capacity provider on Instances so probes against it
   // get a cleanup owner (callers pass runtimeSdkInput(target) to the SDK).
   const { capacityProviderArn } = resolveRuntimeTarget({ environment }, fallbackRuntimeArn);
-  return {
+  const runtimeTarget = {
     ...runtimeTargetInput({ environment }, fallbackRuntimeArn),
     ...(capacityProviderArn ? { capacityProviderArn } : {}),
   };
+  return { runtimeTarget, runtimeRevision: runtimeRevision(runtimeTarget, environment.revisionId) };
 };
+
+const resolveProjectRuntime = async (g, projectId) => {
+  const result = await g.V().has('Project', 'id', projectId).valueMap('environment_id').next();
+  if (result.done) return null;
+  return resolveEnvironmentRuntime(getVal(result.value, 'environment_id') || 'standard');
+};
+
+export const resolveProjectRuntimeTarget = async (g, projectId) =>
+  (await resolveProjectRuntime(g, projectId))?.runtimeTarget ?? null;
 
 const projectRuntimeAccess = async (event, projectId, { requireEditor = false } = {}) => {
   const userId = event.requestContext?.authorizer?.claims?.sub;
   if (!userId) return { denied: true, statusCode: 401, error: 'Unauthorized' };
 
   return withNeptune(async (g) => {
-    const role = await fetchMembershipRole(g, projectId, userId);
+    // The membership and the project's runtime are read at the same time; the
+    // runtime, and any failure to resolve it, only counts for a member.
+    const [role, resolved] = await Promise.all([
+      fetchMembershipRole(g, projectId, userId),
+      resolveProjectRuntime(g, projectId).then(
+        (runtime) => ({ runtime }),
+        (error) => ({ error }),
+      ),
+    ]);
     if (!role) return { denied: true, statusCode: 403, error: 'Not a project member' };
     if (requireEditor && role !== 'owner') {
       return {
@@ -417,12 +463,11 @@ const projectRuntimeAccess = async (event, projectId, { requireEditor = false } 
         error: 'Only project owners can verify MCP servers',
       };
     }
-
-    const runtimeTarget = await resolveProjectRuntimeTarget(g, projectId);
-    if (!runtimeTarget) {
+    if (resolved.error) throw resolved.error;
+    if (!resolved.runtime) {
       return { denied: true, statusCode: 404, error: 'Project not found' };
     }
-    return { runtimeTarget };
+    return resolved.runtime;
   });
 };
 
@@ -488,10 +533,10 @@ async function fetchBedrockProducts() {
 }
 
 // The SSM price table the intents lambda reads. Refreshed by the hourly
-// schedule (`refresh-model-pricing`) and, at most once per interval and
-// container, when a picker loads its models. Best-effort: a failed refresh
-// keeps the stored table. Intelligent-Tiering lets the parameter outgrow the
-// 4 KB standard size without a deployment change.
+// schedule (`refresh-model-pricing`); a picker starts a refresh only while no
+// table exists (pickerPrices). Best-effort: a failed refresh keeps the stored
+// table. Intelligent-Tiering lets the parameter outgrow the 4 KB standard size
+// without a deployment change.
 const modelPricing = createModelPricing({
   region: inferenceRegion(),
   getProducts: fetchBedrockProducts,
@@ -543,31 +588,259 @@ const loadKeyClaudeModels = () =>
     });
   });
 
-// The `models` block of a capabilities response. Starts a price refresh without
-// waiting for it; the response is built from the table already stored.
-// `discover(loadKeyModels)` runs discoverAgentModels; it calls `loadKeyModels`
-// only when the Claude list comes from this Lambda (API keys), otherwise the
-// list is the runtime's.
-const pickerModels = async ({ runtimeTarget, projectId, userId, credentialBindings, discover }) => {
-  modelPricing.refresh().catch(() => {});
-  let keyClaude;
-  const [{ runtimeCaps }, priceFor] = await Promise.all([
-    discover(async () => {
+// One capability discovery: the runtime probe and, when this Lambda lists the
+// Claude models itself (API keys), that list. `keyClaude` stays null when the
+// list is the runtime's or no models were asked for.
+const discoverCapabilities = async ({
+  runtimeTarget,
+  credentialBindings,
+  projectId = null,
+  withModels = true,
+}) => {
+  let keyClaude = null;
+  const { runtimeCaps } = await discoverAgentModels({
+    credentialBindings,
+    withModels,
+    loadKeyModels: async () => {
       keyClaude = await loadKeyClaudeModels();
       return keyClaude.models ?? [];
-    }),
-    modelPricing.priceResolver(),
-  ]);
+    },
+    loadRuntimeCapabilities: () =>
+      fetchRuntimeCapabilities(runtimeTarget, credentialBindings, projectId),
+  });
+  return { runtimeCaps, keyClaude };
+};
+
+// The model list lookups of a discovery (model-catalog.js). `keyClaude` is the
+// Claude list where this Lambda reads it; a lookup that failed offers the list
+// an earlier discovery had for it (`kept`, see storeDiscovery).
+const discoveryLookups = ({ runtimeCaps, keyClaude, kept = {} }) => {
   const lookups = runtimeLookups(runtimeCaps);
+  if (keyClaude) lookups.claude = keyClaude;
+  for (const [cli, models] of Object.entries(kept)) {
+    if (lookups[cli]?.ok === false) lookups[cli] = { ...lookups[cli], stale: models };
+  }
+  return lookups;
+};
+
+// The CLIs of a runtime answer whose installed check failed in the runtime
+// (agentcore cli/discover.js): the probe could not tell whether its image has
+// them, so their entries say nothing about it.
+const cliEntries = (runtimeCaps) => (Array.isArray(runtimeCaps?.clis) ? runtimeCaps.clis : []);
+const failedCliChecks = (runtimeCaps) =>
+  cliEntries(runtimeCaps).filter((cli) => cli?.checkFailed === true);
+
+// False for a discovery with a failed lookup or a failed CLI check, which is
+// stored for a shorter time. A runtime that offers no Codex catalogue at all
+// has answered.
+const discoveryComplete = (discovery) => {
+  const { claude, kiro, codex } = discoveryLookups(discovery);
+  return (
+    claude.ok &&
+    kiro.ok &&
+    (codex.ok || codex.absent === true) &&
+    failedCliChecks(discovery.runtimeCaps).length === 0
+  );
+};
+
+// What the stored discovery offers for the lookups that failed in a new one:
+// its own answer, or the list it had kept itself.
+const keptLists = (discovery, stored) => {
+  if (!stored) return {};
+  const before = discoveryLookups(stored);
+  return Object.fromEntries(
+    Object.entries(discoveryLookups(discovery))
+      .filter(([, lookup]) => !lookup.ok && !lookup.absent)
+      .map(([cli]) => [cli, before[cli].ok ? before[cli].models : before[cli].stale])
+      .filter(([, models]) => models),
+  );
+};
+
+// The runtime answer with, for each CLI whose installed check failed, the entry
+// the stored discovery has from a check that answered. Both were made for one
+// key, so on the same runtime version and with the same credentials.
+const withKeptCliChecks = (runtimeCaps, stored) => {
+  const answered = new Map(
+    cliEntries(stored)
+      .filter((cli) => !cli?.checkFailed)
+      .map((cli) => [cli.cli, cli]),
+  );
+  if (failedCliChecks(runtimeCaps).every((cli) => !answered.has(cli.cli))) return runtimeCaps;
+  return {
+    ...runtimeCaps,
+    clis: runtimeCaps.clis.map((cli) => (cli?.checkFailed && answered.get(cli.cli)) || cli),
+  };
+};
+
+// Best-effort. A probe that got no answer from the runtime says nothing about
+// it and is not stored, so the next request asks again.
+//
+// A discovery with a failed lookup or CLI check must not take away what the
+// one it replaces had: every container answers from this record. It keeps the
+// stored list for a failed lookup (`kept`, reported as `cached`) and the stored
+// entry for a CLI whose check failed, takes everything else from the new
+// probe, and is read again after the shorter age.
+const storeDiscovery = async (key, { runtimeCaps, keyClaude }) => {
+  if (!runtimeCaps) return false;
+  const discovery = {
+    runtimeCaps,
+    // `stale` is the last list this container read; it is not part of the answer.
+    keyClaude: keyClaude && (keyClaude.ok ? keyClaude : { ok: false }),
+  };
+  try {
+    const complete = discoveryComplete(discovery);
+    if (!complete) {
+      const stored = (await capabilitiesStore.read(key))?.discovery;
+      const kept = keptLists(discovery, stored);
+      if (Object.keys(kept).length > 0) discovery.kept = kept;
+      discovery.runtimeCaps = withKeptCliChecks(runtimeCaps, stored?.runtimeCaps);
+    }
+    await capabilitiesStore.save(key, discovery, { complete });
+    return true;
+  } catch (error) {
+    logger.warn('[capabilities] discovery could not be stored', { error: error?.message });
+    return false;
+  }
+};
+
+// The sandbox policy a probe would run under, or null when it cannot be read.
+const currentSandbox = (projectId = null) =>
+  resolveInvocationSandbox({ payload: { projectId } }).catch(() => null);
+
+// The key a discovery is stored under, or null when one of its inputs has no
+// known revision (capabilities-store.js); the caller then probes.
+const discoveryKey = async ({
+  runtimeTarget,
+  runtimeRevision: revision,
+  credentialBindings,
+  revisions,
+  projectId = null,
+  sandbox,
+}) => {
+  if (!process.env.V2_PROCESS_TABLE) return null;
+  const { key, reason } = capabilitiesKey({
+    runtime: { ...runtimeSdkInput(runtimeTarget), revision },
+    credentialBindings,
+    revisions,
+    sandbox: await sandbox,
+    region: inferenceRegion(),
+    projectId,
+  });
+  if (!key) logger.info('[capabilities] discovery is not stored', { reason });
+  return key ?? null;
+};
+
+// Ask this function to read a discovery again in an invocation of its own.
+// `scope` names whose discovery it is ({ projectId?, userId? }); the runtime,
+// the credentials and the key are resolved again by that invocation
+// (refreshRequestFor), never taken from the event.
+const startCapabilitiesRefresh = (scope) =>
+  requestCapabilitiesRefresh(lambda, process.env.AWS_LAMBDA_FUNCTION_NAME, scope);
+
+// Start the background read that is due for a stored discovery. True while one
+// is running, whichever request started it.
+const refreshStoredDiscovery = async (key, record, scope) => {
+  try {
+    if (!(await capabilitiesStore.claimRefresh(key, record))) return true;
+    await startCapabilitiesRefresh(scope);
+    return true;
+  } catch (error) {
+    logger.warn('[capabilities] background read could not be started', { error: error?.message });
+    await capabilitiesStore.releaseRefresh(key).catch(() => {});
+    return false;
+  }
+};
+
+// The discovery for one runtime and set of bindings, whether it is being read
+// again, and the key it is stored under (null when it cannot be stored). The
+// stored one is returned as it is: what the platform can change is in its key,
+// and only the model catalogues outside the platform can be newer than it.
+// Without a key, or when the store fails, this is the probe every request made
+// before discoveries were stored. `scope` is whose runtime and credentials
+// these are, for the background read (startCapabilitiesRefresh).
+const capabilityDiscovery = async ({
+  runtimeTarget,
+  runtimeRevision: revision,
+  credentialBindings,
+  revisions,
+  projectId = null,
+  withModels,
+  sandbox,
+  scope,
+}) => {
+  const request = { runtimeTarget, credentialBindings, projectId };
+  const probe = async (key = null) => ({
+    discovery: await discoverCapabilities({ ...request, withModels }),
+    refreshing: false,
+    key,
+  });
+  const key = await discoveryKey({
+    runtimeTarget,
+    runtimeRevision: revision,
+    credentialBindings,
+    revisions,
+    projectId,
+    sandbox,
+  });
+  if (!key) return probe();
+  let record;
+  try {
+    record = await capabilitiesStore.read(key);
+  } catch (error) {
+    logger.warn('[capabilities] stored discovery could not be read', { error: error?.message });
+    return probe(key);
+  }
+  if (!record) {
+    // Stored with the model lists whatever this request asked for.
+    const discovery = await discoverCapabilities(request);
+    await storeDiscovery(key, discovery);
+    return { discovery, refreshing: false, key };
+  }
+  return {
+    discovery: record.discovery,
+    refreshing: capabilitiesStore.due(record)
+      ? await refreshStoredDiscovery(key, record, scope)
+      : record.refreshing,
+    key,
+  };
+};
+
+// The price resolver over the stored table. The hourly schedule keeps the
+// table current; a picker starts a refresh, without waiting for it, only while
+// there is no table at all (a new deployment before the first scheduled run).
+const pickerPrices = async () => {
+  const priceFor = await modelPricing.priceResolver();
+  if (!modelPricing.hasTable()) modelPricing.refresh().catch(() => {});
+  return priceFor;
+};
+
+// The `models` block of a capabilities response, built from a discovery and
+// the price table already stored.
+//
+// A failed lookup falls back to the list this container read before for the
+// same discovery key (model-catalog.js), so never to one read before a key was
+// saved or the runtime changed. A discovery that cannot be stored has no key
+// and is told apart by its runtime, space, user and bindings, as it was before
+// discoveries were stored.
+const assembleModels = ({
+  discovery,
+  priceFor,
+  key,
+  runtimeTarget,
+  projectId,
+  userId,
+  credentialBindings,
+}) => {
   const models = modelCatalog.assemble({
-    key: JSON.stringify([
-      runtimeTarget?.agentRuntimeArn ?? null,
-      projectId ?? null,
-      userId ?? null,
-      credentialBindings,
-    ]),
-    ...lookups,
-    claude: keyClaude ?? lookups.claude,
+    key:
+      key ??
+      JSON.stringify([
+        runtimeTarget?.agentRuntimeArn ?? null,
+        projectId ?? null,
+        userId ?? null,
+        credentialBindings,
+      ]),
+    ...discoveryLookups(discovery),
     priceFor,
   });
   const failed = Object.entries(models.sources).filter(
@@ -576,7 +849,145 @@ const pickerModels = async ({ runtimeTarget, projectId, userId, credentialBindin
   if (failed.length > 0) {
     logger.warn('[capabilities] model list lookup failed', { sources: Object.fromEntries(failed) });
   }
-  return { models, runtimeCaps };
+  return models;
+};
+
+// What a capabilities response is built from: the runtime's answer, with
+// `withModels` the `models` block, and whether the discovery is being read
+// again in the background. `scope` is what the runtime and the credentials
+// were resolved for: a member of a space, or nothing for the platform's.
+const capabilitiesFor = async ({
+  runtimeTarget,
+  runtimeRevision: revision,
+  credentialBindings,
+  revisions = {},
+  projectId = null,
+  userId = null,
+  withModels,
+  sandbox = currentSandbox(projectId),
+  scope = {},
+}) => {
+  const [{ discovery, refreshing, key }, priceFor] = await Promise.all([
+    capabilityDiscovery({
+      runtimeTarget,
+      runtimeRevision: revision,
+      credentialBindings,
+      revisions,
+      projectId,
+      withModels,
+      sandbox,
+      scope,
+    }),
+    withModels ? pickerPrices() : null,
+  ]);
+  return {
+    runtimeCaps: discovery.runtimeCaps,
+    refreshing,
+    ...(withModels
+      ? {
+          models: assembleModels({
+            discovery,
+            priceFor,
+            key,
+            runtimeTarget,
+            projectId,
+            userId,
+            credentialBindings,
+          }),
+        }
+      : {}),
+  };
+};
+
+// The runtime, bindings and key of the discovery a scope leads to now: a
+// member's on their space's runtime, or a user's or the platform's on the core
+// runtime. These are the lookups a capabilities request makes for that scope,
+// so a refresh stores under the key the next such request reads.
+//
+// Like that request, it uses a user's own credentials in a space only for a
+// member of the space. For anyone else the scope is the space's alone, whoever
+// sent the event: a personal key is never leased into the runtime of a space
+// its owner does not belong to.
+const refreshRequestFor = async ({ projectId = null, userId = null }) => {
+  const [runtime, member] = projectId
+    ? await withNeptune((g) =>
+        Promise.all([
+          resolveProjectRuntime(g, projectId),
+          userId ? fetchMembershipRole(g, projectId, userId).then(Boolean) : false,
+        ]),
+      )
+    : [
+        {
+          runtimeTarget: coreRuntimeTarget(),
+          runtimeRevision: runtimeRevision(coreRuntimeTarget()),
+        },
+        true,
+      ];
+  if (!runtime) return null;
+  const { bindings: credentialBindings, revisions } = await resolveEffectiveCredentialsViaBroker({
+    providers: AGENT_CREDENTIAL_PROVIDERS,
+    reserve: false,
+    ...(projectId ? { projectId } : {}),
+    ...(userId && member ? { userId } : {}),
+  });
+  const key = await discoveryKey({
+    ...runtime,
+    credentialBindings,
+    revisions,
+    projectId,
+    sandbox: currentSandbox(projectId),
+  });
+  return { key, runtimeTarget: runtime.runtimeTarget, credentialBindings, projectId };
+};
+
+// The scope a `refresh-capabilities` event names, or null when it is not one.
+// Only these two identifiers are taken from an event.
+const absentOrIdentifier = (value) => value == null || (typeof value === 'string' && value !== '');
+const refreshScope = ({ projectId, userId }) => {
+  if (!absentOrIdentifier(projectId) || !absentOrIdentifier(userId)) return null;
+  return { ...(projectId ? { projectId } : {}), ...(userId ? { userId } : {}) };
+};
+
+// `{ action: 'refresh-capabilities' }`: probe once and store the discovery.
+//   { projectId?, userId? } — the discovery of that scope (refreshRequestFor):
+//       a stored one that is due, sent by the request that found it, or the
+//       one a saved credential or a new runtime version leads to;
+//   { ..., defer: true }    — a deployment: only queue the read, so a runtime
+//       that is slow to start its first session cannot fail the apply.
+// The event says whose discovery to read and nothing about it: the runtime,
+// the credentials and the key are resolved here, as for a request, so a
+// payload cannot name them.
+// Never throws: a failed read leaves what is stored, and the next due request
+// starts another.
+const refreshCapabilities = async (event) => {
+  try {
+    const scope = refreshScope(event);
+    if (!scope) return { refreshed: false };
+    if (event.defer === true) {
+      await startCapabilitiesRefresh(scope);
+      return { queued: true };
+    }
+    const request = await refreshRequestFor(scope);
+    if (!request?.key) return { refreshed: false };
+    return { refreshed: await storeDiscovery(request.key, await discoverCapabilities(request)) };
+  } catch (error) {
+    logger.error('[capabilities] refresh failed', error);
+    return { refreshed: false };
+  }
+};
+
+// After a credential was saved its revision is new, and so is the key of every
+// discovery made with it. Fill the one the saver is most likely to read next,
+// so that read finds it. Best-effort: without it the first reader probes.
+const fillCapabilitiesAfterSave = async (input, context) => {
+  if (!process.env.V2_PROCESS_TABLE || input?.reviewAction === 'preview') return;
+  try {
+    await startCapabilitiesRefresh(context);
+  } catch (error) {
+    logger.warn('[capabilities] fill after a credential save was not started', {
+      error: error?.message,
+    });
+  }
 };
 
 const authenticationSettings = () =>
@@ -613,6 +1024,7 @@ export const handler = async (event, context) => {
   if (event?.action === 'refresh-model-pricing') {
     return { refreshed: await modelPricing.refresh({ force: true }) };
   }
+  if (event?.action === REFRESH_CAPABILITIES_ACTION) return refreshCapabilities(event);
   const response = buildResponse(event);
   const { httpMethod, path = '', pathParameters, body } = event;
   const projectId = pathParameters?.projectId;
@@ -682,15 +1094,14 @@ export const handler = async (event, context) => {
           return response(400, { error: 'Invalid JSON body' });
         }
         try {
-          return response(
-            200,
-            await reviewedCredentialUpdate({
-              input,
-              source: 'user',
-              userId: credentialUserId,
-              actorId: credentialUserId,
-            }),
-          );
+          const saved = await reviewedCredentialUpdate({
+            input,
+            source: 'user',
+            userId: credentialUserId,
+            actorId: credentialUserId,
+          });
+          await fillCapabilitiesAfterSave(input, { userId: credentialUserId });
+          return response(200, saved);
         } catch (error) {
           logger.error('[user agent credentials] PUT failed', {
             code: error.code?.startsWith('AGENT_AUTH_') ? error.code : 'AGENT_AUTH_WRITE_FAILED',
@@ -750,15 +1161,19 @@ export const handler = async (event, context) => {
           return response(400, { error: 'Invalid JSON body' });
         }
         try {
-          return response(
-            200,
-            await reviewedCredentialUpdate({
-              input,
-              source: 'space',
-              projectId,
-              actorId: credentialUserId,
-            }),
+          const saved = await reviewedCredentialUpdate({
+            input,
+            source: 'space',
+            projectId,
+            actorId: credentialUserId,
+          });
+          // A platform admin may save a space's keys without belonging to
+          // it; the discovery to fill is then the space's, not theirs.
+          await fillCapabilitiesAfterSave(
+            input,
+            role ? { projectId, userId: credentialUserId } : { projectId },
           );
+          return response(200, saved);
         } catch (error) {
           logger.error('[space agent credentials] PUT failed', {
             code: error.code?.startsWith('AGENT_AUTH_') ? error.code : 'AGENT_AUTH_WRITE_FAILED',
@@ -772,38 +1187,37 @@ export const handler = async (event, context) => {
     // GET /projects/{projectId}/agent-capabilities — installed runtime CLIs
     // intersected with this member's effective user > space > platform keys.
     if (projectId && httpMethod === 'GET' && path.endsWith('/agent-capabilities')) {
+      // The sandbox policy is a platform setting, so it is read while the
+      // membership check runs. The effective credentials are read from the
+      // space's and the caller's stored keys, so only for a member.
+      const sandbox = currentSandbox(projectId);
       const access = await projectRuntimeAccess(event, projectId);
       if (access.denied) return response(access.statusCode, { error: access.error });
       let credentialBindings;
+      let revisions;
       try {
-        credentialBindings = await resolveEffectiveCredentialBindingsViaBroker({
+        ({ bindings: credentialBindings, revisions } = await resolveEffectiveCredentialsViaBroker({
           providers: AGENT_CREDENTIAL_PROVIDERS,
           reserve: false,
           projectId,
           userId: credentialUserId,
-        });
+        }));
       } catch (error) {
         logger.error('[effective agent credentials] resolve failed', error);
         return response(500, { error: 'Failed to resolve agent credentials' });
       }
       const withModels = event.queryStringParameters?.models === '1';
-      const discover = (loadKeyModels) =>
-        discoverAgentModels({
-          credentialBindings,
-          withModels,
-          loadKeyModels,
-          loadRuntimeCapabilities: () =>
-            fetchRuntimeCapabilities(access.runtimeTarget, credentialBindings, projectId),
-        });
-      const { models, runtimeCaps } = withModels
-        ? await pickerModels({
-            runtimeTarget: access.runtimeTarget,
-            projectId,
-            userId: credentialUserId,
-            credentialBindings,
-            discover,
-          })
-        : await discover();
+      const { models, runtimeCaps, refreshing } = await capabilitiesFor({
+        runtimeTarget: access.runtimeTarget,
+        runtimeRevision: access.runtimeRevision,
+        credentialBindings,
+        revisions,
+        projectId,
+        userId: credentialUserId,
+        withModels,
+        sandbox,
+        scope: { projectId, userId: credentialUserId },
+      });
       const credentialSources = credentialSourcesFromBindings(credentialBindings);
       const { disabledClis, clis: runtimeClis } = await applyDisabledClis(
         (runtimeCaps?.clis ?? []).map((cli) => ({
@@ -819,6 +1233,9 @@ export const handler = async (event, context) => {
         credentialSources,
         disabledClis,
         ...(withModels ? { models } : {}),
+        // The model lists are older than their maximum age and are being read
+        // again; CLI availability above does not depend on that.
+        ...(refreshing ? { refreshing: true } : {}),
       });
     }
 
@@ -1086,6 +1503,7 @@ export const handler = async (event, context) => {
             source: 'platform',
             actorId: credentialUserId,
           });
+          await fillCapabilitiesAfterSave(input, {});
           if (process.env.V2_PROCESS_TABLE) return response(200, result);
         } catch (error) {
           return authChangeResponse(response, error);
@@ -1462,72 +1880,62 @@ export const handler = async (event, context) => {
     if (httpMethod === 'GET' && path.endsWith('/capabilities')) {
       const capabilitiesProjectId = event.queryStringParameters?.projectId;
       let runtimeTarget = coreRuntimeTarget();
+      let revision = runtimeRevision(runtimeTarget);
       let credentialBindings = PLATFORM_CREDENTIAL_BINDINGS;
+      let revisions = {};
       if (!capabilitiesProjectId && process.env.V2_PROCESS_TABLE)
-        credentialBindings = await resolveEffectiveCredentialBindingsViaBroker({
+        ({ bindings: credentialBindings, revisions } = await resolveEffectiveCredentialsViaBroker({
           providers: AGENT_CREDENTIAL_PROVIDERS,
           reserve: false,
-        });
+        }));
       if (capabilitiesProjectId) {
         const access = await projectRuntimeAccess(event, capabilitiesProjectId);
         if (access.denied) return response(access.statusCode, { error: access.error });
         runtimeTarget = access.runtimeTarget;
+        revision = access.runtimeRevision;
         try {
-          credentialBindings = await resolveEffectiveCredentialBindingsViaBroker({
-            providers: AGENT_CREDENTIAL_PROVIDERS,
-            reserve: false,
-            projectId: capabilitiesProjectId,
-            userId: credentialUserId,
-          });
+          ({ bindings: credentialBindings, revisions } = await resolveEffectiveCredentialsViaBroker(
+            {
+              providers: AGENT_CREDENTIAL_PROVIDERS,
+              reserve: false,
+              projectId: capabilitiesProjectId,
+              userId: credentialUserId,
+            },
+          ));
         } catch (error) {
           logger.error('[effective agent credentials] resolve failed', error);
           return response(500, { error: 'Failed to resolve agent credentials' });
         }
       }
 
-      if (event.queryStringParameters?.models !== '1') {
-        const caps = await fetchRuntimeCapabilities(
-          runtimeTarget,
-          credentialBindings,
-          capabilitiesProjectId || null,
-        );
-        const { disabledClis, clis } = await applyDisabledClis(caps?.clis ?? []);
-        const available = clis
-          .filter((c) => c.available)
-          .map((c) => c.cli)
-          .filter(Boolean);
-        return response(200, {
-          available,
-          runtimeModelOverride: RUNTIME_MODEL_OVERRIDE,
-          disabledClis,
-        });
-      }
-
-      // Bedrock (claude/opencode) + runtime (kiro, codex + auth state) discovery,
-      // in parallel. Both are best-effort — a failure yields the last list this
-      // container read or an empty one, never a 500.
-      const { models, runtimeCaps } = await pickerModels({
+      // Bedrock (claude/opencode) + runtime (kiro, codex + auth state) discovery.
+      // Both are best-effort — a failure yields the last list this container
+      // read or an empty one, never a 500.
+      const withModels = event.queryStringParameters?.models === '1';
+      const { models, runtimeCaps, refreshing } = await capabilitiesFor({
         runtimeTarget,
+        runtimeRevision: revision,
+        credentialBindings,
+        revisions,
         projectId: capabilitiesProjectId || null,
         userId: credentialUserId,
-        credentialBindings,
-        discover: (loadKeyModels) =>
-          discoverAgentModels({
-            credentialBindings,
-            loadKeyModels,
-            loadRuntimeCapabilities: () =>
-              fetchRuntimeCapabilities(
-                runtimeTarget,
-                credentialBindings,
-                capabilitiesProjectId || null,
-              ),
-          }),
+        withModels,
+        scope: capabilitiesProjectId
+          ? { projectId: capabilitiesProjectId, userId: credentialUserId }
+          : {},
       });
       const { disabledClis, clis: markedClis } = await applyDisabledClis(runtimeCaps?.clis ?? []);
       const available = markedClis
         .filter((c) => c.available)
         .map((c) => c.cli)
         .filter(Boolean);
+      if (!withModels) {
+        return response(200, {
+          available,
+          runtimeModelOverride: RUNTIME_MODEL_OVERRIDE,
+          disabledClis,
+        });
+      }
       return response(200, {
         available,
         runtimeModelOverride: RUNTIME_MODEL_OVERRIDE,
@@ -1537,6 +1945,7 @@ export const handler = async (event, context) => {
         disabledClis,
         // Per-CLI model lists; `priced: false` marks a model without a price.
         models,
+        ...(refreshing ? { refreshing: true } : {}),
       });
     }
 

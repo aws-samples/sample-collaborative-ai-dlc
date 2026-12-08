@@ -3709,4 +3709,363 @@ describe('createProcessStore — native workspace record', () => {
       expect(row.nativeInstall).toEqual({ ...install, installedAt: PREPARED });
     });
   });
+
+  describe('the conversation record', () => {
+    const OPUS = 'claude-opus-4-5';
+    const HAIKU = 'claude-haiku-4-5';
+    const CONVERSATION = {
+      cli: 'claude',
+      sessionId: '3f6c1a52-9d1e-4b7a-8c55-0e2f4a6b7c8d',
+      usageTotals: {
+        [OPUS]: { tokensInput: 120, tokensOutput: 40, tokensCacheRead: 900 },
+        [HAIKU]: { tokensInput: 7 },
+      },
+    };
+    const SAMPLES = [
+      { metrics: { tokensInput: 120, tokensOutput: 40 }, resolvedModel: OPUS, measured: true },
+      { metrics: { tokensInput: 7 }, resolvedModel: HAIKU, measured: true, incomplete: true },
+    ];
+    // The time the runtime measured the turn's usage at, before the write.
+    const RECORDED = '2026-12-02T09:59:30.000Z';
+    const NEXT_RECORDED = '2026-12-02T10:59:30.000Z';
+    const turn = (executionId, extra = {}) => ({
+      executionId,
+      conversation: CONVERSATION,
+      samples: SAMPLES,
+      requestId: 'req-1',
+      recordedAt: RECORDED,
+      ...extra,
+    });
+    const withTotals = (usageTotals) => ({ ...CONVERSATION, usageTotals });
+    const record = (conversation, extra = {}) =>
+      store.recordNativeConversation({ executionId: 'e-conv-invalid', conversation, ...extra });
+
+    // A native execution whose methodology is installed: the only row the
+    // conversation record is written to.
+    const installed = async (executionId) => {
+      await store.createExecution(native(executionId));
+      await store.recordNativeWorkspace({ executionId, repos: REPOS });
+      return store.recordNativeInstall({
+        executionId,
+        install: {
+          id: 'aidlc',
+          version: '2.11.5',
+          sources: [{ repository: 'acme/aidlc', ref: null, commit: SHA1 }],
+        },
+      });
+    };
+    const metricRows = async (executionId) =>
+      (await store.getExecutionRecords(executionId, { consistentRead: true })).metrics;
+
+    it('records the conversation of an installed execution with the time of the write', async () => {
+      const before = await installed('e-conv');
+      time = LATER;
+      const rows = await store.recordNativeConversation({
+        executionId: 'e-conv',
+        conversation: CONVERSATION,
+      });
+      expect(rows).toEqual([]);
+      expect(await stored('e-conv')).toEqual({
+        ...before,
+        updatedAt: LATER,
+        nativeConversation: { ...CONVERSATION, updatedAt: LATER },
+      });
+      expect(await metricRows('e-conv')).toEqual([]);
+    });
+
+    it('accepts a conversation without any usage yet', async () => {
+      await installed('e-conv-unused');
+      await store.recordNativeConversation({
+        executionId: 'e-conv-unused',
+        conversation: withTotals({}),
+      });
+      expect((await stored('e-conv-unused')).nativeConversation).toEqual({
+        ...withTotals({}),
+        updatedAt: PREPARED,
+      });
+    });
+
+    it('replaces the record on every turn and for a new conversation', async () => {
+      const before = await installed('e-conv-replaced');
+      await store.recordNativeConversation({
+        executionId: 'e-conv-replaced',
+        conversation: CONVERSATION,
+      });
+      time = LATER;
+      const next = {
+        cli: 'claude',
+        sessionId: '9b2d7e10-5a44-4f0c-b1d3-6e8f0a1c2d3e',
+        usageTotals: { [OPUS]: { tokensInput: 15 } },
+      };
+      await store.recordNativeConversation({
+        executionId: 'e-conv-replaced',
+        conversation: next,
+      });
+      // Nothing of the first conversation is kept, the other records are.
+      expect(await stored('e-conv-replaced')).toEqual({
+        ...before,
+        updatedAt: LATER,
+        nativeConversation: { ...next, updatedAt: LATER },
+      });
+    });
+
+    it('writes the samples of the turn with the totals, on no stage', async () => {
+      await installed('e-conv-usage');
+      time = LATER;
+      const rows = await store.recordNativeConversation(turn('e-conv-usage'));
+      expect(rows).toMatchObject([
+        {
+          executionId: 'e-conv-usage',
+          sk: `METRIC#${RECORDED}#req-1-0`,
+          metricId: 'req-1-0',
+          stageInstanceId: null,
+          unitSlug: null,
+          sectionIndex: null,
+          resolvedModel: OPUS,
+          creditRate: null,
+          measured: true,
+          metrics: SAMPLES[0].metrics,
+          timestamp: RECORDED,
+        },
+        {
+          sk: `METRIC#${RECORDED}#req-1-1`,
+          metricId: 'req-1-1',
+          stageInstanceId: null,
+          resolvedModel: HAIKU,
+          measured: true,
+          incomplete: true,
+          metrics: SAMPLES[1].metrics,
+          timestamp: RECORDED,
+        },
+      ]);
+      expect(rows[0]).not.toHaveProperty('incomplete');
+      expect(await metricRows('e-conv-usage')).toEqual(rows);
+      // The record carries the store's time, not the one the samples name.
+      expect(await stored('e-conv-usage')).toMatchObject({
+        updatedAt: LATER,
+        nativeConversation: { ...CONVERSATION, updatedAt: LATER },
+      });
+    });
+
+    it('stamps the samples with the time of the call when the write names none', async () => {
+      await installed('e-conv-unnamed');
+      time = LATER;
+      const rows = await store.recordNativeConversation(
+        turn('e-conv-unnamed', { recordedAt: undefined }),
+      );
+      expect(rows.map((row) => row.timestamp)).toEqual([LATER, LATER]);
+      expect(await metricRows('e-conv-unnamed')).toEqual(rows);
+    });
+
+    it('returns the rows of a repeated write and counts no sample twice', async () => {
+      await installed('e-conv-repeat');
+      const rows = await store.recordNativeConversation(turn('e-conv-repeat'));
+      const recorded = await stored('e-conv-repeat');
+      time = LATER;
+      expect(await store.recordNativeConversation(turn('e-conv-repeat'))).toEqual(rows);
+      expect(await metricRows('e-conv-repeat')).toEqual(rows);
+      expect(await stored('e-conv-repeat')).toEqual(recorded);
+    });
+
+    it('keeps the totals of a later turn when an earlier write is repeated', async () => {
+      await installed('e-conv-late');
+      const first = await store.recordNativeConversation(turn('e-conv-late'));
+      time = LATER;
+      const later = withTotals({ [OPUS]: { tokensInput: 300, tokensOutput: 90 } });
+      const second = await store.recordNativeConversation(
+        turn('e-conv-late', {
+          conversation: later,
+          samples: [{ metrics: { tokensInput: 180 }, resolvedModel: OPUS, measured: true }],
+          requestId: 'req-2',
+          recordedAt: NEXT_RECORDED,
+        }),
+      );
+      expect(await store.recordNativeConversation(turn('e-conv-late'))).toEqual(first);
+      expect(await metricRows('e-conv-late')).toEqual([...first, ...second]);
+      expect((await stored('e-conv-late')).nativeConversation).toEqual({
+        ...later,
+        updatedAt: LATER,
+      });
+    });
+
+    it('refuses a write that shares only some of its samples with one that landed', async () => {
+      await installed('e-conv-partial');
+      const rows = await store.recordNativeConversation(
+        turn('e-conv-partial', { samples: [SAMPLES[0]] }),
+      );
+      const recorded = await stored('e-conv-partial');
+      time = LATER;
+      await expect(
+        store.recordNativeConversation(
+          turn('e-conv-partial', {
+            conversation: withTotals({ [OPUS]: { tokensInput: 999 } }),
+          }),
+        ),
+      ).rejects.toMatchObject({ name: 'ConditionalCheckFailedException' });
+      expect(await metricRows('e-conv-partial')).toEqual(rows);
+      expect(await stored('e-conv-partial')).toEqual(recorded);
+    });
+
+    it.each([
+      [
+        'a platform execution',
+        'e-conv-platform',
+        async (executionId) => {
+          await store.createExecution(execution(executionId));
+          // The store never gives a platform execution the native records, so
+          // they are put on the row directly: the engine alone must refuse it.
+          await ddb.send(
+            new UpdateCommand({
+              TableName: tableName,
+              Key: executionMetaKey(executionId),
+              UpdateExpression: 'SET nativeWorkspace = :workspace, nativeInstall = :install',
+              ExpressionAttributeValues: {
+                ':workspace': { repos: REPOS, preparedAt: PREPARED },
+                ':install': { id: 'aidlc', version: '2.11.5', sources: [], installedAt: PREPARED },
+              },
+            }),
+          );
+        },
+      ],
+      [
+        'a native execution whose methodology is not installed',
+        'e-conv-early',
+        async (executionId) => {
+          await store.createExecution(native(executionId));
+          await store.recordNativeWorkspace({ executionId, repos: REPOS });
+        },
+      ],
+      ['an execution that does not exist', 'e-conv-absent', async () => {}],
+    ])('refuses %s and writes neither the record nor a sample', async (_label, id, prepare) => {
+      await prepare(id);
+      const before = await stored(id);
+      time = LATER;
+      for (const write of [turn(id), turn(id, { samples: [] })]) {
+        await expect(store.recordNativeConversation(write)).rejects.toMatchObject({
+          name: 'ConditionalCheckFailedException',
+        });
+      }
+      expect(await stored(id)).toEqual(before);
+      expect(before ?? {}).not.toHaveProperty('nativeConversation');
+      expect(await metricRows(id)).toEqual([]);
+    });
+
+    it('refuses a missing execution id like every other write', async () => {
+      await expect(store.recordNativeConversation(turn(undefined))).rejects.toMatchObject({
+        name: 'InvalidExecutionIdError',
+      });
+      expect(await stored(undefined)).toBeNull();
+    });
+
+    it('rethrows a failure that is not a refused condition', async () => {
+      ddb.send.mockRejectedValueOnce(
+        Object.assign(new Error('slow'), { name: 'ThrottlingException' }),
+      );
+      await expect(store.recordNativeConversation(turn('e-conv-throttled'))).rejects.toMatchObject({
+        name: 'ThrottlingException',
+      });
+    });
+
+    it.each([
+      ['no conversation', undefined],
+      ['a conversation that is not an object', [CONVERSATION]],
+      ['an unknown key', { ...CONVERSATION, updatedAt: PREPARED }],
+      ['no CLI', { sessionId: CONVERSATION.sessionId, usageTotals: {} }],
+      ['no session id', { cli: 'claude', usageTotals: {} }],
+      ['no usage totals', { cli: 'claude', sessionId: CONVERSATION.sessionId }],
+      ['a CLI with upper case', { ...CONVERSATION, cli: 'Claude' }],
+      ['a CLI that starts with a digit', { ...CONVERSATION, cli: '1claude' }],
+      ['an empty CLI', { ...CONVERSATION, cli: '' }],
+      ['an over-long CLI', { ...CONVERSATION, cli: 'c'.repeat(33) }],
+      ['a CLI that is not a string', { ...CONVERSATION, cli: ['claude'] }],
+      ['an empty session id', { ...CONVERSATION, sessionId: '' }],
+      ['a session id with a space', { ...CONVERSATION, sessionId: 'session 1' }],
+      ['a session id with a path', { ...CONVERSATION, sessionId: '../session' }],
+      ['a session id that starts with "-"', { ...CONVERSATION, sessionId: '-resume' }],
+      ['a session id that ends with a line break', { ...CONVERSATION, sessionId: 'session\n' }],
+      ['an over-long session id', { ...CONVERSATION, sessionId: 's'.repeat(129) }],
+      ['a session id that is not a string', { ...CONVERSATION, sessionId: 7 }],
+      ['usage totals that are a list', withTotals([{ tokensInput: 1 }])],
+      ['usage totals of null', withTotals(null)],
+      [
+        'too many models',
+        withTotals(
+          Object.fromEntries(Array.from({ length: 51 }, (_unused, index) => [`m${index}`, {}])),
+        ),
+      ],
+      ['an empty model name', withTotals({ '': { tokensInput: 1 } })],
+      ['an over-long model name', withTotals({ ['m'.repeat(201)]: { tokensInput: 1 } })],
+      ['the totals of a model as a list', withTotals({ [OPUS]: [1] })],
+      ['the totals of a model as a number', withTotals({ [OPUS]: 1 })],
+      ['the totals of a model as null', withTotals({ [OPUS]: null })],
+      ['a negative number', withTotals({ [OPUS]: { tokensInput: -1 } })],
+      ['a number that is not finite', withTotals({ [OPUS]: { tokensInput: Infinity } })],
+      ['a number that is NaN', withTotals({ [OPUS]: { tokensInput: NaN } })],
+      ['a number given as text', withTotals({ [OPUS]: { tokensInput: '1' } })],
+      [
+        'too many metrics for a model',
+        withTotals({
+          [OPUS]: Object.fromEntries(
+            Array.from({ length: 21 }, (_unused, index) => [`metric${index}`, 1]),
+          ),
+        }),
+      ],
+      ['an empty metric name', withTotals({ [OPUS]: { '': 1 } })],
+      ['an over-long metric name', withTotals({ [OPUS]: { ['t'.repeat(201)]: 1 } })],
+    ])('throws on %s before any write', async (_label, conversation) => {
+      ddb.send.mockClear();
+      await expect(record(conversation)).rejects.toThrow(
+        /^(conversation|cli|sessionId|usageTotals) must /,
+      );
+      expect(ddb.send).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['more than 20 samples', { samples: Array(21).fill(SAMPLES[0]), requestId: 'req-1' }],
+      ['samples that are not a list', { samples: SAMPLES[0], requestId: 'req-1' }],
+      ['samples of null', { samples: null, requestId: 'req-1' }],
+      ['samples without a request id', { samples: SAMPLES }],
+      ['samples with an empty request id', { samples: SAMPLES, requestId: '' }],
+      ['samples with a request id that is not a string', { samples: SAMPLES, requestId: 7 }],
+    ])('throws on %s before any write', async (_label, extra) => {
+      ddb.send.mockClear();
+      await expect(record(CONVERSATION, { recordedAt: RECORDED, ...extra })).rejects.toThrow(
+        /^(samples|requestId) must /,
+      );
+      expect(ddb.send).not.toHaveBeenCalled();
+    });
+
+    it('accepts every part at its limit', async () => {
+      await installed('e-conv-limits');
+      const name = (prefix, index) => `${prefix.repeat(197)}${String(index).padStart(3, '0')}`;
+      const conversation = {
+        cli: `c${'-'.repeat(31)}`,
+        sessionId: 's'.repeat(128),
+        usageTotals: Object.fromEntries(
+          Array.from({ length: 50 }, (_unused, model) => [
+            name('m', model),
+            Object.fromEntries(
+              Array.from({ length: 20 }, (_unused2, metric) => [name('t', metric), metric]),
+            ),
+          ]),
+        ),
+      };
+      const rows = await store.recordNativeConversation({
+        executionId: 'e-conv-limits',
+        conversation,
+        samples: Array(20).fill(SAMPLES[0]),
+        requestId: 'r'.repeat(36),
+        recordedAt: RECORDED,
+      });
+      expect(rows).toHaveLength(20);
+      // Read back in key order, where the sample index sorts as text.
+      expect(await metricRows('e-conv-limits')).toEqual(
+        rows.toSorted((a, b) => (a.sk < b.sk ? -1 : 1)),
+      );
+      expect((await stored('e-conv-limits')).nativeConversation).toEqual({
+        ...conversation,
+        updatedAt: PREPARED,
+      });
+    });
+  });
 });

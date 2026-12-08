@@ -12,6 +12,8 @@ permissions:
 
 jobs:
   area:
+    # Any account can open an issue, and CodeBuild starts a runner only for
+    # accounts with write access (docs/development/ci-runners.md).
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

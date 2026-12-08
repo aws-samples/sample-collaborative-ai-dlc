@@ -1,14 +1,27 @@
+import { execFileSync } from 'node:child_process';
 import { constants } from 'node:fs';
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  open,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import {
   ensureNativeCache,
   ensureNativeWorkspace,
+  listWorkspaceDirectory,
   NATIVE_WORKSPACE_ROOT,
   nativeWorkspaceAvailable,
   nativeWorkspaceAvailableWithin,
+  readWorkspaceFile,
 } from '../native-workspace.js';
 
 const NFS = { type: 0x6969 };
@@ -236,5 +249,123 @@ describe('ensureNativeCache', () => {
       code: 'native_identifier_invalid',
     });
     expect(await readdir(root)).toEqual([]);
+  });
+});
+
+describe('reading what a process of an intent wrote', () => {
+  let root;
+  let workspace;
+  let other;
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), 'native-read-'));
+    workspace = join(root, 'spaces', 'p1', 'intents', 'i1');
+    other = join(root, 'spaces', 'p1', 'intents', 'i2');
+    await mkdir(join(workspace, 'owner', 'repo', 'records'), { recursive: true });
+    await mkdir(other, { recursive: true });
+    await writeFile(join(workspace, 'owner', 'repo', 'records', 'state.md'), 'the state\n');
+    await writeFile(join(other, 'secret.md'), 'of another intent\n');
+  });
+  afterEach(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+
+  it('reads a file below the workspace', async () => {
+    await expect(readWorkspaceFile(workspace, 'owner/repo/records/state.md')).resolves.toBe(
+      'the state\n',
+    );
+  });
+
+  it('answers null for a path that is not there, a directory and a file that is too large', async () => {
+    await expect(readWorkspaceFile(workspace, 'owner/repo/records/none.md')).resolves.toBeNull();
+    await expect(readWorkspaceFile(workspace, 'owner/none/state.md')).resolves.toBeNull();
+    await expect(readWorkspaceFile(workspace, 'owner/repo/records')).resolves.toBeNull();
+    await expect(
+      readWorkspaceFile(workspace, 'owner/repo/records/state.md', { maxBytes: 4 }),
+    ).resolves.toBeNull();
+  });
+
+  it('does not leave the workspace through its path', async () => {
+    for (const path of [
+      '../i2/secret.md',
+      'owner/../../i2/secret.md',
+      join(other, 'secret.md'),
+      '',
+    ]) {
+      await expect(readWorkspaceFile(workspace, path)).resolves.toBeNull();
+      await expect(listWorkspaceDirectory(workspace, path)).resolves.toBeNull();
+    }
+  });
+
+  it('takes no absolute path, also not one that names a file of the workspace', async () => {
+    // The path of a file that is there, and one whose levels name it from the
+    // workspace: a path is always one below the workspace.
+    for (const path of [
+      join(workspace, 'owner', 'repo', 'records', 'state.md'),
+      '/owner/repo/records/state.md',
+    ]) {
+      await expect(readWorkspaceFile(workspace, path)).resolves.toBeNull();
+    }
+    for (const path of [join(workspace, 'owner', 'repo', 'records'), '/owner/repo/records']) {
+      await expect(listWorkspaceDirectory(workspace, path)).resolves.toBeNull();
+    }
+  });
+
+  it('answers null for a named pipe in the place of a file, without waiting for its writer', async () => {
+    const pipe = join(workspace, 'owner', 'repo', 'records', 'pipe.md');
+    execFileSync('mkfifo', [pipe]);
+    const read = readWorkspaceFile(workspace, 'owner/repo/records/pipe.md');
+    let timer;
+    const waited = new Promise((resolve) => {
+      timer = setTimeout(resolve, 2000, 'still waiting for a writer');
+    });
+    try {
+      await expect(Promise.race([read, waited])).resolves.toBeNull();
+    } finally {
+      clearTimeout(timer);
+      // A read that does wait is let go: a writer opens the pipe and closes it.
+      await open(pipe, constants.O_WRONLY | constants.O_NONBLOCK).then(
+        (writer) => writer.close(),
+        () => {},
+      );
+      await read;
+    }
+    await expect(listWorkspaceDirectory(workspace, 'owner/repo/records')).resolves.toContainEqual({
+      name: 'pipe.md',
+      type: 'other',
+    });
+  }, 5000);
+
+  it('does not follow a link in the place of the file', async () => {
+    await symlink(join(other, 'secret.md'), join(workspace, 'owner', 'repo', 'records', 'link.md'));
+    await expect(readWorkspaceFile(workspace, 'owner/repo/records/link.md')).resolves.toBeNull();
+  });
+
+  it('does not follow a link in the place of a directory on the way', async () => {
+    await symlink(other, join(workspace, 'owner', 'repo', 'elsewhere'));
+    await expect(
+      readWorkspaceFile(workspace, 'owner/repo/elsewhere/secret.md'),
+    ).resolves.toBeNull();
+    await expect(listWorkspaceDirectory(workspace, 'owner/repo/elsewhere')).resolves.toBeNull();
+  });
+
+  it('lists a directory with what each entry is, a link as neither file nor directory', async () => {
+    await symlink(join(other, 'secret.md'), join(workspace, 'owner', 'repo', 'records', 'link.md'));
+    await mkdir(join(workspace, 'owner', 'repo', 'records', 'audit'));
+    const entries = await listWorkspaceDirectory(workspace, 'owner/repo/records');
+    expect(entries.toSorted((a, b) => a.name.localeCompare(b.name))).toEqual([
+      { name: 'audit', type: 'directory' },
+      { name: 'link.md', type: 'other' },
+      { name: 'state.md', type: 'file' },
+    ]);
+    await expect(listWorkspaceDirectory(workspace, 'owner/repo/none')).resolves.toBeNull();
+    await expect(
+      listWorkspaceDirectory(workspace, 'owner/repo/records/state.md'),
+    ).resolves.toBeNull();
+  });
+
+  it('lists the workspace itself', async () => {
+    await expect(listWorkspaceDirectory(workspace, '.')).resolves.toEqual([
+      { name: 'owner', type: 'directory' },
+    ]);
   });
 });

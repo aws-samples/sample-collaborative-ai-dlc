@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { PutParameterCommand } from '@aws-sdk/client-ssm';
+import { InvokeCommand } from '@aws-sdk/client-lambda';
 import { AUTHENTICATION_SETTINGS_PROVIDERS } from '../authentication-settings-providers.js';
 import { authModeDescriptor } from '../../shared/agent-auth-providers.js';
 import {
@@ -14,6 +15,13 @@ useSettingsHarness();
 const { ssm } = mocks;
 const view = async (options) =>
   (await invoke({}, { method: 'GET', ...options })).data.authentication;
+// The `refresh-capabilities` events the handler sent to itself.
+const capabilityFills = () =>
+  mocks.lambda
+    .commandCalls(InvokeCommand)
+    .map((call) => call.args[0].input)
+    .filter((input) => input.InvocationType === 'Event')
+    .map((input) => JSON.parse(Buffer.from(input.Payload).toString()));
 
 describe('reviewed credential settings API', () => {
   it('requires platform authorization and a reviewed update before writing secrets', async () => {
@@ -47,6 +55,35 @@ describe('reviewed credential settings API', () => {
       Type: 'SecureString',
       Value: 'fixture-key',
     });
+  });
+  it('has the capability discovery read again after a key was saved, not after a preview', async () => {
+    const input = { bedrockBearerToken: 'fixture-key' };
+    const preview = await invoke({ ...input, reviewAction: 'preview' });
+    expect(capabilityFills()).toEqual([]);
+
+    expect((await invoke({ ...input, reviewId: preview.data.id })).status).toBe(200);
+    // The platform's keys on the core runtime.
+    expect(capabilityFills()).toEqual([{ action: 'refresh-capabilities' }]);
+
+    const personal = { admin: false, personal: true };
+    const own = await invoke({ kiroApiKey: 'personal-fixture', reviewAction: 'preview' }, personal);
+    await invoke({ kiroApiKey: 'personal-fixture', reviewId: own.data.id }, personal);
+    // The saving user's keys.
+    expect(capabilityFills().at(-1)).toEqual({
+      action: 'refresh-capabilities',
+      userId: 'reviewer',
+    });
+  });
+  it('saves a key when the capability discovery cannot be asked for', async () => {
+    mocks.lambda.on(InvokeCommand, { InvocationType: 'Event' }).rejects(new Error('AccessDenied'));
+    const input = { bedrockBearerToken: 'fixture-key' };
+    const preview = await invoke({ ...input, reviewAction: 'preview' });
+
+    expect(await invoke({ ...input, reviewId: preview.data.id })).toMatchObject({
+      status: 200,
+      data: { saved: true },
+    });
+    expect(ssm.commandCalls(PutParameterCommand)).toHaveLength(1);
   });
   it('binds a personal review and write to the authenticated caller', async () => {
     const input = { bedrockBearerToken: 'personal-fixture' };
@@ -211,6 +248,26 @@ describe('space credential administration remains separate from membership', () 
         data: { code: 'AGENT_AUTH_REVIEW_REQUIRED' },
       });
       expect(ssm.commandCalls(PutParameterCommand)).toHaveLength(0);
+    },
+  );
+  // The fill resolves the named user's own keys for the space's runtime, so it
+  // names the saver only when they belong to the space.
+  it.each([
+    [undefined, {}],
+    ['owner', { userId: 'reviewer' }],
+  ])(
+    'after an administrator with membership %s saves a space key, asks for the discovery of %o',
+    async (callerRole, user) => {
+      const projectId = `fill-after-save-${callerRole ?? 'none'}`;
+      await addSpace(projectId, { callerRole });
+      const input = { kiroApiKey: 'fixture-key' };
+      const preview = await invoke({ ...input, reviewAction: 'preview' }, { projectId });
+
+      expect((await invoke({ ...input, reviewId: preview.data.id }, { projectId })).status).toBe(
+        200,
+      );
+
+      expect(capabilityFills()).toEqual([{ action: 'refresh-capabilities', projectId, ...user }]);
     },
   );
   it.each(['viewer', 'member'])(

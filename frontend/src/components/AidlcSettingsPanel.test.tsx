@@ -81,7 +81,7 @@ describe('AidlcSettingsPanel', () => {
     );
   });
 
-  it('names nobody anywhere in the panel', () => {
+  it('uses the concise introduction without attributing choices to a person', () => {
     const { container } = render(
       <AidlcSettingsPanel
         authored={{ guardPolicy: 'off' }}
@@ -91,7 +91,7 @@ describe('AidlcSettingsPanel', () => {
     );
 
     expect(container.textContent).not.toMatch(/chosen by/i);
-    expect(container.textContent).toMatch(/timeline/i);
+    expect(screen.getByText('Customize how AI-DLC runs this intent.')).toBeInTheDocument();
   });
 
   it('reports a pick as the chosen value', async () => {

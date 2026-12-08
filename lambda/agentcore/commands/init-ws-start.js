@@ -41,7 +41,11 @@ const logger = new Logger({
 });
 
 // What a job is called in its key, its log lines and its failure reasons.
-// `native-prepare-start` runs the same job under names of its own.
+// `native-prepare-start` and `native-turn-start` run the same job under names
+// of their own. Those two also name what they reserve (`reserves`), which is
+// one thing for both: a dispatch that finds the other kind of job running for
+// its execution is refused with `busy`. A job without `reserves` reserves its
+// own kind, as init-ws always did.
 const INIT_WS_JOB = Object.freeze({
   name: 'init-ws',
   alreadyRunning: 'init_job_already_running',
@@ -52,7 +56,9 @@ const INIT_WS_JOB = Object.freeze({
 
 // How long a finished job's callback id is remembered, so a durable dispatch
 // retry (lost response) is answered instead of starting a second clone.
-// Covers the step's retry backoff with a wide margin.
+// Covers the step's retry backoff with a wide margin. The map lives in the
+// container, so in practice it is also bounded by the runtime's idle timeout
+// (15 min after the session goes back to Healthy).
 const COMPLETED_RETENTION_MS = 60 * 60_000;
 
 // init-ws returns {ok:false, reason, detail} on every handled failure and
@@ -76,7 +82,7 @@ export const createInitWsStart = ({
   log = logger,
   job: names = INIT_WS_JOB,
 }) => {
-  const jobKey = (p) => `${p.executionId}:${names.name}`;
+  const jobKey = (p) => `${p.executionId}:${names.reserves ?? names.name}`;
   const pruneCompleted = () => {
     for (const [key, done] of completedJobs) {
       if (now() - done.completedAt > completedRetentionMs) completedJobs.delete(key);
@@ -98,6 +104,10 @@ export const createInitWsStart = ({
     }
     const inFlight = activeJobs.get(key);
     if (inFlight) {
+      // Only a shared reservation can be held by a job of another kind.
+      if (names.reserves && inFlight.job !== names.name) {
+        return { ok: false, reason: names.busy, detail: `${key} is held by ${inFlight.job}` };
+      }
       if (inFlight.callbackId !== callbackId) {
         return { ok: false, reason: names.alreadyRunning, detail: key };
       }
@@ -109,7 +119,13 @@ export const createInitWsStart = ({
 
     // Reserve the workspace before the first await, so an overlapping
     // dispatch sees this attempt instead of starting a second clone.
-    const jobState = { startedAt: Date.now(), callbackId, heartbeatTimer: null, acceptance: null };
+    const jobState = {
+      job: names.name,
+      startedAt: Date.now(),
+      callbackId,
+      heartbeatTimer: null,
+      acceptance: null,
+    };
     activeJobs.set(key, jobState);
     jobState.acceptance = accept(payload, key, jobState);
     return jobState.acceptance;
@@ -166,6 +182,16 @@ export const createInitWsStart = ({
                 callbackId,
                 error: sent?.error ?? null,
               });
+            }
+            if (sent?.isPermanent) {
+              log.warn(
+                `${names.name} callback rejected for good; heartbeat stopped, job continues`,
+                {
+                  executionId,
+                  callbackId,
+                },
+              );
+              return;
             }
             if (activeJobs.get(key) === jobState) scheduleHeartbeat();
           }, heartbeatIntervalMs);

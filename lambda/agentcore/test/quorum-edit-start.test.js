@@ -135,6 +135,55 @@ describe('quorum-edit-plan-start', () => {
     });
   });
 
+  it('stops heartbeating once Lambda rejects the callback for good', async () => {
+    vi.useFakeTimers();
+    try {
+      const sendCallbackHeartbeat = vi.fn(async () => ({
+        delivered: false,
+        isPermanent: true,
+        error: 'Callback timed out',
+      }));
+      const start = createQuorumEditPlanStart({
+        openGraph: () => new Promise(() => {}), // job never progresses
+        sendCallbackSuccess: vi.fn(),
+        sendCallbackHeartbeat,
+        heartbeatIntervalMs: 1000,
+        log: () => {},
+      });
+      await start(basePlanPayload);
+
+      await vi.advanceTimersByTimeAsync(3500);
+
+      expect(sendCallbackHeartbeat).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps heartbeating through a transient heartbeat failure', async () => {
+    vi.useFakeTimers();
+    try {
+      const sendCallbackHeartbeat = vi.fn(async () => ({
+        delivered: false,
+        error: 'Rate exceeded',
+      }));
+      const start = createQuorumEditPlanStart({
+        openGraph: () => new Promise(() => {}), // job never progresses
+        sendCallbackSuccess: vi.fn(),
+        sendCallbackHeartbeat,
+        heartbeatIntervalMs: 1000,
+        log: () => {},
+      });
+      await start(basePlanPayload);
+
+      await vi.advanceTimersByTimeAsync(3500);
+
+      expect(sendCallbackHeartbeat).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('runs the job: closure → one-shot → sanitized plan → row patch → callback', async () => {
     const store = makeStore();
     const sendCallbackSuccess = vi.fn(async () => ({ delivered: true }));
@@ -300,6 +349,30 @@ describe('quorum-edit-apply-start', () => {
     };
     return { start: createQuorumEditApplyStart(collab), collab, store };
   };
+
+  it('stops heartbeating once Lambda rejects the callback for good', async () => {
+    vi.useFakeTimers();
+    try {
+      const sendCallbackHeartbeat = vi.fn(async () => ({
+        delivered: false,
+        isPermanent: true,
+        error: 'Callback timed out',
+      }));
+      const { start } = makeApply({
+        openGraph: () => new Promise(() => {}), // job never progresses
+        sendCallbackHeartbeat,
+        heartbeatIntervalMs: 1000,
+        log: () => {},
+      });
+      await start(applyPayload);
+
+      await vi.advanceTimersByTimeAsync(3500);
+
+      expect(sendCallbackHeartbeat).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it('rewrites the target + approved updates, verifies, marks stale, derives, completes', async () => {
     const { start, collab, store } = makeApply();
@@ -666,7 +739,7 @@ describe('checkRewriteStructure', () => {
       artifactType: 'requirements',
       artifactId: 'requirements',
       before: REQ_DOC,
-      after: REQ_DOC_NO_BLOCK + '\n' + `${YAML_FENCE}yaml\nrequirements: []\n${YAML_FENCE}\n`,
+      after: `${REQ_DOC_NO_BLOCK}\n${YAML_FENCE}yaml\nrequirements: []\n${YAML_FENCE}\n`,
     });
     expect(emptied.ok).toBe(false);
     expect(emptied.problems.join(' ')).toContain('lost all of its entries');

@@ -14,7 +14,7 @@ import { Logger } from '@aws-lambda-powertools/logger';
 import {
   AGENT_CREDENTIAL_METADATA_ACTIONS,
   readCredentialScopeStatus,
-  resolveEffectiveCredentialBindings,
+  resolveEffectiveCredentials,
   listCredentialScopes,
 } from '../shared/agent-credentials.js';
 
@@ -40,27 +40,41 @@ export const inspectAgentCredentialMetadata = async (
           userId: event.userId ?? null,
         }),
       };
-    case AGENT_CREDENTIAL_METADATA_ACTIONS.RESOLVE_EFFECTIVE_BINDINGS:
-      return {
-        bindings: await resolvePolicyBindings({
-          repository: createAgentConnectionRepository({
-            ddb: ddbClient,
-            tableName: env.V2_PROCESS_TABLE,
-            base,
-          }),
-          projectId: event.projectId,
-          userId: event.userId,
-          reserve: event.reserve === true,
-          providers: event.providers,
-          resolveLegacy: (providers) =>
-            resolveEffectiveCredentialBindings(ssmClient, {
-              base,
-              providers,
-              projectId: event.projectId,
-              userId: event.userId,
-            }),
+    case AGENT_CREDENTIAL_METADATA_ACTIONS.RESOLVE_EFFECTIVE_BINDINGS: {
+      // Revisions of the stored keys behind the legacy bindings, so a caller can
+      // tell one value of a key from the next without reading it. A binding that
+      // names a connection carries its own revisions and has none here.
+      let keyRevisions = {};
+      const bindings = await resolvePolicyBindings({
+        repository: createAgentConnectionRepository({
+          ddb: ddbClient,
+          tableName: env.V2_PROCESS_TABLE,
+          base,
         }),
+        projectId: event.projectId,
+        userId: event.userId,
+        reserve: event.reserve === true,
+        providers: event.providers,
+        resolveLegacy: async (providers) => {
+          const legacy = await resolveEffectiveCredentials(ssmClient, {
+            base,
+            providers,
+            projectId: event.projectId,
+            userId: event.userId,
+          });
+          keyRevisions = legacy.revisions;
+          return legacy.bindings;
+        },
+      });
+      return {
+        bindings,
+        revisions: Object.fromEntries(
+          Object.entries(keyRevisions).filter(
+            ([provider]) => bindings[provider] && bindings[provider].version !== 2,
+          ),
+        ),
       };
+    }
     default:
       throw Object.assign(new Error('Unsupported agent credential metadata action'), {
         code: 'INVALID_REQUEST',

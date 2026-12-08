@@ -162,6 +162,8 @@ JSON
 drop-intent)
   # SCOPED Neptune cleanup: drop one intent's subgraph (anchor + contained
   # artifacts/questions) THROUGH the runtime. Bounded to $INTENT_ID, not a wipe.
+  # The runtime refuses it (maintenance_disabled) unless it runs with
+  # AIDLC_RUNTIME_MAINTENANCE=true, and always refuses it with engine data on.
   PAYLOAD=$(jq -nc --arg intentId "$INTENT_ID" '{command:"inspect",intentId:$intentId,drop:true}')
   echo "=== drop-intent $INTENT_ID (scoped Neptune delete via runtime) ==="
   invoke "$PAYLOAD" /tmp/aidlc-drop.json

@@ -91,6 +91,7 @@ describe('gitlab handler', () => {
     ddbMock.reset();
     secretsMock.reset();
     ssmMock.reset();
+    mockOAuthSecret();
     vi.stubEnv('GIT_CONNECTIONS_TABLE', CONNECTIONS_TABLE);
     vi.stubEnv('GIT_PROVIDER_CONNECTIONS_TABLE', PROVIDER_CONNECTIONS_TABLE);
     vi.stubEnv('GITLAB_OAUTH_SECRET_NAME', OAUTH_SECRET_NAME);
@@ -868,7 +869,9 @@ describe('gitlab handler', () => {
         const res = await handler(makeEvent('GET', '/gitlab/repos'));
 
         expect(res.statusCode).toBe(400);
+        expect(JSON.parse(res.body).error).toBe('401 Unauthorized');
         expect(secretsMock).toHaveReceivedCommand(GetSecretValueCommand);
+        expect(globalThis.fetch).toHaveBeenCalled();
         expect(refreshBodies).toHaveLength(0);
         expect(ssmMock).toHaveReceivedCommandTimes(PutParameterCommand, 0);
         expect(ddbMock).toHaveReceivedCommandTimes(QueryCommand, 0);

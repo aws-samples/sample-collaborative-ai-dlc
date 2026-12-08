@@ -31,7 +31,18 @@ When the space returns 100 intents, the page also checks for additional waiting 
 
 ## Creating a space
 
-Choose **New space** on the Spaces dashboard or at the end of the sidebar's **Spaces** row. Enter a name and, optionally, a description of what the space is for (up to 500 characters), pick the code host (**GitHub**, **GitLab**, **Bitbucket**, **Azure Repos** or **AWS CodeCommit**), connect your account if prompted, and select the repository. CodeCommit needs no connection step: once a platform admin has set the CodeCommit connection, you pick repositories from the usual list; if it is not configured yet, you can still select it, but a note asks you to contact a platform admin and **Next** stays disabled. You can optionally enable the provider's issue tracker in the same step. See [Git and Tracker Integration](git-integration.md) for details on connections and auth modes.
+Choose **New space** on the Spaces dashboard or at the end of the sidebar's **Spaces** row. Creation opens a page with three or four steps, depending on the available integrations:
+
+1. **Git Provider** — choose a provider configured in Platform Admin and connect if prompted. Available choices can include GitHub, GitLab, Bitbucket, Azure Repos, and AWS CodeCommit. GitHub shows its configured authentication options: the platform GitHub App, your delegated OAuth identity, or both. GitLab shows only configured public or self-managed instances. CodeCommit uses the connection configured by a platform admin.
+2. **Git Repositories** — select one or more repositories. The first selection becomes the primary repository; you can choose another when selecting multiple repositories. Its name supplies the initial space name, and its issues are used for GitHub or GitLab issue integration. Under **Access**, confirm delegation when using your OAuth identity. Changing the selected repositories requires confirmation again.
+3. **Issue Trackers**, when available — optionally enable GitHub Issues, GitLab Issues, or available Azure Boards projects for the selected provider. When Jira is configured in Platform Admin, select **Enable Jira issue integration** to use a Jira project with any Git provider, including Bitbucket and CodeCommit. Search for the Jira project and check **Allow all space members…** to confirm account delegation, then choose **Next**. There is no separate Add action. Uncheck **Enable Jira issue integration** to remove the Jira selection. **Connect Jira** appears only when authorization is needed and preserves your wizard choices while you authorize; on return, select the project and confirm Jira delegation. Choose **Next** without enabling a tracker to continue.
+4. **Details** — enter the space name and an optional description (up to 500 characters). Under **Workflow settings**, choose the workflow and a published environment, or keep the environment marked **(default)**. An explicit environment must still be published and compatible when you create the space; an unavailable choice leaves the form open so you can choose another.
+
+If no tracker is available, the wizard omits **Issue Trackers** and **Details** becomes step 3. For example, Bitbucket without configured Jira goes directly from repositories to details. A configuration-loading failure offers **Retry** before you can continue.
+
+**Cancel** is available on every step and returns to the page you came from. **Back** and completed step labels or circles let you review earlier choices without losing the form. No space is created until you choose **Create space** on the final step. See [Git and Tracker Integration](git-integration.md) for connection and authentication details.
+
+Repository lists are reused for five minutes when you move between steps. Use the **Refresh repositories** icon beside search to reload immediately, for example after creating a repository or changing its access. The current list stays visible while it refreshes. Each provider, GitLab instance, and GitHub App or OAuth connection has its own cached results; reconnecting clears the affected personal connection's list.
 
 ## Roles and permissions
 
@@ -163,7 +174,7 @@ Owner is not affected.
 - **Space Agent Credentials** — optional shared Bedrock and Kiro credentials for members without personal credentials. Personal credentials take precedence; platform credentials remain the fallback.
 - **Recommended CLI** — marks **Kiro**, **Claude Code**, **OpenCode**, or **Codex** as the space recommendation on the intent compose page. Each user still explicitly selects an available CLI for every new intent. CLIs a platform admin disabled in [Admin → Agents → Agent CLIs](platform-settings.md#agents) cannot be chosen. A new space recommends Kiro, or the first enabled CLI when Kiro is disabled.
 - **Model Override** — pin a specific model per CLI for this space. When unset, the platform-wide default model from **Admin → Agents → Default Models** applies. Space overrides take precedence over the stage/agent-level model hints in the workflow.
-- **Output Language** — the natural language agents use for prose: artifact content, gate questions and answer options, summaries and review findings. Pick a language from the list (each is shown in English and in itself, for example `Korean — 한국어`; a regional variant names the region in both, for example `Portuguese (Brazil) — português (Brasil)`), or choose **Other** to enter any other BCP 47 tag (for example `ca` or `pt-AO`); the field previews the resolved name the same way, and the intent timeline uses that name when an intent overrides the language. Code, identifiers, file paths, branch names, commit messages, keys and ids in structured YAML/JSON blocks, and upstream's preserved literals (answer tags and options, sentinels, the headings sensors and templates match, register tags, reviewer verdicts) stay in English so machine-parsed structure is unchanged. Unset (the default) keeps the current behaviour — no language instruction, so agents infer the language from the intent text (releases from v2.6.18 also consult project memory first). The value is snapshotted onto each intent at create and can be overridden per intent on the compose page while the intent is a draft; it locks when the run starts. Release-authored script sensors that match English prose may need checking before adopting a non-English language for a space.
+- **Output Language** — the natural language agents use for prose: artifact content, gate questions and answer options, summaries and review findings. Pick a language from the list (each is shown in English and in itself, for example `Korean — 한국어`; a regional variant names the region in both, for example `Portuguese (Brazil) — português (Brasil)`), or choose **Other** to enter any other BCP 47 tag (for example `ca` or `pt-AO`); the field previews the resolved name the same way, and the intent timeline uses that name when an intent overrides the language. Code, identifiers, file paths, branch names, commit messages, keys and ids in structured YAML/JSON blocks, and upstream's preserved literals (answer tags and options, sentinels, the headings sensors and templates match, register tags, reviewer verdicts) stay in English so machine-parsed structure is unchanged. Unset (the default) keeps the current behaviour — no language instruction, so agents infer the language from the intent text (releases from v2.6.18 also consult project memory first). The value is snapshotted when a business draft is first configured in the AI-DLC step (or when an API request creates a configured draft) and can be overridden per intent on the compose page while the intent is a draft; it locks when the run starts. Release-authored script sensors that match English prose may need checking before adopting a non-English language for a space.
 
 ### Environment
 
@@ -175,8 +186,9 @@ Owner is not affected.
 - **Standard fallback** — spaces without an explicit assignment use the
   protected Standard Node.js/Python environment.
 
-Choose **Assign Environment** before creating the intent that should use it.
-Changing the assignment does not move an existing intent to another runtime.
+Choose **Assign Environment** before completing the intent's initial AI-DLC
+configuration. Changing the assignment does not move an already configured
+intent to another runtime.
 See [Managed tools and environments](managed-environments.md#select-an-environment-for-a-space)
 for publication, selection, and snapshot behavior.
 
@@ -208,8 +220,10 @@ With [notification events](notification-events.md) on, a request publishes
 
 Runtime-relevant settings (CLI, models, environment revision, park release,
 max parallel units, PR strategy, lane sync, and output language) are
-**snapshotted onto each intent when it is created**. Changing a setting affects
-the next intent, never a run already in flight.
+**snapshotted when a business draft is first configured in the AI-DLC step**.
+API requests that create an already configured draft capture them at creation.
+Changing a setting affects the next intent to be configured, never a run already
+in flight.
 
 ## Deleting
 

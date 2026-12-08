@@ -4,6 +4,7 @@ import { refreshAfterWrite } from '../lib/afterWrite';
 import { qk } from '../lib/queryKeys';
 import type { AgentCli, ConversationLanguage } from './projects';
 import type { AgentCredentialSource } from './agents';
+import type { DraftAnswer } from './questions';
 
 // AI-DLC v2 intents — the v2 unit of work (the v1 sprint analog). An intent
 // runs a compiled workflow's stages through dynamic phases. Process/runtime
@@ -77,8 +78,19 @@ export interface IntentResumeRequired {
   answeredAt: string | null;
 }
 
+// Requested setup context for resuming an unconfigured draft; not a runtime pin.
+export interface IntentDraftSetup {
+  requestedReleaseId?: string;
+  testReleaseMode?: boolean;
+  fromIntentId?: string;
+}
+
 export interface Intent {
+  configurationPending?: boolean;
+  draftSetup?: IntentDraftSetup;
   draftRevision?: number;
+  // Creator identity while DRAFT; absent after Start or on older API responses.
+  draftCreatorId?: string | null;
   id: string;
   executionId: string;
   projectId: string;
@@ -105,7 +117,8 @@ export interface Intent {
   // Default code host for the intent's repos, used to build branch/PR web
   // links. Supported values are GitHub, GitLab and Bitbucket wire IDs.
   gitProvider?: string | null;
-  workflowId: string;
+  // null on a native intent, which has no workflow.
+  workflowId: string | null;
   workflowVersion: number | null;
   aidlcRepoRef?: string | null;
   // Per-intent AI-DLC release pin; null/absent on unpinned (legacy) intents.
@@ -434,6 +447,8 @@ export interface IntentGate {
   // labels rather than claiming "Complete workflow". Display-only.
   nextStageId?: string | null;
   questions: string | null;
+  // The shared, unsubmitted answer to a pending question. Null once answered.
+  draftAnswer?: DraftAnswer | null;
   answer: unknown;
   answeredBy: string | null;
   answeredByName?: string | null;
@@ -1001,6 +1016,8 @@ export interface IntentRepairResult {
 }
 
 export interface CreateIntentInput {
+  draftOnly?: boolean;
+  draftSetup?: IntentDraftSetup;
   // 'native' creates a native intent, which the backend accepts only while the
   // platform's native-execution flag is enabled. It refuses the plan inputs
   // below for it: scope, skipStageIds, composedGrid, aidlcSettings, the release
@@ -1325,6 +1342,33 @@ export const intentsService = {
     ),
   create: (projectId: string, input: CreateIntentInput) =>
     listWrite(projectId, api.post<Intent>(`/projects/${projectId}/intents`, input)),
+  configure: (
+    projectId: string,
+    intentId: string,
+    ifDraftRevision: number,
+    configuration:
+      | {
+          kind: 'aidlc';
+          initial?: boolean;
+          engine?: 'native';
+          primaryRepo?: string;
+          methodologyReleaseId?: string;
+          methodologyReleaseTest?: boolean;
+          constructionGateAutonomy?: 'gated' | 'autonomous';
+        }
+      | {
+          kind: 'git';
+          baseBranches: Record<string, string>;
+          sparseCheckout?: Record<string, string[]>;
+        },
+  ) =>
+    listWrite(
+      projectId,
+      api.patch<Intent>(`/projects/${projectId}/intents/${intentId}`, {
+        ifDraftRevision,
+        configuration,
+      }),
+    ),
   // DRAFT-only header edit (the collaborative draft page's auto-save target):
   // title/prompt/scope/composedGrid/skipStageIds. 409 once the intent starts.
   draftEditState: (projectId: string, intentId: string) =>
@@ -1342,6 +1386,7 @@ export const intentsService = {
       ifDraftRevision: number;
       title?: string | null;
       prompt?: string | null;
+      source?: NonNullable<CreateIntentInput['source']>;
       scope?: string;
       composedGrid?: Record<string, 'EXECUTE' | 'SKIP'> | null;
       skipStageIds?: string[] | null;
@@ -1506,6 +1551,12 @@ export const intentsService = {
     api.post<IntentGate>(
       `/projects/${projectId}/intents/${intentId}/gates/${humanTaskId}/answer`,
       input,
+    ),
+  // Save the shared, unsubmitted answer to a pending question.
+  saveGateDraft: (projectId: string, intentId: string, humanTaskId: string, draft: DraftAnswer) =>
+    api.put<IntentGate>(
+      `/projects/${projectId}/intents/${intentId}/gates/${humanTaskId}/draft`,
+      draft,
     ),
   // Steering revision: correct an already-given answer. Delivered at the next
   // deterministic injection point (`delivery` says which).

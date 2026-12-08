@@ -79,6 +79,10 @@ export const APP_ROUTES: readonly RouteEntry[] = [
     page: pages.Spaces,
   },
   {
+    path: '/spaces/new',
+    page: pages.NewSpacePage,
+  },
+  {
     // The same page under its older name.
     path: '/spaces',
     page: pages.Spaces,

@@ -145,7 +145,25 @@ export interface CompiledWorkflow {
     pairings: { ruleId: string; sensor: string }[];
     perStage: Record<string, { universal: string[]; phase: string[] }>;
     unresolved: string[];
+    // Refs whose block exists but that no run applies. Absent from older backends.
+    inapplicable?: RuleInapplicable[];
+    // Phase rules whose phase no placed stage has, so no run loads them yet.
+    unplaced?: RuleUnplaced[];
   };
+}
+
+// A phase rule that applies, but to a phase no stage of the workflow is placed in.
+export interface RuleUnplaced {
+  ruleId: string;
+  layer: RuleLayer;
+  phase: string;
+}
+
+// A ref that resolves to a rule runs never load, and why (shared/compile.js).
+export interface RuleInapplicable {
+  ruleId: string;
+  layer: RuleLayer;
+  reason: 'stage_layer' | 'layer_unset' | 'phase_unset' | 'layer_unsupported';
 }
 
 export interface ExecutionPreviewIssue {
@@ -293,8 +311,27 @@ export const workflowsService = {
       }),
     ),
 
-  addRuleRef: (id: string, ruleId: string, layer: RuleLayer, ruleTenant?: string) =>
-    workflowWrite(id, api.post<RuleRef>(`/workflows/${id}/rules`, { ruleId, layer, ruleTenant })),
+  // `libraryRelease` checks the rule against that release's library, the one
+  // the composer previews and new intents run (see `compiled`).
+  addRuleRef: (
+    id: string,
+    ruleId: string,
+    layer: RuleLayer,
+    ruleTenant?: string,
+    libraryRelease?: string | null,
+  ) => {
+    const params = new URLSearchParams();
+    setLibraryReleaseParam(params, libraryRelease);
+    const qs = params.toString();
+    return workflowWrite(
+      id,
+      api.post<RuleRef>(`/workflows/${id}/rules${qs ? `?${qs}` : ''}`, {
+        ruleId,
+        layer,
+        ruleTenant,
+      }),
+    );
+  },
   removeRuleRef: (id: string, layer: RuleLayer, ruleId: string) =>
     workflowWrite(id, api.delete(`/workflows/${id}/rules/${layer}/${ruleId}`)),
 

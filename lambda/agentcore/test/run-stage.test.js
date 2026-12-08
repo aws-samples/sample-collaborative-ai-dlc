@@ -1709,6 +1709,7 @@ describe('runStage — deterministic sensors', () => {
     const workspaceDir = await mkdtemp(nodePath.join(tmpdir(), 'run-stage-sensor-redaction-'));
     try {
       await writeFile(nodePath.join(workspaceDir, 'a.ts'), 'export const a = true;');
+      await writeFile(nodePath.join(workspaceDir, 'tsconfig.json'), '{}');
       const lib = library();
       lib.stagesById['requirements-analysis'].sensors = ['type-check'];
       lib.sensorsById = {
@@ -9922,6 +9923,7 @@ describe('runStage — the stage budget at the post-agent sensor pass', () => {
   }) => {
     const workspaceDir = await mkdtemp(nodePath.join(tmpdir(), 'run-stage-sensor-budget-'));
     await writeFile(nodePath.join(workspaceDir, 'a.ts'), 'export const value = 1;');
+    await writeFile(nodePath.join(workspaceDir, 'tsconfig.json'), '{}');
     const lib = sensorLibrary ?? libWithScriptSensor();
     if (methodologyRelease && !sensorLibrary) {
       lib.fromRelease = true;
