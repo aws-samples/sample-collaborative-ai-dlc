@@ -28,7 +28,7 @@ export interface TrackerIssue {
   author: { handle: string; avatarUrl?: string };
   createdAt: string;
   updatedAt: string;
-  // Jira: the issue's parent (Epic, Initiative, ...). Absent elsewhere.
+  // Jira / Azure Boards: the issue's parent (Epic, Initiative, Feature, ...).
   parent?: { resourceId: string; title: string; entityType: string | null } | null;
 }
 

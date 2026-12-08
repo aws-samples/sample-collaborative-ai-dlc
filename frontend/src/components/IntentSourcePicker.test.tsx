@@ -4,18 +4,22 @@ import type { ReactNode } from 'react';
 import { MemoryRouter, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Project, TrackerBinding } from '@/services/projects';
-import type { TrackerIssue, TrackerIssueType } from '@/services/trackers';
+import type { TrackerIssue, TrackerIssueType, TrackerIssuePage } from '@/services/trackers';
 
 // Records every listIssuePages call and yields one page.
-const listIssuePages = vi.hoisted(() => vi.fn());
+const { listIssuePages, listIssues } = vi.hoisted(() => ({
+  listIssuePages: vi.fn(),
+  listIssues: vi.fn(),
+}));
 const findBySource = vi.hoisted(() => vi.fn());
 vi.mock('@/services/intents', () => ({ intentsService: { findBySource } }));
 vi.mock('@/services/trackers', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/services/trackers')>();
-  return { ...actual, trackersService: { listIssuePages } };
+  return { ...actual, trackersService: { listIssuePages, listIssues } };
 });
 
 import { IntentSourcePicker } from './IntentSourcePicker';
+import { TrackerIssueTree } from './TrackerIssueTree';
 
 function CurrentLocation() {
   return <div data-testid="location">{useLocation().pathname}</div>;
@@ -96,6 +100,7 @@ const lastRequest = () => {
 
 beforeEach(() => {
   listIssuePages.mockReset();
+  listIssues.mockReset().mockResolvedValue({ items: [], hasNext: false });
   findBySource.mockReset().mockResolvedValue([]);
 });
 
@@ -321,15 +326,13 @@ describe('IntentSourcePicker', () => {
     await waitFor(() => expect(lastRequest()[0]).toBe('all'));
     const select = screen.getByRole('combobox', { name: 'Issue type' });
     await userEvent.selectOptions(select, 'Epic');
-    await userEvent.click(await screen.findByRole('button', { name: 'Children of 42' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Expand children of 42' }));
     await waitFor(() =>
-      expect(lastRequest()).toEqual([
-        'all',
-        undefined,
-        { type: AZURE_BOARDS_ALL_TYPES, parent: '42', withTypes: true },
-      ]),
+      expect(listIssues).toHaveBeenCalledWith('p1', 'b1', 'all', undefined, 1, 30, undefined, {
+        parent: '42',
+      }),
     );
-    expect(select).toHaveValue('');
+    expect(select).toHaveValue('Epic');
   });
 
   it.each([
@@ -403,8 +406,12 @@ describe('IntentSourcePicker', () => {
       ),
     );
     renderPicker('jira-cloud', 'OLD', '10000');
-    expect(await screen.findByRole('button', { name: 'Linked items of NEW-1' })).toBeEnabled();
-    expect(screen.queryByRole('button', { name: 'Linked items of OLD-1' })).not.toBeInTheDocument();
+    expect(
+      await screen.findByRole('button', { name: 'Expand linked items of NEW-1' }),
+    ).toBeEnabled();
+    expect(
+      screen.queryByRole('button', { name: 'Expand linked items of OLD-1' }),
+    ).not.toBeInTheDocument();
   });
 
   it("lists the bound project's own issue types and filters by them", async () => {
@@ -433,38 +440,56 @@ describe('IntentSourcePicker', () => {
     await waitFor(() => expect(lastRequest()[0]).toBe('all'));
   });
 
-  it("shows an issue's parent and drills into children", async () => {
-    listIssuePages.mockImplementation(
-      pageOf(
-        [
-          issue('PROJ-5', 'Epic'),
-          issue('PROJ-6', 'Story', {
-            parent: { resourceId: 'PROJ-5', title: 'Login', entityType: 'Epic' },
-          }),
-          issue('PROJ-7', 'Sub-task'),
-        ],
-        [...SOFTWARE_TYPES, { name: 'Story', iconUrl: null, hierarchyLevel: 0, subtask: false }],
-      ),
+  it('nests loaded children without duplicates and keeps selection separate from expansion', async () => {
+    const parent = issue('PROJ-5', 'Epic');
+    const child = issue('PROJ-6', 'Story', {
+      parent: { resourceId: 'PROJ-5', title: 'Login', entityType: 'Epic' },
+    });
+    const orphan = issue('PROJ-7', 'Sub-task', {
+      parent: { resourceId: 'PROJ-99', title: 'Outside this page', entityType: 'Story' },
+    });
+    listIssuePages.mockImplementation(pageOf([child, parent, orphan], SOFTWARE_TYPES));
+    listIssues.mockResolvedValue({ items: [child], hasNext: false });
+    const onSelect = vi.fn();
+    const project = { id: 'p1', trackers: [binding('jira-cloud')] } as unknown as Project;
+    const view = render(
+      <IntentSourcePicker project={project} selected={null} onSelect={onSelect} />,
     );
-    renderPicker('jira-cloud');
 
-    expect(await screen.findByText('Epic PROJ-5 Login')).toBeInTheDocument();
-    // Sub-tasks have nothing beneath them.
-    expect(screen.queryByRole('button', { name: 'Children of PROJ-7' })).not.toBeInTheDocument();
-
-    await userEvent.click(screen.getByRole('button', { name: 'Children of PROJ-5' }));
-    await waitFor(() =>
-      expect(lastRequest()).toEqual(['open', undefined, { parent: 'PROJ-5', withTypes: true }]),
+    expect(await screen.findByText('Story PROJ-99 Outside this page')).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Expand children of PROJ-7' }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /PROJ-6 Story/ })).not.toBeInTheDocument();
+    const expand = screen.getByRole('button', { name: 'Expand children of PROJ-5' });
+    expand.focus();
+    await userEvent.keyboard('{Enter}');
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(expand).toHaveAttribute('aria-expanded', 'true');
+    const children = await screen.findByRole('list', { name: 'children of PROJ-5' });
+    const childButton = within(children).getByRole('button', { name: /PROJ-6 Story/ });
+    expect(screen.getAllByRole('button', { name: /PROJ-6 Story/ })).toHaveLength(1);
+    await userEvent.click(childButton);
+    expect(onSelect).toHaveBeenCalledWith(child, project.trackers[0]);
+    view.rerender(
+      <IntentSourcePicker
+        project={project}
+        selected={{ bindingId: 'b1', resourceId: 'PROJ-6' }}
+        onSelect={onSelect}
+      />,
     );
-    const trail = screen.getByRole('navigation', { name: 'Hierarchy' });
-    expect(within(trail).getByText('PROJ-5')).toHaveAttribute('aria-current', 'location');
-
-    await userEvent.click(within(trail).getByRole('button', { name: 'All' }));
-    await waitFor(() => expect(lastRequest()[2]).toEqual({ withTypes: true }));
-    expect(screen.queryByRole('navigation', { name: 'Hierarchy' })).not.toBeInTheDocument();
+    expect(childButton).toHaveAttribute('aria-pressed', 'true');
+    await userEvent.click(screen.getByRole('button', { name: 'Collapse children of PROJ-5' }));
+    expect(screen.queryByRole('button', { name: /PROJ-6 Story/ })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Expand children of PROJ-5' }));
+    expect(listIssues).toHaveBeenCalledOnce();
+    expect(screen.getByRole('button', { name: /PROJ-6 Story/ })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
   });
 
-  it('browses linked items in a Product Discovery project, without a Type filter', async () => {
+  it('expands Discovery links inline without applying the project type filter', async () => {
     listIssuePages.mockImplementationOnce(
       pageOf(
         [issue('IDEAS-1', 'Idea')],
@@ -472,23 +497,24 @@ describe('IntentSourcePicker', () => {
         'product_discovery',
       ),
     );
-    listIssuePages.mockImplementation(pageOf([issue('WORK-1', 'Task')], [], 'product_discovery'));
+    listIssues.mockResolvedValue({ items: [issue('WORK-1', 'Task')], hasNext: false });
     renderPicker('jira-cloud', 'IDEAS');
-    await userEvent.click(await screen.findByRole('button', { name: 'Linked items of IDEAS-1' }));
-    await waitFor(() => expect(lastRequest()[2]).toMatchObject({ parent: 'IDEAS-1' }));
-    expect(await screen.findByRole('button', { name: /Task WORK-1/ })).toBeEnabled();
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Expand linked items of IDEAS-1' }),
+    );
+    await waitFor(() => expect(listIssues.mock.calls.at(-1)?.[7]).toEqual({ parent: 'IDEAS-1' }));
+    expect(await screen.findByRole('button', { name: /WORK-1 Task/ })).toBeEnabled();
     expect(
-      screen.queryByRole('button', { name: 'Linked items of WORK-1' }),
+      screen.queryByRole('button', { name: 'Expand linked items of WORK-1' }),
     ).not.toBeInTheDocument();
-    // Linked items sit in other projects, so the Discovery project's types don't apply.
-    expect(screen.queryByRole('combobox', { name: 'Issue type' })).not.toBeInTheDocument();
-
-    const trail = screen.getByRole('navigation', { name: 'Hierarchy' });
-    await userEvent.click(within(trail).getByRole('button', { name: 'All' }));
-    expect(await screen.findByRole('combobox', { name: 'Issue type' })).toBeInTheDocument();
+    // The root filter remains usable, but does not constrain foreign linked items.
+    expect(screen.getByRole('combobox', { name: 'Issue type' })).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Collapse linked items of IDEAS-1' }),
+    ).toHaveAttribute('aria-expanded', 'true');
   });
 
-  it('clears the type and search that found a parent when opening its children', async () => {
+  it('retains root search and type while omitting them from child queries', async () => {
     listIssuePages.mockImplementation(pageOf([issue('PROJ-5', 'Epic')], SOFTWARE_TYPES));
     renderPicker('jira-cloud');
 
@@ -503,12 +529,15 @@ describe('IntentSourcePicker', () => {
       expect(lastRequest()).toEqual(['open', 'PROJ-5', { type: 'Epic', withTypes: true }]),
     );
 
-    await userEvent.click(await screen.findByRole('button', { name: 'Children of PROJ-5' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Expand children of PROJ-5' }));
     await waitFor(() =>
-      expect(lastRequest()).toEqual(['open', undefined, { parent: 'PROJ-5', withTypes: true }]),
+      expect(listIssues).toHaveBeenCalledWith('p1', 'b1', 'open', undefined, 1, 30, undefined, {
+        parent: 'PROJ-5',
+      }),
     );
-    expect(select).toHaveValue('');
-    expect(search).toHaveValue('');
+    expect(select).toHaveValue('Epic');
+    expect(search).toHaveValue('PROJ-5');
+    expect(await screen.findByText('No open children.')).toBeInTheDocument();
   });
 
   it('ignores a late response from a tracker that is no longer selected', async () => {
@@ -553,7 +582,7 @@ describe('IntentSourcePicker', () => {
 
     await userEvent.click(screen.getByRole('button', { name: /IDEAS/ }));
     expect(
-      await screen.findByRole('button', { name: 'Linked items of IDEAS-1' }),
+      await screen.findByRole('button', { name: 'Expand linked items of IDEAS-1' }),
     ).toBeInTheDocument();
 
     releaseSoftware();
@@ -561,9 +590,251 @@ describe('IntentSourcePicker', () => {
     // Give the superseded request a chance to land.
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(screen.queryByText(/PROJ-1/)).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Linked items of IDEAS-1' })).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Expand linked items of IDEAS-1' }),
+    ).toBeInTheDocument();
     const select = screen.getByRole('combobox', { name: 'Issue type' });
     expect(within(select).queryByRole('option', { name: 'Epic' })).not.toBeInTheDocument();
+  });
+
+  it.each(['jira-cloud', 'azure-boards'])(
+    'expands multiple levels for %s, including custom types',
+    async (provider) => {
+      const ids = provider === 'jira-cloud' ? ['PROJ-1', 'PROJ-2', 'PROJ-3'] : ['1', '2', '3'];
+      listIssuePages.mockImplementation(pageOf([issue(ids[0], 'Initiative')], SOFTWARE_TYPES));
+      listIssues.mockImplementation((_p, _b, _state, _q, _page, _size, _token, filters) =>
+        Promise.resolve({
+          items: [
+            filters.parent === ids[0] ? issue(ids[1], 'Custom work') : issue(ids[2], 'Sub-task'),
+          ],
+          hasNext: false,
+        }),
+      );
+      renderPicker(provider);
+      await userEvent.click(
+        await screen.findByRole('button', { name: `Expand children of ${ids[0]}` }),
+      );
+      await userEvent.click(
+        await screen.findByRole('button', { name: `Expand children of ${ids[1]}` }),
+      );
+      const children = await screen.findByRole('list', { name: `children of ${ids[1]}` });
+      expect(within(children).getByRole('button', { name: /Sub-task/ })).toBeEnabled();
+      expect(
+        within(screen.getByRole('list', { name: `children of ${ids[0]}` })).getByRole('list', {
+          name: `children of ${ids[1]}`,
+        }),
+      ).toBe(children);
+    },
+  );
+
+  it('pages branches independently, retains loaded children on failure and retries the same cursor', async () => {
+    listIssuePages.mockImplementation(
+      pageOf([issue('PROJ-1', 'Epic'), issue('PROJ-2', 'Epic')], SOFTWARE_TYPES),
+    );
+    listIssues
+      .mockResolvedValueOnce({
+        items: [issue('PROJ-3', 'Sub-task')],
+        hasNext: true,
+        nextPageToken: 'children-page-2',
+      })
+      .mockRejectedValueOnce(new Error('Child request failed'))
+      .mockResolvedValueOnce({ items: [], hasNext: false })
+      .mockResolvedValueOnce({
+        items: [issue('PROJ-3', 'Sub-task'), issue('PROJ-4', 'Sub-task')],
+        hasNext: false,
+      });
+    renderPicker('jira-cloud');
+    await userEvent.click(await screen.findByRole('button', { name: 'Expand children of PROJ-1' }));
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Load more children of PROJ-1' }),
+    );
+    expect(await screen.findByRole('alert')).toHaveTextContent('Child request failed');
+    expect(screen.getByRole('button', { name: /PROJ-3 Sub-task/ })).toBeEnabled();
+    await userEvent.click(screen.getByRole('button', { name: 'Expand children of PROJ-2' }));
+    expect(await screen.findByText('No open children.')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Retry children of PROJ-1' }));
+    expect(await screen.findByRole('button', { name: /PROJ-4 Sub-task/ })).toBeEnabled();
+    expect(screen.getAllByRole('button', { name: /PROJ-3 Sub-task/ })).toHaveLength(1);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(listIssues.mock.calls.map((call) => [call[4], call[6], call[7]])).toEqual([
+      [1, undefined, { parent: 'PROJ-1' }],
+      [2, 'children-page-2', { parent: 'PROJ-1' }],
+      [1, undefined, { parent: 'PROJ-2' }],
+      [2, 'children-page-2', { parent: 'PROJ-1' }],
+    ]);
+    expect(listIssuePages).toHaveBeenCalledOnce();
+  });
+
+  it.each(['state', 'type', 'search', 'binding', 'project'])(
+    'discards pending children when the %s changes',
+    async (change) => {
+      let resolveChildren!: (page: Partial<TrackerIssuePage>) => void;
+      listIssuePages.mockImplementation(pageOf([issue('PROJ-1', 'Epic')], SOFTWARE_TYPES));
+      listIssues.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveChildren = resolve;
+          }),
+      );
+      const project = {
+        id: 'p1',
+        trackers: [
+          binding('jira-cloud'),
+          { ...binding('jira-cloud'), id: 'b2', displayName: 'Other' },
+        ],
+      } as unknown as Project;
+      const onSelect = vi.fn();
+      const view = render(
+        <IntentSourcePicker project={project} selected={null} onSelect={onSelect} />,
+      );
+      await userEvent.click(
+        await screen.findByRole('button', { name: 'Expand children of PROJ-1' }),
+      );
+      expect(screen.getByRole('status')).toHaveTextContent('Loading children');
+      // Collapsing and reopening an in-flight branch must not queue a duplicate.
+      await userEvent.click(screen.getByRole('button', { name: 'Collapse children of PROJ-1' }));
+      await userEvent.click(screen.getByRole('button', { name: 'Expand children of PROJ-1' }));
+      expect(listIssues).toHaveBeenCalledOnce();
+      if (change === 'state') await userEvent.click(screen.getByRole('button', { name: 'Closed' }));
+      if (change === 'type') await userEvent.selectOptions(screen.getByRole('combobox'), 'Epic');
+      if (change === 'search') await userEvent.type(screen.getByRole('textbox'), 'changed');
+      if (change === 'binding')
+        await userEvent.click(screen.getByRole('button', { name: /Other/ }));
+      if (change === 'project')
+        view.rerender(
+          <IntentSourcePicker
+            project={{ ...project, id: 'p2' }}
+            selected={null}
+            onSelect={onSelect}
+          />,
+        );
+      await waitFor(() => expect(listIssuePages.mock.calls.length).toBeGreaterThan(1));
+      await act(async () =>
+        resolveChildren({ items: [issue('PROJ-99', 'Sub-task')], hasNext: false }),
+      );
+      expect(screen.queryByText(/PROJ-99/)).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Expand children of PROJ-1' })).toHaveAttribute(
+        'aria-expanded',
+        'false',
+      );
+    },
+  );
+
+  it('keeps parentless matches visible and reparents them when a later root page arrives', async () => {
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+    try {
+      const parent = issue('PROJ-1', 'Epic');
+      const child = issue('PROJ-2', 'Sub-task', {
+        parent: { resourceId: 'PROJ-1', title: 'Epic', entityType: 'Epic' },
+      });
+      listIssuePages.mockImplementation(async function* () {
+        yield { items: [child], done: false, issueTypes: SOFTWARE_TYPES };
+        yield { items: [parent, child], done: true };
+      });
+      listIssues.mockResolvedValue({ items: [child], hasNext: false });
+      renderPicker('jira-cloud');
+      expect(await screen.findByRole('button', { name: /PROJ-2 Sub-task/ })).toBeEnabled();
+      await userEvent.click(screen.getByRole('button', { name: 'Load more' }));
+      await userEvent.click(
+        await screen.findByRole('button', { name: 'Expand children of PROJ-1' }),
+      );
+      expect(screen.getAllByRole('button', { name: /PROJ-2 Sub-task/ })).toHaveLength(1);
+      expect(
+        within(screen.getByRole('list', { name: 'children of PROJ-1' })).getByRole('button', {
+          name: /PROJ-2 Sub-task/,
+        }),
+      ).toBeEnabled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('keeps cyclic parent data reachable and stops Discovery links at an ancestor', async () => {
+    const a = issue('PROJ-1', 'Idea', {
+      parent: { resourceId: 'PROJ-2', title: '', entityType: null },
+    });
+    const b = issue('PROJ-2', 'Idea', {
+      parent: { resourceId: 'PROJ-1', title: '', entityType: null },
+    });
+    listIssuePages.mockImplementation(pageOf([a, b], SOFTWARE_TYPES));
+    const view = renderPicker('jira-cloud', 'PROJ');
+    await userEvent.click(await screen.findByRole('button', { name: 'Expand children of PROJ-2' }));
+    expect(await screen.findByRole('button', { name: /PROJ-1 Idea/ })).toBeEnabled();
+    view.unmount();
+    listIssuePages.mockImplementation(pageOf([a], [], 'product_discovery'));
+    listIssues
+      .mockResolvedValueOnce({ items: [b], hasNext: false })
+      .mockResolvedValueOnce({ items: [a], hasNext: false });
+    renderPicker('jira-cloud', 'PROJ');
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Expand linked items of PROJ-1' }),
+    );
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Expand linked items of PROJ-2' }),
+    );
+    expect(await screen.findByText('No open linked items.')).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: /PROJ-1 Idea/ })).toHaveLength(1);
+  });
+
+  it('expands Discovery occurrences separately and stops traversing collapsed cached links', async () => {
+    const items = [issue('IDEAS-1', 'Idea'), issue('IDEAS-2', 'Idea'), issue('IDEAS-3', 'Idea')];
+    listIssues.mockImplementation((_p, _b, _state, _q, _page, _size, _token, filters) =>
+      Promise.resolve({
+        items: items.filter((item) => item.resourceId !== filters.parent),
+        hasNext: false,
+      }),
+    );
+    const canExpand = vi.fn(() => true);
+    render(
+      <TrackerIssueTree
+        projectId="p1"
+        binding={binding('jira-cloud')}
+        issues={items}
+        state="open"
+        hierarchy
+        linkedItems
+        canExpand={canExpand}
+        selected={null}
+        disabled={false}
+        onSelect={vi.fn()}
+        formatError={String}
+      />,
+    );
+    const roots = screen.getByRole('list', { name: 'Tracker issues' });
+    const firstRoot = within(roots.children[0] as HTMLElement);
+    const secondRoot = within(roots.children[1] as HTMLElement);
+    await userEvent.click(
+      firstRoot.getByRole('button', { name: 'Expand linked items of IDEAS-1' }),
+    );
+    await userEvent.click(
+      secondRoot.getByRole('button', { name: 'Expand linked items of IDEAS-2' }),
+    );
+    expect(
+      firstRoot.getByRole('button', { name: 'Expand linked items of IDEAS-2' }),
+    ).toHaveAttribute('aria-expanded', 'false');
+    expect(
+      secondRoot.getByRole('button', { name: 'Expand linked items of IDEAS-1' }),
+    ).toHaveAttribute('aria-expanded', 'false');
+    await userEvent.click(
+      firstRoot.getByRole('button', { name: 'Collapse linked items of IDEAS-1' }),
+    );
+    canExpand.mockClear();
+    await userEvent.click(
+      secondRoot.getByRole('button', { name: 'Collapse linked items of IDEAS-2' }),
+    );
+    // Only the three visible roots are evaluated, regardless of cached links.
+    expect(canExpand.mock.calls.length).toBeLessThanOrEqual(items.length);
+    expect(screen.queryByRole('list', { name: 'linked items of IDEAS-1' })).not.toBeInTheDocument();
+    await userEvent.click(
+      firstRoot.getByRole('button', { name: 'Expand linked items of IDEAS-1' }),
+    );
+    expect(listIssues).toHaveBeenCalledTimes(2);
   });
 
   it('shows no Jira-only filters for other trackers', async () => {
