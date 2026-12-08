@@ -280,6 +280,13 @@ jobs:
             package-lock.json
             frontend/package-lock.json
 
+      # The CodeBuild runner does not mount binfmt_misc. Without the mount, the
+      # QEMU setup below reports success, but its registration ends with its
+      # container, and an ARM64 binary fails with "exec format error".
+      - name: Mount binfmt_misc on the CodeBuild runner
+        if: runner.environment == 'self-hosted'
+        run: grep -q binfmt_misc /proc/mounts || mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc
+
       # Docker Hub limits pulls per address, and CodeBuild shares its addresses
       # between users. On the CodeBuild runner, the QEMU image comes through
       # the Docker Hub cache in ECR of the runner's account

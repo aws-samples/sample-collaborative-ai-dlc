@@ -123,6 +123,11 @@ runner that pulls another Docker Hub image needs the same step.
   requests of all CodeBuild users together. Requests to the GitHub API
   therefore carry the workflow token (`tflint --init` in Terraform Validate),
   and Docker Hub images come through the [Docker Hub cache](#docker-hub-cache).
+- **ARM64 emulation.** The runner does not mount `binfmt_misc`. A QEMU setup
+  then reports success, but its registration ends with its container, and an
+  ARM64 binary fails with `exec format error`. The deployment job, which
+  builds the AgentCore image for ARM64 on the x86 runner, mounts `binfmt_misc`
+  before it sets up QEMU. Another job that needs emulation has to do the same.
 - **Root.** Jobs run as root in a container. A test that relies on a file
   permission to make a step fail does not fail there.
 - **Two images.** The ARM override gives an Amazon Linux image, not Ubuntu. A
