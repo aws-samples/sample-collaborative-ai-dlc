@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -280,15 +280,17 @@ describe('runGitCommand', () => {
     });
     expect(result).toMatchObject({ code: null, timedOut: true });
     expect(Date.now() - started).toBeLessThan(5000);
-    // The process the command left in the background is gone too.
+    // The process the command left in the background is gone too. It has
+    // ended once ps no longer lists it, or lists it as ended (Z): that is
+    // where it stays until a parent collects it, which the container of the
+    // CodeBuild runner does late.
     const background = Number(result.stderr.trim());
     expect(background).toBeGreaterThan(0);
-    await vi.waitFor(
-      () => {
-        expect(() => process.kill(background, 0)).toThrow(/ESRCH/);
-      },
-      { timeout: 5000 },
-    );
+    const state = () =>
+      spawnSync('ps', ['-o', 'stat=', '-p', String(background)], {
+        encoding: 'utf8',
+      }).stdout.trim();
+    await vi.waitFor(() => expect(state()).toMatch(/^(Z.*)?$/), { timeout: 5000 });
   });
 
   it('leaves a command that ends within its limit alone, and no timer behind', async () => {

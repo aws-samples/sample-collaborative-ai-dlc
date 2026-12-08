@@ -31,7 +31,9 @@ concurrency:
 
 jobs:
   validate:
-    runs-on: ubuntu-latest
+    # The CodeBuild runner; a fork or a bot gets a GitHub-hosted runner
+    # (docs/development/ci-runners.md).
+    runs-on: ${{ github.repository == 'aws-samples/sample-collaborative-ai-dlc' && !endsWith(github.actor, '[bot]') && (!github.event.pull_request || (github.event.pull_request.head.repo.id == github.event.repository.id && github.event.pull_request.user.type != 'Bot')) && format('codebuild-collaborative-github-{0}-{1}', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
     timeout-minutes: 20
     defaults:
       run:
@@ -54,7 +56,12 @@ jobs:
         with:
           tflint_version: v0.65.0
 
+      # TFLint finds its plugins through the GitHub API. Without a token the
+      # request counts against the address of the runner, which CodeBuild
+      # shares, and is refused once that address has used its allowance.
       - name: Initialize TFLint plugins
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: tflint --init
 
       - name: Run TFLint
