@@ -16,6 +16,7 @@ import gremlin from 'gremlin';
 import { createGraphWriter, DERIVED_ITEM_LABELS } from './mcp/graph-writer.js';
 import { extractArtifactStructure } from './artifact-extractors.js';
 import { contributionArtifactId } from './ensemble-contribution.js';
+import { flattenVertexMap } from './graph-rows.js';
 import { parseCliModels } from './cli-models.js';
 import { parseTierModels } from './tier-models.js';
 import { questionAnswerAt } from './question-discussion.js';
