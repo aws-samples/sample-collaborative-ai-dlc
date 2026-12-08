@@ -18,6 +18,7 @@ import { IntentStageList } from '@/components/intent/IntentStageList';
 import { IntentOutcomeCallout } from '@/components/intent/IntentOutcomeCallout';
 import { IntentPageHeader } from '@/components/intent/IntentPageHeader';
 import {
+  nativeResumeAvailable,
   reshapeDisabledReason,
   resumeOrExplain,
   VIEW_ONLY_REASON,
@@ -193,14 +194,18 @@ function IntentOverview() {
     }
   };
 
-  const runAction = async (kind: 'restart' | 'resume', action: () => Promise<void>) => {
+  const runAction = async (
+    kind: 'restart' | 'resume',
+    action: () => Promise<void>,
+    fallback = kind === 'resume' ? 'Failed to resume the run' : 'Failed to restart',
+  ) => {
     setPendingAction(kind);
     setActionError(null);
     setResumeNotice(null);
     try {
       await action();
     } catch (err) {
-      reportFailure(err, kind === 'resume' ? 'Failed to resume the run' : 'Failed to restart');
+      reportFailure(err, fallback);
     } finally {
       setPendingAction(null);
     }
@@ -308,10 +313,15 @@ function IntentOverview() {
 
   const intent = detail.intent;
   // A native intent has no workflow and, until its stages are synced, no stage
-  // rows: the views of stages are left out, and so are the actions that replay
-  // a workflow or look for a delivery it does not make yet.
+  // rows: the views of stages are left out, and so is the action that looks
+  // for a delivery it does not make yet. It has no workflow to replay either:
+  // where a platform intent is restarted, its run is resumed.
   const native = isNativeIntent(intent);
   const derived = deriveIntentStatus(intent, { lastActivityAt, gates });
+  const mayStartAgain = native
+    ? nativeResumeAvailable(intent, derived.stalled)
+    : (intent.status === 'FAILED' && !failedStage) ||
+      (intent.status === 'CREATED' && derived.stalled);
   const reshapeBlockedReason = readOnly ? VIEW_ONLY_REASON : reshapeDisabledReason(intent);
   const canReshape = reshapeBlockedReason === undefined;
 
@@ -339,20 +349,23 @@ function IntentOverview() {
           onClick: () => void runAction('restart', () => rewindIntent(failedStage.stageId)),
         }
       : undefined,
-    startAgain:
-      !native &&
-      ((intent.status === 'FAILED' && !failedStage) ||
-        (intent.status === 'CREATED' && derived.stalled))
-        ? {
-            pending: pendingAction === 'restart',
-            disabled: readOnly || pendingAction !== null || !mayRecover,
-            onClick: () =>
-              void runAction('restart', async () => {
+    // The same request for both: it restarts the workflow of a platform intent
+    // and resumes the run of a native one.
+    startAgain: mayStartAgain
+      ? {
+          pending: pendingAction === 'restart',
+          disabled: readOnly || pendingAction !== null || !mayRecover,
+          onClick: () =>
+            void runAction(
+              'restart',
+              async () => {
                 await intentsService.start(projectId, intentId);
                 await reload();
-              }),
-          }
-        : undefined,
+              },
+              native ? 'Failed to resume the run' : undefined,
+            ),
+        }
+      : undefined,
     resume: {
       pending: pendingAction === 'resume',
       disabled: readOnly || pendingAction !== null,

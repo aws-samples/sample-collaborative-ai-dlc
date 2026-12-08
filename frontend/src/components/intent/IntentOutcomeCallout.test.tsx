@@ -1006,6 +1006,158 @@ describe('IntentOutcomeCallout — stalled hand-off', () => {
   });
 });
 
+// A native intent has no workflow and no stages: where a platform intent is
+// restarted, its run is resumed, and the words say so.
+describe('IntentOutcomeCallout — a native intent is resumed', () => {
+  const RESUME_DESCRIPTION =
+    'The agent starts again in the same workspace and carries on from what it has recorded. It spends again.';
+  const nativeIntent = (over: Partial<Intent>) =>
+    makeIntent({
+      engine: 'native',
+      workflowId: null,
+      workflowVersion: null,
+      scope: null,
+      currentPhase: null,
+      currentStage: null,
+      ...over,
+    });
+  const failed = (over: Partial<IntentDetail> = {}) =>
+    makeDetail({
+      intent: nativeIntent({
+        status: 'FAILED',
+        failureReason: 'native_turn_timeout',
+        failure: { code: 'native_turn_timeout', message: 'native_turn_timeout' },
+        updatedAt: daysAgo(2),
+      }),
+      ...over,
+    });
+  const neverPickedUp = makeDetail({
+    intent: nativeIntent({
+      status: 'CREATED',
+      createdAt: minutesAgo(4),
+      updatedAt: minutesAgo(3),
+    }),
+  });
+  const spent = {
+    metricId: 'm-1',
+    stageInstanceId: null,
+    metrics: { tokensInput: 1000, tokensOutput: 200 },
+    timestamp: daysAgo(2),
+    cost: {
+      model: null,
+      inputCost: 0.3,
+      outputCost: 0.12,
+      totalCost: 0.42,
+      currency: 'USD',
+      priced: true,
+      estimated: false,
+    },
+  };
+
+  it('a failed run: "Resume" behind a confirmation that says what a resume does', async () => {
+    const startAgain = vi.fn();
+    renderCallout({ detail: failed(), actions: { startAgain: { onClick: startAgain } } });
+    expect(status()).toHaveTextContent(
+      'Failed — The agent did not finish its work within the time allowed.',
+    );
+    expect(actionCount()).toBe(1);
+    expect(screen.queryByRole('button', { name: 'Restart workflow' })).toBeNull();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Resume' }));
+    const dialog = await screen.findByRole('alertdialog', { name: 'Resume this run?' });
+    // Nothing was spent yet, so the description ends with what a resume does.
+    expect(within(dialog).getByText(RESUME_DESCRIPTION)).toBeInTheDocument();
+    expect(startAgain).not.toHaveBeenCalled();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Resume' }));
+    expect(startAgain).toHaveBeenCalledTimes(1);
+  });
+
+  it('Resume: Keep run leaves the run untouched and quotes the previous cost', async () => {
+    const startAgain = vi.fn();
+    renderCallout({
+      detail: failed({ metrics: [spent] }),
+      actions: { startAgain: { onClick: startAgain } },
+    });
+    await userEvent.click(screen.getByRole('button', { name: 'Resume' }));
+    const dialog = await screen.findByRole('alertdialog', { name: 'Resume this run?' });
+    expect(
+      within(dialog).getByText(`${RESUME_DESCRIPTION} So far this intent has cost $0.42.`),
+    ).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Keep run' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(startAgain).not.toHaveBeenCalled();
+  });
+
+  it('an intent that was never picked up: "Resume" with the same confirmation', async () => {
+    const startAgain = vi.fn();
+    renderCallout({ detail: neverPickedUp, actions: { startAgain: { onClick: startAgain } } });
+    expect(status()).toHaveTextContent(
+      'Stalled before the run started — never picked up, no activity for',
+    );
+    expect(screen.queryByRole('button', { name: 'Restart workflow' })).toBeNull();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Resume' }));
+    const dialog = await screen.findByRole('alertdialog', { name: 'Resume this run?' });
+    expect(within(dialog).getByText(RESUME_DESCRIPTION)).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Resume' }));
+    expect(startAgain).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['a failed run', failed({ metrics: [spent] })],
+    ['an intent that was never picked up', neverPickedUp],
+  ])('%s: neither the line nor the confirmation names a stage or a workflow', async (_, detail) => {
+    renderCallout({ detail, actions: { startAgain: { onClick: vi.fn() } } });
+    expect(status()).not.toHaveTextContent(/stage|workflow/i);
+    await userEvent.click(screen.getByRole('button', { name: 'Resume' }));
+    expect(await screen.findByRole('alertdialog')).not.toHaveTextContent(/stage|workflow/i);
+  });
+
+  it('shows the busy and the disabled state of the action it is given', () => {
+    const { rerender } = renderCallout({
+      detail: failed(),
+      actions: { startAgain: { onClick: vi.fn(), pending: true } },
+    });
+    expect(screen.getByRole('button', { name: 'Resume' })).toHaveAttribute('aria-busy', 'true');
+    rerender(
+      <MemoryRouter>
+        <IntentOutcomeCallout
+          now={NOW}
+          detail={failed()}
+          actions={{ startAgain: { onClick: vi.fn(), disabled: true } }}
+        />
+      </MemoryRouter>,
+    );
+    expect(screen.getByRole('button', { name: 'Resume' })).toBeDisabled();
+  });
+
+  it('offers nothing without the action: the caller decides when a run can be resumed', () => {
+    renderCallout({ detail: failed() });
+    expect(status()).toHaveTextContent(/^Failed — /);
+    expect(actionCount()).toBe(0);
+  });
+
+  it('keeps the words of a workflow for the same states of a platform intent', async () => {
+    renderCallout({
+      detail: makeDetail({
+        intent: makeIntent({ status: 'FAILED', currentStage: null, updatedAt: daysAgo(2) }),
+      }),
+      actions: { startAgain: { onClick: vi.fn() } },
+    });
+    expect(screen.queryByRole('button', { name: 'Resume' })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Restart workflow' }));
+    const dialog = await screen.findByRole('alertdialog', {
+      name: 'Restart this workflow from the beginning?',
+    });
+    expect(
+      within(dialog).getByText(
+        'A new run starts and agents begin working — and spending — again. The failed run stays in history.',
+      ),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Restart workflow' })).toBeInTheDocument();
+  });
+});
+
 describe('IntentOutcomeCallout — a reader who cannot answer', () => {
   it('says what is open and offers View instead of Answer', () => {
     renderCallout({
