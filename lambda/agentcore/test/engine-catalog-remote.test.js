@@ -24,6 +24,7 @@ import {
   loadLibrary,
   loadRuntimeManifest,
   loadScriptClosure,
+  __test as blockLoaderTest,
 } from '../block-loader.js';
 import { createComposePlanStart } from '../commands/compose-plan-start.js';
 import { __test as releaseResolverTest } from '../../shared/release-resolver.js';
@@ -129,6 +130,7 @@ const settle = (promise) =>
 const bothModes = async ({ s3Mock, ddbMock }, remoteHarness, call) => {
   const run = async (env) => {
     releaseResolverTest.releaseClosureCache.clear();
+    blockLoaderTest.clearBodyCache();
     remoteHarness.clearRuntimeCalls();
     s3Mock.resetHistory();
     ddbMock.resetHistory();
@@ -341,6 +343,20 @@ describe('remote catalog — release-pinned catalog', () => {
     fixtures.ddbMock.restore();
     delete process.env.ARTIFACTS_BUCKET;
     delete process.env.BLOCKS_TABLE;
+  });
+
+  it('invokes engine data once for a body read by repeated stage starts', async () => {
+    const token = await grantFor(EXECUTION);
+    const readStageBody = () => loadBlockBody(stageBlock(), { methodologyRelease: pinA });
+
+    await withEnv(REMOTE_ENV, () =>
+      runWithGatewayGrant(token, async () => {
+        await readStageBody();
+        await readStageBody();
+      }),
+    );
+
+    expect(remote.ops.filter((op) => op === 'catalog.loadBlockBody')).toHaveLength(1);
   });
 
   it('resolves the same release library and reads no SYSTEM row in either mode', async () => {

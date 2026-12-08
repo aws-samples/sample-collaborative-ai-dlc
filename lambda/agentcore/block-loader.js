@@ -8,6 +8,8 @@
 // use are tripwires, so a read that bypasses the catalog operations fails instead
 // of using the runtime role. Commands import these functions directly, so the
 // selection happens here at call time rather than only in http-server's wiring.
+// A block body this process already read is answered from memory (see
+// withBodyCache).
 
 import { ddb, s3 } from './clients.js';
 import {
@@ -32,6 +34,61 @@ const directCatalog = (env) =>
     blocksTable: env.BLOCKS_TABLE,
   });
 
+// Block bodies live at content-addressed keys (shared/blocks.js bodyS3Key) and
+// never change, yet every stage start reads each knowledge body again: one
+// engine-data invocation apiece in remote mode. The runtime session belongs to
+// one intent, so the process keeps the bodies it already read. The key carries
+// the tenant, the ref digest and the release, so a read verified against a
+// release never reuses bytes read without that verification. Failed reads are
+// not kept.
+const CONTENT_ADDRESSED_BODY_KEY = /^blocks\/bodies\/sha256\/[0-9a-f]{64}$/;
+const BODY_CACHE_MAX_CHARS = 16 * 1024 * 1024;
+const bodyCache = new Map();
+let bodyCacheChars = 0;
+
+const isCacheableBody = (block) => CONTENT_ADDRESSED_BODY_KEY.test(block?.bodyRef?.s3Key ?? '');
+
+const bodyCacheKey = (block, methodologyRelease) =>
+  JSON.stringify([
+    Boolean(methodologyRelease),
+    block.tenantId ?? null,
+    block.bodyRef.s3Key,
+    block.bodyRef.sha256 ?? null,
+    methodologyRelease?.releaseId ?? null,
+    methodologyRelease?.sourceSha ?? null,
+    methodologyRelease?.importerRevision ?? null,
+    methodologyRelease?.closureDigest ?? null,
+  ]);
+
+const rememberBody = (key, body) => {
+  if (typeof body !== 'string' || body.length > BODY_CACHE_MAX_CHARS || bodyCache.has(key)) return;
+  bodyCache.set(key, body);
+  bodyCacheChars += body.length;
+  for (const [oldestKey, oldestBody] of bodyCache) {
+    if (bodyCacheChars <= BODY_CACHE_MAX_CHARS) break;
+    bodyCache.delete(oldestKey);
+    bodyCacheChars -= oldestBody.length;
+  }
+};
+
+const clearBodyCache = () => {
+  bodyCache.clear();
+  bodyCacheChars = 0;
+};
+
+const withBodyCache = (catalog) => ({
+  ...catalog,
+  loadBlockBody: async (block, options = {}) => {
+    if (!isCacheableBody(block)) return catalog.loadBlockBody(block, options);
+    const key = bodyCacheKey(block, options.methodologyRelease);
+    const cached = bodyCache.get(key);
+    if (cached !== undefined) return cached;
+    const body = await catalog.loadBlockBody(block, options);
+    rememberBody(key, body);
+    return body;
+  },
+});
+
 // Same choice as http-server's processStoreFor: engine data without the MCP
 // Gateway fails closed rather than reading with the runtime role.
 export const catalogAccessFor = ({
@@ -40,9 +97,9 @@ export const catalogAccessFor = ({
   createRemote = createRemoteCatalog,
   misconfigured = misconfiguredCatalog,
 } = {}) => {
-  if (!env.ENGINE_DATA_FUNCTION) return createLocal(env);
+  if (!env.ENGINE_DATA_FUNCTION) return withBodyCache(createLocal(env));
   if (!env.AIDLC_MCP_GATEWAY_URL) return misconfigured('Engine data requires the MCP Gateway');
-  return createRemote({ grant: currentGatewayGrant });
+  return withBodyCache(createRemote({ grant: currentGatewayGrant }));
 };
 
 const catalog = () => catalogAccessFor({ env: process.env });
@@ -67,4 +124,5 @@ export const __test = {
   loadPlacedStages: (...args) => directCatalog(process.env).__test.loadPlacedStages(...args),
   loadPinnedBlocks: (...args) => directCatalog(process.env).__test.loadPinnedBlocks(...args),
   assertSystemSourceRef,
+  clearBodyCache,
 };

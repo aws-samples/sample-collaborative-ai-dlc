@@ -12,6 +12,7 @@ import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3
 import { DynamoDBDocumentClient, GetCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
 import { filesFromCompatibilityFixture } from '../../../shared/aidlc-compatibility.js';
 import { buildReleaseBundle, publishReleaseBundle } from '../../../shared/aidlc-release.js';
+import { __test as blockLoaderTest } from '../../block-loader.js';
 import {
   __test as releaseResolverTest,
   methodologyReleasePinFromManifest,
@@ -112,6 +113,7 @@ export const installReleaseFixtures = async () => {
   });
 
   releaseResolverTest.releaseClosureCache.clear();
+  blockLoaderTest.clearBodyCache();
   process.env.ARTIFACTS_BUCKET = BUCKET;
   process.env.BLOCKS_TABLE = TABLE;
   for (const bundle of [bundleA, bundleB]) {
