@@ -153,7 +153,9 @@ describe('Spaces — states', () => {
   it('offers Browse spaces from the empty state', () => {
     renderSpaces();
     expect(
-      screen.getByRole('link', { name: 'Or browse spaces you can ask to join' }),
+      screen.getByRole('link', {
+        name: 'Or browse spaces you can ask to join',
+      }),
     ).toHaveAttribute('href', '/browse-spaces');
   });
 
@@ -413,5 +415,20 @@ describe('Spaces table', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Delete space' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Space still in use');
     expect(dialog).toBeVisible();
+  });
+
+  it('shows card-shaped placeholders while loading in the default card view', () => {
+    fixtures.loading = true;
+    renderSpaces();
+    expect(screen.getByTestId('spaces-skeleton-grid')).toBeInTheDocument();
+    expect(screen.queryByTestId('spaces-skeleton-list')).not.toBeInTheDocument();
+  });
+
+  it('keeps list placeholders while loading when the table view is remembered', () => {
+    rememberListView();
+    fixtures.loading = true;
+    renderSpaces();
+    expect(screen.getByTestId('spaces-skeleton-list')).toBeInTheDocument();
+    expect(screen.queryByTestId('spaces-skeleton-grid')).not.toBeInTheDocument();
   });
 });
