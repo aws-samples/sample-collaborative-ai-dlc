@@ -280,8 +280,21 @@ jobs:
             package-lock.json
             frontend/package-lock.json
 
+      # Docker Hub limits pulls per address, and CodeBuild shares its addresses
+      # between users. On the CodeBuild runner, the QEMU image comes through
+      # the Docker Hub cache in ECR of the runner's account
+      # (docs/development/ci-runners.md). The step uses the role of the
+      # runner, so it stays before the step that assumes the deployment role.
+      - name: Use the Docker Hub cache of the CodeBuild runner
+        if: runner.environment == 'self-hosted'
+        run: |
+          registry="$(aws sts get-caller-identity --query Account --output text).dkr.ecr.us-east-1.amazonaws.com"
+          aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin "$registry"
+          echo "BINFMT_IMAGE=$registry/docker-hub/tonistiigi/binfmt:latest" >> "$GITHUB_ENV"
+
       - uses: docker/setup-qemu-action@96fe6ef7f33517b61c61be40b68a1882f3264fb8 # v4.2.0
         with:
+          image: ${{ env.BINFMT_IMAGE || 'docker.io/tonistiigi/binfmt:latest' }}
           platforms: arm64
 
       - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2

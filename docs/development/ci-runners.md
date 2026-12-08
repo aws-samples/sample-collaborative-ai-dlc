@@ -76,21 +76,53 @@ The service role allows:
   access of that credential as small as CodeBuild allows;
 - reading and writing S3 buckets named `codepipeline-us-east-1-*`. This comes
   from the console default. The account has no such bucket, and no workflow
-  needs the statement.
+  needs the statement;
+- pulling images through the [Docker Hub cache](#docker-hub-cache).
 
-Add nothing to this role for a workflow. The deployment jobs get their AWS
-access through OIDC and the deployment role of their GitHub environment, as
-[Demo deployments](demo-deployment.md) describes.
+Add no other access to this role for a workflow. The deployment jobs get
+their AWS access through OIDC and the deployment role of their GitHub
+environment, as [Demo deployments](demo-deployment.md) describes.
+
+## Docker Hub cache
+
+Docker Hub limits image pulls per address, and a build shares its address
+with other users of CodeBuild. A refused pull (HTTP 429) fails the job. On the
+CodeBuild runner, jobs therefore pull Docker Hub images through a pull through
+cache of Amazon ECR, in the account and Region of the project:
+
+| Part                  | Value                                                                                                                                      |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| Cache rule            | Repository prefix `docker-hub`, upstream `registry-1.docker.io`                                                                            |
+| Docker Hub credential | Secrets Manager secret `ecr-pullthroughcache/docker-hub` with the keys `username` and `accessToken`. ECR reads it; the service role cannot |
+| Access of the runner  | `ecr:GetAuthorizationToken`, and on `repository/docker-hub/*` the pull actions, `ecr:BatchImportUpstreamImage` and `ecr:CreateRepository`  |
+
+ECR fetches an image from Docker Hub on its first pull, with the credential of
+the rule, and keeps it in a repository `docker-hub/<image>`. For a later pull
+it asks Docker Hub for a newer version only when it has not done so in the
+last 24 hours. The number of CI runs therefore does not count against the
+limit of Docker Hub.
+
+Two kinds of jobs use the cache. Each has the step **Use the Docker Hub cache
+of the CodeBuild runner**, which logs Docker in to the registry with the
+service role and runs only on the CodeBuild runner:
+
+- **Backend tests** (Unit Tests and the coverage jobs of PR Quality). The step
+  sets `TESTCONTAINERS_HUB_IMAGE_NAME_PREFIX`. Testcontainers then takes
+  `tinkerpop/gremlin-server`, `amazon/dynamodb-local` and its own
+  `testcontainers/ryuk` from the cache. Another image or tag in
+  `test/gremlin-setup.js` or `test/dynamodb-setup.js` needs no change here.
+- **Deployment** (Deploy Demo). The step names `tonistiigi/binfmt` in the
+  cache as the QEMU image.
+
+GitHub-hosted runners pull from Docker Hub directly. A job on the CodeBuild
+runner that pulls another Docker Hub image needs the same step.
 
 ## Limits
 
 - **Shared addresses.** Services that limit requests per address count the
   requests of all CodeBuild users together. Requests to the GitHub API
-  therefore carry the workflow token (`tflint --init` in Terraform Validate).
-  Docker Hub limits image pulls without a login the same way. The backend
-  tests pull `tinkerpop/gremlin-server`, `amazon/dynamodb-local` and
-  `testcontainers/ryuk` from Docker Hub, and the deployment job pulls
-  `tonistiigi/binfmt`. A refused pull (HTTP 429) fails the job.
+  therefore carry the workflow token (`tflint --init` in Terraform Validate),
+  and Docker Hub images come through the [Docker Hub cache](#docker-hub-cache).
 - **Root.** Jobs run as root in a container. A test that relies on a file
   permission to make a step fail does not fail there.
 - **Two images.** The ARM override gives an Amazon Linux image, not Ubuntu. A
@@ -109,6 +141,45 @@ project** with the provider GitHub and this repository, and apply the settings
 of the table. CodeBuild creates the webhook in the repository. Then start a
 workflow by hand, for example `gh workflow run lint.yml`, and check that the
 runner name of the job is a CodeBuild build ID.
+
+To recreate the Docker Hub cache, store a Docker Hub user name and a read-only
+access token in the secret, create the rule, and give the service role its
+access:
+
+```bash
+aws secretsmanager create-secret --region us-east-1 \
+  --name ecr-pullthroughcache/docker-hub \
+  --secret-string '{"username":"<Docker Hub user>","accessToken":"<access token>"}'
+
+aws ecr create-pull-through-cache-rule --region us-east-1 \
+  --ecr-repository-prefix docker-hub \
+  --upstream-registry-url registry-1.docker.io \
+  --credential-arn <ARN of the secret>
+
+aws iam put-role-policy \
+  --role-name codebuild-collaborative-github-service-role \
+  --policy-name docker-hub-cache \
+  --policy-document '{
+    "Version": "2012-10-17",
+    "Statement": [
+      { "Effect": "Allow", "Action": "ecr:GetAuthorizationToken", "Resource": "*" },
+      {
+        "Effect": "Allow",
+        "Action": [
+          "ecr:BatchCheckLayerAvailability",
+          "ecr:BatchGetImage",
+          "ecr:GetDownloadUrlForLayer",
+          "ecr:BatchImportUpstreamImage",
+          "ecr:CreateRepository"
+        ],
+        "Resource": "arn:aws:ecr:us-east-1:<account ID>:repository/docker-hub/*"
+      }
+    ]
+  }'
+```
+
+The secret must use the default `aws/secretsmanager` key, and its name must
+start with `ecr-pullthroughcache/`.
 
 The name of the project is part of the label. To rename the project, change
 the label in the same pull request everywhere it occurs:
