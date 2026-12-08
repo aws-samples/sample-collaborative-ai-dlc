@@ -12,9 +12,9 @@ permissions:
 
 jobs:
   area:
-    # The CodeBuild runner; a fork or Dependabot gets a GitHub-hosted runner
-    # (docs/development/ci-runners.md).
-    runs-on: ${{ github.repository == 'aws-samples/sample-collaborative-ai-dlc' && (!github.event.pull_request || (github.event.pull_request.head.repo.id == github.event.repository.id && github.actor != 'dependabot[bot]')) && format('codebuild-collaborative-github-{0}-{1}', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
+    # Any account can open an issue, and CodeBuild starts a runner only for
+    # accounts with write access (docs/development/ci-runners.md).
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7

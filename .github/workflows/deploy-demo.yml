@@ -69,9 +69,9 @@ jobs:
   # Environment variables are available only after a job starts. Capture the
   # backend before the deployment job's concurrency group is evaluated.
   resolve-backend:
-    # The CodeBuild runner; a fork or Dependabot gets a GitHub-hosted runner
+    # The CodeBuild runner; a fork or a bot gets a GitHub-hosted runner
     # (docs/development/ci-runners.md).
-    runs-on: ${{ github.repository == 'aws-samples/sample-collaborative-ai-dlc' && (!github.event.pull_request || (github.event.pull_request.head.repo.id == github.event.repository.id && github.actor != 'dependabot[bot]')) && format('codebuild-collaborative-github-{0}-{1}', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
+    runs-on: ${{ github.repository == 'aws-samples/sample-collaborative-ai-dlc' && !endsWith(github.actor, '[bot]') && (!github.event.pull_request || (github.event.pull_request.head.repo.id == github.event.repository.id && github.event.pull_request.user.type != 'Bot')) && format('codebuild-collaborative-github-{0}-{1}', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions: {}
     environment:
@@ -114,7 +114,7 @@ jobs:
 
   deploy:
     needs: resolve-backend
-    runs-on: ${{ github.repository == 'aws-samples/sample-collaborative-ai-dlc' && (!github.event.pull_request || (github.event.pull_request.head.repo.id == github.event.repository.id && github.actor != 'dependabot[bot]')) && format('codebuild-collaborative-github-{0}-{1}', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
+    runs-on: ${{ github.repository == 'aws-samples/sample-collaborative-ai-dlc' && !endsWith(github.actor, '[bot]') && (!github.event.pull_request || (github.event.pull_request.head.repo.id == github.event.repository.id && github.event.pull_request.user.type != 'Bot')) && format('codebuild-collaborative-github-{0}-{1}', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
     timeout-minutes: 180
     concurrency:
       group: ${{ needs.resolve-backend.outputs.concurrency_group }}

@@ -22,7 +22,7 @@ jobs:
       (github.event.workflow_run.head_repository.id != github.event.repository.id ||
        github.event.workflow_run.actor.login == 'dependabot[bot]')
     # This job only handles runs of pull requests from forks and Dependabot,
-    # and those stay on GitHub-hosted runners (docs/development/ci-runners.md).
+    # which use GitHub-hosted runners (docs/development/ci-runners.md).
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
