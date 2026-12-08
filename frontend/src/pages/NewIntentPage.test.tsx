@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 const mocks = vi.hoisted(() => ({
   create: vi.fn(),
+  findBySource: vi.fn(),
   get: vi.fn(),
   getIssue: vi.fn(),
   getProjectCapabilities: vi.fn(),
@@ -13,7 +14,7 @@ const mocks = vi.hoisted(() => ({
   readOnly: false,
 }));
 vi.mock('@/services/intents', () => ({
-  intentsService: { create: mocks.create, get: mocks.get },
+  intentsService: { create: mocks.create, get: mocks.get, findBySource: mocks.findBySource },
 }));
 vi.mock('@/services/trackers', () => ({ trackersService: mocks }));
 // The page starts the space's capability read for the compose page it leads to.
@@ -69,6 +70,7 @@ beforeEach(() => {
   mocks.readOnly = false;
   mocks.preloadRoute.mockReset().mockResolvedValue(undefined);
   mocks.create.mockReset().mockResolvedValue({ id: 'i1' });
+  mocks.findBySource.mockReset().mockResolvedValue([]);
   mocks.get.mockReset();
   mocks.getIssue.mockReset().mockResolvedValue(issue);
   mocks.getProjectCapabilities.mockReset().mockResolvedValue({ available: [] });
@@ -101,6 +103,32 @@ describe('Intent wizard business step', () => {
     await userEvent.clear(descriptionInput);
     await userEvent.type(descriptionInput, 'Build X');
     expect(next).toBeEnabled();
+  });
+  it('keeps the brief and attachments on cancellation and creates a duplicate only after confirmation', async () => {
+    mocks.findBySource.mockResolvedValue([{ id: 'existing', title: 'Existing search intent' }]);
+    renderPage();
+    await userEvent.type(screen.getByLabelText('Title'), 'My brief');
+    await userEvent.type(screen.getByLabelText('Description'), 'Keep this description');
+    await userEvent.upload(
+      screen.getByTestId('attachment-picker'),
+      new File(['brief'], 'brief.md', { type: 'text/markdown' }),
+    );
+    await userEvent.click(await screen.findByRole('button', { name: /PROJ-1/ }));
+    await screen.findByRole('alertdialog');
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(mocks.getIssue).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole('button', { name: 'Keep current intent' }));
+    expect(screen.getByLabelText('Title')).toHaveValue('My brief');
+    expect(screen.getByLabelText('Description')).toHaveValue('Keep this description');
+    expect(screen.getByRole('listitem', { name: 'Attachment brief.md' })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: /PROJ-1/ }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Start anyway' }));
+    await screen.findByTestId('destination');
+    expect(mocks.create).toHaveBeenCalledOnce();
+    expect(mocks.create.mock.calls[0][1]).toMatchObject({
+      title: 'Add search',
+      source: { bindingId: 'jira', resourceId: 'PROJ-1' },
+    });
   });
   it('cancels an unsaved intent and returns to the space without creating a draft', async () => {
     renderPage();

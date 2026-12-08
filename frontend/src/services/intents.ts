@@ -1279,6 +1279,35 @@ const listWrite = <T>(projectId: string, request: Promise<T>): Promise<T> =>
   });
 
 export const intentsService = {
+  // Read every page: the legacy unpaged list stops at 100 intents.
+  findBySource: async (
+    projectId: string,
+    source: Pick<IntentSource, 'bindingId' | 'resourceType' | 'resourceId'>,
+    options: ApiGetOptions & { excludeIntentId?: string } = {},
+  ): Promise<Intent[]> => {
+    const matches = new Map<string, Intent>();
+    let nextToken: string | null = null;
+    do {
+      const query = new URLSearchParams({ paged: '1' });
+      if (nextToken) query.set('nextToken', nextToken);
+      const page: { items: Intent[]; nextToken: string | null } = await api.get(
+        `/projects/${projectId}/intents?${query}`,
+        { signal: options.signal },
+      );
+      for (const intent of page.items) {
+        if (
+          intent.id !== options.excludeIntentId &&
+          intent.source?.bindingId === source.bindingId &&
+          intent.source.resourceType === source.resourceType &&
+          intent.source.resourceId === source.resourceId
+        ) {
+          matches.set(intent.id, intent);
+        }
+      }
+      nextToken = page.nextToken;
+    } while (nextToken);
+    return [...matches.values()];
+  },
   // `options.signal` lets the query cache cancel the read;
   // omitted, the request is exactly the plain GET.
   list: (projectId: string, status?: IntentStatus, options?: ApiGetOptions) =>

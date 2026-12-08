@@ -4,6 +4,16 @@ import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
+import {
   AlertCircle,
   CheckCircle2,
   ChevronRight,
@@ -21,6 +31,7 @@ import {
   type TrackerIssueType,
 } from '@/services/trackers';
 import { ApiError } from '@/services/api';
+import { intentsService, type Intent } from '@/services/intents';
 import type { Project, TrackerBinding } from '@/services/projects';
 import { getTrackerProvider } from '@/lib/trackerProviders';
 import { cn } from '@/lib/utils';
@@ -32,6 +43,7 @@ interface Props {
   // bindings (PROJ-1 vs OTHER-1).
   selected: { bindingId: string; resourceId: string } | null;
   disabled?: boolean;
+  currentIntentId?: string;
   onSelect: (issue: TrackerIssue, binding: TrackerBinding) => void;
 }
 
@@ -82,7 +94,13 @@ const formatError = (err: unknown): string => {
 // Embeddable tracker-issue picker for seeding a v2 intent. Mirrors
 // TrackerIssueListPanel's binding-tabs + search + infinite-scroll pattern but
 // returns the chosen issue via onSelect instead of starting a sprint.
-export function IntentSourcePicker({ project, selected, disabled = false, onSelect }: Props) {
+export function IntentSourcePicker({
+  project,
+  selected,
+  disabled = false,
+  currentIntentId,
+  onSelect,
+}: Props) {
   const trackers = project.trackers;
   const [bindingId, setBindingId] = useState(trackers[0]?.id ?? '');
   const binding = useMemo(
@@ -127,6 +145,57 @@ export function IntentSourcePicker({ project, selected, disabled = false, onSele
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [selectionError, setSelectionError] = useState<string | null>(null);
+  const [pending, setPending] = useState<{
+    issue: TrackerIssue;
+    binding: TrackerBinding;
+    intents: Intent[];
+  } | null>(null);
+  const selectionRequest = useRef<AbortController | null>(null);
+  const selectionTrigger = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    setChecking(false);
+    setSelectionError(null);
+    setPending(null);
+    return () => {
+      selectionRequest.current?.abort();
+      selectionRequest.current = null;
+    };
+  }, [project.id, binding?.id, currentIntentId, disabled]);
+
+  const selectIssue = async (
+    issue: TrackerIssue,
+    selectedBinding: TrackerBinding,
+    trigger: HTMLButtonElement,
+  ) => {
+    if (disabled || selectionRequest.current || pending) return;
+    selectionTrigger.current = trigger;
+    const request = new AbortController();
+    selectionRequest.current = request;
+    setChecking(true);
+    setSelectionError(null);
+    try {
+      const intents = await intentsService.findBySource(
+        project.id,
+        { ...issue, bindingId: selectedBinding.id },
+        { excludeIntentId: currentIntentId, signal: request.signal },
+      );
+      if (request.signal.aborted) return;
+      if (intents.length) setPending({ issue, binding: selectedBinding, intents });
+      else onSelect(issue, selectedBinding);
+    } catch {
+      if (!request.signal.aborted) {
+        setSelectionError('Could not check for existing intents. Select the issue again to retry.');
+      }
+    } finally {
+      if (selectionRequest.current === request) {
+        selectionRequest.current = null;
+        setChecking(false);
+      }
+    }
+  };
 
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   // The current request and the binding it is for. A response from any other
@@ -275,6 +344,63 @@ export function IntentSourcePicker({ project, selected, disabled = false, onSele
 
   return (
     <div className="flex min-h-0 flex-1 flex-col space-y-2">
+      <AlertDialog open={pending !== null} onOpenChange={(open) => !open && setPending(null)}>
+        <AlertDialogContent
+          onCloseAutoFocus={(event) => {
+            // The dialog opens after a lookup, without an AlertDialogTrigger.
+            if (selectionTrigger.current?.isConnected && !selectionTrigger.current.disabled) {
+              event.preventDefault();
+              selectionTrigger.current.focus();
+            }
+          }}
+        >
+          <AlertDialogHeader>
+            <AlertDialogTitle>Start another intent for this issue?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This issue already has {pending?.intents.length === 1 ? 'an intent' : 'intents'} in
+              this space. You can open the existing work in a new tab, or start another intent
+              anyway.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <ul className="max-h-60 space-y-2 overflow-y-auto text-sm">
+            {pending?.intents.map((intent) => (
+              <li key={intent.id}>
+                <a
+                  className="text-primary underline"
+                  href={`/space/${encodeURIComponent(project.id)}/intent/${encodeURIComponent(intent.id)}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  {intent.title || 'Open existing intent'}
+                  <span className="sr-only"> (opens in a new tab)</span>
+                </a>
+              </li>
+            ))}
+          </ul>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Keep current intent</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={disabled}
+              onClick={() => {
+                if (pending && !disabled) onSelect(pending.issue, pending.binding);
+              }}
+            >
+              Start anyway
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+      {checking && (
+        <p role="status" className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+          Checking for existing intents…
+        </p>
+      )}
+      {selectionError && (
+        <p role="alert" className="text-xs text-destructive">
+          {selectionError}
+        </p>
+      )}
       {/* Binding tabs — only when the project has more than one tracker. */}
       {trackers.length > 1 && (
         <div className="flex items-center gap-1 border-b">
@@ -463,8 +589,8 @@ export function IntentSourcePicker({ project, selected, disabled = false, onSele
                 >
                   <button
                     type="button"
-                    disabled={disabled}
-                    onClick={() => onSelect(issue, binding)}
+                    disabled={disabled || checking}
+                    onClick={(event) => selectIssue(issue, binding, event.currentTarget)}
                     aria-pressed={isSelected}
                     className="flex-1 min-w-0 text-left p-2.5 rounded-md enabled:hover:bg-accent/40 disabled:cursor-not-allowed disabled:opacity-50"
                   >

@@ -11,7 +11,60 @@ vi.mock('./api', () => ({
   },
 }));
 
-import { intentsService } from './intents';
+import { intentsService, type Intent } from './intents';
+
+describe('finding intents for a tracker issue', () => {
+  const source = { bindingId: 'jira', resourceType: 'issue', resourceId: 'PROJ-1' };
+  const intent = (id: string, overrides = {}) =>
+    ({ id, source, status: 'RUNNING', ...overrides }) as Intent;
+
+  it('reads all pages, scopes by binding/type/id, excludes the current draft and deduplicates', async () => {
+    get.mockReset();
+    get
+      .mockResolvedValueOnce({
+        items: [
+          intent('current', { status: 'DRAFT' }),
+          intent('other-binding', { source: { ...source, bindingId: 'other' } }),
+          intent('other-type', { source: { ...source, resourceType: 'pull-request' } }),
+          intent('other-issue', { source: { ...source, resourceId: 'PROJ-2' } }),
+          intent('manual', { source: null }),
+          intent('running'),
+        ],
+        nextToken: 'page/2=',
+      })
+      .mockResolvedValueOnce({ items: [], nextToken: 'page3' })
+      .mockResolvedValueOnce({
+        items: [
+          intent('running'),
+          intent('draft', { status: 'DRAFT' }),
+          intent('completed', { status: 'SUCCEEDED' }),
+          intent('cancelled', { status: 'CANCELLED' }),
+        ],
+        nextToken: null,
+      });
+    const signal = new AbortController().signal;
+
+    const matches = await intentsService.findBySource('p1', source, {
+      excludeIntentId: 'current',
+      signal,
+    });
+
+    expect(matches.map(({ id }) => id)).toEqual(['running', 'draft', 'completed', 'cancelled']);
+    expect(get.mock.calls).toEqual([
+      ['/projects/p1/intents?paged=1', { signal }],
+      ['/projects/p1/intents?paged=1&nextToken=page%2F2%3D', { signal }],
+      ['/projects/p1/intents?paged=1&nextToken=page3', { signal }],
+    ]);
+  });
+
+  it('does not treat a failed later page as a completed check', async () => {
+    get
+      .mockReset()
+      .mockResolvedValueOnce({ items: [intent('running')], nextToken: 'page2' })
+      .mockRejectedValueOnce(new Error('Request failed'));
+    await expect(intentsService.findBySource('p1', source)).rejects.toThrow('Request failed');
+  });
+});
 
 describe('intentsService request paths', () => {
   beforeEach(() => {
