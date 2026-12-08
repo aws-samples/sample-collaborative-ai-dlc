@@ -8,7 +8,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import type { ReactNode } from 'react';
+import type { ReactNode, RefObject } from 'react';
 import { useNavigate, useParams } from 'react-router';
 import { discussionsService } from '@/services/discussions';
 import type {
@@ -107,13 +107,17 @@ const rootKeyOf = (scope: DiscussionScope | null): string => {
 const textField = (value: unknown): string | undefined =>
   typeof value === 'string' && value ? value : undefined;
 
-interface PendingJump {
+/** A mention jump that found its thread and waits for the thread's route. */
+export interface PendingMentionJump {
   token: number;
   rootKey: string;
   discussion: Discussion;
   messageId: string;
   resolve: (outcome: MentionJumpOutcome) => void;
 }
+
+/** What opened a thread: an entry point of the page, or a mention jump. */
+export type DiscussionOpenCause = 'open' | 'jump';
 
 // Trailing-debounce window for fanout-triggered list refreshes (see below).
 const RELOAD_DEBOUNCE_MS = 600;
@@ -122,12 +126,19 @@ export function DiscussionProvider({
   children,
   onDiscussionOpen,
   onOpenChange,
+  pendingJump,
 }: {
   children: ReactNode;
   /** Called whenever a thread opens — the shell uses it to show the activity panel. */
-  onDiscussionOpen?: () => void;
+  onDiscussionOpen?: (cause: DiscussionOpenCause) => void;
   /** Keeps discussion-only layouts hidden when the thread closes or its scope changes. */
   onOpenChange?: (open: boolean) => void;
+  /**
+   * Where a mention jump waits for its route. The shell passes its own:
+   * entering a space remounts this provider, and a jump kept in here would end
+   * on the intent page without its thread.
+   */
+  pendingJump?: RefObject<PendingMentionJump | null>;
 }) {
   const {
     sprintId = '',
@@ -189,10 +200,11 @@ export function DiscussionProvider({
     }
   }, [loadList]);
 
+  // The open thread is not reset here: leaving its route closes it while
+  // rendering (see below), and a reset on mount would close the thread a
+  // mention jump opens in a provider that has just mounted.
   useEffect(() => {
     activeScope.current = scope;
-    setOpen(false);
-    setDiscussion(null);
     setDiscussions([]);
     reloadDiscussions();
     return () => {
@@ -285,7 +297,7 @@ export function DiscussionProvider({
       setDiscussion(null);
       setHighlightMessageId(null);
       setPendingTitle(title);
-      onDiscussionOpen?.();
+      onDiscussionOpen?.('open');
       try {
         const thread = await load();
         if (request === latestOpen.current) setDiscussion(thread);
@@ -382,7 +394,8 @@ export function DiscussionProvider({
   const scopeRef = useRef(scope);
   scopeRef.current = scope;
   const jumpTokenRef = useRef(0);
-  const pendingJumpRef = useRef<PendingJump | null>(null);
+  const ownPendingJump = useRef<PendingMentionJump | null>(null);
+  const pendingJumpRef = pendingJump ?? ownPendingJump;
   const [jumpTick, setJumpTick] = useState(0);
   const [jumpSeq, setJumpSeq] = useState(0);
 
@@ -419,14 +432,15 @@ export function DiscussionProvider({
       if (!found) return 'failed';
       if (token !== jumpTokenRef.current) return 'superseded';
 
+      let route: string | null = null;
       if (rootKeyRef.current !== targetKey) {
         if (target.kind !== 'intent' || !located) return 'failed';
-        navigate(
-          `/space/${encodeURIComponent(target.projectId)}/intent/${encodeURIComponent(target.intentId)}`,
-        );
+        route = `/space/${encodeURIComponent(target.projectId)}/intent/${encodeURIComponent(target.intentId)}`;
       }
       const discussionToOpen = found;
       return new Promise<MentionJumpOutcome>((resolve) => {
+        // Recorded before the route changes: the provider that completes the
+        // jump may be a new one.
         pendingJumpRef.current = {
           token,
           rootKey: targetKey,
@@ -434,10 +448,11 @@ export function DiscussionProvider({
           messageId: toast.messageId,
           resolve,
         };
+        if (route) navigate(route);
         setJumpTick((tick) => tick + 1);
       });
     },
-    [navigate],
+    [navigate, pendingJumpRef],
   );
 
   // Completes a jump once the route belongs to the thread's sprint or intent,
@@ -463,9 +478,9 @@ export function DiscussionProvider({
     // The thread may already be open behind another activity-panel tab, where
     // none of the state above changes: this is what brings it forward.
     setJumpSeq((seq) => seq + 1);
-    onDiscussionOpen?.();
+    onDiscussionOpen?.('jump');
     pending.resolve('opened');
-  }, [rootKey, discussion, jumpTick, onDiscussionOpen]);
+  }, [rootKey, discussion, jumpTick, onDiscussionOpen, pendingJumpRef]);
 
   const value = useMemo(
     () => ({
