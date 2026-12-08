@@ -14,6 +14,14 @@
 //                  failed           the intent failed, with the reason
 //                  needs-attention  a gate that says what was found
 //
+// RESUME — an intent that failed is started again by a member, in a new durable
+// execution of this loop. Its workspace is there, so prepare finds it and a
+// turn follows: a `resume`, which carries on from the records of the
+// methodology, once a turn of the intent has ended with work in those records,
+// and the first turn again until then, because the request of the member has
+// then not reached a workflow yet. The row says which: the loop marks it when a
+// turn reports that the work has begun.
+//
 // This module knows no methodology: no file, state, command or message format
 // of one. It works with what a turn reports (D83).
 //
@@ -28,7 +36,10 @@
 //
 // OWNERSHIP: every write of the loop is conditional on the run id it claimed.
 // Cancel may arrive while a turn runs; it removes the run id, so nothing the
-// loop does afterwards lands, and the loop ends without a further write.
+// loop does afterwards lands, and the loop ends without a further write. A
+// loop claims only the launch it was invoked for: Start names a new durable
+// execution on the row with every launch, so the loop of an earlier launch
+// that wakes up late writes nothing.
 
 import { randomUUID } from 'node:crypto';
 import { JitterStrategy, createRetryStrategy } from '@aws/durable-execution-sdk-js';
@@ -206,6 +217,10 @@ const note = (type) => ({ action: 'agent.note', noteType: type });
 // What the loop answers when the run is no longer its own.
 const retired = (run) => ({ ok: false, reason: 'retired', intentId: run.intentId });
 
+// The condition that the row still names the launch of this loop. A loop
+// that Start invoked before it named the launch has none, and claims as it did.
+const ofLaunch = (run) => (run.launch ? { ifDurableExecutionName: run.launch } : {});
+
 const fail = async (run, reason, detail = null) => {
   const message = detail ? `${reason}: ${detail}` : reason;
   const written = await run.ctx.step('native-fail', () =>
@@ -220,7 +235,9 @@ const fail = async (run, reason, detail = null) => {
         failure: { code: reason, message: detail ?? reason },
         pendingHumanTaskId: null,
         // Without a claim the row is as Start left it, or it is not ours.
-        ...(run.runId ? { ifOrchestratorRunId: run.runId } : { fromStatus: 'CREATED' }),
+        ...(run.runId
+          ? { ifOrchestratorRunId: run.runId }
+          : { fromStatus: 'CREATED', ...ofLaunch(run) }),
       }),
     ),
   );
@@ -235,10 +252,15 @@ const fail = async (run, reason, detail = null) => {
   return { ok: false, reason, detail };
 };
 
-// Mark the execution as alive: a write of nothing, conditional on the run.
-const stillOwned = (run) =>
+// Mark the execution as alive: a write of nothing but what `marks` holds,
+// conditional on the run.
+const stillOwned = (run, marks = {}) =>
   owned(() =>
-    run.store.updateExecution({ executionId: run.executionId, ifOrchestratorRunId: run.runId }),
+    run.store.updateExecution({
+      executionId: run.executionId,
+      ifOrchestratorRunId: run.runId,
+      ...marks,
+    }),
   );
 
 // Wait for the callback of a job, and mark the execution as alive while it
@@ -477,10 +499,11 @@ const askForAttention = (run, why, text) =>
     eventSummary: `The run needs a member: ${why}`,
   });
 
-// Claim the run before any other write. Start invokes the loop once for a
-// draft it set to CREATED, so there is one loop per intent; the condition
-// keeps a second invocation from taking a run that has moved on. Returns the
-// run id, or null.
+// Claim the run before any other write. Start invokes the loop once for each
+// launch, and the row names the durable execution of its last launch, so there
+// is one loop per intent: the conditions keep an invocation from taking a run
+// that has moved on, and from taking a launch that is not its own. A claim
+// that runs twice claims again. Returns the run id, or null.
 const claimRun = (run) =>
   run.ctx.step('native-claim', async () => {
     const token = `run-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
@@ -495,6 +518,7 @@ const claimRun = (run) =>
         orchestratorStartedAt: startedAt,
         orchestratorExpiresAt: expiresAt,
         fromStatus: 'CREATED',
+        ...ofLaunch(run),
       });
       return updated?.orchestratorRunId ?? token;
     } catch (error) {
@@ -502,6 +526,63 @@ const claimRun = (run) =>
       throw error;
     }
   });
+
+// ── RESUME ───────────────────────────────────────────────────────────────────
+// What a loop does first when an earlier run of the intent has ended. These
+// operations exist only in the execution of a resume, so the first start of an
+// intent replays as it did.
+
+// Who resumed the run, on the timeline: the member Start recorded.
+const announceResume = (run) =>
+  emit(
+    run,
+    'native-resumed-event',
+    'v2.native.resumed',
+    run.meta.starterName ? `Run resumed by ${run.meta.starterName}` : 'Run resumed',
+    note('v2.native.resumed'),
+  );
+
+// A session of its own for the resumed run. The session of the run that ended
+// can still hold a job of it: one whose dispatch was not answered, or one of a
+// loop that died. Nothing waits for that job, and it holds the workspace. A
+// session also keeps the image it started with, so a fix that was deployed
+// since would not reach the run. The workspace and the conversation are on the
+// storage and outlive the session. Then the clock of the grants, as the stage
+// engine waits for it after a relaunch: the run that ended may have had its
+// grants retired up to this second, and a grant of this run must not be born
+// retired. A read that fails only risks a refused grant.
+const freshSession = async (run) => {
+  const stopped = await run.ctx.step('native-resume-stop', async () => {
+    // Only the run that owns the intent stops its session: a loop that a
+    // cancel or a later launch has retired would stop the session of that one.
+    if (!(await stillOwned(run))) return { retired: true };
+    try {
+      await run.stopSession(run.sessionId);
+    } catch (error) {
+      // A session that cannot be stopped does not keep the intent failed: a
+      // job that is left in it refuses the one of this run, which says so.
+      logger.error('the session of a resumed native intent could not be stopped', {
+        error: error?.name ?? 'Error',
+      });
+    }
+    return { retired: false };
+  });
+  if (stopped.retired) return RETIRED;
+  if (!run.grantRetirement || typeof run.deps.awaitGrantIssuance !== 'function') return null;
+  await run.ctx.step('native-resume-grants', async () => {
+    try {
+      const { waitedMs } = await run.deps.awaitGrantIssuance(run.executionId);
+      return { waitedMs };
+    } catch (error) {
+      logger.warn('gateway execution retirement could not be read', {
+        code: 'GATEWAY_GRANT_RETIREMENT_UNAVAILABLE',
+        error: error?.name ?? 'Error',
+      });
+      return { waitedMs: 0 };
+    }
+  });
+  return null;
+};
 
 // ── 1. PREPARE ───────────────────────────────────────────────────────────────
 // Returns null when the workspace is prepared and the intent is running, and
@@ -516,6 +597,7 @@ const prepare = async (run) => {
     `Preparing the workspace (${plural(repositories, 'repository', 'repositories')})…`,
     { action: 'agent.workspace', state: 'INITIALIZING' },
   );
+  if (run.resumed && (await freshSession(run)) === RETIRED) return retired(run);
   const prepared = await runJob(run, {
     key: 'prepare',
     failure: 'native_prepare',
@@ -570,17 +652,23 @@ const prepare = async (run) => {
 
 // Before every turn: the run is still this loop's, and native execution is
 // still switched on. Returns true when the turn may start, false when it has
-// to wait until the next round, and RETIRED.
-const mayStartTurn = async (run) => {
+// to wait until the next round, and RETIRED. The write that asks for the run
+// also marks on the row that the work of the intent has begun, once a turn
+// has reported it: a resume reads the mark. A run that ends between that turn
+// and this write leaves no mark, and its resume runs the first turn again,
+// which carries on work it finds.
+const mayStartTurn = async (run, state) => {
   const check = run.checks;
   run.checks += 1;
+  const mark = state.begun && !state.marked;
   const begin = await run.ctx.step(`native-begin-${check}`, async () => {
-    if (!(await stillOwned(run))) return { retired: true };
+    if (!(await stillOwned(run, mark ? { nativeBegun: true } : {}))) return { retired: true };
     const enabled = (await run.deps.readNativeExecution?.()) === 'enabled';
     if (enabled) await live(run, { action: 'agent.execution', status: 'RUNNING' });
     return { enabled };
   });
   if (begin.retired) return RETIRED;
+  if (mark) state.marked = true;
   if (begin.enabled) return true;
   // Switched off, no new turn starts. The one that is due waits behind a
   // gate, and nothing of the intent is lost: whatever the answer says, the
@@ -616,7 +704,8 @@ const finish = async (run, turns) => {
     run,
     'native-finish-event',
     'v2.execution.succeeded',
-    `Completed after ${plural(turns, 'run', 'runs')} of the agent`,
+    // The loop of a resume counts its own turns.
+    `Completed after ${plural(turns, 'run', 'runs')} of the agent${run.resumed ? ' since it was resumed' : ''}`,
     { action: 'agent.execution', status: 'SUCCEEDED' },
   );
   return { ok: true, intentId: run.intentId, turns };
@@ -649,8 +738,11 @@ const stopOf = (result) => {
 
 // What follows a turn that ended without a failure and without completion:
 // the next turn, or RETIRED. `state.continues` counts the turns in a row that
-// no member started.
+// no member started, and `state.begun` says that a turn has reported work.
 const nextTurn = async (run, result, state) => {
+  // The turn says that the work of the intent has begun: the write before the
+  // next turn marks it on the row.
+  if (result.begun === true) state.begun = true;
   if (result.result === RESULT_WAITING) {
     // The questions the turn reported, each with its choices, below what it
     // said; or its message alone, with a reply in free text.
@@ -686,10 +778,16 @@ const nextTurn = async (run, result, state) => {
 // ── 2. TURNS ─────────────────────────────────────────────────────────────────
 const runTurns = async (run) => {
   const { executionId, intentId, projectId } = run;
-  const state = { continues: 0 };
-  let next = { kind: 'start' };
+  // `begun`: a turn of the intent has ended with work in the records of the
+  // methodology, in this run or, by the mark on the row, in an earlier one.
+  const begun = run.meta.nativeBegun === true;
+  const state = { continues: 0, begun, marked: begun };
+  // The first turn of a resume carries on once the work has begun. Until
+  // then no workflow may hold the request of the member, so the first turn is
+  // run again; where a failed turn did leave work, that turn carries it on.
+  let next = { kind: begun ? 'resume' : 'start' };
   for (let turn = 0; ;) {
-    const may = await mayStartTurn(run);
+    const may = await mayStartTurn(run, state);
     if (may === RETIRED) return retired(run);
     if (!may) continue;
 
@@ -722,6 +820,9 @@ export const runNativeExecution = async ({
   ctx,
   deps,
   meta,
+  // The durable execution Start named for this launch, or null for a loop
+  // that was invoked before Start said it.
+  launch = null,
   // index.js's invokeIntentRuntime: the one place that issues the Gateway
   // grant and the agent credential grant of a command.
   invokeRuntime,
@@ -729,9 +830,10 @@ export const runNativeExecution = async ({
   // { retireGatewayGrant, store, executionId }, or null where no grant is retired.
   grantRetirement,
 }) => {
-  // Start hands over a row it has just set to CREATED. Anything else is a
-  // stray invocation: nothing is written, so it cannot turn a draft into a
-  // failed intent or run beside the loop that owns a started one.
+  // Start hands over a row it has just set to CREATED: a draft that starts, or
+  // an intent that failed and is resumed. Anything else is a stray invocation:
+  // nothing is written, so it cannot turn a draft into a failed intent or run
+  // beside the loop that owns a started one.
   if (meta.status !== 'CREATED') {
     logger.error('refusing to run a native execution that was not started', {
       status: meta.status,
@@ -752,6 +854,10 @@ export const runNativeExecution = async ({
     intentId,
     sessionId: intentSessionIdFor(intentId),
     aliveSeconds: deps.nativeAliveSeconds ?? ALIVE_SECONDS,
+    launch,
+    // A run owned this execution before: Start resumes an intent that failed.
+    // The run that failed left its id on the row, and a first start finds none.
+    resumed: Boolean(meta.orchestratorRunId),
     // Set by the claim; every later write is conditional on it.
     runId: null,
     // Numbers for the names of gates and of the checks before a turn.
@@ -761,6 +867,7 @@ export const runNativeExecution = async ({
   try {
     run.runId = await claimRun(run);
     if (!run.runId) return retired(run);
+    if (run.resumed) await announceResume(run);
     return (await prepare(run)) ?? (await runTurns(run));
   } catch (error) {
     // Any unexpected throw: record it, so the intent shows as failed with the

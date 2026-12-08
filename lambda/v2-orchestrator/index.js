@@ -820,6 +820,8 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
       ctx,
       deps,
       meta,
+      // The launch this execution was invoked for, where Start named it.
+      launch: typeof event.durableExecutionName === 'string' ? event.durableExecutionName : null,
       invokeRuntime: invokeIntentRuntime,
       stopSession: stopIntentSession,
       grantRetirement,

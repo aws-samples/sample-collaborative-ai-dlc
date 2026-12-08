@@ -9,7 +9,9 @@ import { __durableHandler } from '../index.js';
 import { NATIVE_CONTINUE_LIMIT } from '../native.js';
 import { stopSession as stopRuntimeSession } from '../../shared/runtime-session.js';
 import {
+  FOUND,
   PREPARED,
+  RESUMER,
   carryOn,
   chooseContinue,
   createNativeStore,
@@ -23,13 +25,12 @@ import {
   waiting,
 } from './fixtures/native-world.js';
 
-const start = (world, ctx = directCtx(world)) => ({
+// One invocation of the handler, with the event Start sends for the launch the
+// row names. Another `event` is the one of another launch, or one that names
+// no launch.
+const start = (world, ctx = directCtx(world), event = world.event()) => ({
   ctx,
-  result: __durableHandler(
-    { action: 'start', intentId: world.executionId, executionId: world.executionId },
-    ctx,
-    world.deps,
-  ),
+  result: __durableHandler(event, ctx, world.deps),
 });
 
 const questionsOf = (gate) => JSON.parse(gate.questions);
@@ -49,6 +50,79 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
   afterAll(async () => {
     await destroy?.();
   });
+
+  // An intent whose first execution ran as scripted and ended as failed.
+  const failedIntent = async ({ jobs, answers = [], meta } = {}) => {
+    const world = await nativeWorld(store, { jobs, answers, meta });
+    await expect(start(world).result).resolves.toMatchObject({ ok: false });
+    expect(await world.row()).toMatchObject({ status: 'FAILED' });
+    return world;
+  };
+
+  // The two launches of an intent: its first start, and the resume of one that
+  // failed. `jobs` scripts the execution that follows.
+  const LAUNCHES = [
+    ['a first start', (jobs) => nativeWorld(store, { jobs })],
+    [
+      'a resume',
+      async (jobs) => {
+        const world = await failedIntent({ jobs: [PREPARED, failedTurn('cli_error')] });
+        await world.resume({ jobs });
+        return world;
+      },
+    ],
+  ];
+  // An intent that was launched, that no loop claimed, and that a member
+  // started again: the row names the later launch, and the execution of the
+  // earlier one may still wake up.
+  const RELAUNCHES = [
+    [
+      'a first start that was never picked up',
+      async (jobs) => {
+        const world = await nativeWorld(store);
+        await world.resume({ jobs });
+        return world;
+      },
+    ],
+    [
+      'a resume that was never picked up',
+      async (jobs) => {
+        const world = await failedIntent({ jobs: [PREPARED, failedTurn('cli_error')] });
+        await world.resume();
+        await world.resume({ jobs });
+        return world;
+      },
+    ],
+  ];
+
+  // What the loop asked the store to write to claim the run, and what such a
+  // write holds: for the launch of its event, or on the status alone for an
+  // event that names none.
+  const claimWrites = (world) => world.writes.filter((write) => 'orchestratorRunId' in write);
+  const claimOf = (world, launch) => ({
+    executionId: world.executionId,
+    orchestratorRunId: expect.stringMatching(/^run-/),
+    orchestratorStartedAt: expect.any(String),
+    orchestratorExpiresAt: expect.any(String),
+    fromStatus: 'CREATED',
+    ...(launch ? { ifDurableExecutionName: launch } : {}),
+  });
+  const retiredFrom = (world) => ({ ok: false, reason: 'retired', intentId: world.executionId });
+  // The claim of the loop of `launch` reaches no table: it throws an error that
+  // is no refusal. Every other write goes to the store. `undefined` is the
+  // claim of a loop whose event names no launch.
+  const claimThrows = (world, launch) => {
+    const write = world.deps.store.updateExecution;
+    world.deps.store.updateExecution = async (input) => {
+      if (!('orchestratorRunId' in input) || input.ifDurableExecutionName !== launch) {
+        return write(input);
+      }
+      world.writes.push(input);
+      throw Object.assign(new Error('throttled'), {
+        name: 'ProvisionedThroughputExceededException',
+      });
+    };
+  };
 
   describe('start, answer, finish', () => {
     it('prepares the workspace, asks what the first turn asked, and gives the answer to exactly one turn', async () => {
@@ -1237,6 +1311,92 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
       return ctx;
     };
 
+    // The claim is the one write that no earlier claim of the same launch
+    // stands against: its second attempt claims again, with a run id of its
+    // own, and that is the run the loop goes on under.
+    it.each(LAUNCHES)(
+      'claims again when the claim of %s runs twice, and carries on under the run of the second attempt',
+      async (_name, arrange) => {
+        const world = await arrange([PREPARED, done()]);
+        const { ctx, result } = start(world, runningTwice(world, 'native-claim'));
+        await expect(result).resolves.toEqual({ ok: true, intentId: world.executionId, turns: 1 });
+
+        // Both attempts reached the table, each for the launch of the event.
+        const [first, second, ...more] = claimWrites(world);
+        expect(more).toEqual([]);
+        expect(first).toStrictEqual(claimOf(world, world.launch));
+        expect(second).toStrictEqual(claimOf(world, world.launch));
+        expect(second.orchestratorRunId).not.toBe(first.orchestratorRunId);
+        // Everything after the claim is done under the run of the second one.
+        const runId = second.orchestratorRunId;
+        expect(world.commands()).toEqual(['native-prepare-start', 'native-turn-start']);
+        expect(world.invokes.map(({ payload }) => payload.orchestratorRunId)).toEqual([
+          runId,
+          runId,
+        ]);
+        const owned = world.writes.filter((write) => 'ifOrchestratorRunId' in write);
+        expect(owned.length).toBeGreaterThan(0);
+        expect(owned.map((write) => write.ifOrchestratorRunId)).toEqual(owned.map(() => runId));
+        expect(await world.row()).toMatchObject({
+          status: 'SUCCEEDED',
+          orchestratorRunId: runId,
+          durableExecutionName: world.launch,
+        });
+        // What follows the claim happened once.
+        expect(new Set(ctx.names).size).toBe(ctx.names.length);
+        const types = (await world.newEvents()).map((event) => event.type);
+        expect(types.filter((type) => type === 'v2.workspace.initializing')).toHaveLength(1);
+        expect(types.filter((type) => type === 'v2.execution.succeeded')).toHaveLength(1);
+        expect(types).not.toContain('v2.execution.failed');
+      },
+    );
+
+    it.each(LAUNCHES)(
+      'goes on when the same claim of %s is applied twice',
+      async (_name, arrange) => {
+        const world = await arrange([PREPARED, done()]);
+        const write = world.deps.store.updateExecution;
+        // The request reached the table, its answer was lost, and the same
+        // request was sent again.
+        world.deps.store.updateExecution = async (input) => {
+          if ('orchestratorRunId' in input) await store.updateExecution(input);
+          return write(input);
+        };
+        await expect(start(world).result).resolves.toEqual({
+          ok: true,
+          intentId: world.executionId,
+          turns: 1,
+        });
+        const [claim, ...more] = claimWrites(world);
+        expect(more).toEqual([]);
+        expect(claim).toStrictEqual(claimOf(world, world.launch));
+        expect(world.commands()).toEqual(['native-prepare-start', 'native-turn-start']);
+        expect(await world.row()).toMatchObject({
+          status: 'SUCCEEDED',
+          orchestratorRunId: claim.orchestratorRunId,
+        });
+      },
+    );
+
+    it('stops the session of a resume once and says once who resumed it, when its claim runs twice', async () => {
+      const world = await failedIntent({ jobs: [PREPARED, failedTurn('cli_error')] });
+      await world.resume({ jobs: [FOUND, done()] });
+      const { ctx, result } = start(world, runningTwice(world, 'native-claim'));
+      await expect(result).resolves.toMatchObject({ ok: true, turns: 1 });
+      expect(world.stops).toEqual([world.sessionId]);
+      expect(world.reached).toEqual(['stop', 'native-prepare-start', 'native-turn-start']);
+      expect(
+        (await world.newEvents()).filter((event) => event.type === 'v2.native.resumed'),
+      ).toHaveLength(1);
+      expect(ctx.names.slice(0, 5)).toEqual([
+        'load-meta',
+        'native-claim',
+        'native-resumed-event',
+        'native-prepare-event',
+        'native-resume-stop',
+      ]);
+    });
+
     it('takes the running mark it wrote before as its own, and goes on', async () => {
       const world = await nativeWorld(store, { jobs: [PREPARED, done()] });
       const { result } = start(world, runningTwice(world, 'native-mark-running'));
@@ -1704,6 +1864,1379 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
           executionId: world.executionId,
         }),
       ]);
+    });
+  });
+
+  // The names of the operations that only the execution of a resume has.
+  const RESUME_OPERATIONS = ['native-resumed-event', 'native-resume-stop', 'native-resume-grants'];
+
+  // What the loop asked the store to write only to say that the run is still
+  // its own: the check before a turn and the mark of a long job. Nothing but
+  // the run it is conditional on, and the mark that the work has begun.
+  const livenessWrites = (world) =>
+    world.writes.filter((write) => !('status' in write) && !('orchestratorRunId' in write));
+  const markWrites = (world) => world.writes.filter((write) => 'nativeBegun' in write);
+
+  // A deployment that retires grants, and the clock a resumed run waits for.
+  const retiringGrants = (world, { wait = async () => ({ waitedMs: 0 }) } = {}) => {
+    const waited = [];
+    world.deps.issueGatewayGrant = async () => 'grant';
+    world.deps.retireGatewayGrant = async () => {};
+    world.deps.awaitGrantIssuance = async (executionId) => {
+      waited.push(executionId);
+      return wait(executionId);
+    };
+    return waited;
+  };
+
+  // One launch is one durable execution: Start names a new one on the row with
+  // every launch, and hands that name to the loop it invokes. What keeps a
+  // second loop out is that name. An intent that no loop claimed can be
+  // launched again, and then the execution of the earlier launch may still
+  // wake up; it finds a row that names another launch.
+  describe('one loop for one launch', () => {
+    it.each(LAUNCHES)(
+      'claims %s on the condition that the row names its launch, and on nothing else of a claim',
+      async (_name, arrange) => {
+        const world = await arrange([PREPARED, done()]);
+        await expect(start(world).result).resolves.toMatchObject({ ok: true });
+        const row = await world.row();
+        expect(row.durableExecutionName).toBe(world.launch);
+        // The first write, and the one claim of the execution.
+        expect(world.writes[0]).toStrictEqual({
+          executionId: world.executionId,
+          orchestratorRunId: row.orchestratorRunId,
+          orchestratorStartedAt: row.orchestratorStartedAt,
+          orchestratorExpiresAt: row.orchestratorExpiresAt,
+          fromStatus: 'CREATED',
+          ifDurableExecutionName: world.launch,
+        });
+        expect(claimWrites(world)).toEqual([world.writes[0]]);
+      },
+    );
+
+    describe.each(RELAUNCHES)('after %s was launched again', (_name, arrange) => {
+      it.each([
+        ['before the loop of the launch that the row names', true],
+        ['while the loop of the launch that the row names prepares the workspace', false],
+      ])(
+        'retires the loop of the earlier launch when it arrives %s, and lets it write nothing',
+        async (_order, lateComesFirst) => {
+          const world = await arrange([accepted, done()]);
+          const stale = world.launches.at(-2);
+          expect(stale).not.toBe(world.launch);
+          expect(await world.row()).toMatchObject({
+            status: 'CREATED',
+            durableExecutionName: world.launch,
+            orchestratorStartedAt: null,
+          });
+          let own;
+          const ownClaims = async () => {
+            own = start(world);
+            await eventually(() => world.commands().length === 1);
+          };
+          if (!lateComesFirst) await ownClaims();
+          const before = {
+            row: await world.row(),
+            events: await world.events(),
+            broadcasts: world.broadcasts.length,
+            stops: world.stops.length,
+            writes: world.writes.length,
+            reached: [...world.reached],
+          };
+
+          // The execution of the earlier launch wakes up.
+          const deliver = world.deliver;
+          const late = start(world, directCtx(world), world.event({ launch: stale }));
+          world.deliver = deliver;
+          await expect(late.result).resolves.toEqual(retiredFrom(world));
+
+          // It read the row and asked for the claim of its own launch, which
+          // the store refused.
+          expect(late.ctx.names).toEqual(['load-meta', 'native-claim']);
+          expect(world.writes.slice(before.writes)).toStrictEqual([claimOf(world, stale)]);
+          // No claim, no status, no event, no hint, no stop and no dispatch.
+          expect(await world.row()).toEqual(before.row);
+          expect(await world.events()).toEqual(before.events);
+          expect(world.broadcasts).toHaveLength(before.broadcasts);
+          expect(world.stops).toHaveLength(before.stops);
+          expect(world.reached).toEqual(before.reached);
+          expect(world.gates).toEqual([]);
+
+          // The loop of the launch that the row names claims it and runs.
+          if (lateComesFirst) await ownClaims();
+          const claimed = await world.row();
+          expect(claimed).toMatchObject({ status: 'CREATED', durableExecutionName: world.launch });
+          expect(claimed.orchestratorRunId).toMatch(/^run-/);
+          expect(claimed.orchestratorStartedAt).toEqual(expect.any(String));
+          own.ctx.callbacks.get('cb-native-prepare-cb').resolve(JSON.stringify(PREPARED));
+          await expect(own.result).resolves.toEqual({
+            ok: true,
+            intentId: world.executionId,
+            turns: 1,
+          });
+          expect(world.commands()).toEqual(['native-prepare-start', 'native-turn-start']);
+          expect(world.invokes.map(({ payload }) => payload.orchestratorRunId)).toEqual([
+            claimed.orchestratorRunId,
+            claimed.orchestratorRunId,
+          ]);
+          expect(await world.row()).toMatchObject({
+            status: 'SUCCEEDED',
+            orchestratorRunId: claimed.orchestratorRunId,
+            durableExecutionName: world.launch,
+          });
+          // Each loop asked for its own launch, once.
+          expect(claimWrites(world).map((write) => write.ifDurableExecutionName)).toEqual(
+            lateComesFirst ? [stale, world.launch] : [world.launch, stale],
+          );
+        },
+      );
+
+      it.each([
+        ['the loop of the earlier launch is invoked first', [0, 1]],
+        ['the loop of the launch that the row names is invoked first', [1, 0]],
+      ])(
+        'runs the launch that the row names when the loops of both arrive together: %s',
+        async (_order, order) => {
+          // The status stays as Start set it while the workspace is prepared,
+          // so both loops read a row that is being started.
+          const world = await arrange([accepted, done()]);
+          const stale = world.launches.at(-2);
+          const loops = [
+            { launch: stale, ctx: directCtx(world) },
+            { launch: world.launch, ctx: directCtx(world) },
+          ];
+          // The callbacks are those of the loop that runs.
+          const [late, own] = loops;
+          for (const index of order) {
+            const loop = loops[index];
+            loop.result = start(world, loop.ctx, world.event({ launch: loop.launch })).result;
+          }
+
+          // Which of them runs is decided by the name on the row, not by
+          // which of them asks first.
+          await expect(late.result).resolves.toEqual(retiredFrom(world));
+          expect(late.ctx.names).toEqual(['load-meta', 'native-claim']);
+          await eventually(() => world.commands().length === 1);
+          own.ctx.callbacks.get('cb-native-prepare-cb').resolve(JSON.stringify(PREPARED));
+          await expect(own.result).resolves.toEqual({
+            ok: true,
+            intentId: world.executionId,
+            turns: 1,
+          });
+
+          expect(world.commands()).toEqual(['native-prepare-start', 'native-turn-start']);
+          expect(
+            claimWrites(world)
+              .map((write) => write.ifDurableExecutionName)
+              .toSorted(),
+          ).toEqual([stale, world.launch].toSorted());
+          const row = await world.row();
+          expect(row).toMatchObject({ status: 'SUCCEEDED', durableExecutionName: world.launch });
+          expect(world.invokes.map(({ payload }) => payload.orchestratorRunId)).toEqual([
+            row.orchestratorRunId,
+            row.orchestratorRunId,
+          ]);
+          // One timeline: prepared once, and ended once.
+          const types = (await world.newEvents()).map((event) => event.type);
+          expect(types.filter((type) => type === 'v2.workspace.initializing')).toHaveLength(1);
+          expect(types.filter((type) => type === 'v2.execution.succeeded')).toHaveLength(1);
+          expect(types).not.toContain('v2.execution.failed');
+        },
+      );
+    });
+
+    // A loop that Start invoked before it named the launch in the event: an
+    // execution from before this was deployed, or an older intents Lambda.
+    describe('an event that names no launch', () => {
+      it.each(LAUNCHES)(
+        'claims %s on the status alone, as before, and runs it',
+        async (_name, arrange) => {
+          const world = await arrange([PREPARED, done()]);
+          const { ctx, result } = start(world, directCtx(world), world.event({ launch: null }));
+          await expect(result).resolves.toEqual({
+            ok: true,
+            intentId: world.executionId,
+            turns: 1,
+          });
+          const row = await world.row();
+          expect(world.writes[0]).toStrictEqual({
+            executionId: world.executionId,
+            orchestratorRunId: row.orchestratorRunId,
+            orchestratorStartedAt: row.orchestratorStartedAt,
+            orchestratorExpiresAt: row.orchestratorExpiresAt,
+            fromStatus: 'CREATED',
+          });
+          expect(claimWrites(world)).toEqual([world.writes[0]]);
+          expect(ctx.names.slice(0, 2)).toEqual(['load-meta', 'native-claim']);
+          expect(world.commands()).toEqual(['native-prepare-start', 'native-turn-start']);
+          expect(row).toMatchObject({ status: 'SUCCEEDED' });
+        },
+      );
+
+      it.each([
+        ['nothing', () => null],
+        ['a number', () => 7],
+        ['true', () => true],
+        ['an object', (launch) => ({ name: launch })],
+        ['a list', (launch) => [launch]],
+        ['an empty name', () => ''],
+      ])('reads %s in the place of the name as no launch', async (_name, value) => {
+        const world = await nativeWorld(store, { jobs: [PREPARED, done()] });
+        const event = {
+          ...world.event({ launch: null }),
+          durableExecutionName: value(world.launch),
+        };
+        await expect(start(world, directCtx(world), event).result).resolves.toMatchObject({
+          ok: true,
+        });
+        expect(claimWrites(world)).toStrictEqual([claimOf(world, null)]);
+      });
+
+      it('fails the intent on the status alone when its claim throws, as before', async () => {
+        const world = await nativeWorld(store);
+        claimThrows(world, undefined);
+        const { result } = start(world, directCtx(world), world.event({ launch: null }));
+        await expect(result).resolves.toEqual({
+          ok: false,
+          reason: 'orchestrator_error',
+          detail: 'throttled',
+        });
+        const failure = world.writes.at(-1);
+        expect(failure).toMatchObject({ status: 'FAILED', fromStatus: 'CREATED' });
+        expect(failure).not.toHaveProperty('ifDurableExecutionName');
+        expect(await world.row()).toMatchObject({
+          status: 'FAILED',
+          failure: { code: 'orchestrator_error', message: 'throttled' },
+        });
+      });
+    });
+
+    // The claim is a write to the table, and it can fail for a reason that is
+    // no refusal: the loop then has no run, and records the failure on a row
+    // that is still as Start left it for this launch.
+    describe('a claim that throws', () => {
+      it.each(LAUNCHES)(
+        'fails %s with the error, as before, while the row names its launch',
+        async (_name, arrange) => {
+          const world = await arrange([PREPARED, done()]);
+          const launched = await world.row();
+          claimThrows(world, world.launch);
+          const { ctx, result } = start(world);
+          await expect(result).resolves.toEqual({
+            ok: false,
+            reason: 'orchestrator_error',
+            detail: 'throttled',
+          });
+
+          expect(ctx.names).toEqual([
+            'load-meta',
+            'native-claim',
+            'native-fail',
+            'native-fail-event',
+          ]);
+          // The failure is conditional on the status and on the launch.
+          const failure = world.writes.at(-1);
+          expect(failure).toMatchObject({
+            executionId: world.executionId,
+            status: 'FAILED',
+            fromStatus: 'CREATED',
+            ifDurableExecutionName: world.launch,
+            failureReason: 'orchestrator_error: throttled',
+            failure: { code: 'orchestrator_error', message: 'throttled' },
+          });
+          expect(failure).not.toHaveProperty('ifOrchestratorRunId');
+          const row = await world.row();
+          expect(row).toMatchObject({
+            status: 'FAILED',
+            failureReason: 'orchestrator_error: throttled',
+            failure: { code: 'orchestrator_error', message: 'throttled' },
+            durableExecutionName: world.launch,
+          });
+          expect(row.completedAt).toEqual(expect.any(String));
+          // No run was claimed: the row names the run it named before, or none.
+          expect(row.orchestratorRunId ?? null).toBe(launched.orchestratorRunId ?? null);
+          expect((await world.newEvents()).map((event) => event.type)).toEqual([
+            'v2.execution.failed',
+          ]);
+          expect(world.broadcasts.at(-1)).toMatchObject({
+            action: 'agent.execution',
+            status: 'FAILED',
+          });
+          expect(world.reached).toEqual([]);
+        },
+      );
+
+      describe.each(RELAUNCHES)('after %s was launched again', (_name, arrange) => {
+        it.each([
+          ['whose loop has claimed it and prepares the workspace', true],
+          ['that no loop has claimed yet', false],
+        ])('writes nothing on a row that names another launch, %s', async (_state, claimed) => {
+          const world = await arrange([accepted, done()]);
+          const stale = world.launches.at(-2);
+          let own;
+          const ownClaims = async () => {
+            own = start(world);
+            await eventually(() => world.commands().length === 1);
+          };
+          if (claimed) await ownClaims();
+          const before = {
+            row: await world.row(),
+            events: await world.events(),
+            broadcasts: world.broadcasts.length,
+            stops: world.stops.length,
+            writes: world.writes.length,
+            reached: [...world.reached],
+          };
+
+          // The claim of the loop of the earlier launch throws.
+          claimThrows(world, stale);
+          const deliver = world.deliver;
+          const late = start(world, directCtx(world), world.event({ launch: stale }));
+          world.deliver = deliver;
+          await expect(late.result).resolves.toEqual(retiredFrom(world));
+
+          // It asked for the failure of its own launch, which the store
+          // refused, and said nothing of it.
+          expect(late.ctx.names).toEqual(['load-meta', 'native-claim', 'native-fail']);
+          const asked = world.writes.slice(before.writes);
+          expect(asked).toHaveLength(2);
+          expect(asked[0]).toStrictEqual(claimOf(world, stale));
+          expect(asked[1]).toMatchObject({
+            status: 'FAILED',
+            fromStatus: 'CREATED',
+            ifDurableExecutionName: stale,
+          });
+          expect(await world.row()).toEqual(before.row);
+          expect(await world.events()).toEqual(before.events);
+          expect(world.broadcasts).toHaveLength(before.broadcasts);
+          expect(world.stops).toHaveLength(before.stops);
+          expect(world.reached).toEqual(before.reached);
+
+          // The run of the launch that the row names goes on, or begins.
+          if (!claimed) await ownClaims();
+          own.ctx.callbacks.get('cb-native-prepare-cb').resolve(JSON.stringify(PREPARED));
+          await expect(own.result).resolves.toEqual({
+            ok: true,
+            intentId: world.executionId,
+            turns: 1,
+          });
+          const row = await world.row();
+          expect(row).toMatchObject({ status: 'SUCCEEDED', durableExecutionName: world.launch });
+          expect(row.failure ?? null).toBeNull();
+          expect((await world.newEvents()).map((event) => event.type)).not.toContain(
+            'v2.execution.failed',
+          );
+        });
+      });
+    });
+  });
+
+  describe('the first start of an intent', () => {
+    it('runs none of the operations of a resume, and stops no session', async () => {
+      const seen = {};
+      const world = await nativeWorld(store, {
+        jobs: [
+          async (payload, w) => {
+            seen.stopsAtPrepare = [...w.stops];
+            setImmediate(() => w.deliver(payload.callbackId, JSON.stringify(PREPARED)));
+            return accepted(payload);
+          },
+          waiting('Which plan should this run?'),
+          done(),
+        ],
+        answers: [freeText('the small plan')],
+      });
+      // Also where grants are retired: the clock of the grants is a resume's.
+      const waited = retiringGrants(world);
+      const { ctx, result } = start(world);
+      await expect(result).resolves.toEqual({ ok: true, intentId: world.executionId, turns: 2 });
+
+      for (const name of RESUME_OPERATIONS) expect(ctx.names).not.toContain(name);
+      expect(seen.stopsAtPrepare).toEqual([]);
+      expect(world.stops).toEqual([]);
+      expect(world.reached).toEqual([
+        'native-prepare-start',
+        'native-turn-start',
+        'native-turn-start',
+      ]);
+      expect(waited).toEqual([]);
+      expect(world.turns()[0]).toEqual({ kind: 'start' });
+      expect((await world.events()).map((event) => event.type)).not.toContain('v2.native.resumed');
+      expect(markWrites(world)).toEqual([]);
+    });
+  });
+
+  describe('the mark that the work of the intent has begun', () => {
+    it('marks the row in the check before the next turn, once, under its run', async () => {
+      const seen = {};
+      const world = await nativeWorld(store, {
+        jobs: [
+          PREPARED,
+          waiting('Approve the requirements?', { begun: true }),
+          async (payload, w) => {
+            seen.atNextTurn = await w.row();
+            setImmediate(() =>
+              w.deliver(payload.callbackId, JSON.stringify({ ...carryOn(), begun: true })),
+            );
+            return accepted(payload);
+          },
+          { ...carryOn(), begun: true },
+          done(),
+        ],
+        answers: [
+          async (gate, w) => {
+            seen.atGate = await w.row();
+            await w.answer(gate.humanTaskId, freeText('approved'));
+          },
+        ],
+      });
+      const { ctx, result } = start(world);
+      await expect(result).resolves.toMatchObject({ ok: true, turns: 4 });
+
+      // The turn that reported it has ended; the mark comes with the check
+      // before the turn that follows.
+      expect(seen.atGate).toMatchObject({ status: 'WAITING' });
+      expect(seen.atGate).not.toHaveProperty('nativeBegun');
+      expect(seen.atNextTurn).toMatchObject({ status: 'RUNNING', nativeBegun: true });
+      const runId = seen.atNextTurn.orchestratorRunId;
+      // One check per turn, and the second one alone carries the mark.
+      const own = { executionId: world.executionId, ifOrchestratorRunId: runId };
+      expect(livenessWrites(world)).toEqual([own, { ...own, nativeBegun: true }, own, own]);
+      expect(ctx.names.filter((name) => name.startsWith('native-begin-'))).toEqual([
+        'native-begin-0',
+        'native-begin-1',
+        'native-begin-2',
+        'native-begin-3',
+      ]);
+      expect(await world.row()).toMatchObject({ status: 'SUCCEEDED', nativeBegun: true });
+      // Its first turn was the start all the same: the mark is for a resume.
+      expect(world.turns()).toEqual([
+        { kind: 'start' },
+        { kind: 'answer', reply: 'approved' },
+        { kind: 'continue' },
+        { kind: 'continue' },
+      ]);
+    });
+
+    it('marks it also when a later turn is the first to report it', async () => {
+      const world = await nativeWorld(store, {
+        jobs: [PREPARED, carryOn(), carryOn(), { ...carryOn(), begun: true }, carryOn(), done()],
+      });
+      await expect(start(world).result).resolves.toMatchObject({ ok: true, turns: 5 });
+      expect(livenessWrites(world).map((write) => write.nativeBegun)).toEqual([
+        undefined,
+        undefined,
+        undefined,
+        true,
+        undefined,
+      ]);
+      expect(await world.row()).toMatchObject({ nativeBegun: true });
+    });
+
+    it.each([
+      ['nothing of it', {}],
+      ['that no work has begun', { begun: false }],
+      ['it as a word', { begun: 'true' }],
+      ['it as a number', { begun: 1 }],
+      ['it as nothing', { begun: null }],
+      ['it as an object', { begun: { begun: true } }],
+    ])('writes no mark for turns that report %s', async (_name, reported) => {
+      const world = await nativeWorld(store, {
+        jobs: [
+          PREPARED,
+          { ...carryOn(), ...reported },
+          waiting('Go on?', reported),
+          { ...needsAttention('nothing was asked'), ...reported },
+          done(),
+        ],
+        answers: [freeText('yes'), chooseContinue],
+      });
+      await expect(start(world).result).resolves.toMatchObject({ ok: true, turns: 4 });
+      expect(markWrites(world)).toEqual([]);
+      expect(livenessWrites(world)).toHaveLength(4);
+      expect(await world.row()).not.toHaveProperty('nativeBegun');
+    });
+
+    it('writes no mark for a run that was cancelled before the check', async () => {
+      const world = await nativeWorld(store, { jobs: [PREPARED, accepted] });
+      const { ctx, result } = start(world);
+      const callback = await eventually(() => ctx.callbacks.get('cb-native-turn-0-cb'));
+      await eventually(() => world.turns().length === 1);
+      const runId = (await world.row()).orchestratorRunId;
+      // The cancel takes the run id off the row, and then the turn reports.
+      const cancelled = await world.cancel();
+      callback.resolve(JSON.stringify({ ...carryOn(), begun: true }));
+
+      await expect(result).resolves.toEqual({
+        ok: false,
+        reason: 'retired',
+        intentId: world.executionId,
+      });
+      // The mark was asked for under the run, and the store refused it.
+      expect(markWrites(world)).toEqual([
+        { executionId: world.executionId, ifOrchestratorRunId: runId, nativeBegun: true },
+      ]);
+      expect(await world.row()).toEqual(cancelled);
+      expect(cancelled).not.toHaveProperty('nativeBegun');
+      expect(world.turns()).toEqual([{ kind: 'start' }]);
+    });
+
+    it('leaves no mark when the run ends with the turn that reported it', async () => {
+      const world = await nativeWorld(store, {
+        jobs: [PREPARED, waiting('Approve the requirements?', { begun: true })],
+        answers: [async (_gate, w) => w.cancel()],
+      });
+      await expect(start(world).result).resolves.toMatchObject({ reason: 'retired' });
+      await eventually(async () => (await world.row()).status === 'CANCELLED');
+      expect(markWrites(world)).toEqual([]);
+      expect(await world.row()).not.toHaveProperty('nativeBegun');
+    });
+
+    it('takes the mark it wrote before as written when the check runs twice', async () => {
+      const world = await nativeWorld(store, {
+        jobs: [PREPARED, { ...carryOn(), begun: true }, carryOn(), done()],
+      });
+      const ctx = directCtx(world);
+      const once = ctx.step;
+      // The result of the step was not recorded, so the step runs again.
+      ctx.step = async (name, fn) => {
+        if (name === 'native-begin-1') await fn();
+        return once(name, fn);
+      };
+      await expect(start(world, ctx).result).resolves.toMatchObject({ ok: true, turns: 3 });
+      expect(world.turns()).toEqual([
+        { kind: 'start' },
+        { kind: 'continue' },
+        { kind: 'continue' },
+      ]);
+      // Both attempts of that check carry the mark, and no later check does.
+      expect(livenessWrites(world).map((write) => write.nativeBegun)).toEqual([
+        undefined,
+        true,
+        true,
+        undefined,
+      ]);
+      expect(await world.row()).toMatchObject({ status: 'SUCCEEDED', nativeBegun: true });
+    });
+  });
+
+  describe('resume: a failed intent that a member starts again', () => {
+    const live = (world) =>
+      world.broadcasts.map((payload) =>
+        [payload.action, payload.state ?? payload.status ?? payload.noteType]
+          .filter(Boolean)
+          .join(' '),
+      );
+
+    it('says who resumed it, stops the session of the run that ended, prepares again and runs the first turn again', async () => {
+      const world = await failedIntent({
+        jobs: [PREPARED, failedTurn('cli_nonzero_exit', 'exit code 1')],
+      });
+      // The first start: its first turn failed, and no work had begun.
+      const failed = await world.row();
+      expect(failed).toMatchObject({
+        status: 'FAILED',
+        failureReason: 'cli_nonzero_exit: exit code 1',
+        failure: { code: 'cli_nonzero_exit', message: 'exit code 1' },
+      });
+      expect(failed).not.toHaveProperty('nativeBegun');
+      expect(world.turns()).toEqual([{ kind: 'start' }]);
+      expect(world.stops).toEqual([]);
+
+      const seen = {};
+      const launched = await world.resume({
+        jobs: [
+          async (payload, w) => {
+            seen.whilePreparing = await w.row();
+            seen.stopsAtPrepare = [...w.stops];
+            seen.eventsAtPrepare = await w.newEvents();
+            setImmediate(() => w.deliver(payload.callbackId, JSON.stringify(FOUND)));
+            return accepted(payload);
+          },
+          done(),
+        ],
+      });
+      // The row as Start hands it over: the run that failed is still named.
+      expect(launched).toMatchObject({
+        status: 'CREATED',
+        orchestratorRunId: failed.orchestratorRunId,
+        orchestratorStartedAt: null,
+        failureReason: null,
+        failure: null,
+        startedBy: RESUMER.sub,
+        starterName: RESUMER.name,
+      });
+
+      const { ctx, result } = start(world);
+      await expect(result).resolves.toEqual({ ok: true, intentId: world.executionId, turns: 1 });
+
+      // A run of its own, which its jobs name: the runtime starts none for the
+      // run that failed.
+      const runId = seen.whilePreparing.orchestratorRunId;
+      expect(runId).toMatch(/^run-/);
+      expect(runId).not.toBe(failed.orchestratorRunId);
+      expect(seen.whilePreparing).toMatchObject({ status: 'CREATED' });
+      expect(seen.whilePreparing.orchestratorStartedAt).toEqual(expect.any(String));
+      expect(world.invokes[0].payload).toEqual({
+        command: 'native-prepare-start',
+        projectId: 'p1',
+        intentId: world.executionId,
+        executionId: world.executionId,
+        orchestratorRunId: runId,
+        callbackId: 'cb-native-prepare-cb',
+      });
+      expect(world.invokes[1].payload).toEqual({
+        command: 'native-turn-start',
+        projectId: 'p1',
+        intentId: world.executionId,
+        executionId: world.executionId,
+        orchestratorRunId: runId,
+        turn: { kind: 'start' },
+        callbackId: 'cb-native-turn-0-cb',
+      });
+      expect(world.invokes.every(({ sessionId }) => sessionId === world.sessionId)).toBe(true);
+
+      // The session of the intent is stopped once, before prepare is sent.
+      expect(seen.stopsAtPrepare).toEqual([world.sessionId]);
+      expect(world.stops).toEqual([world.sessionId]);
+      expect(world.reached).toEqual(['stop', 'native-prepare-start', 'native-turn-start']);
+
+      // The timeline of the resumed run. It counts its own turns.
+      expect(seen.eventsAtPrepare.map((event) => event.type)).toEqual([
+        'v2.native.resumed',
+        'v2.workspace.initializing',
+      ]);
+      expect(await world.newEvents()).toEqual([
+        {
+          type: 'v2.native.resumed',
+          summary: 'Run resumed by Rhea Resumer',
+          actor: 'orchestrator',
+        },
+        {
+          type: 'v2.workspace.initializing',
+          summary: 'Preparing the workspace (1 repository)…',
+          actor: 'orchestrator',
+        },
+        { type: 'v2.workspace.initialized', summary: 'Workspace ready', actor: 'orchestrator' },
+        {
+          type: 'v2.native.installed',
+          summary: 'AI-DLC 2.11.5 is installed from awslabs/aidlc-workflows at 30d674ed',
+          actor: 'orchestrator',
+        },
+        {
+          type: 'v2.execution.succeeded',
+          summary: 'Completed after 1 run of the agent since it was resumed',
+          actor: 'orchestrator',
+        },
+      ]);
+      // What an open page is told, in this order.
+      expect(live(world)).toEqual([
+        'agent.note v2.native.resumed',
+        'agent.workspace INITIALIZING',
+        'agent.execution RUNNING',
+        'agent.workspace INITIALIZED',
+        'agent.note v2.native.installed',
+        'agent.execution RUNNING',
+        'agent.execution SUCCEEDED',
+      ]);
+      expect(world.broadcasts[0]).toEqual({
+        intentId: world.executionId,
+        projectId: 'p1',
+        action: 'agent.note',
+        noteType: 'v2.native.resumed',
+        summary: 'Run resumed by Rhea Resumer',
+      });
+
+      // The operations of a resume, each its own durable identity, in order.
+      expect(new Set(ctx.names).size).toBe(ctx.names.length);
+      expect(ctx.names).toEqual([
+        'load-meta',
+        'native-claim',
+        'native-resumed-event',
+        'native-prepare-event',
+        'native-resume-stop',
+        'native-prepare-cb',
+        'native-prepare-dispatch',
+        'native-prepare-timer-0',
+        'native-prepare-wait-0',
+        'native-mark-running',
+        'native-prepared-event',
+        'native-installed-event',
+        'native-begin-0',
+        'native-turn-0-cb',
+        'native-turn-0-dispatch',
+        'native-turn-0-timer-0',
+        'native-turn-0-wait-0',
+        'native-finish',
+        'native-finish-event',
+      ]);
+
+      const row = await world.row();
+      expect(row).toMatchObject({ status: 'SUCCEEDED', orchestratorRunId: runId });
+      expect(row.failure ?? null).toBeNull();
+      expect(row.failureReason ?? null).toBeNull();
+    });
+
+    it.each([
+      ['no name', null],
+      ['an empty name', ''],
+    ])('says that the run was resumed when the row holds %s of who did', async (_name, name) => {
+      const world = await failedIntent({ jobs: [PREPARED, failedTurn('cli_error')] });
+      await world.resume({ jobs: [FOUND, done()], starter: { ...RESUMER, name } });
+      await start(world).result;
+      expect((await world.newEvents())[0]).toEqual({
+        type: 'v2.native.resumed',
+        summary: 'Run resumed',
+        actor: 'orchestrator',
+      });
+      expect(world.broadcasts[0]).toMatchObject({ summary: 'Run resumed' });
+    });
+
+    it('runs the first turn again when the run failed after the question which plan to run', async () => {
+      // The first turn asks, and reports no work: no workflow holds the request yet.
+      const world = await failedIntent({
+        jobs: [
+          PREPARED,
+          waiting('Which plan should this run?'),
+          failedTurn('cli_error', 'the CLI ended without an exit code'),
+        ],
+        answers: [freeText('the small plan')],
+      });
+      expect(world.turns()).toEqual([
+        { kind: 'start' },
+        { kind: 'answer', reply: 'the small plan' },
+      ]);
+      expect(await world.row()).toMatchObject({
+        status: 'FAILED',
+        failure: { code: 'cli_error', message: 'the CLI ended without an exit code' },
+      });
+      expect(await world.row()).not.toHaveProperty('nativeBegun');
+      expect(markWrites(world)).toEqual([]);
+
+      await world.resume({
+        jobs: [FOUND, waiting('Which plan should this run?'), done()],
+        answers: [freeText('the small plan, again')],
+      });
+      await expect(start(world).result).resolves.toMatchObject({ ok: true, turns: 2 });
+
+      expect(world.commands()).toEqual([
+        'native-prepare-start',
+        'native-turn-start',
+        'native-turn-start',
+      ]);
+      expect(world.turns()).toEqual([
+        { kind: 'start' },
+        { kind: 'answer', reply: 'the small plan, again' },
+      ]);
+      expect(world.gates).toHaveLength(1);
+      expect(await world.row()).toMatchObject({ status: 'SUCCEEDED' });
+    });
+
+    it('carries on with a resume turn once the work had begun, and goes on from there as ever', async () => {
+      const seen = {};
+      const world = await failedIntent({
+        jobs: [
+          PREPARED,
+          waiting('Approve the requirements?', { begun: true }),
+          failedTurn('native_turn_timeout'),
+        ],
+        answers: [freeText('approved')],
+      });
+      const failed = await world.row();
+      expect(failed).toMatchObject({
+        status: 'FAILED',
+        nativeBegun: true,
+        failure: { code: 'native_turn_timeout', message: 'native_turn_timeout' },
+      });
+      expect(world.turns()).toEqual([{ kind: 'start' }, { kind: 'answer', reply: 'approved' }]);
+
+      await world.resume({
+        jobs: [FOUND, waiting('Approve the design?'), carryOn(), done()],
+        answers: [
+          async (gate, w) => {
+            seen.row = await w.row();
+            seen.turns = w.turns();
+            await w.answer(gate.humanTaskId, freeText('  yes, go on\n'));
+          },
+        ],
+      });
+      await expect(start(world).result).resolves.toEqual({
+        ok: true,
+        intentId: world.executionId,
+        turns: 3,
+      });
+
+      // The resume turn carries on, and what it asks is a gate as any other.
+      expect(seen.turns).toEqual([{ kind: 'resume' }]);
+      const [gateId] = world.gates;
+      expect(world.gates).toHaveLength(1);
+      expect(seen.row).toMatchObject({ status: 'WAITING', pendingHumanTaskId: gateId });
+      const row = await world.row();
+      expect(gateId).toBe(`eg-native-gate-0-${row.orchestratorRunId}`);
+      expect(row.orchestratorRunId).not.toBe(failed.orchestratorRunId);
+      const gate = await world.gate(gateId);
+      expect(gate).toMatchObject({
+        kind: 'question',
+        status: 'answered',
+        prompt: 'Approve the design?',
+        orchestratorRunId: row.orchestratorRunId,
+      });
+      expect(questionsOf(gate)).toEqual([
+        { text: 'Approve the design?', type: 'single', options: [] },
+      ]);
+      expect(world.turns()).toEqual([
+        { kind: 'resume' },
+        { kind: 'answer', reply: 'yes, go on' },
+        { kind: 'continue' },
+      ]);
+
+      // The intent ends as succeeded, and the mark is not written again.
+      expect(row).toMatchObject({
+        status: 'SUCCEEDED',
+        pendingHumanTaskId: null,
+        nativeBegun: true,
+      });
+      expect(markWrites(world)).toEqual([]);
+      expect((await world.newEvents()).map((event) => event.summary)).toEqual([
+        'Run resumed by Rhea Resumer',
+        'Preparing the workspace (1 repository)…',
+        'Workspace ready',
+        'AI-DLC 2.11.5 is installed from awslabs/aidlc-workflows at 30d674ed',
+        'Agent asked 1 question',
+        'Completed after 3 runs of the agent since it was resumed',
+      ]);
+    });
+
+    it('prepares the workspace again when the first start failed while it was prepared', async () => {
+      const world = await failedIntent({
+        jobs: [
+          { ok: false, reason: 'native_methodology_install_failed', detail: 'install failed' },
+        ],
+      });
+      expect(world.commands()).toEqual(['native-prepare-start']);
+      const failed = await world.row();
+      expect(failed).toMatchObject({
+        status: 'FAILED',
+        failure: { code: 'native_methodology_install_failed', message: 'install failed' },
+      });
+      expect(failed).not.toHaveProperty('nativeBegun');
+
+      await world.resume({ jobs: [PREPARED, done()] });
+      await expect(start(world).result).resolves.toEqual({
+        ok: true,
+        intentId: world.executionId,
+        turns: 1,
+      });
+
+      expect(world.reached).toEqual(['stop', 'native-prepare-start', 'native-turn-start']);
+      expect(world.turns()).toEqual([{ kind: 'start' }]);
+      const row = await world.row();
+      expect(row).toMatchObject({ status: 'SUCCEEDED' });
+      expect(row.orchestratorRunId).not.toBe(failed.orchestratorRunId);
+      expect(world.invokes.map(({ payload }) => payload.orchestratorRunId)).toEqual([
+        row.orchestratorRunId,
+        row.orchestratorRunId,
+      ]);
+      expect((await world.newEvents()).map((event) => event.summary)).toEqual([
+        'Run resumed by Rhea Resumer',
+        'Preparing the workspace (1 repository)…',
+        'Workspace prepared',
+        'AI-DLC 2.11.5 installed from awslabs/aidlc-workflows at 30d674ed',
+        'Completed after 1 run of the agent since it was resumed',
+      ]);
+    });
+
+    it.each([
+      ['reported that the work has begun', { begun: true }, { kind: 'resume' }],
+      ['reported no work', {}, { kind: 'start' }],
+    ])(
+      'fails again with the new reason and is resumed again, when its turn %s',
+      async (_name, reported, due) => {
+        const world = await failedIntent({
+          jobs: [PREPARED, failedTurn('cli_nonzero_exit', 'exit code 1')],
+        });
+        const first = await world.row();
+
+        // The second execution: a turn goes well, and the one after it fails.
+        await world.resume({
+          jobs: [FOUND, { ...carryOn(), ...reported }, failedTurn('native_turn_timeout')],
+        });
+        await expect(start(world).result).resolves.toEqual({
+          ok: false,
+          reason: 'native_turn_timeout',
+          detail: null,
+        });
+        const second = await world.row();
+        expect(second).toMatchObject({
+          status: 'FAILED',
+          failureReason: 'native_turn_timeout',
+          failure: { code: 'native_turn_timeout', message: 'native_turn_timeout' },
+        });
+        expect(second.completedAt).toEqual(expect.any(String));
+        expect(second.orchestratorRunId).not.toBe(first.orchestratorRunId);
+        expect(second.nativeBegun).toBe(reported.begun);
+        expect(world.turns()).toEqual([{ kind: 'start' }, { kind: 'continue' }]);
+        // The mark of a resumed run is written under the run of the resume.
+        expect(markWrites(world)).toEqual(
+          reported.begun
+            ? [
+                {
+                  executionId: world.executionId,
+                  ifOrchestratorRunId: second.orchestratorRunId,
+                  nativeBegun: true,
+                },
+              ]
+            : [],
+        );
+        expect((await world.newEvents()).map((event) => event.type)).toEqual([
+          'v2.native.resumed',
+          'v2.workspace.initializing',
+          'v2.workspace.initialized',
+          'v2.native.installed',
+          'v2.execution.failed',
+        ]);
+        expect((await world.newEvents()).at(-1).summary).toBe('native_turn_timeout');
+
+        // The third execution, by another member.
+        await world.resume({
+          jobs: [FOUND, done()],
+          starter: { sub: 'u-other', name: 'Otto Other', email: 'otto@example.com' },
+        });
+        const { ctx, result } = start(world);
+        await expect(result).resolves.toEqual({ ok: true, intentId: world.executionId, turns: 1 });
+        expect(world.turns()).toEqual([due]);
+        expect(ctx.names.slice(0, 5)).toEqual([
+          'load-meta',
+          'native-claim',
+          'native-resumed-event',
+          'native-prepare-event',
+          'native-resume-stop',
+        ]);
+        const third = await world.row();
+        expect(third).toMatchObject({ status: 'SUCCEEDED' });
+        expect(third.orchestratorRunId).not.toBe(second.orchestratorRunId);
+        expect(world.invokes.map(({ payload }) => payload.orchestratorRunId)).toEqual([
+          third.orchestratorRunId,
+          third.orchestratorRunId,
+        ]);
+        expect(
+          (await world.events())
+            .filter((event) => event.type === 'v2.native.resumed')
+            .map((event) => event.summary),
+        ).toEqual(['Run resumed by Rhea Resumer', 'Run resumed by Otto Other']);
+      },
+    );
+
+    it('counts the turns in a row of the resumed run on their own', async () => {
+      // Four turns went on by themselves before the run failed.
+      const world = await failedIntent({
+        jobs: [
+          PREPARED,
+          { ...carryOn(), begun: true },
+          ...Array.from({ length: 4 }, () => carryOn()),
+          failedTurn('cli_error'),
+        ],
+      });
+      expect(world.turns()).toHaveLength(6);
+      expect(world.gates).toEqual([]);
+
+      const seen = {};
+      await world.resume({
+        // The resume turn and five that went on by themselves; the sixth
+        // result with work left is where the loop asks.
+        jobs: [FOUND, ...Array.from({ length: 6 }, () => carryOn('Still building.')), done()],
+        answers: [
+          async (gate, w) => {
+            seen.turns = w.turns().length;
+            await w.answer(gate.humanTaskId, chooseContinue);
+          },
+        ],
+      });
+      await expect(start(world).result).resolves.toMatchObject({ ok: true, turns: 7 });
+
+      expect(seen.turns).toBe(6);
+      expect(world.gates).toHaveLength(1);
+      expect(questionsOf(await world.gate(world.gates[0]))[0].text).toMatch(
+        /^The agent went on 5 times in a row without asking anything\./,
+      );
+      expect(world.turns()).toEqual([
+        { kind: 'resume' },
+        ...Array.from({ length: 6 }, () => ({ kind: 'continue' })),
+      ]);
+      expect((await world.newEvents()).at(-1).summary).toBe(
+        'Completed after 7 runs of the agent since it was resumed',
+      );
+    });
+
+    it.each([
+      ['a resume turn, for work that had begun', { begun: true }, { kind: 'resume' }],
+      ['the first turn again, where no work had begun', {}, { kind: 'start' }],
+    ])(
+      'waits behind the gate of native execution switched off, and then runs %s',
+      async (_name, reported, due) => {
+        const world = await failedIntent({
+          jobs: [PREPARED, { ...carryOn(), ...reported }, failedTurn('cli_error')],
+        });
+        const seen = {};
+        await world.resume({
+          jobs: [FOUND, done()],
+          answers: [
+            async (gate, w) => {
+              seen.reached = [...w.reached];
+              seen.row = await w.row();
+              w.flag = 'enabled';
+              await w.answer(gate.humanTaskId, chooseContinue);
+            },
+          ],
+        });
+        world.flag = 'disabled';
+        await expect(start(world).result).resolves.toMatchObject({ ok: true, turns: 1 });
+
+        // The workspace is prepared, and no turn has started.
+        expect(seen.reached).toEqual(['stop', 'native-prepare-start']);
+        expect(seen.row).toMatchObject({ status: 'WAITING', pendingHumanTaskId: world.gates[0] });
+        expect(questionsOf(await world.gate(world.gates[0]))[0]).toMatchObject({
+          text:
+            'Native execution is switched off for this platform, so the agent was not started again.\n\n' +
+            'Choose Continue once an administrator has switched it on.',
+          options: [expect.objectContaining({ label: 'Continue' })],
+        });
+        expect(await world.newEvents()).toContainEqual({
+          type: 'v2.native.attention',
+          summary: 'The run needs a member: native execution is switched off',
+          actor: 'orchestrator',
+        });
+        // The turn that was due is the one that runs.
+        expect(world.turns()).toEqual([due]);
+      },
+    );
+
+    it('goes on when the stop of the session reports an error', async () => {
+      const world = await failedIntent({ jobs: [PREPARED, failedTurn('cli_error')] });
+      await world.resume({ jobs: [FOUND, done()] });
+      const asked = [];
+      // What the stop of a session answers when the service refuses it.
+      world.deps.stopSession = async (sessionId) => {
+        asked.push(sessionId);
+        return { stopped: false, notFound: false, error: 'ThrottlingException' };
+      };
+      await expect(start(world).result).resolves.toEqual({
+        ok: true,
+        intentId: world.executionId,
+        turns: 1,
+      });
+      expect(asked).toEqual([world.sessionId]);
+      expect(world.commands()).toEqual(['native-prepare-start', 'native-turn-start']);
+      expect(await world.row()).toMatchObject({ status: 'SUCCEEDED' });
+    });
+
+    it('goes on when the stop of the session throws: the run is not failed for it', async () => {
+      const world = await failedIntent({ jobs: [PREPARED, failedTurn('cli_error')] });
+      await world.resume({ jobs: [FOUND, done()] });
+      const asked = [];
+      world.deps.stopSession = async (sessionId) => {
+        asked.push(sessionId);
+        throw Object.assign(new Error('throttled'), { name: 'ThrottlingException' });
+      };
+      // The clock of the grants is waited for all the same.
+      const waited = retiringGrants(world);
+      const { ctx, result } = start(world);
+      await expect(result).resolves.toEqual({
+        ok: true,
+        intentId: world.executionId,
+        turns: 1,
+      });
+
+      // Asked once, in its own step, and then prepare and the turn as ever.
+      expect(asked).toEqual([world.sessionId]);
+      expect(waited).toEqual([world.executionId]);
+      expect(ctx.names.slice(0, 7)).toEqual([
+        'load-meta',
+        'native-claim',
+        'native-resumed-event',
+        'native-prepare-event',
+        'native-resume-stop',
+        'native-resume-grants',
+        'native-prepare-cb',
+      ]);
+      expect(world.commands()).toEqual(['native-prepare-start', 'native-turn-start']);
+      expect(world.turns()).toEqual([{ kind: 'start' }]);
+      const row = await world.row();
+      expect(row).toMatchObject({ status: 'SUCCEEDED' });
+      expect(row.failure ?? null).toBeNull();
+      expect(row.failureReason ?? null).toBeNull();
+      expect((await world.newEvents()).map((event) => event.type)).toEqual([
+        'v2.native.resumed',
+        'v2.workspace.initializing',
+        'v2.workspace.initialized',
+        'v2.native.installed',
+        'v2.execution.succeeded',
+      ]);
+    });
+
+    // The session is the intent's, not the run's: a loop that is no longer
+    // the owner would stop the session of whoever is. So the stop asks for
+    // the run first, with the write the loop asks with before every turn.
+    describe('the owner of the session', () => {
+      it('asks whether the run is still its own, and then stops the session', async () => {
+        const world = await failedIntent({ jobs: [PREPARED, failedTurn('cli_error')] });
+        await world.resume({ jobs: [FOUND, done()] });
+        const seen = {};
+        const stop = world.deps.stopSession;
+        world.deps.stopSession = async (sessionId) => {
+          seen.writes = [...world.writes];
+          seen.row = await world.row();
+          return stop(sessionId);
+        };
+        await expect(start(world).result).resolves.toMatchObject({ ok: true, turns: 1 });
+
+        // By the stop the loop has written the claim and asked for the run:
+        // a write of nothing, conditional on the run it claimed.
+        const runId = seen.row.orchestratorRunId;
+        expect(runId).toMatch(/^run-/);
+        expect(seen.writes).toStrictEqual([
+          claimOf(world, world.launch),
+          { executionId: world.executionId, ifOrchestratorRunId: runId },
+        ]);
+        expect(seen.writes[0].orchestratorRunId).toBe(runId);
+        expect(world.stops).toEqual([world.sessionId]);
+        expect(world.reached).toEqual(['stop', 'native-prepare-start', 'native-turn-start']);
+      });
+
+      it.each([
+        ['a cancel took the run off the row', (world) => world.cancel()],
+        [
+          // The hand-off of the resume threw although the loop began: Start
+          // puts the row back as it was, with the run that failed.
+          'the rollback of its launch put the run that failed back',
+          (world, failed) =>
+            store.updateExecution({
+              executionId: world.executionId,
+              projectId: 'p1',
+              status: 'FAILED',
+              fromStatus: 'CREATED',
+              startedAt: failed.startedAt,
+              startedBy: failed.startedBy ?? null,
+              starterName: failed.starterName ?? null,
+              starterEmail: failed.starterEmail ?? null,
+              failureReason: failed.failureReason ?? null,
+              failure: failed.failure ?? null,
+              orchestratorRunId: failed.orchestratorRunId ?? null,
+              durableExecutionName: failed.durableExecutionName ?? null,
+              durableExecutionArn: failed.durableExecutionArn ?? null,
+              orchestratorStartedAt: failed.orchestratorStartedAt ?? null,
+              orchestratorExpiresAt: failed.orchestratorExpiresAt ?? null,
+            }),
+        ],
+        [
+          'another run has taken the row',
+          (world) =>
+            store.updateExecution({
+              executionId: world.executionId,
+              orchestratorRunId: 'run-other',
+            }),
+        ],
+      ])(
+        'stops no session and goes no further when %s between the claim and the stop',
+        async (_name, retire) => {
+          const world = await failedIntent({ jobs: [PREPARED, failedTurn('cli_error')] });
+          const failed = await world.row();
+          await world.resume({ jobs: [FOUND, done()] });
+          const waited = retiringGrants(world);
+          const asked = [];
+          world.deps.stopSession = async (sessionId) => {
+            asked.push(sessionId);
+          };
+          const ctx = directCtx(world);
+          const step = ctx.step;
+          const seen = {};
+          ctx.step = async (name, fn) => {
+            if (name === 'native-resume-stop') {
+              seen.left = await retire(world, failed);
+              seen.events = await world.events();
+              seen.broadcasts = world.broadcasts.length;
+              seen.writes = world.writes.length;
+            }
+            return step(name, fn);
+          };
+
+          await expect(start(world, ctx).result).resolves.toEqual(retiredFrom(world));
+
+          // The session is not stopped, the clock of the grants is not waited
+          // for, and nothing is sent to the runtime.
+          expect(asked).toEqual([]);
+          expect(waited).toEqual([]);
+          expect(world.invokes).toEqual([]);
+          expect(world.reached).toEqual([]);
+          expect(ctx.names).toEqual([
+            'load-meta',
+            'native-claim',
+            'native-resumed-event',
+            'native-prepare-event',
+            'native-resume-stop',
+          ]);
+          // It asked for the run, which the store refused, and wrote and said
+          // nothing more.
+          const [claim] = claimWrites(world);
+          expect(world.writes.slice(seen.writes)).toStrictEqual([
+            { executionId: world.executionId, ifOrchestratorRunId: claim.orchestratorRunId },
+          ]);
+          expect(seen.left.orchestratorRunId ?? null).not.toBe(claim.orchestratorRunId);
+          expect(await world.row()).toEqual(seen.left);
+          expect(await world.events()).toEqual(seen.events);
+          expect(world.broadcasts).toHaveLength(seen.broadcasts);
+          expect(world.gates).toEqual([]);
+        },
+      );
+    });
+
+    // A run can end while it waits at a gate: its durable execution expired,
+    // and the watchdog failed the intent. Start closes that gate when a member
+    // resumes the intent, as Cancel closes one.
+    it('finds the gate of the run that ended closed: it takes no answer, and the resumed run asks with a gate of its own', async () => {
+      const world = await nativeWorld(store, {
+        jobs: [PREPARED, waiting('Approve the plan?')],
+      });
+      const first = start(world);
+      await eventually(() => world.gates.length === 1);
+      const [left] = world.gates;
+      const parked = await world.row();
+      expect(parked).toMatchObject({ status: 'WAITING', pendingHumanTaskId: left });
+      await store.updateExecution({
+        executionId: world.executionId,
+        projectId: 'p1',
+        status: 'FAILED',
+        fromStatus: 'WAITING',
+        startedAt: parked.startedAt,
+        completedAt: '2026-12-04T11:00:00.000Z',
+        failureReason: 'durable_callback_expired',
+        pendingHumanTaskId: null,
+        ifOrchestratorRunId: parked.orchestratorRunId,
+      });
+      expect(await world.gate(left)).toMatchObject({ status: 'pending' });
+
+      await world.resume({
+        jobs: [FOUND, waiting('Approve the plan?'), done()],
+        answers: [freeText('yes')],
+      });
+
+      expect(await world.gate(left)).toMatchObject({
+        status: 'superseded',
+        supersededBy: 'resumed by Rhea Resumer',
+        answer: null,
+      });
+      // A loop that still waited at it is told, and ends without a write.
+      await expect(first.result).resolves.toEqual(retiredFrom(world));
+      expect(world.writes).toEqual([]);
+      // An answer that comes for it now is refused.
+      await expect(world.answer(left, freeText('too late'))).resolves.toBeNull();
+      expect(await world.gate(left)).toMatchObject({ status: 'superseded', answer: null });
+
+      await expect(start(world).result).resolves.toEqual({
+        ok: true,
+        intentId: world.executionId,
+        turns: 2,
+      });
+      const row = await world.row();
+      expect(world.gates).toEqual([`eg-native-gate-0-${row.orchestratorRunId}`]);
+      expect(world.gates[0]).not.toBe(left);
+      expect(world.turns()).toEqual([{ kind: 'start' }, { kind: 'answer', reply: 'yes' }]);
+      const { humanTasks } = await store.getExecutionRecords(world.executionId, {
+        includeOutputs: false,
+        consistentRead: true,
+      });
+      expect(
+        humanTasks
+          .map(({ humanTaskId, status }) => ({ humanTaskId, status }))
+          .toSorted((a, b) => a.status.localeCompare(b.status)),
+      ).toEqual([
+        { humanTaskId: world.gates[0], status: 'answered' },
+        { humanTaskId: left, status: 'superseded' },
+      ]);
+    });
+
+    describe('where grants are retired', () => {
+      it('waits for the clock of the grants once, after the stop and before prepare', async () => {
+        const world = await failedIntent({ jobs: [PREPARED, failedTurn('cli_error')] });
+        await world.resume({ jobs: [FOUND, done()] });
+        const seen = {};
+        const waited = retiringGrants(world, {
+          wait: async () => {
+            seen.reached = [...world.reached];
+            return { retiredAt: 1, waitedMs: 12, bounded: false };
+          },
+        });
+        const { ctx, result } = start(world);
+        await expect(result).resolves.toMatchObject({ ok: true, turns: 1 });
+
+        expect(waited).toEqual([world.executionId]);
+        expect(seen.reached).toEqual(['stop']);
+        expect(world.reached).toEqual(['stop', 'native-prepare-start', 'native-turn-start']);
+        expect(ctx.names.slice(0, 7)).toEqual([
+          'load-meta',
+          'native-claim',
+          'native-resumed-event',
+          'native-prepare-event',
+          'native-resume-stop',
+          'native-resume-grants',
+          'native-prepare-cb',
+        ]);
+        expect(new Set(ctx.names).size).toBe(ctx.names.length);
+      });
+
+      it('goes on when the clock of the grants cannot be read', async () => {
+        const world = await failedIntent({ jobs: [PREPARED, failedTurn('cli_error')] });
+        await world.resume({ jobs: [FOUND, done()] });
+        const waited = retiringGrants(world, {
+          wait: async () => {
+            throw Object.assign(new Error('denied'), { name: 'AccessDeniedException' });
+          },
+        });
+        const { ctx, result } = start(world);
+        await expect(result).resolves.toEqual({
+          ok: true,
+          intentId: world.executionId,
+          turns: 1,
+        });
+        expect(waited).toEqual([world.executionId]);
+        expect(ctx.names).toContain('native-resume-grants');
+        expect(await world.row()).toMatchObject({ status: 'SUCCEEDED' });
+        expect((await world.newEvents()).map((event) => event.type)).not.toContain(
+          'v2.execution.failed',
+        );
+      });
+
+      it.each([
+        [
+          'the deployment retires no grants',
+          (world) => {
+            const waited = [];
+            world.deps.awaitGrantIssuance = async (executionId) => {
+              waited.push(executionId);
+              return { waitedMs: 0 };
+            };
+            return waited;
+          },
+        ],
+        [
+          'the deployment has no clock to wait for',
+          (world) => {
+            const waited = retiringGrants(world);
+            delete world.deps.awaitGrantIssuance;
+            return waited;
+          },
+        ],
+      ])('does not wait when %s', async (_name, arrange) => {
+        const world = await failedIntent({ jobs: [PREPARED, failedTurn('cli_error')] });
+        await world.resume({ jobs: [FOUND, done()] });
+        const waited = arrange(world);
+        const { ctx, result } = start(world);
+        await expect(result).resolves.toMatchObject({ ok: true, turns: 1 });
+        expect(waited).toEqual([]);
+        expect(ctx.names).toContain('native-resume-stop');
+        expect(ctx.names).not.toContain('native-resume-grants');
+      });
     });
   });
 

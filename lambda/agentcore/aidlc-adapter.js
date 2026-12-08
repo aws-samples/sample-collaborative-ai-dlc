@@ -609,8 +609,31 @@ const workflowOfTurn = async (project, host, finishedBefore) => {
   return record === finishedBefore && isComplete(state) ? null : { record, state };
 };
 
+// How a turn ended whose workflow has a state that can be read.
+const endOfWorkflow = async ({ record, state, asks, message, waiting, unread }, host) => {
+  if (state.status === 'Completed') {
+    return isComplete(state)
+      ? { result: 'done', message }
+      : unread('the AI-DLC workflow says it is complete while a stage is still open');
+  }
+  const gate = [...state.stages.entries()].find(([, marker]) => marker === '?');
+  if (gate) return waiting('approval', gate[0]);
+  if (asks) return waiting('question', state.current);
+  const open = await openQuestion(record, state, host);
+  if (open?.unreadable) return unread('a record of the AI-DLC workflow could not be read');
+  if (open) return waiting('question', open.stage);
+  return state.status === 'Running'
+    ? { result: 'continue', message }
+    : unread(
+        `the AI-DLC workflow is neither running nor complete: its status is "${state.status.slice(0, 60)}"`,
+      );
+};
+
 // How the turn ended. `finishedBefore` is the directory of a workflow that was
-// complete before the run, or `null`.
+// complete before the run, or `null`. An end that is read from the state of a
+// workflow says that the work of the intent has begun (`begun`): the request
+// of the member is in a workflow of AI-DLC from then on, and a resume carries
+// on from its records. Before that, a resume has to bring the request again.
 const readEnd = async (project, said, host, finishedBefore) => {
   const report = readReport(said.report);
   const message = shown(said, report);
@@ -646,22 +669,10 @@ const readEnd = async (project, said, host, finishedBefore) => {
       : unread('the state of the AI-DLC workflow could not be read');
   }
 
-  if (state.status === 'Completed') {
-    return isComplete(state)
-      ? { result: 'done', message }
-      : unread('the AI-DLC workflow says it is complete while a stage is still open');
-  }
-  const gate = [...state.stages.entries()].find(([, marker]) => marker === '?');
-  if (gate) return waiting('approval', gate[0]);
-  if (asks) return waiting('question', state.current);
-  const open = await openQuestion(record, state, host);
-  if (open?.unreadable) return unread('a record of the AI-DLC workflow could not be read');
-  if (open) return waiting('question', open.stage);
-  return state.status === 'Running'
-    ? { result: 'continue', message }
-    : unread(
-        `the AI-DLC workflow is neither running nor complete: its status is "${state.status.slice(0, 60)}"`,
-      );
+  return {
+    ...(await endOfWorkflow({ record, state, asks, message, waiting, unread }, host)),
+    begun: true,
+  };
 };
 
 // What a run is told in its system prompt: how to report its end, and where

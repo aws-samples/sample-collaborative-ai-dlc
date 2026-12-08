@@ -1107,6 +1107,73 @@ describe('what an adapter can and cannot do', () => {
   });
 });
 
+// An adapter can say that the work of the intent has begun (`begun`): the
+// loop of the orchestrator goes by it when it resumes an intent that failed.
+// When that is the case is the methodology's to know. The host passes the word
+// on as the adapter gave it, and says nothing of it itself.
+describe('what an adapter says of the work of the intent', () => {
+  const ending = (found) => ({ adapter: () => async () => found });
+
+  it('passes on that the work has begun, as the adapter said it', async () => {
+    expect(
+      await turnWith({}, ending({ result: 'continue', message: 'Half way.', begun: true })),
+    ).toEqual({
+      ok: true,
+      methodology: 'fixture',
+      result: 'continue',
+      message: 'Half way.',
+      begun: true,
+    });
+    // Beside a wait as well, which the host holds to its own bounds.
+    const wait = { kind: 'approval', subject: 'intent-capture' };
+    expect(
+      await turnWith({}, ending({ result: 'waiting', message: 'Approve?', wait, begun: true })),
+    ).toEqual({
+      ok: true,
+      methodology: 'fixture',
+      result: 'waiting',
+      message: 'Approve?',
+      wait,
+      begun: true,
+    });
+  });
+
+  it('says nothing of it for an adapter that did not', async () => {
+    for (const found of [
+      { result: 'continue', message: 'Half way.' },
+      { result: 'waiting', message: 'Which plan?', wait: { kind: 'question' } },
+      { result: 'done', message: 'All complete.' },
+      { result: 'needs-attention', message: 'Hello!', found: 'the run asked nothing' },
+    ]) {
+      const answer = await turnWith({}, ending(found));
+      expect(answer).toEqual({ ok: true, methodology: 'fixture', ...found });
+      // Not that the work has not begun either: the result holds no word of it.
+      expect(answer).not.toHaveProperty('begun');
+    }
+  });
+
+  it('says nothing of it in a turn that failed, whatever the adapter would have said', async () => {
+    // The run of the CLI fails before the adapter can answer.
+    claude = await scriptedClaude([{ exit: 2, stderr: 'something broke\n', result: null }]);
+    const begins = async ({ project }, host) => {
+      await host.cli({ directory: project, input: 'go', conversation: 'new' });
+      return { result: 'continue', message: 'Half way.', begun: true };
+    };
+    const failed = await turnWith({}, { adapter: () => begins });
+    expect(failed).toEqual({
+      ok: false,
+      result: 'failed',
+      reason: TURN_REASONS.cliExit,
+      detail: 'exit code 2',
+    });
+    expect(failed).not.toHaveProperty('begun');
+    // And an answer that names no way a turn ends is no end of a turn.
+    const refused = await turnWith({}, ending({ result: 'failed', message: '', begun: true }));
+    expect(refused).toMatchObject({ ok: false, result: 'failed', reason: TURN_REASONS.turn });
+    expect(refused).not.toHaveProperty('begun');
+  });
+});
+
 // An adapter says what a turn waits for (`wait`). The host knows no question
 // of a methodology, and holds the questions to what a gate can hold: a list of
 // `text`, `type` and `options`, within the bounds of shared/native-gate.js.
