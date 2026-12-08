@@ -102,7 +102,8 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
       { say: 'The workflow is complete.', write: await recordsOf('completed') },
     ]);
 
-    // 1. The first turn starts AI-DLC with the member's request.
+    // 1. The first turn starts AI-DLC with the member's request. AI-DLC has
+    //    made no workflow yet, so the turn does not say that the work has begun.
     expect(await turn({ kind: 'start' })).toEqual({
       ok: true,
       methodology: 'aidlc',
@@ -110,13 +111,15 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
       message: "I'd run the express plan. Go ahead?",
       wait: { kind: 'question' },
     });
-    // 2. The reply goes into the same conversation. AI-DLC stops at a gate.
+    // 2. The reply goes into the same conversation. AI-DLC stops at a gate of
+    //    the workflow it made: from this turn on the work has begun.
     expect(await turn({ kind: 'answer', reply: '1' })).toEqual({
       ok: true,
       methodology: 'aidlc',
       result: 'waiting',
       message: 'Intent capture is ready. Approve?',
       wait: { kind: 'approval', subject: 'intent-capture' },
+      begun: true,
     });
     // 3. The approval. The CLI stops with work left and nothing asked.
     expect(await turn({ kind: 'answer', reply: 'Approve' })).toEqual({
@@ -124,6 +127,7 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
       methodology: 'aidlc',
       result: 'continue',
       message: 'Reverse engineering is under way.',
+      begun: true,
     });
     // 4. A turn without a member carries on, to the end of the workflow.
     expect(await turn({ kind: 'continue' })).toEqual({
@@ -131,6 +135,7 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
       methodology: 'aidlc',
       result: 'done',
       message: 'The workflow is complete.',
+      begun: true,
     });
 
     const runs = await claude.runs();
@@ -202,7 +207,8 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
     // 1. The plan is asked in the conversation, before a workflow exists: the
     //    report holds the question and its choices. The message of the turn is
     //    whole, with the question in it. The wait carries the question as well,
-    //    in the shape of a gate, with what the run said beside it.
+    //    in the shape of a gate, with what the run said beside it. The work has
+    //    not begun, and the turn does not say that it has.
     expect(await turn({ kind: 'start' })).toEqual({
       ok: true,
       methodology: 'aidlc',
@@ -256,6 +262,7 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
         ],
         message: 'Intent capture is ready.',
       },
+      begun: true,
     });
     // 3. The run stops with work left and says so.
     expect(await turn({ kind: 'answer', reply: 'Approve' })).toEqual({
@@ -263,6 +270,7 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
       methodology: 'aidlc',
       result: 'continue',
       message: 'Reverse engineering is under way.',
+      begun: true,
     });
     // 4. A run that says the workflow is complete while its records still run
     //    has work left: only the records say that a workflow is done.
@@ -271,6 +279,7 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
       methodology: 'aidlc',
       result: 'continue',
       message: 'Everything is done.',
+      begun: true,
     });
     // 5. Now the records say so as well.
     expect(await turn({ kind: 'continue' })).toEqual({
@@ -278,6 +287,7 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
       methodology: 'aidlc',
       result: 'done',
       message: 'The workflow is complete.',
+      begun: true,
     });
 
     const runs = await claude.runs();
@@ -329,7 +339,8 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
       { say: 'The workflow is complete.', write: asNew(await recordsOf('completed')) },
     ]);
 
-    // 1. The finished workflow is not the work of this intent.
+    // 1. The finished workflow is not the work of this intent, whose work has
+    //    not begun.
     expect(await turn({ kind: 'start' })).toEqual({
       ok: true,
       methodology: 'aidlc',
@@ -347,13 +358,15 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
         message: "I'd run the express plan.",
       },
     });
-    // 2. The answer makes the new workflow, which stops at its gate.
+    // 2. The answer makes the new workflow, which stops at its gate. With it
+    //    the work of this intent has begun.
     expect(await turn({ kind: 'answer', reply: '1' })).toEqual({
       ok: true,
       methodology: 'aidlc',
       result: 'waiting',
       message: 'Intent capture is ready. Approve?',
       wait: { kind: 'approval', subject: 'intent-capture' },
+      begun: true,
     });
     // 3. The new workflow is done by its own records.
     expect(await turn({ kind: 'answer', reply: 'Approve' })).toEqual({
@@ -361,6 +374,7 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
       methodology: 'aidlc',
       result: 'done',
       message: 'The workflow is complete.',
+      begun: true,
     });
     expect((await claude.runs()).map((run) => run.prompt)).toEqual([
       '/aidlc Add a health endpoint\n\nAdd GET /health to the HTTP service in src/server.js, with a test.',
@@ -462,6 +476,8 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
       ],
       message: 'Two questions about the health endpoint.',
     },
+    // The questions are those of a stage of the workflow: the work has begun.
+    begun: true,
   };
 
   it('answers for the member how the questions of a stage are answered, and asks them the questions', async () => {
@@ -493,6 +509,7 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
       result: 'waiting',
       message: 'Intent capture is ready. Approve?',
       wait: { kind: 'approval', subject: 'intent-capture' },
+      begun: true,
     });
 
     const runs = await claude.runs();
@@ -595,6 +612,8 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
         ],
         message: 'I wrote three questions for intent capture.',
       },
+      // The run that asked left the workflow of the intent.
+      begun: true,
     });
     // The member answers it, in the conversation that asked.
     expect(await turn({ kind: 'answer', reply: 'Guide me' })).toEqual(waitsForTheQuestions);
@@ -686,6 +705,96 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
     expect(resumed.env.AIDLC_UNATTENDED).toBe('1');
     // The reply is the member's, and is not sent again by the platform.
     expect(resumed.prompt).not.toContain('Approve');
+  });
+
+  // A resume goes by whether the work of the intent has begun, which a turn
+  // says once AI-DLC has made its workflow. Until then the loop runs the first
+  // turn again, which brings the request; from then on it carries on from the
+  // records. These are the turns that choice relies on, in the order of an
+  // intent.
+  it('says that the work of the intent has begun once AI-DLC has made its workflow: before that a first turn brings the request again, after it one carries the workflow on', async () => {
+    claude = await scriptedClaude([
+      { say: "I'd run the express plan. Go ahead?", write: await recordsOf('plan-question') },
+      { say: "I'd run the express plan. Go ahead?" },
+      { say: 'Intent capture is ready. Approve?', write: await recordsOf('gate') },
+      { say: 'Intent capture is still ready. Approve?' },
+      { say: 'The workflow is complete.', write: await recordsOf('completed') },
+      { say: 'Nothing is left to do.' },
+    ]);
+    const request =
+      '/aidlc Add a health endpoint\n\nAdd GET /health to the HTTP service in src/server.js, with a test.';
+    const asksThePlan = {
+      ok: true,
+      methodology: 'aidlc',
+      result: 'waiting',
+      message: "I'd run the express plan. Go ahead?",
+      wait: { kind: 'question' },
+    };
+
+    // 1. The first turn ends at the choice of a plan. AI-DLC has made no
+    //    workflow: the turn does not say that the work has begun.
+    const first = await turn({ kind: 'start' });
+    expect(first).toEqual(asksThePlan);
+    expect(first).not.toHaveProperty('begun');
+    // 2. The first turn again, as a resume runs it at this point: it finds no
+    //    workflow and brings the request again.
+    const again = await turn({ kind: 'start' });
+    expect(again).toEqual(asksThePlan);
+    expect(again).not.toHaveProperty('begun');
+    // 3. The answer makes the workflow of AI-DLC: now the work has begun.
+    expect(await turn({ kind: 'answer', reply: '1' })).toEqual({
+      ok: true,
+      methodology: 'aidlc',
+      result: 'waiting',
+      message: 'Intent capture is ready. Approve?',
+      wait: { kind: 'approval', subject: 'intent-capture' },
+      begun: true,
+    });
+    // 4. A first turn that finds the workflow in work carries it on, and says
+    //    so as well.
+    expect(await turn({ kind: 'start' })).toEqual({
+      ok: true,
+      methodology: 'aidlc',
+      result: 'waiting',
+      message: 'Intent capture is still ready. Approve?',
+      wait: { kind: 'approval', subject: 'intent-capture' },
+      begun: true,
+    });
+    // 5. The approval brings the workflow to its end.
+    expect(await turn({ kind: 'answer', reply: 'Approve' })).toEqual({
+      ok: true,
+      methodology: 'aidlc',
+      result: 'done',
+      message: 'The workflow is complete.',
+      begun: true,
+    });
+    // 6. A resume beside the workflow that is complete is done by its records:
+    //    the request is not taken for new work.
+    expect(await turn({ kind: 'resume' })).toEqual({
+      ok: true,
+      methodology: 'aidlc',
+      result: 'done',
+      message: 'Nothing is left to do.',
+      begun: true,
+    });
+
+    const runs = await claude.runs();
+    expect(runs.map(({ prompt, resumed, env }) => [prompt, resumed, env.AIDLC_UNATTENDED])).toEqual(
+      [
+        [request, false, undefined],
+        // Before the workflow, the request is the only place the work is in.
+        [request, false, undefined],
+        ['1', true, undefined],
+        // With a workflow, no request is sent: it would start a second one.
+        ['/aidlc', false, '1'],
+        ['Approve', true, undefined],
+        ['/aidlc', false, '1'],
+      ],
+    );
+    // Each new conversation is one of its own, and a reply continues the last.
+    expect(new Set(runs.map((run) => run.sessionId)).size).toBe(4);
+    expect(runs[2].sessionId).toBe(runs[1].sessionId);
+    expect(runs[4].sessionId).toBe(runs[3].sessionId);
   });
 
   it('delivers a reply after the conversation was lost: AI-DLC shows its question again first', async () => {
@@ -788,6 +897,7 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
       methodology: 'aidlc',
       result: 'done',
       message: 'All done.\n\n**Anything else?**\n1. No — and clear',
+      begun: true,
     });
   });
 

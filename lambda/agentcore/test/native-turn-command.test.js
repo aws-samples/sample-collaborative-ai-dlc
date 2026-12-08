@@ -357,6 +357,25 @@ describe('native-turn-start', () => {
     ]);
   });
 
+  // The loop of the orchestrator reads more of an answer than how the turn
+  // ended: what it waits for, and whether the work of the intent has begun.
+  it('sends the answer of a turn through the callback as the turn gave it, with what it says of the work', async () => {
+    const answered = {
+      ok: true,
+      methodology: 'aidlc',
+      result: 'waiting',
+      message: 'Intent capture is ready. Approve?',
+      wait: { kind: 'approval', subject: 'intent-capture' },
+      begun: true,
+    };
+    const { sent, start: turnStart } = startWith({
+      nativeTurn: vi.fn(async () => structuredClone(answered)),
+    });
+    await turnStart(payload);
+    await flush();
+    expect(sent).toEqual([{ callbackId: 'cb-turn', result: answered }]);
+  });
+
   it('answers 400 unknown command on an image without the handler', async () => {
     const { statusCode, body } = await dispatchInvocation({ payload, handlers: {} });
     expect(statusCode).toBe(400);
