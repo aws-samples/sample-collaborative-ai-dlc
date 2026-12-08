@@ -43,7 +43,8 @@ export function ArtifactContentEditor({
   } = useCollaborativeArtifactContent({
     projectId,
     intentId,
-    artifactId: artifactReference(artifact),
+    // Older servers omit the key and use authored-id rooms.
+    artifactId: artifact.collaborationKey ?? artifact.id,
     collaborationEpoch: artifact.collaborationEpoch,
     userName,
     userColor: generateColor(userName || artifact.id),
@@ -85,7 +86,7 @@ export function ArtifactContentEditor({
   const seededRef = useRef(false);
   useEffect(() => {
     seededRef.current = false;
-  }, [artifact.contentKey, artifact.id, artifact.collaborationEpoch]);
+  }, [artifact.collaborationKey, artifact.contentKey, artifact.id, artifact.collaborationEpoch]);
   useEffect(() => {
     if (documentReadOnly || readOnly || !synced || !contentLoaded || seededRef.current) return;
     seededRef.current = true;

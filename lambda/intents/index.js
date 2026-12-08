@@ -1272,17 +1272,36 @@ const readArtifactHeads = async (g, intentId, options) => {
   }
   return [...groups.entries()]
     .map(([logicalKey, group]) => ({ logicalKey, group, head: selectCanonicalArtifact(group) }))
-    .filter(({ head }) => head && !head.superseded_at);
+    .filter(({ head }) => head && !head.superseded_at)
+    .map((entry) => ({
+      ...entry,
+      collaborationKey: artifactCollaborationKey(rows, intentId, entry.head),
+    }));
 };
 
 const fetchArtifacts = async (g, intentId) =>
-  (await readArtifactHeads(g, intentId)).map(({ group, head }) =>
-    mapArtifactHead(head, group.length - 1),
+  (await readArtifactHeads(g, intentId)).map(({ group, head, collaborationKey }) =>
+    mapArtifactHead(head, group.length - 1, collaborationKey),
   );
 
-const mapArtifactHead = (row, legacyVersionCount = 0) => ({
+// Keep old and refreshed tabs in one room. Aliases and historical heads count
+// toward ambiguity just as they do for API requests.
+const artifactCollaborationKey = (rows, intentId, head) => {
+  const logicalKey = artifactLogicalKeyFromRow(head, intentId);
+  try {
+    const group = resolveArtifactGroup(rows, intentId, head.id);
+    if (group.length && artifactLogicalKeyFromRow(group[0], intentId) === logicalKey)
+      return head.id;
+  } catch (error) {
+    if (error?.code !== 'ambiguous_artifact') throw error;
+  }
+  return logicalKey;
+};
+
+const mapArtifactHead = (row, legacyVersionCount = 0, collaborationKey) => ({
   id: row.id,
   contentKey: artifactLogicalKeyFromRow(row),
+  collaborationKey,
   artifactType: row.artifact_type ?? null,
   title: row.title ?? null,
   createdByExecutionId: row.created_by_execution_id ?? null,
@@ -1360,6 +1379,7 @@ const artifactRowFromEntries = (rows, intentId, artifactId) => {
     vertexId: row.vertexId,
     stageInstanceId: row.created_by_stage_instance_id ?? null,
     reference: artifactLogicalKeyFromRow(row, intentId),
+    collaborationKey: artifactCollaborationKey(rows, intentId, row),
     artifactType: row.artifact_type ?? null,
     title: row.title ?? null,
     supersededAt: row.superseded_at ?? null,
@@ -2123,7 +2143,11 @@ const stageDocumentPermissions = async (g, { sub, scope, docName }) => {
   const denied = { read: false, write: false, manage: false };
   const doc = parseStageDocument(docName);
   if (!doc?.target || scope !== `intent:${doc.intentId}` || !sub) return denied;
-  const { kind, intentId, target } = doc;
+  const { kind, intentId } = doc;
+  // The browser encodes the room into the WebSocket path; the Yjs service
+  // forwards that encoded name unchanged.
+  const target = decodeRoomTarget(doc.target);
+  if (target === null) return denied;
   const meta = await store.getExecution(intentId, { consistentRead: true });
   if (!meta) return denied;
   const role = await fetchMembershipRole(g, meta.projectId, sub);
@@ -2135,10 +2159,16 @@ const stageDocumentPermissions = async (g, { sub, scope, docName }) => {
     const epochMatch = /^(.+)-epoch-(legacy|[\da-f-]{36})$/i.exec(target);
     if (!epochMatch) return denied;
     const [, artifactId, epoch] = epochMatch;
-    const artifact = await fetchArtifactRow(g, intentId, artifactId);
+    let artifact;
+    try {
+      artifact = await fetchArtifactRow(g, intentId, artifactId);
+    } catch (error) {
+      if (error?.code === 'ambiguous_artifact') return denied;
+      throw error;
+    }
     if (
       !artifact ||
-      (artifact.id !== artifactId && artifact.reference !== artifactId) ||
+      artifact.collaborationKey !== artifactId ||
       (artifact.collaborationEpoch ?? 'legacy') !== epoch
     )
       return denied;
@@ -2172,6 +2202,17 @@ const stageDocumentPermissions = async (g, { sub, scope, docName }) => {
     membershipRole: role,
   });
   return access;
+};
+
+// Alternate encodings are different persisted rooms, so accept only the
+// canonical spelling produced by encodeURIComponent.
+const decodeRoomTarget = (value) => {
+  try {
+    const decoded = decodeURIComponent(value);
+    return encodeURIComponent(decoded) === value ? decoded : null;
+  } catch {
+    return null;
+  }
 };
 
 const methodologyRefsMatch = (planResult, expectedRef) => {
@@ -7448,8 +7489,8 @@ const handleGetIntent = async ({ event, projectId, intentId, g, response }) => {
   // `contentKey` pairs each head with its body from /artifacts: ids can repeat
   // across lanes, logical keys cannot.
   const heads = await readArtifactHeads(g, intentId, { withContent: !separateContent });
-  const artifacts = heads.map(({ group, head }) => {
-    const { content, ...rest } = mapArtifactHead(head, group.length - 1);
+  const artifacts = heads.map(({ group, head, collaborationKey }) => {
+    const { content, ...rest } = mapArtifactHead(head, group.length - 1, collaborationKey);
     return separateContent ? rest : { ...rest, content };
   });
   const pullRequests = await fetchPullRequests(g, intentId);

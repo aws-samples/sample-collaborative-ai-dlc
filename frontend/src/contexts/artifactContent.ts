@@ -4,7 +4,7 @@ import type { IntentArtifact, IntentArtifactContent, IntentDetail } from '@/serv
 // a body attached only to the artifact revision it was read for. Heads are
 // matched on `contentKey`: ids can repeat across unit lanes.
 
-/** Public address for previews, requests and collaboration; legacy servers accept the bare id. */
+/** Public address for previews and requests; collaboration uses its own server-selected key. */
 export function artifactReference(artifact: Pick<IntentArtifact, 'id' | 'contentKey'>): string {
   return artifact.contentKey ?? artifact.id;
 }

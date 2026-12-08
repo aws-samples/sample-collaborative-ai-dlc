@@ -12332,6 +12332,10 @@ const putContent = (sub, projectId, intentId, artifactId, content, extra = {}) =
     ...claims(sub),
   });
 
+// Match the WebSocket path forwarded by the Yjs service, not a raw room name.
+const receivedYjsDoc = (room) =>
+  new URL(`/yjs/${encodeURIComponent(room)}`, 'http://localhost').pathname.replace(/^\/yjs\//, '');
+
 describe('artifact addressing across unit lanes (#714)', () => {
   const fixture = async () => {
     const sub = `u-${randomUUID()}`;
@@ -12500,7 +12504,9 @@ describe('artifact addressing across unit lanes (#714)', () => {
         action: 'realtime-permissions',
         sub: userId,
         scope: `intent:${intent.id}`,
-        docName: `intent-artifact-${intent.id}-${artifact.contentKey}-epoch-${epoch}`,
+        docName: receivedYjsDoc(
+          `intent-artifact-${intent.id}-${artifact.contentKey}-epoch-${epoch}`,
+        ),
       });
     for (const [artifact, other] of [
       [alpha, beta],
@@ -12518,6 +12524,14 @@ describe('artifact addressing across unit lanes (#714)', () => {
         read: false,
         write: false,
       });
+      expect(artifact.collaborationKey).toBe(artifact.contentKey);
+      expect(
+        await roomAccess(
+          sub,
+          { ...artifact, contentKey: artifact.id },
+          artifact.collaborationEpoch,
+        ),
+      ).toMatchObject({ read: false, write: false });
     }
   });
 
@@ -12548,6 +12562,43 @@ describe('artifact addressing across unit lanes (#714)', () => {
     const rows = [...procStore.values()].filter((row) => row.sk?.startsWith('QEDIT#'));
     expect(rows).toHaveLength(1);
     expect(rows[0].artifactId).toBe(alpha.contentKey);
+  });
+
+  it('uses logical rooms when another output retains the authored id as an alias', async () => {
+    const { sub, projectId, intent } = await fixture();
+    await g
+      .V()
+      .has('Artifact', 'id', 'spec')
+      .has('intent_id', intent.id)
+      .has('unit_slug', 'beta')
+      .property('id', 'beta-spec')
+      .property('artifact_aliases', JSON.stringify(['spec']))
+      .next();
+    const detail = JSON.parse(
+      (
+        await handler({
+          httpMethod: 'GET',
+          pathParameters: { projectId, intentId: intent.id },
+          ...claims(sub),
+        })
+      ).body,
+    );
+    const alpha = detail.artifacts.find((a) => a.unitSlug === 'alpha');
+    const beta = detail.artifacts.find((a) => a.unitSlug === 'beta');
+    expect(alpha.collaborationKey).toBe(alpha.contentKey);
+    expect(beta.collaborationKey).toBe('beta-spec');
+    for (const artifact of [alpha, beta]) {
+      expect(
+        await handler({
+          action: 'realtime-permissions',
+          sub,
+          scope: `intent:${intent.id}`,
+          docName: receivedYjsDoc(
+            `intent-artifact-${intent.id}-${artifact.collaborationKey}-epoch-${artifact.collaborationEpoch}`,
+          ),
+        }),
+      ).toMatchObject({ read: true, write: true });
+    }
   });
 
   it.each([
@@ -12621,7 +12672,7 @@ describe('PUT /artifacts/{id}/content (simple edit)', () => {
           action: 'realtime-permissions',
           sub,
           scope: `intent:${intent.id}`,
-          docName: `intent-artifact-${intent.id}-${reference}-epoch-${roomEpoch}`,
+          docName: receivedYjsDoc(`intent-artifact-${intent.id}-mr-epoch-${roomEpoch}`),
         });
       expect(await roomAccess(contributor, epoch)).toMatchObject({ read: true, write: false });
       expect(await roomAccess(owner, epoch)).toMatchObject({ read: true, write: true });
@@ -12641,6 +12692,78 @@ describe('PUT /artifacts/{id}/content (simple edit)', () => {
       ).toBe(200);
     },
   );
+
+  it('keeps one authored-id collaboration room for an unambiguous output', async () => {
+    const sub = randomUUID();
+    const { projectId, intent } = await seedEditFixture(sub);
+    const detail = JSON.parse(
+      (
+        await handler({
+          httpMethod: 'GET',
+          pathParameters: { projectId, intentId: intent.id },
+          ...claims(sub),
+        })
+      ).body,
+    );
+    const artifact = detail.artifacts.find((a) => a.id === 'mr');
+    const roomAccess = (reference) =>
+      handler({
+        action: 'realtime-permissions',
+        sub,
+        scope: `intent:${intent.id}`,
+        docName: receivedYjsDoc(
+          `intent-artifact-${intent.id}-${reference}-epoch-${artifact.collaborationEpoch ?? 'legacy'}`,
+        ),
+      });
+    expect(await roomAccess('mr')).toMatchObject({ read: true, write: true });
+    expect(await roomAccess(artifact.contentKey)).toMatchObject({ read: false, write: false });
+    expect(artifact.collaborationKey).toBe('mr');
+  });
+
+  it('decodes canonical room targets and rejects malformed or alternate spellings', async () => {
+    const sub = randomUUID();
+    const projectId = await seedV2Project(sub);
+    const intent = JSON.parse((await createIntent(sub, projectId)).body);
+    seedLegacyWorkflowSnapshot();
+    await seedIntentAnchor(intent.id);
+    const epoch = randomUUID();
+    const access = (docName) =>
+      handler({
+        action: 'realtime-permissions',
+        sub,
+        scope: `intent:${intent.id}`,
+        docName,
+      });
+    for (const id of ['FR:001 spec', 'requisitos-função', '100% done']) {
+      await seedArtifact(intent.id, id, { type: `t-${randomUUID()}`, title: id });
+      await g
+        .V()
+        .has('Artifact', 'id', id)
+        .has('intent_id', intent.id)
+        .property('collaboration_epoch', epoch)
+        .next();
+      expect(
+        await access(receivedYjsDoc(`intent-artifact-${intent.id}-${id}-epoch-${epoch}`)),
+      ).toMatchObject({ read: true, write: true });
+    }
+    for (const id of ['FR%E0%A4%A', 'FR%3a001%20spec', 'FR:001 spec', '%46R%3A001%20spec']) {
+      expect(await access(`intent-artifact-${intent.id}-${id}-epoch-${epoch}`)).toMatchObject({
+        read: false,
+        write: false,
+      });
+    }
+    expect(
+      await access(
+        receivedYjsDoc(`intent-artifact-${intent.id}-FR:001 spec-epoch-${randomUUID()}`),
+      ),
+    ).toMatchObject({ read: false, write: false });
+    seedGate(intent.id, 'requirements');
+    expect(await access(`intent-sq-${intent.id}-requirements`)).toMatchObject({ read: true });
+    expect(await access(`intent-sq-${intent.id}-require%6Dents`)).toMatchObject({
+      read: false,
+      write: false,
+    });
+  });
 
   it('rejects a delayed older projection and accepts a retry with the current revision', async () => {
     const sub = `u-${randomUUID()}`;

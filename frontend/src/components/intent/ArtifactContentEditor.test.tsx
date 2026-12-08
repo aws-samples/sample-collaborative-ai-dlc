@@ -72,14 +72,24 @@ describe('ArtifactContentEditor', () => {
   it('uses the selected lane for collaboration, edit-state reads and saves', async () => {
     const { rerender } = render(
       <ArtifactContentEditor
-        artifact={{ ...artifact, contentKey: 'alpha-key', content: '# Alpha' }}
+        artifact={{
+          ...artifact,
+          contentKey: 'alpha-key',
+          collaborationKey: 'alpha-key',
+          content: '# Alpha',
+        }}
         onDone={vi.fn()}
       />,
     );
     expect(editorOptions.artifactId).toBe('alpha-key');
     rerender(
       <ArtifactContentEditor
-        artifact={{ ...artifact, contentKey: 'beta-key', content: '# Beta' }}
+        artifact={{
+          ...artifact,
+          contentKey: 'beta-key',
+          collaborationKey: 'beta-key',
+          content: '# Beta',
+        }}
         onDone={vi.fn()}
       />,
     );
@@ -89,6 +99,25 @@ describe('ArtifactContentEditor', () => {
     expect(readState).toHaveBeenCalledWith('p1', 'i1', 'beta-key');
     expect(saveContent).toHaveBeenCalledWith('p1', 'i1', 'beta-key', '# Edited beta', null, null);
     expect(initContent).toHaveBeenLastCalledWith('# Beta');
+  });
+
+  it('keeps the authored-id room while using the logical address for API requests', async () => {
+    render(
+      <ArtifactContentEditor
+        artifact={{
+          ...artifact,
+          contentKey: 'logical-key',
+          collaborationKey: artifact.id,
+          content: '# Design',
+        }}
+        onDone={vi.fn()}
+      />,
+    );
+    expect(editorOptions.artifactId).toBe(artifact.id);
+    await editorOptions.readSaveVersion!();
+    await editorOptions.onAutoSave!('# Updated', null);
+    expect(readState).toHaveBeenCalledWith('p1', 'i1', 'logical-key');
+    expect(saveContent).toHaveBeenCalledWith('p1', 'i1', 'logical-key', '# Updated', null, null);
   });
 
   it('waits for the artifact body before seeding the shared document', () => {

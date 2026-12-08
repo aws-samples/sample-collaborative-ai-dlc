@@ -607,6 +607,8 @@ export interface IntentArtifact {
   stageAttempt?: number;
   generation?: number;
   collaborationEpoch?: string | null;
+  // Canonical room address: authored id when unambiguous, otherwise contentKey.
+  collaborationKey?: string;
   versionCount?: number;
   aliases?: string[];
   createdAt: string | null;
