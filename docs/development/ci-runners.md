@@ -1,0 +1,122 @@
+# CI runners
+
+The GitHub Actions jobs of the repository run on the AWS CodeBuild project
+`collaborative-github`. The project is registered for the repository as a
+runner. For each job that asks for it, CodeBuild starts one build; the build
+runs that one job and ends with it. A job starts within about half a minute.
+On GitHub-hosted runners, jobs of the repository waited 9 to 26 minutes for a
+runner on 2026-12-07.
+
+The project is configured by hand, not by Terraform. This page records the
+settings that the workflows depend on. Update it together with the project.
+
+## Which runs use the project
+
+A job asks for the project with the label
+`codebuild-collaborative-github-<run id>-<run attempt>`. Every job chooses its
+runner with the same expression:
+
+```yaml
+runs-on: ${{ github.repository == 'aws-samples/sample-collaborative-ai-dlc' && (!github.event.pull_request || (github.event.pull_request.head.repo.id == github.event.repository.id && github.actor != 'dependabot[bot]')) && format('codebuild-collaborative-github-{0}-{1}', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
+```
+
+| Run                                                              | Runner        |
+| ---------------------------------------------------------------- | ------------- |
+| Push to `main`, schedule, manual run, release, deployment, issue | CodeBuild     |
+| Pull request from a branch of this repository                    | CodeBuild     |
+| Pull request from a fork or from Dependabot                      | GitHub-hosted |
+| Any run in a fork of the repository                              | GitHub-hosted |
+
+The reasons:
+
+- **Pull requests from forks and Dependabot.** A job on the project runs in
+  the AWS demo account with the service role of the project, and that role can
+  read the credential that connects CodeBuild to GitHub. Code that nobody with
+  write access chose must not run there. The rule applies to every event that
+  carries a pull request. PR Labels and PR Review Signals run on
+  `pull_request_target` with code from `main`, but they read data of the pull
+  request, so they follow the same rule. PR Quality Comment only handles runs
+  of such pull requests and always uses `ubuntu-latest`.
+- **Forks of the repository.** A fork has no such project. A job that asks for
+  the label there finds no runner and waits until GitHub ends it after 24
+  hours.
+
+The image scans of Container Images have two differences. On CodeBuild, the
+AgentCore scan adds `-arm-3.0-large` to the label to get an ARM build. On
+GitHub-hosted runners, the scans use `ubuntu-24.04-arm` and `ubuntu-24.04`.
+
+`scripts/test/workflow-hygiene.test.mjs` fails when a job names the project
+without this condition. CodeQL default setup is not a workflow of the
+repository and stays on GitHub-hosted runners.
+
+## Project settings
+
+| Setting          | Value                                                                                   | What depends on it                                                                                                                   |
+| ---------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| Name             | `collaborative-github`                                                                  | The label in every workflow                                                                                                          |
+| Account, Region  | The AWS demo account of [Demo deployments](demo-deployment.md), `us-east-1`             |                                                                                                                                      |
+| Project type     | Runner project for this repository, without a buildspec                                 | CodeBuild sets up the GitHub Actions runner itself                                                                                   |
+| Webhook          | Event `WORKFLOW_JOB_QUEUED`, no other filter                                            | Every queued job that names the project starts a build, whatever the event and the actor. The expression above is the only selection |
+| Comment approval | All pull requests; approver roles Write, Maintain and Admin (the CodeBuild default)     | Nothing. Pull requests from outside do not ask for the project                                                                       |
+| Image            | `aws/codebuild/standard:8.0` (Ubuntu 24.04, the release of `ubuntu-latest`)             | Steps use `apt-get`, `sudo`, `shellcheck` and `gh`. `actions/setup-python` has no build for Amazon Linux                             |
+| Compute          | On-demand EC2, x86_64, `BUILD_GENERAL1_LARGE`, no fleet                                 | Terraform Validate needs x86: `.terraform.lock.hcl` has no checksums for `linux_arm64`. The Yjs image is deployed as `linux/amd64`   |
+| ARM override     | Label suffix `-arm-3.0-large`: `aws/codebuild/amazonlinux2-aarch64-standard:3.0`, large | The AgentCore image scan, because AgentCore Runtime runs ARM64. Its steps only need Docker                                           |
+| Privileged mode  | On                                                                                      | `docker build` in the image scans and the deployment, Testcontainers in the backend tests                                            |
+| Docker server    | None                                                                                    | With a Docker server, `docker build` answered 403 and CodeBuild ignored the ARM override without an error                            |
+| Build timeout    | 180 minutes                                                                             | The longest job timeout, that of the deployment job in Deploy Demo. CodeBuild stops a build at this limit, and the job with it       |
+| VPC              | None                                                                                    | Builds reach the internet from addresses that CodeBuild shares between its users; see [Limits](#limits)                              |
+| Service role     | `codebuild-collaborative-github-service-role`, see below                                | Every job on the project can use this role                                                                                           |
+| Logs             | CloudWatch Logs, group `/aws/codebuild/collaborative-github`                            | The runner name of a job is the ID of its build                                                                                      |
+
+The service role allows:
+
+- writing the log group of the project and its CodeBuild report groups;
+- `secretsmanager:GetSecretValue` on the secret with the GitHub connection of
+  the project. CodeBuild reads it through this role to reach GitHub. Keep the
+  access of that credential as small as CodeBuild allows;
+- reading and writing S3 buckets named `codepipeline-us-east-1-*`. This comes
+  from the console default. The account has no such bucket, and no workflow
+  needs the statement.
+
+Add nothing to this role for a workflow. The deployment jobs get their AWS
+access through OIDC and the deployment role of their GitHub environment, as
+[Demo deployments](demo-deployment.md) describes.
+
+## Limits
+
+- **Shared addresses.** Services that limit requests per address count the
+  requests of all CodeBuild users together. Requests to the GitHub API
+  therefore carry the workflow token (`tflint --init` in Terraform Validate).
+  Docker Hub limits image pulls without a login the same way. The backend
+  tests pull `tinkerpop/gremlin-server`, `amazon/dynamodb-local` and
+  `testcontainers/ryuk` from Docker Hub, and the deployment job pulls
+  `tonistiigi/binfmt`. A refused pull (HTTP 429) fails the job.
+- **Root.** Jobs run as root in a container. A test that relies on a file
+  permission to make a step fail does not fail there.
+- **Two images.** The ARM override gives an Amazon Linux image, not Ubuntu. A
+  job that uses it cannot use `apt-get`.
+
+## Change or recreate the project
+
+Read the current settings with:
+
+```bash
+aws codebuild batch-get-projects --names collaborative-github --region us-east-1
+```
+
+To recreate the project, create a CodeBuild project of the type **Runner
+project** with the provider GitHub and this repository, and apply the settings
+of the table. CodeBuild creates the webhook in the repository. Then start a
+workflow by hand, for example `gh workflow run lint.yml`, and check that the
+runner name of the job is a CodeBuild build ID.
+
+The name of the project is part of the label. To rename the project, change
+the label in the same pull request everywhere it occurs:
+
+```bash
+grep -rn 'codebuild-collaborative-github' .github/workflows scripts/test docs/development/ci-runners.md
+```
+
+A job that asks for a label without a project gets no runner. When a job does
+not start, open **Settings → Webhooks** in the repository and read the answer
+of CodeBuild to the `workflow_job.queued` delivery of that job.
