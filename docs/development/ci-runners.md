@@ -51,6 +51,27 @@ default. It is not part of the boundary: the CodeBuild documentation does not
 say whether it holds a job of a runner project, and it was not tested. Leave
 it on.
 
+### What a job can reach
+
+The settings above decide who starts a run. They do not limit what a run
+executes. Every step of a job on the project can use the service role, and so
+read the credential: the steps of the workflow, the actions it uses, the
+install scripts that `npm ci` runs for dependencies, and the tests. On a
+GitHub-hosted runner, such code reaches the workflow token of its job, which
+is read-only in most jobs. A dependency update from Dependabot runs on a
+GitHub-hosted runner in its pull request, and on the project after the merge.
+
+The maintainers accept this risk. The credential is an OAuth token of the
+GitHub account that connected CodeBuild to GitHub. It acts as that account, it
+is not limited to this repository, and it has no expiry date. A credential
+limited to this repository needs the GitHub App connection of CodeBuild or a
+token of a separate account, and the repository can use neither.
+
+The settings of that account list what the token may do, under
+**Applications → Authorized OAuth Apps → AWS CodeBuild**. Revoking it there
+ends the access at once. The project then starts no runner until it is
+connected to GitHub again in the CodeBuild console.
+
 ## Which runs ask for the project
 
 A job asks for the project with the label
@@ -115,8 +136,8 @@ The service role allows:
 
 - writing the log group of the project and its CodeBuild report groups;
 - `secretsmanager:GetSecretValue` on the secret with the GitHub connection of
-  the project. CodeBuild reads it through this role to reach GitHub. Keep the
-  access of that credential as small as CodeBuild allows;
+  the project. CodeBuild reads it through this role to reach GitHub, and so
+  can every job; see [What a job can reach](#what-a-job-can-reach);
 - reading and writing S3 buckets named `codepipeline-us-east-1-*`. This comes
   from the console default. The account has no such bucket, and no workflow
   needs the statement;
