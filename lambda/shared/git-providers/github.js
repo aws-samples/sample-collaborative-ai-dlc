@@ -1,3 +1,9 @@
+import {
+  repositoryCursor,
+  pageNumber,
+  offsetNumber,
+  discoveryJson,
+} from './repository-discovery.js';
 // GitHub provider — encapsulates GitHub.com and GitHub Enterprise Server behind the
 // uniform git-provider contract (see ./index.js for the contract docs).
 //
@@ -219,6 +225,22 @@ const listReposPage = async (ctx, page = 1) => {
   return { repos: rows, nextPage };
 };
 
+// Explicit cursor opt-in; numeric page callers retain their existing contract.
+const listReposProgressive = async (ctx, options = {}) => {
+  const cursor = repositoryCursor(ctx, 'github', options, { page: 1 }, (s) => pageNumber(s?.page));
+  const { page } = cursor.state;
+  const res = await ghFetch(
+    ctx,
+    `${apiRoot(ctx)}/user/repos?sort=updated&per_page=100&page=${page}`,
+  );
+  const data = await discoveryJson(res);
+  const next = /rel="next"/.test(res.headers?.get?.('link') ?? '');
+  return cursor.result(
+    data.map((repo) => mapRepo(repo, ctx.instance)),
+    next ? { page: page + 1 } : null,
+  );
+};
+
 const listRepos = async (ctx) => (await listReposPage(ctx)).repos;
 
 // App-mode repo discovery: the repos the GitHub App installation can access
@@ -244,6 +266,50 @@ const listInstallationRepos = async (ctx) => {
     page += 1;
   }
   return repos;
+};
+
+const listAppReposProgressive = async (ctx, options = {}) => {
+  const cursor = repositoryCursor(
+    ctx,
+    'github-app',
+    options,
+    { installationsPage: 1, index: 0, repoPage: 1 },
+    (s) =>
+      pageNumber(s?.installationsPage) &&
+      offsetNumber(s?.index) &&
+      s.index < 100 &&
+      pageNumber(s?.repoPage),
+  );
+  const { installationsPage, index, repoPage } = cursor.state;
+  const { installations, nextPage } = await ctx.listInstallations(installationsPage);
+  const installation = installations[index];
+  if (!installation) {
+    if (index !== 0)
+      throw new ProviderError(409, 'Installation inventory changed; restart discovery');
+    return cursor.result(
+      [],
+      nextPage ? { installationsPage: nextPage, index: 0, repoPage: 1 } : null,
+    );
+  }
+  const token = await ctx.installationToken(installation.installationId);
+  const res = await ghFetch(
+    { ...ctx, token },
+    `${apiRoot(ctx)}/installation/repositories?per_page=100&page=${repoPage}`,
+  );
+  const data = await discoveryJson(res, 'repositories');
+  const more =
+    /rel="next"/.test(res.headers?.get?.('link') ?? '') || data.repositories.length === 100;
+  const next = more
+    ? { installationsPage, index, repoPage: repoPage + 1 }
+    : index + 1 < installations.length
+      ? { installationsPage, index: index + 1, repoPage: 1 }
+      : nextPage
+        ? { installationsPage: nextPage, index: 0, repoPage: 1 }
+        : null;
+  const repos = [
+    ...new Map(data.repositories.map((r) => [r.full_name, mapRepo(r, ctx.instance)])).values(),
+  ];
+  return cursor.result(repos, next);
 };
 
 const listBranchesPage = async (ctx, repoId, page = 1) => {
@@ -1302,7 +1368,9 @@ export {
   mapRepo,
   listRepos,
   listReposPage,
+  listReposProgressive,
   listInstallationRepos,
+  listAppReposProgressive,
   listBranches,
   listBranchesPage,
   getDefaultBranch,
@@ -1353,7 +1421,9 @@ export default {
   mapRepo,
   listRepos,
   listReposPage,
+  listReposProgressive,
   listInstallationRepos,
+  listAppReposProgressive,
   listBranches,
   listBranchesPage,
   getDefaultBranch,

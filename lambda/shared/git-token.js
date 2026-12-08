@@ -1,3 +1,4 @@
+import { ProviderError } from './git-providers/errors.js';
 import { getOAuthCredentials } from './git-oauth.js';
 import { oauth as azureOAuth } from './git-providers/azure-devops-oauth.js';
 import { gitlabFetch, gitlabSecretName } from './git-providers/gitlab-instance.js';
@@ -531,6 +532,30 @@ const getGitHubAppIdentity = async ({ secrets, appId, instance, fetchImpl = fetc
 // Every installation of the configured App (paginated). Used by repo
 // DISCOVERY in the create-space flow: the App path must list candidate
 // repositories without any personal OAuth connection.
+const listAppInstallationsPage = async ({
+  secrets,
+  appId,
+  instance,
+  page = 1,
+  fetchImpl = fetch,
+}) => {
+  const privateKeyPem = await getAppPrivateKey(secrets, instance);
+  const jwt = buildAppJwt(appId, privateKeyPem);
+  const res = await appFetch(
+    instance,
+    `/app/installations?per_page=100&page=${page}`,
+    { headers: githubAppHeaders(jwt) },
+    fetchImpl,
+  );
+  if (!res.ok) throw new ProviderError(res.status, 'Failed to list App installations');
+  const data = await res.json();
+  if (!Array.isArray(data)) throw new ProviderError(502, 'Invalid App installation list');
+  return {
+    installations: data.map((i) => ({ installationId: String(i.id) })),
+    nextPage: data.length === 100 ? page + 1 : null,
+  };
+};
+
 const listAppInstallations = async ({ secrets, appId, instance, fetchImpl = fetch }) => {
   if (!appId) throw new Error('appId is required');
   const privateKeyPem = await getAppPrivateKey(secrets, instance);
@@ -740,6 +765,7 @@ export {
   discoverGitHubInstallation,
   getGitHubAppIdentity,
   listAppInstallations,
+  listAppInstallationsPage,
   validateGitHubAppInstallation,
   REQUIRED_GITHUB_APP_PERMISSIONS,
   OPTIONAL_GITHUB_APP_PERMISSIONS,
@@ -759,6 +785,7 @@ export default {
   discoverGitHubInstallation,
   getGitHubAppIdentity,
   listAppInstallations,
+  listAppInstallationsPage,
   validateGitHubAppInstallation,
   REQUIRED_GITHUB_APP_PERMISSIONS,
   OPTIONAL_GITHUB_APP_PERMISSIONS,
