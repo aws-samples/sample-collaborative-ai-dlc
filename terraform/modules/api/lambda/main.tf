@@ -1645,8 +1645,8 @@ module "credential_broker_lambda" {
 }
 
 # With engine data enabled the broker verifies Gateway grants on Git requests
-# and resolves MCP secrets for the runtime (stage and verify-mcp), deriving the
-# parameter paths itself. Invocation accounting rows use the process-table
+# and resolves MCP secrets for the runtime (a stage, a turn of a native intent
+# and verify-mcp), deriving the parameter paths itself. Invocation accounting rows use the process-table
 # item actions the broker already holds.
 resource "aws_iam_role_policy" "credential_broker_engine_data" {
   count = var.enable_engine_data ? 1 : 0

@@ -549,6 +549,17 @@ the starter configuration. The fixture also checks:
   the directories of the run, and cannot. The whole of it runs twice: with
   sandboxing disabled, and with restrictive settings that name neither the
   workspace nor the directory the packaging writes to;
+- a turn in that prepared workspace, as `native-turn` runs it, under the same two
+  policies. The fixture stands in for Claude Code with a script of its own and for
+  the methodology with an adapter of its own. The stand-in runs in the primary
+  repository and is given the adapter's input. The sandbox starts beside the
+  repositories, so the placeholders of the sandbox are in the workspace and not in
+  the checkout. Asked from inside, the stand-in reaches its own workspace and
+  nothing else of the storage, not port 2049 and not the engine credential
+  directory. It holds the model credential and none for a remote: its commit is in
+  the checkout afterwards, and its push does not arrive at the Git server. The
+  conversation is kept in the workspace, and the MCP configuration of the run lay
+  outside it and is removed;
 - that a scope is refused for an unsafe id and for a workspace path that is a link.
 
 The install of AI-DLC itself needs Bun and two hosts outside the container, so it
@@ -562,6 +573,18 @@ of each says how to start it:
 - `scripts/native-plugins-probe.mjs` installs AI-DLC with two plugins from a Git
   server in the container, and with one that AI-DLC holds back, which has to fail
   the install.
+
+A turn of AI-DLC needs a model. The deterministic tests run the real adapter with
+a scripted stand-in for Claude Code (`lambda/agentcore/test/fixtures/scripted-claude.mjs`),
+which leaves the records that AI-DLC 2.11.5 wrote at the same point of a real run
+(`lambda/agentcore/test/fixtures/aidlc-records/`). One script makes real model
+calls, and its header names the credential it needs:
+
+- `scripts/native-turn-probe.mjs` prepares a workspace as the first script does,
+  then runs a first turn and an answer with the code of the image: the real Claude
+  Code, AI-DLC and a model. It checks that the turn ends as the report of the run
+  and AI-DLC's records say, that the answer reaches the same conversation, and
+  what the turn left behind.
 
 Docker cannot provide an NFS mount, so the deny of the local port of an NFS mount
 is covered by unit tests only.
