@@ -115,6 +115,17 @@ export const invokeSourceControlOperation = async ({
   return result.result;
 };
 
+// Lambda rejected the request for good: the callback expired or was already
+// closed, does not exist, or a parameter is invalid (for a success send, that
+// can be a Result over the size limit). A retry cannot change any of these, so
+// the senders below stop instead of backing off.
+const PERMANENT_CALLBACK_ERRORS = new Set([
+  'CallbackTimeoutException',
+  'InvalidParameterValueException',
+  'ResourceNotFoundException',
+]);
+const isPermanentCallbackError = (err) => PERMANENT_CALLBACK_ERRORS.has(err?.name);
+
 // Complete the durable callback the orchestrator suspended on for an async
 // stage (docs/v2-parallel.md WP1). The result object is the run-stage return
 // contract, JSON-serialized to match the SDK's default (JSON) serdes. Retries
@@ -138,10 +149,13 @@ export const sendStageCallbackSuccess = async (
       return { delivered: true };
     } catch (err) {
       lastErr = err;
+      const isPermanent = isPermanentCallbackError(err);
       logger.error('stage callback send failed', err, {
         attempt: i + 1,
         attempts,
+        isPermanent,
       });
+      if (isPermanent) return { delivered: false, isPermanent, error: err.message };
       if (i < attempts - 1) await sleep(baseDelayMs * 2 ** i);
     }
   }
@@ -165,10 +179,13 @@ export const sendStageCallbackHeartbeat = async (
       return { delivered: true };
     } catch (err) {
       lastErr = err;
+      const isPermanent = isPermanentCallbackError(err);
       logger.error('stage callback heartbeat failed', err, {
         attempt: i + 1,
         attempts,
+        isPermanent,
       });
+      if (isPermanent) return { delivered: false, isPermanent, error: err.message };
       if (i < attempts - 1) await sleep(baseDelayMs * 2 ** i);
     }
   }
