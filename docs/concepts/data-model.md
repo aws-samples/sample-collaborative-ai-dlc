@@ -355,7 +355,7 @@ instruction's files, including when the later answer has no files.
 | `META`                                        | Execution          | Captured intent and workflow configuration, overall status, timestamps, and repository context.  |
 | `STAGE#<stageInstanceId>`                     | Stage              | State and attempts for one concrete stage invocation, including a unit-specific stage.           |
 | `EVENT#<timestamp>#<eventId>`                 | Event              | Ordered execution timeline and audit event.                                                      |
-| `HUMAN#<humanTaskId>`                         | Human task         | A suspended human gate, its callback, answer, and resolution state.                              |
+| `HUMAN#<humanTaskId>`                         | Human task         | A suspended human gate, its callback, unsubmitted draft answer, answer, and resolution state.    |
 | `OUTPUT#<sequence>`                           | Output             | Ordered agent-output chunk; the zero-padded sequence preserves emission order.                   |
 | `METRIC#<timestamp>#<metricId>`               | Metric             | Token, cost, duration, or other collected execution metric; `measured` and `incomplete` say how. |
 | `SENSOR#<timestamp>#<sensorRunId>`            | Sensor run         | Deterministic post-stage validation result.                                                      |

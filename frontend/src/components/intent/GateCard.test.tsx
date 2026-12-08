@@ -42,19 +42,37 @@ vi.mock('@/hooks/useCollaborativeReviewFeedback', () => ({
     documentReadOnly: false,
   }),
 }));
-vi.mock('@/hooks/useCollaborativeStructuredAnswer', () => ({
-  useCollaborativeStructuredAnswer: () => ({
-    doc: {},
-    selections: new Map([[0, [0]]]),
-    freeTexts: new Map(),
-    getFreeText: () => null,
-    synced: true,
-    connection: 'synced',
-    remoteUsers: new Map(),
-    documentReadOnly: false,
-    toStructuredAnswer: () => ({ answers: [{ selectedOptions: [0], freeText: '' }] }),
-  }),
-}));
+vi.mock('@/hooks/useCollaborativeStructuredAnswer', async () => {
+  const Y = await import('yjs');
+  const { useEffect, useState } = await import('react');
+  return {
+    useCollaborativeStructuredAnswer: () => {
+      // The note lives in the shared document, as in the real hook.
+      const [doc] = useState(() => new Y.Doc());
+      const [agentNote, setAgentNote] = useState('');
+      useEffect(() => {
+        const text = doc.getText('agentNote');
+        const update = () => setAgentNote(text.toString());
+        text.observe(update);
+        return () => text.unobserve(update);
+      }, [doc]);
+      return {
+        doc,
+        agentNote,
+        getAgentNoteText: () => doc.getText('agentNote'),
+        addContributor: () => {},
+        selections: new Map([[0, [0]]]),
+        freeTexts: new Map(),
+        getFreeText: () => null,
+        synced: true,
+        connection: 'synced',
+        remoteUsers: new Map(),
+        documentReadOnly: false,
+        toStructuredAnswer: () => ({ answers: [{ selectedOptions: [0], freeText: '' }] }),
+      };
+    },
+  };
+});
 vi.mock('@/components/discussion', () => ({ DiscussButton: () => null }));
 
 beforeEach(() => {

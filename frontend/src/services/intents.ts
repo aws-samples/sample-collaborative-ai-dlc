@@ -4,6 +4,7 @@ import { refreshAfterWrite } from '../lib/afterWrite';
 import { qk } from '../lib/queryKeys';
 import type { AgentCli, ConversationLanguage } from './projects';
 import type { AgentCredentialSource } from './agents';
+import type { DraftAnswer } from './questions';
 
 // AI-DLC v2 intents — the v2 unit of work (the v1 sprint analog). An intent
 // runs a compiled workflow's stages through dynamic phases. Process/runtime
@@ -445,6 +446,8 @@ export interface IntentGate {
   // labels rather than claiming "Complete workflow". Display-only.
   nextStageId?: string | null;
   questions: string | null;
+  // The shared, unsubmitted answer to a pending question. Null once answered.
+  draftAnswer?: DraftAnswer | null;
   answer: unknown;
   answeredBy: string | null;
   answeredByName?: string | null;
@@ -1547,6 +1550,12 @@ export const intentsService = {
     api.post<IntentGate>(
       `/projects/${projectId}/intents/${intentId}/gates/${humanTaskId}/answer`,
       input,
+    ),
+  // Save the shared, unsubmitted answer to a pending question.
+  saveGateDraft: (projectId: string, intentId: string, humanTaskId: string, draft: DraftAnswer) =>
+    api.put<IntentGate>(
+      `/projects/${projectId}/intents/${intentId}/gates/${humanTaskId}/draft`,
+      draft,
     ),
   // Steering revision: correct an already-given answer. Delivered at the next
   // deterministic injection point (`delivery` says which).
