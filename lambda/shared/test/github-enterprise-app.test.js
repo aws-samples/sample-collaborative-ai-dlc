@@ -282,7 +282,7 @@ describe('independent GitHub.com and GHES App credentials', () => {
         ddb,
         binding: { ...binding, status: 'active', provider: 'github', repo: repoFor(host) },
       });
-      expect(credentials.token).toMatch(new RegExp(`^${host.replaceAll('.', '\\.')}\\|`));
+      expect(credentials.token.startsWith(`${host}|`)).toBe(true);
       expect(credentials.committer).toBeNull();
       bindings.push(binding);
     }
@@ -294,7 +294,19 @@ describe('independent GitHub.com and GHES App credentials', () => {
         secrets,
         ssm,
         ddb,
-        binding: { ...binding, status: 'active', provider: 'github', repo: repoFor() },
+        binding: {
+          status: 'active',
+          provider: 'github',
+          repo: repoFor(),
+          authType: binding.authType,
+          credentialRef: binding.credentialRef,
+          connectionUserId: binding.connectionUserId,
+          installationId: binding.installationId,
+          capabilities: binding.capabilities,
+          actorName: binding.actorName,
+          actorEmail: binding.actorEmail,
+          actorLogin: binding.actorLogin,
+        },
       });
       expect(credentials.token).toMatch(
         binding === publicApp ? /^github\.com\|/ : /^public-oauth$/,
