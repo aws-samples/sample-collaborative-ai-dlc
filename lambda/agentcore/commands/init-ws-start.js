@@ -183,6 +183,16 @@ export const createInitWsStart = ({
                 error: sent?.error ?? null,
               });
             }
+            if (sent?.isPermanent) {
+              log.warn(
+                `${names.name} callback rejected for good; heartbeat stopped, job continues`,
+                {
+                  executionId,
+                  callbackId,
+                },
+              );
+              return;
+            }
             if (activeJobs.get(key) === jobState) scheduleHeartbeat();
           }, heartbeatIntervalMs);
         };
