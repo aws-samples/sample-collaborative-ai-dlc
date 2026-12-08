@@ -191,7 +191,8 @@ const BLOCKS_TABLE = () => process.env.BLOCKS_TABLE;
 const ARTIFACTS_BUCKET = () => process.env.ARTIFACTS_BUCKET || '';
 const SOURCE_CONTROL_FN = () => process.env.SOURCE_CONTROL_FUNCTION;
 const APPLICATION_URL = () => process.env.APPLICATION_URL;
-// Prefix intent pull request titles with the intent's Jira issue key.
+// Add the intent's Jira issue key to intent pull request titles: at the end of a
+// Conventional Commits title, otherwise at the start (intent-pr.js).
 const PR_TITLE_TRACKER_KEY = () => process.env.PR_TITLE_TRACKER_KEY === 'true';
 const DURABLE_EXECUTION_TIMEOUT_SECONDS = () =>
   Number(process.env.DURABLE_EXECUTION_TIMEOUT_SECONDS || 31622400);
