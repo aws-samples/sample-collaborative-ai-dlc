@@ -10,7 +10,12 @@ export const fetchGitInstance = async (fetchImpl, url, options, instance, label,
   try {
     response = await fetchImpl(url, { ...options, redirect: 'manual' });
   } catch (error) {
-    if (options.signal?.aborted || error?.name === 'AbortError' || error?.name === 'TimeoutError') {
+    if (
+      error instanceof ProviderError ||
+      options.signal?.aborted ||
+      error?.name === 'AbortError' ||
+      error?.name === 'TimeoutError'
+    ) {
       throw error;
     }
     const cause = error?.cause?.code ?? error?.name ?? 'UnknownError';

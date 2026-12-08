@@ -1,3 +1,4 @@
+import { refreshFor, repositoryCursor, pageNumber, discoveryJson } from './repository-discovery.js';
 // GitLab provider — encapsulates GitLab-specific details behind the
 // uniform git-provider contract (see ./index.js for the contract docs).
 //
@@ -59,19 +60,6 @@ const apiHeaders = (token, extra = {}) => ({
 // - a 401 for a token ctx has already replaced retries with the current token;
 // - a 401 while (or after) that token's refresh runs shares its outcome, so a
 //   genuine rejection is reported, and its bindings invalidated, only once.
-const refreshFor = (ctx, rejectedToken) => {
-  if (ctx.token !== rejectedToken) return Promise.resolve(ctx.token);
-  if (ctx.refreshing?.from !== rejectedToken) {
-    const promise = Promise.resolve()
-      .then(() => ctx.onRefresh())
-      .then((newToken) => {
-        ctx.token = newToken;
-        return newToken;
-      });
-    ctx.refreshing = { from: rejectedToken, promise };
-  }
-  return ctx.refreshing.promise;
-};
 
 // ctx = { token, fetchImpl?, onRefresh? }
 //   onRefresh: async () => newAccessToken  — supplied by the handler to refresh
@@ -274,6 +262,34 @@ const listRepos = async (ctx, { search } = {}) => {
   for (let page = 2; page <= lastPage; page += 1) pages.push(page);
   const rest = await Promise.all(pages.map((page) => fetchRepoPage(ctx, page, term)));
   return [first, ...rest].flatMap((p) => p.repos);
+};
+
+const listReposProgressive = async (ctx, options = {}) => {
+  const cursor = repositoryCursor(ctx, 'gitlab', options, { page: 1 }, (s) => pageNumber(s?.page));
+  const term = String(options.search ?? '').trim();
+  if (term && term.length < MIN_REPO_SEARCH_LENGTH) return cursor.result([], null);
+  const { page } = cursor.state;
+  const search = term ? `&search=${encodeURIComponent(term)}&search_namespaces=true` : '';
+  const res = await glFetch(
+    ctx,
+    `${apiRoot(ctx)}/projects?membership=true&min_access_level=30&per_page=100&page=${page}&order_by=last_activity_at${search}`,
+  );
+  const data = await discoveryJson(res);
+  const header = res.headers?.get?.('x-next-page');
+  const next =
+    header == null
+      ? data.length === 100
+        ? page + 1
+        : null
+      : header === ''
+        ? null
+        : Number(header);
+  if (next !== null && (!pageNumber(next) || next <= page))
+    throw new ProviderError(502, 'Invalid GitLab continuation');
+  return cursor.result(
+    data.map((r) => mapRepo(r, ctx.instance)),
+    next ? { page: next } : null,
+  );
 };
 
 const listBranches = async (ctx, repoId) => {
@@ -1212,6 +1228,7 @@ export {
   getAuthenticatedUser,
   mapRepo,
   listRepos,
+  listReposProgressive,
   listBranches,
   getDefaultBranch,
   getRepositoryAccess,
@@ -1260,6 +1277,7 @@ export default {
   getAuthenticatedUser,
   mapRepo,
   listRepos,
+  listReposProgressive,
   listBranches,
   getDefaultBranch,
   getRepositoryAccess,

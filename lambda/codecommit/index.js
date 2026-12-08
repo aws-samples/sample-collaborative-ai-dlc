@@ -1,3 +1,4 @@
+import { withRepositoryDiscovery } from '../shared/git-providers/repository-discovery.js';
 // CodeCommit platform-connection routes (issue #531). CodeCommit has no
 // per-user OAuth grant: a CodeCommit repository is reached through one IAM role
 // a platform admin configures once, in the account that owns the repositories,
@@ -215,43 +216,69 @@ export const createCodeCommitHandler = ({
       if (httpMethod === 'GET' && path.endsWith('/repos')) {
         // Any user. Lists through the platform role, like the create-space
         // repo picker of every other provider; a bare GitRepo[] is returned.
-        const connection = await getCodeCommitConnection(ssmClient);
-        if (!connection.roleArn || !connection.region) {
-          return response(200, []);
-        }
-        const credentials = await assumeCodeCommitRole({
-          sts: stsClient,
-          roleArn: connection.roleArn,
-          externalId: platformExternalId(),
-          access: 'discover',
-          executionId: 'discover',
-        });
-        const ctx = {
-          token: credentials,
-          region: connection.region,
-          accountId: roleAccountId(connection.roleArn),
-          // One client for the listing and every probe (all in the connection
-          // region), instead of one per repository.
-          client: new CodeCommitClient({ region: connection.region, credentials }),
-        };
-        const listed = (await codecommit.listRepos(ctx)).slice(0, LIST_PROBE_MAX);
-        // ListRepositories is not filtered by access, so each repository is
-        // probed with GetRepository under the discover session. A repository is
-        // hidden only on 403/404; a throttle or 5xx fails the whole request so
-        // a throttled listing never silently shows fewer repositories.
-        const readable = await mapBounded(listed, LIST_PROBE_CONCURRENCY, async (repo) => {
-          try {
-            await codecommit.getRepositoryAccess(ctx, repo.fullName ?? repo.arn ?? repo.id);
-            return repo;
-          } catch (error) {
-            if (error?.status === 403 || error?.status === 404) return null;
-            throw error;
+        const list = async (discovery) => {
+          const connection = await getCodeCommitConnection(ssmClient);
+          if (!connection.roleArn || !connection.region) {
+            return response(200, discovery ? { repos: [], nextCursor: null } : []);
           }
-        });
-        return response(
-          200,
-          readable.filter((repo) => repo !== null),
-        );
+          const credentials = await assumeCodeCommitRole({
+            sts: stsClient,
+            roleArn: connection.roleArn,
+            externalId: platformExternalId(),
+            access: 'discover',
+            executionId: 'discover',
+          });
+          const ctx = {
+            token: credentials,
+            region: connection.region,
+            accountId: roleAccountId(connection.roleArn),
+            // One client for the listing and every probe (all in the connection
+            // region), instead of one per repository.
+            client: new CodeCommitClient({
+              region: connection.region,
+              credentials,
+              ...(discovery && { maxAttempts: 1 }),
+            }),
+          };
+          if (discovery) {
+            const client = ctx.client;
+            ctx.client = {
+              send: (command) => client.send(command, { abortSignal: discovery.signal }),
+            };
+            ctx.discoveryScope = [userId, connection.roleArn, connection.region];
+            try {
+              return response(
+                200,
+                await codecommit.listReposProgressive(ctx, {
+                  cursor: event.queryStringParameters?.cursor,
+                }),
+              );
+            } finally {
+              client.destroy();
+            }
+          }
+          const listed = (await codecommit.listRepos(ctx)).slice(0, LIST_PROBE_MAX);
+          // ListRepositories is not filtered by access, so each repository is
+          // probed with GetRepository under the discover session. A repository is
+          // hidden only on 403/404; a throttle or 5xx fails the whole request so
+          // a throttled listing never silently shows fewer repositories.
+          const readable = await mapBounded(listed, LIST_PROBE_CONCURRENCY, async (repo) => {
+            try {
+              await codecommit.getRepositoryAccess(ctx, repo.fullName ?? repo.arn ?? repo.id);
+              return repo;
+            } catch (error) {
+              if (error?.status === 403 || error?.status === 404) return null;
+              throw error;
+            }
+          });
+          return response(
+            200,
+            readable.filter((repo) => repo !== null),
+          );
+        };
+        return await (event.queryStringParameters?.pagination === 'cursor'
+          ? withRepositoryDiscovery(list)
+          : list());
       }
 
       return response(404, { error: 'Not found' });
@@ -266,7 +293,7 @@ export const createCodeCommitHandler = ({
           hint: 'Check that the role trusts the platform principals with this exact external ID.',
         });
       }
-      if (error?.status && error.status >= 400 && error.status < 500) {
+      if (error?.status && error.status >= 400 && error.status <= 504) {
         return response(error.status, { error: error.message, code: error.code });
       }
       logger.error('Unhandled error', error);

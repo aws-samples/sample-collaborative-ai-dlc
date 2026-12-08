@@ -155,10 +155,18 @@ A connection is scoped to its provider and instance: connecting GitHub does not 
 1. Click **New space** on the **Spaces** page.
 2. Choose the code host — **GitHub**, **GitLab**, **Bitbucket**, **Azure Repos** or **AWS CodeCommit**.
 3. For GitHub.com or GHES, choose a configured authentication type: **GitHub App** (uses that host's App installations — no personal connection needed) or **My GitHub OAuth identity** (delegates your own connection). GitLab, Bitbucket and Azure Repos delegate your OAuth identity. On the OAuth paths the platform prompts you to connect if no active connection exists. CodeCommit needs no connection step from you: it uses the shared platform connection a platform admin configured (see below).
-4. Pick the repository (GitHub / Bitbucket / Azure Repos / CodeCommit) or project (GitLab) that should back the space. On the App path the picker lists the repositories the App is installed on; on the OAuth paths it lists your own (on GitHub, the 1,000 most recently updated, loaded one page of 100 at a time; an older repository beyond that is not listed, and the base branch list of a new intent holds the first 1,000 branches); on the CodeCommit path it lists the repositories the platform role can read (the ones an AWS admin has shared), in the connection's region — the same generic repository picker as every other provider.
+4. Pick the repository (GitHub / Bitbucket / Azure Repos / CodeCommit) or project (GitLab) that should back the space. On the App path the picker lists the repositories the App is installed on; on the OAuth paths it lists your own (loaded progressively across every accessible workspace, organization or installation; the base branch list of a new intent still holds the first 1,000 branches); on the CodeCommit path it lists the repositories the platform role can read (the ones an AWS admin has shared), in the connection's region — the same generic repository picker as every other provider.
 5. Confirm the binding (OAuth delegation requires an explicit confirmation). If verification fails, the space is created unbound — rebind it in **Space Settings → Repositories** before starting intents.
 
 The repository is cloned into the agent workspace and becomes available to the agents while an intent executes. Additional repositories can be added later in **Space Settings → Repositories**; the space binding must then be reverified.
+
+The picker shows each page as it arrives and automatically reads up to ten pages. **Load more repositories** continues in batches of ten pages, with no total repository cap. Duplicate rows appear once. After a temporary failure, **Retry loading more repositories** resumes the failed page and keeps earlier results and selections. **Refresh repositories** restarts discovery from the beginning.
+
+![Repository picker retaining loaded rows and a selection while offering retry after a later-page failure](../assets/repository-discovery-retry.png)
+
+The example above uses a synthetic inventory to demonstrate a recoverable failure.
+
+GitLab searches the provider when you enter at least three characters, including namespace paths; its search results also load progressively. Shorter GitLab terms and other providers filter only repositories already loaded. Load more to find repositories beyond that set. Switching provider, instance or authentication source clears the search and selects a separate discovery cache. Reconnecting clears the previous connection's cached discovery.
 
 ### CodeCommit
 
@@ -169,7 +177,7 @@ The admin side (once per deployment, in **Admin → Source Control → AWS CodeC
 1. An AWS admin creates the role in the repository account from the trust policy and permissions policy the admin card shows, and tags each repository to share with `aidlc=true`. The trust policy names the three platform principals (credential broker, source-control API, CodeCommit connector) and the deployment external ID `aidlc:<uuid>` — one per deployment, the same for every space, created by Terraform and never by the app. The full walkthrough, including the tag and a deny that limits who may set it, is in [Setup → CodeCommit](../getting-started/setup.md#codecommit-code-host).
 2. The platform admin pastes the role ARN and region and clicks **Test & save**. The platform assumes the role with the deployment external ID, makes one `ListRepositories` call to prove the trust, and stores the connection. A trust failure returns a hint and stores nothing.
 
-The space side (space-creation flow, and again under **Space Settings → Repositories** to rebind): choose **AWS CodeCommit** and pick repositories from the generic list — no ARN, region or IAM. The list shows only repositories the role can actually read: `ListRepositories` is not filtered by the tag, so the platform probes each one with `GetRepository` under the role and hides any it cannot read (a repository is hidden only when access is denied or it is gone; a throttled or failed listing fails the request rather than showing fewer repositories). Like the GitHub App picker, only the first 1,000 repositories of the account and region, in name order, are checked; a readable repository beyond that is not listed. If the list is empty, ask your AWS admin to grant the platform role access to the repositories you need.
+The space side (space-creation flow, and again under **Space Settings → Repositories** to rebind): choose **AWS CodeCommit** and pick repositories from the generic list — no ARN, region or IAM. The list shows only repositories the role can actually read: `ListRepositories` is not filtered by the tag, so the platform probes each one with `GetRepository` under the role and hides any it cannot read (a repository is hidden only when access is denied or it is gone; a throttled or failed listing fails the request rather than showing fewer repositories). Repositories are scanned in name order, with at most 20 access checks per request. A page may contain no readable repositories and still have more to scan; **Load more repositories** continues beyond the initial loading budget. If discovery completes with an empty list, ask your AWS admin to grant the platform role access to the repositories you need.
 
 The external ID is deployment-wide and the app never takes it from a request, so knowing the role ARN does not let anyone outside this deployment assume the role. A binding keeps the role it was verified with: if an admin later changes the connection to a different role, existing spaces keep working on their original role until an owner re-runs **Rebind and verify**, which moves them to the new connection. The platform's own IAM policy also refuses to assume any role unless an `aidlc:*` external ID is presented. If the trust later breaks, every CodeCommit operation fails until the admin fixes it, but bindings stay active — there is nothing to rebind. When changing the connection to a new role, keep the old role and its trust until every space has run **Rebind and verify**: a space still on the old role keeps an active binding, so it shows no error until it fails at run time. A save of a space's source control verifies every CodeCommit repository against the current connection, so the new role must reach them. The same holds for the region: a bind or rebind accepts only repositories in the connection region (the region the list shows), even when the role allows more. A binding made before a region change keeps working in its region; a save that still lists a repository of the old region is refused and leaves that binding as it was.
 
@@ -442,3 +450,22 @@ many are published, and the tracker receives nothing until the rest are. Graph
 projection retains its owner. Publication recovery
 exposes durable PR links directly. Existing historical tracker rows are not
 rewritten.
+
+## Repository discovery API compatibility
+
+Authenticated repository-list routes accept an explicit `pagination=cursor` opt-in:
+
+```text
+GET /github/repos?pagination=cursor
+GET /github/app/repos?pagination=cursor
+GET /gitlab/repos?pagination=cursor&instance=git.example.org&q=namespace
+GET /bitbucket/repos?pagination=cursor
+GET /azure-devops/repos?pagination=cursor
+GET /codecommit/repos?pagination=cursor
+```
+
+The response is `{ "repos": [GitRepo], "nextCursor": "opaque value" }`. Send that value as `cursor` on the same route, connection and query to continue. Only `nextCursor: null` means enumeration completed; an empty `repos` array does not. Cursors are versioned, scoped to the caller, provider, connection/instance and search, and contain positions rather than credentials. They are not authorization grants: every request resolves the current credentials and access rules. Treat them as opaque. Invalid or mismatched cursors return HTTP 400; refresh discovery to restart. Provider inventory changes during enumeration are not a snapshot; refresh after adding, removing or moving repositories.
+
+Each request has a 20-second deadline covering credential resolution, refresh and response bodies. HTTP attempts have a five-second timeout, with at most twelve attempts in total. A throttled read retries once only when `Retry-After` is at most one second (one second when absent); long delays and exhausted retries fail the page. OAuth refreshes share one result per rejected token within the request. CodeCommit instead makes one native listing call and at most twenty access probes, at concurrency five, with SDK retries disabled. A timeout or provider failure returns an error without advancing the cursor; retry the same cursor. Authentication errors can require reconnecting. Failed pages are never reported as completed.
+
+Legacy requests without the opt-in retain their bare-array responses and existing limits. GitHub's numeric `page` requests retain `{ repos, nextPage }`; branch, issue and other numeric pagination is unchanged. Deploy all five connector Lambdas (including GitHub App discovery in the GitHub connector) before the frontend. The new frontend accepts old bare-array responses during rollout, but those responses cannot continue beyond their legacy limits. No persisted-data migration, new routes or IAM permissions are required.

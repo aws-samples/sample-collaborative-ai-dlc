@@ -980,3 +980,28 @@ converts the colors to sRGB, and checks WCAG contrast ratios:
 
 A failing case names the token and the theme. Fix the token value in
 `index.css`; do not relax the threshold.
+
+## Progressive repository discovery
+
+Run `npx vitest run --project=shared lambda/shared/test/repository-discovery.test.js`
+for deterministic large-inventory, filtering, continuation, throttling, deadline
+and refresh tests. The fixtures enumerate more than 5,000 repositories per
+provider, 101 Bitbucket workspaces, multiple Azure organizations and 1,001 GitHub
+App installations. Per-request assertions bound upstream calls independently of
+inventory size. CodeCommit verifies all scanned positions, including 1,000
+denied repositories, and at most five concurrent access probes. Connector and
+picker suites cover authentication, compatibility, retained rows, retry, search,
+and switching discovery scope.
+
+These are injected-client/clock tests, not live provider or Lambda performance
+measurements. Live measurements for issue #1034 remain outstanding without a
+configured test stack and representative provider accounts. At the current
+Terraform defaults, GitLab has 512 MB; GitHub, Bitbucket, Azure DevOps and
+CodeCommit inherit the Lambda module's 128 MB default. Before release, invoke the
+cursor routes at those settings with more than 5,000 repositories and multiple
+workspaces/organizations/installations. Record cold/warm duration, peak memory,
+first-page time, completion request count, throttled/slow-response behavior and
+retry results. Verify that every page returns before API Gateway's deadline and
+that retry reaches the same remaining inventory. Record provider, inventory
+size, memory setting and date alongside measurements; do not substitute local
+mock timing for deployed results.

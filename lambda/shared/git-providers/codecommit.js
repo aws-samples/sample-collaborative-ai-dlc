@@ -1,3 +1,9 @@
+import {
+  repositoryCursor,
+  offsetNumber,
+  nativeToken,
+  checkContinuation,
+} from './repository-discovery.js';
 // AWS CodeCommit provider — the uniform git-provider contract (documented in
 // ../git-providers.js) implemented over the CodeCommit JSON-RPC API through the
 // AWS SDK instead of `fetch` + bearer token.
@@ -292,6 +298,69 @@ const listRepos = async (ctx) => {
     if (!nextToken) break;
   }
   return repos;
+};
+
+// ListRepositories has no page-size parameter. Re-read its native page and
+// probe only the next 20 candidates. The cursor never includes denied names.
+const listReposProgressive = async (ctx, options = {}) => {
+  const cursor = repositoryCursor(
+    ctx,
+    'codecommit',
+    options,
+    { token: null, offset: 0 },
+    (s) => nativeToken(s?.token) && offsetNumber(s?.offset) && s.offset < 1000,
+  );
+  const { token, offset } = cursor.state;
+  const res = await call(
+    clientFor(ctx),
+    new ListRepositoriesCommand({
+      ...(token && { nextToken: token }),
+      sortBy: 'repositoryName',
+      order: 'ascending',
+    }),
+    'ListRepositories',
+  );
+  if (!Array.isArray(res.repositories))
+    throw new ProviderError(502, 'Invalid CodeCommit repository list');
+  if (offset > res.repositories.length)
+    throw new ProviderError(409, 'Repository inventory changed; restart discovery');
+  const nextToken = checkContinuation(res.nextToken || null, token);
+  const candidates = res.repositories.slice(offset, offset + 20);
+  const readable = [];
+  // Four waves of at most five probes, including denied/empty candidates.
+  for (let i = 0; i < candidates.length; i += 5) {
+    const batch = await Promise.all(
+      candidates.slice(i, i + 5).map(async (r) => {
+        if (!r.repositoryName) throw new ProviderError(502, 'Invalid CodeCommit repository');
+        const repo = mapRepo({
+          ...r,
+          accountId: ctx.accountId,
+          Arn: codeCommitRepoArn({
+            region: ctx.region,
+            accountId: ctx.accountId,
+            repositoryName: r.repositoryName,
+          }),
+        });
+        try {
+          await getRepositoryAccess(ctx, repo.fullName);
+          return repo;
+        } catch (error) {
+          if ([403, 404].includes(error.status)) return null;
+          throw error;
+        }
+      }),
+    );
+    readable.push(...batch.filter(Boolean));
+  }
+  const scanned = offset + candidates.length;
+  return cursor.result(
+    readable,
+    scanned < res.repositories.length
+      ? { token, offset: scanned }
+      : nextToken
+        ? { token: nextToken, offset: 0 }
+        : null,
+  );
 };
 
 const LIST_BRANCH_PAGES = 50;
@@ -1345,6 +1414,7 @@ export {
   capabilities,
   mapRepo,
   listRepos,
+  listReposProgressive,
   listBranches,
   getDefaultBranch,
   getRepositoryAccess,
@@ -1389,6 +1459,7 @@ export default {
   capabilities,
   mapRepo,
   listRepos,
+  listReposProgressive,
   listBranches,
   getDefaultBranch,
   getRepositoryAccess,

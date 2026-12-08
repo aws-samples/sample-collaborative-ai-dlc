@@ -123,6 +123,48 @@ describe('codecommit handler', () => {
     }
   });
 
+  it('authorizes every cursor request and preserves the opt-in shape when unconfigured', async () => {
+    const handler = createCodeCommitHandler({
+      stsClient: stsOk(),
+      ssmClient: fakeSsm('{}'),
+      provider: {},
+    });
+    const request = {
+      ...event('GET', '/codecommit/repos'),
+      queryStringParameters: { pagination: 'cursor' },
+    };
+    expect(parse(await handler(request))).toEqual({
+      status: 200,
+      body: { repos: [], nextCursor: null },
+    });
+    expect(parse(await handler({ ...request, requestContext: {} })).status).toBe(401);
+  });
+
+  it('passes the current connection and abort signal to cursor discovery', async () => {
+    let captured;
+    const handler = createCodeCommitHandler({
+      stsClient: stsOk(),
+      ssmClient: fakeSsm(JSON.stringify({ roleArn: ROLE, region: 'eu-west-1' })),
+      provider: {
+        listReposProgressive: async (ctx, options) => {
+          captured = { ctx, options };
+          return { repos: [repo('readable')], nextCursor: 'next' };
+        },
+      },
+    });
+    const request = {
+      ...event('GET', '/codecommit/repos'),
+      queryStringParameters: { pagination: 'cursor', cursor: 'previous' },
+    };
+    expect(parse(await handler(request))).toEqual({
+      status: 200,
+      body: { repos: [repo('readable')], nextCursor: 'next' },
+    });
+    expect(captured.options).toEqual({ cursor: 'previous' });
+    expect(captured.ctx.discoveryScope).toEqual(['user-1', ROLE, 'eu-west-1']);
+    expect(captured.ctx.client.send).toBeTypeOf('function');
+  });
+
   it('never returns principals or external id to non-admin status or repos routes', async () => {
     const ssm = fakeSsm(JSON.stringify({ roleArn: ROLE, region: 'eu-west-1' }));
     const handler = createCodeCommitHandler({
