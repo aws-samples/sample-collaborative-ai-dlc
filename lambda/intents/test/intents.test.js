@@ -20088,10 +20088,6 @@ describe('native engine', () => {
         ['a reply without words', { answers: [{ selectedOptions: [], freeText: '   ' }] }],
         ['an option the question does not have', { answers: [{ selectedOptions: [0] }] }],
         ['more answers than questions', { answers: [REPLY.answers[0], REPLY.answers[0]] }],
-        [
-          'a reply that is too long for a turn',
-          { answers: [{ selectedOptions: [], freeText: 'x'.repeat(100_001) }] },
-        ],
       ])('takes no answer that a turn cannot be given: %s', async (_label, answer) => {
         const { owner, projectId, id, gateKey } = await waiting();
         const before = structuredClone(procStore.get(gateKey));
@@ -20101,6 +20097,39 @@ describe('native engine', () => {
         expect(res.statusCode).toBe(400);
         expect(JSON.parse(res.body).code).toBe('native_answer_invalid');
         expectStillPending(gateKey, before);
+      });
+
+      // The size of an answer is the rule of every gate and comes first: 64 KiB
+      // of stored JSON, which is less than a turn takes as a reply.
+      it.each([
+        ['a turn could be given', 70_000],
+        ['is too long for a turn as well', 100_001],
+      ])('takes no reply over the size of an answer, one that %s', async (_label, letters) => {
+        const { owner, projectId, id, gateKey } = await waiting();
+        const before = structuredClone(procStore.get(gateKey));
+
+        const res = await answerGate(owner, projectId, id, GATE, {
+          answer: { answers: [{ selectedOptions: [], freeText: 'x'.repeat(letters) }] },
+        });
+
+        expect(res.statusCode).toBe(400);
+        expect(JSON.parse(res.body).code).toBe('gate_answer_too_large');
+        expectStillPending(gateKey, before);
+      });
+
+      it('takes a reply just under the size of an answer', async () => {
+        const { owner, projectId, id, gateKey } = await waiting();
+        const reply = 'x'.repeat(65_000);
+
+        const res = await answerGate(owner, projectId, id, GATE, {
+          answer: { answers: [{ selectedOptions: [], freeText: reply }] },
+        });
+
+        expect(res.statusCode).toBe(200);
+        expect(procStore.get(gateKey)).toMatchObject({
+          status: 'answered',
+          answer: { answers: [{ selectedOptions: [], freeText: reply }] },
+        });
       });
 
       it('leaves the answer to a gate of a platform intent as it was', async () => {

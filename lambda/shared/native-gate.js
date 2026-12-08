@@ -104,7 +104,10 @@ export const nativeGateAnswerIssue = (gate, answer) => {
   }
   // Counted in bytes: the gate keeps the answer beside the question, and the
   // loop reads the gate back through a durable step, whose result is bounded
-  // in bytes. A reply within this bound is within the runtime's as well.
+  // in bytes. A reply within this bound is within the runtime's as well. The
+  // answer route measures the whole answer before it comes here and refuses
+  // one over GATE_ANSWER_MAX_BYTES (shared/gate-answer.js), which is less. This
+  // bound is on the reply, which also holds the labels of what was chosen.
   if (Buffer.byteLength(nativeGateReply(read), 'utf8') > NATIVE_REPLY_CHARACTERS) {
     return {
       error: `The reply is too long: at most ${NATIVE_REPLY_CHARACTERS} characters, and fewer where they are not plain letters`,
