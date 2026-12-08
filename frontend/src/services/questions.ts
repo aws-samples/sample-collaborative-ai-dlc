@@ -20,12 +20,17 @@ export interface StructuredAnswer {
   answers: QuestionAnswer[];
 }
 
+/** An unsubmitted answer, with the note to the agent that is sent alongside it. */
+export interface DraftAnswer extends StructuredAnswer {
+  agentNote?: string;
+}
+
 export interface Question {
   id: string;
   agent: string;
   questions: StructuredQuestion[];
   structuredAnswer?: StructuredAnswer;
-  draftAnswer?: StructuredAnswer;
+  draftAnswer?: DraftAnswer;
   sprintId: string;
   createdAt: string;
   /** Cognito sub of the user who answered (empty for unanswered/legacy questions) */
