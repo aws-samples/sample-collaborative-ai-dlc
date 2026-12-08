@@ -78,6 +78,13 @@ const editorTheme = EditorView.theme({
     color: 'var(--muted-foreground)',
     opacity: '1',
   },
+  // CodeMirror keeps the placeholder until the document has text. Hide it as
+  // soon as the editor is focused so only the caret shows. `visibility` (not
+  // `display`) keeps its box, which the empty line's height and the caret's
+  // position are measured from.
+  '&.cm-focused .cm-placeholder': {
+    visibility: 'hidden',
+  },
   '.cm-ySelectionCaret': {
     borderLeftWidth: '2px',
   },
@@ -294,7 +301,7 @@ export function CollaborativeTextarea({
           onBlur={onBlur}
           disabled={disabled}
           placeholder={placeholder}
-          className={cn('w-full', className)}
+          className={cn('w-full focus:placeholder:text-transparent', className)}
         />
       );
     }
@@ -316,7 +323,7 @@ export function CollaborativeTextarea({
         disabled={disabled}
         placeholder={placeholder}
         rows={rows}
-        className={cn('w-full', className)}
+        className={cn('w-full focus:placeholder:text-transparent', className)}
       />
     );
   }

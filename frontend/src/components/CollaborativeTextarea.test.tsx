@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { EditorView } from '@codemirror/view';
 import * as Y from 'yjs';
 import { applyAwarenessUpdate, Awareness, encodeAwarenessUpdate } from 'y-protocols/awareness';
@@ -222,5 +222,43 @@ describe('CollaborativeTextarea', () => {
     bob.awareness.destroy();
     alice.doc.destroy();
     bob.doc.destroy();
+  });
+
+  it('hides the placeholder while the empty editor is focused', async () => {
+    const shared = createSharedText();
+
+    const { unmount, container } = render(
+      <CollaborativeTextarea
+        yText={shared.text}
+        awareness={shared.awareness}
+        aria-label="Prompt"
+        placeholder="Describe the intent in detail…"
+        rows={5}
+      />,
+    );
+
+    const placeholder = container.querySelector<HTMLElement>('.cm-placeholder')!;
+    expect(placeholder).toHaveTextContent('Describe the intent in detail…');
+    expect(getComputedStyle(placeholder).visibility).not.toBe('hidden');
+
+    const view = EditorView.findFromDOM(screen.getByRole('textbox'))!;
+    view.focus();
+    await waitFor(() => expect(view.dom).toHaveClass('cm-focused'));
+    expect(getComputedStyle(container.querySelector('.cm-placeholder')!).visibility).toBe('hidden');
+
+    view.contentDOM.blur();
+    await waitFor(() => expect(view.dom).not.toHaveClass('cm-focused'));
+    expect(getComputedStyle(container.querySelector('.cm-placeholder')!).visibility).not.toBe(
+      'hidden',
+    );
+
+    unmount();
+    shared.awareness.destroy();
+    shared.doc.destroy();
+  });
+
+  it('clears the native placeholder on focus in the non-shared fallback', () => {
+    render(<CollaborativeTextarea aria-label="Prompt" placeholder="Describe…" rows={5} />);
+    expect(screen.getByRole('textbox')).toHaveClass('focus:placeholder:text-transparent');
   });
 });
