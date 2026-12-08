@@ -249,9 +249,11 @@ import {
   createTrackerUploadSigner,
 } from './tracker-attachment-import.js';
 import {
+  GATE_ANSWER_MAX_BYTES,
   GATE_CHOICES,
   LOOP_BACK_OPTION,
   OVERRIDE_REASON_MAX,
+  gateAnswerBytes,
   parseChoice,
 } from '../shared/gate-answer.js';
 
@@ -3324,6 +3326,12 @@ const handleGateAnswer = async ({
     return response(400, {
       error: 'status must be answered, approved, or rejected',
       code: 'invalid_gate_status',
+    });
+  }
+  if (gateAnswerBytes(data.answer) > GATE_ANSWER_MAX_BYTES) {
+    return response(400, {
+      error: `The answer must be at most ${GATE_ANSWER_MAX_BYTES / 1024} KB`,
+      code: 'gate_answer_too_large',
     });
   }
   // A validation gate that withheld an option (a blocking finding withholds

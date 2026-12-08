@@ -6,6 +6,15 @@
 // The longest override reason kept on the receipt and the audit event.
 export const OVERRIDE_REASON_MAX = 300;
 
+// The largest answer, as stored JSON, the intents API records. The orchestrator
+// returns the whole gate row, answer included, from a durable step, and a step
+// result above 1 MiB cannot be checkpointed: the execution fails. An answer
+// near the DynamoDB item limit can serialize past that, so the API refuses it.
+export const GATE_ANSWER_MAX_BYTES = 64 * 1024;
+
+export const gateAnswerBytes = (answer) =>
+  Buffer.byteLength(JSON.stringify(answer ?? null), 'utf8');
+
 // The build-and-test loop-back gate option. The frontend keys its button off the
 // same string, so it is spelled once.
 export const LOOP_BACK_OPTION = 'loop-back';
@@ -62,9 +71,11 @@ export const isLoopBackAnswer = (gate, stageId) =>
   parseChoice(gate?.answer, [LOOP_BACK_OPTION]) !== null;
 
 export default {
+  GATE_ANSWER_MAX_BYTES,
   GATE_CHOICES,
   LOOP_BACK_OPTION,
   OVERRIDE_REASON_MAX,
+  gateAnswerBytes,
   isLoopBackAnswer,
   parseChoice,
 };
