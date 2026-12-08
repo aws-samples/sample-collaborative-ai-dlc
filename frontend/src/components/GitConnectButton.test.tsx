@@ -27,6 +27,30 @@ afterEach(() => {
 });
 
 describe('GitConnectButton', () => {
+  it('explains the GHES email prerequisite before starting OAuth', () => {
+    render(
+      <GitConnectButton
+        provider="github"
+        instance="git.example.org:8443"
+        connected={false}
+        onDisconnect={vi.fn()}
+      />,
+    );
+    expect(screen.getByText(/Before connecting, set a verified primary email/)).toBeVisible();
+    expect(screen.getByRole('link', { name: 'GitHub Enterprise email settings' })).toHaveAttribute(
+      'href',
+      'https://git.example.org:8443/settings/emails',
+    );
+    expect(getAuthUrl).not.toHaveBeenCalled();
+  });
+
+  it('does not show the GHES email prerequisite for GitHub.com', () => {
+    render(<GitConnectButton provider="github" connected={false} onDisconnect={vi.fn()} />);
+    expect(
+      screen.queryByText(/Before connecting, set a verified primary email/),
+    ).not.toBeInTheDocument();
+  });
+
   it('saves wizard choices before redirecting a connected account to authorization', async () => {
     const location = { href: 'http://localhost/spaces/new' };
     vi.stubGlobal('location', location);

@@ -128,6 +128,8 @@ For managed installations, set the deployment name, AWS Region, application doma
 | [`environment`](#environment)                                                                 | Deployment name; only prod selects production behavior.                                    |
 | [`extra_tags`](#extra_tags)                                                                   | Additional AWS provider default tags.                                                      |
 | [`gitlab_instance_secrets`](#gitlab_instance_secrets)                                         | Register self-managed GitLab OAuth applications by hostname.                               |
+| [`github_instance_secrets`](#github_instance_secrets)                                         | Register GitHub Enterprise Server OAuth applications by hostname.                          |
+| [`github_instance_app_secrets`](#github_instance_app_secrets)                                 | Register GitHub Enterprise Server GitHub Apps by hostname.                                 |
 | [`iam_permissions_boundary_arn`](#iam_permissions_boundary_arn)                               | Existing permissions boundary for deployment-created IAM roles.                            |
 | [`iam_role_path`](#iam_role_path)                                                             | Organization path for deployment-created IAM roles.                                        |
 | [`instances_allowed_instance_types`](#instances_allowed_instance_types)                       | Allowed x86_64 EC2 types for Instances capacity.                                           |
@@ -455,6 +457,8 @@ terraform -chdir=terraform output -raw application_domain
 
 ### GitHub (code host + GitHub Issues)
 
+The settings below configure GitHub.com. For GitHub Enterprise Server, configure OAuth through [`github_instance_secrets`](#github_instance_secrets), GitHub Apps through [`github_instance_app_secrets`](#github_instance_app_secrets), or both. See [GHES setup](../using-the-platform/git-integration.md#register-a-github-enterprise-server-instance). Public and private hosts keep separate credentials.
+
 Configure OAuth and GitHub App independently. They remain enabled simultaneously, and each space chooses its authentication type.
 
 For **GitHub OAuth**:
@@ -474,7 +478,7 @@ For **GitHub App**:
 1. Create a [GitHub App](https://github.com/settings/apps) with repository permissions **Contents: Read & write**, **Pull requests: Read & write**, **Issues: Read & write**, and metadata read access. No callback URL or webhook is needed. **Workflows: Read & write** is recommended but optional — without it a binding still verifies, but the agent cannot create or modify files under `.github/workflows/` and the space settings page shows a warning.
 2. Generate a **private key** (PEM) and note the **App ID**.
 3. Install the App on each personal account or organization whose repositories spaces may bind.
-4. In the deployed app, open **Admin → Source Control → GitHub**, paste the App ID and private key, then click **Save**. Installation IDs are discovered per repository when a space is bound.
+4. In the deployed app, open **Admin → Source Control → GitHub**, paste the App ID and the complete contents of the downloaded `.pem` file, including its `BEGIN` and `END` lines, then click **Save**. Line breaks, escaped `\n`, and spaces from a single-line paste are accepted. Collab validates the key before saving it. Installation IDs are discovered per repository when a space is bound.
 
 ### GitLab (code host + GitLab Issues)
 
@@ -1273,6 +1277,38 @@ Example: `aidlc_custom_source_gitlab_url = "https://gitlab.example.com"` makes `
 `""` supports imports from public GitLab projects only. A Secrets Manager secret ARN supplies a token with `read_api` access for private custom methodology releases on `aidlc_custom_source_gitlab_url`. Create the token secret beforehand; put its ARN, not the token, in Terraform.
 
 Example: `aidlc_custom_source_gitlab_token_secret_arn = "arn:aws:secretsmanager:eu-central-1:111122223333:secret:aidlc/release-import-AbCdEf"`. This token is separate from users' GitLab OAuth connections.
+
+#### `github_instance_secrets`
+
+**Type:** `map(string)` · **Default:** `{}`
+
+Registers GitHub Enterprise Server hosts and their existing OAuth-app secret ARNs. Each secret must contain JSON string fields `client_id` and `client_secret` and be in the deployment account and Region. GitHub.com remains configured through the admin UI. This map is independent of [`github_instance_app_secrets`](#github_instance_app_secrets); either or both can contain the same host.
+
+Keys are lowercase hostnames with an optional non-default HTTPS port. Do not include a scheme, path, `:443`, `github.com`, or `public`.
+
+```hcl
+github_instance_secrets = {
+  "github.example.com" = "arn:aws:secretsmanager:eu-central-1:111122223333:secret:collab/github-example-AbCdEf"
+}
+```
+
+See [GHES setup](../using-the-platform/git-integration.md#register-a-github-enterprise-server-instance) for OAuth registration, network access, and deployment verification. Disconnect users before removing an instance.
+
+#### `github_instance_app_secrets`
+
+**Type:** `map(string)` · **Default:** `{}`
+
+Registers GitHub Enterprise Server hosts and their existing GitHub App secret ARNs. Each secret contains JSON string fields `app_id` (the numeric App ID) and `private_key` (the complete PEM key), in the deployment account and Region. The platform receives read access to the registered App secrets; they are managed outside the admin UI.
+
+Hostnames follow the same rules as [`github_instance_secrets`](#github_instance_secrets). No OAuth registration is needed for an App-only host. GitHub.com's App configuration remains independent.
+
+```hcl
+github_instance_app_secrets = {
+  "github.example.com" = "arn:aws:secretsmanager:eu-central-1:111122223333:secret:collab/ghes-app-GhIjKl"
+}
+```
+
+See [GHES App setup and independent testing](../using-the-platform/git-integration.md#github-app-setup). Installation IDs are discovered per repository. Changing the App ID requires rebinding that host's spaces.
 
 #### `gitlab_instance_secrets`
 

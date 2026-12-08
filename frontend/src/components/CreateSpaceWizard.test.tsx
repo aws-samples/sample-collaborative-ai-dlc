@@ -16,6 +16,7 @@ const render = (ui: React.ReactElement) =>
 let oauthConnected = true;
 let useRealRepoPicker = false;
 let oauthConfigured = true;
+let legacyOAuthStatus = false;
 // CodeCommit's "connection" is the one platform role an admin configures; the
 // wizard reads it through the same status hook. Its own switch so a test can be
 // "not configured" without touching the OAuth providers.
@@ -28,7 +29,12 @@ vi.mock('../hooks/useGitProviderStatus', () => ({
     instances: provider === 'gitlab' ? ['git.example.org'] : [],
     status: {
       connected: provider === 'codecommit' ? codecommitConfigured : oauthConnected,
-      configured: provider === 'codecommit' ? codecommitConfigured : oauthConfigured,
+      configured:
+        provider === 'codecommit'
+          ? codecommitConfigured
+          : legacyOAuthStatus
+            ? undefined
+            : oauthConfigured,
     },
     loading: false,
     error: null,
@@ -113,7 +119,7 @@ vi.mock('./GitRepoSelect', async (importOriginal) => {
                           provider === 'azure-devops'
                             ? AZURE_REPO
                             : instance
-                              ? `gitlab:${instance}/acme/widgets`
+                              ? `${provider}:${instance}/acme/widgets`
                               : 'acme/widgets',
                       },
                     ],
@@ -217,6 +223,7 @@ describe('CreateSpaceWizard', () => {
     oauthConnected = true;
     useRealRepoPicker = false;
     oauthConfigured = true;
+    legacyOAuthStatus = false;
     codecommitConfigured = true;
     vi.mocked(projectsService.create).mockResolvedValue({ id: 'p1' } as never);
     vi.mocked(projectsService.delete).mockResolvedValue(undefined as never);
@@ -296,6 +303,220 @@ describe('CreateSpaceWizard', () => {
     expect(screen.getByRole('option', { name: /Bitbucket/ })).toBeInTheDocument();
     await user.click(screen.getByRole('option', { name: /Bitbucket/ }));
     expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled();
+  });
+
+  it('keeps GitHub Enterprise Server available without offering an unconfigured github.com host', async () => {
+    legacyOAuthStatus = true;
+    vi.mocked(githubAppService.getStatus).mockResolvedValue({ configured: false });
+    vi.mocked(trackersService.listProviders).mockResolvedValue([
+      {
+        id: 'github-issues',
+        label: 'GitHub',
+        configured: false,
+        instances: ['public', 'git.example.org'],
+      },
+    ]);
+    HTMLElement.prototype.hasPointerCapture = () => false;
+    HTMLElement.prototype.scrollIntoView = vi.fn();
+    const user = userEvent.setup();
+    await renderWizard(
+      <CreateSpaceWizard onClose={vi.fn()} onCreated={vi.fn()} initialProvider="github" />,
+    );
+    const select = screen.getByRole('combobox', { name: 'GitHub instance' });
+    expect(select).toHaveTextContent('git.example.org');
+    await user.click(select);
+    expect(screen.getAllByRole('option')).toHaveLength(1);
+    expect(screen.queryByRole('option', { name: 'github.com' })).toBeNull();
+    await user.click(screen.getByRole('option', { name: 'git.example.org' }));
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    await user.click(screen.getByRole('button', { name: 'select-repo' }));
+    expect(screen.getByLabelText('Selected repositories')).toHaveTextContent(
+      'github:git.example.org/acme/widgets',
+    );
+  });
+
+  it('binds the repository and its issue tracker to the selected GitHub instance', async () => {
+    vi.mocked(trackersService.listProviders).mockResolvedValue([
+      {
+        id: 'github-issues',
+        label: 'GitHub',
+        configured: true,
+        instances: ['public', 'git.example.org'],
+      },
+    ]);
+    const user = userEvent.setup();
+    await renderWizard(
+      <CreateSpaceWizard onClose={() => {}} onCreated={() => {}} initialProvider="github" />,
+    );
+    // jsdom lacks the browser APIs used when opening a Radix Select.
+    HTMLElement.prototype.hasPointerCapture = () => false;
+    HTMLElement.prototype.scrollIntoView = vi.fn();
+    await user.click(screen.getByRole('combobox', { name: 'GitHub instance' }));
+    await user.click(screen.getByRole('option', { name: 'git.example.org' }));
+    expect(screen.queryByRole('radio', { name: /^GitHub App/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: /^My GitHub OAuth identity/ })).toBeChecked();
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    await user.click(screen.getByRole('button', { name: 'select-repo' }));
+    await user.click(
+      screen.getByRole('checkbox', {
+        name: /I confirm that this space may use my connected identity/,
+      }),
+    );
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    await user.click(screen.getByRole('checkbox', { name: /Enable GitHub issue integration/ }));
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Create space' })).toBeEnabled());
+    await user.click(screen.getByRole('button', { name: 'Create space' }));
+    const repo = 'github:git.example.org/acme/widgets';
+    await waitFor(() =>
+      expect(projectsService.create).toHaveBeenCalledWith(
+        expect.objectContaining({ gitProvider: 'github', gitRepo: repo }),
+      ),
+    );
+    expect(trackersService.addToProject).toHaveBeenCalledWith(
+      'p1',
+      expect.objectContaining({
+        provider: 'github-issues',
+        instance: 'git.example.org',
+        externalProjectKey: repo,
+      }),
+    );
+  });
+
+  it('creates an App-only GHES space without public GitHub or personal OAuth configuration', async () => {
+    oauthConfigured = false;
+    oauthConnected = false;
+    vi.mocked(trackersService.listProviders).mockResolvedValue([
+      { id: 'github-issues', label: 'GitHub', configured: false, instances: ['public'] },
+    ]);
+    vi.mocked(githubAppService.getStatus).mockResolvedValue({
+      configured: false,
+      instances: { 'git.example.org': true },
+    });
+    const user = userEvent.setup();
+    await renderWizard(
+      <CreateSpaceWizard onClose={vi.fn()} onCreated={vi.fn()} initialProvider="github" />,
+    );
+    expect(screen.getByRole('combobox', { name: 'GitHub instance' })).toHaveTextContent(
+      'git.example.org',
+    );
+    expect(screen.getByRole('radio', { name: /^GitHub App/ })).toBeChecked();
+    expect(screen.queryByRole('radio', { name: /^My GitHub OAuth identity/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'connect-github' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    await user.click(screen.getByRole('button', { name: 'select-repo' }));
+    expect(
+      screen.queryByRole('checkbox', { name: /I confirm that this space may use/ }),
+    ).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    await user.click(screen.getByRole('checkbox', { name: /Enable GitHub issue integration/ }));
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Create space' })).toBeEnabled());
+    await user.click(screen.getByRole('button', { name: 'Create space' }));
+    await waitFor(() =>
+      expect(sourceControlService.bind).toHaveBeenCalledWith('p1', {
+        github: { authType: 'github-app' },
+      }),
+    );
+    expect(projectsService.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        gitRepo: 'github:git.example.org/acme/widgets',
+      }),
+    );
+    expect(trackersService.addToProject).toHaveBeenCalledWith(
+      'p1',
+      expect.objectContaining({
+        provider: 'github-issues',
+        instance: 'git.example.org',
+        externalProjectKey: 'github:git.example.org/acme/widgets',
+      }),
+    );
+  });
+
+  it('keeps both public and private GitHub authentication choices available when switching hosts', async () => {
+    // Successful OAuth status responses predate the `configured` field.
+    legacyOAuthStatus = true;
+    vi.mocked(trackersService.listProviders).mockResolvedValue([
+      {
+        id: 'github-issues',
+        label: 'GitHub',
+        configured: true,
+        instances: ['public', 'git.example.org'],
+      },
+    ]);
+    vi.mocked(githubAppService.getStatus).mockResolvedValue({
+      configured: true,
+      instances: { 'git.example.org': true },
+    });
+    HTMLElement.prototype.hasPointerCapture = () => false;
+    HTMLElement.prototype.scrollIntoView = vi.fn();
+    const user = userEvent.setup();
+    await renderWizard(
+      <CreateSpaceWizard onClose={vi.fn()} onCreated={vi.fn()} initialProvider="github" />,
+    );
+    for (const host of ['git.example.org', 'github.com']) {
+      await user.click(screen.getByRole('combobox', { name: 'GitHub instance' }));
+      expect(screen.getByRole('option', { name: 'github.com' })).toBeInTheDocument();
+      await user.click(screen.getByRole('option', { name: host }));
+      const oauth = screen.getByRole('radio', { name: /^My GitHub OAuth identity/ });
+      const app = screen.getByRole('radio', { name: /^GitHub App/ });
+      await user.click(oauth);
+      expect(oauth).toBeChecked();
+      expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled();
+      await user.click(app);
+      expect(app).toBeChecked();
+      expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled();
+    }
+  });
+
+  it('preserves a resumed GHES OAuth selection while its connection status loads alongside an App', async () => {
+    const host = 'git.example.org';
+    const repo = `github:${host}/acme/widgets`;
+    vi.mocked(trackersService.listProviders).mockResolvedValue([
+      { id: 'github-issues', label: 'GitHub', configured: true, instances: ['public', host] },
+    ]);
+    vi.mocked(githubAppService.getStatus).mockResolvedValue({
+      configured: true,
+      instances: { [host]: true },
+    });
+    const { useGitProviderStatus: realStatus } = await vi.importActual<
+      typeof import('../hooks/useGitProviderStatus')
+    >('../hooks/useGitProviderStatus');
+    const originalStatus = vi.mocked(useGitProviderStatus).getMockImplementation()!;
+    let resolveStatus!: (value: { connected: boolean }) => void;
+    const get = vi.spyOn(api, 'get').mockReturnValue(
+      new Promise((resolve) => {
+        resolveStatus = resolve;
+      }),
+    );
+    try {
+      await vi.mocked(useGitProviderStatus).withImplementation(realStatus, async () => {
+        await renderWizard(
+          <CreateSpaceWizard
+            onClose={vi.fn()}
+            onCreated={vi.fn()}
+            resumeDraft={{
+              ...resumeDraft,
+              provider: 'github',
+              instance: host,
+              repos: [repo],
+              primaryRepo: repo,
+              authType: 'github-oauth',
+              oauthTarget: 'git',
+            }}
+          />,
+        );
+        expect(screen.getByLabelText('Selected repositories')).toHaveTextContent(repo);
+        await act(async () => resolveStatus({ connected: true }));
+        expect(screen.getByLabelText('Selected repositories')).toHaveTextContent(repo);
+        expect(
+          screen.getByRole('checkbox', { name: /I confirm that this space may use/ }),
+        ).toBeInTheDocument();
+      });
+    } finally {
+      vi.mocked(useGitProviderStatus).mockImplementation(originalStatus);
+      get.mockRestore();
+    }
   });
 
   it('keeps self-managed GitLab available without offering an unconfigured gitlab.com host', async () => {
@@ -1475,6 +1696,10 @@ describe('CreateSpaceWizard', () => {
       <CreateSpaceWizard onClose={vi.fn()} onCreated={vi.fn()} initialProvider="github" />,
     );
     await waitFor(() => expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled());
+    expect(screen.getByRole('radio', { name: /^GitHub App/ })).toBeChecked();
+    expect(
+      screen.queryByRole('radio', { name: /^My GitHub OAuth identity/ }),
+    ).not.toBeInTheDocument();
     expect(screen.queryByText('GitHub is not set up yet.')).toBeNull();
   });
 

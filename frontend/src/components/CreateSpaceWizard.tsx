@@ -82,7 +82,9 @@ export function CreateSpaceWizard({
   );
   const provider = resumeDraft?.provider ?? initialProvider;
   const [instance, setInstance] = useState(
-    provider === 'gitlab' ? (resumeDraft?.instance ?? initialInstance) : undefined,
+    provider === 'gitlab' || provider === 'github'
+      ? (resumeDraft?.instance ?? initialInstance)
+      : undefined,
   );
   const [selectedRepos, setSelectedRepos] = useState<string[]>(resumeDraft?.repos ?? []);
   const [boardsAvailability, setBoardsAvailability] = useState<{
@@ -108,12 +110,15 @@ export function CreateSpaceWizard({
   );
   const usesGitHubApp = sourceControlAuthType === 'github-app';
   const integrations = useSpaceIntegrations();
-  const { appConfigured, codecommitRegion, jiraConfigured } = integrations;
+  const { codecommitRegion, jiraConfigured } = integrations;
+  const appConfigured = integrations.appConfiguredFor(instance);
   const integrationsReady = !integrations.loading && !integrations.failed;
   const providerAvailable = integrations.availableProviders.includes(
     formData.gitProvider as GitProvider,
   );
-  const githubOAuthConfigured = integrations.oauthConfigured('github');
+  const githubOAuthConfigured = integrations.oauthConfigured('github', instance);
+  const publicGithubConfigured =
+    integrations.oauthConfigured('github') || integrations.appConfigured === true;
   const publicGitlabConfigured = integrations.oauthConfigured('gitlab');
   const [delegationConfirmed, setDelegationConfirmed] = useState(
     !resumingGit && (resumeDraft?.delegationConfirmed ?? false),
@@ -190,7 +195,10 @@ export function CreateSpaceWizard({
   useEffect(() => {
     if (!integrationsReady || formData.gitProvider !== 'github' || !providerAvailable) return;
     const next = appConfigured ? 'github-app' : 'github-oauth';
-    if ((usesGitHubApp && !appConfigured) || (!usesGitHubApp && !githubOAuthConfigured)) {
+    if (
+      (usesGitHubApp && !appConfigured && githubOAuthConfigured) ||
+      (!usesGitHubApp && !githubOAuthConfigured && appConfigured)
+    ) {
       setSourceControlAuthType(next);
       setSelectedRepos([]);
       setPrimaryRepo('');
@@ -204,20 +212,23 @@ export function CreateSpaceWizard({
     appConfigured,
     usesGitHubApp,
     githubOAuthConfigured,
+    instance,
   ]);
 
-  const defaultGitlabInstance = integrations.gitlabInstances[0];
-  const gitlabInstanceAvailable = instance
-    ? integrations.gitlabInstances.includes(instance)
-    : publicGitlabConfigured;
+  const instanceHosts =
+    formData.gitProvider === 'github' ? integrations.githubInstances : integrations.gitlabInstances;
+  const publicInstanceConfigured =
+    formData.gitProvider === 'github' ? publicGithubConfigured : publicGitlabConfigured;
+  const defaultInstance = instanceHosts[0];
+  const instanceAvailable = instance ? instanceHosts.includes(instance) : publicInstanceConfigured;
   useEffect(() => {
     if (
       integrationsReady &&
-      formData.gitProvider === 'gitlab' &&
+      (formData.gitProvider === 'gitlab' || formData.gitProvider === 'github') &&
       providerAvailable &&
-      !gitlabInstanceAvailable
+      !instanceAvailable
     ) {
-      setInstance(publicGitlabConfigured ? undefined : defaultGitlabInstance);
+      setInstance(publicInstanceConfigured ? undefined : defaultInstance);
       setSelectedRepos([]);
       setPrimaryRepo('');
       setDelegationConfirmed(false);
@@ -228,9 +239,9 @@ export function CreateSpaceWizard({
     integrationsReady,
     formData.gitProvider,
     providerAvailable,
-    gitlabInstanceAvailable,
-    publicGitlabConfigured,
-    defaultGitlabInstance,
+    instanceAvailable,
+    publicInstanceConfigured,
+    defaultInstance,
   ]);
 
   const [workflowId, setWorkflowId] = useState(resumeDraft?.workflowId ?? '');
@@ -419,7 +430,10 @@ export function CreateSpaceWizard({
   const hasRepositories = selectedRepos.length > 0 && selectedRepos.includes(primaryRepo);
   const repositoryNavigation = repositoryStepNavigation({
     integrationsReady,
-    providerAvailable,
+    providerAvailable:
+      providerAvailable &&
+      ((formData.gitProvider !== 'github' && formData.gitProvider !== 'gitlab') ||
+        !!instanceAvailable),
     boardsLoading,
     authorizationRequired,
     hasRepositories,
@@ -534,8 +548,10 @@ export function CreateSpaceWizard({
           appConfigured={appConfigured}
           availableProviders={integrations.availableProviders}
           gitlabInstances={integrations.gitlabInstances}
+          githubInstances={integrations.githubInstances}
           publicGitlabConfigured={publicGitlabConfigured}
           githubOAuthConfigured={githubOAuthConfigured}
+          publicGithubConfigured={publicGithubConfigured}
           connection={gitConnection}
           authorizationRequired={authorizationRequired}
           onProviderChange={handleProviderChange}

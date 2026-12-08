@@ -1,3 +1,7 @@
+import {
+  githubInstanceSecrets,
+  githubInstanceAppSecrets,
+} from '../../shared/git-providers/github-instance.js';
 import { gitlabInstanceSecrets } from '../../shared/git-providers/gitlab-instance.js';
 import { provider as githubIssuesProvider } from './github-issues.js';
 import { provider as gitlabIssuesProvider } from './gitlab-issues.js';
@@ -31,9 +35,12 @@ export const getProvider = (providerId, instance) => {
   if (!entry) {
     throw new ProviderError(400, `Unknown tracker provider: ${providerId}`);
   }
-  const registeredGitlab =
-    providerId === 'gitlab-issues' && Object.hasOwn(gitlabInstanceSecrets(), instance);
-  if (instance && !entry.instances.includes(instance) && !registeredGitlab) {
+  const registeredGitInstance =
+    (providerId === 'gitlab-issues' && Object.hasOwn(gitlabInstanceSecrets(), instance)) ||
+    (providerId === 'github-issues' &&
+      (Object.hasOwn(githubInstanceSecrets(), instance) ||
+        Object.hasOwn(githubInstanceAppSecrets(), instance)));
+  if (instance && !entry.instances.includes(instance) && !registeredGitInstance) {
     throw new ProviderError(400, `Unknown instance "${instance}" for provider ${providerId}`);
   }
   return entry.provider;

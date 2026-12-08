@@ -8,6 +8,7 @@ import {
   UpdateCommand,
 } from '@aws-sdk/lib-dynamodb';
 
+import { parseGithubRepo } from './github-instance.js';
 import { parseGitlabRepo } from './gitlab-instance.js';
 import { canonicalCodeCommitRepo } from './git-providers/codecommit-repo.js';
 
@@ -73,6 +74,10 @@ const canonicalRepo = (provider, value) => {
       .replace(/^https?:\/\/[^/]+\//i, '')
       .replace(/\.git$/i, ''),
   );
+  if (provider === 'github' && raw.toLowerCase().startsWith('github:')) {
+    if (!parseGithubRepo(value).instance)
+      throw new Error('Invalid GitHub Enterprise Server repository reference');
+  }
   if (provider === 'gitlab' && raw.toLowerCase().startsWith('gitlab:')) {
     // Host-qualified identifiers are only valid in their explicit wire form.
     if (!parseGitlabRepo(value).instance)
@@ -104,7 +109,8 @@ const credentialBindingKeyFor = (projectId, provider, repo, purpose = null) =>
 
 const oauthCredentialRef = (provider, userId, instance) =>
   `oauth#${provider}#${userId}${instance ? `#${instance}` : ''}`;
-const appCredentialRef = (installationId) => `github-app#${installationId}`;
+const appCredentialRef = (installationId, instance) =>
+  `github-app#${instance ? `${instance}#` : ''}${installationId}`;
 // The credential is the (tenant role, external ID) pair: STS accepts or refuses
 // the pair, not the role, and the external ID is per user. A refusal fans out
 // to every binding on the same pair, and only those. External IDs are

@@ -1,5 +1,6 @@
 import { azureRepoUrl } from '../shared/git-providers/azure-devops-repo.js';
 import { parseGitlabRepo } from '../shared/gitlab-instance.js';
+import { parseGithubRepo } from '../shared/github-instance.js';
 import { randomUUID } from 'node:crypto';
 import { mapWithConcurrency } from '../shared/concurrency.js';
 import { buildIntentUrl } from '../shared/intent-url.js';
@@ -48,7 +49,7 @@ const branchUrlFor = (pr, fallbackBranch) => {
     const url = new URL(pr.prUrl);
     const encodedBranch = branch.split('/').map(encodeURIComponent).join('/');
     if (pr.provider === 'github') {
-      url.pathname = `/${pr.repoId}/tree/${encodedBranch}`;
+      url.pathname = `/${parseGithubRepo(pr.repoId).path}/tree/${encodedBranch}`;
     } else if (pr.provider === 'gitlab') {
       url.pathname = `/${parseGitlabRepo(pr.repoId).path}/-/tree/${encodedBranch}`;
     } else if (pr.provider === 'bitbucket') {

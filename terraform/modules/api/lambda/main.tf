@@ -299,7 +299,7 @@ resource "aws_iam_role_policy" "github_connector" {
       {
         Effect   = "Allow"
         Action   = ["secretsmanager:GetSecretValue"]
-        Resource = [var.github_oauth_secret_arn]
+        Resource = concat([var.github_oauth_secret_arn], values(var.github_instance_secrets), values(var.github_instance_app_secrets))
       },
       # GitHub App auth: read the private key for installation-token minting
       # and validation probes; write it from the Admin "GitHub Integration"
@@ -1308,7 +1308,7 @@ resource "aws_iam_role_policy" "source_control" {
           var.gitlab_oauth_secret_arn,
           var.bitbucket_oauth_secret_arn,
           var.azure_devops_oauth_secret_arn,
-        ]), values(var.gitlab_instance_secrets))
+        ]), values(var.gitlab_instance_secrets), values(var.github_instance_app_secrets))
       },
       {
         # CodeCommit (`codecommit-role` bindings): assume the tenant's repository
@@ -1366,6 +1366,8 @@ module "source_control_lambda" {
 
   environment_variables = merge({
     POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+    GITHUB_INSTANCE_SECRETS           = jsonencode(var.github_instance_secrets)
+    GITHUB_INSTANCE_APP_SECRETS       = jsonencode(var.github_instance_app_secrets)
 
     AWS_SDK_UA_APP_ID                  = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME            = local.powertools_service_name
@@ -1561,7 +1563,7 @@ resource "aws_iam_role_policy" "credential_broker" {
           var.gitlab_oauth_secret_arn,
           var.bitbucket_oauth_secret_arn,
           var.azure_devops_oauth_secret_arn,
-        ]), values(var.gitlab_instance_secrets))
+        ]), values(var.gitlab_instance_secrets), values(var.github_instance_app_secrets))
       },
       {
         # CodeCommit (`codecommit-role` bindings): assume the tenant's repository
@@ -1611,6 +1613,8 @@ module "credential_broker_lambda" {
 
   environment_variables = merge({
     POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+    GITHUB_INSTANCE_SECRETS           = jsonencode(var.github_instance_secrets)
+    GITHUB_INSTANCE_APP_SECRETS       = jsonencode(var.github_instance_app_secrets)
 
     AWS_SDK_UA_APP_ID                  = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME            = local.powertools_service_name
@@ -1763,6 +1767,8 @@ module "projects_lambda" {
 
   environment_variables = merge({
     POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+    GITHUB_INSTANCE_SECRETS           = jsonencode(var.github_instance_secrets)
+    GITHUB_INSTANCE_APP_SECRETS       = jsonencode(var.github_instance_app_secrets)
 
     AWS_SDK_UA_APP_ID              = var.aws_sdk_ua_app_id
     ACCESS_TABLE                   = var.access_table_name
@@ -2324,6 +2330,8 @@ module "github_lambda" {
 
   environment_variables = {
     POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+    GITHUB_INSTANCE_SECRETS           = jsonencode(var.github_instance_secrets)
+    GITHUB_INSTANCE_APP_SECRETS       = jsonencode(var.github_instance_app_secrets)
 
     AWS_SDK_UA_APP_ID                  = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME            = local.powertools_service_name
@@ -2824,6 +2832,8 @@ module "trackers_lambda" {
 
   environment_variables = {
     POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+    GITHUB_INSTANCE_SECRETS           = jsonencode(var.github_instance_secrets)
+    GITHUB_INSTANCE_APP_SECRETS       = jsonencode(var.github_instance_app_secrets)
 
     AWS_SDK_UA_APP_ID              = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME        = local.powertools_service_name

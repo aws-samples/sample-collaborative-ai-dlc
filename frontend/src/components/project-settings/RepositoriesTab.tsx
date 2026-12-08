@@ -27,7 +27,7 @@ import { GitBranch, Loader2, Plus, Star, Trash2, XCircle } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { projectsService, type Project } from '@/services/projects';
 import {
-  gitlabInstanceForRepo,
+  gitInstanceForRepo,
   gitProviderTerminology,
   repoDisplayName,
   type GitProvider,
@@ -78,7 +78,11 @@ export function RepositoriesTab({ project, canEdit, reload }: Props) {
 
   // CodeCommit lists through the generic provider path like every other
   // provider; only the GitHub App has its own installation-scoped list.
-  const repoSource = repoListSource(sourceControlStatus, provider);
+  const repoSource = repoListSource(
+    sourceControlStatus,
+    provider,
+    gitInstanceForRepo(provider, project.gitRepo),
+  );
 
   const handleAddRepos = async () => {
     if (selectedNewRepos.length === 0) return;
@@ -269,7 +273,7 @@ export function RepositoriesTab({ project, canEdit, reload }: Props) {
             <div className="space-y-3 py-4">
               <GitRepoSelect
                 provider={project.gitProvider ?? 'github'}
-                instance={gitlabInstanceForRepo(project.gitRepo)}
+                instance={gitInstanceForRepo(project.gitProvider ?? 'github', project.gitRepo)}
                 multiple
                 value={selectedNewRepos}
                 onChange={(selected: GitRepo[]) => {

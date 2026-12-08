@@ -1,3 +1,5 @@
+import { parseGithubRepo } from '../shared/github-instance.js';
+import { githubInstanceSecrets } from '../shared/git-providers/github-instance.js';
 import { validTenant } from '../shared/git-providers/azure-devops-oauth.js';
 import { spacePermissions, VIEWER_DENIED } from '../shared/space-permissions.js';
 import { parseGitlabRepo } from '../shared/gitlab-instance.js';
@@ -329,7 +331,7 @@ const fetchLegacyBindingFor = async (g, projectId) => {
   return {
     id: LEGACY_GITHUB_BINDING_ID,
     provider: 'github-issues',
-    instance: 'public',
+    instance: parseGithubRepo(gitRepo).instance ?? 'public',
     externalProjectKey: gitRepo,
     displayName: gitRepo,
     createdAt: get('createdAt') || null,
@@ -504,10 +506,14 @@ const listTrackerConnections = async (response, userId) => {
   // so probe each git provider individually (the store also lazily migrates
   // legacy rows on read). Tracker-only providers come from tracker-connections.
   const [gitGithub, gitGitlab, trackerItems] = await Promise.all([
-    getGitConnection(ddb, userId, 'github').catch((err) => {
-      logger.error('Failed to read github connection', err);
-      return null;
-    }),
+    Promise.all(
+      [undefined, ...Object.keys(githubInstanceSecrets())].map((instance) =>
+        getGitConnection(ddb, userId, 'github', instance).catch((err) => {
+          logger.error('Failed to read github connection', err, { instance: instance ?? 'public' });
+          return null;
+        }),
+      ),
+    ),
     Promise.all(
       [undefined, ...Object.keys(gitlabInstanceSecrets())].map((instance) =>
         getGitConnection(ddb, userId, 'gitlab', instance).catch((err) => {
@@ -534,12 +540,12 @@ const listTrackerConnections = async (response, userId) => {
   ]);
 
   const out = [];
-  if (gitGithub) {
+  for (const connection of gitGithub.filter(Boolean)) {
     out.push({
       provider: 'github-issues',
-      instance: 'public',
-      connectedAt: gitGithub.createdAt || null,
-      scope: gitGithub.scope || null,
+      instance: connection.instance ?? 'public',
+      connectedAt: connection.createdAt || null,
+      scope: connection.scope || null,
     });
   }
   for (const connection of gitGitlab.filter(Boolean)) {
@@ -569,7 +575,7 @@ const listTrackerConnections = async (response, userId) => {
 const disconnectTracker = async (response, userId, provider, instance) => {
   const host = instance === 'public' ? undefined : instance;
   if (
-    (provider === 'github-issues' && !host) ||
+    (provider === 'github-issues' && (!host || Object.hasOwn(githubInstanceSecrets(), host))) ||
     (provider === 'gitlab-issues' && (!host || Object.hasOwn(gitlabInstanceSecrets(), host)))
   ) {
     // github-issues/gitlab-issues reuse the git connection. Map the tracker id
@@ -893,7 +899,9 @@ export const handler = async (event, context) => {
         const instances =
           id === 'gitlab-issues'
             ? [...cfg.instances, ...Object.keys(gitlabInstanceSecrets())]
-            : cfg.instances;
+            : id === 'github-issues'
+              ? [...cfg.instances, ...Object.keys(githubInstanceSecrets())]
+              : cfg.instances;
         return { id, label: cfg.label, instances, configured };
       }),
     );
@@ -1030,6 +1038,12 @@ export const handler = async (event, context) => {
       // Validate provider+instance before probing the project's source control.
       try {
         getProvider(provider, instance);
+        if (
+          provider === 'github-issues' &&
+          instance !== (parseGithubRepo(externalProjectKey).instance ?? 'public')
+        ) {
+          return response(400, { error: 'GitHub tracker instance must match its repository' });
+        }
         if (
           provider === 'gitlab-issues' &&
           instance !== (parseGitlabRepo(externalProjectKey).instance ?? 'public')

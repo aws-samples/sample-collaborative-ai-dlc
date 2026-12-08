@@ -80,6 +80,11 @@ Jira import uses its native attachment list. Legacy Office files (`.doc`, `.xls`
 OpenDocument files remain unsupported. The importer copies original files; it
 does not convert them.
 
+GitHub Enterprise Server uses the space's connection to its configured host,
+including that instance's `uploads` subdomain when subdomain isolation is enabled.
+Downloads use the same formats and limits as GitHub.com, and never forward the
+repository credential when following an attachment redirect.
+
 #### Finding a Jira issue
 
 For a Jira Cloud binding the panel follows the bound project's own issue types and hierarchy:

@@ -1,4 +1,4 @@
-// GitHub provider — encapsulates every GitHub.com-specific detail behind the
+// GitHub provider — encapsulates GitHub.com and GitHub Enterprise Server behind the
 // uniform git-provider contract (see ./index.js for the contract docs).
 //
 // Pure of AWS SDK: callers pass an already-resolved access token. OAuth-secret
@@ -7,11 +7,26 @@
 
 import { Logger } from '@aws-lambda-powertools/logger';
 import { ProviderError } from './errors.js';
-import { discoverLinkedAttachments, transferTrackerAttachment } from '../tracker-attachments.js';
+import { parseGithubRepo } from '../github-instance.js';
+import {
+  assertGithubInstance,
+  githubApiBase,
+  githubFetch,
+  githubInstanceSecrets,
+  githubSecretName,
+} from './github-instance.js';
+import {
+  discoverLinkedAttachments,
+  githubAttachmentPath,
+  transferTrackerAttachment,
+} from '../tracker-attachments.js';
 
 const logger = new Logger({ persistentKeys: { component: 'git-provider', module: 'github' } });
 
 const API_BASE = 'https://api.github.com';
+const apiRoot = (ctx) => githubApiBase(ctx.instance);
+const graphqlUrl = (ctx) =>
+  ctx.instance ? `https://${ctx.instance}/api/graphql` : `${API_BASE}/graphql`;
 
 // ---------------------------------------------------------------------------
 // Identity / git plumbing
@@ -20,19 +35,25 @@ const API_BASE = 'https://api.github.com';
 const id = 'github';
 const displayName = 'GitHub';
 const gitHost = 'github.com';
+const instanceFor = (repo) => parseGithubRepo(repo).instance;
+const gitHostFor = (repo) => instanceFor(repo) ?? gitHost;
 
 // Repo reference for GitHub is the canonical "owner/repo" fullName. The clone
 // URL embeds the token via the x-access-token scheme.
 const buildCloneUrl = (repoId, token) => {
   const auth = token ? `x-access-token:${token}@` : '';
-  return `https://${auth}${gitHost}/${repoId}.git`;
+  const { instance, path } = parseGithubRepo(repoId);
+  return `https://${auth}${instance ?? gitHost}/${path}.git`;
 };
 
-const splitOwnerRepo = (repoId) => {
+const splitOwnerRepo = (repoId, ctx = {}) => {
   if (!repoId || typeof repoId !== 'string') {
     throw new ProviderError(400, 'Invalid repository reference for GitHub');
   }
-  const parts = repoId.split('/');
+  const { instance, path } = parseGithubRepo(repoId);
+  if (instance !== ctx.instance)
+    throw new ProviderError(400, 'GitHub repository does not match the connection instance');
+  const parts = path.split('/');
   if (parts.length !== 2 || !parts[0] || !parts[1]) {
     throw new ProviderError(400, `Invalid gitRepo "${repoId}": expected "owner/repo"`);
   }
@@ -51,11 +72,18 @@ const apiHeaders = (token, extra = {}) => ({
 
 // ctx = { token, fetchImpl }. GitHub has no token-refresh, so fetch is a thin
 // wrapper that keeps the same signature as the GitLab provider's gitFetch.
-const ghFetch = (ctx, url, options = {}) =>
-  (ctx.fetchImpl || fetch)(url, {
-    ...options,
-    headers: { ...apiHeaders(ctx.token), ...options.headers },
-  });
+const ghFetch = (ctx, url, options = {}) => {
+  if (ctx.instance !== undefined) assertGithubInstance(ctx.instance);
+  return githubFetch(
+    ctx.fetchImpl || fetch,
+    url,
+    {
+      ...options,
+      headers: { ...apiHeaders(ctx.token), ...options.headers },
+    },
+    ctx.instance,
+  );
+};
 
 // ---------------------------------------------------------------------------
 // OAuth
@@ -63,26 +91,44 @@ const ghFetch = (ctx, url, options = {}) =>
 
 const oauth = {
   secretEnvName: 'GITHUB_OAUTH_SECRET_NAME',
+  secretNameFor: githubSecretName,
   redirectUriEnvName: 'GITHUB_REDIRECT_URI',
   scopes: 'repo workflow read:user',
   requiredConnectionScopes: ['repo', 'workflow', 'read:user'],
+  // GitHub normalizes away scopes that a broader granted scope includes.
+  impliedScopes: { user: ['read:user', 'user:email'] },
+  scopesFor: (instance) => (instance ? `${oauth.scopes} user:email` : oauth.scopes),
+  requiredConnectionScopesFor: (instance) =>
+    instance ? [...oauth.requiredConnectionScopes, 'user:email'] : oauth.requiredConnectionScopes,
 
-  buildAuthorizeUrl({ clientId, redirectUri, state }) {
-    return `https://github.com/login/oauth/authorize?client_id=${clientId}&redirect_uri=${encodeURIComponent(
+  buildAuthorizeUrl({ clientId, redirectUri, state, instance }) {
+    return `https://${instance ?? gitHost}/login/oauth/authorize?client_id=${clientId}&redirect_uri=${encodeURIComponent(
       redirectUri,
-    )}&scope=${encodeURIComponent(oauth.scopes)}&state=${encodeURIComponent(state)}`;
+    )}&scope=${encodeURIComponent(oauth.scopesFor(instance))}&state=${encodeURIComponent(state)}`;
   },
 
-  async exchangeCode({ clientId, clientSecret, code, fetchImpl = fetch }) {
-    const res = await fetchImpl('https://github.com/login/oauth/access_token', {
-      method: 'POST',
-      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-      body: JSON.stringify({ client_id: clientId, client_secret: clientSecret, code }),
-    });
+  async exchangeCode({ clientId, clientSecret, code, redirectUri, instance, fetchImpl = fetch }) {
+    const res = await githubFetch(
+      fetchImpl,
+      `https://${instance ?? gitHost}/login/oauth/access_token`,
+      {
+        method: 'POST',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          client_id: clientId,
+          client_secret: clientSecret,
+          code,
+          ...(redirectUri ? { redirect_uri: redirectUri } : {}),
+        }),
+      },
+      instance,
+    );
     const data = await res.json();
     if (data.error) {
       throw new ProviderError(400, data.error_description || data.error);
     }
+    if (!res.ok || !data.access_token)
+      throw new ProviderError(502, 'GitHub did not return an OAuth access token');
     return {
       accessToken: data.access_token,
       tokenType: data.token_type,
@@ -98,20 +144,32 @@ const oauth = {
 
 // The identity behind an OAuth token — used to attribute engine commits to the
 // user ("on behalf of": author = user, committer = AI-DLC Engine). The OAuth
-// scope (`read:user`) covers GET /user but NOT /user/emails, so when the user
-// has no PUBLIC email we fall back to the GitHub noreply address
-// (<id>+<login>@users.noreply.github.com) — which GitHub always links to the
-// account and which respects "block pushes that expose my email".
+// scope (`read:user`) covers GET /user. GitHub.com keeps its existing noreply
+// fallback; GHES requests user:email to obtain the account's own email address.
 const getAuthenticatedUser = async (ctx) => {
-  const res = await ghFetch(ctx, `${API_BASE}/user`);
+  const res = await ghFetch(ctx, `${apiRoot(ctx)}/user`);
   const data = await res.json();
   if (!res.ok || !data?.login) {
     throw new ProviderError(res.status || 400, data?.message || 'Failed to fetch user');
   }
+  let authorEmail = data.email;
+  if (ctx.instance && !authorEmail) {
+    // GHES does not use GitHub.com's noreply addresses. Read the account's
+    // verified primary email with the GHES-only user:email scope instead.
+    const emails = await ghFetch(ctx, `${apiRoot(ctx)}/user/emails`);
+    const rows = await emails.json();
+    if (emails.ok && Array.isArray(rows))
+      authorEmail = rows.find((email) => email.primary && email.verified)?.email;
+    if (!authorEmail)
+      throw new ProviderError(
+        400,
+        'Set a verified primary email on GitHub Enterprise Server before delegating access',
+      );
+  }
   return {
     login: data.login,
     authorName: data.name || data.login,
-    authorEmail: data.email || `${data.id}+${data.login}@users.noreply.github.com`,
+    authorEmail: authorEmail || `${data.id}+${data.login}@users.noreply.github.com`,
   };
 };
 
@@ -119,10 +177,10 @@ const getAuthenticatedUser = async (ctx) => {
 // Repo browse
 // ---------------------------------------------------------------------------
 
-const mapRepo = (r) => ({
+const mapRepo = (r, instance) => ({
   id: r.id,
   name: r.name,
-  fullName: r.full_name,
+  fullName: instance ? `github:${instance}/${r.full_name}` : r.full_name,
   private: r.private,
   defaultBranch: r.default_branch,
 });
@@ -141,12 +199,12 @@ const readListPage = async (ctx, url, page, readRows) => {
   return { rows, nextPage: hasNext ? page + 1 : null };
 };
 
-const readRepoRows = async (res) => {
+const readRepoRows = async (res, instance) => {
   const data = await res.json();
   if (!Array.isArray(data)) {
     throw new ProviderError(400, data?.message || 'Failed to fetch repos');
   }
-  return data.map(mapRepo);
+  return data.map((repo) => mapRepo(repo, instance));
 };
 
 // The picker filters client-side and /user/repos has no search, so it asks
@@ -154,9 +212,9 @@ const readRepoRows = async (res) => {
 const listReposPage = async (ctx, page = 1) => {
   const { rows, nextPage } = await readListPage(
     ctx,
-    `${API_BASE}/user/repos?sort=updated`,
+    `${apiRoot(ctx)}/user/repos?sort=updated`,
     page,
-    readRepoRows,
+    (res) => readRepoRows(res, ctx.instance),
   );
   return { repos: rows, nextPage };
 };
@@ -175,13 +233,13 @@ const listInstallationRepos = async (ctx) => {
   while (page <= 10) {
     const res = await ghFetch(
       ctx,
-      `${API_BASE}/installation/repositories?per_page=100&page=${page}`,
+      `${apiRoot(ctx)}/installation/repositories?per_page=100&page=${page}`,
     );
     const data = await res.json();
     if (!res.ok || !Array.isArray(data.repositories)) {
       throw new ProviderError(400, data.message || 'Failed to fetch installation repos');
     }
-    repos.push(...data.repositories.map(mapRepo));
+    repos.push(...data.repositories.map((repo) => mapRepo(repo, ctx.instance)));
     if (data.repositories.length < 100) break;
     page += 1;
   }
@@ -189,10 +247,10 @@ const listInstallationRepos = async (ctx) => {
 };
 
 const listBranchesPage = async (ctx, repoId, page = 1) => {
-  const { owner, repo } = splitOwnerRepo(repoId);
+  const { owner, repo } = splitOwnerRepo(repoId, ctx);
   const { rows, nextPage } = await readListPage(
     ctx,
-    `${API_BASE}/repos/${owner}/${repo}/branches`,
+    `${apiRoot(ctx)}/repos/${owner}/${repo}/branches`,
     page,
     async (res) => {
       // A missing repo has no branches; a 404 after page 1 cut the list short.
@@ -215,16 +273,16 @@ const listBranches = async (ctx, repoId) => (await listBranchesPage(ctx, repoId)
 // branch still clones fine — but a PR targeting `base: 'main'` then 422s. Returns
 // null if the repo can't be read (caller falls back to its configured base).
 const getDefaultBranch = async (ctx, repoId) => {
-  const { owner, repo } = splitOwnerRepo(repoId);
-  const res = await ghFetch(ctx, `${API_BASE}/repos/${owner}/${repo}`);
+  const { owner, repo } = splitOwnerRepo(repoId, ctx);
+  const res = await ghFetch(ctx, `${apiRoot(ctx)}/repos/${owner}/${repo}`);
   if (!res.ok) return null;
   const data = await res.json();
   return data?.default_branch ?? null;
 };
 
 const getRepositoryAccess = async (ctx, repoId) => {
-  const { owner, repo } = splitOwnerRepo(repoId);
-  const res = await ghFetch(ctx, `${API_BASE}/repos/${owner}/${repo}`);
+  const { owner, repo } = splitOwnerRepo(repoId, ctx);
+  const res = await ghFetch(ctx, `${apiRoot(ctx)}/repos/${owner}/${repo}`);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     throw new ProviderError(res.status || 400, data?.message || 'Failed to access repository');
@@ -239,10 +297,10 @@ const getRepositoryAccess = async (ctx, repoId) => {
 };
 
 const getTree = async (ctx, repoId, branch = 'main') => {
-  const { owner, repo } = splitOwnerRepo(repoId);
+  const { owner, repo } = splitOwnerRepo(repoId, ctx);
   const res = await ghFetch(
     ctx,
-    `${API_BASE}/repos/${owner}/${repo}/git/trees/${encodeRefPath(branch)}?recursive=1`,
+    `${apiRoot(ctx)}/repos/${owner}/${repo}/git/trees/${encodeRefPath(branch)}?recursive=1`,
   );
   const data = await res.json();
   if (data.message) throw new ProviderError(400, data.message);
@@ -252,10 +310,10 @@ const getTree = async (ctx, repoId, branch = 'main') => {
 };
 
 const getFileContents = async (ctx, repoId, filePath, branch = 'main') => {
-  const { owner, repo } = splitOwnerRepo(repoId);
+  const { owner, repo } = splitOwnerRepo(repoId, ctx);
   const res = await ghFetch(
     ctx,
-    `${API_BASE}/repos/${owner}/${repo}/contents/${filePath}?ref=${encodeURIComponent(branch)}`,
+    `${apiRoot(ctx)}/repos/${owner}/${repo}/contents/${filePath}?ref=${encodeURIComponent(branch)}`,
   );
   const data = await res.json();
   if (data.message) throw new ProviderError(400, data.message);
@@ -322,7 +380,7 @@ const linkRelations = (header) => {
 };
 
 const listIssues = async (ctx, repoId, options = {}) => {
-  const { owner, repo } = splitOwnerRepo(repoId);
+  const { owner, repo } = splitOwnerRepo(repoId, ctx);
   const state = ['open', 'closed', 'all'].includes(options.state) ? options.state : 'open';
   const page = issuePageNumber(options.page);
   const perPage = issuePageSize(options.perPage);
@@ -333,10 +391,10 @@ const listIssues = async (ctx, repoId, options = {}) => {
   if (query) {
     search = true;
     params.set('q', `repo:${owner}/${repo} state:${state} is:issue ${query}`);
-    url = `${API_BASE}/search/issues?${params.toString()}`;
+    url = `${apiRoot(ctx)}/search/issues?${params.toString()}`;
   } else {
     params.set('state', state);
-    url = `${API_BASE}/repos/${owner}/${repo}/issues?${params.toString()}`;
+    url = `${apiRoot(ctx)}/repos/${owner}/${repo}/issues?${params.toString()}`;
   }
   const res = await ghFetch(ctx, url);
   if (res.status === 404) {
@@ -362,10 +420,10 @@ const listIssues = async (ctx, repoId, options = {}) => {
 };
 
 const getIssue = async (ctx, repoId, issueNumber, { includeRenderedBody = false } = {}) => {
-  const { owner, repo } = splitOwnerRepo(repoId);
+  const { owner, repo } = splitOwnerRepo(repoId, ctx);
   const res = await ghFetch(
     ctx,
-    `${API_BASE}/repos/${owner}/${repo}/issues/${issueNumber}`,
+    `${apiRoot(ctx)}/repos/${owner}/${repo}/issues/${issueNumber}`,
     includeRenderedBody ? { headers: { Accept: 'application/vnd.github.full+json' } } : {},
   );
   const data = await res.json().catch(() => ({}));
@@ -384,10 +442,10 @@ const getIssue = async (ctx, repoId, issueNumber, { includeRenderedBody = false 
 // One page of an issue discussion, for a caller that waits behind the API
 // Gateway timeout and asks for the next page in a new request.
 const listIssueCommentsPage = async (ctx, repoId, issueNumber, page = 1) => {
-  const { owner, repo } = splitOwnerRepo(repoId);
+  const { owner, repo } = splitOwnerRepo(repoId, ctx);
   const { rows, nextPage } = await readListPage(
     ctx,
-    `${API_BASE}/repos/${owner}/${repo}/issues/${issueNumber}/comments`,
+    `${apiRoot(ctx)}/repos/${owner}/${repo}/issues/${issueNumber}/comments`,
     page,
     async (res) => {
       // A missing issue has no comments; a 404 after page 1 cut the list short.
@@ -407,11 +465,11 @@ const listIssueCommentsPage = async (ctx, repoId, issueNumber, page = 1) => {
 
 // Every page, for callers without a request deadline (delivery sync, agents).
 const listIssueComments = async (ctx, repoId, issueNumber) => {
-  const { owner, repo } = splitOwnerRepo(repoId);
+  const { owner, repo } = splitOwnerRepo(repoId, ctx);
   // Comments come oldest first, so reading only page 1 dropped the newest.
   const comments = await listPaginated(
     ctx,
-    `${API_BASE}/repos/${owner}/${repo}/issues/${issueNumber}/comments`,
+    `${apiRoot(ctx)}/repos/${owner}/${repo}/issues/${issueNumber}/comments`,
     { emptyWhenMissing: true },
   );
   return comments.map(mapIssueDiscussionComment);
@@ -450,19 +508,45 @@ const renderedImageUrl = (attachment, documents) => {
   return null;
 };
 
+// Only substitute the very same GHES upload from the authenticated rendered
+// issue/comment. A signed URL stays inside the download, never in stored
+// provenance or the browser's attachment listing.
+const renderedEnterpriseAttachmentUrl = (attachment, documents, repository, origin) => {
+  const path = githubAttachmentPath(new URL(attachment.url), repository, origin);
+  if (!path) return null;
+  for (const document of documents) {
+    for (const match of (document.bodyHtml || '').matchAll(
+      /<(?:img|a)\b[^>]*?\b(?:src|href)="([^"]+)"/gi,
+    )) {
+      try {
+        const url = new URL(match[1].replaceAll('&amp;', '&'), origin);
+        if (
+          !url.username &&
+          !url.password &&
+          githubAttachmentPath(url, repository, origin) === path
+        )
+          return url.href;
+      } catch {
+        // One malformed link does not prevent importing other attachments.
+      }
+    }
+  }
+  return null;
+};
+
 const issueAttachments = async (ctx, repoId, args) => {
   if (!/^[1-9]\d*$/.test(String(args.number))) {
     throw new ProviderError(400, 'Invalid issue number');
   }
   const includeRenderedBody = Boolean(args.attachmentId);
   const issue = await getIssue(ctx, repoId, args.number, { includeRenderedBody });
-  const { owner, repo } = splitOwnerRepo(repoId);
+  const { owner, repo } = splitOwnerRepo(repoId, ctx);
   const comments = [];
   let page = 1;
   for (;;) {
     const response = await ghFetch(
       ctx,
-      `${API_BASE}/repos/${owner}/${repo}/issues/${args.number}/comments?per_page=100&page=${page}`,
+      `${apiRoot(ctx)}/repos/${owner}/${repo}/issues/${args.number}/comments?per_page=100&page=${page}`,
       {
         signal: AbortSignal.timeout(10_000),
         ...(includeRenderedBody ? { headers: { Accept: 'application/vnd.github.full+json' } } : {}),
@@ -479,9 +563,12 @@ const issueAttachments = async (ctx, repoId, args) => {
     if (!response.headers.get('link')?.includes('rel="next"')) break;
     page += 1;
   }
+  const origin = `https://${ctx.instance ?? gitHost}`;
+  const repository = `${owner}/${repo}`;
   const attachments = discoverLinkedAttachments({
     provider: id,
-    repository: repoId,
+    repository,
+    githubOrigin: origin,
     issue,
     comments,
   });
@@ -489,19 +576,31 @@ const issueAttachments = async (ctx, repoId, args) => {
   const attachment = attachments.find((item) => item.id === args.attachmentId);
   if (!attachment)
     return { status: 'failed', reason: 'The attachment is no longer referenced by the issue.' };
-  const downloadUrl = renderedImageUrl(attachment, [issue, ...comments]) || attachment.url;
+  const renderedUrl = ctx.instance
+    ? renderedEnterpriseAttachmentUrl(attachment, [issue, ...comments], repository, origin)
+    : renderedImageUrl(attachment, [issue, ...comments]);
+  const downloadUrl = renderedUrl || attachment.url;
   return transferTrackerAttachment({
     attachment,
     uploadUrl: args.uploadUrl,
     maxBytes: args.maxBytes,
     fetchImpl: ctx.fetchImpl || fetch,
+    requestUrl: downloadUrl,
     request: (options) =>
-      (ctx.fetchImpl || fetch)(downloadUrl, {
-        ...options,
-        ...(new URL(downloadUrl).hostname === 'github.com'
-          ? { headers: { Authorization: `Bearer ${ctx.token}` } }
-          : {}),
-      }),
+      githubFetch(
+        ctx.fetchImpl || fetch,
+        downloadUrl,
+        {
+          ...options,
+          ...(new URL(downloadUrl).origin === origin
+            ? { headers: { Authorization: `Bearer ${ctx.token}` } }
+            : {}),
+        },
+        ctx.instance,
+      ),
+    ...(ctx.instance
+      ? { allowRedirect: (target) => githubAttachmentPath(target, repository, origin) !== null }
+      : {}),
     allowedRedirectHosts: [
       'github.com',
       'user-images.githubusercontent.com',
@@ -513,10 +612,10 @@ const issueAttachments = async (ctx, repoId, args) => {
 };
 
 const addIssueComment = async (ctx, repoId, issueNumber, body) => {
-  const { owner, repo } = splitOwnerRepo(repoId);
+  const { owner, repo } = splitOwnerRepo(repoId, ctx);
   const res = await ghFetch(
     ctx,
-    `${API_BASE}/repos/${owner}/${repo}/issues/${issueNumber}/comments`,
+    `${apiRoot(ctx)}/repos/${owner}/${repo}/issues/${issueNumber}/comments`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -531,9 +630,9 @@ const addIssueComment = async (ctx, repoId, issueNumber, body) => {
 };
 
 const closeIssue = async (ctx, repoId, issueNumber) => {
-  const { owner, repo } = splitOwnerRepo(repoId);
+  const { owner, repo } = splitOwnerRepo(repoId, ctx);
   await getIssue(ctx, repoId, issueNumber);
-  const res = await ghFetch(ctx, `${API_BASE}/repos/${owner}/${repo}/issues/${issueNumber}`, {
+  const res = await ghFetch(ctx, `${apiRoot(ctx)}/repos/${owner}/${repo}/issues/${issueNumber}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ state: 'closed' }),
@@ -597,10 +696,10 @@ const listPaginated = async (ctx, url, { emptyWhenMissing = false } = {}) => {
 };
 
 const listPRComments = async (ctx, repoId, prNumber) => {
-  const { owner, repo } = splitOwnerRepo(repoId);
+  const { owner, repo } = splitOwnerRepo(repoId, ctx);
   const [reviewComments, issueComments] = await Promise.all([
-    listPaginated(ctx, `${API_BASE}/repos/${owner}/${repo}/pulls/${prNumber}/comments`),
-    listPaginated(ctx, `${API_BASE}/repos/${owner}/${repo}/issues/${prNumber}/comments`),
+    listPaginated(ctx, `${apiRoot(ctx)}/repos/${owner}/${repo}/pulls/${prNumber}/comments`),
+    listPaginated(ctx, `${apiRoot(ctx)}/repos/${owner}/${repo}/issues/${prNumber}/comments`),
   ]);
   return [...reviewComments.map(mapReviewComment), ...issueComments.map(mapIssueComment)].toSorted(
     (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
@@ -608,16 +707,16 @@ const listPRComments = async (ctx, repoId, prNumber) => {
 };
 
 const addPRComment = async (ctx, repoId, prNumber, { body, path, line, side }) => {
-  const { owner, repo } = splitOwnerRepo(repoId);
+  const { owner, repo } = splitOwnerRepo(repoId, ctx);
   let result;
   if (path && line) {
-    const prRes = await ghFetch(ctx, `${API_BASE}/repos/${owner}/${repo}/pulls/${prNumber}`);
+    const prRes = await ghFetch(ctx, `${apiRoot(ctx)}/repos/${owner}/${repo}/pulls/${prNumber}`);
     const prData = await prRes.json();
     const commitId = prData.head?.sha;
     if (!commitId) throw new ProviderError(400, 'Could not determine commit SHA');
     const commentRes = await ghFetch(
       ctx,
-      `${API_BASE}/repos/${owner}/${repo}/pulls/${prNumber}/comments`,
+      `${apiRoot(ctx)}/repos/${owner}/${repo}/pulls/${prNumber}/comments`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -628,7 +727,7 @@ const addPRComment = async (ctx, repoId, prNumber, { body, path, line, side }) =
   } else {
     const commentRes = await ghFetch(
       ctx,
-      `${API_BASE}/repos/${owner}/${repo}/issues/${prNumber}/comments`,
+      `${apiRoot(ctx)}/repos/${owner}/${repo}/issues/${prNumber}/comments`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -663,12 +762,12 @@ const constructionBranchPrefix = (branch) => `refs/heads/${branch}--task-`;
 const branchNameFromRef = (refName) => refName.replace(/^refs\/heads\//, '');
 
 const listConstructionTaskRefs = async (ctx, repoId, branch) => {
-  const { owner, repo } = splitOwnerRepo(repoId);
+  const { owner, repo } = splitOwnerRepo(repoId, ctx);
   const refPrefix = constructionBranchPrefix(branch);
   const matchingRefsPath = encodeRefPath(`heads/${branch}--task-`);
   const res = await ghFetch(
     ctx,
-    `${API_BASE}/repos/${owner}/${repo}/git/matching-refs/${matchingRefsPath}`,
+    `${apiRoot(ctx)}/repos/${owner}/${repo}/git/matching-refs/${matchingRefsPath}`,
   );
   if (!res.ok) {
     const errorText = await res.text();
@@ -679,10 +778,10 @@ const listConstructionTaskRefs = async (ctx, repoId, branch) => {
 };
 
 const isBranchMergedInto = async (ctx, repoId, sourceBranch, targetBranch) => {
-  const { owner, repo } = splitOwnerRepo(repoId);
+  const { owner, repo } = splitOwnerRepo(repoId, ctx);
   const res = await ghFetch(
     ctx,
-    `${API_BASE}/repos/${owner}/${repo}/compare/${encodeURIComponent(
+    `${apiRoot(ctx)}/repos/${owner}/${repo}/compare/${encodeURIComponent(
       sourceBranch,
     )}...${encodeURIComponent(targetBranch)}`,
   );
@@ -706,7 +805,7 @@ const getUnmergedConstructionTaskBranches = async (ctx, repoId, branch) => {
 };
 
 const cleanupConstructionTaskBranches = async (ctx, repoId, branch) => {
-  const { owner, repo } = splitOwnerRepo(repoId);
+  const { owner, repo } = splitOwnerRepo(repoId, ctx);
   let refs;
   try {
     refs = await listConstructionTaskRefs(ctx, repoId, branch);
@@ -736,7 +835,7 @@ const cleanupConstructionTaskBranches = async (ctx, repoId, branch) => {
     const deletePath = encodeRefPath(refName.replace(/^refs\//, ''));
     const deleteRes = await ghFetch(
       ctx,
-      `${API_BASE}/repos/${owner}/${repo}/git/refs/${deletePath}`,
+      `${apiRoot(ctx)}/repos/${owner}/${repo}/git/refs/${deletePath}`,
       { method: 'DELETE' },
     );
     if (deleteRes.ok) {
@@ -756,10 +855,10 @@ const cleanupConstructionTaskBranches = async (ctx, repoId, branch) => {
 // Every branch whose name starts with `prefix`; throws instead of returning a
 // partial list.
 const listBranchesWithPrefix = async (ctx, repoId, prefix) => {
-  const { owner, repo } = splitOwnerRepo(repoId);
+  const { owner, repo } = splitOwnerRepo(repoId, ctx);
   const res = await ghFetch(
     ctx,
-    `${API_BASE}/repos/${owner}/${repo}/git/matching-refs/${encodeRefPath(`heads/${prefix}`)}`,
+    `${apiRoot(ctx)}/repos/${owner}/${repo}/git/matching-refs/${encodeRefPath(`heads/${prefix}`)}`,
   );
   if (!res.ok) throw new ProviderError(res.status, 'Branch listing failed');
   const refs = await res.json();
@@ -771,10 +870,10 @@ const listBranchesWithPrefix = async (ctx, repoId, prefix) => {
 
 // Delete a branch. Returns false when it no longer exists.
 const deleteBranch = async (ctx, repoId, branch) => {
-  const { owner, repo } = splitOwnerRepo(repoId);
+  const { owner, repo } = splitOwnerRepo(repoId, ctx);
   const res = await ghFetch(
     ctx,
-    `${API_BASE}/repos/${owner}/${repo}/git/refs/${encodeRefPath(`heads/${branch}`)}`,
+    `${apiRoot(ctx)}/repos/${owner}/${repo}/git/refs/${encodeRefPath(`heads/${branch}`)}`,
     { method: 'DELETE' },
   );
   if (res.ok) return true;
@@ -830,10 +929,10 @@ const findPullRequest = async (
   repoId,
   { sourceBranch, targetBranch = null, state = 'open' },
 ) => {
-  const { owner, repo } = splitOwnerRepo(repoId);
+  const { owner, repo } = splitOwnerRepo(repoId, ctx);
   const headRes = await ghFetch(
     ctx,
-    `${API_BASE}/repos/${owner}/${repo}/pulls?head=${owner}:${encodeURIComponent(
+    `${apiRoot(ctx)}/repos/${owner}/${repo}/pulls?head=${owner}:${encodeURIComponent(
       sourceBranch,
     )}&state=${state}&per_page=100`,
   );
@@ -851,7 +950,7 @@ const findPullRequest = async (
   for (let page = 1; page <= 10; page += 1) {
     const listRes = await ghFetch(
       ctx,
-      `${API_BASE}/repos/${owner}/${repo}/pulls?state=${state}&per_page=100&page=${page}`,
+      `${apiRoot(ctx)}/repos/${owner}/${repo}/pulls?state=${state}&per_page=100&page=${page}`,
     );
     if (!listRes.ok) break;
     const prs = await listRes.json();
@@ -872,12 +971,12 @@ const findPullRequest = async (
 // final-delivery ownership checks. Strict: a failed, malformed or truncated
 // listing throws instead of reporting none.
 const listPullRequests = async (ctx, repoId, { sourceBranch }) => {
-  const { owner, repo } = splitOwnerRepo(repoId);
+  const { owner, repo } = splitOwnerRepo(repoId, ctx);
   const prs = [];
   for (let page = 1; page <= 10; page++) {
     const res = await ghFetch(
       ctx,
-      `${API_BASE}/repos/${owner}/${repo}/pulls?head=${owner}:${encodeURIComponent(sourceBranch)}&state=all&per_page=100&page=${page}`,
+      `${apiRoot(ctx)}/repos/${owner}/${repo}/pulls?head=${owner}:${encodeURIComponent(sourceBranch)}&state=all&per_page=100&page=${page}`,
     );
     if (!res.ok) throw new ProviderError(res.status, 'Pull-request lookup failed');
     const rows = await res.json();
@@ -910,7 +1009,7 @@ const createPullRequest = async (
   repoId,
   { branch, baseBranch, title, body, draft = false, allowRetarget = true },
 ) => {
-  const { owner, repo } = splitOwnerRepo(repoId);
+  const { owner, repo } = splitOwnerRepo(repoId, ctx);
 
   const unmergedBranches = await getUnmergedConstructionTaskBranches(ctx, repoId, branch);
   if (unmergedBranches.length) {
@@ -922,7 +1021,7 @@ const createPullRequest = async (
   }
 
   const postPr = (base) =>
-    ghFetch(ctx, `${API_BASE}/repos/${owner}/${repo}/pulls`, {
+    ghFetch(ctx, `${apiRoot(ctx)}/repos/${owner}/${repo}/pulls`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ title, body, head: branch, base, draft }),
@@ -1036,10 +1135,10 @@ const createPullRequest = async (
 //   'unknown'             — comparison unavailable (caller falls through to
 //                           the POST /pulls behavior; never blocks on this)
 const getBranchHead = async (ctx, repoId, branch) => {
-  const { owner, repo } = splitOwnerRepo(repoId);
+  const { owner, repo } = splitOwnerRepo(repoId, ctx);
   const res = await ghFetch(
     ctx,
-    `${API_BASE}/repos/${owner}/${repo}/git/ref/heads/${encodeURIComponent(branch)}`,
+    `${apiRoot(ctx)}/repos/${owner}/${repo}/git/ref/heads/${encodeURIComponent(branch)}`,
   );
   if (res.status === 404) return null;
   if (!res.ok) throw new ProviderError(res.status, 'Branch lookup failed');
@@ -1049,16 +1148,19 @@ const getBranchHead = async (ctx, repoId, branch) => {
 };
 
 const compareBranches = async (ctx, repoId, { base, head }) => {
-  const { owner, repo } = splitOwnerRepo(repoId);
+  const { owner, repo } = splitOwnerRepo(repoId, ctx);
   const resolvedBase = base || (await getDefaultBranch(ctx, repoId)) || 'main';
   const res = await ghFetch(
     ctx,
-    `${API_BASE}/repos/${owner}/${repo}/compare/${resolvedBase}...${head}`,
+    `${apiRoot(ctx)}/repos/${owner}/${repo}/compare/${resolvedBase}...${head}`,
   );
   if (res.status === 404) {
     // Which side is missing? Probe the head ref (slashes are legal in the
     // git/ref path). A readable head means the BASE side caused the 404.
-    const headRes = await ghFetch(ctx, `${API_BASE}/repos/${owner}/${repo}/git/ref/heads/${head}`);
+    const headRes = await ghFetch(
+      ctx,
+      `${apiRoot(ctx)}/repos/${owner}/${repo}/git/ref/heads/${head}`,
+    );
     if (headRes.status === 404) return { status: 'missing_head', base: resolvedBase };
     if (headRes.ok) return { status: 'missing_base', base: resolvedBase };
     return { status: 'unknown', base: resolvedBase, detail: `head probe ${headRes.status}` };
@@ -1082,8 +1184,8 @@ const getPullRequestState = async (ctx, repoId, prNumber) => {
 };
 
 const getPullRequestStatus = async (ctx, repoId, prNumber) => {
-  const { owner, repo } = splitOwnerRepo(repoId);
-  const res = await ghFetch(ctx, `${API_BASE}/repos/${owner}/${repo}/pulls/${prNumber}`);
+  const { owner, repo } = splitOwnerRepo(repoId, ctx);
+  const res = await ghFetch(ctx, `${apiRoot(ctx)}/repos/${owner}/${repo}/pulls/${prNumber}`);
   if (!res.ok) return null;
   const pr = await res.json();
   return {
@@ -1108,13 +1210,13 @@ const getPullRequestStatus = async (ctx, repoId, prNumber) => {
 };
 
 const setPullRequestDraft = async (ctx, repoId, prNumber, draft) => {
-  splitOwnerRepo(repoId);
+  splitOwnerRepo(repoId, ctx);
   const current = await getPullRequestStatus(ctx, repoId, prNumber);
   if (!current || current.state !== 'open') return current;
   if (current.draft === draft) return current;
   const operation = draft ? 'convertPullRequestToDraft' : 'markPullRequestReadyForReview';
   const mutation = `mutation($id:ID!){${operation}(input:{pullRequestId:$id}){pullRequest{id}}}`;
-  const res = await ghFetch(ctx, `${API_BASE}/graphql`, {
+  const res = await ghFetch(ctx, graphqlUrl(ctx), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ query: mutation, variables: { id: current.providerId } }),
@@ -1131,8 +1233,8 @@ const setPullRequestDraft = async (ctx, repoId, prNumber, draft) => {
 };
 
 const reopenPullRequest = async (ctx, repoId, prNumber) => {
-  const { owner, repo } = splitOwnerRepo(repoId);
-  const res = await ghFetch(ctx, `${API_BASE}/repos/${owner}/${repo}/pulls/${prNumber}`, {
+  const { owner, repo } = splitOwnerRepo(repoId, ctx);
+  const res = await ghFetch(ctx, `${apiRoot(ctx)}/repos/${owner}/${repo}/pulls/${prNumber}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ state: 'open' }),
@@ -1145,10 +1247,10 @@ const reopenPullRequest = async (ctx, repoId, prNumber) => {
 };
 
 const isCommitAncestor = async (ctx, repoId, ancestorSha, descendantRef) => {
-  const { owner, repo } = splitOwnerRepo(repoId);
+  const { owner, repo } = splitOwnerRepo(repoId, ctx);
   const res = await ghFetch(
     ctx,
-    `${API_BASE}/repos/${owner}/${repo}/compare/${encodeURIComponent(
+    `${apiRoot(ctx)}/repos/${owner}/${repo}/compare/${encodeURIComponent(
       ancestorSha,
     )}...${encodeURIComponent(descendantRef)}`,
   );
@@ -1161,10 +1263,10 @@ const isCommitAncestor = async (ctx, repoId, ancestorSha, descendantRef) => {
 // unmerged task branches in non-primary repos). Returns 'merged' | 'conflict'
 // | { error }.
 const mergeBranch = async (ctx, repoId, { base, head, message }) => {
-  const { owner, repo } = splitOwnerRepo(repoId);
+  const { owner, repo } = splitOwnerRepo(repoId, ctx);
   let res;
   try {
-    res = await ghFetch(ctx, `${API_BASE}/repos/${owner}/${repo}/merges`, {
+    res = await ghFetch(ctx, `${apiRoot(ctx)}/repos/${owner}/${repo}/merges`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -1234,6 +1336,10 @@ export {
   constructionBranchPrefix,
 };
 export default {
+  instanceFor,
+  repoPathFor: (repo) => parseGithubRepo(repo).path,
+  listInstances: () => Object.keys(githubInstanceSecrets()),
+  gitHostFor,
   id,
   displayName,
   gitHost,
