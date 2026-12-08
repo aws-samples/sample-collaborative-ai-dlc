@@ -98,6 +98,11 @@ gate presents a blocking finding: the human can request changes or choose
 approval are withheld. This allows an intentional no-op after a loop-back or
 guided rewind, where earlier implementation remains on the branch but the reset
 cleared its commit references. Accepting the finding lets build-and-test run again.
+Validation revisions from **request-changes** belong to the same attempt: changes
+from an earlier round count, so a later round that only clarifies an artifact or
+answers a question can still offer plain approval. If every round is known empty,
+the finding remains; requesting changes alone does not waive it. Other findings
+and checkpoint requirements are still evaluated for the current round.
 Unit lanes initially fail this check and open their unit retry gate. An owner can
 choose **override-and-approve**, with a required reason explaining why the existing
 implementation is sufficient (for example, after a rewind or when a dependency

@@ -78,6 +78,10 @@ import {
   mergeFindings,
   overridableFindings,
 } from '../shared/gate-preconditions.js';
+import {
+  knownChangedFileProvenance,
+  mergeChangedFileProvenance,
+} from '../shared/changed-file-provenance.js';
 import { resolveSkipTo, skipTargetsFrom, resolveRecomposeSkips } from '../shared/stage-skip.js';
 import {
   LOOP_BACK_LIMIT,
@@ -1702,6 +1706,11 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
         const producesUnitDag = outputArtifactTypes.includes('unit-of-work-dependency');
         const fanoutSection = producesUnitDag ? nextSection : null;
         let validationRound = 0;
+        // "Request changes" revises the same attempt. Keep its earlier Git
+        // observations even after the runtime clears successful commit refs.
+        // Rebuilt from durable stage results on replay; a loop-back or rewind
+        // starts a new attempt and therefore starts with no earlier observations.
+        let validationProvenance = knownChangedFileProvenance();
         let resumeFromValidation = loopBackResumeFrom;
         // Set only by a "Request changes", so a loop-back's re-entry (round 0)
         // never hands its own gate to the personas as revision feedback.
@@ -1735,6 +1744,10 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
             });
             return { ...out, stageId: stage.stageId };
           }
+          validationProvenance = mergeChangedFileProvenance([
+            { provenance: validationProvenance },
+            { provenance: outcome.result?.changedFileProvenance },
+          ]);
 
           if (outputArtifactTypes.length > 0) {
             const derived = await runtimeStep(
@@ -1959,13 +1972,11 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
                     reviewVerdict: outcome.result?.reviewAdvisory ?? null,
                     ensembleEvidence: outcome.result?.ensembleEvidence ?? null,
                     changedInputs: outcome.result?.changedInputs ?? [],
-                    // A clean attempt may legitimately keep code from before a
-                    // loop-back or guided rewind. It requires a recorded human
-                    // override, never an automatic or plain approval.
+                    // Include every validation round of this attempt. Code from
+                    // before a loop-back or guided rewind still requires an
+                    // override if the new attempt itself remains empty.
                     changedFileProvenance:
-                      (meta.repos ?? []).length > 0
-                        ? (outcome.result?.changedFileProvenance ?? null)
-                        : null,
+                      (meta.repos ?? []).length > 0 ? validationProvenance : null,
                     // The required-output check also needs what the stage actually
                     // LEFT BEHIND. `producedHeads` is that observation (the container's
                     // graph read of the artifact heads), and its artifact types are the

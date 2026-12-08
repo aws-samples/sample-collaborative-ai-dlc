@@ -294,9 +294,10 @@ const evaluateGatePreconditions = ({
   // observed" (the orchestrator re-read, which sees receipts and events but not
   // the workspace), and an unobserved set is never reported as missing.
   producedArtifacts = null,
-  // The runner's final Git observation after reviewer repairs, including retained
-  // commits from this attempt. Pass null when no repositories are configured or
-  // no observation is available (including older runtime results).
+  // Git observations after reviewer repairs, accumulated across validation
+  // revisions of this attempt by the orchestrator. Pass null when no repositories
+  // are configured; missing observations (including older runtime results) remain
+  // unknown and must not be classified as empty.
   changedFileProvenance = null,
   // Approved inputs whose content changed since their producing stage was
   // approved (change control). Empty/null when the check did not run.
