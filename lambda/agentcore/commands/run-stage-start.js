@@ -148,6 +148,10 @@ export const createRunStageStart = ({
             } else {
               log(`FAILED stage callback heartbeat for ${key}:`, sent?.error);
             }
+            if (sent?.isPermanent) {
+              log(`stage callback rejected for good for ${key}; heartbeat stopped, job continues`);
+              return;
+            }
             if (activeJobs.get(key) === jobState) scheduleHeartbeat();
           }, heartbeatIntervalMs);
           // Keep the heartbeat referenced. AgentCore may suspend an invocation
