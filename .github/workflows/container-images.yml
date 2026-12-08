@@ -54,12 +54,14 @@ jobs:
           # runner started for this job cannot take another job of the run.
           - image: agentcore
             runner: codebuild-collaborative-github-${{ github.run_id }}-${{ github.run_attempt }}-arm-3.0-large
+            platform: linux/arm64
             context: lambda
             dockerfile: lambda/agentcore/Dockerfile
           # The Yjs server is deployed as linux/amd64, the architecture of the
           # CodeBuild project.
           - image: yjs-server
             runner: codebuild-collaborative-github-${{ github.run_id }}-${{ github.run_attempt }}
+            platform: linux/amd64
             context: lambda
             dockerfile: lambda/yjs-server/Dockerfile
     permissions:
@@ -75,8 +77,10 @@ jobs:
         with:
           persist-credentials: false
 
+      # The platform is named so that a runner of the other architecture
+      # fails the build instead of scanning an image that is not deployed.
       - name: Build image
-        run: docker build --file "${{ matrix.dockerfile }}" --tag "scan/${{ matrix.image }}:${{ github.sha }}" "${{ matrix.context }}"
+        run: docker build --platform "${{ matrix.platform }}" --file "${{ matrix.dockerfile }}" --tag "scan/${{ matrix.image }}:${{ github.sha }}" "${{ matrix.context }}"
 
       - name: Fail on fixable HIGH or CRITICAL OS vulnerabilities
         run: |
