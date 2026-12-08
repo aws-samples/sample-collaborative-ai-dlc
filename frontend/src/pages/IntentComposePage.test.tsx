@@ -3,6 +3,7 @@ import { render, screen, waitFor } from '@/test/query';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { act } from 'react';
+import * as Y from 'yjs';
 import { Link, MemoryRouter, Routes, Route, useLocation } from 'react-router';
 
 beforeEach(() => {
@@ -153,6 +154,8 @@ vi.mock('@/hooks/useCollaborativeIntentDraft', () => ({
   useCollaborativeIntentDraft: () => ({
     title: (draftState.title as string) ?? '',
     prompt: (draftState.prompt as string) ?? '',
+    titleText: draftState.titleText as Y.Text | undefined,
+    promptText: draftState.promptText as Y.Text | undefined,
     scope: (draftState.scope as string) ?? null,
     composedGrid: (draftState.composedGrid as Record<string, 'EXECUTE' | 'SKIP'>) ?? null,
     policyScope: (draftState.policyScope as string) ?? null,
@@ -264,6 +267,7 @@ describe('IntentComposePage', () => {
       .mockReset()
       .mockResolvedValue({ branches: ['main', 'release'], defaultBranch: 'main' });
     for (const k of Object.keys(draftState)) delete draftState[k];
+    draftState.title = 'My intent';
     draftState.prompt = 'Build X';
     draftState.scope = 'feature';
     get.mockReset().mockResolvedValue(draftIntent());
@@ -821,6 +825,116 @@ describe('IntentComposePage', () => {
     await screen.findByText('spec.pdf: not imported');
     expect(trackerAttachments).toHaveBeenCalledTimes(2);
     expect(importTrackerAttachment).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['title', ''],
+    ['title', '   '],
+    ['prompt', ''],
+    ['prompt', '   '],
+  ])('blocks a reopened draft with a blank %s (%j)', async (field, value) => {
+    draftState[field] = value;
+    renderPage(<Link to="?edited=1">Refresh draft view</Link>);
+    await userEvent.click(await screen.findByTestId('agent-cli-kiro'));
+    expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Start Intent' })).toBeDisabled();
+    await userEvent.click(screen.getByRole('button', { name: 'Start Intent' }));
+    expect(start).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole('button', { name: 'Previous' }));
+    expect(screen.getByRole('textbox', { name: 'Title' })).toBeRequired();
+    expect(screen.getByRole('textbox', { name: 'Description' })).toBeRequired();
+    expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
+    // Simulate a collaborator completing the missing field, then re-render.
+    draftState[field] = 'Complete brief';
+    await userEvent.click(screen.getByRole('link', { name: 'Refresh draft view' }));
+    expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled();
+    await userEvent.click(screen.getByRole('button', { name: 'Next' }));
+    expect(screen.getByRole('button', { name: 'Start Intent' })).toBeEnabled();
+  });
+
+  it.each([
+    ['title', 'Next'],
+    ['prompt', 'Next'],
+    ['title', 'Start Intent'],
+    ['prompt', 'Start Intent'],
+  ])('rechecks shared %s after the %s save completes', async (field, action) => {
+    const doc = new Y.Doc();
+    for (const name of ['title', 'prompt']) {
+      const text = doc.getText(name);
+      text.insert(0, draftState[name] as string);
+      draftState[`${name}Text`] = text;
+    }
+    let finishSave!: () => void;
+    flushDraft.mockReturnValue(
+      new Promise<void>((resolve) => {
+        finishSave = resolve;
+      }),
+    );
+    const page = renderPage();
+    await userEvent.click(await screen.findByTestId('agent-cli-kiro'));
+    await userEvent.click(screen.getByRole('button', { name: action }));
+    expect(flushDraft).toHaveBeenCalledOnce();
+    // A peer clears the shared field while the persistence barrier is pending.
+    await act(async () => {
+      const text = doc.getText(field);
+      text.delete(0, text.length);
+      finishSave();
+    });
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Write a title and description to continue.',
+    );
+    expect(start).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole('heading', { name: 'Step 2 of 3: AI-DLC configuration' }),
+    ).toBeInTheDocument();
+    await act(async () => {
+      doc.getText(field).insert(0, 'Restored brief');
+    });
+    flushDraft.mockResolvedValue(undefined);
+    await userEvent.click(screen.getByRole('button', { name: action }));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    if (action === 'Next') {
+      expect(
+        screen.getByRole('heading', { name: 'Step 3 of 3: Git (optional)' }),
+      ).toBeInTheDocument();
+    } else {
+      expect(await screen.findByTestId('intent-view')).toBeInTheDocument();
+    }
+    page.unmount();
+    doc.destroy();
+  });
+
+  it('requires an explicit CLI while keeping the required scope default and optional options', async () => {
+    renderPage();
+    const cli = await screen.findByRole('radio', { name: /Kiro/ });
+    expect(screen.getByRole('radiogroup', { name: 'Agent CLI' })).toHaveAttribute(
+      'aria-required',
+      'true',
+    );
+    expect(cli).toBeRequired();
+    expect(cli).not.toBeChecked();
+    expect(screen.getByRole('combobox', { name: 'Predefined' })).toBeRequired();
+    expect(screen.getByRole('combobox', { name: 'Predefined' })).toHaveTextContent('feature');
+    expect(screen.getByRole('button', { name: 'Start Intent' })).toBeDisabled();
+    await userEvent.click(cli);
+    expect(cli).toBeChecked();
+    expect(screen.getByRole('button', { name: 'Start Intent' })).toBeEnabled();
+    await userEvent.click(screen.getByRole('button', { name: /AI-DLC options/ }));
+    expect(screen.getByRole('combobox', { name: 'Output language' })).not.toBeRequired();
+    expect(screen.getByTestId('compose-instructions')).not.toBeRequired();
+  });
+
+  it('reports a composed grid as the selected scope and lets a stock scope replace it', async () => {
+    draftState.composedGrid = { init: 'EXECUTE', design: 'SKIP', build: 'EXECUTE' };
+    validateGrid.mockResolvedValue(summaryPlan({ executedStages: 2, totalStages: 3 }));
+    renderPage();
+    const scope = await screen.findByRole('combobox', { name: 'Predefined' });
+    await waitFor(() => expect(scope).toHaveTextContent('composed grid (feature)'));
+    expect(scope).toBeRequired();
+    await userEvent.click(scope);
+    await userEvent.click(screen.getByRole('option', { name: 'feature' }));
+    expect(setScope).toHaveBeenCalledWith('feature');
+    expect(setComposedGrid).toHaveBeenCalledWith(null);
   });
 
   it('keeps business inputs on the first step and focuses each destination when navigating back', async () => {
@@ -1543,7 +1657,7 @@ describe('IntentComposePage', () => {
     await user.click(screen.getByTestId('switch-draft'));
 
     await waitFor(() => expect(get).toHaveBeenCalledWith('p1', 'i2'));
-    expect(screen.getByTestId('agent-cli-kiro')).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByTestId('agent-cli-kiro')).not.toBeChecked();
     expect(screen.getByTestId('start-intent')).toBeDisabled();
     screen.getByRole('button', { name: 'Next' }).parentElement!.focus();
     expect(await screen.findByRole('tooltip')).toHaveTextContent('Select an agent CLI to continue');
@@ -1854,7 +1968,7 @@ describe('IntentComposePage', () => {
       const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
       renderPage();
       await user.click(await screen.findByTestId('agent-cli-kiro'));
-      expect(screen.getByTestId('agent-cli-kiro')).toHaveAttribute('aria-pressed', 'true');
+      expect(screen.getByTestId('agent-cli-kiro')).toBeChecked();
       expect(screen.getByTestId('start-intent')).toBeEnabled();
 
       // The re-read of the refreshed lists no longer offers the CLI.
@@ -1863,7 +1977,7 @@ describe('IntentComposePage', () => {
       });
       expect(getProjectCapabilities).toHaveBeenCalledTimes(2);
 
-      expect(screen.getByTestId('agent-cli-kiro')).toHaveAttribute('aria-pressed', 'false');
+      expect(screen.getByTestId('agent-cli-kiro')).not.toBeChecked();
       expect(screen.getByTestId('agent-cli-kiro')).toBeDisabled();
       expect(screen.getByTestId('start-intent')).toBeDisabled();
       expect(discussions.setAssistAgentCli).toHaveBeenLastCalledWith(null);
@@ -2086,6 +2200,7 @@ describe('IntentComposePage', () => {
 describe('IntentComposePage — the per-intent AI-DLC settings', () => {
   beforeEach(() => {
     for (const k of Object.keys(draftState)) delete draftState[k];
+    draftState.title = 'My intent';
     draftState.prompt = 'Build X';
     draftState.scope = 'feature';
     get.mockReset().mockResolvedValue(draftIntent());
@@ -2238,6 +2353,7 @@ describe('IntentComposePage — applying a composed plan with its settings', () 
 
   beforeEach(() => {
     for (const k of Object.keys(draftState)) delete draftState[k];
+    draftState.title = 'My intent';
     draftState.prompt = 'Build X';
     draftState.scope = 'feature';
     get.mockReset().mockResolvedValue(draftIntent());
@@ -2722,6 +2838,7 @@ describe('IntentComposePage — applying a composed plan with its settings', () 
 describe('IntentComposePage — a pinned release that no longer resolves', () => {
   beforeEach(() => {
     for (const k of Object.keys(draftState)) delete draftState[k];
+    draftState.title = 'My intent';
     draftState.prompt = 'Build X';
     draftState.scope = 'feature';
     start.mockReset().mockResolvedValue({});
@@ -2852,6 +2969,7 @@ describe('IntentComposePage — a native draft', () => {
 
   beforeEach(() => {
     for (const k of Object.keys(draftState)) delete draftState[k];
+    draftState.title = 'My intent';
     draftState.prompt = 'Build X';
     draftState.cliModels = { claude: 'model-a' };
     get.mockReset().mockResolvedValue(nativeIntent());
@@ -2986,7 +3104,7 @@ describe('IntentComposePage — a native draft', () => {
     renderPage();
     await ready();
 
-    expect(screen.getByTestId('agent-cli-claude')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('agent-cli-claude')).toBeChecked();
     for (const other of ['kiro', 'opencode', 'codex']) {
       expect(screen.queryByTestId(`agent-cli-${other}`)).not.toBeInTheDocument();
     }
@@ -3003,8 +3121,8 @@ describe('IntentComposePage — a native draft', () => {
     const card = await screen.findByTestId('agent-cli-claude');
 
     expect(card).toBeDisabled();
-    expect(card).toHaveAttribute('aria-pressed', 'false');
-    expect(card).toHaveTextContent('no credential');
+    expect(card).not.toBeChecked();
+    expect(card).toHaveAccessibleName(/no credential/);
     expect(screen.getByTestId('start-intent')).toBeDisabled();
     expect(
       screen.getByText(
@@ -3110,9 +3228,7 @@ describe('IntentComposePage — a native draft', () => {
     renderPage();
     await userEvent.hover((await screen.findByRole('button', { name: 'Next' })).parentElement!);
     expect(await screen.findByRole('tooltip')).toHaveTextContent('Write a description to continue');
-    await waitFor(() =>
-      expect(screen.getByTestId('agent-cli-claude')).toHaveAttribute('aria-pressed', 'true'),
-    );
+    await waitFor(() => expect(screen.getByTestId('agent-cli-claude')).toBeChecked());
     expect(screen.getByTestId('start-intent')).toBeDisabled();
   });
 
@@ -3142,9 +3258,7 @@ describe('IntentComposePage — a native draft', () => {
     draftState.hydrated = false;
     renderPage();
     const model = await screen.findByLabelText('Model');
-    await waitFor(() =>
-      expect(screen.getByTestId('agent-cli-claude')).toHaveAttribute('aria-pressed', 'true'),
-    );
+    await waitFor(() => expect(screen.getByTestId('agent-cli-claude')).toBeChecked());
     expect(model).toBeDisabled();
     expect(screen.getByTestId('start-intent')).toBeDisabled();
   });
@@ -3153,6 +3267,7 @@ describe('IntentComposePage — a native draft', () => {
 describe('IntentComposePage — a platform draft next to native execution', () => {
   beforeEach(() => {
     for (const k of Object.keys(draftState)) delete draftState[k];
+    draftState.title = 'My intent';
     draftState.prompt = 'Build X';
     draftState.scope = 'feature';
     get.mockReset().mockResolvedValue(draftIntent({ cliModels: { claude: 'model-a' } }));
@@ -3180,7 +3295,7 @@ describe('IntentComposePage — a platform draft next to native execution', () =
 
     expect(screen.getByRole('heading', { name: 'New Intent' })).toBeInTheDocument();
     for (const name of ['kiro', 'claude', 'opencode', 'codex']) {
-      expect(screen.getByTestId(`agent-cli-${name}`)).toHaveAttribute('aria-pressed', 'false');
+      expect(screen.getByTestId(`agent-cli-${name}`)).not.toBeChecked();
     }
     expect(screen.queryByTestId('native-model')).not.toBeInTheDocument();
     expect(screen.getByLabelText('Predefined')).toBeInTheDocument();
