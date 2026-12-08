@@ -130,7 +130,7 @@ const settle = (promise) =>
 const bothModes = async ({ s3Mock, ddbMock }, remoteHarness, call) => {
   const run = async (env) => {
     releaseResolverTest.releaseClosureCache.clear();
-    blockLoaderTest.clearBodyCache();
+    blockLoaderTest.clearObjectCache();
     remoteHarness.clearRuntimeCalls();
     s3Mock.resetHistory();
     ddbMock.resetHistory();

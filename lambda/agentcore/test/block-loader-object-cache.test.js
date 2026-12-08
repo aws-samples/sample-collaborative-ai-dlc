@@ -1,17 +1,27 @@
-// The runtime keeps the block bodies it already read: bodies live at
-// content-addressed keys, and every stage start of an intent reads the same
-// knowledge bodies again.
+// The runtime keeps the block bodies, sensor scripts and release conductor it
+// already read: every stage start of an intent reads the same knowledge bodies
+// and conductor again, and every sensor run its script.
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { GetObjectCommand } from '@aws-sdk/client-s3';
 import { buildBodyRef } from '../../shared/blocks.js';
-import { loadBlockBody } from '../block-loader.js';
-import { BUCKET, bundleA, installReleaseFixtures, pinA } from './helpers/release-fixture.js';
+import { legacyConductorKey } from '../../shared/engine-catalog.js';
+import { loadBlockBody, loadBlockScript, loadConductor } from '../block-loader.js';
+import {
+  BUCKET,
+  bundleA,
+  bundleB,
+  conductorEntry,
+  installReleaseFixtures,
+  pinA,
+  pinB,
+} from './helpers/release-fixture.js';
 
-describe('loadBlockBody — process body cache', () => {
+describe('block-loader — process object cache', () => {
   let fixtures;
 
   const stageBlock = () => bundleA.catalog.blocks.STAGE[0];
+  const sensorBlock = () => bundleA.catalog.blocks.SENSOR.find((block) => block.scriptRef);
   const s3ReadsOf = (key) =>
     fixtures.s3Mock.commandCalls(GetObjectCommand, { Bucket: BUCKET, Key: key }).length;
   const customBlock = (body) => {
@@ -127,5 +137,55 @@ describe('loadBlockBody — process body cache', () => {
 
     expect(s3ReadsOf(older.bodyRef.s3Key)).toBe(2);
     expect(s3ReadsOf(newer.bodyRef.s3Key)).toBe(2);
+  });
+
+  it('reads a release sensor script from storage once across repeated sensor runs', async () => {
+    const sensor = sensorBlock();
+
+    const first = await loadBlockScript(sensor, { methodologyRelease: pinA });
+    const second = await loadBlockScript(sensor, { methodologyRelease: pinA });
+
+    expect(second).toBe(first);
+    expect(s3ReadsOf(sensor.scriptRef.s3Key)).toBe(1);
+  });
+
+  it('still verifies a release script read after an unverified read of the same key', async () => {
+    const sensor = sensorBlock();
+    fixtures.store.set(sensor.scriptRef.s3Key, 'process.exit(0);');
+
+    await expect(loadBlockScript(sensor)).resolves.toBe('process.exit(0);');
+
+    await expect(loadBlockScript(sensor, { methodologyRelease: pinA })).rejects.toMatchObject({
+      code: 'release_closure_mismatch',
+    });
+  });
+
+  it('reads the release conductor from storage once across repeated stage starts', async () => {
+    const entry = conductorEntry(bundleA);
+
+    const first = await loadConductor(null, { methodologyRelease: pinA });
+    const second = await loadConductor(null, { methodologyRelease: pinA });
+
+    expect(second).toBe(first);
+    expect(s3ReadsOf(entry.key)).toBe(1);
+  });
+
+  it('still verifies the conductor of another release after one was kept', async () => {
+    await loadConductor(null, { methodologyRelease: pinA });
+    fixtures.store.delete(conductorEntry(bundleB).key);
+
+    await expect(loadConductor(null, { methodologyRelease: pinB })).rejects.toMatchObject({
+      code: 'runtime_file_missing',
+    });
+  });
+
+  it('reads the legacy conductor again, since its ref can name a moving branch', async () => {
+    const key = legacyConductorKey('main');
+    fixtures.store.set(key, '# conductor before the push');
+    await loadConductor('main');
+
+    fixtures.store.set(key, '# conductor after the push');
+
+    await expect(loadConductor('main')).resolves.toBe('# conductor after the push');
   });
 });

@@ -113,7 +113,7 @@ export const installReleaseFixtures = async () => {
   });
 
   releaseResolverTest.releaseClosureCache.clear();
-  blockLoaderTest.clearBodyCache();
+  blockLoaderTest.clearObjectCache();
   process.env.ARTIFACTS_BUCKET = BUCKET;
   process.env.BLOCKS_TABLE = TABLE;
   for (const bundle of [bundleA, bundleB]) {
