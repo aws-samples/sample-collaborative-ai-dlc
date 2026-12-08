@@ -372,6 +372,372 @@ const writeCapturedMethodology = (
   };
 };
 
+// ── The update of an execution row ───────────────────────────────────────────
+// updateExecution collects one update of the META row in an `expr`: the `sets`
+// and `removes` of the expression, the `names` and `values` it refers to, and
+// the `conditions` of the write. What follows adds to it.
+
+// SET a field of the row.
+const setField = ({ sets, values }, field, placeholder, value) => {
+  sets.push(`${field} = ${placeholder}`);
+  values[placeholder] = value;
+};
+
+// SET a field whose name is a reserved word of DynamoDB.
+const setReservedField = (expr, field, placeholder, value) => {
+  expr.names[`#${field}`] = field;
+  setField(expr, `#${field}`, placeholder, value);
+};
+
+// SET a field, or REMOVE it for null.
+const setOrRemoveField = (expr, field, placeholder, value) => {
+  if (value === null) expr.removes.push(field);
+  else setField(expr, field, placeholder, value);
+};
+
+// What the row stores of a map or of a list: null for one that holds nothing.
+const filledMap = (value) => (value && Object.keys(value).length ? value : null);
+const filledList = (value) => (Array.isArray(value) && value.length ? value : null);
+
+const isMapOrNull = (value) => value === null || isPlainObject(value);
+
+// A revision that a caller read of the row: a whole number from zero.
+const isRevision = (value) => Number.isSafeInteger(value) && value >= 0;
+
+// The writer of one field, `(input, expr)`: it runs when the caller gave the
+// field.
+const whenGiven = (field, write) => (input, expr) => {
+  if (input[field] !== undefined) write(input, expr);
+};
+
+// A field that is stored as it was given.
+const asGiven = (field, placeholder) =>
+  whenGiven(field, (input, expr) => setField(expr, field, placeholder, input[field]));
+
+// A field that takes a string or null.
+const stringOrNull = (field, placeholder) =>
+  whenGiven(field, (input, expr) => {
+    const value = input[field];
+    if (value !== null && typeof value !== 'string') {
+      throw new Error(`${field} must be a string or null`);
+    }
+    setField(expr, field, placeholder, value);
+  });
+
+// A field that takes a list.
+const listOf = (field, placeholder) =>
+  whenGiven(field, (input, expr) => {
+    if (!Array.isArray(input[field])) throw new Error(`${field} must be an array`);
+    setField(expr, field, placeholder, input[field]);
+  });
+
+// A field that null REMOVEs rather than sets, so a row that never had the
+// field keeps the shape it always had.
+const removedByNull = (field, placeholder) =>
+  whenGiven(field, (input, expr) => setOrRemoveField(expr, field, placeholder, input[field]));
+
+// A field that takes a construction autonomy mode or null. Validated at the
+// write so a malformed answer can never poison the scheduling mode.
+const autonomyModeOrNull = (field, placeholder) =>
+  whenGiven(field, (input, expr) => {
+    const mode = input[field];
+    if (mode !== null && !CONSTRUCTION_AUTONOMY_MODES.includes(mode)) {
+      throw new Error(`invalid ${field}: ${mode}`);
+    }
+    setField(expr, field, placeholder, mode);
+  });
+
+// The explicit DRAFT configuration operation: the coordinates of a draft, on
+// the revision of the draft that the caller read.
+const writeDraftConfiguration = whenGiven(
+  'draftConfiguration',
+  ({ draftConfiguration, fromStatus, status, ifDraftRevision }, { sets, names, values }) => {
+    if (
+      fromStatus !== 'DRAFT' ||
+      status !== undefined ||
+      !isRevision(ifDraftRevision) ||
+      !isPlainObject(draftConfiguration)
+    ) {
+      throw new Error('Draft configuration requires a DRAFT revision precondition');
+    }
+    for (const [field, value] of Object.entries(draftConfiguration)) {
+      if (!DRAFT_CONFIGURATION_FIELDS.has(field))
+        throw new Error(`Not a draft configuration field: ${field}`);
+      const key = `draftConfig${field}`;
+      names[`#${key}`] = field;
+      values[`:${key}`] = value;
+      sets.push(`#${key} = :${key}`);
+    }
+  },
+);
+
+const isFailureShape = (value) =>
+  isPlainObject(value) &&
+  typeof value.code === 'string' &&
+  value.code !== '' &&
+  typeof value.message === 'string' &&
+  value.message !== '';
+
+const isLanguageShape = (value) =>
+  isPlainObject(value) && typeof value.tag === 'string' && value.tag !== '';
+
+// The lists of attachments of the row. A write to one of them moves the
+// revision of the attachments on from the one the caller read.
+const ATTACHMENT_LISTS = ['attachments', 'answerAttachments', 'pendingGateAttachments'];
+const writeAttachmentRevision = (input, expr) => {
+  if (ATTACHMENT_LISTS.every((field) => input[field] === undefined)) return;
+  const { ifAttachmentRevision } = input;
+  if (!Number.isInteger(ifAttachmentRevision) || ifAttachmentRevision < 0) {
+    throw new Error(
+      'ifAttachmentRevision must be a non-negative integer when updating attachments',
+    );
+  }
+  setField(expr, 'attachmentRevision', ':nextAttachmentRevision', ifAttachmentRevision + 1);
+};
+
+// The fields that a browser's preflight of a draft reads. A write to one of
+// them moves the revision of the draft on: from the one the caller read, or by
+// one for a writer that read none.
+const DRAFT_REVISION_FIELDS = [
+  'title',
+  'prompt',
+  'scope',
+  'composedGrid',
+  'policyScope',
+  'skipStageIds',
+  'aidlcSettings',
+  'conversationLanguage',
+  'cliModels',
+];
+const writeDraftRevision = (input, expr) => {
+  const { ifDraftRevision = null } = input;
+  if (ifDraftRevision !== null) {
+    if (!isRevision(ifDraftRevision))
+      throw new Error('ifDraftRevision must be a non-negative integer');
+    setField(expr, 'draftRevision', ':nextDraftRevision', ifDraftRevision + 1);
+  } else if (DRAFT_REVISION_FIELDS.some((field) => input[field] !== undefined)) {
+    // Composer/orchestrator changes invalidate a browser's preflight too.
+    expr.sets.push('draftRevision = if_not_exists(draftRevision, :draftZero) + :draftOne');
+    expr.values[':draftZero'] = 0;
+    expr.values[':draftOne'] = 1;
+  }
+};
+
+// What a caller may write of an execution row besides its status and the
+// configuration of a draft, one entry per field, in the order the clauses stand
+// in the expression. An entry runs when the caller gave its field: it throws
+// for a value the row does not take, before anything is sent, and adds its
+// clause. The store validates shape; the callers own the lifecycle rules,
+// unless an entry says otherwise. A new field is a new entry.
+const EXECUTION_FIELDS = [
+  asGiven('currentPhase', ':cp'),
+  asGiven('currentStage', ':cs'),
+  asGiven('pendingHumanTaskId', ':ph'),
+  asGiven('completedAt', ':ca'),
+  asGiven('completionValidation', ':completionValidation'),
+  asGiven('failureReason', ':fr'),
+  whenGiven('failure', ({ failure }, expr) => {
+    if (failure !== null && !isFailureShape(failure)) {
+      throw new Error('failure must be {code, message} or null');
+    }
+    const stored = failure === null ? null : { code: failure.code, message: failure.message };
+    setReservedField(expr, 'failure', ':failure', stored);
+  }),
+  asGiven('startedBy', ':sby'),
+  asGiven('starterName', ':snm'),
+  asGiven('starterEmail', ':sem'),
+  stringOrNull('agentCli', ':acl'),
+  whenGiven('credentialBinding', ({ credentialBinding }, expr) => {
+    if (!isMapOrNull(credentialBinding)) {
+      throw new Error('credentialBinding must be an object or null');
+    }
+    setField(expr, 'credentialBinding', ':acb', credentialBinding);
+  }),
+  whenGiven('agentSandbox', ({ agentSandbox, status, fromStatus }, expr) => {
+    if (
+      !isFirstLaunchOrItsRollback(status, fromStatus) ||
+      (agentSandbox !== null &&
+        (typeof agentSandbox !== 'object' || typeof agentSandbox.enabled !== 'boolean'))
+    ) {
+      throw new Error('Sandbox settings can only be captured during the first conditional launch');
+    }
+    setField(expr, 'agentSandbox', ':sandbox', agentSandbox);
+  }),
+  // The methodology a native intent is started with, `{ id, settings }`
+  // (shared/native-methodology.js, which owns the rules; the store validates
+  // shape). Captured with the sandbox policy, under the same lifecycle rule.
+  // null REMOVEs it.
+  whenGiven('nativeMethodology', writeCapturedMethodology),
+  whenGiven('mcpServersByTier', ({ mcpServersByTier, status, fromStatus }, expr) => {
+    if (status !== 'CREATED' || !fromStatus) {
+      throw new Error('MCP settings can only be replaced during a conditional launch');
+    }
+    setField(expr, 'mcpServersByTier', ':mcp', mcpServersByTier);
+    expr.removes.push('customMcpServers');
+  }),
+  asGiven('orchestratorRunId', ':orid'),
+  asGiven('gateAttachmentsRunId', ':garid'),
+  asGiven('durableExecutionName', ':den'),
+  asGiven('durableExecutionArn', ':dea'),
+  asGiven('orchestratorStartedAt', ':osa'),
+  asGiven('orchestratorExpiresAt', ':oea'),
+  asGiven('rewindFromStageId', ':rwf'),
+  // A lane repair's recorded relaunch ({ repairId, retiredRunId, sectionIndex,
+  // fromStageId, laneSlugs }): written with the repair's retired-run write,
+  // before any destructive cleanup, so a refused relaunch can be resumed.
+  removedByNull('repairRelaunch', ':rrl'),
+  removedByNull('resumeRequired', ':rsr'),
+  // The autonomy-ladder decision (docs/v2-parallel.md A2 rule 9), stamped by
+  // the orchestrator when the human answers the ladder prompt.
+  autonomyModeOrNull('constructionAutonomyMode', ':cam'),
+  // The sequential construction-gate grant. Validated against the same two-value
+  // vocabulary, but kept as its own attribute: the field above is the unit-lane
+  // ladder's decision and must not be overwritten by this grant (or vice versa).
+  autonomyModeOrNull('constructionGateAutonomy', ':cga'),
+  // Written in the same update as the grant it describes, so the row can never
+  // carry a grant with no recorded author.
+  asGiven('constructionGateAutonomyGrant', ':cgag'),
+  whenGiven('projectType', ({ projectType }, expr) => {
+    if (projectType !== 'greenfield' && projectType !== 'brownfield') {
+      throw new Error(`invalid projectType: ${projectType}`);
+    }
+    setField(expr, 'projectType', ':pt', projectType);
+  }),
+  // Per-intent skip overlay (stage-skip.js). Only the rewind endpoint writes
+  // this: rewinding TO a skipped stage UN-skips it (list shrinks, or null).
+  // Validated shape only — the plan resolver owns the policy.
+  whenGiven('skipStageIds', ({ skipStageIds }, expr) => {
+    if (skipStageIds !== null && !Array.isArray(skipStageIds)) {
+      throw new Error('skipStageIds must be an array of stage ids or null');
+    }
+    setField(expr, 'skipStageIds', ':ssi', filledList(skipStageIds));
+  }),
+  // Per-intent composed EXECUTE/SKIP grid. Written at DRAFT start (launch
+  // override) and by the recompose path (which retires + relaunches the
+  // run). Validated shape only — the plan resolver owns grid policy.
+  whenGiven('composedGrid', ({ composedGrid }, expr) => {
+    if (!isMapOrNull(composedGrid)) {
+      throw new Error('composedGrid must be a {stageId: EXECUTE|SKIP} object or null');
+    }
+    setField(expr, 'composedGrid', ':cgr', filledMap(composedGrid));
+  }),
+  // The stock scope a composed grid runs on (see buildExecutionMeta). DRAFT
+  // only, routed by the intents API, which verifies it against the pinned
+  // workflow's scope vocabulary; the store validates shape, like every field
+  // here. None REMOVEs it.
+  whenGiven('policyScope', ({ policyScope }, expr) => {
+    if (policyScope !== null && typeof policyScope !== 'string') {
+      throw new Error('policyScope must be a scope name or null');
+    }
+    setOrRemoveField(expr, 'policyScope', ':pscope', policyScope || null);
+  }),
+  // Per-intent AI-DLC settings (shared/intent-aidlc-settings.js). DRAFT-only,
+  // routed by the intents API, which owns the lifecycle rule and the value
+  // normalisation; the store validates shape, like every field here. None
+  // REMOVEs them.
+  whenGiven('aidlcSettings', ({ aidlcSettings }, expr) => {
+    if (!isMapOrNull(aidlcSettings)) {
+      throw new Error('aidlcSettings must be a {setting: value} object or null');
+    }
+    setOrRemoveField(expr, 'aidlcSettings', ':ads', filledMap(aidlcSettings));
+  }),
+  // Conversation language (#784): the resolved { tag, englishName,
+  // nativeName }. DRAFT-only, routed by the intents API, which normalises
+  // the value; the store validates shape. null REMOVEs it.
+  whenGiven('conversationLanguage', ({ conversationLanguage }, expr) => {
+    if (conversationLanguage !== null && !isLanguageShape(conversationLanguage)) {
+      throw new Error('conversationLanguage must be a { tag, ... } object or null');
+    }
+    setOrRemoveField(expr, 'conversationLanguage', ':clang', conversationLanguage);
+  }),
+  // The per-CLI model snapshot (shared/cli-models.js). DRAFT-only, routed by
+  // the intents API for a native draft, which validates the values; the store
+  // validates shape. An empty map is stored as null, as create stores it.
+  whenGiven('cliModels', ({ cliModels }, expr) => {
+    if (!isMapOrNull(cliModels)) {
+      throw new Error('cliModels must be a {cli: model} object or null');
+    }
+    setField(expr, 'cliModels', ':clm', filledMap(cliModels));
+  }),
+  // DRAFT-phase editable header fields (the collaborative draft page's
+  // auto-save writes these). The intents API only routes them while the
+  // intent is DRAFT; the store validates shape, not lifecycle.
+  stringOrNull('title', ':ttl'),
+  stringOrNull('prompt', ':prm'),
+  whenGiven('source', ({ source, fromStatus, ifDraftRevision }, expr) => {
+    if (fromStatus !== 'DRAFT' || !isRevision(ifDraftRevision)) {
+      throw new Error('Draft source changes require a DRAFT revision precondition');
+    }
+    if (!isPlainObject(source)) throw new Error('source must be an object');
+    setReservedField(expr, 'source', ':source', source);
+  }),
+  whenGiven('scope', ({ scope }, expr) => {
+    if (typeof scope !== 'string' || !scope) {
+      throw new Error('scope must be a non-empty string');
+    }
+    setReservedField(expr, 'scope', ':scp', scope);
+  }),
+  whenGiven('planWarnings', ({ planWarnings }, expr) =>
+    setField(expr, 'planWarnings', ':pwn', filledList(planWarnings)),
+  ),
+  listOf('attachments', ':att'),
+  listOf('answerAttachments', ':answerAttachments'),
+  listOf('pendingGateAttachments', ':pendingGateAttachments'),
+  writeAttachmentRevision,
+  listOf('pendingAttachmentUploads', ':pau'),
+  listOf('pendingAttachmentDeletions', ':pad'),
+  writeDraftRevision,
+];
+
+// The conditions on what the caller read of the row before this write.
+const addReadConditions = (
+  {
+    ifUpdatedAt,
+    ifResumeRequiredFor = null,
+    ifPendingHumanTaskId,
+    ifAttachmentRevision = null,
+    ifDraftRevision = null,
+    ifNoPendingGrantRetirements = false,
+  },
+  { conditions, values },
+) => {
+  if (ifUpdatedAt !== undefined) {
+    conditions.push('updatedAt = :ifUpdatedAt');
+    values[':ifUpdatedAt'] = ifUpdatedAt;
+  }
+  // Apply the write only while META's resume marker names this gate, so
+  // clearing a resolved marker never drops a newer one for another gate.
+  if (ifResumeRequiredFor !== null) {
+    conditions.push('resumeRequired.humanTaskId = :ifRrh');
+    values[':ifRrh'] = ifResumeRequiredFor;
+  }
+  if (ifPendingHumanTaskId !== undefined) {
+    conditions.push('pendingHumanTaskId = :ifPendingHumanTaskId');
+    values[':ifPendingHumanTaskId'] = ifPendingHumanTaskId;
+  }
+  if (ifAttachmentRevision !== null) {
+    conditions.push(
+      'attribute_exists(pk)',
+      '(attribute_not_exists(attachmentRevision) OR attachmentRevision = :ifAttachmentRevision)',
+    );
+    values[':ifAttachmentRevision'] = ifAttachmentRevision;
+  }
+  if (ifDraftRevision !== null) {
+    conditions.push(
+      ifDraftRevision === 0
+        ? '(attribute_not_exists(draftRevision) OR draftRevision = :ifDraftRevision)'
+        : 'draftRevision = :ifDraftRevision',
+    );
+    values[':ifDraftRevision'] = ifDraftRevision;
+  }
+  // A relaunch requires META to owe no Gateway grant retirement: the jti set
+  // is removed once emptied (DynamoDB drops an empty set), so absence means
+  // every recorded jti was retired.
+  if (ifNoPendingGrantRetirements) {
+    conditions.push('attribute_not_exists(pendingGrantRetirements)');
+  }
+};
+
 const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
   if (!client) throw new Error('createProcessStore requires a DynamoDB DocumentClient');
   const ddb = rejectPhantomExecutionWrites(retryTransactionConflicts(client));
@@ -836,519 +1202,88 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     return Attributes ?? null;
   };
 
-  // Update the execution-level status + current phase/stage + pending gate, and
-  // re-stamp the GSI projections. `fromStatus` (optional) makes it a CAS.
-  // `ifOrchestratorRunId` (optional) additionally requires META to still carry
-  // that ownership token — a retired orchestrator run (cancel/rewind relaunch)
-  // fails the condition instead of clobbering the new run's state.
-  // `ifActiveOrchestratorRunId` also applies the worker ownership status check:
-  // the run must still be RUNNING or WAITING.
-  const updateExecution = async ({
-    executionId,
-    projectId,
-    status,
-    fromStatus = null,
-    ifOrchestratorRunId = null,
-    ifActiveOrchestratorRunId = null,
-    ifUpdatedAt,
-    ifUnitPlan,
-    ifPendingHumanTaskId,
-    ownership = null,
-    additionalWrites = [],
-    orchestratorRunId,
-    gateAttachmentsRunId,
-    durableExecutionName,
-    durableExecutionArn,
-    orchestratorStartedAt,
-    orchestratorExpiresAt,
-    rewindFromStageId,
-    resumeRequired,
-    // A lane repair's recorded relaunch ({ repairId, retiredRunId, sectionIndex,
-    // fromStageId, laneSlugs }): written with the repair's retired-run write,
-    // before any destructive cleanup, so a refused relaunch can be resumed.
-    // null REMOVEs it.
-    repairRelaunch,
-    currentPhase,
-    currentStage,
-    pendingHumanTaskId,
-    startedAt,
-    completedAt,
-    failureReason,
-    completionValidation,
-    failure,
-    startedBy,
-    starterName,
-    starterEmail,
-    agentCli,
-    credentialBinding,
-    agentSandbox,
-    // The methodology a native intent is started with, `{ id, settings }`
-    // (shared/native-methodology.js, which owns the rules; the store validates
-    // shape). Captured with the sandbox policy, under the same lifecycle rule.
-    // null REMOVEs it.
-    nativeMethodology,
-    mcpServersByTier,
-    constructionAutonomyMode,
-    constructionGateAutonomy,
-    constructionGateAutonomyGrant,
-    projectType,
-    // Per-intent skip overlay (stage-skip.js). Only the rewind endpoint writes
-    // this: rewinding TO a skipped stage UN-skips it (list shrinks, or null).
-    skipStageIds,
-    // Per-intent composed EXECUTE/SKIP grid. Written at DRAFT start (launch
-    // override) and by the recompose path (which retires + relaunches the
-    // run). Validated shape only — the plan resolver owns grid policy.
-    composedGrid,
-    // The stock scope a composed grid runs on (see buildExecutionMeta). DRAFT
-    // only, routed by the intents API, which verifies it against the pinned
-    // workflow's scope vocabulary; the store validates shape, like every field
-    // here.
-    policyScope,
-    // Per-intent AI-DLC settings (shared/intent-aidlc-settings.js). DRAFT-only,
-    // routed by the intents API, which owns the lifecycle rule and the value
-    // normalisation; the store validates shape, like every field here.
-    aidlcSettings,
-    // Conversation language (#784): the resolved { tag, englishName,
-    // nativeName }. DRAFT-only, routed by the intents API, which normalises
-    // the value; the store validates shape. null REMOVEs it.
-    conversationLanguage,
-    // The per-CLI model snapshot (shared/cli-models.js). DRAFT-only, routed by
-    // the intents API for a native draft, which validates the values; the store
-    // validates shape. An empty map is stored as null, as create stores it.
-    cliModels,
-    // DRAFT-phase editable header fields (the collaborative draft page's
-    // auto-save writes these). The intents API only routes them while the
-    // intent is DRAFT; the store validates shape, not lifecycle.
-    title,
-    prompt,
-    source,
-    scope,
-    planWarnings,
-    attachments,
-    answerAttachments,
-    pendingGateAttachments,
-    pendingAttachmentUploads,
-    pendingAttachmentDeletions,
-    ifAttachmentRevision = null,
-    // Apply the write only while META's resume marker names this gate, so
-    // clearing a resolved marker never drops a newer one for another gate.
-    ifResumeRequiredFor = null,
-    ifDraftRevision = null,
-    draftConfiguration,
-    // A relaunch requires META to owe no Gateway grant retirement: the jti set
-    // is removed once emptied (DynamoDB drops an empty set), so absence means
-    // every recorded jti was retired.
-    ifNoPendingGrantRetirements = false,
-  }) => {
-    const ts = now();
-    const sets = ['updatedAt = :ts'];
-    const removes = [];
-    const names = {};
-    const values = { ':ts': ts };
-    if (draftConfiguration !== undefined) {
-      if (
-        fromStatus !== 'DRAFT' ||
-        status !== undefined ||
-        !Number.isSafeInteger(ifDraftRevision) ||
-        ifDraftRevision < 0 ||
-        !draftConfiguration ||
-        typeof draftConfiguration !== 'object' ||
-        Array.isArray(draftConfiguration)
-      ) {
-        throw new Error('Draft configuration requires a DRAFT revision precondition');
-      }
-      for (const [field, value] of Object.entries(draftConfiguration)) {
-        if (!DRAFT_CONFIGURATION_FIELDS.has(field))
-          throw new Error(`Not a draft configuration field: ${field}`);
-        const key = `draftConfig${field}`;
-        names[`#${key}`] = field;
-        values[`:${key}`] = value;
-        sets.push(`#${key} = :${key}`);
-      }
+  // The status of the row, with the index entries that follow it.
+  const writeStatus = async ({ executionId, status, projectId, startedAt }, expr) => {
+    if (status === undefined) return;
+    // The GSI1 projection (a project's executions by status) must be re-stamped
+    // whenever status changes. It is built from projectId + startedAt, both of
+    // which are IMMUTABLE on the META row. Runtime callers (run-stage,
+    // process-bridge park/un-park) only have executionId in scope and omit them —
+    // so back-fill from the existing row rather than writing PROJECT#undefined /
+    // STARTED#undefined, which would orphan the intent from the list query.
+    let projId = projectId;
+    let started = startedAt;
+    if (projId === undefined || started === undefined) {
+      const existing = await getExecution(executionId);
+      projId = projId ?? existing?.projectId;
+      started = started ?? existing?.startedAt;
     }
-    if (status !== undefined) {
-      // The GSI1 projection (a project's executions by status) must be re-stamped
-      // whenever status changes. It is built from projectId + startedAt, both of
-      // which are IMMUTABLE on the META row. Runtime callers (run-stage,
-      // process-bridge park/un-park) only have executionId in scope and omit them —
-      // so back-fill from the existing row rather than writing PROJECT#undefined /
-      // STARTED#undefined, which would orphan the intent from the list query.
-      let projId = projectId;
-      let started = startedAt;
-      if (projId === undefined || started === undefined) {
-        const existing = await getExecution(executionId);
-        projId = projId ?? existing?.projectId;
-        started = started ?? existing?.startedAt;
-      }
-      sets.push('#status = :status', 'GSI1PK = :g1pk', 'GSI1SK = :g1sk', 'GSI2SK = :g2sk');
-      names['#status'] = 'status';
-      values[':status'] = status;
-      values[':g1pk'] = projectPk(projId);
-      values[':g1sk'] = projectStatusIndex({
-        projectId: projId,
-        status,
-        startedAt: started,
-        executionId,
-      }).GSI1SK;
-      values[':g2sk'] = executionTypeStateIndex({
-        executionId,
-        type: 'EXECUTION',
-        state: status,
-        id: META,
-      }).GSI2SK;
-      if (ACTIVE_EXECUTION_STATUSES.includes(status)) {
-        const maintenance = activeExecutionIndex({ executionId });
-        sets.push('GSI3PK = :g3pk', 'GSI3SK = :g3sk');
-        values[':g3pk'] = maintenance.GSI3PK;
-        values[':g3sk'] = maintenance.GSI3SK;
-      } else {
-        removes.push('GSI3PK', 'GSI3SK');
-      }
+    setReservedField(expr, 'status', ':status', status);
+    setField(expr, 'GSI1PK', ':g1pk', projectPk(projId));
+    setField(
+      expr,
+      'GSI1SK',
+      ':g1sk',
+      projectStatusIndex({ projectId: projId, status, startedAt: started, executionId }).GSI1SK,
+    );
+    setField(
+      expr,
+      'GSI2SK',
+      ':g2sk',
+      executionTypeStateIndex({ executionId, type: 'EXECUTION', state: status, id: META }).GSI2SK,
+    );
+    if (ACTIVE_EXECUTION_STATUSES.includes(status)) {
+      const maintenance = activeExecutionIndex({ executionId });
+      setField(expr, 'GSI3PK', ':g3pk', maintenance.GSI3PK);
+      setField(expr, 'GSI3SK', ':g3sk', maintenance.GSI3SK);
+    } else {
+      expr.removes.push('GSI3PK', 'GSI3SK');
     }
-    if (currentPhase !== undefined) {
-      sets.push('currentPhase = :cp');
-      values[':cp'] = currentPhase;
-    }
-    if (currentStage !== undefined) {
-      sets.push('currentStage = :cs');
-      values[':cs'] = currentStage;
-    }
-    if (pendingHumanTaskId !== undefined) {
-      sets.push('pendingHumanTaskId = :ph');
-      values[':ph'] = pendingHumanTaskId;
-    }
-    if (completedAt !== undefined) {
-      sets.push('completedAt = :ca');
-      values[':ca'] = completedAt;
-    }
-    if (completionValidation !== undefined) {
-      sets.push('completionValidation = :completionValidation');
-      values[':completionValidation'] = completionValidation;
-    }
-    if (failureReason !== undefined) {
-      sets.push('failureReason = :fr');
-      values[':fr'] = failureReason;
-    }
-    if (failure !== undefined) {
-      if (
-        failure !== null &&
-        (typeof failure !== 'object' ||
-          Array.isArray(failure) ||
-          typeof failure.code !== 'string' ||
-          !failure.code ||
-          typeof failure.message !== 'string' ||
-          !failure.message)
-      ) {
-        throw new Error('failure must be {code, message} or null');
-      }
-      sets.push('#failure = :failure');
-      names['#failure'] = 'failure';
-      values[':failure'] =
-        failure === null ? null : { code: failure.code, message: failure.message };
-    }
-    if (startedBy !== undefined) {
-      sets.push('startedBy = :sby');
-      values[':sby'] = startedBy;
-    }
-    if (starterName !== undefined) {
-      sets.push('starterName = :snm');
-      values[':snm'] = starterName;
-    }
-    if (starterEmail !== undefined) {
-      sets.push('starterEmail = :sem');
-      values[':sem'] = starterEmail;
-    }
-    if (agentCli !== undefined) {
-      if (agentCli !== null && typeof agentCli !== 'string') {
-        throw new Error('agentCli must be a string or null');
-      }
-      sets.push('agentCli = :acl');
-      values[':acl'] = agentCli;
-    }
-    if (credentialBinding !== undefined) {
-      if (
-        credentialBinding !== null &&
-        (typeof credentialBinding !== 'object' || Array.isArray(credentialBinding))
-      ) {
-        throw new Error('credentialBinding must be an object or null');
-      }
-      sets.push('credentialBinding = :acb');
-      values[':acb'] = credentialBinding;
-    }
-    if (agentSandbox !== undefined) {
-      if (
-        !isFirstLaunchOrItsRollback(status, fromStatus) ||
-        (agentSandbox !== null &&
-          (typeof agentSandbox !== 'object' || typeof agentSandbox.enabled !== 'boolean'))
-      ) {
-        throw new Error(
-          'Sandbox settings can only be captured during the first conditional launch',
-        );
-      }
-      sets.push('agentSandbox = :sandbox');
-      values[':sandbox'] = agentSandbox;
-    }
-    if (nativeMethodology !== undefined) {
-      writeCapturedMethodology(
-        { nativeMethodology, status, fromStatus },
-        { sets, values, removes },
+  };
+
+  // The conditions on who may write, and from which state of the run.
+  const addOwnerConditions = (
+    {
+      executionId,
+      status,
+      orchestratorRunId,
+      fromStatus,
+      ifOrchestratorRunId,
+      ifActiveOrchestratorRunId,
+    },
+    { conditions, names, values },
+  ) => {
+    if (status !== undefined || orchestratorRunId !== undefined) {
+      // A delivery or a branch cleanup in progress holds the run: no relaunch,
+      // rewind, cancel or repair until it releases (or its lease expires).
+      conditions.push(
+        '(attribute_not_exists(deliveryLeaseUntil) OR deliveryLeaseUntil <= :deliveryNow)',
+        '(attribute_not_exists(branchCleanupLeaseUntil) OR branchCleanupLeaseUntil <= :deliveryNow)',
       );
+      values[':deliveryNow'] = values[':ts'];
     }
-    if (mcpServersByTier !== undefined) {
-      if (status !== 'CREATED' || !fromStatus) {
-        throw new Error('MCP settings can only be replaced during a conditional launch');
-      }
-      sets.push('mcpServersByTier = :mcp');
-      values[':mcp'] = mcpServersByTier;
-      removes.push('customMcpServers');
+    if (fromStatus) {
+      conditions.push('#status = :fromStatus');
+      names['#status'] = 'status';
+      values[':fromStatus'] = fromStatus;
     }
-    if (orchestratorRunId !== undefined) {
-      sets.push('orchestratorRunId = :orid');
-      values[':orid'] = orchestratorRunId;
+    if (ifOrchestratorRunId) {
+      conditions.push('orchestratorRunId = :ifOrid');
+      values[':ifOrid'] = ifOrchestratorRunId;
     }
-    if (gateAttachmentsRunId !== undefined) {
-      sets.push('gateAttachmentsRunId = :garid');
-      values[':garid'] = gateAttachmentsRunId;
+    if (ifActiveOrchestratorRunId) {
+      const { ownsRun } = ownershipConditions({
+        executionId,
+        orchestratorRunId: ifActiveOrchestratorRunId,
+      });
+      conditions.push(ownsRun.ConditionExpression);
+      Object.assign(names, ownsRun.ExpressionAttributeNames);
+      Object.assign(values, ownsRun.ExpressionAttributeValues);
     }
-    if (durableExecutionName !== undefined) {
-      sets.push('durableExecutionName = :den');
-      values[':den'] = durableExecutionName;
-    }
-    if (durableExecutionArn !== undefined) {
-      sets.push('durableExecutionArn = :dea');
-      values[':dea'] = durableExecutionArn;
-    }
-    if (orchestratorStartedAt !== undefined) {
-      sets.push('orchestratorStartedAt = :osa');
-      values[':osa'] = orchestratorStartedAt;
-    }
-    if (orchestratorExpiresAt !== undefined) {
-      sets.push('orchestratorExpiresAt = :oea');
-      values[':oea'] = orchestratorExpiresAt;
-    }
-    if (rewindFromStageId !== undefined) {
-      sets.push('rewindFromStageId = :rwf');
-      values[':rwf'] = rewindFromStageId;
-    }
-    // Clearing REMOVEs the marker rather than writing null, so a run that never
-    // needed a resume keeps the row shape it always had.
-    if (repairRelaunch === null) {
-      removes.push('repairRelaunch');
-    } else if (repairRelaunch !== undefined) {
-      sets.push('repairRelaunch = :rrl');
-      values[':rrl'] = repairRelaunch;
-    }
-    if (resumeRequired === null) {
-      removes.push('resumeRequired');
-    } else if (resumeRequired !== undefined) {
-      sets.push('resumeRequired = :rsr');
-      values[':rsr'] = resumeRequired;
-    }
-    // The autonomy-ladder decision (docs/v2-parallel.md A2 rule 9), stamped by
-    // the orchestrator when the human answers the ladder prompt. Validated at
-    // the write so a malformed answer can never poison the scheduling mode.
-    if (constructionAutonomyMode !== undefined) {
-      if (
-        constructionAutonomyMode !== null &&
-        !CONSTRUCTION_AUTONOMY_MODES.includes(constructionAutonomyMode)
-      ) {
-        throw new Error(`invalid constructionAutonomyMode: ${constructionAutonomyMode}`);
-      }
-      sets.push('constructionAutonomyMode = :cam');
-      values[':cam'] = constructionAutonomyMode;
-    }
-    // The sequential construction-gate grant. Validated against the same two-value
-    // vocabulary, but kept as its own attribute: the field above is the unit-lane
-    // ladder's decision and must not be overwritten by this grant (or vice versa).
-    if (constructionGateAutonomy !== undefined) {
-      if (
-        constructionGateAutonomy !== null &&
-        !CONSTRUCTION_AUTONOMY_MODES.includes(constructionGateAutonomy)
-      ) {
-        throw new Error(`invalid constructionGateAutonomy: ${constructionGateAutonomy}`);
-      }
-      sets.push('constructionGateAutonomy = :cga');
-      values[':cga'] = constructionGateAutonomy;
-    }
-    // Written in the same update as the grant it describes, so the row can never
-    // carry a grant with no recorded author.
-    if (constructionGateAutonomyGrant !== undefined) {
-      sets.push('constructionGateAutonomyGrant = :cgag');
-      values[':cgag'] = constructionGateAutonomyGrant;
-    }
-    if (projectType !== undefined) {
-      if (projectType !== 'greenfield' && projectType !== 'brownfield') {
-        throw new Error(`invalid projectType: ${projectType}`);
-      }
-      sets.push('projectType = :pt');
-      values[':pt'] = projectType;
-    }
-    // Per-intent skip overlay (stage-skip.js): a rewind to a skipped stage
-    // un-skips it. Validated shape only — the plan resolver owns the policy.
-    if (skipStageIds !== undefined) {
-      if (skipStageIds !== null && !Array.isArray(skipStageIds)) {
-        throw new Error('skipStageIds must be an array of stage ids or null');
-      }
-      sets.push('skipStageIds = :ssi');
-      values[':ssi'] = skipStageIds && skipStageIds.length ? skipStageIds : null;
-    }
-    if (composedGrid !== undefined) {
-      if (
-        composedGrid !== null &&
-        (typeof composedGrid !== 'object' || Array.isArray(composedGrid))
-      ) {
-        throw new Error('composedGrid must be a {stageId: EXECUTE|SKIP} object or null');
-      }
-      sets.push('composedGrid = :cgr');
-      values[':cgr'] = composedGrid && Object.keys(composedGrid).length ? composedGrid : null;
-    }
-    if (policyScope !== undefined) {
-      if (policyScope !== null && typeof policyScope !== 'string') {
-        throw new Error('policyScope must be a scope name or null');
-      }
-      if (policyScope) {
-        sets.push('policyScope = :pscope');
-        values[':pscope'] = policyScope;
-      } else {
-        removes.push('policyScope');
-      }
-    }
-    if (aidlcSettings !== undefined) {
-      if (
-        aidlcSettings !== null &&
-        (typeof aidlcSettings !== 'object' || Array.isArray(aidlcSettings))
-      ) {
-        throw new Error('aidlcSettings must be a {setting: value} object or null');
-      }
-      if (aidlcSettings && Object.keys(aidlcSettings).length) {
-        sets.push('aidlcSettings = :ads');
-        values[':ads'] = aidlcSettings;
-      } else {
-        removes.push('aidlcSettings');
-      }
-    }
-    if (conversationLanguage !== undefined) {
-      if (
-        conversationLanguage !== null &&
-        (typeof conversationLanguage !== 'object' ||
-          Array.isArray(conversationLanguage) ||
-          typeof conversationLanguage.tag !== 'string' ||
-          !conversationLanguage.tag)
-      ) {
-        throw new Error('conversationLanguage must be a { tag, ... } object or null');
-      }
-      if (conversationLanguage) {
-        sets.push('conversationLanguage = :clang');
-        values[':clang'] = conversationLanguage;
-      } else {
-        removes.push('conversationLanguage');
-      }
-    }
-    if (cliModels !== undefined) {
-      if (cliModels !== null && (typeof cliModels !== 'object' || Array.isArray(cliModels))) {
-        throw new Error('cliModels must be a {cli: model} object or null');
-      }
-      sets.push('cliModels = :clm');
-      values[':clm'] = cliModels && Object.keys(cliModels).length ? cliModels : null;
-    }
-    if (title !== undefined) {
-      if (title !== null && typeof title !== 'string') {
-        throw new Error('title must be a string or null');
-      }
-      sets.push('title = :ttl');
-      values[':ttl'] = title;
-    }
-    if (prompt !== undefined) {
-      if (prompt !== null && typeof prompt !== 'string') {
-        throw new Error('prompt must be a string or null');
-      }
-      sets.push('prompt = :prm');
-      values[':prm'] = prompt;
-    }
-    if (source !== undefined) {
-      if (fromStatus !== 'DRAFT' || !Number.isSafeInteger(ifDraftRevision) || ifDraftRevision < 0) {
-        throw new Error('Draft source changes require a DRAFT revision precondition');
-      }
-      if (!source || typeof source !== 'object' || Array.isArray(source)) {
-        throw new Error('source must be an object');
-      }
-      sets.push('#source = :source');
-      names['#source'] = 'source';
-      values[':source'] = source;
-    }
-    if (scope !== undefined) {
-      if (typeof scope !== 'string' || !scope) {
-        throw new Error('scope must be a non-empty string');
-      }
-      sets.push('#scope = :scp');
-      names['#scope'] = 'scope';
-      values[':scp'] = scope;
-    }
-    if (planWarnings !== undefined) {
-      sets.push('planWarnings = :pwn');
-      values[':pwn'] = Array.isArray(planWarnings) && planWarnings.length ? planWarnings : null;
-    }
-    if (
-      attachments !== undefined ||
-      answerAttachments !== undefined ||
-      pendingGateAttachments !== undefined
-    ) {
-      for (const [field, value] of Object.entries({
-        attachments,
-        answerAttachments,
-        pendingGateAttachments,
-      })) {
-        if (value === undefined) continue;
-        if (!Array.isArray(value)) throw new Error(`${field} must be an array`);
-        const placeholder = field === 'attachments' ? ':att' : `:${field}`;
-        sets.push(`${field} = ${placeholder}`);
-        values[placeholder] = value;
-      }
-      if (!Number.isInteger(ifAttachmentRevision) || ifAttachmentRevision < 0) {
-        throw new Error(
-          'ifAttachmentRevision must be a non-negative integer when updating attachments',
-        );
-      }
-      sets.push('attachmentRevision = :nextAttachmentRevision');
-      values[':nextAttachmentRevision'] = ifAttachmentRevision + 1;
-    }
-    if (pendingAttachmentUploads !== undefined) {
-      if (!Array.isArray(pendingAttachmentUploads)) {
-        throw new Error('pendingAttachmentUploads must be an array');
-      }
-      sets.push('pendingAttachmentUploads = :pau');
-      values[':pau'] = pendingAttachmentUploads;
-    }
-    if (pendingAttachmentDeletions !== undefined) {
-      if (!Array.isArray(pendingAttachmentDeletions)) {
-        throw new Error('pendingAttachmentDeletions must be an array');
-      }
-      sets.push('pendingAttachmentDeletions = :pad');
-      values[':pad'] = pendingAttachmentDeletions;
-    }
-    if (ifDraftRevision !== null) {
-      if (!Number.isSafeInteger(ifDraftRevision) || ifDraftRevision < 0)
-        throw new Error('ifDraftRevision must be a non-negative integer');
-      sets.push('draftRevision = :nextDraftRevision');
-      values[':nextDraftRevision'] = ifDraftRevision + 1;
-    } else if (
-      [
-        title,
-        prompt,
-        scope,
-        composedGrid,
-        policyScope,
-        skipStageIds,
-        aidlcSettings,
-        conversationLanguage,
-        cliModels,
-      ].some((value) => value !== undefined)
-    ) {
-      // Composer/orchestrator changes invalidate a browser's preflight too.
-      sets.push('draftRevision = if_not_exists(draftRevision, :draftZero) + :draftOne');
-      values[':draftZero'] = 0;
-      values[':draftOne'] = 1;
-    }
+  };
+
+  // The update of the META row that an `expr` stands for.
+  const executionUpdateParams = (executionId, { sets, removes, names, values, conditions }) => {
     const params = {
       TableName: table(),
       Key: executionMetaKey(executionId),
@@ -1357,98 +1292,52 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
       ReturnValues: 'ALL_NEW',
     };
     if (Object.keys(names).length) params.ExpressionAttributeNames = names;
-    const conditions = [];
-    if (status !== undefined || orchestratorRunId !== undefined) {
-      // A delivery or a branch cleanup in progress holds the run: no relaunch,
-      // rewind, cancel or repair until it releases (or its lease expires).
-      conditions.push(
-        '(attribute_not_exists(deliveryLeaseUntil) OR deliveryLeaseUntil <= :deliveryNow)',
-        '(attribute_not_exists(branchCleanupLeaseUntil) OR branchCleanupLeaseUntil <= :deliveryNow)',
-      );
-      values[':deliveryNow'] = ts;
-    }
-    if (fromStatus) {
-      conditions.push('#status = :fromStatus');
-      params.ExpressionAttributeNames = { ...params.ExpressionAttributeNames, '#status': 'status' };
-      params.ExpressionAttributeValues[':fromStatus'] = fromStatus;
-    }
-    if (ifOrchestratorRunId) {
-      conditions.push('orchestratorRunId = :ifOrid');
-      params.ExpressionAttributeValues[':ifOrid'] = ifOrchestratorRunId;
-    }
-    if (ifActiveOrchestratorRunId) {
-      const { ownsRun } = ownershipConditions({
-        executionId,
-        orchestratorRunId: ifActiveOrchestratorRunId,
-      });
-      conditions.push(ownsRun.ConditionExpression);
-      params.ExpressionAttributeNames = {
-        ...params.ExpressionAttributeNames,
-        ...ownsRun.ExpressionAttributeNames,
-      };
-      Object.assign(values, ownsRun.ExpressionAttributeValues);
-    }
-    if (ifUpdatedAt !== undefined) {
-      conditions.push('updatedAt = :ifUpdatedAt');
-      params.ExpressionAttributeValues[':ifUpdatedAt'] = ifUpdatedAt;
-    }
-    if (ifResumeRequiredFor !== null) {
-      conditions.push('resumeRequired.humanTaskId = :ifRrh');
-      params.ExpressionAttributeValues[':ifRrh'] = ifResumeRequiredFor;
-    }
-    if (ifPendingHumanTaskId !== undefined) {
-      conditions.push('pendingHumanTaskId = :ifPendingHumanTaskId');
-      params.ExpressionAttributeValues[':ifPendingHumanTaskId'] = ifPendingHumanTaskId;
-    }
-    if (ifAttachmentRevision !== null) {
-      conditions.push(
-        'attribute_exists(pk)',
-        '(attribute_not_exists(attachmentRevision) OR attachmentRevision = :ifAttachmentRevision)',
-      );
-      params.ExpressionAttributeValues[':ifAttachmentRevision'] = ifAttachmentRevision;
-    }
-    if (ifDraftRevision !== null) {
-      conditions.push(
-        ifDraftRevision === 0
-          ? '(attribute_not_exists(draftRevision) OR draftRevision = :ifDraftRevision)'
-          : 'draftRevision = :ifDraftRevision',
-      );
-      values[':ifDraftRevision'] = ifDraftRevision;
-    }
-    if (ifNoPendingGrantRetirements) {
-      conditions.push('attribute_not_exists(pendingGrantRetirements)');
-    }
     if (conditions.length) params.ConditionExpression = conditions.join(' AND ');
-    const credentialWrites = [];
-    if (credentialBinding !== undefined) {
-      const row = { ...executionMetaKey(executionId), projectId, credentialBinding };
-      credentialWrites.push(
-        ...inventoryReferenceWrites(table(), row),
-        ...scopeActivityWrites(table(), [row], { includePlatform: true }),
-      );
-    }
-    const planWrites =
-      ifUnitPlan === undefined
-        ? []
-        : [
-            {
-              ConditionCheck: {
-                TableName: table(),
-                Key: unitPlanKey(executionId),
-                ...snapshotCondition(ifUnitPlan, [
-                  'units',
-                  'batches',
-                  'sourceArtifactId',
-                  'producedByStageInstanceId',
-                  'walkingSkeleton',
-                  'skipMatrix',
-                  'autonomyMode',
-                  'promotedAt',
-                  'updatedAt',
-                ]),
-              },
+    return params;
+  };
+
+  // The inventory reference and the scope activity that a credential binding
+  // on the row brings with it.
+  const credentialBindingWrites = ({ executionId, projectId, credentialBinding }) => {
+    if (credentialBinding === undefined) return [];
+    const row = { ...executionMetaKey(executionId), projectId, credentialBinding };
+    return [
+      ...inventoryReferenceWrites(table(), row),
+      ...scopeActivityWrites(table(), [row], { includePlatform: true }),
+    ];
+  };
+
+  // The check that the unit plan is still the one the caller read.
+  const unitPlanChecks = ({ executionId, ifUnitPlan }) =>
+    ifUnitPlan === undefined
+      ? []
+      : [
+          {
+            ConditionCheck: {
+              TableName: table(),
+              Key: unitPlanKey(executionId),
+              ...snapshotCondition(ifUnitPlan, [
+                'units',
+                'batches',
+                'sourceArtifactId',
+                'producedByStageInstanceId',
+                'walkingSkeleton',
+                'skipMatrix',
+                'autonomyMode',
+                'promotedAt',
+                'updatedAt',
+              ]),
             },
-          ];
+          },
+        ];
+
+  // Send the update of the META row and answer with the row it leaves. A write
+  // of a stage attempt (`ownership`) and a write that takes other items with it
+  // go as one transaction.
+  const sendExecutionUpdate = async (input, params) => {
+    const { executionId, credentialBinding, ownership = null, additionalWrites = [] } = input;
+    const credentialWrites = credentialBindingWrites(input);
+    const planWrites = unitPlanChecks(input);
     if (ownership) {
       await writeStageAttempt({
         executionId,
@@ -1458,17 +1347,16 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
       // Transactions cannot return ALL_NEW; read the committed row instead.
       return getExecution(executionId, { consistentRead: true });
     }
+    const { ReturnValues: _returnValues, ...update } = params;
     if (additionalWrites.length || planWrites.length) {
-      const { ReturnValues: _returnValues, ...update } = params;
       await transact([...additionalWrites, ...planWrites, ...credentialWrites, { Update: update }]);
       return getExecution(executionId, { consistentRead: true });
     }
     if (credentialBinding !== undefined) {
-      const { ReturnValues: _returnValues, ...write } = params;
       try {
         await ddb.send(
           new TransactWriteCommand({
-            TransactItems: [{ Update: write }, ...credentialWrites],
+            TransactItems: [{ Update: update }, ...credentialWrites],
           }),
         );
       } catch (error) {
@@ -1478,6 +1366,33 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     }
     const { Attributes } = await ddb.send(new UpdateCommand(params));
     return Attributes;
+  };
+
+  // Update the execution-level status + current phase/stage + pending gate, and
+  // re-stamp the GSI projections. `fromStatus` (optional) makes it a CAS.
+  // `ifOrchestratorRunId` (optional) additionally requires META to still carry
+  // that ownership token — a retired orchestrator run (cancel/rewind relaunch)
+  // fails the condition instead of clobbering the new run's state.
+  // `ifActiveOrchestratorRunId` also applies the worker ownership status check:
+  // the run must still be RUNNING or WAITING.
+  // `input` holds what to write (`status`, `draftConfiguration` and the fields
+  // of EXECUTION_FIELDS), the conditions of the write (`fromStatus` and the
+  // `if...` of addOwnerConditions and addReadConditions), and what goes into the
+  // same transaction (`ownership`, `additionalWrites`, `ifUnitPlan`).
+  const updateExecution = async (input) => {
+    const expr = {
+      sets: ['updatedAt = :ts'],
+      removes: [],
+      names: {},
+      values: { ':ts': now() },
+      conditions: [],
+    };
+    writeDraftConfiguration(input, expr);
+    await writeStatus(input, expr);
+    for (const write of EXECUTION_FIELDS) write(input, expr);
+    addOwnerConditions(input, expr);
+    addReadConditions(input, expr);
+    return sendExecutionUpdate(input, executionUpdateParams(input.executionId, expr));
   };
 
   // Upsert a stage row in a given state (the container marks RUNNING at start and
