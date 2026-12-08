@@ -28,7 +28,10 @@ cannot change them:
   (`ACTOR_ACCOUNT_ID`). For a run of a pull request from a fork, the sender is
   the author of the pull request, also after a maintainer approved or re-ran
   the run. A job of such a run that asks for the project gets no runner, and
-  GitHub ends it after 24 hours.
+  GitHub ends it after 24 hours. GitHub does not document which account it
+  names as sender. The deliveries of this webhook showed the author on
+  2026-12-08: in 21 runs that a maintainer approved, and in a finished run
+  that a maintainer re-ran.
 - **Approval of outside runs.** The repository requires **Approve and run**
   for every outside contributor (**Settings → Actions → General**). Keep this
   setting.
@@ -37,7 +40,8 @@ The filter decides by the sender, so one thing is left to the maintainer.
 Read a pull request from a fork that changes `.github/workflows/` before you
 approve its run. Do not push to its branch, and do not push its commits to a
 branch of this repository, before you have read those changes: then you are
-the sender.
+the sender. A job of a pull request from a fork that waits for a runner shows
+that the pull request changed `runs-on`. Do not re-run it; read the changes.
 
 The filter lists accounts. Update it when someone gains or loses write access;
 see [Change the accounts](#change-the-accounts).
