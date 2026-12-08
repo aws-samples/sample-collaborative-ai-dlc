@@ -407,12 +407,38 @@ function LegacyBadge() {
   );
 }
 
-function SpacesSkeleton() {
+function SpacesSkeleton({ viewMode }: { viewMode: 'grid' | 'list' }) {
+  if (viewMode === 'grid') {
+    return (
+      <div
+        role="status"
+        aria-busy="true"
+        aria-label="Loading spaces"
+        data-testid="spaces-skeleton-grid"
+        className="grid gap-x-4 gap-y-4 @min-[37rem]:grid-cols-2 @min-[56rem]:grid-cols-3"
+      >
+        <span className="sr-only">Loading spaces</span>
+        {[1, 2, 3, 4, 5, 6].map((i) => (
+          <Card key={i} className="shadow-none">
+            <CardContent className="flex flex-col gap-3 p-3 sm:p-4">
+              <div className="flex items-center gap-2.5">
+                <Skeleton className="h-9 w-9 shrink-0 rounded-lg" />
+                <Skeleton className="h-4 w-1/2" />
+              </div>
+              <Skeleton className="h-5 w-24 rounded-full" />
+              <Skeleton className="ml-auto h-3 w-28" />
+            </CardContent>
+          </Card>
+        ))}
+      </div>
+    );
+  }
   return (
     <div
       role="status"
       aria-busy="true"
       aria-label="Loading spaces"
+      data-testid="spaces-skeleton-list"
       className="overflow-hidden rounded-lg border bg-card"
     >
       <span className="sr-only">Loading spaces</span>
@@ -692,7 +718,7 @@ export default function Spaces() {
         )}
 
         {loading ? (
-          <SpacesSkeleton />
+          <SpacesSkeleton viewMode={viewMode} />
         ) : error && projects.length === 0 ? (
           <ErrorState
             headingLevel={2}
