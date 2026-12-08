@@ -66,6 +66,7 @@ const SOURCE_CONTROL_OPERATIONS = Object.freeze({
   tree: 'read',
   contents: 'read',
   'default-branch': 'read',
+  'branch-head': 'read',
   compare: 'read',
   'find-pr': 'read',
   'create-pr': 'write',
@@ -332,6 +333,18 @@ const listBranchesResult = async (provider, ctx, repo, page) => {
   return { ...listing, ...(defaultBranch ? { defaultBranch } : {}) };
 };
 
+// The head of a branch, or null when the repository has no such branch. GitHub
+// answers 409 for a repository without commits, which has no branch at all;
+// the adapter keeps that an error for the delivery reads that rely on it.
+const branchHeadResult = async (provider, ctx, repo, branch) => {
+  try {
+    return await provider.getBranchHead(ctx, repo, branch);
+  } catch (error) {
+    if (Number(error?.status) === 409) return null;
+    throw error;
+  }
+};
+
 const listIssueCommentsResult = async (provider, ctx, repo, number, page) => {
   if (page === null) throw invalidPage();
   if (page === undefined) return provider.listIssueComments(ctx, repo, number);
@@ -351,6 +364,8 @@ const callProvider = async (provider, operation, ctx, repo, args = {}) => {
       return provider.getFileContents(ctx, repo, args.path, args.branch);
     case 'default-branch':
       return provider.getDefaultBranch(ctx, repo);
+    case 'branch-head':
+      return branchHeadResult(provider, ctx, repo, args.branch);
     case 'compare':
       return provider.compareBranches(ctx, repo, { base: args.base, head: args.head });
     case 'find-pr':
