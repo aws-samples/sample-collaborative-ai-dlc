@@ -8,7 +8,7 @@ vi.mock('@/services/api', async (importOriginal) => ({
 }));
 
 import { isNativeIntent, nativeChoiceText } from './nativeIntent';
-import { reshapeDisabledReason } from './intentActions';
+import { nativeResumeAvailable, reshapeDisabledReason } from './intentActions';
 import { intentCompiledQuery } from './intentEntry';
 import { qk } from './queryKeys';
 import type { Intent, IntentDetail } from '@/services/intents';
@@ -75,6 +75,43 @@ describe('reshapeDisabledReason', () => {
       'Not available for autonomous construction',
     );
   });
+});
+
+// The states in which the Start route begins a new run of a native intent.
+describe('nativeResumeAvailable', () => {
+  const CLAIMED = '2026-12-08T10:00:00.000Z';
+  const intent = (status: Intent['status'], orchestratorStartedAt: string | null = CLAIMED) =>
+    ({ status, engine: 'native', orchestratorStartedAt }) as Intent;
+
+  it('offers a resume on a failed run, whether a run claimed the intent or not', () => {
+    expect(nativeResumeAvailable(intent('FAILED'), false)).toBe(true);
+    expect(nativeResumeAvailable(intent('FAILED', null), false)).toBe(true);
+  });
+
+  it('offers a resume on an intent that was started and never picked up', () => {
+    expect(nativeResumeAvailable(intent('CREATED', null), true)).toBe(true);
+    // The row of an intent that was never claimed may not hold the field at all.
+    expect(nativeResumeAvailable({ status: 'CREATED' }, true)).toBe(true);
+  });
+
+  it('gives a start of a moment ago its time', () => {
+    expect(nativeResumeAvailable(intent('CREATED', null), false)).toBe(false);
+  });
+
+  it('offers none on an intent that a run claimed, also once it is silent for hours', () => {
+    expect(nativeResumeAvailable(intent('CREATED'), false)).toBe(false);
+    expect(nativeResumeAvailable(intent('CREATED'), true)).toBe(false);
+  });
+
+  it.each(['DRAFT', 'RUNNING', 'WAITING', 'SUCCEEDED', 'CANCELLED'] as const)(
+    'offers none on a %s intent, stalled or not, claimed or not',
+    (status) => {
+      for (const stalled of [false, true]) {
+        expect(nativeResumeAvailable(intent(status), stalled)).toBe(false);
+        expect(nativeResumeAvailable(intent(status, null), stalled)).toBe(false);
+      }
+    },
+  );
 });
 
 describe('intentCompiledQuery', () => {

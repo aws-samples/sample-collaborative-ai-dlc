@@ -15,6 +15,7 @@ import { deriveLaneWaits } from '@/lib/intentRecovery';
 import { completionExplanation } from '@/lib/completionExplanation';
 import { deriveIntentStatus } from '@/lib/statusModel';
 import {
+  nativeResumeAvailable,
   reshapeDisabledReason,
   resumeOrExplain,
   VIEW_ONLY_REASON,
@@ -273,7 +274,7 @@ export default function IntentView() {
     detail?.intent.status === 'FAILED'
       ? (stageRows.find((stage) => stage.planned && stage.state === 'FAILED') ?? null)
       : null;
-  const recover = async (action: () => Promise<void>) => {
+  const recover = async (action: () => Promise<void>, fallback = 'Failed to recover intent') => {
     if (!projectId || !intentId) return;
     setStarting(true);
     setActionError(null);
@@ -281,18 +282,20 @@ export default function IntentView() {
       await action();
     } catch (err) {
       setDismissedError(null);
-      setActionError(err instanceof Error ? err.message : 'Failed to recover intent');
+      setActionError(err instanceof Error ? err.message : fallback);
     } finally {
       setStarting(false);
     }
   };
   const handleRestartFromStage = () =>
     failedStage ? recover(() => rewindIntent(failedStage.stageId)) : Promise.resolve();
-  const handleStartAgain = () =>
+  // The same request for both: it restarts the workflow of a platform intent
+  // and resumes the run of a native one, which says so when it is refused.
+  const handleStartAgain = (fallback?: string) =>
     recover(async () => {
       await intentsService.start(projectId, intentId);
       await reload();
-    });
+    }, fallback);
 
   // Resume's expired (409) and retryable (503) outcomes: resumeOrExplain.
   const handleResume = async () => {
@@ -446,9 +449,10 @@ export default function IntentView() {
   const fanoutActive = isFanoutActive(detail);
   const reviewGate = reviewGateId ? gates.find((g) => g.humanTaskId === reviewGateId) : null;
   // One stall rule for every surface (statusModel): a CREATED hand-off nobody
-  // picked up gets "Restart workflow"; a stalled RUNNING run cannot be restarted
-  // or cancelled until the engine parks or fails it, so the page offers nothing.
-  // A native intent is the exception for Cancel, which stops its running agent.
+  // picked up gets "Restart workflow", or "Resume" on a native intent; a stalled
+  // RUNNING run cannot be restarted or cancelled until the engine parks or fails
+  // it, so the page offers nothing. A native intent is the exception for
+  // Cancel, which stops its running agent.
   const derived = deriveIntentStatus(intent, { lastActivityAt, gates });
   // The only runs this page puts a recovery line above the work for: a failed
   // one and a hand-off that never started.
@@ -472,14 +476,16 @@ export default function IntentView() {
           onClick: () => void handleRestartFromStage(),
         }
       : undefined,
-    // Starting again replays a workflow, which a native intent does not have.
-    startAgain: native
-      ? undefined
-      : {
-          pending: starting,
-          disabled: readOnly || starting || !mayRecover,
-          onClick: () => void handleStartAgain(),
-        },
+    // Starting again replays the workflow of a platform intent. A native
+    // intent has none: its run is resumed, in the states where that is possible.
+    startAgain:
+      !native || nativeResumeAvailable(intent, derived.stalled)
+        ? {
+            pending: starting,
+            disabled: readOnly || starting || !mayRecover,
+            onClick: () => void handleStartAgain(native ? 'Failed to resume the run' : undefined),
+          }
+        : undefined,
   };
 
   return (
@@ -537,7 +543,8 @@ export default function IntentView() {
       {/* No outcome block on this page: the header pill says where the run
           stands, and the questions, the progress card and the work products are
           the page. Only a run that needs restarting gets one line and its
-          Restart, as the failure box always did. */}
+          Restart, or its Resume on a native intent, as the failure box always
+          did. */}
       {!reviewGateId && needsRecovery && (
         <IntentOutcomeCallout
           detail={withStageFailure(detail)}
@@ -552,8 +559,12 @@ export default function IntentView() {
         <Alert
           tone="neutral"
           icon={<KeyRound />}
-          // No restart is offered for a native intent, so its title names none.
-          title={native ? 'Fix the agent credential' : 'Fix the agent credential before restarting'}
+          // A native intent is resumed where a platform intent is restarted.
+          title={
+            native
+              ? 'Fix the agent credential before resuming'
+              : 'Fix the agent credential before restarting'
+          }
           action={
             <Button
               type="button"
