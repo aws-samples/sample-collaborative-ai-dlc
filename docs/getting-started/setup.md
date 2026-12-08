@@ -152,6 +152,7 @@ For managed installations, set the deployment name, AWS Region, application doma
 | [`skip_final_snapshot`](#skip_final_snapshot)                                                 | Skip the final Neptune snapshot during non-production teardown.                            |
 | [`sso_providers`](#sso_providers)                                                             | Enterprise OIDC/SAML providers, claims, and role/access mappings.                          |
 | [`vpc_block_public_access_exclusion`](#vpc_block_public_access_exclusion)                     | Allow CloudFront origin access and NAT egress under VPC Block Public Access.               |
+| [`waf_allowed_ipv4_cidrs`](#waf_allowed_ipv4_cidrs)                                           | Restrict CloudFront to an allowlist of IPv4 source ranges.                                 |
 | [`yjs_image_tag`](#yjs_image_tag)                                                             | Use a pre-built Yjs ECR image instead of a local build.                                    |
 | [`yjs_scaling`](#yjs_scaling)                                                                 | Size, safeguard, and optionally autoscale collaboration workers.                           |
 
@@ -1533,6 +1534,14 @@ For fixed clustered capacity, replace `autoscaling` with `desired_count = 4`. Sc
 
 Example: `enable_waf = true`. Review costs and exercise your normal requests before enabling it; see [WAF rules and request handling](#waf-rules-and-request-handling) for rule behavior, including building-block body exceptions.
 
+#### `waf_allowed_ipv4_cidrs`
+
+**Type:** list(string). **Default:** `[]`.
+
+Empty allows every source. When set, the CloudFront ACL blocks every request whose source address is outside the listed IPv4 ranges, before any other rule runs. Use it to limit the application and its API to known egress addresses, such as a corporate VPN's. Requires `enable_waf = true`.
+
+Example: `waf_allowed_ipv4_cidrs = ["203.0.113.10/32", "198.51.100.0/24"]`. This makes the CloudFront entry point deny-by-default, so confirm every user's stable egress address first. IPv6 sources are blocked while it is set. The rule applies to CloudFront only; the regional ACL shared by API Gateway and Cognito is unchanged, so Cognito's hosted sign-in pages stay reachable from any address. Connections made directly to the WebSocket API endpoint do not pass through CloudFront and are not restricted by it.
+
 #### WAF rules and request handling
 
 [AWS WAF](https://docs.aws.amazon.com/waf/latest/developerguide/waf-chapter.html) (Web Application Firewall) is optional and disabled by default.
@@ -1552,7 +1561,7 @@ With `enable_waf = false` (the default), no WAF ACLs or origin-header restrictio
 This is a secret-based access restriction: the REST API endpoint remains public, and anyone who obtains the secret can satisfy the origin check. Keep Terraform state and access to the CloudFront/WAF configuration restricted. The secret is not included in the frontend bundle. WAF request sampling is disabled and WAF request logging is not configured; if you enable WAF logging separately, redact the `x-origin-verify` header.
 
 Test them with representative traffic before production and review [AWS WAF pricing](https://aws.amazon.com/waf/pricing/).
-A commented IP allow-list rule example is included in `terraform/modules/security/waf/main.tf`.
+To restrict CloudFront to known source addresses, set [`waf_allowed_ipv4_cidrs`](#waf_allowed_ipv4_cidrs).
 
 ##### Building-block bodies
 

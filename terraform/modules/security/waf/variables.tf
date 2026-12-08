@@ -18,3 +18,9 @@ variable "cloudfront_origin_secret" {
   type        = string
   sensitive   = true
 }
+
+variable "allowed_ipv4_cidrs" {
+  description = "IPv4 CIDRs allowed to reach CloudFront. Empty allows every source; when set, every other source is blocked first."
+  type        = list(string)
+  default     = []
+}
