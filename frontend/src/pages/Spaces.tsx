@@ -235,7 +235,7 @@ function SpaceCard({
       <Card
         aria-busy={isDeleting}
         className={cn(
-          'relative flex flex-col shadow-none transition-[border-color]',
+          'group relative flex flex-col shadow-none transition-[border-color]',
           'group-has-[[data-slot=disclosure-content]:not([hidden])]/disclosure:rounded-b-none group-has-[[data-slot=disclosure-content]:not([hidden])]/disclosure:border-b-0',
           hoverBorder,
         )}
