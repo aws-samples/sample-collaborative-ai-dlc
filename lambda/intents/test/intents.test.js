@@ -20273,6 +20273,48 @@ describe('native engine', () => {
           expectStillPending(gateKey, before);
         });
 
+        // The page saves the draft of an answer while members write it. The
+        // gate holds it beside what the turn said until the answer is given.
+        it('saves the draft of an answer to them, and takes the answer after it', async () => {
+          const { owner, projectId, id, gateKey } = await asked();
+          const draft = {
+            answers: [
+              { selectedOptions: [1] },
+              { selectedOptions: [0, 2], freeText: 'and a mute' },
+              { selectedOptions: [] },
+            ],
+          };
+          const save = (body) =>
+            handler({
+              httpMethod: 'PUT',
+              path: `/projects/${projectId}/intents/${id}/gates/${GATE}/draft`,
+              pathParameters: { projectId, intentId: id, humanTaskId: GATE },
+              body: JSON.stringify(body),
+              ...claims(owner),
+            });
+
+          const saved = await save(draft);
+
+          expect(saved.statusCode).toBe(200);
+          expect(JSON.parse(saved.body)).toMatchObject({
+            status: 'pending',
+            message: SAID,
+            draftAnswer: draft,
+          });
+          expect(JSON.parse(JSON.parse(saved.body).questions)).toEqual(QUESTIONS);
+          expect(procStore.get(gateKey)).toMatchObject({ status: 'pending', draftAnswer: draft });
+          expect(callbacks()).toHaveLength(0);
+          // One entry for each question, as for the answer.
+          expect((await save({ answers: draft.answers.slice(0, 2) })).statusCode).toBe(400);
+          expect(procStore.get(gateKey).draftAnswer).toEqual(draft);
+
+          const res = await answerGate(owner, projectId, id, GATE, { answer: PICKS });
+
+          expect(res.statusCode).toBe(200);
+          expect(JSON.parse(res.body)).toMatchObject({ answer: PICKS, draftAnswer: null });
+          expect(callbacks()).toHaveLength(1);
+        });
+
         it('shows the gate on the page of the intent with what the turn said beside its questions', async () => {
           const { owner, projectId, id } = await asked();
           seedGate(id, 'h-platform', { stageInstanceId: null });
