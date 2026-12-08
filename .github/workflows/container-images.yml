@@ -42,7 +42,9 @@ env:
 jobs:
   scan:
     name: scan (${{ matrix.image }})
-    runs-on: ${{ matrix.runner }}
+    # The CodeBuild runner; a fork or Dependabot gets a GitHub-hosted runner
+    # (docs/development/ci-runners.md).
+    runs-on: ${{ github.repository == 'aws-samples/sample-collaborative-ai-dlc' && (!github.event.pull_request || (github.event.pull_request.head.repo.id == github.event.repository.id && github.actor != 'dependabot[bot]')) && format('codebuild-collaborative-github-{0}-{1}{2}', github.run_id, github.run_attempt, matrix.codebuild-override) || matrix.github-hosted }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -53,14 +55,16 @@ jobs:
           # (see the Dockerfile). The override is part of the one label, so the
           # runner started for this job cannot take another job of the run.
           - image: agentcore
-            runner: codebuild-collaborative-github-${{ github.run_id }}-${{ github.run_attempt }}-arm-3.0-large
+            codebuild-override: -arm-3.0-large
+            github-hosted: ubuntu-24.04-arm
             platform: linux/arm64
             context: lambda
             dockerfile: lambda/agentcore/Dockerfile
           # The Yjs server is deployed as linux/amd64, the architecture of the
           # CodeBuild project.
           - image: yjs-server
-            runner: codebuild-collaborative-github-${{ github.run_id }}-${{ github.run_attempt }}
+            codebuild-override: ''
+            github-hosted: ubuntu-24.04
             platform: linux/amd64
             context: lambda
             dockerfile: lambda/yjs-server/Dockerfile
@@ -116,8 +120,9 @@ jobs:
   report:
     needs: scan
     if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.repository == 'aws-samples/sample-collaborative-ai-dlc' }}
-    runs-on:
-      - codebuild-collaborative-github-${{ github.run_id }}-${{ github.run_attempt }}
+    # The CodeBuild runner; a fork or Dependabot gets a GitHub-hosted runner
+    # (docs/development/ci-runners.md).
+    runs-on: ${{ github.repository == 'aws-samples/sample-collaborative-ai-dlc' && (!github.event.pull_request || (github.event.pull_request.head.repo.id == github.event.repository.id && github.actor != 'dependabot[bot]')) && format('codebuild-collaborative-github-{0}-{1}', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
       actions: read

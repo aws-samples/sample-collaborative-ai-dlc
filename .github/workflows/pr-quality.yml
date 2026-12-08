@@ -13,8 +13,9 @@ concurrency:
 
 jobs:
   revisions:
-    runs-on:
-      - codebuild-collaborative-github-${{ github.run_id }}-${{ github.run_attempt }}
+    # The CodeBuild runner; a fork or Dependabot gets a GitHub-hosted runner
+    # (docs/development/ci-runners.md).
+    runs-on: ${{ github.repository == 'aws-samples/sample-collaborative-ai-dlc' && (!github.event.pull_request || (github.event.pull_request.head.repo.id == github.event.repository.id && github.actor != 'dependabot[bot]')) && format('codebuild-collaborative-github-{0}-{1}', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
     timeout-minutes: 5
     outputs:
       merge-base: ${{ steps.refs.outputs.merge-base }}
@@ -52,8 +53,7 @@ jobs:
     name: coverage-${{ matrix.revision }}
     needs: revisions
     if: needs.revisions.outputs.coverage-needed == 'true' || needs.revisions.outputs.frontend-needed == 'true'
-    runs-on:
-      - codebuild-collaborative-github-${{ github.run_id }}-${{ github.run_attempt }}
+    runs-on: ${{ github.repository == 'aws-samples/sample-collaborative-ai-dlc' && (!github.event.pull_request || (github.event.pull_request.head.repo.id == github.event.repository.id && github.actor != 'dependabot[bot]')) && format('codebuild-collaborative-github-{0}-{1}', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -148,8 +148,7 @@ jobs:
       always() &&
       github.event.pull_request.head.repo.id == github.event.repository.id &&
       github.actor != 'dependabot[bot]'
-    runs-on:
-      - codebuild-collaborative-github-${{ github.run_id }}-${{ github.run_attempt }}
+    runs-on: ${{ github.repository == 'aws-samples/sample-collaborative-ai-dlc' && (!github.event.pull_request || (github.event.pull_request.head.repo.id == github.event.repository.id && github.actor != 'dependabot[bot]')) && format('codebuild-collaborative-github-{0}-{1}', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
       contents: write
@@ -205,8 +204,7 @@ jobs:
   report:
     needs: [revisions, coverage]
     if: always() && needs.revisions.result == 'success'
-    runs-on:
-      - codebuild-collaborative-github-${{ github.run_id }}-${{ github.run_attempt }}
+    runs-on: ${{ github.repository == 'aws-samples/sample-collaborative-ai-dlc' && (!github.event.pull_request || (github.event.pull_request.head.repo.id == github.event.repository.id && github.actor != 'dependabot[bot]')) && format('codebuild-collaborative-github-{0}-{1}', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2

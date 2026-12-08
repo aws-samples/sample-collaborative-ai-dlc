@@ -31,8 +31,9 @@ concurrency:
 
 jobs:
   validate:
-    runs-on:
-      - codebuild-collaborative-github-${{ github.run_id }}-${{ github.run_attempt }}
+    # The CodeBuild runner; a fork or Dependabot gets a GitHub-hosted runner
+    # (docs/development/ci-runners.md).
+    runs-on: ${{ github.repository == 'aws-samples/sample-collaborative-ai-dlc' && (!github.event.pull_request || (github.event.pull_request.head.repo.id == github.event.repository.id && github.actor != 'dependabot[bot]')) && format('codebuild-collaborative-github-{0}-{1}', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
     timeout-minutes: 20
     defaults:
       run:
