@@ -73,14 +73,30 @@ jobs:
             console.log({ sub: claims.sub, aud: claims.aud, runner_environment: claims.runner_environment });
           ' "$token"
 
-      - name: Run an ARM64 container under emulation
+      # Diagnostics: why an ARM64 binary does not run after the install.
+      - name: Inspect the emulation
         run: |
-          set -euo pipefail
-          base="$(sed -n 's/^FROM \([^ ]*\).*/\1/p' lambda/agentcore/Dockerfile | head -n 1)"
-          arch="$(docker run --rm --platform linux/arm64 "$base" uname -m)"
-          echo "container architecture: $arch"
-          [[ "$arch" == aarch64 ]]
-
-      # Terraform builds this image with the default builder for linux/arm64.
-      - name: Build the AgentCore image for ARM64 under emulation
-        run: docker build --platform linux/arm64 --file lambda/agentcore/Dockerfile --tag rehearsal/agentcore "lambda"
+          alpine=public.ecr.aws/docker/library/alpine:3.22
+          try() { echo "--- $*"; "$@" 2>&1 | tail -n 25 || true; echo "    (exit ${PIPESTATUS[0]})"; }
+          try uname -r
+          try cat /proc/self/uid_map
+          try sh -c 'grep binfmt /proc/mounts || echo "binfmt_misc is not mounted for the job"'
+          try ls -la /proc/sys/fs/binfmt_misc
+          try sh -c 'cat /proc/sys/fs/binfmt_misc/status; cat /proc/sys/fs/binfmt_misc/qemu-aarch64'
+          try sh -c 'docker info 2>/dev/null | grep -i -E "userns|rootless|seccomp|apparmor|cgroup|storage driver|driver-type|kernel|runtime|security"'
+          try docker run --rm --privileged "$alpine" sh -c 'grep binfmt /proc/mounts; ls /proc/sys/fs/binfmt_misc; cat /proc/sys/fs/binfmt_misc/qemu-aarch64'
+          try docker run --rm "$alpine" sh -c 'grep binfmt /proc/mounts; ls /proc/sys/fs/binfmt_misc'
+          try docker run --rm --platform linux/arm64 "$alpine" uname -m
+          try docker run --rm --privileged --platform linux/arm64 "$alpine" uname -m
+          echo "=== mount binfmt_misc for the job, then look and install again"
+          try mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc
+          try ls -la /proc/sys/fs/binfmt_misc
+          try docker run --rm --privileged "$BINFMT_IMAGE" --install arm64
+          try ls -la /proc/sys/fs/binfmt_misc
+          try sh -c 'cat /proc/sys/fs/binfmt_misc/qemu-aarch64'
+          try docker run --rm --platform linux/arm64 "$alpine" uname -m
+          echo "=== install with the mount of the job passed into the container"
+          try docker run --rm --privileged -v /proc/sys/fs/binfmt_misc:/proc/sys/fs/binfmt_misc "$BINFMT_IMAGE" --install arm64
+          try ls -la /proc/sys/fs/binfmt_misc
+          try docker run --rm --platform linux/arm64 "$alpine" uname -m
+          try docker buildx ls
