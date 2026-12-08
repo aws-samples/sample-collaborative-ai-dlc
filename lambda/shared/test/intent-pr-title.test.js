@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest';
-import { conventionalPrTitle } from '../intent-pr.js';
+import { describe, it, expect, vi } from 'vitest';
+import { conventionalPrTitle, openIntentPrs } from '../intent-pr.js';
 import { conventionalHeader, conventionalSubject } from '../commit-description.js';
 
 // A stage row whose `describe_changes` description was committed to `repos`.
@@ -89,6 +89,44 @@ describe('conventionalPrTitle', () => {
     ).toBe('docs: describe the export');
   });
 
+  it('counts a lane stage only once its unit is merged into the intent branch', () => {
+    const lane = (unitSlug, description) => ({
+      ...stage(description),
+      unitSlug,
+      sectionIndex: 1,
+    });
+    const stages = [
+      stage({ type: 'docs', summary: 'record the delivery plan' }),
+      lane('billing', { type: 'fix', scope: 'billing', summary: 'round invoice totals' }),
+      lane('payments', {
+        type: 'feat',
+        scope: 'payments',
+        summary: 'replace the payments API',
+        breaking: true,
+        breakingChange: 'The payments API is replaced.',
+      }),
+    ];
+    const units = [
+      { slug: 'billing', sectionIndex: 1, state: 'MERGED' },
+      // Failed, and skipped by a person: its commits stay on its unit branch.
+      { slug: 'payments', sectionIndex: 1, state: 'FAILED' },
+    ];
+    expect(title(stages, { units })).toBe('fix(billing): round invoice totals');
+    // Once merged, the lane counts.
+    expect(title(stages, { units: units.map((u) => ({ ...u, state: 'MERGED' })) })).toBe(
+      'feat(payments)!: replace the payments API',
+    );
+  });
+
+  it('ignores a lane whose unit is no longer in the plan or is in another section', () => {
+    const stages = [
+      { ...stage({ type: 'feat', summary: 'add an old unit' }), unitSlug: 'old', sectionIndex: 1 },
+      { ...stage({ type: 'fix', summary: 'round totals' }), unitSlug: 'billing', sectionIndex: 2 },
+    ];
+    const units = [{ slug: 'billing', sectionIndex: 1, state: 'MERGED' }];
+    expect(title(stages, { units })).toBeNull();
+  });
+
   it('is null when no commit on the branch used a description', () => {
     expect(title([])).toBeNull();
     expect(title([{ sk: 'STAGE#a' }, stage({ type: 'feat', summary: 'x' }, [])])).toBeNull();
@@ -113,6 +151,52 @@ describe('conventionalPrTitle', () => {
     );
     expect(long.length).toBeLessThanOrEqual(100);
     expect(long).toMatch(/^feat: add .*\.\.\. \[ABC-12\]$/);
+  });
+});
+
+describe('openIntentPrs title', () => {
+  it('leaves a skipped lane out of the title while the body names it as not integrated', async () => {
+    const lane = (unitSlug, description) => ({
+      ...stage(description),
+      unitSlug,
+      sectionIndex: 1,
+    });
+    const openPr = vi.fn(async () => ({ prUrl: 'https://example.test/pr/1', prNumber: 1 }));
+    await openIntentPrs({
+      openPr,
+      store: {
+        listEvents: async () => [],
+        listUnits: async () => [
+          { slug: 'billing', sectionIndex: 1, state: 'MERGED' },
+          { slug: 'payments', sectionIndex: 1, state: 'FAILED' },
+        ],
+        getUnitPlan: async () => ({ units: [{ slug: 'billing' }, { slug: 'payments' }] }),
+        listStages: async () => [
+          stage({ type: 'docs', summary: 'record the delivery plan' }),
+          lane('billing', { type: 'fix', scope: 'billing', summary: 'round invoice totals' }),
+          lane('payments', {
+            type: 'feat',
+            scope: 'payments',
+            summary: 'replace the payments API',
+            breaking: true,
+            breakingChange: 'The payments API is replaced.',
+          }),
+        ],
+      },
+      meta: {
+        projectId: 'p1',
+        intentId: 'e1',
+        title: 'Billing fixes',
+        repos: ['group/app'],
+        branch: 'aidlc/billing-fixes',
+        gitProvider: 'gitlab',
+      },
+      executionId: 'e1',
+      applicationUrl: 'https://aidlc.example',
+    });
+    const [{ title: prTitle, body }] = openPr.mock.calls[0];
+    expect(prTitle).toBe('fix(billing): round invoice totals');
+    expect(body).toContain('unit `payments` NOT integrated (FAILED)');
   });
 });
 

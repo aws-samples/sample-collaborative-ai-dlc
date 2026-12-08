@@ -21,10 +21,21 @@ const repoProvider = (meta, repoId) =>
 //   - `!` when any of them is breaking;
 //   - scope: the one scope every description of that type shares, else none;
 //   - summary: the one summary of that type, else `summary` (the intent title).
+// A lane stage commits to its unit branch, so its description counts only once
+// that unit is MERGED into the intent branch (`units`: the plan's unit rows); a
+// lane a person skipped, or a unit no longer in the plan, sets nothing.
 // Null when no commit on the branch used a description, so the caller keeps
 // the plain title.
-export const conventionalPrTitle = ({ stages = [], repoId, summary, key = null }) => {
+export const conventionalPrTitle = ({ stages = [], units = [], repoId, summary, key = null }) => {
+  const merged = new Set(
+    units
+      .filter((unit) => unit?.state === 'MERGED')
+      .map((unit) => `${unit.sectionIndex ?? ''}\u0000${unit.slug}`),
+  );
+  const onIntentBranch = (stage) =>
+    !stage?.unitSlug || merged.has(`${stage.sectionIndex ?? ''}\u0000${stage.unitSlug}`);
   const described = stages
+    .filter(onIntentBranch)
     .map((stage) => stage?.commitDescription)
     .filter((d) => Array.isArray(d?.committedRepos) && d.committedRepos.includes(repoId))
     .map((d) => {
@@ -105,10 +116,12 @@ export const openIntentPrs = async ({
   // Unit transparency for the PR body (best-effort — a store without unit
   // rows, or a pre-WP3 run, just omits the section).
   let unitLines = [];
+  // The plan's units, also for the title (only merged lanes count).
+  let units = [];
   try {
     const allUnits = (await store.listUnits?.(executionId)) ?? [];
     const unitPlan = await store.getUnitPlan?.(executionId);
-    const units = unitPlan ? activePlanUnits(unitPlan, allUnits) : allUnits;
+    units = unitPlan ? activePlanUnits(unitPlan, allUnits) : allUnits;
     const unmerged = units.filter((u) => u.state && u.state !== 'MERGED');
     if (units.length) {
       unitLines = [
@@ -138,6 +151,7 @@ export const openIntentPrs = async ({
   const titleFor = (repoId) =>
     conventionalPrTitle({
       stages,
+      units,
       repoId,
       summary: baseTitle,
       key: prTitleTrackerKey ? trackerKey(meta.source) : null,
