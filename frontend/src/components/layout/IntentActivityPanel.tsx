@@ -42,7 +42,8 @@ import {
 } from '@/components/ui/select';
 import { DiscussionsTab } from '@/components/discussion/DiscussionsTab';
 import { DiscussionPanel, useDiscussions } from '@/components/discussion';
-import { INTENT_OUTPUT_KEY, useIntent } from '@/contexts/IntentContext';
+import { INTENT_OUTPUT_KEY, useIntent, type OutputPaneStatus } from '@/contexts/IntentContext';
+import { isNativeIntent } from '@/lib/nativeIntent';
 import { artifactAccent } from '@/components/intent/artifactAccent';
 import { crossUnitReportForEvent } from '@/components/intent/CrossUnitFindings';
 import { ArtifactEditControls, ArtifactStaleBadge } from '@/components/intent/ArtifactEditControls';
@@ -56,7 +57,12 @@ import { AgentOutputTranscript } from '@/components/agent-output/AgentOutputTran
 import { useIntentGraph, type GraphNeighbor } from '@/hooks/useIntentGraph';
 import { useAuth } from '@/contexts/AuthContext';
 import { nodeTypeBadge, shortNodeType, humanEdgeLabel } from '@/components/graph/nodeStyles';
-import type { IntentActivityEvent, IntentArtifact, IntentGraphNode } from '@/services/intents';
+import type {
+  Intent,
+  IntentActivityEvent,
+  IntentArtifact,
+  IntentGraphNode,
+} from '@/services/intents';
 
 // The v2 intent analog of the sprint ActivityPanel: same 3-tab shell (Agent /
 // Timeline / Discuss) hosted in AppShell's right slot, but fed entirely from
@@ -106,7 +112,10 @@ export function IntentActivityPanel({ onClose }: { onClose: () => void }) {
     setSelectedKey(FOLLOW_KEY);
   }, [intentKey]);
 
-  const running = stageRows.some((s) => s.state === 'RUNNING');
+  // A native intent has no stage rows: its agent runs while the intent does.
+  const running =
+    stageRows.some((s) => s.state === 'RUNNING') ||
+    (isNativeIntent(detail?.intent) && detail?.intent.status === 'RUNNING');
   const events = detail?.events ?? [];
 
   // A missing or unloadable intent has no run to report on: the panel must not
@@ -229,6 +238,20 @@ export function IntentActivityPanel({ onClose }: { onClose: () => void }) {
 // Agent tab — streamed output per stage instance, following the run by default
 // ---------------------------------------------------------------------------
 
+// A native intent has no stage rows, so no started stage offers the pane of its
+// output, and after a reload nothing would ever load what is stored. The pane
+// is offered while the intent is active, and until one read has shown whether
+// a finished intent left any output. Shown, the pane loads like every other,
+// and a pane that holds output is offered below whatever its intent.
+function nativePaneOffered(
+  intent: Pick<Intent, 'status'> | undefined,
+  pane: OutputPaneStatus,
+): boolean {
+  if (!intent || intent.status === 'DRAFT') return false;
+  const active = ['CREATED', 'RUNNING', 'WAITING'].includes(intent.status);
+  return active || pane !== 'seeded';
+}
+
 function AgentTab({
   selectedKey,
   onSelectKey,
@@ -237,6 +260,7 @@ function AgentTab({
   onSelectKey: (key: string) => void;
 }) {
   const {
+    detail,
     outputBuffers,
     outputRows,
     outputVersion,
@@ -250,6 +274,10 @@ function AgentTab({
     loadEarlierOutput,
   } = useIntent();
   const [viewMode, setViewMode] = useState<'progress' | 'raw'>('progress');
+  const native = isNativeIntent(detail?.intent);
+  const emptyHint = native
+    ? 'Output streams here while the agent runs'
+    : 'Stage output streams here while the run is active';
 
   // Pane keys ordered like the pipeline: workspace setup first, then every
   // STARTED stage instance in plan order (transcripts load lazily, so a pane
@@ -260,7 +288,10 @@ function AgentTab({
     .filter((row) => row.stageInstanceId)
     .map((row) => row.stageInstanceId as string);
   const orderedKeys: string[] = [];
-  if (startedKeys.length > 0 || outputBuffers.has(INTENT_OUTPUT_KEY)) {
+  const intentPaneOffered = native
+    ? nativePaneOffered(detail?.intent, outputPaneStatus(INTENT_OUTPUT_KEY))
+    : outputBuffers.has(INTENT_OUTPUT_KEY);
+  if (startedKeys.length > 0 || intentPaneOffered) {
     orderedKeys.push(INTENT_OUTPUT_KEY);
   }
   orderedKeys.push(...startedKeys);
@@ -323,9 +354,7 @@ function AgentTab({
           <Bot className="h-5 w-5 text-muted-foreground" />
         </div>
         <p className="text-sm text-muted-foreground">No agent output yet</p>
-        <p className="text-xs text-muted-foreground/60 mt-1">
-          Stage output streams here while the run is active
-        </p>
+        <p className="text-xs text-muted-foreground/60 mt-1">{emptyHint}</p>
       </div>
     );
   }

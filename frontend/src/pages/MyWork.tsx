@@ -25,6 +25,7 @@ import { intentEntryPath } from '@/lib/intentEntry';
 import { qk } from '@/lib/queryKeys';
 import { intentSectionPath } from '@/lib/intentSectionPreference';
 import { intentRowMetaText } from '@/components/space/intentRowMeta';
+import { NativeBadge } from '@/components/intent/NativeBadge';
 import { useQueryData } from '@/hooks/useQueryData';
 import { useOfferIdleCandidates } from '@/hooks/useIdleNext';
 
@@ -176,6 +177,7 @@ function InboxRow({ item, now, className }: { item: InboxItem; now: number; clas
           {item.intent.title || 'Untitled intent'}
         </Link>
         <span data-testid="inbox-row-meta" className="block truncate text-xs text-muted-foreground">
+          <NativeBadge intent={item.intent} className="mr-1.5 align-middle" />
           {meta.map((part, index) => (
             <span key={part}>
               {index > 0 ? <span aria-hidden="true"> · </span> : null}

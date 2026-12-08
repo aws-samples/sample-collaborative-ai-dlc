@@ -1,5 +1,6 @@
 import { ShieldUser, UsersRound } from 'lucide-react';
 import { useIntent } from '@/contexts/IntentContext';
+import { isNativeIntent } from '@/lib/nativeIntent';
 import type { GateResponsibility } from '@/services/stageResponsibilities';
 import {
   StageResponsibilitiesTable,
@@ -19,7 +20,9 @@ export function StagePermissionNotice({
   review?: boolean;
   stageLabel?: string | null;
 }) {
-  const { projectId, intentId, enforceStageRoles, stageAccessLoading } = useIntent();
+  const { projectId, intentId, enforceStageRoles, stageAccessLoading, detail } = useIntent();
+  // A native intent has no stages to list responsibilities for.
+  const native = isNativeIntent(detail?.intent);
   const noun = review ? 'feedback' : 'answers';
   return (
     <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
@@ -89,16 +92,18 @@ export function StagePermissionNotice({
                 )}
               </>
             ))}
-          <Dialog>
-            <DialogTrigger className="flex items-center gap-2">
-              <UsersRound size={16} />
-              Stage responsibilities
-            </DialogTrigger>
-            <DialogContent className="max-h-[80vh] overflow-auto sm:max-w-4xl">
-              <DialogTitle>Stage responsibilities</DialogTitle>
-              <StageResponsibilitiesTable projectId={projectId} intentId={intentId} />
-            </DialogContent>
-          </Dialog>
+          {!native && (
+            <Dialog>
+              <DialogTrigger className="flex items-center gap-2">
+                <UsersRound size={16} />
+                Stage responsibilities
+              </DialogTrigger>
+              <DialogContent className="max-h-[80vh] overflow-auto sm:max-w-4xl">
+                <DialogTitle>Stage responsibilities</DialogTitle>
+                <StageResponsibilitiesTable projectId={projectId} intentId={intentId} />
+              </DialogContent>
+            </Dialog>
+          )}
         </PopoverContent>
       </Popover>
     </div>
