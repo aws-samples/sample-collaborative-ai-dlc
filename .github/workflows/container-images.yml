@@ -92,8 +92,11 @@ jobs:
             --exit-code 1 --no-progress \
             "scan/${{ matrix.image }}:${{ github.sha }}"
 
-      # Code scanning keeps every finding (OS and application packages, fixed or
-      # not) on main and on the weekly run; fork pull requests cannot upload.
+      # Code scanning lists the findings of every severity that a release fixes
+      # (OS and application packages) on main and on the weekly run: a rebuild
+      # or a version bump closes them. A finding with no fixed release has no
+      # change to make here, and the image build installs an OS fix once the
+      # distribution has it. Fork pull requests cannot upload.
       - name: Write SARIF report
         if: ${{ always() && github.event_name != 'pull_request' }}
         run: |
@@ -102,7 +105,8 @@ jobs:
             -v "$RUNNER_TEMP/trivy-cache:/root/.cache/trivy" \
             -v "$PWD:/out" \
             "$TRIVY_IMAGE" image \
-            --scanners vuln --format sarif --output "/out/trivy-${{ matrix.image }}.sarif" \
+            --scanners vuln --ignore-unfixed \
+            --format sarif --output "/out/trivy-${{ matrix.image }}.sarif" \
             --exit-code 0 --no-progress \
             "scan/${{ matrix.image }}:${{ github.sha }}"
 
