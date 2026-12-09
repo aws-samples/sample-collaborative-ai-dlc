@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
@@ -101,6 +102,7 @@ export function IntentSourcePicker({
   currentIntentId,
   onSelect,
 }: Props) {
+  const navigate = useNavigate();
   const trackers = project.trackers;
   const [bindingId, setBindingId] = useState(trackers[0]?.id ?? '');
   const binding = useMemo(
@@ -355,6 +357,9 @@ export function IntentSourcePicker({
           }}
         >
           <AlertDialogHeader>
+            <AlertDialogTitle>
+              {pending?.intents.length === 1 ? 'Existing intent found' : 'Existing intents found'}
+            </AlertDialogTitle>
             <AlertDialogDescription>
               This issue already has {pending?.intents.length === 1 ? 'an intent' : 'intents'} in
               this space:
@@ -375,15 +380,13 @@ export function IntentSourcePicker({
               </li>
             ))}
           </ul>
-          <AlertDialogTitle>Start a new intent anyway?</AlertDialogTitle>
+          <p className="text-sm text-muted-foreground">Start a new intent anyway?</p>
           <AlertDialogFooter>
             <AlertDialogCancel
               onClick={() => {
                 if (pending) {
-                  window.open(
+                  navigate(
                     `/space/${encodeURIComponent(project.id)}/intent/${encodeURIComponent(pending.intents[0].id)}`,
-                    '_blank',
-                    'noopener,noreferrer',
                   );
                 }
               }}

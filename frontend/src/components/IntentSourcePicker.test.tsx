@@ -1,5 +1,7 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, render as renderComponent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import type { ReactNode } from 'react';
+import { MemoryRouter, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Project, TrackerBinding } from '@/services/projects';
 import type { TrackerIssue, TrackerIssueType } from '@/services/trackers';
@@ -14,6 +16,20 @@ vi.mock('@/services/trackers', async (importOriginal) => {
 });
 
 import { IntentSourcePicker } from './IntentSourcePicker';
+
+function CurrentLocation() {
+  return <div data-testid="location">{useLocation().pathname}</div>;
+}
+
+const render = (ui: ReactNode) =>
+  renderComponent(ui, {
+    wrapper: ({ children }) => (
+      <MemoryRouter initialEntries={['/space/p1/intent/new']}>
+        {children}
+        <CurrentLocation />
+      </MemoryRouter>
+    ),
+  });
 
 const binding = (provider: string): TrackerBinding =>
   ({ id: 'b1', provider, instance: 'cloud', externalProjectKey: 'ARC' }) as TrackerBinding;
@@ -130,7 +146,7 @@ describe('existing issue intent confirmation', () => {
     await pick();
     const dialog = await screen.findByRole('alertdialog');
     expect(input.onSelect).not.toHaveBeenCalled();
-    expect(dialog).toHaveAccessibleName('Start a new intent anyway?');
+    expect(dialog).toHaveAccessibleName('Existing intents found');
     expect(dialog).toHaveAccessibleDescription('This issue already has intents in this space:');
     const links = within(within(dialog).getByRole('list')).getAllByRole('link');
     expect(links.map((link) => link.getAttribute('href'))).toEqual([
@@ -155,26 +171,27 @@ describe('existing issue intent confirmation', () => {
       const input = props();
       render(<IntentSourcePicker {...input} />);
       await pick();
-      expect(await screen.findByRole('alertdialog')).toHaveAccessibleDescription(
-        'This issue already has an intent in this space:',
-      );
+      const dialog = await screen.findByRole('alertdialog');
+      expect(dialog).toHaveAccessibleName('Existing intent found');
+      expect(dialog).toHaveAccessibleDescription('This issue already has an intent in this space:');
       if (action === 'Escape') await userEvent.keyboard('{Escape}');
       else await userEvent.click(screen.getByRole('button', { name: action }));
       if (action === 'Open existing intent') {
-        expect(openWindow).toHaveBeenCalledExactlyOnceWith(
-          '/space/p1/intent/first',
-          '_blank',
-          'noopener,noreferrer',
-        );
-      } else expect(openWindow).not.toHaveBeenCalled();
+        expect(screen.getByTestId('location')).toHaveTextContent('/space/p1/intent/first');
+      } else {
+        expect(screen.getByTestId('location')).toHaveTextContent('/space/p1/intent/new');
+      }
+      expect(openWindow).not.toHaveBeenCalled();
       expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
       expect(input.onSelect).not.toHaveBeenCalled();
-      await waitFor(() =>
-        expect(screen.getByRole('button', { name: /Task PROJ-1/ })).toHaveFocus(),
-      );
-      await pick();
-      await screen.findByRole('alertdialog');
-      expect(findBySource).toHaveBeenCalledTimes(2);
+      if (action === 'Escape') {
+        await waitFor(() =>
+          expect(screen.getByRole('button', { name: /Task PROJ-1/ })).toHaveFocus(),
+        );
+        await pick();
+        await screen.findByRole('alertdialog');
+        expect(findBySource).toHaveBeenCalledTimes(2);
+      }
     },
   );
 
