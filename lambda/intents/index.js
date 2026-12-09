@@ -40,7 +40,7 @@ import {
   BedrockAgentCoreClient,
   InvokeAgentRuntimeCommand,
 } from '@aws-sdk/client-bedrock-agentcore';
-import { requirePlatformAdmin } from '../shared/authz.js';
+import { isPlatformAdmin, requirePlatformAdmin } from '../shared/authz.js';
 import { COMPOSE_GRANT_TTL_SECONDS } from '../shared/gateway-grant.js';
 import { gatewayGrantIssuerFromEnv } from '../shared/gateway-grant-issuer.js';
 import { GatewayGrantRetirementError } from '../shared/gateway-grant-retirement.js';
@@ -178,11 +178,13 @@ import {
   artifactLogicalKeyFromRow,
   readCheckpointArtifactVersions,
   readArtifactContents,
+  resolveArtifactGroup,
   readIntentArtifactEntries,
   selectCanonicalArtifact,
 } from '../shared/artifact-versioning.js';
 import { fetchArtifactHistory } from '../shared/artifact-history.js';
 import { htmlArtifactRefusal } from '../shared/html-artifact.js';
+import { flattenVertexMap } from '../shared/graph-rows.js';
 import { pinCustomRuleVersions } from '../shared/custom-rule-versions.js';
 import { canonicalJson, checkpointProjection } from '../shared/workflow-checkpoint.js';
 import { resolveAidlcRepoRef } from '../shared/aidlc-ref.js';
@@ -223,7 +225,12 @@ import { captureSandboxSettings, readSandboxSettings } from '../shared/sandbox-s
 import { SYSTEM_TENANT } from '../shared/tenant.js';
 import { fetchKnowledgeGraph } from './knowledge-graph.js';
 import { buildIntentAudit } from './audit.js';
-import { buildArtifactImpact, editBlockReason, activeQuorumEdit } from './impact.js';
+import {
+  buildArtifactImpact,
+  editBlockReason,
+  activeQuorumEdit,
+  isExecutionActive,
+} from './impact.js';
 import {
   createNativeExport,
   EXPORT_MISCONFIGURED,
@@ -249,9 +256,11 @@ import {
   createTrackerUploadSigner,
 } from './tracker-attachment-import.js';
 import {
+  GATE_ANSWER_MAX_BYTES,
   GATE_CHOICES,
   LOOP_BACK_OPTION,
   OVERRIDE_REASON_MAX,
+  gateAnswerBytes,
   parseChoice,
 } from '../shared/gate-answer.js';
 
@@ -697,6 +706,10 @@ const branchForIntent = ({ title, prompt, intentId, taken = new Set() }) => {
   return taken.has(candidate) ? `${candidate}-${shortId}` : candidate;
 };
 
+// The single base branch and the per-repository map go through the same
+// normalization: surrounding whitespace is not part of a branch name.
+const normalizeBaseBranch = (value) => (typeof value === 'string' ? value.trim() : value);
+
 // Per-repo base-branch override, e.g. { "acme/api": "develop" }. A project can
 // hold multiple repos (primary + secondaries), and each may want to branch off
 // a DIFFERENT ref (a hotfix repo tracking `release`, a docs repo tracking
@@ -765,7 +778,7 @@ const isSafeIntentBranch = (value) =>
 // it before anything is written; per-repository bases are checked by
 // validateBaseBranches.
 const newIntentBranchError = (data) => {
-  if (data.baseBranch && !isGitBranchName(data.baseBranch)) {
+  if (data.baseBranch && !isGitBranchName(normalizeBaseBranch(data.baseBranch))) {
     return { error: 'baseBranch is not a valid branch name' };
   }
   if (data.branch && !isSafeIntentBranch(data.branch)) {
@@ -1268,16 +1281,36 @@ const readArtifactHeads = async (g, intentId, options) => {
   }
   return [...groups.entries()]
     .map(([logicalKey, group]) => ({ logicalKey, group, head: selectCanonicalArtifact(group) }))
-    .filter(({ head }) => head && !head.superseded_at);
+    .filter(({ head }) => head && !head.superseded_at)
+    .map((entry) => ({
+      ...entry,
+      collaborationKey: artifactCollaborationKey(rows, intentId, entry.head),
+    }));
 };
 
 const fetchArtifacts = async (g, intentId) =>
-  (await readArtifactHeads(g, intentId)).map(({ group, head }) =>
-    mapArtifactHead(head, group.length - 1),
+  (await readArtifactHeads(g, intentId)).map(({ group, head, collaborationKey }) =>
+    mapArtifactHead(head, group.length - 1, collaborationKey),
   );
 
-const mapArtifactHead = (row, legacyVersionCount = 0) => ({
+// Keep old and refreshed tabs in one room. Aliases and historical heads count
+// toward ambiguity just as they do for API requests.
+const artifactCollaborationKey = (rows, intentId, head) => {
+  const logicalKey = artifactLogicalKeyFromRow(head, intentId);
+  try {
+    const group = resolveArtifactGroup(rows, intentId, head.id);
+    if (group.length && artifactLogicalKeyFromRow(group[0], intentId) === logicalKey)
+      return head.id;
+  } catch (error) {
+    if (error?.code !== 'ambiguous_artifact') throw error;
+  }
+  return logicalKey;
+};
+
+const mapArtifactHead = (row, legacyVersionCount = 0, collaborationKey) => ({
   id: row.id,
+  contentKey: artifactLogicalKeyFromRow(row),
+  collaborationKey,
   artifactType: row.artifact_type ?? null,
   title: row.title ?? null,
   createdByExecutionId: row.created_by_execution_id ?? null,
@@ -1338,25 +1371,24 @@ const fetchPullRequests = async (g, intentId) => {
 };
 
 const fetchArtifactRow = async (g, intentId, artifactId) =>
-  artifactRowFromEntries(await readIntentArtifactEntries(g, intentId), intentId, artifactId);
+  artifactRowFromEntries(
+    await readIntentArtifactEntries(g, intentId, { withContent: false }),
+    intentId,
+    artifactId,
+  );
 
-// One artifact by id, scoped to the intent (agent-chosen artifact ids are only
-// unique within an intent — a bare id match could bind to a foreign intent's
-// same-id vertex). Compact shape for the edit routes.
+// Resolve a logical address (or unambiguous authored id/alias) within the
+// intent. Every edit response and job uses the canonical logical address,
+// including requests from older tabs that still send authored ids.
 const artifactRowFromEntries = (rows, intentId, artifactId) => {
-  const logicalKeys = new Set(
-    rows
-      .filter((row) => row.id === artifactId || artifactAliases(row).includes(artifactId))
-      .map((row) => artifactLogicalKeyFromRow(row, intentId)),
-  );
-  const row = selectCanonicalArtifact(
-    rows.filter((candidate) => logicalKeys.has(artifactLogicalKeyFromRow(candidate, intentId))),
-  );
+  const row = selectCanonicalArtifact(resolveArtifactGroup(rows, intentId, artifactId));
   if (!row) return null;
   return {
     id: row.id,
     vertexId: row.vertexId,
     stageInstanceId: row.created_by_stage_instance_id ?? null,
+    reference: artifactLogicalKeyFromRow(row, intentId),
+    collaborationKey: artifactCollaborationKey(rows, intentId, row),
     artifactType: row.artifact_type ?? null,
     title: row.title ?? null,
     supersededAt: row.superseded_at ?? null,
@@ -1371,11 +1403,22 @@ const fetchInfluencedArtifacts = async (g, questionId) => {
     .has('Question', 'id', questionId)
     .out('INFLUENCES')
     .hasLabel('Artifact')
-    .project('id', 'title')
-    .by('id')
-    .by(__.coalesce(__.values('title'), __.constant('')))
+    .valueMap(
+      'id',
+      'title',
+      'intent_id',
+      'artifact_logical_key',
+      'section_index',
+      'unit_slug',
+      'created_by_stage_instance_id',
+      'artifact_type',
+      'collaborator',
+    )
     .toList();
-  return rows.map((r) => ({ id: r.get('id'), title: r.get('title') || r.get('id') }));
+  return rows.map((r) => {
+    const row = flattenVertexMap(r);
+    return { id: row.id, title: row.title || row.id, contentKey: artifactLogicalKeyFromRow(row) };
+  });
 };
 
 const syncAnsweredQuestionVertex = async ({ g, intentId, gate, answer, responder, answeredAt }) => {
@@ -1395,30 +1438,28 @@ const syncAnsweredQuestionVertex = async ({ g, intentId, gate, answer, responder
 
 const linkQuestionToStageArtifacts = async (g, intentId, gate) => {
   if (!gate.stageInstanceId) return;
-  const artifactIds = await g
+  const artifactVertexIds = await g
     .V()
     .has('Intent', 'id', intentId)
     .out('CONTAINS')
     .hasLabel('Artifact')
     .has('created_by_stage_instance_id', gate.stageInstanceId)
-    .values('id')
+    .has('intent_id', intentId)
+    .id()
     .toList();
-  for (const artifactId of artifactIds) {
+  for (const artifactVertexId of artifactVertexIds) {
     const exists = await g
       .V()
       .has('Question', 'id', gate.humanTaskId)
       .outE('INFLUENCES')
-      // Scope the artifact end by intent_id: agent-chosen artifact ids are only
-      // unique within an intent, so a bare id match could bind to a foreign
-      // intent's same-id vertex.
-      .where(__.inV().has('Artifact', 'id', artifactId).has('intent_id', intentId))
+      .where(__.inV().hasId(artifactVertexId))
       .hasNext();
     if (!exists) {
       await g
         .V()
         .has('Question', 'id', gate.humanTaskId)
         .addE('INFLUENCES')
-        .to(__.V().has('Artifact', 'id', artifactId).has('intent_id', intentId))
+        .to(__.V(artifactVertexId))
         .next();
     }
   }
@@ -2068,6 +2109,22 @@ const mayActOnGate = async ({ meta, intentId, gate, userId, role, action }) => {
   return mayActOnStages({ ddb, s3, meta, stageIds, userId, action, membershipRole: role });
 };
 
+// A restart retires the run and resets its stages: it must not happen under an
+// open Quorum edit session (the session would stay attached to a run that no
+// longer exists) nor while a stage is executing. Same answer, same codes, as
+// the document edit routes.
+const restartEditBlocked = async (intentId, meta, response) => {
+  const reason = editBlockReason({ meta, quorumEdits: await store.listQuorumEdits(intentId) });
+  if (!reason) return null;
+  return response(409, {
+    error:
+      reason === 'execution_active'
+        ? `Intent is ${meta.status} — wait for the stage to park or finish`
+        : 'A Quorum edit is in progress for this intent — wait for it to finish (or reject its plan) first',
+    code: reason,
+  });
+};
+
 // A restart (rewind, recompose) retires the parked run: it supersedes every
 // pending gate and discards the work in flight, besides resetting the stages it
 // names. With stage roles enforced the caller must therefore be allowed to
@@ -2111,7 +2168,11 @@ const stageDocumentPermissions = async (g, { sub, scope, docName }) => {
   const denied = { read: false, write: false, manage: false };
   const doc = parseStageDocument(docName);
   if (!doc?.target || scope !== `intent:${doc.intentId}` || !sub) return denied;
-  const { kind, intentId, target } = doc;
+  const { kind, intentId } = doc;
+  // The browser encodes the room into the WebSocket path; the Yjs service
+  // forwards that encoded name unchanged.
+  const target = decodeRoomTarget(doc.target);
+  if (target === null) return denied;
   const meta = await store.getExecution(intentId, { consistentRead: true });
   if (!meta) return denied;
   const role = await fetchMembershipRole(g, meta.projectId, sub);
@@ -2123,10 +2184,16 @@ const stageDocumentPermissions = async (g, { sub, scope, docName }) => {
     const epochMatch = /^(.+)-epoch-(legacy|[\da-f-]{36})$/i.exec(target);
     if (!epochMatch) return denied;
     const [, artifactId, epoch] = epochMatch;
-    const artifact = await fetchArtifactRow(g, intentId, artifactId);
+    let artifact;
+    try {
+      artifact = await fetchArtifactRow(g, intentId, artifactId);
+    } catch (error) {
+      if (error?.code === 'ambiguous_artifact') return denied;
+      throw error;
+    }
     if (
       !artifact ||
-      artifact.id !== artifactId ||
+      artifact.collaborationKey !== artifactId ||
       (artifact.collaborationEpoch ?? 'legacy') !== epoch
     )
       return denied;
@@ -2160,6 +2227,17 @@ const stageDocumentPermissions = async (g, { sub, scope, docName }) => {
     membershipRole: role,
   });
   return access;
+};
+
+// Alternate encodings are different persisted rooms, so accept only the
+// canonical spelling produced by encodeURIComponent.
+const decodeRoomTarget = (value) => {
+  try {
+    const decoded = decodeURIComponent(value);
+    return encodeURIComponent(decoded) === value ? decoded : null;
+  } catch {
+    return null;
+  }
 };
 
 const methodologyRefsMatch = (planResult, expectedRef) => {
@@ -2908,7 +2986,7 @@ const handleArtifactContentUpdate = async ({
       code: 'edit_precondition_required',
     });
   }
-  const canonicalArtifactId = artifact.id;
+  const canonicalArtifactId = artifact.reference;
   const responder = getResponder(event);
   // Closure BEFORE the write (root is excluded by construction either way).
   const downstream = await fetchDownstreamClosure({
@@ -3080,11 +3158,14 @@ const handleArtifactVerify = async ({
   const artifact = await fetchArtifactRow(g, intentId, artifactId);
   if (!artifact) return response(404, { error: 'Artifact not found' });
   await requireArtifactStageDecision(event, meta, intentId, artifact);
+  if (artifact.supersededAt) {
+    return response(409, { error: 'Artifact is superseded — verify its replacement instead' });
+  }
   const responder = getResponder(event);
   const result = await verifyArtifact({
     g,
     intentId,
-    artifactId: artifact.id,
+    artifactId: artifact.reference,
     verifiedBy: responder.sub,
     verifiedByName: responder.displayName,
     note: typeof data.note === 'string' ? data.note : '',
@@ -3159,7 +3240,7 @@ const handleArtifactQuorumEdit = async ({
   const row = await store.createQuorumEdit({
     executionId: intentId,
     editId: newEditId,
-    artifactId: artifact.id,
+    artifactId: artifact.reference,
     artifactType: artifact.artifactType,
     artifactTitle: artifact.title,
     changeDescription,
@@ -3225,7 +3306,7 @@ const handleQuorumEditDecision = async ({
   if (!decision) {
     return response(400, { error: 'decision must be "approve" or "reject"' });
   }
-  const meta = await store.getExecution(intentId);
+  const meta = await store.getExecution(intentId, { consistentRead: true });
   if (!meta || meta.projectId !== projectId) {
     return response(404, { error: 'Intent not found' });
   }
@@ -3233,6 +3314,15 @@ const handleQuorumEditDecision = async ({
   if (!edit) return response(404, { error: 'Quorum edit not found' });
   if (edit.state !== 'AWAITING_APPROVAL' || !edit.callbackId) {
     return response(409, { error: `Quorum edit is ${edit.state}, not awaiting approval` });
+  }
+  // Applying the plan rewrites documents: never underneath a stage that is
+  // executing (the document PUT is refused then too). Rejecting stays allowed
+  // so an edit left open by an older relaunch can always be closed.
+  if (decision === 'approve' && isExecutionActive(meta)) {
+    return response(409, {
+      error: `Intent is ${meta.status} — wait for the stage to park before approving the edit`,
+      code: 'execution_active',
+    });
   }
   const responder = getResponder(event);
   // Only plan items can be approved — a fabricated id is dropped, never
@@ -3301,6 +3391,110 @@ const handleQuorumEditDecision = async ({
   return response(200, mapQuorumEdit(updated));
 };
 
+// Upper bounds on a saved draft: each text field, and the whole draft, which
+// keeps the gate row well inside DynamoDB's item size limit.
+const GATE_DRAFT_TEXT_MAX = 20_000;
+const GATE_DRAFT_TOTAL_MAX = 100_000;
+// Validate a draft against the gate's own questions. Like a submitted answer, an
+// entry may carry text fields besides `selectedOptions` (`freeText` today); each
+// is kept if it is text within the bound. Returns the draft to store, or an error.
+const validGateDraft = (data, questionCount) => {
+  const answers = data?.answers;
+  if (!Array.isArray(answers) || answers.length !== questionCount) {
+    return { error: `answers must list one entry for each of the ${questionCount} questions` };
+  }
+  const stored = [];
+  for (const entry of answers) {
+    const { selectedOptions, ...texts } = entry ?? {};
+    if (
+      !Array.isArray(selectedOptions) ||
+      !selectedOptions.every((i) => Number.isInteger(i) && i >= 0)
+    ) {
+      return { error: 'selectedOptions must be a list of option indexes' };
+    }
+    const kept = { selectedOptions };
+    for (const [field, value] of Object.entries(texts)) {
+      if (value === undefined || value === null || value === '') continue;
+      if (typeof value !== 'string' || value.length > GATE_DRAFT_TEXT_MAX) {
+        return { error: `${field} must be text of at most ${GATE_DRAFT_TEXT_MAX} characters` };
+      }
+      kept[field] = value;
+    }
+    stored.push(kept);
+  }
+  const agentNote = data.agentNote ?? '';
+  if (typeof agentNote !== 'string' || agentNote.length > GATE_DRAFT_TEXT_MAX) {
+    return { error: `agentNote must be text of at most ${GATE_DRAFT_TEXT_MAX} characters` };
+  }
+  const draft = { answers: stored, ...(agentNote ? { agentNote } : {}) };
+  if (JSON.stringify(draft).length > GATE_DRAFT_TOTAL_MAX) {
+    return { error: `The draft must be at most ${GATE_DRAFT_TOTAL_MAX} characters in total` };
+  }
+  return { draft };
+};
+
+// PUT /projects/{projectId}/intents/{intentId}/gates/{humanTaskId}/draft
+// Saves the shared, unsubmitted answer to a pending question, so it is restored
+// when the collaboration document is no longer held in memory. Anyone who may
+// edit the answer may save it; submitting still needs the decision.
+const handleGateDraft = async ({
+  event,
+  body,
+  projectId,
+  intentId,
+  humanTaskId,
+  role,
+  response,
+}) => {
+  let data;
+  try {
+    data = body ? JSON.parse(body) : {};
+  } catch {
+    return response(400, { error: 'Invalid JSON body' });
+  }
+  const gate = await store.getHumanTask(intentId, humanTaskId);
+  if (!gate) return response(404, { error: 'Gate not found' });
+  const meta = await store.getExecution(intentId);
+  if (!meta || meta.projectId !== projectId) {
+    return response(404, { error: 'Intent not found' });
+  }
+  let questions;
+  try {
+    questions = gate.questions ? JSON.parse(gate.questions) : null;
+  } catch {
+    questions = null;
+  }
+  if (gate.kind !== 'question' || !Array.isArray(questions) || questions.length === 0) {
+    return response(400, { error: 'Only questions have draft answers', code: 'gate_not_question' });
+  }
+  if (gate.status !== 'pending') {
+    return response(409, { error: 'Gate already answered or not pending' });
+  }
+  const responder = getResponder(event);
+  if (
+    !(await mayActOnGate({
+      meta,
+      intentId,
+      gate,
+      userId: responder.sub,
+      role,
+      action: 'edit',
+    }))
+  )
+    throw stageForbidden();
+  const { draft, error } = validGateDraft(data, questions.length);
+  if (error) return response(400, { error, code: 'invalid_gate_draft' });
+  const saved = await store.saveHumanTaskDraft({
+    executionId: intentId,
+    humanTaskId,
+    draft,
+    savedBy: responder.sub,
+    savedByName: responder.displayName,
+  });
+  if (!saved) return response(409, { error: 'Gate already answered or not pending' });
+  return response(200, mapHumanTask(saved));
+};
+
 // POST /projects/{projectId}/intents/{intentId}/gates/{humanTaskId}/answer
 const handleGateAnswer = async ({
   event,
@@ -3324,6 +3518,12 @@ const handleGateAnswer = async ({
     return response(400, {
       error: 'status must be answered, approved, or rejected',
       code: 'invalid_gate_status',
+    });
+  }
+  if (gateAnswerBytes(data.answer) > GATE_ANSWER_MAX_BYTES) {
+    return response(400, {
+      error: `The answer must be at most ${GATE_ANSWER_MAX_BYTES / 1024} KB`,
+      code: 'gate_answer_too_large',
     });
   }
   // A validation gate that withheld an option (a blocking finding withholds
@@ -4121,6 +4321,22 @@ const handleCancelIntent = async ({ event, projectId, intentId, response, role }
   const CANCELLABLE = new Set(['WAITING', 'CREATED', 'FAILED']);
   if (!CANCELLABLE.has(meta.status)) {
     return response(409, { error: `Intent is ${meta.status}, cannot cancel` });
+  }
+  // An open Quorum edit belongs to the member who asked for it. Others wait
+  // for it to finish; its owner, a space owner and a platform admin can still
+  // stop the run (a CREATED run must stay cancellable, so only the edit lock
+  // applies, not the execution lock).
+  const cancelBlockingEdit = activeQuorumEdit(await store.listQuorumEdits(intentId));
+  if (
+    cancelBlockingEdit &&
+    cancelBlockingEdit.requestedBy !== getResponder(event).sub &&
+    role !== 'owner' &&
+    !isPlatformAdmin(event)
+  ) {
+    return response(409, {
+      error: 'A Quorum edit is in progress for this intent — wait for it to finish first',
+      code: 'quorum_edit_active',
+    });
   }
   // Cancel supersedes every pending gate, like a restart: the same fence
   // applies. A run that names no stage at all still needs a decision on its
@@ -6327,6 +6543,8 @@ const handleRewindIntent = async ({ event, body, projectId, intentId, g, respons
       error: `Intent is ${meta.status}, cannot rewind — wait for the stage to park or finish`,
     });
   }
+  const rewindBlocked = await restartEditBlocked(intentId, meta, response);
+  if (rewindBlocked) return rewindBlocked;
   // Resolve the pinned plan to find the rewind point + the downstream set.
   // The intent's skip overlay rides along — EXCEPT the rewind target
   // itself: rewinding TO a stage that was deselected at create UN-skips it
@@ -6742,6 +6960,8 @@ const handleRecomposeIntent = async ({ event, body, projectId, intentId, g, resp
       error: `Intent is ${meta.status}, cannot recompose — wait for the run to park or fail`,
     });
   }
+  const recomposeBlocked = await restartEditBlocked(intentId, meta, response);
+  if (recomposeBlocked) return recomposeBlocked;
   if (meta.constructionAutonomyMode === 'autonomous') {
     return response(409, {
       error:
@@ -7323,11 +7543,9 @@ const handleGetIntent = async ({ event, projectId, intentId, g, response }) => {
   // `contentKey` pairs each head with its body from /artifacts: ids can repeat
   // across lanes, logical keys cannot.
   const heads = await readArtifactHeads(g, intentId, { withContent: !separateContent });
-  const artifacts = heads.map(({ logicalKey, group, head }) => {
-    const { content, ...rest } = mapArtifactHead(head, group.length - 1);
-    return separateContent
-      ? { ...rest, contentKey: logicalKey }
-      : { ...rest, content, contentKey: logicalKey };
+  const artifacts = heads.map(({ group, head, collaborationKey }) => {
+    const { content, ...rest } = mapArtifactHead(head, group.length - 1, collaborationKey);
+    return separateContent ? rest : { ...rest, content };
   });
   const pullRequests = await fetchPullRequests(g, intentId);
   const stagesByInstance = new Map(
@@ -7941,7 +8159,7 @@ const handleCreateNativeIntent = async ({
     title: data.title || null,
     prompt: data.prompt || null,
     branch,
-    baseBranch: data.baseBranch || cfg.baseBranch,
+    baseBranch: normalizeBaseBranch(data.baseBranch) || cfg.baseBranch,
     baseBranches,
     repos: repositories.repos,
     repoProviders: cfg.repoProviders,
@@ -8633,7 +8851,7 @@ const handleCreateIntent = async ({
     title: data.title || null,
     prompt: data.prompt || null,
     branch,
-    baseBranch: data.baseBranch || cfg.baseBranch,
+    baseBranch: normalizeBaseBranch(data.baseBranch) || cfg.baseBranch,
     baseBranches,
     sparseCheckout,
     repos: cfg.repos,
@@ -8916,6 +9134,17 @@ export const handler = async (event, context) => {
       });
     }
 
+    if (intentId && humanTaskId && httpMethod === 'PUT' && path?.endsWith('/draft')) {
+      return await handleGateDraft({
+        event,
+        body,
+        projectId,
+        intentId,
+        humanTaskId,
+        role: auth.role,
+        response,
+      });
+    }
     if (intentId && !humanTaskId && httpMethod === 'POST' && path?.endsWith('/resume')) {
       return await handleResumeIntent({ event, projectId, intentId, response });
     }
@@ -9105,6 +9334,8 @@ export const handler = async (event, context) => {
   } catch (error) {
     if (error?.code === 'STAGE_PERMISSION_DENIED')
       return response(403, { error: error.message, code: error.code });
+    if (error?.code === 'ambiguous_artifact')
+      return response(409, { error: error.message, code: error.code });
     if (error?.code === 'YJS_CLEANUP_PENDING')
       return response(409, {
         error: 'Collaboration cleanup is in progress. Retry deletion shortly.',
@@ -10025,6 +10256,8 @@ const mapHumanTask = (h) => ({
   // keep its generic labels instead of falsely claiming "Complete workflow".
   ...('nextStageId' in h ? { nextStageId: h.nextStageId ?? null } : {}),
   questions: h.questions ?? null,
+  // The shared, unsubmitted answer (and note), only while it can still be used.
+  draftAnswer: h.status === 'pending' ? (h.draftAnswer ?? null) : null,
   answer: h.answer ?? null,
   attachments: h.attachments ?? [],
   answeredBy: h.answeredBy ?? null,

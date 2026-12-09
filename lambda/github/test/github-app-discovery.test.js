@@ -25,14 +25,14 @@ const loadHandler = async () => {
   return (await import('../index.js')).handler;
 };
 
-const makeEvent = (path, { authenticated = true } = {}) => ({
+const makeEvent = (path, { authenticated = true, instance } = {}) => ({
   httpMethod: 'GET',
   path,
   headers: { origin: 'https://app.example.com' },
   requestContext: {
     authorizer: { claims: authenticated ? { sub: 'member-user' } : {} },
   },
-  queryStringParameters: null,
+  queryStringParameters: instance ? { instance } : null,
   body: null,
 });
 
@@ -61,6 +61,8 @@ describe('GET /github/app/*', () => {
     vi.stubEnv('GITHUB_APP_CONFIG_PARAM', CONFIG_PARAM);
     vi.stubEnv('GITHUB_APP_PRIVATE_KEY_SECRET_NAME', KEY_SECRET);
     vi.stubEnv('CORS_ALLOWED_ORIGINS', 'https://app.example.com');
+    vi.stubEnv('GITHUB_INSTANCE_SECRETS', '{}');
+    vi.stubEnv('GITHUB_INSTANCE_APP_SECRETS', '{}');
   });
 
   afterEach(() => {
@@ -143,4 +145,137 @@ describe('GET /github/app/*', () => {
     const repos = JSON.parse(res.body);
     expect(repos.map((repo) => repo.fullName)).toEqual(['acme/api', 'acme/web', 'globex/api']);
   });
+
+  it('discovers App-only GHES without a public App or an OAuth connection', async () => {
+    const instance = 'git.example.org:8443';
+    vi.stubEnv('GITHUB_INSTANCE_APP_SECRETS', JSON.stringify({ [instance]: 'ghes-key' }));
+    stubApp({ appId: null });
+    secretsMock.on(GetSecretValueCommand, { SecretId: 'ghes-key' }).resolves({
+      SecretString: JSON.stringify({ app_id: '123', private_key: TEST_PEM }),
+    });
+    globalThis.fetch = vi.fn(async (url, options) => {
+      expect(url).toMatch(/^https:\/\/git\.example\.org:8443\/api\/v3\//);
+      expect(options.redirect).toBe('manual');
+      if (url.includes('/app/installations?')) {
+        return { ok: true, json: async () => [{ id: 11, account: { login: 'acme' } }] };
+      }
+      if (url.endsWith('/access_tokens')) {
+        expect(JSON.parse(options.body)).toEqual({ permissions: { metadata: 'read' } });
+        return { ok: true, json: async () => ({ token: 'private-read' }) };
+      }
+      expect(options.headers.Authorization).toBe('Bearer private-read');
+      return { ok: true, json: async () => ({ repositories: [ghRepo(1, 'acme/api')] }) };
+    });
+    const handler = await loadHandler();
+    const status = await handler(makeEvent('/github/app/status'));
+    expect(JSON.parse(status.body)).toEqual({ configured: false, instances: { [instance]: true } });
+    expect(status.body).not.toContain('private_key');
+    expect(status.body).not.toContain('123');
+    const personalStatus = await handler(makeEvent('/github/status', { instance }));
+    expect(JSON.parse(personalStatus.body)).toMatchObject({ configured: false, connected: false });
+    const repos = await handler(makeEvent('/github/app/repos', { instance }));
+    expect(repos.statusCode).toBe(200);
+    expect(JSON.parse(repos.body).map(({ fullName }) => fullName)).toEqual([
+      `github:${instance}/acme/api`,
+    ]);
+    expect((await handler(makeEvent('/github/app/repos'))).statusCode).toBe(409);
+  });
+
+  it('refuses unknown hosts and unauthenticated users before accessing App secrets', async () => {
+    const instance = 'git.example.org';
+    vi.stubEnv('GITHUB_INSTANCE_APP_SECRETS', JSON.stringify({ [instance]: 'ghes-key' }));
+    const handler = await loadHandler();
+    expect(
+      (
+        await handler(
+          makeEvent('/github/app/repos', {
+            instance,
+            authenticated: false,
+          }),
+        )
+      ).statusCode,
+    ).toBe(401);
+    expect(
+      (
+        await handler(
+          makeEvent('/github/app/repos', {
+            instance: 'unknown.example.org',
+          }),
+        )
+      ).statusCode,
+    ).toBe(400);
+    expect(secretsMock.commandCalls(GetSecretValueCommand)).toHaveLength(0);
+    expect(ssmMock.commandCalls(GetParameterCommand)).toHaveLength(0);
+  });
+
+  it('does not fall back to the public App when a GHES key is missing or malformed', async () => {
+    const instance = 'git.example.org';
+    vi.stubEnv('GITHUB_INSTANCE_APP_SECRETS', JSON.stringify({ [instance]: 'ghes-key' }));
+    stubApp();
+    secretsMock
+      .on(GetSecretValueCommand, { SecretId: 'ghes-key' })
+      .resolves({ SecretString: '{"app_id":"123"}' });
+    const handler = await loadHandler();
+    const status = await handler(makeEvent('/github/app/status'));
+    expect(JSON.parse(status.body)).toEqual({ configured: true, instances: { [instance]: false } });
+    expect((await handler(makeEvent('/github/app/repos', { instance }))).statusCode).toBe(409);
+    expect(
+      secretsMock
+        .commandCalls(GetSecretValueCommand)
+        .some((call) => call.args[0].input.SecretId === KEY_SECRET),
+    ).toBe(false);
+  });
+
+  it.each([undefined, 'git.example.org'])(
+    'sanitizes malformed App secret JSON before logging or responding (%s)',
+    async (instance) => {
+      stubApp();
+      vi.stubEnv('GITHUB_INSTANCE_APP_SECRETS', JSON.stringify({ 'git.example.org': 'ghes-key' }));
+      const marker = 'synthetic-key-fragment';
+      secretsMock
+        .on(GetSecretValueCommand, { SecretId: instance ? 'ghes-key' : KEY_SECRET })
+        .resolves({ SecretString: `{"private_key":"${marker}\n"}` });
+      globalThis.fetch = vi.fn();
+      const handler = await loadHandler();
+      const { Logger } = await import('@aws-lambda-powertools/logger');
+      const logged = vi.spyOn(Logger.prototype, 'error');
+      try {
+        const response = await handler(makeEvent('/github/app/repos', { instance }));
+        expect(response.statusCode).toBe(409);
+        expect(JSON.parse(response.body).code).toBe('APP_NOT_CONFIGURED');
+        expect(response.body).not.toContain(marker);
+        expect(logged).not.toHaveBeenCalled();
+        expect(globalThis.fetch).not.toHaveBeenCalled();
+      } finally {
+        logged.mockRestore();
+      }
+    },
+  );
+
+  it.each([undefined, 'git.example.org'])(
+    'explains an unreadable App key without sending it to GitHub or the browser (%s)',
+    async (instance) => {
+      stubApp();
+      vi.stubEnv('GITHUB_INSTANCE_APP_SECRETS', JSON.stringify({ 'git.example.org': 'ghes-key' }));
+      const invalidKey = TEST_PEM.replace(/-----END RSA PRIVATE KEY-----/, '');
+      secretsMock
+        .on(GetSecretValueCommand, { SecretId: instance ? 'ghes-key' : KEY_SECRET })
+        .resolves({
+          SecretString: instance
+            ? JSON.stringify({ app_id: '123', private_key: invalidKey })
+            : invalidKey,
+        });
+      globalThis.fetch = vi.fn();
+      const handler = await loadHandler();
+      const response = await handler(makeEvent('/github/app/repos', { instance }));
+      expect(response.statusCode).toBe(409);
+      expect(JSON.parse(response.body)).toEqual({
+        code: 'APP_PRIVATE_KEY_INVALID',
+        error:
+          'GitHub App private key is invalid. Configure the complete, unencrypted RSA PEM file downloaded from the App settings.',
+      });
+      expect(response.body).not.toContain(TEST_PEM.split('\n')[1]);
+      expect(globalThis.fetch).not.toHaveBeenCalled();
+    },
+  );
 });

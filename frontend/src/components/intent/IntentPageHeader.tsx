@@ -3,6 +3,7 @@ import { Badge } from '@/components/ui/badge';
 import { PageHeader } from '@/components/ui/page-header';
 import { StatusPill } from '@/components/ui/status-pill';
 import { MethodologyReleaseBadge } from '@/components/intent/MethodologyReleaseBadge';
+import { NativeBadge } from '@/components/intent/NativeBadge';
 import { openDecisions } from '@/components/intent/IntentOutcomeCallout';
 import type { Intent, IntentGate, IntentStage } from '@/services/intents';
 import { humanizeSlug } from '@/lib/displayNames';
@@ -13,6 +14,7 @@ export type IntentHeaderIntent = Pick<
   Intent,
   'title' | 'status' | 'createdAt' | 'updatedAt' | 'completedAt' | 'scope'
 > & {
+  engine?: Intent['engine'];
   pendingHumanTaskId?: string | null;
   methodologyRelease?: Intent['methodologyRelease'];
   constructionGateAutonomy?: Intent['constructionGateAutonomy'];
@@ -102,6 +104,7 @@ export function IntentPageHeader({
       meta={
         <>
           {ended ? <EndedAgo at={ended} /> : null}
+          <NativeBadge intent={intent} />
           {release ? (
             // Shared badge renders 10 px monospace; the override keeps the 11 px
             // floor and the proportional face of the pill next to it.

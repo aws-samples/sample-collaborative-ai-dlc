@@ -5,7 +5,7 @@ import {
   bounded,
   REWRITE_DOC_LIMIT,
 } from '../commands/quorum-edit-shared.js';
-import { createQuorumEditPlanStart } from '../commands/quorum-edit-plan-start.js';
+import { buildPlanPrompt, createQuorumEditPlanStart } from '../commands/quorum-edit-plan-start.js';
 import { createQuorumEditApplyStart } from '../commands/quorum-edit-apply-start.js';
 import { sanitizeProps } from '../mcp/graph-writer.js';
 
@@ -16,6 +16,27 @@ describe('sanitizePlan', () => {
     { id: 'a2', title: 'Trends', artifactType: 'market-trends', depth: 1 },
     { id: 'a3', title: 'Build vs buy', artifactType: 'build-vs-buy', depth: 2 },
   ];
+
+  it('presents logical addresses as JSON strings and retains both lanes in the plan', () => {
+    const lanes = ['alpha', 'beta'].map((unit) => ({
+      id: JSON.stringify(['intent', '1', unit, `stage-${unit}`, 'requirements']),
+      title: unit,
+    }));
+    const prompt = buildPlanPrompt({
+      artifact: {},
+      changeDescription: 'Clarify',
+      downstream: lanes,
+    });
+    for (const lane of lanes) expect(prompt).toContain(`artifactId: ${JSON.stringify(lane.id)}`);
+    const parsed = JSON.parse(
+      JSON.stringify({
+        items: lanes.map((lane) => ({ artifactId: lane.id, action: 'update' })),
+      }),
+    );
+    expect(
+      sanitizePlan({ parsed, downstream: lanes }).items.map((item) => item.artifactId),
+    ).toEqual(lanes.map((lane) => lane.id));
+  });
 
   it('keeps only REAL closure members, dedupes, and coerces unknown actions', () => {
     const plan = sanitizePlan({
@@ -135,6 +156,55 @@ describe('quorum-edit-plan-start', () => {
     });
   });
 
+  it('stops heartbeating once Lambda rejects the callback for good', async () => {
+    vi.useFakeTimers();
+    try {
+      const sendCallbackHeartbeat = vi.fn(async () => ({
+        delivered: false,
+        isPermanent: true,
+        error: 'Callback timed out',
+      }));
+      const start = createQuorumEditPlanStart({
+        openGraph: () => new Promise(() => {}), // job never progresses
+        sendCallbackSuccess: vi.fn(),
+        sendCallbackHeartbeat,
+        heartbeatIntervalMs: 1000,
+        log: () => {},
+      });
+      await start(basePlanPayload);
+
+      await vi.advanceTimersByTimeAsync(3500);
+
+      expect(sendCallbackHeartbeat).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps heartbeating through a transient heartbeat failure', async () => {
+    vi.useFakeTimers();
+    try {
+      const sendCallbackHeartbeat = vi.fn(async () => ({
+        delivered: false,
+        error: 'Rate exceeded',
+      }));
+      const start = createQuorumEditPlanStart({
+        openGraph: () => new Promise(() => {}), // job never progresses
+        sendCallbackSuccess: vi.fn(),
+        sendCallbackHeartbeat,
+        heartbeatIntervalMs: 1000,
+        log: () => {},
+      });
+      await start(basePlanPayload);
+
+      await vi.advanceTimersByTimeAsync(3500);
+
+      expect(sendCallbackHeartbeat).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('runs the job: closure → one-shot → sanitized plan → row patch → callback', async () => {
     const store = makeStore();
     const sendCallbackSuccess = vi.fn(async () => ({ delivered: true }));
@@ -153,7 +223,7 @@ describe('quorum-edit-plan-start', () => {
       oneShot: vi.fn(async ({ prompt }) => {
         // The prompt carries the change + the downstream inventory.
         expect(prompt).toContain('Target the EU market');
-        expect(prompt).toContain('artifactId: a2');
+        expect(prompt).toContain('artifactId: "a2"');
         return {
           ok: true,
           text: JSON.stringify({
@@ -300,6 +370,30 @@ describe('quorum-edit-apply-start', () => {
     };
     return { start: createQuorumEditApplyStart(collab), collab, store };
   };
+
+  it('stops heartbeating once Lambda rejects the callback for good', async () => {
+    vi.useFakeTimers();
+    try {
+      const sendCallbackHeartbeat = vi.fn(async () => ({
+        delivered: false,
+        isPermanent: true,
+        error: 'Callback timed out',
+      }));
+      const { start } = makeApply({
+        openGraph: () => new Promise(() => {}), // job never progresses
+        sendCallbackHeartbeat,
+        heartbeatIntervalMs: 1000,
+        log: () => {},
+      });
+      await start(applyPayload);
+
+      await vi.advanceTimersByTimeAsync(3500);
+
+      expect(sendCallbackHeartbeat).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it('rewrites the target + approved updates, verifies, marks stale, derives, completes', async () => {
     const { start, collab, store } = makeApply();
@@ -666,7 +760,7 @@ describe('checkRewriteStructure', () => {
       artifactType: 'requirements',
       artifactId: 'requirements',
       before: REQ_DOC,
-      after: REQ_DOC_NO_BLOCK + '\n' + `${YAML_FENCE}yaml\nrequirements: []\n${YAML_FENCE}\n`,
+      after: `${REQ_DOC_NO_BLOCK}\n${YAML_FENCE}yaml\nrequirements: []\n${YAML_FENCE}\n`,
     });
     expect(emptied.ok).toBe(false);
     expect(emptied.problems.join(' ')).toContain('lost all of its entries');

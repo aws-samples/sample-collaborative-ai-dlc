@@ -14,44 +14,56 @@ import { getUserId } from './git-oauth.js';
 import { getGitHubAppConfig } from './github-auth-config.js';
 import { getInstallationReadToken, listAppInstallations } from './git-token.js';
 import githubProvider from './git-providers/github.js';
+import { githubInstanceAppSecrets } from './git-providers/github-instance.js';
 
 const ssm = new SSMClient({});
 const secrets = new SecretsManagerClient({});
 const logger = new Logger({ persistentKeys: { component: 'github-app-discovery' } });
 
-const isAppConfigured = async () => {
-  const { appId } = await getGitHubAppConfig(ssm);
+const isAppConfigured = async (instance) => {
+  const { appId } = await getGitHubAppConfig(ssm, { secrets, instance });
   return { appId, configured: Boolean(appId) };
 };
 
 // GET /github/app/status — { configured } so the create-space flow can offer
 // the App path only when an admin has set the App up.
-const handleAppStatus = async (response) => {
+const appStatus = async (instance) => {
   try {
-    const { configured } = await isAppConfigured();
-    return response(200, { configured });
+    return (await isAppConfigured(instance)).configured;
   } catch (error) {
-    logger.error('status failed', error);
-    return response(200, { configured: false });
+    logger.warn('App configuration unavailable', { instance, cause: error.name });
+    return false;
   }
+};
+
+const handleAppStatus = async (response, instance) => {
+  const configured = await appStatus(instance);
+  if (instance) return response(200, { configured });
+  const entries = await Promise.all(
+    Object.keys(githubInstanceAppSecrets()).map(async (host) => [host, await appStatus(host)]),
+  );
+  return response(200, {
+    configured,
+    ...(entries.length ? { instances: Object.fromEntries(entries) } : {}),
+  });
 };
 
 // GET /github/app/repos — repositories across every installation of the App.
 // Installation scoping IS the allowlist: only repos an admin granted the App
 // appear here.
-const handleAppRepos = async (response) => {
-  const { appId, configured } = await isAppConfigured();
+const handleAppRepos = async (response, instance) => {
+  const { appId, configured } = await isAppConfigured(instance);
   if (!configured) {
     return response(409, {
       error: 'GitHub App is not configured — set it up on the Admin page',
       code: 'APP_NOT_CONFIGURED',
     });
   }
-  const installations = await listAppInstallations({ secrets, appId });
+  const installations = await listAppInstallations({ secrets, appId, instance });
   const repoLists = await Promise.all(
     installations.map(async ({ installationId }) => {
-      const token = await getInstallationReadToken({ secrets, appId, installationId });
-      return githubProvider.listInstallationRepos({ token });
+      const token = await getInstallationReadToken({ secrets, appId, installationId, instance });
+      return githubProvider.listInstallationRepos({ token, instance });
     }),
   );
   const seen = new Set();
@@ -72,10 +84,17 @@ export const handleGitHubAppDiscovery = async (event) => {
   if (event.httpMethod !== 'GET') return response(405, { error: 'Method not allowed' });
 
   try {
-    if (event.path?.endsWith('/app/status')) return handleAppStatus(response);
-    if (event.path?.endsWith('/app/repos')) return handleAppRepos(response);
+    const instance = event.queryStringParameters?.instance;
+    if (event.path?.endsWith('/app/status')) return await handleAppStatus(response, instance);
+    if (event.path?.endsWith('/app/repos')) return await handleAppRepos(response, instance);
     return response(404, { error: 'Not found' });
   } catch (error) {
+    if (error.code === 'APP_PRIVATE_KEY_INVALID') {
+      return response(409, { error: error.message, code: error.code });
+    }
+    if (error.extra?.code === 'APP_CONFIG_INCOMPLETE' || error.code === 'APP_CONFIG_INCOMPLETE') {
+      return response(409, { error: 'GitHub App is not configured', code: 'APP_NOT_CONFIGURED' });
+    }
     logger.error('error', error);
     return response(502, { error: 'GitHub App repository discovery failed' });
   }

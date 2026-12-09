@@ -64,6 +64,8 @@ import {
   methodologyReleasePinFromManifest,
 } from '../../shared/release-resolver.js';
 import { conditionCheckPasses } from '../../shared/test/ddb-condition-eval.js';
+import { createGraphWriter } from '../../shared/mcp/graph-writer.js';
+import { archiveArtifactsForStages, artifactLogicalKey } from '../../shared/artifact-versioning.js';
 
 const RELEASE_PROFILE = 'current-stable';
 
@@ -2211,6 +2213,7 @@ describe('POST /projects/{id}/intents', () => {
     ['a non-string', { branch: 42 }],
     ['an option-shaped base', { baseBranch: '--detach' }],
     ['a non-string base', { baseBranch: ['main'] }],
+    ['a blank base', { baseBranch: '   ' }],
     ['an option-shaped per-repo base', { baseBranches: { 'owner/repo': '-f' } }],
     ['revision syntax as per-repo base', { baseBranches: { 'owner/repo': 'main@{1}' } }],
     ['a range as base', { baseBranch: 'main..dev' }],
@@ -2335,6 +2338,22 @@ describe('POST /projects/{id}/intents', () => {
       scope: 'feature',
       baseBranch: 'main',
       baseBranches: { 'owner/repo': 'develop' },
+    });
+    expect(res.statusCode).toBe(201);
+    const intent = JSON.parse(res.body);
+    expect(intent.baseBranch).toBe('main');
+    expect(intent.baseBranches).toEqual({ 'owner/repo': 'develop' });
+  });
+
+  it('trims the single baseBranch like the per-repo baseBranches map', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const res = await createIntent(sub, projectId, {
+      title: 'Whatever',
+      prompt: 'Build X',
+      scope: 'feature',
+      baseBranch: ' main ',
+      baseBranches: { 'owner/repo': ' develop ' },
     });
     expect(res.statusCode).toBe(201);
     const intent = JSON.parse(res.body);
@@ -4859,6 +4878,43 @@ describe('POST /recompose — in-flight reshape', () => {
     });
   });
 
+  describe('edit lock', () => {
+    const grid = { analyze: 'EXECUTE', optional: 'EXECUTE', build: 'EXECUTE' };
+    const park = async () => {
+      const sub = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(sub);
+      seedRecomposeFixtures();
+      const intent = await seedRun(sub, projectId, {
+        rows: [
+          { stageInstanceId: 'si-analyze', stageId: 'analyze', state: 'SUCCEEDED' },
+          { stageInstanceId: 'si-optional', stageId: 'optional', state: 'WAITING_FOR_HUMAN' },
+        ],
+      });
+      return { sub, projectId, intent };
+    };
+
+    it('409s a recompose while a Quorum edit is open, before touching the run', async () => {
+      const { sub, projectId, intent } = await park();
+      seedQuorumEdit(intent.id);
+      const key = keyOf(`EXEC#${intent.id}`, 'META');
+      const before = structuredClone(procStore.get(key));
+      const res = await recomposeReq(sub, projectId, intent.id, { composedGrid: grid });
+      expect(res.statusCode).toBe(409);
+      expect(JSON.parse(res.body).code).toBe('quorum_edit_active');
+      expect(procStore.get(key)).toEqual(before);
+      expect(archiveArtifactsSpy).not.toHaveBeenCalled();
+      expect(orchestratorInvokes()).toHaveLength(0);
+    });
+
+    it('recomposes past a Quorum edit that already ended (older records)', async () => {
+      const { sub, projectId, intent } = await park();
+      seedQuorumEdit(intent.id, { state: 'SUCCEEDED' });
+      expect(
+        (await recomposeReq(sub, projectId, intent.id, { composedGrid: grid })).statusCode,
+      ).toBe(202);
+    });
+  });
+
   describe('stage fences', () => {
     // analyze and build are decided by the product owner, optional by the
     // member's business role.
@@ -7257,6 +7313,117 @@ describe('POST /start — preconditions', () => {
   });
 });
 
+describe('PUT /gates/{humanTaskId}/draft', () => {
+  const saveDraft = (sub, projectId, intentId, humanTaskId, bodyObj) =>
+    handler({
+      httpMethod: 'PUT',
+      path: `/projects/${projectId}/intents/${intentId}/gates/${humanTaskId}/draft`,
+      pathParameters: { projectId, intentId, humanTaskId },
+      body: JSON.stringify(bodyObj),
+      ...claims(sub),
+    });
+  const draft = {
+    answers: [{ selectedOptions: [0], freeText: 'half typed' }],
+    agentNote: 'Use the existing event bus',
+  };
+
+  it('saves the unsubmitted answer and note on a pending question, then hides it once answered', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const intent = JSON.parse((await createIntent(sub, projectId)).body);
+    seedGate(intent.id, 'h-draft', { status: 'pending', callbackId: 'cb-h-draft' });
+    const humanKey = keyOf(`EXEC#${intent.id}`, 'HUMAN#h-draft');
+
+    const saved = await saveDraft(sub, projectId, intent.id, 'h-draft', draft);
+    expect(saved.statusCode).toBe(200);
+    expect(JSON.parse(saved.body).draftAnswer).toEqual(draft);
+    expect(procStore.get(humanKey)).toMatchObject({
+      status: 'pending',
+      draftAnswer: draft,
+      draftSavedBy: sub,
+    });
+
+    // Saving again replaces the draft; an empty note and free text are dropped.
+    const replaced = await saveDraft(sub, projectId, intent.id, 'h-draft', {
+      answers: [{ selectedOptions: [], freeText: '' }],
+      agentNote: '',
+    });
+    expect(JSON.parse(replaced.body).draftAnswer).toEqual({ answers: [{ selectedOptions: [] }] });
+
+    const answered = await answerGate(sub, projectId, intent.id, 'h-draft');
+    expect(answered.statusCode).toBe(200);
+    expect(JSON.parse(answered.body).draftAnswer).toBeNull();
+    // A late autosave cannot write over the submitted answer.
+    expect((await saveDraft(sub, projectId, intent.id, 'h-draft', draft)).statusCode).toBe(409);
+    expect(procStore.get(humanKey).status).toBe('answered');
+  });
+
+  it.each([
+    ['no answers', { agentNote: 'x' }],
+    ['the wrong number of answers', { answers: [] }],
+    ['a non-index option', { answers: [{ selectedOptions: ['0'] }] }],
+    [
+      'an oversized free text',
+      { answers: [{ selectedOptions: [], freeText: 'x'.repeat(20_001) }] },
+    ],
+    ['an oversized note', { answers: [{ selectedOptions: [] }], agentNote: 'x'.repeat(20_001) }],
+    ['a non-text answer field', { answers: [{ selectedOptions: [], freeText: 7 }] }],
+  ])('rejects a draft with %s', async (_label, body) => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const intent = JSON.parse((await createIntent(sub, projectId)).body);
+    seedGate(intent.id, 'h-invalid');
+    const result = await saveDraft(sub, projectId, intent.id, 'h-invalid', body);
+    expect(result.statusCode).toBe(400);
+    expect(JSON.parse(result.body).code).toBe('invalid_gate_draft');
+    expect(
+      procStore.get(keyOf(`EXEC#${intent.id}`, 'HUMAN#h-invalid')).draftAnswer,
+    ).toBeUndefined();
+  });
+
+  it('keeps other text fields on an answer, and bounds the whole draft', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const intent = JSON.parse((await createIntent(sub, projectId)).body);
+    seedGate(intent.id, 'h-fields');
+    const humanKey = keyOf(`EXEC#${intent.id}`, 'HUMAN#h-fields');
+    procStore.get(humanKey).questions = JSON.stringify(
+      Array.from({ length: 6 }, () => ({ text: '?', type: 'single', options: [{ label: 'Yes' }] })),
+    );
+    const entry = { selectedOptions: [0], freeText: 'why', comment: 'only if X' };
+    const kept = await saveDraft(sub, projectId, intent.id, 'h-fields', {
+      answers: Array(6).fill(entry),
+    });
+    expect(kept.statusCode).toBe(200);
+    expect(procStore.get(humanKey).draftAnswer.answers[0]).toEqual(entry);
+
+    const long = { selectedOptions: [], freeText: 'x'.repeat(20_000) };
+    const oversized = await saveDraft(sub, projectId, intent.id, 'h-fields', {
+      answers: Array(6).fill(long),
+    });
+    expect(oversized.statusCode).toBe(400);
+    expect(JSON.parse(oversized.body).code).toBe('invalid_gate_draft');
+    expect(procStore.get(humanKey).draftAnswer.answers[0]).toEqual(entry);
+  });
+
+  it('accepts drafts only on questions, from people who may edit the answer', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const intent = JSON.parse((await createIntent(sub, projectId)).body);
+    seedGate(intent.id, 'h-approval');
+    procStore.get(keyOf(`EXEC#${intent.id}`, 'HUMAN#h-approval')).kind = 'approval';
+    const approval = await saveDraft(sub, projectId, intent.id, 'h-approval', draft);
+    expect(approval.statusCode).toBe(400);
+    expect(JSON.parse(approval.body).code).toBe('gate_not_question');
+
+    seedGate(intent.id, 'h-viewer');
+    const viewer = randomUUID();
+    await seedMembership(projectId, viewer, 'viewer');
+    expect((await saveDraft(viewer, projectId, intent.id, 'h-viewer', draft)).statusCode).toBe(403);
+    expect(procStore.get(keyOf(`EXEC#${intent.id}`, 'HUMAN#h-viewer')).draftAnswer).toBeUndefined();
+  });
+});
+
 describe('POST /gates/{humanTaskId}/answer', () => {
   it('rejects an unknown status without consuming the pending gate', async () => {
     const sub = `u-${randomUUID()}`;
@@ -7273,6 +7440,86 @@ describe('POST /gates/{humanTaskId}/answer', () => {
 
     // Validation happens before the answer CAS, so the same gate remains usable.
     expect((await answerGate(sub, projectId, intent.id, 'h1')).statusCode).toBe(200);
+  });
+
+  // The orchestrator checkpoints the gate row, answer included, and a step
+  // result above 1 MiB fails the execution.
+  it('refuses an oversized answer without consuming the pending gate', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const intent = JSON.parse((await createIntent(sub, projectId)).body);
+    const humanKey = keyOf(`EXEC#${intent.id}`, 'HUMAN#h-large');
+    seedGate(intent.id, 'h-large');
+
+    const tooLarge = await answerGate(sub, projectId, intent.id, 'h-large', {
+      answer: { decision: 'approve', note: 'A'.repeat(330_000) },
+    });
+
+    expect(tooLarge.statusCode).toBe(400);
+    expect(JSON.parse(tooLarge.body)).toMatchObject({ code: 'gate_answer_too_large' });
+    expect(procStore.get(humanKey).status).toBe('pending');
+    expect(procStore.get(humanKey).answer).toBeNull();
+  });
+
+  it('measures the answer limit in UTF-8 bytes, not characters', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const intent = JSON.parse((await createIntent(sub, projectId)).body);
+    seedGate(intent.id, 'h-multibyte');
+
+    const tooLarge = await answerGate(sub, projectId, intent.id, 'h-multibyte', {
+      answer: { note: 'é'.repeat(40_000) },
+    });
+
+    expect(tooLarge.statusCode).toBe(400);
+    expect(JSON.parse(tooLarge.body)).toMatchObject({ code: 'gate_answer_too_large' });
+  });
+
+  // A control character takes 1 byte in DynamoDB and 6 in the JSON checkpoint.
+  it('measures the answer limit on the serialized JSON, escapes included', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const intent = JSON.parse((await createIntent(sub, projectId)).body);
+    seedGate(intent.id, 'h-escaped');
+
+    const tooLarge = await answerGate(sub, projectId, intent.id, 'h-escaped', {
+      answer: { note: '\u0001'.repeat(12_000) },
+    });
+
+    expect(tooLarge.statusCode).toBe(400);
+    expect(JSON.parse(tooLarge.body)).toMatchObject({ code: 'gate_answer_too_large' });
+  });
+
+  // `{"note":""}` is 11 bytes, so these notes make the answer exactly 64 KiB
+  // and one byte more.
+  it('records an answer of exactly 64 KiB', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const intent = JSON.parse((await createIntent(sub, projectId)).body);
+    const humanKey = keyOf(`EXEC#${intent.id}`, 'HUMAN#h-at-limit');
+    seedGate(intent.id, 'h-at-limit');
+    const note = 'n'.repeat(65_536 - 11);
+
+    const accepted = await answerGate(sub, projectId, intent.id, 'h-at-limit', {
+      answer: { note },
+    });
+
+    expect(accepted.statusCode).toBe(200);
+    expect(procStore.get(humanKey).answer.note).toBe(note);
+  });
+
+  it('refuses an answer one byte over 64 KiB', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const intent = JSON.parse((await createIntent(sub, projectId)).body);
+    seedGate(intent.id, 'h-over-limit');
+
+    const tooLarge = await answerGate(sub, projectId, intent.id, 'h-over-limit', {
+      answer: { note: 'n'.repeat(65_536 - 10) },
+    });
+
+    expect(tooLarge.statusCode).toBe(400);
+    expect(JSON.parse(tooLarge.body)).toMatchObject({ code: 'gate_answer_too_large' });
   });
 
   it('requires a bounded non-blank reason before recording override-and-approve', async () => {
@@ -7540,78 +7787,105 @@ describe('POST /gates/{humanTaskId}/answer', () => {
     ]);
   });
 
-  it('answers a pending gate (CAS) and resumes the durable callback when bound', async () => {
-    const sub = `u-${randomUUID()}`;
-    const projectId = await seedV2Project(sub);
-    const intent = JSON.parse((await createIntent(sub, projectId)).body);
-    const humanTaskId = `h-${randomUUID()}`;
-    const artifactId = `a-${randomUUID()}`;
-    seedGate(intent.id, humanTaskId, { status: 'pending', callbackId: 'cb-h1' });
-    await g
-      .addV('Intent')
-      .property('id', intent.id)
-      .property('project_id', projectId)
-      .property('title', 'Intent')
-      .next();
-    await g
-      .addV('Question')
-      .property('id', humanTaskId)
-      .property('intent_id', intent.id)
-      .property('stage_instance_id', 'si-req')
-      .property('questions', '[{"text":"?"}]')
-      .as('q')
-      .V()
-      .has('Intent', 'id', intent.id)
-      .addE('CONTAINS')
-      .to('q')
-      .next();
-    await g
-      .addV('Artifact')
-      .property('id', artifactId)
-      .property('intent_id', intent.id)
-      .property('artifact_type', 'requirements-analysis')
-      .property('title', 'Requirements')
-      .property('created_by_stage_instance_id', 'si-req')
-      .as('a')
-      .V()
-      .has('Intent', 'id', intent.id)
-      .addE('CONTAINS')
-      .to('a')
-      .next();
-
-    const res = await answerGate(sub, projectId, intent.id, humanTaskId);
-    expect(res.statusCode).toBe(200);
-    expect(JSON.parse(res.body).status).toBe('answered');
-    expect(
+  it.each([false, true])(
+    'answers a pending gate (CAS) and links only its stage (superseded=%s)',
+    async (superseded) => {
+      const sub = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(sub);
+      const intent = JSON.parse((await createIntent(sub, projectId)).body);
+      const humanTaskId = `h-${randomUUID()}`;
+      const artifactId = `a-${randomUUID()}`;
+      seedGate(intent.id, humanTaskId, { status: 'pending', callbackId: 'cb-h1' });
       await g
+        .addV('Intent')
+        .property('id', intent.id)
+        .property('project_id', projectId)
+        .property('title', 'Intent')
+        .next();
+      await g
+        .addV('Question')
+        .property('id', humanTaskId)
+        .property('intent_id', intent.id)
+        .property('stage_instance_id', 'si-req')
+        .property('questions', '[{"text":"?"}]')
+        .as('q')
         .V()
-        .has('Question', 'id', humanTaskId)
-        .out('INFLUENCES')
-        .has('id', artifactId)
-        .hasNext(),
-    ).toBe(true);
-    const question = await g.V().has('Question', 'id', humanTaskId).valueMap().next();
-    expect(question.value.get('answered_by_name')[0]).toBe(`${sub}@x`);
+        .has('Intent', 'id', intent.id)
+        .addE('CONTAINS')
+        .to('q')
+        .next();
+      // Insert the other lane first: resolving the shared authored id would
+      // otherwise accidentally select the right vertex and hide the regression.
+      await g
+        .addV('Artifact')
+        .property('id', artifactId)
+        .property('intent_id', intent.id)
+        .property('artifact_type', 'requirements-analysis')
+        .property('created_by_stage_instance_id', 'si-req:unit-beta')
+        .as('beta')
+        .V()
+        .has('Intent', 'id', intent.id)
+        .addE('CONTAINS')
+        .to('beta')
+        .next();
 
-    const detail = await handler({
-      httpMethod: 'GET',
-      path: `/projects/${projectId}/intents/${intent.id}`,
-      pathParameters: { projectId, intentId: intent.id },
-      ...claims(sub),
-    });
-    const event = JSON.parse(detail.body).events.find((e) => e.type === 'v2.question.answered');
-    expect(event).toMatchObject({
-      humanTaskId,
-      answeredByName: `${sub}@x`,
-      artifacts: [{ id: artifactId, title: 'Requirements' }],
-    });
-    // The gate carries a callbackId → the suspended orchestrator is resumed via
-    // SendDurableExecutionCallbackSuccess (NOT a fresh Invoke).
-    const cbCalls = lambdaMock.commandCalls(SendDurableExecutionCallbackSuccessCommand);
-    expect(cbCalls).toHaveLength(1);
-    expect(cbCalls[0].args[0].input.CallbackId).toBe('cb-h1');
-    expect(orchestratorInvokes()).toHaveLength(0);
-  });
+      // Preserve the existing provenance contract for superseded stage outputs.
+      await g
+        .addV('Artifact')
+        .property('id', artifactId)
+        .property('intent_id', intent.id)
+        .property('artifact_type', 'requirements-analysis')
+        .property('title', 'Requirements')
+        .property('created_by_stage_instance_id', 'si-req')
+        .as('a')
+        .V()
+        .has('Intent', 'id', intent.id)
+        .addE('CONTAINS')
+        .to('a')
+        .next();
+      if (superseded) {
+        await g
+          .V()
+          .has('Artifact', 'id', artifactId)
+          .has('created_by_stage_instance_id', 'si-req')
+          .property('superseded_at', new Date().toISOString())
+          .next();
+      }
+      const res = await answerGate(sub, projectId, intent.id, humanTaskId);
+      expect(res.statusCode).toBe(200);
+      expect(JSON.parse(res.body).status).toBe('answered');
+      expect(
+        await g
+          .V()
+          .has('Question', 'id', humanTaskId)
+          .out('INFLUENCES')
+          .has('id', artifactId)
+          .values('created_by_stage_instance_id')
+          .toList(),
+      ).toEqual(['si-req']);
+      const question = await g.V().has('Question', 'id', humanTaskId).valueMap().next();
+      expect(question.value.get('answered_by_name')[0]).toBe(`${sub}@x`);
+
+      const detail = await handler({
+        httpMethod: 'GET',
+        path: `/projects/${projectId}/intents/${intent.id}`,
+        pathParameters: { projectId, intentId: intent.id },
+        ...claims(sub),
+      });
+      const event = JSON.parse(detail.body).events.find((e) => e.type === 'v2.question.answered');
+      expect(event).toMatchObject({
+        humanTaskId,
+        answeredByName: `${sub}@x`,
+        artifacts: [{ id: artifactId, title: 'Requirements' }],
+      });
+      // The gate carries a callbackId → the suspended orchestrator is resumed via
+      // SendDurableExecutionCallbackSuccess (NOT a fresh Invoke).
+      const cbCalls = lambdaMock.commandCalls(SendDurableExecutionCallbackSuccessCommand);
+      expect(cbCalls).toHaveLength(1);
+      expect(cbCalls[0].args[0].input.CallbackId).toBe('cb-h1');
+      expect(orchestratorInvokes()).toHaveLength(0);
+    },
+  );
 
   it('does NOT resume when answering a sibling gate without a callbackId (D3)', async () => {
     const sub = `u-${randomUUID()}`;
@@ -8089,6 +8363,23 @@ const setStatus = (intentId, patch) => {
   const k = keyOf(`EXEC#${intentId}`, 'META');
   procStore.set(k, { ...procStore.get(k), ...patch });
 };
+// An open (or finished) Quorum edit session on an intent.
+const seedQuorumEdit = (
+  intentId,
+  { editId = 'qe-open', state = 'AWAITING_APPROVAL', ...rest } = {},
+) =>
+  procStore.set(keyOf(`EXEC#${intentId}`, `QEDIT#${editId}`), {
+    pk: `EXEC#${intentId}`,
+    sk: `QEDIT#${editId}`,
+    type: 'QuorumEdit',
+    executionId: intentId,
+    editId,
+    artifactId: 'mr',
+    state,
+    callbackId: 'cb-decision',
+    plan: { summary: 's', items: [{ artifactId: 'trends', action: 'update', rationale: 'r' }] },
+    ...rest,
+  });
 
 const seedIntentAnchor = (intentId) =>
   g.addV('Intent').property('id', intentId).property('title', 'Intent').next();
@@ -8310,6 +8601,47 @@ describe('POST /cancel', () => {
     expect(cb).toHaveLength(1);
     expect(JSON.parse(Buffer.from(cb[0].args[0].input.Result).toString())).toMatchObject({
       cancelled: true,
+    });
+  });
+
+  describe('with a Quorum edit open', () => {
+    const park = async () => {
+      const owner = `u-${randomUUID()}`;
+      const requester = `u-${randomUUID()}`;
+      const other = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(owner);
+      await seedMembership(projectId, requester, 'member');
+      await seedMembership(projectId, other, 'member');
+      const intent = JSON.parse((await createIntent(owner, projectId)).body);
+      seedGate(intent.id, 'h1', { status: 'pending', callbackId: 'cb-h1' });
+      setStatus(intent.id, { status: 'WAITING', pendingHumanTaskId: 'h1' });
+      seedQuorumEdit(intent.id, { requestedBy: requester });
+      return { owner, requester, other, projectId, intent };
+    };
+
+    it("409s another member's cancel and leaves the run and its question as they were", async () => {
+      const { other, projectId, intent } = await park();
+      const res = await cancel(other, projectId, intent.id);
+      expect(res.statusCode).toBe(409);
+      expect(JSON.parse(res.body).code).toBe('quorum_edit_active');
+      expect(procStore.get(keyOf(`EXEC#${intent.id}`, 'META')).status).toBe('WAITING');
+      expect(procStore.get(keyOf(`EXEC#${intent.id}`, 'HUMAN#h1')).status).toBe('pending');
+      expect(lambdaMock.commandCalls(SendDurableExecutionCallbackSuccessCommand)).toHaveLength(0);
+    });
+
+    it.each(['requester', 'owner'])('lets the edit %s cancel the run', async (who) => {
+      const fixture = await park();
+      const res = await cancel(fixture[who], fixture.projectId, fixture.intent.id);
+      expect(res.statusCode).toBe(200);
+      expect(JSON.parse(res.body).status).toBe('CANCELLED');
+    });
+
+    it('still cancels a CREATED run whose dispatch is stuck (no execution lock on cancel)', async () => {
+      const sub = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(sub);
+      const intent = JSON.parse((await createIntent(sub, projectId)).body);
+      setStatus(intent.id, { status: 'CREATED' });
+      expect((await cancel(sub, projectId, intent.id)).statusCode).toBe(200);
     });
   });
 
@@ -8989,6 +9321,45 @@ describe('POST /rewind', () => {
     expect(archiveArtifactsSpy).not.toHaveBeenCalled();
     expect(orchestratorInvokes()).toHaveLength(0);
     expect((await rewind(owner, projectId, id, { fromStageId: 'implement' })).statusCode).toBe(202);
+  });
+
+  describe('edit lock', () => {
+    const park = async () => {
+      const sub = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(sub);
+      seedPlan();
+      const { id } = JSON.parse((await createIntent(sub, projectId)).body);
+      setStatus(id, { status: 'WAITING' });
+      seedStageRow(id, 'design');
+      seedStageRow(id, 'implement', 'WAITING_FOR_HUMAN');
+      return { sub, projectId, id };
+    };
+
+    it.each(['PLANNING', 'AWAITING_APPROVAL', 'APPLYING'])(
+      '409s a rewind while a Quorum edit is %s, before touching the run',
+      async (state) => {
+        const { sub, projectId, id } = await park();
+        seedQuorumEdit(id, { state });
+        const res = await rewind(sub, projectId, id, { fromStageId: 'implement' });
+        expect(res.statusCode).toBe(409);
+        expect(JSON.parse(res.body).code).toBe('quorum_edit_active');
+        expect(procStore.get(keyOf(`EXEC#${id}`, 'META')).status).toBe('WAITING');
+        expect(procStore.get(keyOf(`EXEC#${id}`, `STAGE#${siOf('implement')}`)).attempt).toBe(0);
+        expect(archiveArtifactsSpy).not.toHaveBeenCalled();
+        expect(orchestratorInvokes()).toHaveLength(0);
+      },
+    );
+
+    it.each(['SUCCEEDED', 'FAILED', 'REJECTED', 'CANCELLED'])(
+      'rewinds past a Quorum edit that already ended %s (older records)',
+      async (state) => {
+        const { sub, projectId, id } = await park();
+        seedQuorumEdit(id, { state });
+        expect((await rewind(sub, projectId, id, { fromStageId: 'implement' })).statusCode).toBe(
+          202,
+        );
+      },
+    );
   });
 
   describe('stage fences on a restart', () => {
@@ -11870,13 +12241,20 @@ const seedEditFixture = async (sub) => {
   await seedArtifact(intent.id, 'bvb', { type: 'build-vs-buy', title: 'Build vs buy' });
   await linkArtifacts(intent.id, 'trends', 'mr', 'CONSUMES');
   await linkArtifacts(intent.id, 'bvb', 'trends', 'DERIVED_FROM');
-  return { projectId, intent };
+  const references = Object.fromEntries(
+    [
+      ['mr', 'market-research'],
+      ['trends', 'market-trends'],
+      ['bvb', 'build-vs-buy'],
+    ].map(([id, artifactType]) => [id, artifactLogicalKey({ intentId: intent.id, artifactType })]),
+  );
+  return { projectId, intent, references };
 };
 
 describe('GET /artifacts/{id}/impact', () => {
   it('returns the transitive downstream closure + the edit-blocking verdict', async () => {
     const sub = `u-${randomUUID()}`;
-    const { projectId, intent } = await seedEditFixture(sub);
+    const { projectId, intent, references } = await seedEditFixture(sub);
     const res = await handler({
       httpMethod: 'GET',
       path: `/projects/${projectId}/intents/${intent.id}/artifacts/mr/impact`,
@@ -11885,9 +12263,10 @@ describe('GET /artifacts/{id}/impact', () => {
     });
     expect(res.statusCode).toBe(200);
     const impact = JSON.parse(res.body);
+    expect(impact.artifactId).toBe(references.mr);
     expect(impact.downstream.map((d) => [d.id, d.depth])).toEqual([
-      ['trends', 1],
-      ['bvb', 2],
+      [references.trends, 1],
+      [references.bvb, 2],
     ]);
     expect(impact.downstream[0].via).toEqual(['CONSUMES']);
     expect(impact).toMatchObject({ executionActive: false, editBlocked: false });
@@ -12104,47 +12483,437 @@ const putContent = (sub, projectId, intentId, artifactId, content, extra = {}) =
     ...claims(sub),
   });
 
-describe('PUT /artifacts/{id}/content (simple edit)', () => {
-  it('enforces the producing stage decision on both the content API and the current Yjs room', async () => {
-    const owner = randomUUID();
-    const { projectId, intent } = await seedEditFixture(owner);
-    const contributor = await seedStageContributor(projectId, owner, 'research');
-    const pk = `EXEC#${intent.id}`;
-    procStore.set(keyOf(pk, 'STAGE#si-research'), {
-      pk,
-      sk: 'STAGE#si-research',
-      stageInstanceId: 'si-research',
-      stageId: 'research',
+// Match the WebSocket path forwarded by the Yjs service, not a raw room name.
+const receivedYjsDoc = (room) =>
+  new URL(`/yjs/${encodeURIComponent(room)}`, 'http://localhost').pathname.replace(/^\/yjs\//, '');
+
+describe('artifact addressing across unit lanes (#714)', () => {
+  const fixture = async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const intent = JSON.parse((await createIntent(sub, projectId)).body);
+    seedLegacyWorkflowSnapshot();
+    await seedIntentAnchor(intent.id);
+    for (const [index, unitSlug] of ['alpha', 'beta'].entries()) {
+      const writer = createGraphWriter({
+        g,
+        scope: {
+          projectId,
+          intentId: intent.id,
+          executionId: intent.id,
+          stageInstanceId: `si-spec:unit-${unitSlug}`,
+          sectionIndex: 1,
+          unitSlug,
+        },
+        clock: () => `2026-01-01T00:00:0${index}.000Z`,
+      });
+      await writer.createArtifact({
+        id: 'spec',
+        artifactType: 'requirements',
+        title: unitSlug,
+        content: `# ${unitSlug}`,
+      });
+    }
+    const detail = JSON.parse(
+      (
+        await handler({
+          httpMethod: 'GET',
+          pathParameters: { projectId, intentId: intent.id },
+          ...claims(sub),
+        })
+      ).body,
+    );
+    expect(detail.artifacts).toHaveLength(2);
+    expect(detail.artifacts.map((a) => a.id)).toEqual(['spec', 'spec']);
+    return { sub, projectId, intent, artifacts: detail.artifacts };
+  };
+
+  it('refuses an ambiguous authored id instead of returning the newest lane', async () => {
+    const { sub, projectId, intent } = await fixture();
+    const response = await handler({
+      httpMethod: 'GET',
+      path: `/projects/${projectId}/intents/${intent.id}/artifacts/spec/versions`,
+      pathParameters: { projectId, intentId: intent.id, artifactId: 'spec' },
+      ...claims(sub),
     });
-    const artifact = () => g.V().has('Artifact', 'id', 'mr').has('intent_id', intent.id);
-    const epoch = randomUUID();
-    await artifact()
-      .property('created_by_stage_instance_id', 'si-research')
-      .property('collaboration_epoch', epoch)
+    expect(response.statusCode).toBe(409);
+    expect(JSON.parse(response.body).code).toBe('ambiguous_artifact');
+  });
+
+  it('addresses each lane by the logical key already returned with its content', async () => {
+    const { sub, projectId, intent, artifacts } = await fixture();
+    for (const artifact of artifacts) {
+      const response = await handler({
+        httpMethod: 'GET',
+        path: `/projects/${projectId}/intents/${intent.id}/artifacts/${encodeURIComponent(artifact.contentKey)}/versions`,
+        pathParameters: { projectId, intentId: intent.id, artifactId: artifact.contentKey },
+        ...claims(sub),
+      });
+      expect(response.statusCode).toBe(200);
+      expect(JSON.parse(response.body).current.unitSlug).toBe(artifact.unitSlug);
+    }
+  });
+
+  it('edits and marks only the selected lane, then verifies only its consumer', async () => {
+    const { sub, projectId, intent, artifacts } = await fixture();
+    const alpha = artifacts.find((artifact) => artifact.unitSlug === 'alpha');
+    const consumers = new Map();
+    for (const artifact of artifacts) {
+      const scope = {
+        projectId,
+        intentId: intent.id,
+        executionId: intent.id,
+        stageInstanceId: `si-consumer:unit-${artifact.unitSlug}`,
+        sectionIndex: 1,
+        unitSlug: artifact.unitSlug,
+      };
+      await createGraphWriter({ g, scope }).createArtifact({
+        id: 'consumer',
+        artifactType: 'market-trends',
+        title: `${artifact.unitSlug} consumer`,
+        content: '# Consumer',
+        links: [{ edge: 'CONSUMES', toId: artifact.contentKey }],
+      });
+      consumers.set(
+        artifact.unitSlug,
+        artifactLogicalKey({ ...scope, artifactType: 'market-trends' }),
+      );
+    }
+    const impact = await handler({
+      httpMethod: 'GET',
+      path: `/projects/${projectId}/intents/${intent.id}/artifacts/${encodeURIComponent(alpha.contentKey)}/impact`,
+      pathParameters: { projectId, intentId: intent.id, artifactId: alpha.contentKey },
+      ...claims(sub),
+    });
+    expect(impact.statusCode).toBe(200);
+    expect(JSON.parse(impact.body).downstream.map((row) => row.id)).toEqual([
+      consumers.get('alpha'),
+    ]);
+
+    const edited = await putContent(sub, projectId, intent.id, alpha.contentKey, '# Alpha edited', {
+      collaborationEpoch: alpha.collaborationEpoch,
+    });
+    expect(edited.statusCode).toBe(200);
+    expect(JSON.parse(edited.body).staleMarked).toEqual([consumers.get('alpha')]);
+    const read = (id, unit) =>
+      g.V().has('Artifact', 'id', id).has('intent_id', intent.id).has('unit_slug', unit);
+    expect((await read('spec', 'alpha').values('content').next()).value).toBe('# Alpha edited');
+    expect((await read('spec', 'beta').values('content').next()).value).toBe('# beta');
+    expect(await read('consumer', 'alpha').has('stale_since').hasNext()).toBe(true);
+    expect(await read('consumer', 'beta').has('stale_since').hasNext()).toBe(false);
+
+    const verified = await handler({
+      httpMethod: 'POST',
+      path: `/projects/${projectId}/intents/${intent.id}/artifacts/${encodeURIComponent(consumers.get('alpha'))}/verify`,
+      pathParameters: { projectId, intentId: intent.id, artifactId: consumers.get('alpha') },
+      body: '{}',
+      ...claims(sub),
+    });
+    expect(verified.statusCode).toBe(200);
+    expect(await read('consumer', 'alpha').has('verified_by', sub).hasNext()).toBe(true);
+    expect(await read('consumer', 'alpha').has('stale_since').hasNext()).toBe(false);
+    expect(await read('consumer', 'beta').has('verified_by').hasNext()).toBe(false);
+  });
+
+  it('keeps same-id archived versions in their own lane', async () => {
+    const { sub, projectId, intent, artifacts } = await fixture();
+    await archiveArtifactsForStages({
+      g,
+      intentId: intent.id,
+      stageInstanceIds: artifacts.map((artifact) => artifact.createdByStageInstanceId),
+      restartId: 'restart-lanes',
+      reason: 'Redo',
+      actor: sub,
+    });
+    for (const artifact of artifacts) {
+      const response = await handler({
+        httpMethod: 'GET',
+        path: `/projects/${projectId}/intents/${intent.id}/artifacts/${encodeURIComponent(artifact.contentKey)}/versions/spec%3Av1`,
+        pathParameters: {
+          projectId,
+          intentId: intent.id,
+          artifactId: artifact.contentKey,
+          versionId: 'spec:v1',
+        },
+        ...claims(sub),
+      });
+      expect(response.statusCode).toBe(200);
+      expect(JSON.parse(response.body)).toMatchObject({
+        unitSlug: artifact.unitSlug,
+        content: `# ${artifact.unitSlug}`,
+      });
+    }
+  });
+
+  it('authorizes each logical Yjs room only with its own lane epoch and intent membership', async () => {
+    const { sub, intent, artifacts } = await fixture();
+    const [alpha, beta] = ['alpha', 'beta'].map((unit) =>
+      artifacts.find((artifact) => artifact.unitSlug === unit),
+    );
+    const roomAccess = (userId, artifact, epoch) =>
+      handler({
+        action: 'realtime-permissions',
+        sub: userId,
+        scope: `intent:${intent.id}`,
+        docName: receivedYjsDoc(
+          `intent-artifact-${intent.id}-${artifact.contentKey}-epoch-${epoch}`,
+        ),
+      });
+    for (const [artifact, other] of [
+      [alpha, beta],
+      [beta, alpha],
+    ]) {
+      expect(await roomAccess(sub, artifact, artifact.collaborationEpoch)).toMatchObject({
+        read: true,
+        write: true,
+      });
+      expect(await roomAccess(sub, artifact, other.collaborationEpoch)).toMatchObject({
+        read: false,
+        write: false,
+      });
+      expect(await roomAccess(randomUUID(), artifact, artifact.collaborationEpoch)).toMatchObject({
+        read: false,
+        write: false,
+      });
+      expect(artifact.collaborationKey).toBe(artifact.contentKey);
+      expect(
+        await roomAccess(
+          sub,
+          { ...artifact, contentKey: artifact.id },
+          artifact.collaborationEpoch,
+        ),
+      ).toMatchObject({ read: false, write: false });
+    }
+  });
+
+  it('stores the selected logical address for Quorum and preserves authorization', async () => {
+    const { sub, projectId, intent, artifacts } = await fixture();
+    const alpha = artifacts.find((artifact) => artifact.unitSlug === 'alpha');
+    const event = {
+      httpMethod: 'POST',
+      path: `/projects/${projectId}/intents/${intent.id}/artifacts/${encodeURIComponent(alpha.contentKey)}/quorum-edit`,
+      pathParameters: { projectId, intentId: intent.id, artifactId: alpha.contentKey },
+      body: JSON.stringify({ changeDescription: 'Clarify alpha' }),
+    };
+    expect((await handler({ ...event, ...claims(`outsider-${randomUUID()}`) })).statusCode).toBe(
+      403,
+    );
+    const otherProject = await seedV2Project(sub);
+    expect(
+      (
+        await handler({
+          ...event,
+          pathParameters: { ...event.pathParameters, projectId: otherProject },
+          ...claims(sub),
+        })
+      ).statusCode,
+    ).toBe(404);
+    const response = await handler({ ...event, ...claims(sub) });
+    expect(response.statusCode).toBe(202);
+    const rows = [...procStore.values()].filter((row) => row.sk?.startsWith('QEDIT#'));
+    expect(rows).toHaveLength(1);
+    expect(rows[0].artifactId).toBe(alpha.contentKey);
+  });
+
+  it('uses logical rooms when another output retains the authored id as an alias', async () => {
+    const { sub, projectId, intent } = await fixture();
+    await g
+      .V()
+      .has('Artifact', 'id', 'spec')
+      .has('intent_id', intent.id)
+      .has('unit_slug', 'beta')
+      .property('id', 'beta-spec')
+      .property('artifact_aliases', JSON.stringify(['spec']))
       .next();
-    const roomAccess = (sub, roomEpoch) =>
+    const detail = JSON.parse(
+      (
+        await handler({
+          httpMethod: 'GET',
+          pathParameters: { projectId, intentId: intent.id },
+          ...claims(sub),
+        })
+      ).body,
+    );
+    const alpha = detail.artifacts.find((a) => a.unitSlug === 'alpha');
+    const beta = detail.artifacts.find((a) => a.unitSlug === 'beta');
+    expect(alpha.collaborationKey).toBe(alpha.contentKey);
+    expect(beta.collaborationKey).toBe('beta-spec');
+    for (const artifact of [alpha, beta]) {
+      expect(
+        await handler({
+          action: 'realtime-permissions',
+          sub,
+          scope: `intent:${intent.id}`,
+          docName: receivedYjsDoc(
+            `intent-artifact-${intent.id}-${artifact.collaborationKey}-epoch-${artifact.collaborationEpoch}`,
+          ),
+        }),
+      ).toMatchObject({ read: true, write: true });
+    }
+  });
+
+  it.each([
+    ['GET', 'impact', {}],
+    ['POST', 'verify', {}],
+    ['POST', 'quorum-edit', { changeDescription: 'Clarify' }],
+    ['PUT', 'content', { content: '# changed', collaborationEpoch: null, ifEditRevision: null }],
+  ])(
+    'refuses ambiguous %s %s requests before mutating either lane',
+    async (httpMethod, route, body) => {
+      const { sub, projectId, intent } = await fixture();
+      const response = await handler({
+        httpMethod,
+        path: `/projects/${projectId}/intents/${intent.id}/artifacts/spec/${route}`,
+        pathParameters: { projectId, intentId: intent.id, artifactId: 'spec' },
+        body: JSON.stringify(body),
+        ...claims(sub),
+      });
+      expect(response.statusCode).toBe(409);
+      expect(JSON.parse(response.body).code).toBe('ambiguous_artifact');
+      expect(
+        await g
+          .V()
+          .has('Artifact', 'id', 'spec')
+          .has('intent_id', intent.id)
+          .has('edited_by')
+          .hasNext(),
+      ).toBe(false);
+      expect(
+        await g
+          .V()
+          .has('Artifact', 'id', 'spec')
+          .has('intent_id', intent.id)
+          .has('verified_by')
+          .hasNext(),
+      ).toBe(false);
+    },
+  );
+});
+
+describe('PUT /artifacts/{id}/content (simple edit)', () => {
+  it.each(['authored', 'logical'])(
+    'enforces the producing stage decision on both the content API and the current Yjs room (%s address)',
+    async (address) => {
+      const owner = randomUUID();
+      const { projectId, intent } = await seedEditFixture(owner);
+      const contributor = await seedStageContributor(projectId, owner, 'research');
+      const pk = `EXEC#${intent.id}`;
+      procStore.set(keyOf(pk, 'STAGE#si-research'), {
+        pk,
+        sk: 'STAGE#si-research',
+        stageInstanceId: 'si-research',
+        stageId: 'research',
+      });
+      const artifact = () => g.V().has('Artifact', 'id', 'mr').has('intent_id', intent.id);
+      const epoch = randomUUID();
+      await artifact()
+        .property('created_by_stage_instance_id', 'si-research')
+        .property('collaboration_epoch', epoch)
+        .next();
+      const reference =
+        address === 'logical'
+          ? artifactLogicalKey({
+              intentId: intent.id,
+              stageInstanceId: 'si-research',
+              artifactType: 'market-research',
+            })
+          : 'mr';
+      const roomAccess = (sub, roomEpoch) =>
+        handler({
+          action: 'realtime-permissions',
+          sub,
+          scope: `intent:${intent.id}`,
+          docName: receivedYjsDoc(`intent-artifact-${intent.id}-mr-epoch-${roomEpoch}`),
+        });
+      expect(await roomAccess(contributor, epoch)).toMatchObject({ read: true, write: false });
+      expect(await roomAccess(owner, epoch)).toMatchObject({ read: true, write: true });
+      expect(await roomAccess(owner, randomUUID())).toMatchObject({ read: false, write: false });
+      expectStageDenied(
+        await putContent(contributor, projectId, intent.id, reference, 'Updated', {
+          collaborationEpoch: epoch,
+        }),
+      );
+      expect(await artifact().values('content').toList()).toEqual(['# x']);
+      expect(
+        (
+          await putContent(owner, projectId, intent.id, reference, 'Updated', {
+            collaborationEpoch: epoch,
+          })
+        ).statusCode,
+      ).toBe(200);
+    },
+  );
+
+  it('keeps one authored-id collaboration room for an unambiguous output', async () => {
+    const sub = randomUUID();
+    const { projectId, intent } = await seedEditFixture(sub);
+    const detail = JSON.parse(
+      (
+        await handler({
+          httpMethod: 'GET',
+          pathParameters: { projectId, intentId: intent.id },
+          ...claims(sub),
+        })
+      ).body,
+    );
+    const artifact = detail.artifacts.find((a) => a.id === 'mr');
+    const roomAccess = (reference) =>
       handler({
         action: 'realtime-permissions',
         sub,
         scope: `intent:${intent.id}`,
-        docName: `intent-artifact-${intent.id}-mr-epoch-${roomEpoch}`,
+        docName: receivedYjsDoc(
+          `intent-artifact-${intent.id}-${reference}-epoch-${artifact.collaborationEpoch ?? 'legacy'}`,
+        ),
       });
-    expect(await roomAccess(contributor, epoch)).toMatchObject({ read: true, write: false });
-    expect(await roomAccess(owner, epoch)).toMatchObject({ read: true, write: true });
-    expect(await roomAccess(owner, randomUUID())).toMatchObject({ read: false, write: false });
-    expectStageDenied(
-      await putContent(contributor, projectId, intent.id, 'mr', 'Updated', {
-        collaborationEpoch: epoch,
-      }),
-    );
-    expect(await artifact().values('content').toList()).toEqual(['# x']);
+    expect(await roomAccess('mr')).toMatchObject({ read: true, write: true });
+    expect(await roomAccess(artifact.contentKey)).toMatchObject({ read: false, write: false });
+    expect(artifact.collaborationKey).toBe('mr');
+  });
+
+  it('decodes canonical room targets and rejects malformed or alternate spellings', async () => {
+    const sub = randomUUID();
+    const projectId = await seedV2Project(sub);
+    const intent = JSON.parse((await createIntent(sub, projectId)).body);
+    seedLegacyWorkflowSnapshot();
+    await seedIntentAnchor(intent.id);
+    const epoch = randomUUID();
+    const access = (docName) =>
+      handler({
+        action: 'realtime-permissions',
+        sub,
+        scope: `intent:${intent.id}`,
+        docName,
+      });
+    for (const id of ['FR:001 spec', 'requisitos-função', '100% done']) {
+      await seedArtifact(intent.id, id, { type: `t-${randomUUID()}`, title: id });
+      await g
+        .V()
+        .has('Artifact', 'id', id)
+        .has('intent_id', intent.id)
+        .property('collaboration_epoch', epoch)
+        .next();
+      expect(
+        await access(receivedYjsDoc(`intent-artifact-${intent.id}-${id}-epoch-${epoch}`)),
+      ).toMatchObject({ read: true, write: true });
+    }
+    for (const id of ['FR%E0%A4%A', 'FR%3a001%20spec', 'FR:001 spec', '%46R%3A001%20spec']) {
+      expect(await access(`intent-artifact-${intent.id}-${id}-epoch-${epoch}`)).toMatchObject({
+        read: false,
+        write: false,
+      });
+    }
     expect(
-      (
-        await putContent(owner, projectId, intent.id, 'mr', 'Updated', {
-          collaborationEpoch: epoch,
-        })
-      ).statusCode,
-    ).toBe(200);
+      await access(
+        receivedYjsDoc(`intent-artifact-${intent.id}-FR:001 spec-epoch-${randomUUID()}`),
+      ),
+    ).toMatchObject({ read: false, write: false });
+    seedGate(intent.id, 'requirements');
+    expect(await access(`intent-sq-${intent.id}-requirements`)).toMatchObject({ read: true });
+    expect(await access(`intent-sq-${intent.id}-require%6Dents`)).toMatchObject({
+      read: false,
+      write: false,
+    });
   });
 
   it('rejects a delayed older projection and accepts a retry with the current revision', async () => {
@@ -12194,11 +12963,12 @@ describe('PUT /artifacts/{id}/content (simple edit)', () => {
   });
   it('writes content + human provenance, marks the closure stale, records the event', async () => {
     const sub = `u-${randomUUID()}`;
-    const { projectId, intent } = await seedEditFixture(sub);
+    const { projectId, intent, references } = await seedEditFixture(sub);
     const res = await putContent(sub, projectId, intent.id, 'mr', '# Market research\nEU focus.');
     expect(res.statusCode).toBe(200);
     const body = JSON.parse(res.body);
-    expect(body.staleMarked.toSorted()).toEqual(['bvb', 'trends']);
+    expect(body.artifactId).toBe(references.mr);
+    expect(body.staleMarked.toSorted()).toEqual([references.bvb, references.trends].toSorted());
 
     // The vertex carries the new content + the server-stamped provenance.
     const detail = JSON.parse(
@@ -12230,7 +13000,7 @@ describe('PUT /artifacts/{id}/content (simple edit)', () => {
     expect(mr.staleSince).toBeNull(); // the edited doc itself is never stale
     const trends = detail.artifacts.find((a) => a.id === 'trends');
     expect(trends.staleSince).toBeTruthy();
-    expect(trends.staleReason).toContain('edit:mr');
+    expect(trends.staleReason).toContain(`edit:${references.mr}`);
     // Audit event landed in the feed.
     expect(detail.events.some((e) => e.type === 'v2.artifact.edited')).toBe(true);
   });
@@ -12299,7 +13069,7 @@ describe('PUT /artifacts/{id}/content (simple edit)', () => {
 
   it('a parked run (WAITING) is editable and the edit is announced via a steering row', async () => {
     const sub = `u-${randomUUID()}`;
-    const { projectId, intent } = await seedEditFixture(sub);
+    const { projectId, intent, references } = await seedEditFixture(sub);
     setStatus(intent.id, { status: 'WAITING' });
     const res = await putContent(sub, projectId, intent.id, 'mr', '# EU focus');
     expect(res.statusCode).toBe(200);
@@ -12308,6 +13078,7 @@ describe('PUT /artifacts/{id}/content (simple edit)', () => {
     // next deterministic injection point (gate resume / fresh stage start).
     expect(body.steering).toMatchObject({ kind: 'artifact-edit', status: 'pending' });
     expect(body.steering.message).toContain('Market research');
+    expect(body.steering.message).toContain(references.mr);
     const steerRows = [...procStore.values()].filter(
       (r) => r.pk === `EXEC#${intent.id}` && r.sk.startsWith('STEER#'),
     );
@@ -12378,12 +13149,12 @@ const startQuorumEdit = (sub, projectId, intentId, artifactId, changeDescription
 describe('POST /artifacts/{id}/quorum-edit', () => {
   it('creates the QEDIT session and hands off to the orchestrator', async () => {
     const sub = `u-${randomUUID()}`;
-    const { projectId, intent } = await seedEditFixture(sub);
+    const { projectId, intent, references } = await seedEditFixture(sub);
     const res = await startQuorumEdit(sub, projectId, intent.id, 'mr', 'Target the EU market');
     expect(res.statusCode).toBe(202);
     const body = JSON.parse(res.body);
     expect(body).toMatchObject({
-      artifactId: 'mr',
+      artifactId: references.mr,
       state: 'PLANNING',
       changeDescription: 'Target the EU market',
     });
@@ -12407,6 +13178,7 @@ describe('POST /artifacts/{id}/quorum-edit', () => {
     );
     expect(detail.quorumEdits).toHaveLength(1);
     expect(detail.quorumEdits[0].state).toBe('PLANNING');
+    expect(detail.quorumEdits[0].artifactId).toBe(references.mr);
   });
 
   it('409s a second edit while one is live, and blocks simple edits + start too', async () => {
@@ -12581,6 +13353,43 @@ describe('POST /quorum-edits/{editId}/decision', () => {
     expect(JSON.parse(res.body).state).toBe('REJECTED');
     // Rejection still wakes the parked orchestrator (it closes the loop).
     expect(lambdaMock.commandCalls(SendDurableExecutionCallbackSuccessCommand)).toHaveLength(1);
+  });
+
+  it.each(['CREATED', 'RUNNING'])(
+    'refuses to approve while the run is %s, and keeps the edit awaiting approval',
+    async (status) => {
+      const sub = `u-${randomUUID()}`;
+      const { projectId, intent } = await seedEditFixture(sub);
+      seedAwaiting(intent.id, 'qe-1');
+      setStatus(intent.id, { status });
+      const res = await decide(sub, projectId, intent.id, 'qe-1', { decision: 'approve' });
+      expect(res.statusCode).toBe(409);
+      expect(JSON.parse(res.body).code).toBe('execution_active');
+      expect(procStore.get(keyOf(`EXEC#${intent.id}`, 'QEDIT#qe-1')).state).toBe(
+        'AWAITING_APPROVAL',
+      );
+      expect(lambdaMock.commandCalls(SendDurableExecutionCallbackSuccessCommand)).toHaveLength(0);
+    },
+  );
+
+  it('still rejects while the run executes, so an edit left open by an older relaunch can be closed', async () => {
+    const sub = `u-${randomUUID()}`;
+    const { projectId, intent } = await seedEditFixture(sub);
+    seedAwaiting(intent.id, 'qe-1');
+    setStatus(intent.id, { status: 'RUNNING' });
+    const res = await decide(sub, projectId, intent.id, 'qe-1', { decision: 'reject' });
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body).state).toBe('REJECTED');
+  });
+
+  it('approves once the run is parked again', async () => {
+    const sub = `u-${randomUUID()}`;
+    const { projectId, intent } = await seedEditFixture(sub);
+    seedAwaiting(intent.id, 'qe-1');
+    setStatus(intent.id, { status: 'WAITING' });
+    const res = await decide(sub, projectId, intent.id, 'qe-1', { decision: 'approve' });
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body).state).toBe('APPLYING');
   });
 
   it('409s when the session is not awaiting approval', async () => {
@@ -17440,6 +18249,82 @@ describe('native engine', () => {
   describe('with the flag enabled', () => {
     beforeEach(() => setNativeFlag('enabled'));
 
+    // A native intent has no workflow, so no stage of it carries roles. No
+    // native intent leaves the draft before the orchestrator loop exists, so
+    // the test puts the row where the loop will: waiting at a question that
+    // names no stage.
+    it('lets every Owner and Member answer and cancel while stage roles are enforced, and nobody else', async () => {
+      const owner = `u-${randomUUID()}`;
+      const member = `u-${randomUUID()}`;
+      const viewer = `u-${randomUUID()}`;
+      const stranger = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(owner);
+      await seedMembership(projectId, member, 'member');
+      await seedMembership(projectId, viewer, 'viewer');
+      const { id } = JSON.parse((await createNative(owner, projectId)).body);
+      procStore.set(keyOf('SETTINGS#STAGE_ROLES', 'CURRENT'), { enabled: true });
+      const gateKey = keyOf(`EXEC#${id}`, 'HUMAN#native-question');
+      const park = () => {
+        setStatus(id, { status: 'WAITING', pendingHumanTaskId: 'native-question' });
+        seedGate(id, 'native-question', { stageInstanceId: null });
+      };
+      park();
+      const room = {
+        action: 'realtime-permissions',
+        scope: `intent:${id}`,
+        docName: `intent-sq-${id}-native-question`,
+      };
+      const reply = { answer: { answers: [{ selectedOptions: [], freeText: 'the small plan' }] } };
+
+      // The draft of an answer, which members write together.
+      expect(await handler({ ...room, sub: owner })).toMatchObject({ read: true, write: true });
+      expect(await handler({ ...room, sub: member })).toMatchObject({ read: true, write: true });
+      expect(await handler({ ...room, sub: viewer })).toMatchObject({ read: true, write: false });
+      expect(await handler({ ...room, sub: stranger })).toMatchObject({
+        read: false,
+        write: false,
+      });
+
+      // The same draft as the page saves it while a member writes.
+      const saveDraft = (sub) =>
+        request(sub, projectId, id, 'PUT', '/gates/native-question/draft', {
+          pathParameters: { projectId, intentId: id, humanTaskId: 'native-question' },
+          body: JSON.stringify({ answers: [{ selectedOptions: [], freeText: 'the small' }] }),
+        });
+      for (const sub of [viewer, stranger]) {
+        expect((await saveDraft(sub)).statusCode).toBe(403);
+      }
+      expect(procStore.get(gateKey).draftAnswer).toBeUndefined();
+      for (const sub of [owner, member]) {
+        expect((await saveDraft(sub)).statusCode).toBe(200);
+        expect(procStore.get(gateKey)).toMatchObject({ status: 'pending', draftSavedBy: sub });
+      }
+
+      for (const sub of [viewer, stranger]) {
+        expect((await answerGate(sub, projectId, id, 'native-question', reply)).statusCode).toBe(
+          403,
+        );
+        expect((await request(sub, projectId, id, 'POST', '/cancel')).statusCode).toBe(403);
+      }
+      expect(procStore.get(gateKey)).toMatchObject({ status: 'pending', answer: null });
+      expect(metaOf(id).status).toBe('WAITING');
+
+      const answered = await answerGate(member, projectId, id, 'native-question', reply);
+      expect(answered.statusCode).toBe(200);
+      expect(procStore.get(gateKey)).toMatchObject({ status: 'answered', answeredBy: member });
+
+      park();
+      expect((await answerGate(owner, projectId, id, 'native-question', reply)).statusCode).toBe(
+        200,
+      );
+      expect(procStore.get(gateKey)).toMatchObject({ status: 'answered', answeredBy: owner });
+
+      park();
+      const cancelled = await request(member, projectId, id, 'POST', '/cancel');
+      expect(cancelled.statusCode).toBe(200);
+      expect(metaOf(id).status).toBe('CANCELLED');
+    });
+
     it('stores a native draft and reports the engine on every intent response', async () => {
       const sub = `u-${randomUUID()}`;
       const projectId = await seedV2Project(sub);
@@ -17826,6 +18711,8 @@ describe('native engine', () => {
         ['a unit-lane separator', { branch: 'feature--s1-unit-auth' }],
         ['a full ref spelling', { branch: 'refs/heads/main' }],
         ['an option-shaped base', { baseBranch: '-f' }],
+        ['a blank base', { baseBranch: '   ' }],
+        ['a non-string base', { baseBranch: ['main'] }],
         ['an option-shaped per-repo base', { baseBranches: { 'owner/repo': '--detach' } }],
       ])('refuses %s before writing the intent', async (_label, override) => {
         const sub = `u-${randomUUID()}`;
@@ -17852,6 +18739,21 @@ describe('native engine', () => {
         const intent = JSON.parse(res.body);
         expect(intent.baseBranch).toBe('feature/#42-login');
         expect(intent.baseBranches).toEqual({ 'owner/repo': 'release+1.2' });
+      });
+
+      it('trims the single baseBranch and the per-repo map alike', async () => {
+        const sub = `u-${randomUUID()}`;
+        const projectId = await seedV2Project(sub);
+
+        const res = await createNative(sub, projectId, {
+          baseBranch: ' main ',
+          baseBranches: { 'owner/repo': ' develop ' },
+        });
+
+        expect(res.statusCode).toBe(201);
+        const intent = JSON.parse(res.body);
+        expect(intent.baseBranch).toBe('main');
+        expect(intent.baseBranches).toEqual({ 'owner/repo': 'develop' });
       });
 
       it('refuses a space without a repository', async () => {

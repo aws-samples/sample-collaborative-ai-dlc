@@ -16,6 +16,7 @@ const {
   resultFromScript,
   scopeToChangedFiles,
   expandToAffectedProjects,
+  selectSensorFiles,
   tailDiagnostic,
   summarizeFileResults,
   redactCredentialText,
@@ -228,6 +229,111 @@ describe('changed-file sensor scoping', () => {
       'packages/web/src/moved-provider.ts',
       'packages/web/src/web-consumer.ts',
     ]);
+  });
+
+  describe('TypeScript project selection without a root tsconfig', () => {
+    const tsGlob = globToRegExp('**/*.{ts,tsx}');
+    const matches = (file) => tsGlob.test(file);
+    const allFiles = [
+      'frontend/tsconfig.json',
+      'frontend/src/App.tsx',
+      'frontend/src/api.ts',
+      'frontend/src/legacy.js',
+      'lambda/projects/index.js',
+      'lambda/agentcore/test/fixtures/aidlc-sensor-linter.ts',
+    ];
+    const globbed = allFiles.filter(matches);
+    const expand = (changed) =>
+      expandToAffectedProjects({
+        globbed,
+        changed,
+        allFiles,
+        configFile: 'tsconfig.json',
+        matches,
+      });
+
+    it('does not select a .ts outside every project when only a backend .js changes', () => {
+      expect(expand(['lambda/projects/index.js'])).toEqual([]);
+    });
+
+    it('does not mark a project from an existing file that does not match the glob', () => {
+      expect(expand(['frontend/src/legacy.js'])).toEqual([]);
+    });
+
+    it('widens a changed .ts/.tsx to the whole project and nothing outside it', () => {
+      expect(expand(['frontend/src/api.ts'])).toEqual([
+        'frontend/src/App.tsx',
+        'frontend/src/api.ts',
+      ]);
+      expect(expand(['frontend/src/App.tsx', 'lambda/projects/index.js'])).toEqual([
+        'frontend/src/App.tsx',
+        'frontend/src/api.ts',
+      ]);
+    });
+
+    it('ignores a changed .ts that belongs to no project', () => {
+      expect(expand(['lambda/agentcore/test/fixtures/aidlc-sensor-linter.ts'])).toEqual([]);
+    });
+
+    it('widens a removed .ts/.tsx to the project that owned it', () => {
+      expect(expand(['frontend/src/removed.ts'])).toEqual([
+        'frontend/src/App.tsx',
+        'frontend/src/api.ts',
+      ]);
+      expect(expand(['frontend/src/Removed.tsx'])).toEqual([
+        'frontend/src/App.tsx',
+        'frontend/src/api.ts',
+      ]);
+    });
+
+    it('ignores a removed path that does not match the glob', () => {
+      expect(expand(['frontend/src/removed.js'])).toEqual([]);
+    });
+
+    it('keeps widening every match when the changed-file list is unknown', () => {
+      expect(
+        selectSensorFiles({
+          globbed,
+          provenance: unknownChangedFileProvenance('git_status_failed'),
+          scope: 'project',
+          allFiles,
+          configFile: 'tsconfig.json',
+          matches,
+          enumeration: { complete: true },
+        }),
+      ).toMatchObject({ applicability: 'UNKNOWN', files: globbed });
+    });
+  });
+
+  describe('TypeScript project selection with a real root tsconfig', () => {
+    const tsGlob = globToRegExp('**/*.{ts,tsx}');
+    const matches = (file) => tsGlob.test(file);
+    const allFiles = [
+      'tsconfig.json',
+      'src/index.ts',
+      'scripts/build.js',
+      'frontend/tsconfig.json',
+      'frontend/src/App.tsx',
+    ];
+    const globbed = allFiles.filter(matches);
+    const expand = (changed) =>
+      expandToAffectedProjects({
+        globbed,
+        changed,
+        allFiles,
+        configFile: 'tsconfig.json',
+        matches,
+      });
+
+    it('treats the root as a project for its own .ts files', () => {
+      expect(expand(['src/index.ts'])).toEqual(['src/index.ts']);
+      expect(expand(['src/removed.ts'])).toEqual(['src/index.ts']);
+      expect(expand(['tsconfig.json'])).toEqual(['src/index.ts']);
+    });
+
+    it('does not mark the root project from a non-matching .js', () => {
+      expect(expand(['scripts/build.js'])).toEqual([]);
+    });
   });
 });
 

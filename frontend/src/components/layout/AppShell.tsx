@@ -214,12 +214,15 @@ export function AppShell() {
     const provider = searchParams.get('gitProvider');
     const creation = new URLSearchParams();
     if (isGitProvider(provider)) creation.set('gitProvider', provider);
-    const instance = searchParams.get('gitlabInstance');
-    if (provider === 'gitlab' && instance) creation.set('gitlabInstance', instance);
+    const instanceKey = provider === 'github' ? 'githubInstance' : 'gitlabInstance';
+    const instance = searchParams.get(instanceKey);
+    if ((provider === 'gitlab' || provider === 'github') && instance)
+      creation.set(instanceKey, instance);
     const rest = new URLSearchParams(searchParams);
     rest.delete('reopenCreateSpace');
     rest.delete('gitProvider');
     rest.delete('gitlabInstance');
+    rest.delete('githubInstance');
     const returnTo =
       location.pathname === '/spaces/new'
         ? '/dashboard'

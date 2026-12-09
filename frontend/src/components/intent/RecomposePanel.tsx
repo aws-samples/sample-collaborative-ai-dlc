@@ -69,11 +69,14 @@ export function RecomposePanel({
 
   const hasPinnedRelease = !!intent.methodologyRelease;
   useEffect(() => {
-    if (!open || compiled) return;
+    // Reshape is not offered without a workflow (reshapeDisabledReason), which
+    // a native intent does not have; nothing is requested for one.
+    const workflowId = intent.workflowId;
+    if (!open || compiled || !workflowId) return;
     let cancelled = false;
     workflowsService
       .compiled(
-        intent.workflowId,
+        workflowId,
         workflowVersion,
         intent.methodologyRelease?.releaseId,
         intent.methodologyRelease?.importerRevision,
@@ -88,7 +91,7 @@ export function RecomposePanel({
       .catch((e) => setError(e instanceof Error ? e.message : 'Failed to load the workflow'));
     if (!hasPinnedRelease) {
       workflowsService
-        .get(intent.workflowId, workflowVersion)
+        .get(workflowId, workflowVersion)
         .then((wf) => {
           if (!cancelled) setPhases(wf.phases ?? []);
         })

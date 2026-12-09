@@ -83,10 +83,19 @@ if [ -n "$staged_js" ]; then
   fi
 fi
 
-run_tests npx vitest run --changed --passWithNoTests
+# Vitest's import-based selection does not follow shared setup files into every
+# project. Changes to the runner or shared test infrastructure need the full run.
+staged_test_setup=$(git diff --cached --name-only --diff-filter=ACMRD | grep -E '^(vitest\.config\.js$|test/)' || true)
+if [ -n "$staged_test_setup" ]; then
+  echo "Running all backend tests: shared test setup changed (two workers by default)."
+  run_tests npx vitest run --reporter=dot
+else
+  echo "Running affected backend tests (two workers by default; VITEST_MAX_WORKERS overrides)."
+  run_tests npx vitest run --changed --passWithNoTests --reporter=dot
+fi
 
-# scripts/test reads or runs the scripts it covers; `--changed` does not run it.
-staged_scripts=$(git diff --cached --name-only --diff-filter=ACMR | grep -E '^scripts/' || true)
+# scripts/test reads or runs scripts and this hook; `--changed` does not run it.
+staged_scripts=$(git diff --cached --name-only --diff-filter=ACMRD | grep -E '^(\.husky/pre-commit$|scripts/|test/git-environment(-setup)?\.js$)' || true)
 if [ -n "$staged_scripts" ]; then
   run_tests npm run test:release
 fi

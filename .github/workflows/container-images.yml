@@ -42,19 +42,30 @@ env:
 jobs:
   scan:
     name: scan (${{ matrix.image }})
-    runs-on: ${{ matrix.runner }}
+    # The CodeBuild runner; a fork or a bot gets a GitHub-hosted runner
+    # (docs/development/ci-runners.md).
+    runs-on: ${{ github.repository == 'aws-samples/sample-collaborative-ai-dlc' && !endsWith(github.actor, '[bot]') && (!github.event.pull_request || (github.event.pull_request.head.repo.id == github.event.repository.id && github.event.pull_request.user.type != 'Bot')) && format('codebuild-collaborative-github-{0}-{1}{2}', github.run_id, github.run_attempt, matrix.codebuild-override) || matrix.github-hosted }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         include:
-          # AgentCore Runtime runs ARM64; the build context is lambda/ (see the Dockerfile).
+          # AgentCore Runtime runs ARM64 and the CodeBuild project is x86, so
+          # this image is built on an ARM image; the build context is lambda/
+          # (see the Dockerfile). The override is part of the one label, so the
+          # runner started for this job cannot take another job of the run.
           - image: agentcore
-            runner: ubuntu-24.04-arm
+            codebuild-override: -arm-3.0-large
+            github-hosted: ubuntu-24.04-arm
+            platform: linux/arm64
             context: lambda
             dockerfile: lambda/agentcore/Dockerfile
+          # The Yjs server is deployed as linux/amd64, the architecture of the
+          # CodeBuild project.
           - image: yjs-server
-            runner: ubuntu-24.04
+            codebuild-override: ''
+            github-hosted: ubuntu-24.04
+            platform: linux/amd64
             context: lambda
             dockerfile: lambda/yjs-server/Dockerfile
     permissions:
@@ -65,8 +76,10 @@ jobs:
         with:
           persist-credentials: false
 
+      # The platform is named so that a runner of the other architecture
+      # fails the build instead of scanning an image that is not deployed.
       - name: Build image
-        run: docker build --file "${{ matrix.dockerfile }}" --tag "scan/${{ matrix.image }}:${{ github.sha }}" "${{ matrix.context }}"
+        run: docker build --platform "${{ matrix.platform }}" --file "${{ matrix.dockerfile }}" --tag "scan/${{ matrix.image }}:${{ github.sha }}" "${{ matrix.context }}"
 
       - name: Fail on fixable HIGH or CRITICAL OS vulnerabilities
         run: |
@@ -107,7 +120,9 @@ jobs:
   report:
     needs: scan
     if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.repository == 'aws-samples/sample-collaborative-ai-dlc' }}
-    runs-on: ubuntu-latest
+    # The CodeBuild runner; a fork or a bot gets a GitHub-hosted runner
+    # (docs/development/ci-runners.md).
+    runs-on: ${{ github.repository == 'aws-samples/sample-collaborative-ai-dlc' && !endsWith(github.actor, '[bot]') && (!github.event.pull_request || (github.event.pull_request.head.repo.id == github.event.repository.id && github.event.pull_request.user.type != 'Bot')) && format('codebuild-collaborative-github-{0}-{1}', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
       actions: read

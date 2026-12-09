@@ -1802,46 +1802,62 @@ describe('POST /projects/:id/migrate-tracker', () => {
       ...claims(sub),
     });
 
-  it('creates a synthetic HAS_TRACKER edge and backfills sprints', async () => {
-    const sub = `u-${randomUUID()}`;
-    const { id } = await createProject(sub, {
-      name: 'Mig',
-      gitRepo: 'acme/widgets',
-      issueIntegrationEnabled: true,
-    });
-    const sprintId = await seedLegacySprint(id);
+  it.each([
+    ['public', 'acme/widgets'],
+    ['git.example.org', 'github:git.example.org/acme/widgets'],
+    ['git.example.org:8443', 'github:git.example.org:8443/acme/widgets'],
+  ])(
+    'preserves the %s instance through legacy reads and tracker migration',
+    async (instance, repository) => {
+      const sub = `u-${randomUUID()}`;
+      const { id } = await createProject(sub, {
+        name: 'Mig',
+        gitRepo: repository,
+        issueIntegrationEnabled: true,
+      });
+      const sprintId = await seedLegacySprint(id);
 
-    const res = await migrate(id, sub);
-    expect(res.statusCode).toBe(200);
-    expect(JSON.parse(res.body)).toEqual({
-      dryRun: false,
-      projects: { candidates: 1, applied: 1 },
-      sprints: { candidates: 1, applied: 1 },
-    });
+      const before = await handler({
+        httpMethod: 'GET',
+        pathParameters: { projectId: id },
+        ...claims(sub),
+      });
+      expect(JSON.parse(before.body).trackers).toEqual([
+        expect.objectContaining({ id: 'legacy-github', instance, externalProjectKey: repository }),
+      ]);
 
-    // Project now has a tracker binding.
-    const fetched = await handler({
-      httpMethod: 'GET',
-      pathParameters: { projectId: id },
-      ...claims(sub),
-    });
-    expect(JSON.parse(fetched.body).trackers).toEqual([
-      expect.objectContaining({
-        provider: 'github-issues',
-        instance: 'public',
-        externalProjectKey: 'acme/widgets',
-        displayName: 'acme/widgets',
-      }),
-    ]);
+      const res = await migrate(id, sub);
+      expect(res.statusCode).toBe(200);
+      expect(JSON.parse(res.body)).toEqual({
+        dryRun: false,
+        projects: { candidates: 1, applied: 1 },
+        sprints: { candidates: 1, applied: 1 },
+      });
 
-    // Sprint vertex now has tracker_provider set (verified via Gremlin).
-    const sprint = await g.V().has('Sprint', 'id', sprintId).valueMap().next();
-    const get = (k) => sprint.value.get(k)?.[0];
-    expect(get('tracker_provider')).toBe('github-issues');
-    expect(get('tracker_instance')).toBe('public');
-    expect(get('tracker_external_project_key')).toBe('acme/widgets');
-    expect(get('tracker_resource_id')).toBe('17');
-  });
+      // Project now has a tracker binding.
+      const fetched = await handler({
+        httpMethod: 'GET',
+        pathParameters: { projectId: id },
+        ...claims(sub),
+      });
+      expect(JSON.parse(fetched.body).trackers).toEqual([
+        expect.objectContaining({
+          provider: 'github-issues',
+          instance,
+          externalProjectKey: repository,
+          displayName: repository,
+        }),
+      ]);
+
+      // Sprint vertex now has tracker_provider set (verified via Gremlin).
+      const sprint = await g.V().has('Sprint', 'id', sprintId).valueMap().next();
+      const get = (k) => sprint.value.get(k)?.[0];
+      expect(get('tracker_provider')).toBe('github-issues');
+      expect(get('tracker_instance')).toBe(instance);
+      expect(get('tracker_external_project_key')).toBe(repository);
+      expect(get('tracker_resource_id')).toBe('17');
+    },
+  );
 
   it('is idempotent: re-running applies nothing', async () => {
     const sub = `u-${randomUUID()}`;

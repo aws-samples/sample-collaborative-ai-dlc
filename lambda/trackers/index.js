@@ -1,3 +1,5 @@
+import { parseGithubRepo } from '../shared/github-instance.js';
+import { githubInstanceSecrets } from '../shared/git-providers/github-instance.js';
 import { validTenant } from '../shared/git-providers/azure-devops-oauth.js';
 import { spacePermissions, VIEWER_DENIED } from '../shared/space-permissions.js';
 import { parseGitlabRepo } from '../shared/gitlab-instance.js';
@@ -329,7 +331,7 @@ const fetchLegacyBindingFor = async (g, projectId) => {
   return {
     id: LEGACY_GITHUB_BINDING_ID,
     provider: 'github-issues',
-    instance: 'public',
+    instance: parseGithubRepo(gitRepo).instance ?? 'public',
     externalProjectKey: gitRepo,
     displayName: gitRepo,
     createdAt: get('createdAt') || null,
@@ -504,10 +506,14 @@ const listTrackerConnections = async (response, userId) => {
   // so probe each git provider individually (the store also lazily migrates
   // legacy rows on read). Tracker-only providers come from tracker-connections.
   const [gitGithub, gitGitlab, trackerItems] = await Promise.all([
-    getGitConnection(ddb, userId, 'github').catch((err) => {
-      logger.error('Failed to read github connection', err);
-      return null;
-    }),
+    Promise.all(
+      [undefined, ...Object.keys(githubInstanceSecrets())].map((instance) =>
+        getGitConnection(ddb, userId, 'github', instance).catch((err) => {
+          logger.error('Failed to read github connection', err, { instance: instance ?? 'public' });
+          return null;
+        }),
+      ),
+    ),
     Promise.all(
       [undefined, ...Object.keys(gitlabInstanceSecrets())].map((instance) =>
         getGitConnection(ddb, userId, 'gitlab', instance).catch((err) => {
@@ -534,12 +540,12 @@ const listTrackerConnections = async (response, userId) => {
   ]);
 
   const out = [];
-  if (gitGithub) {
+  for (const connection of gitGithub.filter(Boolean)) {
     out.push({
       provider: 'github-issues',
-      instance: 'public',
-      connectedAt: gitGithub.createdAt || null,
-      scope: gitGithub.scope || null,
+      instance: connection.instance ?? 'public',
+      connectedAt: connection.createdAt || null,
+      scope: connection.scope || null,
     });
   }
   for (const connection of gitGitlab.filter(Boolean)) {
@@ -569,7 +575,7 @@ const listTrackerConnections = async (response, userId) => {
 const disconnectTracker = async (response, userId, provider, instance) => {
   const host = instance === 'public' ? undefined : instance;
   if (
-    (provider === 'github-issues' && !host) ||
+    (provider === 'github-issues' && (!host || Object.hasOwn(githubInstanceSecrets(), host))) ||
     (provider === 'gitlab-issues' && (!host || Object.hasOwn(gitlabInstanceSecrets(), host)))
   ) {
     // github-issues/gitlab-issues reuse the git connection. Map the tracker id
@@ -628,43 +634,549 @@ const disconnectTracker = async (response, userId, provider, instance) => {
   return response(400, { error: `Disconnect not implemented for ${provider}/${instance}` });
 };
 
+const handleIssueAttachments = async (event) => {
+  let conn;
+  try {
+    conn = await getConnection();
+    const g = graphTraversal(conn);
+    if (!event.userId || !(await fetchMembershipRole(g, event.projectId, event.userId))) {
+      return { status: 'failed', reason: 'Access to the source project is no longer available.' };
+    }
+    const binding = await fetchBinding(g, event.projectId, event.bindingId);
+    if (!binding)
+      return { status: 'failed', reason: 'The source tracker binding is no longer available.' };
+    const provider = getProvider(binding.provider, binding.instance);
+    return await provider.issueAttachments(
+      bindingContext(g, event.projectId, binding),
+      binding.externalProjectKey,
+      event.resourceId,
+      {
+        attachmentId: event.attachmentId,
+        uploadUrl: event.uploadUrl,
+        maxBytes: event.maxBytes,
+      },
+    );
+  } catch {
+    return {
+      status: 'failed',
+      reason:
+        'Could not read source attachments. Check the tracker connection and access to the issue.',
+    };
+  } finally {
+    await conn?.close().catch(() => {});
+  }
+};
+
+const handleTrackerAuth = async ({
+  pathParameters,
+  path,
+  response,
+  userId,
+  queryStringParameters,
+}) => {
+  // pathParameters.provider is set by API Gateway's path templating, but
+  // local invocations may pass a bare path string — fall back to splitting.
+  const providerId = pathParameters.provider || path.split('/').filter(Boolean).slice(-1)[0] || '';
+  if (providerId === 'github-issues') {
+    return response(501, {
+      error: 'github-issues auth lives at /github/auth — connect GitHub there',
+    });
+  }
+  if (providerId === 'gitlab-issues') {
+    return response(501, {
+      error: 'gitlab-issues auth lives at /gitlab/auth — connect GitLab there',
+    });
+  }
+  if (providerId === 'jira-cloud') {
+    try {
+      if (path.includes('/trackers/auth/')) {
+        if (!userId) return response(401, { error: 'Unauthorized' });
+        const { clientId, clientSecret } = await getJiraOAuthCredentials();
+        const state = signEnvelope({ userId, clientId, ts: Date.now() }, clientSecret);
+        const url = buildAuthorizeUrl({
+          clientId,
+          redirectUri: process.env.JIRA_REDIRECT_URI,
+          state,
+        });
+        return response(200, { url });
+      }
+      // /trackers/callback/jira-cloud — Atlassian redirect, no Cognito JWT.
+      const { code, state } = queryStringParameters || {};
+      if (!code) return response(400, { error: 'Missing code parameter' });
+      if (!state) return response(400, { error: 'Missing state parameter' });
+      const { clientId, clientSecret } = await getJiraOAuthCredentials();
+      const statePayload = verifyEnvelope(decodeURIComponent(state), clientSecret);
+      if (!statePayload?.userId || (statePayload.clientId && statePayload.clientId !== clientId)) {
+        return response(400, { error: 'Invalid or expired state' });
+      }
+      const tokens = await exchangeCode({
+        clientId,
+        clientSecret,
+        redirectUri: process.env.JIRA_REDIRECT_URI,
+        code,
+      });
+      const resources = await listAccessibleResources(tokens.accessToken);
+      if (resources.length === 0) {
+        return response(400, { error: 'No Atlassian sites accessible to this account' });
+      }
+      if (resources.length === 1) {
+        await persistConnection({
+          ddb,
+          ssm,
+          userId: statePayload.userId,
+          clientId,
+          resource: resources[0],
+          tokens,
+        });
+        return response(200, { success: true });
+      }
+      // Multi-site: defer the row write until the user picks. The ticket
+      // signs the just-issued tokens so we don't need a DDB scratch row.
+      const ticket = signEnvelope(
+        {
+          userId: statePayload.userId,
+          clientId,
+          accessToken: tokens.accessToken,
+          refreshToken: tokens.refreshToken,
+          expiresIn: tokens.expiresIn,
+          ts: Date.now(),
+        },
+        clientSecret,
+      );
+      return response(200, {
+        pendingChoice: {
+          ticket,
+          resources: resources.map((r) => ({
+            cloudId: r.cloudId,
+            name: r.name,
+            host: r.host,
+            url: r.url,
+          })),
+        },
+      });
+    } catch (err) {
+      if (err instanceof ProviderError) {
+        return response(err.status, { error: err.message, ...err.extra });
+      }
+      logger.error('Jira auth/callback error', err);
+      return response(500, { error: 'Internal server error' });
+    }
+  }
+  if (KNOWN_PROVIDERS.includes(providerId)) {
+    return response(501, { error: `Auth flow for ${providerId} not yet implemented` });
+  }
+  return response(404, { error: 'Unknown provider' });
+};
+
+const handleFinalizeConnection = async ({ userId, response, pathParameters, body }) => {
+  if (!userId) return response(401, { error: 'Unauthorized' });
+  if (pathParameters.provider !== 'jira-cloud' || pathParameters.instance !== 'cloud') {
+    return response(404, { error: 'Unknown provider connection' });
+  }
+  try {
+    const data = body ? JSON.parse(body) : {};
+    if (!data.ticket || !data.cloudId) {
+      return response(400, { error: 'ticket and cloudId are required' });
+    }
+    const { clientId, clientSecret } = await getJiraOAuthCredentials();
+    const ticketPayload = verifyEnvelope(data.ticket, clientSecret);
+    if (
+      !ticketPayload?.userId ||
+      ticketPayload.userId !== userId ||
+      ticketPayload.clientId !== clientId
+    ) {
+      return response(400, { error: 'Invalid or expired ticket' });
+    }
+    const resources = await listAccessibleResources(ticketPayload.accessToken);
+    const chosen = resources.find((r) => r.cloudId === data.cloudId);
+    if (!chosen) {
+      return response(400, { error: 'Chosen cloudId is not accessible to this account' });
+    }
+    await persistConnection({
+      ddb,
+      ssm,
+      userId,
+      clientId,
+      resource: chosen,
+      tokens: {
+        accessToken: ticketPayload.accessToken,
+        refreshToken: ticketPayload.refreshToken,
+        expiresIn: ticketPayload.expiresIn,
+      },
+    });
+    return response(200, { success: true });
+  } catch (err) {
+    if (err instanceof ProviderError) {
+      return response(err.status, { error: err.message, ...err.extra });
+    }
+    logger.error('Jira finalize error', err);
+    return response(500, { error: 'Internal server error' });
+  }
+};
+
+const handleListExternalProjects = async ({ userId, response, pathParameters }) => {
+  if (!userId) return response(401, { error: 'Unauthorized' });
+  let providerImpl;
+  try {
+    providerImpl = getProvider(pathParameters.provider, pathParameters.instance);
+  } catch (err) {
+    return handleProviderError(response, err);
+  }
+  try {
+    const items = await providerImpl.listExternalProjects({ ddb, ssm, secrets, userId });
+    return response(200, items);
+  } catch (err) {
+    return handleProviderError(response, err);
+  }
+};
+
+const handleListProviders = async ({ userId, response }) => {
+  if (!userId) return response(401, { error: 'Unauthorized' });
+  // Independent Secrets-Manager probes — fire concurrently so the Admin
+  // page doesn't pay N×latency. Treat any unexpected error as
+  // "not configured" so the UI can keep rendering.
+  const out = await Promise.all(
+    Object.entries(PROVIDER_OAUTH_CONFIG).map(async ([id, cfg]) => {
+      let configured = false;
+      try {
+        const r = await readOAuthSecret(cfg.secretEnvVar);
+        configured = r.configured;
+      } catch (err) {
+        logger.error('Failed to probe OAuth secret', err, { providerId: id });
+      }
+      const instances =
+        id === 'gitlab-issues'
+          ? [...cfg.instances, ...Object.keys(gitlabInstanceSecrets())]
+          : id === 'github-issues'
+            ? [...cfg.instances, ...Object.keys(githubInstanceSecrets())]
+            : cfg.instances;
+      return { id, label: cfg.label, instances, configured };
+    }),
+  );
+  const azureRepos = out.find(({ id }) => id === 'azure-devops');
+  return response(200, [...out, { ...azureRepos, id: 'azure-boards', label: 'Azure Boards' }]);
+};
+
+const handleSaveOAuthConfig = async ({ userId, response, event, pathParameters, body }) => {
+  if (!userId) return response(401, { error: 'Unauthorized' });
+  const denied = requirePlatformAdmin(event);
+  if (denied) return response(denied.statusCode, { error: denied.error, code: denied.code });
+  const cfg = PROVIDER_OAUTH_CONFIG[pathParameters.provider];
+  if (!cfg) {
+    return response(400, { error: `Unknown tracker provider: ${pathParameters.provider}` });
+  }
+  let data;
+  try {
+    data = body ? JSON.parse(body) : {};
+  } catch {
+    return response(400, { error: 'Invalid JSON body' });
+  }
+  const clientId = typeof data.clientId === 'string' ? data.clientId.trim() : '';
+  const clientSecret = typeof data.clientSecret === 'string' ? data.clientSecret.trim() : '';
+  if (!clientId || !clientSecret) {
+    return response(400, { error: 'clientId and clientSecret are both required' });
+  }
+  if (clientId.length > 1024 || clientSecret.length > 1024) {
+    return response(400, { error: 'clientId / clientSecret too long' });
+  }
+  try {
+    const tenant = pathParameters.provider === 'azure-devops' ? data.tenant?.trim?.() : undefined;
+    if (pathParameters.provider === 'azure-devops' && !validTenant(tenant))
+      return response(400, { error: 'A valid directory (tenant) ID is required' });
+    await writeOAuthSecret(cfg.secretEnvVar, clientId, clientSecret, tenant);
+  } catch (err) {
+    if (err instanceof ProviderError) {
+      return response(err.status, { error: err.message });
+    }
+    logger.error('Failed to write OAuth secret', err);
+    return response(500, { error: 'Failed to write OAuth secret' });
+  }
+  return response(200, { success: true });
+};
+
+const handleListProjectTrackers = async ({
+  queryStringParameters,
+  role,
+  response,
+  projectId,
+  g,
+}) => {
+  if (queryStringParameters?.available === 'azure-boards') {
+    if (role !== 'owner') {
+      return response(403, { error: 'Only project owners can add trackers' });
+    }
+    try {
+      return response(
+        200,
+        await invokeProjectSourceControl({
+          projectId,
+          trackerProvider: 'azure-boards',
+          operation: 'list-azure-boards-projects',
+        }),
+      );
+    } catch (err) {
+      return handleProviderError(response, err);
+    }
+  }
+  const bindings = await listBindingsForProject(g, projectId);
+  return response(200, bindings);
+};
+
+const handleCreateProjectTracker = async ({ role, response, body, g, projectId, userId }) => {
+  if (role !== 'owner') {
+    return response(403, { error: 'Only project owners can add trackers' });
+  }
+  const data = body ? JSON.parse(body) : {};
+  const provider = data.provider;
+  const instance = data.instance || 'public';
+  const externalProjectKey = data.externalProjectKey;
+  const displayName = data.displayName || externalProjectKey;
+  if (!provider || !KNOWN_PROVIDERS.includes(provider)) {
+    return response(400, { error: 'Unknown or missing provider' });
+  }
+  if (!externalProjectKey) {
+    return response(400, { error: 'externalProjectKey is required' });
+  }
+  // Validate provider+instance before probing the project's source control.
+  try {
+    getProvider(provider, instance);
+    if (
+      provider === 'github-issues' &&
+      instance !== (parseGithubRepo(externalProjectKey).instance ?? 'public')
+    ) {
+      return response(400, { error: 'GitHub tracker instance must match its repository' });
+    }
+    if (
+      provider === 'gitlab-issues' &&
+      instance !== (parseGitlabRepo(externalProjectKey).instance ?? 'public')
+    ) {
+      return response(400, { error: 'GitLab tracker instance must match its repository' });
+    }
+  } catch (err) {
+    if (err.status === 400) return response(400, { error: err.message });
+    return handleProviderError(response, err);
+  }
+
+  let existing;
+  if (data.bindingId) {
+    existing = await fetchBinding(g, projectId, data.bindingId);
+    if (!existing) return response(404, { error: 'Binding not found' });
+    if (provider !== 'jira-cloud') {
+      return response(400, { error: 'Reconnection must preserve the bound Jira project' });
+    }
+  }
+
+  if (provider === 'jira-cloud') {
+    try {
+      const delegation = await prepareJiraDelegation({
+        existing,
+        data,
+        userId,
+        ddb,
+        ssm,
+        secrets,
+      });
+      const binding = await writeJiraBinding(g, {
+        projectId,
+        existing,
+        data,
+        userId,
+        delegation,
+      });
+      return response(existing ? 200 : 201, binding);
+    } catch (err) {
+      return handleProviderError(response, err);
+    }
+  }
+
+  // Git-backed trackers use the project binding, not the caller's personal
+  // connection. The read probe also rejects repositories not on the project.
+  if (provider === 'azure-boards') {
+    try {
+      const projectKey = parseAzureBoardsProject(externalProjectKey).join('/');
+      const verified = await invokeProjectSourceControl({
+        projectId,
+        trackerProvider: provider,
+        operation: 'azure-boards-project',
+        args: { projectKey },
+      });
+      const { binding, created } = await writeAzureBoardsBinding(
+        g,
+        projectId,
+        projectKey,
+        verified.name,
+        userId,
+      );
+      return response(created ? 201 : 200, binding);
+    } catch (err) {
+      if (err.code === 'INVALID_BOARDS_PROJECT') {
+        return response(400, { error: err.message });
+      }
+      return handleProviderError(response, err);
+    }
+  } else if (provider === 'github-issues' || provider === 'gitlab-issues') {
+    try {
+      await invokeProjectSourceControl({
+        projectId,
+        trackerProvider: provider,
+        repository: externalProjectKey,
+        operation: 'default-branch',
+      });
+    } catch (err) {
+      return handleProviderError(response, err);
+    }
+  }
+
+  const id = randomUUID();
+  const createdAt = new Date().toISOString();
+  await g
+    .V()
+    .has('Project', 'id', projectId)
+    .as('p')
+    .addV('TrackerBinding')
+    .property(cardinality.single, 'id', id)
+    .property(cardinality.single, 'provider', provider)
+    .property(cardinality.single, 'instance', instance)
+    .property(cardinality.single, 'external_project_key', externalProjectKey)
+    .property(cardinality.single, 'display_name', displayName)
+    .property(cardinality.single, 'created_at', createdAt)
+    .property(cardinality.single, 'created_by', userId)
+    .as('b')
+    .addE('HAS_TRACKER')
+    .from_('p')
+    .to('b')
+    .next();
+
+  return response(201, {
+    id,
+    provider,
+    instance,
+    externalProjectKey,
+    displayName,
+    createdAt,
+    createdBy: userId,
+  });
+};
+
+const handleDeleteProjectTracker = async ({
+  role,
+  response,
+  bindingId,
+  bindingOrNull,
+  g,
+  projectId,
+}) => {
+  if (role !== 'owner') {
+    return response(403, { error: 'Only project owners can remove trackers' });
+  }
+  if (bindingId === LEGACY_GITHUB_BINDING_ID) {
+    // Legacy synthetic binding has no corresponding graph edge to drop.
+    // The user-visible way to remove it is to migrate the project (which
+    // turns it into a real edge) or to set issueIntegrationEnabled=false
+    // on the project itself.
+    return response(400, {
+      error: 'Migrate this project before removing the legacy GitHub-issues binding',
+    });
+  }
+  if (!bindingOrNull) return response(404, { error: 'Binding not found' });
+  await g
+    .V()
+    .has('Project', 'id', projectId)
+    .out('HAS_TRACKER')
+    .hasLabel('TrackerBinding')
+    .has('id', bindingId)
+    .drop()
+    .next();
+  return response(204, {});
+};
+
+const handleListIssueComments = async ({
+  queryStringParameters,
+  response,
+  provider,
+  ctx,
+  binding,
+  resourceId,
+}) => {
+  const page = parsePageParam(queryStringParameters?.page);
+  if (page === null) return response(400, { error: INVALID_PAGE_ERROR });
+  if (page !== undefined && provider.getIssueDiscussionPage) {
+    return response(
+      200,
+      await provider.getIssueDiscussionPage(
+        ctx,
+        binding.externalProjectKey,
+        resourceId,
+        page,
+        ...(binding.provider === 'azure-boards' ? [queryStringParameters?.pageToken] : []),
+      ),
+    );
+  }
+  // An unpaged request (an older client) gets the first page, as before
+  // paging, rather than a whole discussion read behind the timeout.
+  if (provider.getIssueDiscussionPage) {
+    const first = await provider.getIssueDiscussionPage(
+      ctx,
+      binding.externalProjectKey,
+      resourceId,
+      1,
+    );
+    return response(200, first.comments);
+  }
+  const comments = await provider.getIssueDiscussion(ctx, binding.externalProjectKey, resourceId);
+  return response(200, page === undefined ? comments : { comments, nextPage: null });
+};
+
+const handleAddIssueComment = async ({ provider, response, body, ctx, binding, resourceId }) => {
+  if (typeof provider.addIssueComment !== 'function')
+    return response(405, { error: 'Comments are read-only for this tracker' });
+  const data = body ? JSON.parse(body) : {};
+  if (!String(data.body || '').trim()) {
+    return response(400, { error: 'body is required' });
+  }
+  const comment = await provider.addIssueComment(
+    ctx,
+    binding.externalProjectKey,
+    resourceId,
+    String(data.body).trim(),
+  );
+  return response(201, comment);
+};
+
+const handleGetIssue = async ({ provider, ctx, binding, resourceId, response }) => {
+  const issue = await provider.getIssue(ctx, binding.externalProjectKey, resourceId);
+  return response(200, issue);
+};
+
+const handleListIssues = async ({ queryStringParameters, provider, ctx, binding, response }) => {
+  const options = {
+    state: queryStringParameters?.state,
+    q: queryStringParameters?.q,
+    page: queryStringParameters?.page,
+    perPage: queryStringParameters?.perPage,
+    // Cursor for providers (Jira Cloud since CHANGE-2046) that require
+    // it; ignored by GitHub which uses page-number pagination.
+    pageToken: queryStringParameters?.pageToken,
+    // Issue-type filter for providers that expose issue types.
+    type: queryStringParameters?.type,
+    // Children of this issue, or linked ideas in Jira Product Discovery.
+    parent: queryStringParameters?.parent,
+    // Ask for the project's issue types alongside the first page.
+    withTypes: queryStringParameters?.withTypes,
+  };
+  const issues = await provider.listIssues(ctx, binding.externalProjectKey, options);
+  return response(200, issues);
+};
+
 export const handler = async (event, context) => {
   if (context) logger.addContext(context);
   // Internal Lambda-only entry point: intents supplies its stored source and
   // authenticated user. Recheck membership and resolve the binding here;
   // credentials and provider download URLs never reach the browser.
   if (event?.action === 'issue-attachments') {
-    let conn;
-    try {
-      conn = await getConnection();
-      const g = graphTraversal(conn);
-      if (!event.userId || !(await fetchMembershipRole(g, event.projectId, event.userId))) {
-        return { status: 'failed', reason: 'Access to the source project is no longer available.' };
-      }
-      const binding = await fetchBinding(g, event.projectId, event.bindingId);
-      if (!binding)
-        return { status: 'failed', reason: 'The source tracker binding is no longer available.' };
-      const provider = getProvider(binding.provider, binding.instance);
-      return await provider.issueAttachments(
-        bindingContext(g, event.projectId, binding),
-        binding.externalProjectKey,
-        event.resourceId,
-        {
-          attachmentId: event.attachmentId,
-          uploadUrl: event.uploadUrl,
-          maxBytes: event.maxBytes,
-        },
-      );
-    } catch {
-      return {
-        status: 'failed',
-        reason:
-          'Could not read source attachments. Check the tracker connection and access to the issue.',
-      };
-    } finally {
-      await conn?.close().catch(() => {});
-    }
+    return await handleIssueAttachments(event);
   }
+
   logSafeEventIfEnabled(logger, event);
   if (event?.action === 'reconcile-tracker-deliveries') {
     return runTrackerDeliveryMaintenance(event);
@@ -691,102 +1203,13 @@ export const handler = async (event, context) => {
   // /trackers/auth/{provider} — Cognito-authed; Atlassian for jira-cloud.
   // /trackers/callback/{provider} — NONE auth; the OAuth provider redirects here.
   if (path.includes('/trackers/auth/') || path.includes('/trackers/callback/')) {
-    // pathParameters.provider is set by API Gateway's path templating, but
-    // local invocations may pass a bare path string — fall back to splitting.
-    const providerId =
-      pathParameters.provider || path.split('/').filter(Boolean).slice(-1)[0] || '';
-    if (providerId === 'github-issues') {
-      return response(501, {
-        error: 'github-issues auth lives at /github/auth — connect GitHub there',
-      });
-    }
-    if (providerId === 'gitlab-issues') {
-      return response(501, {
-        error: 'gitlab-issues auth lives at /gitlab/auth — connect GitLab there',
-      });
-    }
-    if (providerId === 'jira-cloud') {
-      try {
-        if (path.includes('/trackers/auth/')) {
-          if (!userId) return response(401, { error: 'Unauthorized' });
-          const { clientId, clientSecret } = await getJiraOAuthCredentials();
-          const state = signEnvelope({ userId, clientId, ts: Date.now() }, clientSecret);
-          const url = buildAuthorizeUrl({
-            clientId,
-            redirectUri: process.env.JIRA_REDIRECT_URI,
-            state,
-          });
-          return response(200, { url });
-        }
-        // /trackers/callback/jira-cloud — Atlassian redirect, no Cognito JWT.
-        const { code, state } = queryStringParameters || {};
-        if (!code) return response(400, { error: 'Missing code parameter' });
-        if (!state) return response(400, { error: 'Missing state parameter' });
-        const { clientId, clientSecret } = await getJiraOAuthCredentials();
-        const statePayload = verifyEnvelope(decodeURIComponent(state), clientSecret);
-        if (
-          !statePayload?.userId ||
-          (statePayload.clientId && statePayload.clientId !== clientId)
-        ) {
-          return response(400, { error: 'Invalid or expired state' });
-        }
-        const tokens = await exchangeCode({
-          clientId,
-          clientSecret,
-          redirectUri: process.env.JIRA_REDIRECT_URI,
-          code,
-        });
-        const resources = await listAccessibleResources(tokens.accessToken);
-        if (resources.length === 0) {
-          return response(400, { error: 'No Atlassian sites accessible to this account' });
-        }
-        if (resources.length === 1) {
-          await persistConnection({
-            ddb,
-            ssm,
-            userId: statePayload.userId,
-            clientId,
-            resource: resources[0],
-            tokens,
-          });
-          return response(200, { success: true });
-        }
-        // Multi-site: defer the row write until the user picks. The ticket
-        // signs the just-issued tokens so we don't need a DDB scratch row.
-        const ticket = signEnvelope(
-          {
-            userId: statePayload.userId,
-            clientId,
-            accessToken: tokens.accessToken,
-            refreshToken: tokens.refreshToken,
-            expiresIn: tokens.expiresIn,
-            ts: Date.now(),
-          },
-          clientSecret,
-        );
-        return response(200, {
-          pendingChoice: {
-            ticket,
-            resources: resources.map((r) => ({
-              cloudId: r.cloudId,
-              name: r.name,
-              host: r.host,
-              url: r.url,
-            })),
-          },
-        });
-      } catch (err) {
-        if (err instanceof ProviderError) {
-          return response(err.status, { error: err.message, ...err.extra });
-        }
-        logger.error('Jira auth/callback error', err);
-        return response(500, { error: 'Internal server error' });
-      }
-    }
-    if (KNOWN_PROVIDERS.includes(providerId)) {
-      return response(501, { error: `Auth flow for ${providerId} not yet implemented` });
-    }
-    return response(404, { error: 'Unknown provider' });
+    return await handleTrackerAuth({
+      pathParameters,
+      path,
+      response,
+      userId,
+      queryStringParameters,
+    });
   }
 
   // POST /trackers/connections/{provider}/{instance} — finalize an OAuth flow
@@ -797,49 +1220,7 @@ export const handler = async (event, context) => {
     pathParameters.provider &&
     pathParameters.instance
   ) {
-    if (!userId) return response(401, { error: 'Unauthorized' });
-    if (pathParameters.provider !== 'jira-cloud' || pathParameters.instance !== 'cloud') {
-      return response(404, { error: 'Unknown provider connection' });
-    }
-    try {
-      const data = body ? JSON.parse(body) : {};
-      if (!data.ticket || !data.cloudId) {
-        return response(400, { error: 'ticket and cloudId are required' });
-      }
-      const { clientId, clientSecret } = await getJiraOAuthCredentials();
-      const ticketPayload = verifyEnvelope(data.ticket, clientSecret);
-      if (
-        !ticketPayload?.userId ||
-        ticketPayload.userId !== userId ||
-        ticketPayload.clientId !== clientId
-      ) {
-        return response(400, { error: 'Invalid or expired ticket' });
-      }
-      const resources = await listAccessibleResources(ticketPayload.accessToken);
-      const chosen = resources.find((r) => r.cloudId === data.cloudId);
-      if (!chosen) {
-        return response(400, { error: 'Chosen cloudId is not accessible to this account' });
-      }
-      await persistConnection({
-        ddb,
-        ssm,
-        userId,
-        clientId,
-        resource: chosen,
-        tokens: {
-          accessToken: ticketPayload.accessToken,
-          refreshToken: ticketPayload.refreshToken,
-          expiresIn: ticketPayload.expiresIn,
-        },
-      });
-      return response(200, { success: true });
-    } catch (err) {
-      if (err instanceof ProviderError) {
-        return response(err.status, { error: err.message, ...err.extra });
-      }
-      logger.error('Jira finalize error', err);
-      return response(500, { error: 'Internal server error' });
-    }
+    return await handleFinalizeConnection({ userId, response, pathParameters, body });
   }
 
   // GET /trackers/external-projects/{provider}/{instance} — picker for
@@ -851,19 +1232,7 @@ export const handler = async (event, context) => {
     pathParameters.provider &&
     pathParameters.instance
   ) {
-    if (!userId) return response(401, { error: 'Unauthorized' });
-    let providerImpl;
-    try {
-      providerImpl = getProvider(pathParameters.provider, pathParameters.instance);
-    } catch (err) {
-      return handleProviderError(response, err);
-    }
-    try {
-      const items = await providerImpl.listExternalProjects({ ddb, ssm, secrets, userId });
-      return response(200, items);
-    } catch (err) {
-      return handleProviderError(response, err);
-    }
+    return await handleListExternalProjects({ userId, response, pathParameters });
   }
 
   // GET /trackers/providers — operator-configuration status for each
@@ -877,28 +1246,7 @@ export const handler = async (event, context) => {
     !pathParameters.provider &&
     !pathParameters.projectId
   ) {
-    if (!userId) return response(401, { error: 'Unauthorized' });
-    // Independent Secrets-Manager probes — fire concurrently so the Admin
-    // page doesn't pay N×latency. Treat any unexpected error as
-    // "not configured" so the UI can keep rendering.
-    const out = await Promise.all(
-      Object.entries(PROVIDER_OAUTH_CONFIG).map(async ([id, cfg]) => {
-        let configured = false;
-        try {
-          const r = await readOAuthSecret(cfg.secretEnvVar);
-          configured = r.configured;
-        } catch (err) {
-          logger.error('Failed to probe OAuth secret', err, { providerId: id });
-        }
-        const instances =
-          id === 'gitlab-issues'
-            ? [...cfg.instances, ...Object.keys(gitlabInstanceSecrets())]
-            : cfg.instances;
-        return { id, label: cfg.label, instances, configured };
-      }),
-    );
-    const azureRepos = out.find(({ id }) => id === 'azure-devops');
-    return response(200, [...out, { ...azureRepos, id: 'azure-boards', label: 'Azure Boards' }]);
+    return await handleListProviders({ userId, response });
   }
 
   // PUT /trackers/providers/{provider}/oauth-config — admin-facing
@@ -911,40 +1259,7 @@ export const handler = async (event, context) => {
     path.endsWith('/oauth-config') &&
     pathParameters.provider
   ) {
-    if (!userId) return response(401, { error: 'Unauthorized' });
-    const denied = requirePlatformAdmin(event);
-    if (denied) return response(denied.statusCode, { error: denied.error, code: denied.code });
-    const cfg = PROVIDER_OAUTH_CONFIG[pathParameters.provider];
-    if (!cfg) {
-      return response(400, { error: `Unknown tracker provider: ${pathParameters.provider}` });
-    }
-    let data;
-    try {
-      data = body ? JSON.parse(body) : {};
-    } catch {
-      return response(400, { error: 'Invalid JSON body' });
-    }
-    const clientId = typeof data.clientId === 'string' ? data.clientId.trim() : '';
-    const clientSecret = typeof data.clientSecret === 'string' ? data.clientSecret.trim() : '';
-    if (!clientId || !clientSecret) {
-      return response(400, { error: 'clientId and clientSecret are both required' });
-    }
-    if (clientId.length > 1024 || clientSecret.length > 1024) {
-      return response(400, { error: 'clientId / clientSecret too long' });
-    }
-    try {
-      const tenant = pathParameters.provider === 'azure-devops' ? data.tenant?.trim?.() : undefined;
-      if (pathParameters.provider === 'azure-devops' && !validTenant(tenant))
-        return response(400, { error: 'A valid directory (tenant) ID is required' });
-      await writeOAuthSecret(cfg.secretEnvVar, clientId, clientSecret, tenant);
-    } catch (err) {
-      if (err instanceof ProviderError) {
-        return response(err.status, { error: err.message });
-      }
-      logger.error('Failed to write OAuth secret', err);
-      return response(500, { error: 'Failed to write OAuth secret' });
-    }
-    return response(200, { success: true });
+    return await handleSaveOAuthConfig({ userId, response, event, pathParameters, body });
   }
 
   // GET /trackers
@@ -990,184 +1305,32 @@ export const handler = async (event, context) => {
 
     // GET /projects/{id}/trackers
     if (httpMethod === 'GET' && !bindingId) {
-      if (queryStringParameters?.available === 'azure-boards') {
-        if (role !== 'owner') {
-          return response(403, { error: 'Only project owners can add trackers' });
-        }
-        try {
-          return response(
-            200,
-            await invokeProjectSourceControl({
-              projectId,
-              trackerProvider: 'azure-boards',
-              operation: 'list-azure-boards-projects',
-            }),
-          );
-        } catch (err) {
-          return handleProviderError(response, err);
-        }
-      }
-      const bindings = await listBindingsForProject(g, projectId);
-      return response(200, bindings);
+      return await handleListProjectTrackers({
+        queryStringParameters,
+        role,
+        response,
+        projectId,
+        g,
+      });
     }
 
     // POST /projects/{id}/trackers
     if (httpMethod === 'POST' && !bindingId) {
-      if (role !== 'owner') {
-        return response(403, { error: 'Only project owners can add trackers' });
-      }
-      const data = body ? JSON.parse(body) : {};
-      const provider = data.provider;
-      const instance = data.instance || 'public';
-      const externalProjectKey = data.externalProjectKey;
-      const displayName = data.displayName || externalProjectKey;
-      if (!provider || !KNOWN_PROVIDERS.includes(provider)) {
-        return response(400, { error: 'Unknown or missing provider' });
-      }
-      if (!externalProjectKey) {
-        return response(400, { error: 'externalProjectKey is required' });
-      }
-      // Validate provider+instance before probing the project's source control.
-      try {
-        getProvider(provider, instance);
-        if (
-          provider === 'gitlab-issues' &&
-          instance !== (parseGitlabRepo(externalProjectKey).instance ?? 'public')
-        ) {
-          return response(400, { error: 'GitLab tracker instance must match its repository' });
-        }
-      } catch (err) {
-        if (err.status === 400) return response(400, { error: err.message });
-        return handleProviderError(response, err);
-      }
-
-      let existing;
-      if (data.bindingId) {
-        existing = await fetchBinding(g, projectId, data.bindingId);
-        if (!existing) return response(404, { error: 'Binding not found' });
-        if (provider !== 'jira-cloud') {
-          return response(400, { error: 'Reconnection must preserve the bound Jira project' });
-        }
-      }
-
-      if (provider === 'jira-cloud') {
-        try {
-          const delegation = await prepareJiraDelegation({
-            existing,
-            data,
-            userId,
-            ddb,
-            ssm,
-            secrets,
-          });
-          const binding = await writeJiraBinding(g, {
-            projectId,
-            existing,
-            data,
-            userId,
-            delegation,
-          });
-          return response(existing ? 200 : 201, binding);
-        } catch (err) {
-          return handleProviderError(response, err);
-        }
-      }
-
-      // Git-backed trackers use the project binding, not the caller's personal
-      // connection. The read probe also rejects repositories not on the project.
-      if (provider === 'azure-boards') {
-        try {
-          const projectKey = parseAzureBoardsProject(externalProjectKey).join('/');
-          const verified = await invokeProjectSourceControl({
-            projectId,
-            trackerProvider: provider,
-            operation: 'azure-boards-project',
-            args: { projectKey },
-          });
-          const { binding, created } = await writeAzureBoardsBinding(
-            g,
-            projectId,
-            projectKey,
-            verified.name,
-            userId,
-          );
-          return response(created ? 201 : 200, binding);
-        } catch (err) {
-          if (err.code === 'INVALID_BOARDS_PROJECT') {
-            return response(400, { error: err.message });
-          }
-          return handleProviderError(response, err);
-        }
-      } else if (provider === 'github-issues' || provider === 'gitlab-issues') {
-        try {
-          await invokeProjectSourceControl({
-            projectId,
-            trackerProvider: provider,
-            repository: externalProjectKey,
-            operation: 'default-branch',
-          });
-        } catch (err) {
-          return handleProviderError(response, err);
-        }
-      }
-
-      const id = randomUUID();
-      const createdAt = new Date().toISOString();
-      await g
-        .V()
-        .has('Project', 'id', projectId)
-        .as('p')
-        .addV('TrackerBinding')
-        .property(cardinality.single, 'id', id)
-        .property(cardinality.single, 'provider', provider)
-        .property(cardinality.single, 'instance', instance)
-        .property(cardinality.single, 'external_project_key', externalProjectKey)
-        .property(cardinality.single, 'display_name', displayName)
-        .property(cardinality.single, 'created_at', createdAt)
-        .property(cardinality.single, 'created_by', userId)
-        .as('b')
-        .addE('HAS_TRACKER')
-        .from_('p')
-        .to('b')
-        .next();
-
-      return response(201, {
-        id,
-        provider,
-        instance,
-        externalProjectKey,
-        displayName,
-        createdAt,
-        createdBy: userId,
-      });
+      return await handleCreateProjectTracker({ role, response, body, g, projectId, userId });
     }
 
     if (!bindingId) return response(404, { error: 'Not found' });
 
     // DELETE /projects/{id}/trackers/{bindingId}
     if (httpMethod === 'DELETE' && bindingId && !path.includes('/issues')) {
-      if (role !== 'owner') {
-        return response(403, { error: 'Only project owners can remove trackers' });
-      }
-      if (bindingId === LEGACY_GITHUB_BINDING_ID) {
-        // Legacy synthetic binding has no corresponding graph edge to drop.
-        // The user-visible way to remove it is to migrate the project (which
-        // turns it into a real edge) or to set issueIntegrationEnabled=false
-        // on the project itself.
-        return response(400, {
-          error: 'Migrate this project before removing the legacy GitHub-issues binding',
-        });
-      }
-      if (!bindingOrNull) return response(404, { error: 'Binding not found' });
-      await g
-        .V()
-        .has('Project', 'id', projectId)
-        .out('HAS_TRACKER')
-        .hasLabel('TrackerBinding')
-        .has('id', bindingId)
-        .drop()
-        .next();
-      return response(204, {});
+      return await handleDeleteProjectTracker({
+        role,
+        response,
+        bindingId,
+        bindingOrNull,
+        g,
+        projectId,
+      });
     }
 
     // /projects/{id}/trackers/{bindingId}/issues...
@@ -1191,81 +1354,29 @@ export const handler = async (event, context) => {
       // no request waits on a whole long discussion; a provider that reads it
       // in one call answers with nextPage null.
       if (httpMethod === 'GET' && resourceId && path.endsWith('/comments')) {
-        const page = parsePageParam(queryStringParameters?.page);
-        if (page === null) return response(400, { error: INVALID_PAGE_ERROR });
-        if (page !== undefined && provider.getIssueDiscussionPage) {
-          return response(
-            200,
-            await provider.getIssueDiscussionPage(
-              ctx,
-              binding.externalProjectKey,
-              resourceId,
-              page,
-              ...(binding.provider === 'azure-boards' ? [queryStringParameters?.pageToken] : []),
-            ),
-          );
-        }
-        // An unpaged request (an older client) gets the first page, as before
-        // paging, rather than a whole discussion read behind the timeout.
-        if (provider.getIssueDiscussionPage) {
-          const first = await provider.getIssueDiscussionPage(
-            ctx,
-            binding.externalProjectKey,
-            resourceId,
-            1,
-          );
-          return response(200, first.comments);
-        }
-        const comments = await provider.getIssueDiscussion(
+        return await handleListIssueComments({
+          queryStringParameters,
+          response,
+          provider,
           ctx,
-          binding.externalProjectKey,
+          binding,
           resourceId,
-        );
-        return response(200, page === undefined ? comments : { comments, nextPage: null });
+        });
       }
 
       // POST /projects/{id}/trackers/{bid}/issues/{rid}/comments
       if (httpMethod === 'POST' && resourceId && path.endsWith('/comments')) {
-        if (typeof provider.addIssueComment !== 'function')
-          return response(405, { error: 'Comments are read-only for this tracker' });
-        const data = body ? JSON.parse(body) : {};
-        if (!String(data.body || '').trim()) {
-          return response(400, { error: 'body is required' });
-        }
-        const comment = await provider.addIssueComment(
-          ctx,
-          binding.externalProjectKey,
-          resourceId,
-          String(data.body).trim(),
-        );
-        return response(201, comment);
+        return await handleAddIssueComment({ provider, response, body, ctx, binding, resourceId });
       }
 
       // GET /projects/{id}/trackers/{bid}/issues/{rid}
       if (httpMethod === 'GET' && resourceId) {
-        const issue = await provider.getIssue(ctx, binding.externalProjectKey, resourceId);
-        return response(200, issue);
+        return await handleGetIssue({ provider, ctx, binding, resourceId, response });
       }
 
       // GET /projects/{id}/trackers/{bid}/issues
       if (httpMethod === 'GET' && path.endsWith('/issues')) {
-        const options = {
-          state: queryStringParameters?.state,
-          q: queryStringParameters?.q,
-          page: queryStringParameters?.page,
-          perPage: queryStringParameters?.perPage,
-          // Cursor for providers (Jira Cloud since CHANGE-2046) that require
-          // it; ignored by GitHub which uses page-number pagination.
-          pageToken: queryStringParameters?.pageToken,
-          // Issue-type filter for providers that expose issue types.
-          type: queryStringParameters?.type,
-          // Children of this issue, or linked ideas in Jira Product Discovery.
-          parent: queryStringParameters?.parent,
-          // Ask for the project's issue types alongside the first page.
-          withTypes: queryStringParameters?.withTypes,
-        };
-        const issues = await provider.listIssues(ctx, binding.externalProjectKey, options);
-        return response(200, issues);
+        return await handleListIssues({ queryStringParameters, provider, ctx, binding, response });
       }
     } catch (err) {
       return handleProviderError(response, err);

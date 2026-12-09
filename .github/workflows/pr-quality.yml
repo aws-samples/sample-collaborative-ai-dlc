@@ -13,7 +13,9 @@ concurrency:
 
 jobs:
   revisions:
-    runs-on: ubuntu-latest
+    # The CodeBuild runner; a fork or a bot gets a GitHub-hosted runner
+    # (docs/development/ci-runners.md).
+    runs-on: ${{ github.repository == 'aws-samples/sample-collaborative-ai-dlc' && !endsWith(github.actor, '[bot]') && (!github.event.pull_request || (github.event.pull_request.head.repo.id == github.event.repository.id && github.event.pull_request.user.type != 'Bot')) && format('codebuild-collaborative-github-{0}-{1}', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
     timeout-minutes: 5
     outputs:
       merge-base: ${{ steps.refs.outputs.merge-base }}
@@ -51,7 +53,7 @@ jobs:
     name: coverage-${{ matrix.revision }}
     needs: revisions
     if: needs.revisions.outputs.coverage-needed == 'true' || needs.revisions.outputs.frontend-needed == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.repository == 'aws-samples/sample-collaborative-ai-dlc' && !endsWith(github.actor, '[bot]') && (!github.event.pull_request || (github.event.pull_request.head.repo.id == github.event.repository.id && github.event.pull_request.user.type != 'Bot')) && format('codebuild-collaborative-github-{0}-{1}', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -85,6 +87,16 @@ jobs:
         run: |
           npm ci
           npm ci --prefix lambda/yjs-server --ignore-scripts
+      # Docker Hub limits pulls per address, and CodeBuild shares its addresses
+      # between users. On the CodeBuild runner, Testcontainers gets its images
+      # through the Docker Hub cache in ECR of the runner's account
+      # (docs/development/ci-runners.md).
+      - name: Use the Docker Hub cache of the CodeBuild runner
+        if: runner.environment == 'self-hosted' && steps.install.outcome == 'success'
+        run: |
+          registry="$(aws sts get-caller-identity --query Account --output text).dkr.ecr.us-east-1.amazonaws.com"
+          aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin "$registry"
+          echo "TESTCONTAINERS_HUB_IMAGE_NAME_PREFIX=$registry/docker-hub/" >> "$GITHUB_ENV"
       - name: Measure backend coverage
         id: tests
         if: steps.install.outcome == 'success'
@@ -146,7 +158,7 @@ jobs:
       always() &&
       github.event.pull_request.head.repo.id == github.event.repository.id &&
       github.actor != 'dependabot[bot]'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.repository == 'aws-samples/sample-collaborative-ai-dlc' && !endsWith(github.actor, '[bot]') && (!github.event.pull_request || (github.event.pull_request.head.repo.id == github.event.repository.id && github.event.pull_request.user.type != 'Bot')) && format('codebuild-collaborative-github-{0}-{1}', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
       contents: write
@@ -202,7 +214,7 @@ jobs:
   report:
     needs: [revisions, coverage]
     if: always() && needs.revisions.result == 'success'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.repository == 'aws-samples/sample-collaborative-ai-dlc' && !endsWith(github.actor, '[bot]') && (!github.event.pull_request || (github.event.pull_request.head.repo.id == github.event.repository.id && github.event.pull_request.user.type != 'Bot')) && format('codebuild-collaborative-github-{0}-{1}', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2

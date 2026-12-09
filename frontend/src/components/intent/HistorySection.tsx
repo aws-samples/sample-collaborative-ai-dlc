@@ -1,4 +1,5 @@
 import { GateAttachmentHistory } from './GateAttachments';
+import { artifactReference } from '@/contexts/artifactContent';
 import { useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight, Compass, FileQuestion } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
@@ -331,10 +332,10 @@ function CompactQuestionRow({
               <span className="text-xs text-muted-foreground">Influenced:</span>
               {influencedArtifacts.map((a) => (
                 <Button
-                  key={a.id}
+                  key={artifactReference(a)}
                   size="xs"
                   variant="outline"
-                  onClick={() => focusWorkProduct({ kind: 'artifact', id: a.id })}
+                  onClick={() => focusWorkProduct({ kind: 'artifact', id: artifactReference(a) })}
                 >
                   {a.title || 'Document'}
                 </Button>

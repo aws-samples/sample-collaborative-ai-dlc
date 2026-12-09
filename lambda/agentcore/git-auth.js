@@ -1,7 +1,7 @@
 import { chmod, lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { devNull } from 'node:os';
 import path from 'node:path';
-import { buildCloneUrl } from '../shared/git-providers.js';
+import { buildCloneUrl, getProvider } from '../shared/git-providers.js';
 import { invokeCredentialBroker } from './clients.js';
 import { ENGINE_PRIVATE_DIRECTORY } from './engine-private.js';
 import { runGitCommand } from './git-runner.js';
@@ -223,7 +223,7 @@ export const withGitCredential = async (
         ['fetch.recurseSubmodules', 'false'],
         // A private instance may redirect unauthenticated clients to an SSO host.
         // Git must never prompt this credential helper for the redirected origin.
-        ...(context.provider === 'gitlab' && context.repository.startsWith('gitlab:')
+        ...(getProvider(context.provider).instanceFor(context.repository)
           ? [['http.followRedirects', 'false']]
           : []),
         ...(checkout

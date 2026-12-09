@@ -1,3 +1,4 @@
+import { parseGithubRepo } from '../shared/github-instance.js';
 import { spacePermissions, VIEWER_DENIED } from '../shared/space-permissions.js';
 import { realtimePermissions } from '../shared/realtime-permissions.js';
 import { fetchMembershipRole, membershipStore } from '../shared/space-membership.js';
@@ -306,7 +307,7 @@ const readV2Settings = (v) => {
 const buildLegacyBinding = (project) => ({
   id: LEGACY_GITHUB_BINDING_ID,
   provider: 'github-issues',
-  instance: 'public',
+  instance: parseGithubRepo(project.gitRepo).instance ?? 'public',
   externalProjectKey: project.gitRepo,
   displayName: project.gitRepo,
   createdAt: project.createdAt,

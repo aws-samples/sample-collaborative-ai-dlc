@@ -32,6 +32,7 @@ import { deriveArtifacts } from '../commands/derive-artifacts.js';
 import { recordPr } from '../commands/record-pr.js';
 import { initLane } from '../commands/lane.js';
 import { nativePrepare } from '../commands/native-prepare.js';
+import { nativeTurn } from '../commands/native-turn.js';
 import { installMethodology } from '../native-install.js';
 import { verifyMcp } from '../commands/verify-mcp.js';
 import { resolveStageMcpSecrets } from '../mcp-secret-broker.js';
@@ -826,5 +827,229 @@ describe('native-prepare under the grant of its invocation', () => {
     });
     expect(meta.nativeInstall).toBeUndefined();
     expect(denials).toEqual([expect.objectContaining({ reason: 'op_not_allowed' })]);
+  });
+});
+
+// A turn of a native intent reads its execution row, records the conversation
+// it starts, sends what the CLI says to the output of the intent and records
+// the usage, all through engine-data under the invocation's grant. The CLI is
+// a launch of the test's own, and the methodology an adapter of its own: what
+// is looked at here is what reaches the store.
+describe('native-turn under the grant of its invocation', () => {
+  const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const forged = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey;
+  const MODEL = 'us.anthropic.claude-sonnet-4-6';
+  const invocationToken = ['fixture', 'bearer', 'token', '3d7a'].join('-');
+  const grant = (scope = {}, key = privateKey) =>
+    issueGatewayGrant(
+      { mode: 'execution', ...IDS, ...scope },
+      { keyId: 'kid', sign: async (m) => cryptoSign('sha256', m, key), now: () => Date.now() },
+    );
+  let meta;
+  let denials;
+  let outputs;
+  let records;
+  let run;
+
+  // The real store gateway in front of the row of a prepared native execution.
+  beforeEach(async () => {
+    meta = {
+      ...IDS,
+      engine: 'native',
+      status: 'RUNNING',
+      title: 'Add a health endpoint',
+      agentCli: 'claude',
+      cliModels: { claude: MODEL },
+      repos: ['acme/api'],
+      branch: 'aidlc/i-1',
+      gitProvider: 'github',
+      nativeMethodology: { id: 'aidlc', settings: null },
+      nativeWorkspace: { repos: [{ repo: 'acme/api', startCommit: 'c'.repeat(40) }] },
+      nativeInstall: { id: 'aidlc', version: '1.0.0', sources: [] },
+    };
+    denials = [];
+    outputs = [];
+    records = [];
+    const store = {
+      getExecution: async (executionId) => (executionId === meta.executionId ? meta : null),
+      getStage: async () => null,
+      appendOutput: async (output) => {
+        outputs.push(output);
+        return { seq: outputs.length, timestamp: 'T' };
+      },
+      recordNativeConversation: async ({ conversation, samples = [], requestId }) => {
+        records.push({ conversation, samples });
+        meta = { ...meta, nativeConversation: { ...conversation, updatedAt: 'T' } };
+        return samples.map((sample, index) => ({ ...sample, metricId: `${requestId}-${index}` }));
+      },
+    };
+    const storeGateway = createStoreGateway({
+      verifyGrant: (token) => verifyGatewayGrant(token, { publicKeyFor: async () => publicKey }),
+      createStore: () => store,
+      audit: (record) => record.decision === 'deny' && denials.push(record),
+    });
+    engineDataGateway = { handles: (op) => op.startsWith('store.'), handle: storeGateway };
+    await mkdir(
+      path.join(workspace, 'spaces', IDS.projectId, 'intents', IDS.intentId, 'acme/api/.git'),
+      { recursive: true },
+    );
+    // What a run of Claude Code prints: its message, and a result with the
+    // usage of the conversation so far.
+    run = vi.fn(async ({ onStdout }) => {
+      // The conversation is on the row before the CLI starts.
+      expect(meta.nativeConversation).toMatchObject({ cli: 'claude', usageTotals: {} });
+      const events = [
+        { type: 'system', subtype: 'init', model: MODEL },
+        {
+          type: 'assistant',
+          message: { role: 'assistant', content: [{ type: 'text', text: 'Which database?' }] },
+        },
+        {
+          type: 'result',
+          subtype: 'success',
+          is_error: false,
+          result: 'Which database?',
+          modelUsage: { [MODEL]: { inputTokens: 10, outputTokens: 5 } },
+        },
+      ];
+      onStdout(`${events.map((event) => JSON.stringify(event)).join('\n')}\n`);
+      return { exitCode: 0, stderrTail: '' };
+    });
+  });
+
+  const adapter = async ({ project }, host) => {
+    const said = await host.cli({ directory: project, input: 'go', conversation: 'new' });
+    return { result: 'waiting', message: said.message };
+  };
+  const turn = () => {
+    const { store, broadcast } = containerDeps();
+    return nativeTurn(
+      { ...IDS, turn: { kind: 'start' } },
+      {
+        store,
+        broadcast,
+        env: { AWS_BEARER_TOKEN_BEDROCK: invocationToken, AWS_REGION: 'us-east-1' },
+        availableClis: ['claude'],
+        adapter: () => adapter,
+        run,
+        // The storage of this test is the temporary directory of the suite.
+        root: workspace,
+        storageAvailable: async () => true,
+        enterScope: (_ids, operation) => operation(),
+      },
+    );
+  };
+  const storeOps = () => opsCalled().filter((op) => op.startsWith('store.'));
+  const nothingRecorded = () => {
+    expect(run).not.toHaveBeenCalled();
+    expect(records).toEqual([]);
+    expect(outputs).toEqual([]);
+    expect(meta.nativeConversation).toBeUndefined();
+  };
+
+  it('records its conversation, its output and its usage through engine-data alone', async () => {
+    const result = await runWithGatewayGrant(await grant(), turn);
+    expect(result).toEqual({
+      ok: true,
+      methodology: 'aidlc',
+      result: 'waiting',
+      message: 'Which database?',
+    });
+    expect(run).toHaveBeenCalledOnce();
+    // One read of the row, then the new conversation before anything else.
+    expect(storeOps().slice(0, 2)).toEqual([
+      'store.getExecution',
+      'store.recordNativeConversation',
+    ]);
+    expect(storeOps().toSorted()).toEqual([
+      'store.appendOutput',
+      'store.getExecution',
+      'store.recordNativeConversation',
+      'store.recordNativeConversation',
+    ]);
+    const sessionId = records[0].conversation.sessionId;
+    expect(records).toEqual([
+      { conversation: { cli: 'claude', sessionId, usageTotals: {} }, samples: [] },
+      {
+        conversation: {
+          cli: 'claude',
+          sessionId,
+          usageTotals: { [MODEL]: { tokensInput: 10, tokensOutput: 5 } },
+        },
+        samples: [
+          {
+            metrics: { tokensInput: 10, tokensOutput: 5 },
+            resolvedModel: MODEL,
+            measured: true,
+          },
+        ],
+      },
+    ]);
+    expect(meta.nativeConversation).toMatchObject({
+      cli: 'claude',
+      sessionId,
+      usageTotals: { [MODEL]: { tokensInput: 10, tokensOutput: 5 } },
+    });
+    // Under no stage: the output of the intent.
+    expect(outputs).toEqual([
+      {
+        executionId: 'i-1',
+        stageInstanceId: null,
+        unitSlug: null,
+        sectionIndex: null,
+        kind: 'stdout',
+        content: 'Which database?',
+        display: expect.anything(),
+      },
+    ]);
+    expect(denials).toEqual([]);
+    expect(functionsCalled()).toEqual(['engine-data']);
+    expect(directCallCount()).toBe(0);
+  });
+
+  it('is refused without a grant, before engine-data is asked', async () => {
+    expect(await turn()).toEqual({
+      ok: false,
+      result: 'failed',
+      reason: 'execution_unavailable',
+      detail: 'ENGINE_DATA_GRANT_MISSING',
+    });
+    expect(invocations).toEqual([]);
+    nothingRecorded();
+  });
+
+  it.each([
+    ['a grant of another execution', () => grant({ intentId: 'i-2', executionId: 'i-2' })],
+    ['a grant of another space', () => grant({ projectId: 'p-2' })],
+    ['a grant that this deployment did not sign', () => grant({}, forged)],
+    ['a token that is no grant', async () => 'not-a-grant'],
+  ])('is refused with %s', async (_name, issue) => {
+    const result = await runWithGatewayGrant(await issue(), turn);
+    expect(result).toMatchObject({ ok: false, result: 'failed', reason: 'execution_unavailable' });
+    expect(denials).toHaveLength(1);
+    expect(opsCalled()).toEqual(['store.getExecution']);
+    nothingRecorded();
+    expect(directCallCount()).toBe(0);
+  });
+
+  // A stage grant may read the execution, so the command gets as far as the
+  // record of the conversation. engine-data takes that from an execution
+  // grant only, and no CLI starts without it.
+  it('records nothing and starts no CLI under a stage grant', async () => {
+    const token = await grant({
+      mode: 'stage',
+      stageId: 'requirements-analysis',
+      orchestratorRunId: 'run-1',
+      stageCallbackId: 'cb-1',
+    });
+    expect(await runWithGatewayGrant(token, turn)).toMatchObject({
+      ok: false,
+      result: 'failed',
+      reason: 'native_turn_failed',
+    });
+    expect(storeOps()).toEqual(['store.getExecution', 'store.recordNativeConversation']);
+    expect(denials).toEqual([expect.objectContaining({ reason: 'op_not_allowed' })]);
+    nothingRecorded();
+    expect(directCallCount()).toBe(0);
   });
 });

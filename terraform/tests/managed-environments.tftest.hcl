@@ -15,6 +15,14 @@ mock_provider "aws" {
     override_during = plan
     defaults        = { arn = "arn:aws:iam::123456789012:role/test" }
   }
+  mock_resource "aws_iam_instance_profile" {
+    override_during = plan
+    defaults        = { arn = "arn:aws:iam::123456789012:instance-profile/test" }
+  }
+  # What GetEbsDefaultKmsKeyId returns while the default key is AWS managed.
+  mock_data "aws_ebs_default_kms_key" {
+    defaults = { key_arn = "alias/aws/ebs" }
+  }
 }
 
 variables {
@@ -191,6 +199,348 @@ run "control_reads_only_the_core_image_scan" {
         Resource = "arn:aws:ecr:us-east-1:123456789012:repository/core"
     }]
     error_message = "The control lambda may read scan findings only from the core image repository."
+  }
+}
+
+run "instances_launch_with_the_platform_instance_profile" {
+  command = plan
+
+  module {
+    source = "./modules/compute/managed-environments"
+  }
+
+  variables {
+    instances_compute_enabled    = true
+    iam_role_path                = "/product/"
+    iam_permissions_boundary_arn = "arn:aws:iam::123456789012:policy/boundary"
+  }
+
+  override_resource {
+    target          = aws_iam_role.instances_instance
+    override_during = plan
+    values          = { arn = "arn:aws:iam::123456789012:role/product/test-instances-instance-test" }
+  }
+
+  assert {
+    condition = (
+      aws_iam_role.instances_instance.path == "/product/" &&
+      aws_iam_role.instances_instance.permissions_boundary == "arn:aws:iam::123456789012:policy/boundary" &&
+      aws_iam_instance_profile.instances.path == "/product/"
+    )
+    error_message = "The instance role and profile must use iam_role_path and iam_permissions_boundary_arn."
+  }
+
+  assert {
+    condition     = jsondecode(aws_iam_role.instances_instance.assume_role_policy).Statement[0].Principal.Service == "ec2.amazonaws.com"
+    error_message = "The instance role must be assumable by EC2."
+  }
+
+  assert {
+    condition     = aws_iam_role_policy_attachment.instances_instance.policy_arn == "arn:aws:iam::aws:policy/BedrockAgentCoreRuntimeInstancesInstanceRolePolicy"
+    error_message = "The instance role carries AgentCore's instance role policy."
+  }
+
+  assert {
+    condition     = local.instances_compute_environment.MANAGED_INSTANCES_INSTANCE_PROFILE_ARN == "arn:aws:iam::123456789012:instance-profile/test"
+    error_message = "New capacity providers must launch with the platform's instance profile."
+  }
+
+  assert {
+    condition = anytrue([
+      for s in jsondecode(aws_iam_role_policy.instances_operator.policy).Statement :
+      s.Action == ["iam:PassRole"] && s.Resource == aws_iam_role.instances_instance.arn && s.Condition.StringLike["iam:PassedToService"] == "ec2.*"
+    ])
+    error_message = "The operator role may pass only the instance role, and only to EC2."
+  }
+
+  assert {
+    condition = anytrue([
+      for s in jsondecode(aws_iam_role_policy.status_instances[0].policy).Statement :
+      s.Action == ["iam:PassRole"] && s.Resource == aws_iam_role.instances_instance.arn &&
+      s.Condition.StringEquals["iam:PassedToService"] == "ec2.amazonaws.com"
+    ])
+    error_message = "CreateCapacityProvider's caller must be able to pass the instance role, to EC2 only."
+  }
+
+  assert {
+    condition = length([
+      for s in jsondecode(aws_iam_role_policy.status_instances[0].policy).Statement : s
+      if contains(s.Action, "iam:PassRole") && s.Resource == aws_iam_role.instances_instance.arn
+    ]) == 1
+    error_message = "The status lambda may pass the instance role through one statement only, the EC2-scoped one."
+  }
+
+  assert {
+    condition = anytrue([
+      for s in jsondecode(aws_iam_role_policy.status_instances[0].policy).Statement :
+      s.Action == ["iam:GetInstanceProfile"] && s.Resource == aws_iam_instance_profile.instances.arn
+    ])
+    error_message = "CreateCapacityProvider's caller must be able to read the instance profile."
+  }
+}
+
+run "instances_keep_the_aws_managed_ebs_default" {
+  command = plan
+
+  module {
+    source = "./modules/compute/managed-environments"
+  }
+
+  variables {
+    instances_compute_enabled = true
+  }
+
+  assert {
+    condition     = local.instances_compute_environment.MANAGED_INSTANCES_VOLUME_KMS_KEY_ARN == ""
+    error_message = "Without kms_key_arn, Instances volumes must keep the account's EBS encryption default."
+  }
+
+  assert {
+    condition     = length(data.aws_kms_key.ebs_default) == 0
+    error_message = "The AWS managed default key must not be described (that creates it when missing)."
+  }
+
+  assert {
+    condition = !anytrue([
+      for s in jsondecode(aws_iam_role_policy.instances_operator.policy).Statement :
+      contains(s.Action, "kms:CreateGrant")
+    ])
+    error_message = "An AWS managed default key needs no KMS grant on the operator role."
+  }
+
+  assert {
+    condition = !anytrue([
+      for s in jsondecode(aws_iam_role_policy.status_instances[0].policy).Statement :
+      contains(flatten([s.Action]), "kms:DescribeKey")
+    ])
+    error_message = "Without kms_key_arn, the status role must not get kms:DescribeKey (its resource would be empty)."
+  }
+}
+
+run "instances_skip_the_aws_managed_default_given_as_alias_arn" {
+  command = plan
+
+  module {
+    source = "./modules/compute/managed-environments"
+  }
+
+  variables {
+    instances_compute_enabled = true
+  }
+
+  override_data {
+    target = data.aws_ebs_default_kms_key.current
+    values = { key_arn = "arn:aws:kms:us-east-1:123456789012:alias/aws/ebs" }
+  }
+
+  assert {
+    condition     = length(data.aws_kms_key.ebs_default) == 0
+    error_message = "The AWS managed default key must not be described when given as an alias ARN."
+  }
+}
+
+run "instances_grant_a_customer_managed_ebs_default_key" {
+  command = plan
+
+  module {
+    source = "./modules/compute/managed-environments"
+  }
+
+  variables {
+    instances_compute_enabled = true
+  }
+
+  override_data {
+    target = data.aws_ebs_default_kms_key.current
+    values = { key_arn = "arn:aws:kms:us-east-1:123456789012:alias/ebs-default" }
+  }
+
+  override_data {
+    target = data.aws_kms_key.ebs_default[0]
+    values = {
+      arn         = "arn:aws:kms:us-east-1:123456789012:key/22222222-3333-4444-5555-666666666666"
+      key_manager = "CUSTOMER"
+    }
+  }
+
+  assert {
+    condition     = local.instances_compute_environment.MANAGED_INSTANCES_VOLUME_KMS_KEY_ARN == ""
+    error_message = "Without kms_key_arn, Instances volumes must keep the account's EBS encryption default."
+  }
+
+  assert {
+    condition = anytrue([
+      for s in jsondecode(aws_iam_role_policy.instances_operator.policy).Statement :
+      contains(s.Action, "kms:CreateGrant") &&
+      s.Resource == ["arn:aws:kms:us-east-1:123456789012:key/22222222-3333-4444-5555-666666666666"] &&
+      s.Condition.Bool["kms:GrantIsForAWSResource"] == "true" &&
+      s.Condition.StringLike["kms:ViaService"] == "ec2.*.amazonaws.com"
+    ])
+    error_message = "The operator role may create grants on the resolved default key, through EC2 and for AWS resources only."
+  }
+
+  assert {
+    condition = anytrue([
+      for s in jsondecode(aws_iam_role_policy.instances_operator.policy).Statement :
+      contains(s.Action, "kms:GenerateDataKeyWithoutPlaintext") &&
+      s.Resource == ["arn:aws:kms:us-east-1:123456789012:key/22222222-3333-4444-5555-666666666666"]
+    ])
+    error_message = "The operator role may use the resolved default key to create encrypted volumes."
+  }
+}
+
+run "instances_encrypt_workspace_volumes_with_kms_key_arn" {
+  command = plan
+
+  module {
+    source = "./modules/compute/managed-environments"
+  }
+
+  variables {
+    instances_compute_enabled = true
+    kms_key_arn               = "arn:aws:kms:us-east-1:123456789012:key/11111111-2222-3333-4444-555555555555"
+  }
+
+  assert {
+    condition     = local.instances_compute_environment.MANAGED_INSTANCES_VOLUME_KMS_KEY_ARN == var.kms_key_arn
+    error_message = "Instances volumes must be encrypted with kms_key_arn."
+  }
+
+  assert {
+    condition = anytrue([
+      for s in jsondecode(aws_iam_role_policy.instances_operator.policy).Statement :
+      contains(s.Action, "kms:CreateGrant") && s.Resource == [var.kms_key_arn] &&
+      s.Condition.Bool["kms:GrantIsForAWSResource"] == "true" &&
+      s.Condition.StringLike["kms:ViaService"] == "ec2.*.amazonaws.com"
+    ])
+    error_message = "The operator role may create grants on kms_key_arn, through EC2 and for AWS resources only."
+  }
+
+  assert {
+    condition = anytrue([
+      for s in jsondecode(aws_iam_role_policy.instances_operator.policy).Statement :
+      contains(s.Action, "kms:GenerateDataKeyWithoutPlaintext") && s.Resource == [var.kms_key_arn] &&
+      s.Condition.StringLike["kms:ViaService"] == "ec2.*.amazonaws.com"
+    ])
+    error_message = "The operator role may use kms_key_arn to create encrypted volumes, through EC2 only."
+  }
+
+  assert {
+    condition = anytrue([
+      for s in jsondecode(aws_iam_role_policy.status_instances[0].policy).Statement :
+      s.Action == ["kms:DescribeKey"] && s.Resource == var.kms_key_arn
+    ])
+    error_message = "CreateCapacityProvider's caller must be able to describe kms_key_arn."
+  }
+}
+
+run "instances_grant_no_aws_managed_default_key_given_by_arn" {
+  command = plan
+
+  module {
+    source = "./modules/compute/managed-environments"
+  }
+
+  variables {
+    instances_compute_enabled = true
+  }
+
+  override_data {
+    target = data.aws_ebs_default_kms_key.current
+    values = { key_arn = "arn:aws:kms:us-east-1:123456789012:key/1234abcd-12ab-44cd-86ef-1234567890ab" }
+  }
+
+  override_data {
+    target = data.aws_kms_key.ebs_default[0]
+    values = {
+      arn         = "arn:aws:kms:us-east-1:123456789012:key/1234abcd-12ab-44cd-86ef-1234567890ab"
+      key_manager = "AWS"
+    }
+  }
+
+  assert {
+    condition = !anytrue([
+      for s in jsondecode(aws_iam_role_policy.instances_operator.policy).Statement :
+      contains(s.Action, "kms:CreateGrant")
+    ])
+    error_message = "An AWS managed default key needs no KMS grant on the operator role, however it is named."
+  }
+}
+
+run "instances_use_only_kms_key_arn_over_a_customer_managed_default" {
+  command = plan
+
+  module {
+    source = "./modules/compute/managed-environments"
+  }
+
+  variables {
+    instances_compute_enabled = true
+    kms_key_arn               = "arn:aws:kms:us-east-1:123456789012:key/11111111-2222-3333-4444-555555555555"
+  }
+
+  override_data {
+    target = data.aws_ebs_default_kms_key.current
+    values = { key_arn = "arn:aws:kms:us-east-1:123456789012:key/22222222-3333-4444-5555-666666666666" }
+  }
+
+  assert {
+    condition     = length(data.aws_kms_key.ebs_default) == 0
+    error_message = "With kms_key_arn set, the default EBS key must not be described."
+  }
+
+  assert {
+    condition = anytrue([
+      for s in jsondecode(aws_iam_role_policy.instances_operator.policy).Statement :
+      contains(s.Action, "kms:CreateGrant") && s.Resource == [var.kms_key_arn]
+    ])
+    error_message = "With kms_key_arn set, the operator role may use only that key."
+  }
+}
+
+run "instance_profile_and_key_access_survive_disabling_instances" {
+  command = plan
+
+  module {
+    source = "./modules/compute/managed-environments"
+  }
+
+  variables {
+    instances_compute_enabled = false
+    kms_key_arn               = "arn:aws:kms:us-east-1:123456789012:key/11111111-2222-3333-4444-555555555555"
+  }
+
+  assert {
+    condition = (
+      aws_iam_role.instances_instance.name == "test-instances-instance-test" &&
+      aws_iam_instance_profile.instances.name == "test-instances-instance-test" &&
+      aws_iam_role_policy_attachment.instances_instance.role == "test-instances-instance-test"
+    )
+    error_message = "The instance role and profile must exist with the feature off (retained capacity providers reference them)."
+  }
+
+  assert {
+    condition = anytrue([
+      for s in jsondecode(aws_iam_role_policy.instances_operator.policy).Statement :
+      s.Action == ["iam:PassRole"] && s.Resource == aws_iam_role.instances_instance.arn
+    ])
+    error_message = "Turning Instances off must keep the operator role's PassRole on the instance role."
+  }
+
+  assert {
+    condition = anytrue([
+      for s in jsondecode(aws_iam_role_policy.instances_operator.policy).Statement :
+      contains(s.Action, "kms:CreateGrant") && s.Resource == [var.kms_key_arn]
+    ])
+    error_message = "Turning Instances off must keep the operator role's access to the volume key."
+  }
+
+  assert {
+    condition = (
+      local.instances_compute_environment.MANAGED_INSTANCES_INSTANCE_PROFILE_ARN == "" &&
+      local.instances_compute_environment.MANAGED_INSTANCES_VOLUME_KMS_KEY_ARN == ""
+    )
+    error_message = "Turning Instances off must stop exposing the profile and the volume key to the lambdas."
   }
 }
 
