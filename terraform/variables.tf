@@ -310,6 +310,20 @@ variable "enable_waf" {
   default     = false
 }
 
+variable "waf_api_rate_limit" {
+  description = "With enable_waf, REST API requests allowed per client IP in 5 minutes before the CloudFront rate-limit rule matches"
+  type        = number
+  default     = 2000
+  nullable    = false
+}
+
+variable "waf_api_rate_limit_action" {
+  description = "With enable_waf, what the CloudFront rate-limit rule does with requests over waf_api_rate_limit: count (CloudWatch metric only) or block (HTTP 429)"
+  type        = string
+  default     = "count"
+  nullable    = false
+}
+
 # ---------------------------------------------------------------------------
 # Authentication and enterprise federation
 # ---------------------------------------------------------------------------

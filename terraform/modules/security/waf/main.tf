@@ -103,6 +103,65 @@ resource "aws_wafv2_web_acl" "cloudfront" {
     }
   }
 
+  # Rate limit REST API requests per client IP. Only this ACL sees the
+  # viewer's address: the regional ACL sees CloudFront, and the client
+  # controls the first X-Forwarded-For entry. CloudFront normalizes the path
+  # before it picks the /api/* behavior but sends the raw path to the API, so
+  # //api/x and /z/../api/x reach it too: match /api/ anywhere in the decoded
+  # path, as RequireCloudFrontOrigin does. Priority 5 runs it before the
+  # managed groups, so requests they block still count toward the limit.
+  rule {
+    name     = "RateLimitApiPerIp"
+    priority = 5
+
+    action {
+      dynamic "count" {
+        for_each = var.api_rate_limit_action == "count" ? [1] : []
+        content {}
+      }
+
+      dynamic "block" {
+        for_each = var.api_rate_limit_action == "block" ? [1] : []
+        content {
+          custom_response {
+            response_code            = 429
+            custom_response_body_key = "too-many-requests"
+          }
+        }
+      }
+    }
+
+    statement {
+      rate_based_statement {
+        limit                 = var.api_rate_limit
+        evaluation_window_sec = 300
+        aggregate_key_type    = "IP"
+
+        scope_down_statement {
+          byte_match_statement {
+            search_string         = "/api/"
+            positional_constraint = "CONTAINS"
+
+            field_to_match {
+              uri_path {}
+            }
+
+            text_transformation {
+              priority = 0
+              type     = "URL_DECODE"
+            }
+          }
+        }
+      }
+    }
+
+    visibility_config {
+      cloudwatch_metrics_enabled = true
+      metric_name                = "${var.project_name}-${var.environment}-cloudfront-api-rate-limit"
+      sampled_requests_enabled   = false
+    }
+  }
+
   # Label a block write: POST /api/blocks/{type} or PUT /api/blocks/{type}/{id}.
   # Count adds the label and nothing else.
   rule {
@@ -205,6 +264,13 @@ resource "aws_wafv2_web_acl" "cloudfront" {
       metric_name                = "${var.project_name}-${var.environment}-cloudfront-body-content-outside-block-writes"
       sampled_requests_enabled   = false
     }
+  }
+
+  # The SPA shows `message`, as it does for API Gateway's own 429.
+  custom_response_body {
+    key          = "too-many-requests"
+    content      = jsonencode({ message = "Too Many Requests" })
+    content_type = "APPLICATION_JSON"
   }
 
   visibility_config {

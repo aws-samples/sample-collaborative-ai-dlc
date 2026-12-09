@@ -67,7 +67,7 @@ run "preserve_application_request_sizes" {
   assert {
     condition = alltrue([
       for acl in [aws_wafv2_web_acl.cloudfront[0], aws_wafv2_web_acl.regional[0]] :
-      toset([for rule in acl.rule : rule.name if !contains(["RequireCloudFrontOrigin", "LabelBlockWrites", "BlockBodyContentOutsideBlockWrites"], rule.name)]) == toset([
+      toset([for rule in acl.rule : rule.name if !contains(["RequireCloudFrontOrigin", "RateLimitApiPerIp", "LabelBlockWrites", "BlockBodyContentOutsideBlockWrites"], rule.name)]) == toset([
         "AWSManagedRulesAmazonIpReputationList",
         "AWSManagedRulesCommonRuleSet",
         "AWSManagedRulesKnownBadInputsRuleSet",
@@ -75,7 +75,7 @@ run "preserve_application_request_sizes" {
         for rule in acl.rule :
         length(rule.override_action[0].none) == 1 &&
         length(rule.statement[0].managed_rule_group_statement[0].scope_down_statement) == 0
-        if !contains(["RequireCloudFrontOrigin", "LabelBlockWrites", "BlockBodyContentOutsideBlockWrites"], rule.name)
+        if !contains(["RequireCloudFrontOrigin", "RateLimitApiPerIp", "LabelBlockWrites", "BlockBodyContentOutsideBlockWrites"], rule.name)
       ])
     ])
     error_message = "Both ACLs must retain all baseline groups with their default actions and no route exclusions."
@@ -308,4 +308,146 @@ run "block_write_body_content_exemption" {
     ])
     error_message = "Only POST (create) and PUT (update) may be exempt; DELETE and GET carry no block body."
   }
+}
+
+run "api_rate_limit_counts_per_ip_on_cloudfront" {
+  command = plan
+  providers = {
+    aws           = aws
+    aws.us_east_1 = aws.us_east_1
+  }
+  module {
+    source = "./modules/security/waf"
+  }
+
+  assert {
+    condition = one([
+      for rule in aws_wafv2_web_acl.cloudfront[0].rule : (
+        rule.priority == 5 &&
+        length(rule.action[0].count) == 1 &&
+        length(rule.action[0].block) == 0 &&
+        rule.statement[0].rate_based_statement[0].limit == 2000 &&
+        rule.statement[0].rate_based_statement[0].evaluation_window_sec == 300 &&
+        rule.statement[0].rate_based_statement[0].aggregate_key_type == "IP"
+      ) if rule.name == "RateLimitApiPerIp"
+    ])
+    error_message = "By default the CloudFront ACL must count, not block, more than 2000 requests per client IP in 5 minutes, before the managed groups."
+  }
+
+  assert {
+    condition = one([
+      for rule in aws_wafv2_web_acl.cloudfront[0].rule : (
+        rule.statement[0].rate_based_statement[0].scope_down_statement[0].byte_match_statement[0].search_string == "/api/" &&
+        rule.statement[0].rate_based_statement[0].scope_down_statement[0].byte_match_statement[0].positional_constraint == "CONTAINS" &&
+        length(rule.statement[0].rate_based_statement[0].scope_down_statement[0].byte_match_statement[0].field_to_match[0].uri_path) == 1 &&
+        one(rule.statement[0].rate_based_statement[0].scope_down_statement[0].byte_match_statement[0].text_transformation).type == "URL_DECODE"
+      ) if rule.name == "RateLimitApiPerIp"
+    ])
+    error_message = "The rate limit must count decoded paths containing /api/, which CloudFront routes to the API even as //api/x, and not static assets or realtime connections."
+  }
+
+  assert {
+    condition     = !contains([for rule in aws_wafv2_web_acl.regional[0].rule : rule.name], "RateLimitApiPerIp")
+    error_message = "The regional ACL sees CloudFront's address, not the client's, so it must not rate limit by IP."
+  }
+}
+
+run "api_rate_limit_blocks_with_429" {
+  command = plan
+  providers = {
+    aws           = aws
+    aws.us_east_1 = aws.us_east_1
+  }
+  module {
+    source = "./modules/security/waf"
+  }
+  variables {
+    api_rate_limit        = 500
+    api_rate_limit_action = "block"
+  }
+
+  assert {
+    condition = one([
+      for rule in aws_wafv2_web_acl.cloudfront[0].rule : (
+        length(rule.action[0].count) == 0 &&
+        rule.action[0].block[0].custom_response[0].response_code == 429 &&
+        rule.action[0].block[0].custom_response[0].custom_response_body_key == "too-many-requests" &&
+        rule.statement[0].rate_based_statement[0].limit == 500
+      ) if rule.name == "RateLimitApiPerIp"
+    ])
+    error_message = "The block action must answer 429 with the JSON body at the configured limit."
+  }
+
+  assert {
+    condition = one([
+      for body in aws_wafv2_web_acl.cloudfront[0].custom_response_body :
+      jsondecode(body.content).message == "Too Many Requests" && body.content_type == "APPLICATION_JSON"
+      if body.key == "too-many-requests"
+    ])
+    error_message = "The 429 body must be JSON with a message, which the SPA shows instead of a generic error."
+  }
+}
+
+run "rejects_api_rate_limit_below_waf_minimum" {
+  command = plan
+  providers = {
+    aws           = aws
+    aws.us_east_1 = aws.us_east_1
+  }
+  module {
+    source = "./modules/security/waf"
+  }
+  variables {
+    api_rate_limit = 9
+  }
+
+  expect_failures = [var.api_rate_limit]
+}
+
+run "rejects_unknown_api_rate_limit_action" {
+  command = plan
+  providers = {
+    aws           = aws
+    aws.us_east_1 = aws.us_east_1
+  }
+  module {
+    source = "./modules/security/waf"
+  }
+  variables {
+    api_rate_limit_action = "captcha"
+  }
+
+  expect_failures = [var.api_rate_limit_action]
+}
+
+run "rejects_fractional_api_rate_limit" {
+  command = plan
+  providers = {
+    aws           = aws
+    aws.us_east_1 = aws.us_east_1
+  }
+  module {
+    source = "./modules/security/waf"
+  }
+  variables {
+    api_rate_limit = 10.5
+  }
+
+  expect_failures = [var.api_rate_limit]
+}
+
+run "rejects_api_rate_limit_above_waf_maximum" {
+  command = plan
+  providers = {
+    aws           = aws
+    aws.us_east_1 = aws.us_east_1
+  }
+  module {
+    source = "./modules/security/waf"
+  }
+  variables {
+    api_rate_limit = 2000000001
+  }
+
+  expect_failures = [var.api_rate_limit]
 }

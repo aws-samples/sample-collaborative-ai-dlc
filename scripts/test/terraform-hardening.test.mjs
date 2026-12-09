@@ -387,6 +387,13 @@ test('optional WAF protects CloudFront, API Gateway, and Cognito', () => {
   );
   assert.match(moduleBlock(rootMain, 'auth'), /waf_enabled\s+= var\.enable_waf/);
   assert.match(moduleBlock(rootMain, 'api'), /waf_enabled\s+= var\.enable_waf/);
+  assert.match(variables, /variable "waf_api_rate_limit"[\s\S]*?default\s+= 2000\n/);
+  assert.match(variables, /variable "waf_api_rate_limit_action"[\s\S]*?default\s+= "count"\n/);
+  assert.match(moduleBlock(rootMain, 'waf'), /api_rate_limit\s+= var\.waf_api_rate_limit\n/);
+  assert.match(
+    moduleBlock(rootMain, 'waf'),
+    /api_rate_limit_action\s+= var\.waf_api_rate_limit_action\n/,
+  );
   assert.match(
     moduleBlock(rootMain, 'waf'),
     /cloudfront_origin_secret\s+= module\.frontend\.cloudfront_origin_secret/,
