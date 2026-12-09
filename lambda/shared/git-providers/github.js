@@ -313,7 +313,7 @@ const getFileContents = async (ctx, repoId, filePath, branch = 'main') => {
   const { owner, repo } = splitOwnerRepo(repoId, ctx);
   const res = await ghFetch(
     ctx,
-    `${apiRoot(ctx)}/repos/${owner}/${repo}/contents/${filePath}?ref=${encodeURIComponent(branch)}`,
+    `${apiRoot(ctx)}/repos/${owner}/${repo}/contents/${encodeRefPath(filePath)}?ref=${encodeURIComponent(branch)}`,
   );
   const data = await res.json();
   if (data.message) throw new ProviderError(400, data.message);
