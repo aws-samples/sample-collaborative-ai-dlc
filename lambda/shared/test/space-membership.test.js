@@ -407,6 +407,29 @@ describe('authoritative membership and history', () => {
     expect(ddb.send.mock.calls.some(([cmd]) => cmd instanceof TransactWriteCommand)).toBe(false);
   });
 
+  it('counts pending requests across pages without reading them', async () => {
+    const ddb = { send: vi.fn() };
+    const store = createMembershipStore({ ddb, accessTable: 'access' });
+    ddb.send
+      .mockResolvedValueOnce({ Count: 3, LastEvaluatedKey: { pk: 'SPACE#s', sk: 'REQUEST#c' } })
+      .mockResolvedValueOnce({ Count: 2 });
+    expect(await store.countRequests('s')).toBe(5);
+    const [first, second] = ddb.send.mock.calls.map(([command]) => command.input);
+    expect(first).toMatchObject({
+      TableName: 'access',
+      Select: 'COUNT',
+      ConsistentRead: true,
+      ExpressionAttributeValues: { ':pk': 'SPACE#s', ':prefix': 'REQUEST#' },
+    });
+    expect(second.ExclusiveStartKey).toEqual({ pk: 'SPACE#s', sk: 'REQUEST#c' });
+
+    // Members never count as requests.
+    await add('count-requests', 'owner');
+    expect(await fixture.store.countRequests('count-requests')).toBe(0);
+    await fixture.store.createRequest({ spaceId: 'count-requests', requesterId: 'asker' });
+    expect(await fixture.store.countRequests('count-requests')).toBe(1);
+  });
+
   it('does not grant access to a deleted space with a remaining access record', async () => {
     const store = { get: vi.fn().mockResolvedValue({ membershipRole: 'owner' }) };
     const g = { V: () => ({ has: () => ({ hasNext: async () => false }) }) };

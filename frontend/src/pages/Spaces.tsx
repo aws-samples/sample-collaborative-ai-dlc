@@ -120,8 +120,14 @@ function SignalPill({
   );
 }
 
-function SpaceSignalPills({ signals }: { signals: SpaceSignals }) {
-  if (!hasOpenWork(signals)) {
+// Requests to join are the Owner's to decide, not work on an intent, but they
+// wait for someone like a question does and are shown in the same place.
+const hasSignals = (project: DashboardProject) =>
+  hasOpenWork(project.signals) || (project.pendingAccessRequests ?? 0) > 0;
+
+function SpaceSignalPills({ project }: { project: DashboardProject }) {
+  const { signals, pendingAccessRequests = 0 } = project;
+  if (!hasSignals(project)) {
     return (
       <span className="text-muted-foreground" aria-label="No open work">
         —
@@ -151,6 +157,15 @@ function SpaceSignalPills({ signals }: { signals: SpaceSignals }) {
       {signals.running > 0 && (
         <SignalPill tone="running" hint="Agents currently working.">
           {plural(signals.running, 'running', 'running')}
+        </SignalPill>
+      )}
+      {pendingAccessRequests > 0 && (
+        <SignalPill
+          tone="warning"
+          to={`/space/${project.id}/settings?tab=members`}
+          hint="People who asked to join this space. Approve or decline them in Space Settings, Members."
+        >
+          {plural(pendingAccessRequests, 'access request')}
         </SignalPill>
       )}
     </span>
@@ -279,9 +294,9 @@ function SpaceCard({
                 )
               )}
             </div>
-            {hasOpenWork(project.signals) && (
+            {hasSignals(project) && (
               <div>
-                <SpaceSignalPills signals={project.signals} />
+                <SpaceSignalPills project={project} />
               </div>
             )}
           </div>
@@ -493,7 +508,7 @@ function spaceColumns(sortBy: ProjectSort, now: number): DataTableColumn<Dashboa
       id: 'status',
       header: 'Work status',
       width: '30%',
-      cell: (p) => <SpaceSignalPills signals={p.signals} />,
+      cell: (p) => <SpaceSignalPills project={p} />,
     },
     {
       id: 'repo',

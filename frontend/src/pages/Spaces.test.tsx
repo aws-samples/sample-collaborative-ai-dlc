@@ -252,6 +252,54 @@ describe('Work status', () => {
     for (const link of within(row).queryAllByRole('link'))
       expect(link.getAttribute('href')).not.toContain('filter=');
   });
+
+  describe('access requests', () => {
+    // The space list reports the number only to an Owner of a discoverable space.
+    const asked = (count: number, intents: ReturnType<typeof intent>[] = []) =>
+      space('asked', 'Asked for', intents, { pendingAccessRequests: count });
+
+    it('shows on a card how many people asked to join, with a link to decide', async () => {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      fixtures.projects = [
+        asked(2),
+        quiet(),
+        space('none', 'None', [], { pendingAccessRequests: 0 }),
+      ];
+      renderSpaces();
+      const pills = screen.getAllByRole('link', { name: /access request/ });
+      expect(pills).toHaveLength(1);
+      expect(pills[0]).toHaveAccessibleName('2 access requests');
+      expect(pills[0]).toHaveAttribute('href', '/space/asked/settings?tab=members');
+      await user.click(pills[0]);
+      expect(screen.getByTestId('current-location')).toHaveTextContent(
+        '/space/asked/settings?tab=members',
+      );
+    });
+
+    it('shows in the table one request beside the work of the space, or alone', () => {
+      rememberListView();
+      fixtures.projects = [
+        asked(1, [intent('r1', 'RUNNING', hoursAgo(0.1))]),
+        space('only', 'Only asked', [], { pendingAccessRequests: 3 }),
+        quiet(),
+      ];
+      renderSpaces();
+      const rowOf = (name: string) =>
+        screen.getByRole('rowheader', { name }).closest('tr') as HTMLTableRowElement;
+      expect(within(rowOf('Asked for')).getByText('1 running')).toBeVisible();
+      expect(
+        within(rowOf('Asked for')).getByRole('link', { name: '1 access request' }),
+      ).toHaveAttribute('href', '/space/asked/settings?tab=members');
+      expect(
+        within(rowOf('Only asked')).getByRole('link', { name: '3 access requests' }),
+      ).toBeVisible();
+      expect(within(rowOf('Only asked')).queryByLabelText('No open work')).not.toBeInTheDocument();
+      expect(within(rowOf('Quiet')).getByLabelText('No open work')).toBeInTheDocument();
+      expect(
+        within(rowOf('Quiet')).queryByRole('link', { name: /access request/ }),
+      ).not.toBeInTheDocument();
+    });
+  });
 });
 
 describe('Create space navigation', () => {

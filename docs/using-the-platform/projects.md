@@ -15,7 +15,7 @@ A space is the workspace where intents run. It represents a product, service, or
 
 ## Finding your way
 
-You land on the **Spaces** dashboard after signing in. Each card shows what needs someone and puts the activity date beside the expandable list of active intents. Switch to the table to see repositories. The dashboard remembers your chosen view. Space owners delete a space from the card's menu.
+You land on the **Spaces** dashboard after signing in. Each card shows what needs someone and puts the activity date beside the expandable list of active intents. A space you own also shows how many people asked to join it, for example **2 access requests**, with a link to the space's Members settings. Switch to the table to see repositories. The dashboard remembers your chosen view. Space owners delete a space from the card's menu.
 
 On large screens the sidebar has a **My work** entry and two sections:
 
@@ -107,8 +107,10 @@ delegated integration access.
 Owners see an **Access requests** card above the member list while anyone is
 waiting. Pick the role (Member by default) and choose **Approve** to add the
 person, or **Decline**. Adding someone directly also settles their request.
-The space page also shows Owners how many requests are waiting, for example
-**2 access requests waiting**, next to the space name. It links to this tab.
+The Spaces dashboard and the space page also show Owners how many requests are
+waiting, for example **2 access requests waiting** next to the space name. Both
+link to this tab. The number is read with the list of spaces, which is
+refreshed every 30 seconds.
 
 #### Business roles
 
@@ -212,9 +214,10 @@ stay members-only. Spaces you belong to are marked **Joined**.
 
 Choose **Request access** to ask the Owners to add you, with an optional
 message of up to 500 characters. They see your email address and message in
-**Space Settings → Members**, and the space page shows them how many requests
-are waiting. You can have one open request per space, and you can withdraw it
-while it is pending. If it is declined, you can ask again.
+**Space Settings → Members**, and the Spaces dashboard and the space page show
+them how many requests are waiting. You can have one open request per space,
+and you can withdraw it while it is pending. If it is declined, you can ask
+again.
 
 With [notification events](notification-events.md) on, a request publishes
 `space.access.requested` and a decision publishes `space.access.decided`.

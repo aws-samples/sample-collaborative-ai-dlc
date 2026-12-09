@@ -13,8 +13,7 @@ import {
 import { Check, UserPlus, X, XCircle } from 'lucide-react';
 import { projectsService, type AccessRequest, type ProjectRole } from '@/services/projects';
 import { SettingsCard } from '@/components/settings/SettingsCard';
-import { queryClient } from '@/lib/queryClient';
-import { qk } from '@/lib/queryKeys';
+import { updatePendingAccessRequests } from '@/hooks/useProjectsCache';
 
 interface Props {
   projectId: string;
@@ -35,8 +34,9 @@ export function AccessRequestsCard({ projectId, onApproved, reloadKey }: Props) 
     try {
       const next = await projectsService.listAccessRequests(projectId);
       setRequests(next);
-      // The space page counts the same list: keep its cached copy current.
-      queryClient.setQueryData(qk.accessRequests(projectId), next);
+      // The Spaces page and the space page show this number from the space
+      // list: keep that copy current.
+      updatePendingAccessRequests(projectId, () => next.length);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load access requests');
     }
@@ -56,11 +56,8 @@ export function AccessRequestsCard({ projectId, onApproved, reloadKey }: Props) 
         decision,
         decision === 'approve' ? roles[request.userId] || 'member' : undefined,
       );
-      const settled = (list: AccessRequest[]) => list.filter((r) => r.userId !== request.userId);
-      setRequests(settled);
-      queryClient.setQueryData<AccessRequest[]>(qk.accessRequests(projectId), (cached) =>
-        cached ? settled(cached) : cached,
-      );
+      setRequests((current) => current.filter((r) => r.userId !== request.userId));
+      updatePendingAccessRequests(projectId, (count) => count - 1);
       if (decision === 'approve') onApproved();
     } catch (err) {
       await load();

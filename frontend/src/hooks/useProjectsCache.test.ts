@@ -806,6 +806,40 @@ describe('useProjectsCache — shared queryCache store', () => {
     expect(space.activity.inProgress).toBe(1);
   });
 
+  it('corrects a pending access request count in place, without reading the spaces again', async () => {
+    cacheServiceMocks.listProjects.mockResolvedValueOnce([
+      { ...v2Space('p1'), pendingAccessRequests: 2 },
+      v2Space('p2'),
+    ]);
+    cacheServiceMocks.listIntents.mockResolvedValue([]);
+
+    const { useProjectsCache, updatePendingAccessRequests } = await import('./useProjectsCache');
+    const { queryClient: client } = await import('@/lib/queryClient');
+    const { result } = renderHook(() => useProjectsCache());
+    await waitFor(() => expect(result.current.projects[1]?.activityLoading).toBe(false));
+    const count = () => result.current.projects[0].project.pendingAccessRequests;
+    const untouched = result.current.projects[1];
+    const readAt = client.getQueryState(qk.projects())!.dataUpdatedAt;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(readAt + 20_000);
+
+    try {
+      act(() => updatePendingAccessRequests('p1', (pending) => pending - 1));
+      await waitFor(() => expect(count()).toBe(1));
+      act(() => updatePendingAccessRequests('p1', () => 0));
+      await waitFor(() => expect(count()).toBe(0));
+      // A decision the list had already counted never takes it below zero.
+      act(() => updatePendingAccessRequests('p1', (pending) => pending - 1));
+      expect(count()).toBe(0);
+
+      expect(result.current.projects[1]).toBe(untouched);
+      // The list is as old as its last read: a correction does not postpone the next one.
+      expect(client.getQueryState(qk.projects())!.dataUpdatedAt).toBe(readAt);
+      expect(cacheServiceMocks.listProjects).toHaveBeenCalledOnce();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('a forced refresh during an in-flight read resolves with post-mutation data', async () => {
     const stale = deferred<Project[]>();
     cacheServiceMocks.listProjects

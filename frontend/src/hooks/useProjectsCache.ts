@@ -839,6 +839,24 @@ export function invalidateProjects() {
   return revalidateProjects('force');
 }
 
+// The Access requests card knows the number as soon as it loads or settles a
+// request. Nothing else in the space list changes with it, so the cached list
+// is corrected in place instead of reading every space again. The list keeps
+// its age: a correction is not a read.
+export function updatePendingAccessRequests(projectId: string, update: (count: number) => number) {
+  queryClient.setQueryData<Project[]>(
+    qk.projects(),
+    (projects) =>
+      projects?.map((project) => {
+        if (project.id !== projectId) return project;
+        const current = project.pendingAccessRequests ?? 0;
+        const next = Math.max(0, update(current));
+        return next === current ? project : { ...project, pendingAccessRequests: next };
+      }),
+    { updatedAt: queryClient.getQueryState(qk.projects())?.dataUpdatedAt },
+  );
+}
+
 export function refreshProjectSprints(projectId: string) {
   return revalidateSprints(projectId, 'force')
     .then(() => persistView())

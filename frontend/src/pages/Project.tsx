@@ -3,7 +3,7 @@ import { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { Link, useParams, useNavigate, useSearchParams } from 'react-router';
 import { formatAbsolute } from '@/lib/timeAgo';
 import { useProjectCache, useProjectSprintsCache, useSpaceIntents } from '@/hooks/useProjectsCache';
-import { projectsService, type Project as ProjectType } from '@/services/projects';
+import { type Project as ProjectType } from '@/services/projects';
 import { type Sprint } from '@/services/sprints';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge, badgeVariants } from '@/components/ui/badge';
@@ -328,16 +328,10 @@ function IntentsView({
   const [cancellingIntent, setCancellingIntent] = useState<string | null>(null);
   const { readOnly, canManage } = useSpacePermissions();
   const isOwner = canManage ?? project.userRole === 'owner';
-  // Requests to join from Browse spaces. Owners only: the endpoint answers 403
-  // to anyone else. Read again on every visit; the Access requests card in
-  // Settings keeps the cached list current when an Owner decides one there.
-  const accessRequests = useQuery({
-    queryKey: qk.accessRequests(projectId),
-    queryFn: () => projectsService.listAccessRequests(projectId),
-    enabled: isOwner,
-    staleTime: 0,
-  });
-  const pendingRequests = isOwner ? (accessRequests.data?.length ?? 0) : 0;
+  // Requests to join from Browse spaces. The space list reports the number to
+  // Owners and is read again every 30 seconds; the Access requests card in
+  // Settings corrects it when an Owner decides one there.
+  const pendingRequests = isOwner ? (project.pendingAccessRequests ?? 0) : 0;
   const errorMessage = error instanceof Error ? error.message : error ? String(error) : null;
 
   const handleDeleteIntent = async () => {

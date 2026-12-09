@@ -35,7 +35,6 @@ export const qk = {
   projects: () => ['projects'] as const,
   agentsSettings: () => ['agents', 'settings'] as const,
   projectIntents: (projectId: string) => ['project', projectId, 'intents'] as const,
-  accessRequests: (projectId: string) => ['project', projectId, 'access-requests'] as const,
   spaceMetrics: (projectId: string, window: string) =>
     ['project', projectId, 'metrics', window] as const,
   intentDetail: (projectId: string, intentId: string) =>
