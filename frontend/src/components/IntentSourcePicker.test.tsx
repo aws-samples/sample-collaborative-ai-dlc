@@ -313,6 +313,31 @@ describe('existing issue intent confirmation', () => {
 });
 
 describe('IntentSourcePicker', () => {
+  it('uses checked Discovery link availability before showing an expander', async () => {
+    listIssuePages.mockImplementation(
+      pageOf(
+        [
+          issue('ARC-1', 'Idea', { hasLinkedItems: false }),
+          issue('ARC-2', 'Idea', { hasLinkedItems: true, hasChildren: false }),
+          issue('FOREIGN-1', 'Idea', { hasLinkedItems: true }),
+        ],
+        [],
+        'product_discovery',
+      ),
+    );
+    renderPicker('jira-cloud');
+    expect(await screen.findByRole('button', { name: /ARC-1 Idea/ })).toBeEnabled();
+    expect(
+      screen.queryByRole('button', { name: 'Expand linked items of ARC-1' }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Expand linked items of ARC-2' })).toBeEnabled();
+    expect(
+      screen.queryByRole('button', { name: 'Expand linked items of FOREIGN-1' }),
+    ).not.toBeInTheDocument();
+    expect(listIssues).not.toHaveBeenCalled();
+    expect(lastRequest()[2]).toMatchObject({ withChildren: true });
+  });
+
   it.each(['jira-cloud', 'azure-boards'])(
     'omits known leaf chevrons for %s without requesting their children',
     async (provider) => {
@@ -507,7 +532,9 @@ describe('IntentSourcePicker', () => {
       pageOf([issue('PROJ-1', 'Spike'), issue('PROJ-2', 'Sub-task')], SOFTWARE_TYPES),
     );
     renderPicker('jira-cloud');
-    await waitFor(() => expect(lastRequest()).toEqual(['open', undefined, { withTypes: true }]));
+    await waitFor(() =>
+      expect(lastRequest()).toEqual(['open', undefined, { withTypes: true, withChildren: true }]),
+    );
 
     const select = await screen.findByRole('combobox', { name: 'Issue type' });
     await waitFor(() =>
@@ -521,7 +548,11 @@ describe('IntentSourcePicker', () => {
 
     await userEvent.selectOptions(select, 'Spike');
     await waitFor(() =>
-      expect(lastRequest()).toEqual(['open', undefined, { type: 'Spike', withTypes: true }]),
+      expect(lastRequest()).toEqual([
+        'open',
+        undefined,
+        { type: 'Spike', withTypes: true, withChildren: true },
+      ]),
     );
 
     await userEvent.click(screen.getByRole('button', { name: 'All' }));
@@ -590,7 +621,9 @@ describe('IntentSourcePicker', () => {
     await userEvent.click(
       await screen.findByRole('button', { name: 'Expand linked items of IDEAS-1' }),
     );
-    await waitFor(() => expect(listIssues.mock.calls.at(-1)?.[7]).toEqual({ parent: 'IDEAS-1' }));
+    await waitFor(() =>
+      expect(listIssues.mock.calls.at(-1)?.[7]).toEqual({ parent: 'IDEAS-1', withChildren: true }),
+    );
     expect(await screen.findByRole('button', { name: /WORK-1 Task/ })).toBeEnabled();
     expect(
       screen.queryByRole('button', { name: 'Expand linked items of WORK-1' }),
@@ -614,13 +647,18 @@ describe('IntentSourcePicker', () => {
     const search = screen.getByRole('textbox', { name: /Search/ });
     await userEvent.type(search, 'PROJ-5');
     await waitFor(() =>
-      expect(lastRequest()).toEqual(['open', 'PROJ-5', { type: 'Epic', withTypes: true }]),
+      expect(lastRequest()).toEqual([
+        'open',
+        'PROJ-5',
+        { type: 'Epic', withTypes: true, withChildren: true },
+      ]),
     );
 
     await userEvent.click(await screen.findByRole('button', { name: 'Expand children of PROJ-5' }));
     await waitFor(() =>
       expect(listIssues).toHaveBeenCalledWith('p1', 'b1', 'open', undefined, 1, 30, undefined, {
         parent: 'PROJ-5',
+        withChildren: true,
       }),
     );
     expect(select).toHaveValue('Epic');
@@ -754,10 +792,10 @@ describe('IntentSourcePicker', () => {
     expect(screen.getAllByRole('button', { name: /PROJ-3 Sub-task/ })).toHaveLength(1);
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(listIssues.mock.calls.map((call) => [call[4], call[6], call[7]])).toEqual([
-      [1, undefined, { parent: 'PROJ-1' }],
-      [2, 'children-page-2', { parent: 'PROJ-1' }],
-      [1, undefined, { parent: 'PROJ-2' }],
-      [2, 'children-page-2', { parent: 'PROJ-1' }],
+      [1, undefined, { parent: 'PROJ-1', withChildren: true }],
+      [2, 'children-page-2', { parent: 'PROJ-1', withChildren: true }],
+      [1, undefined, { parent: 'PROJ-2', withChildren: true }],
+      [2, 'children-page-2', { parent: 'PROJ-1', withChildren: true }],
     ]);
     expect(listIssuePages).toHaveBeenCalledOnce();
   });

@@ -85,7 +85,7 @@ export function TrackerIssueTree({
         branch?.nextPage ?? 1,
         30,
         branch?.nextPageToken,
-        { parent: id },
+        { parent: id, ...(binding.provider === 'jira-cloud' && { withChildren: true }) },
       );
       if (pending.current.get(id) !== request) return;
       const items = new Map((branch?.items ?? []).map((issue) => [issue.resourceId, issue]));
@@ -198,8 +198,6 @@ export function TrackerIssueTree({
                   )}
                 </button>
               </CollapsibleTrigger>
-            ) : hierarchy ? (
-              <span className="w-8 shrink-0" aria-hidden />
             ) : null}
             <button
               type="button"

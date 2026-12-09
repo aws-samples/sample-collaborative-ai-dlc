@@ -207,11 +207,13 @@ export function IntentSourcePicker({
     if (hierarchy === 'parent') return true;
     // Foreign linked issues can be selected, but their own links are outside
     // the space's delegation. Project IDs survive Jira key renames.
-    if (isDiscovery)
-      return binding?.externalProjectId
+    if (isDiscovery) {
+      const inProject = binding?.externalProjectId
         ? issue.externalProjectId === binding.externalProjectId
         : !!binding?.externalProjectKey &&
-            issue.resourceId.startsWith(`${binding.externalProjectKey}-`);
+          issue.resourceId.startsWith(`${binding.externalProjectKey}-`);
+      return inProject && issue.hasLinkedItems !== false;
+    }
     const t = issue.entityType ? typeByName.get(issue.entityType) : undefined;
     return !t || (!t.subtask && t.hierarchyLevel >= 0);
   };
@@ -276,7 +278,13 @@ export function IntentSourcePicker({
       debouncedQuery || undefined,
       PER_PAGE,
       abortController.signal,
-      hierarchy ? { type: effectiveType, withTypes: true } : {},
+      hierarchy
+        ? {
+            type: effectiveType,
+            withTypes: true,
+            ...(binding.provider === 'jira-cloud' && { withChildren: true }),
+          }
+        : {},
     );
     const request = { iter, bindingId: binding.id };
     requestRef.current = request;
