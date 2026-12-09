@@ -1,9 +1,10 @@
 name: Container Images
 
 # Builds the AgentCore and Yjs images from their Dockerfiles and scans them
-# with Trivy. Both images pin their base by digest, so OS packages only move
-# when someone bumps the pin: the weekly run reports CVEs published since the
-# last change, and pull requests that touch an image fail on fixable HIGH or
+# with Trivy. Both images pin their base by digest and upgrade the OS packages
+# in their first layer, so a build installs the fixes the distribution has
+# published by then. The weekly run reports CVEs published since the last
+# change, and pull requests that touch an image fail on fixable HIGH or
 # CRITICAL OS vulnerabilities.
 
 on:
@@ -92,8 +93,13 @@ jobs:
             --exit-code 1 --no-progress \
             "scan/${{ matrix.image }}:${{ github.sha }}"
 
-      # Code scanning keeps every finding (OS and application packages, fixed or
-      # not) on main and on the weekly run; fork pull requests cannot upload.
+      # Code scanning lists, on main and on the weekly run, the findings of
+      # every severity that have a fixed version (OS and application packages).
+      # A version bump closes them; a package bundled in a tool waits for a
+      # release of that tool with the fix. Findings without a fixed version are
+      # not listed, including those the distribution will not fix. The image
+      # build installs an OS fix when the distribution publishes one. Fork pull
+      # requests cannot upload.
       - name: Write SARIF report
         if: ${{ always() && github.event_name != 'pull_request' }}
         run: |
@@ -102,7 +108,8 @@ jobs:
             -v "$RUNNER_TEMP/trivy-cache:/root/.cache/trivy" \
             -v "$PWD:/out" \
             "$TRIVY_IMAGE" image \
-            --scanners vuln --format sarif --output "/out/trivy-${{ matrix.image }}.sarif" \
+            --scanners vuln --ignore-unfixed \
+            --format sarif --output "/out/trivy-${{ matrix.image }}.sarif" \
             --exit-code 0 --no-progress \
             "scan/${{ matrix.image }}:${{ github.sha }}"
 
