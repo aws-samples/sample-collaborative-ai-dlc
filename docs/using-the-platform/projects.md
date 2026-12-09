@@ -162,12 +162,18 @@ on a failed run, **Retry** when Collab asks about failed units, **Repair
 execution**, and retrying or checking pull requests. Retrying with guidance,
 Skip, Abort, approvals and other decisions keep their stage permissions.
 
-With enforcement on, rewinding or reshaping a run needs decide on every stage
-it resets or reshapes. All three of rewind, reshape and cancel also need decide
-on the stage the run is parked on and on every pending question, because the
-run's open questions are withdrawn. A **Retry** of a
-failed run without guidance still needs decide on every pending question. An
-Owner is not affected.
+With enforcement on, a rewind, reshape or cancel withdraws the run's open
+questions and discards the work in flight, so it needs decide on the stage the
+run is running or parked on and on every pending question, not only on the
+stage it names. A rewind also needs decide on the stage it restarts from and on
+every later stage whose result it resets: a later stage that has not run does
+not count, and a rewind with guidance also counts a later stage that kept
+commits from an earlier attempt. A reshape also needs decide on the stage it
+relaunches from and on every stage it adds or removes. Cancelling a run with
+nothing in progress needs decide on its first stage that is not automatic. The
+**Retry** of a failed run described above still needs decide on every pending
+question. An Owner is not affected. The intent page follows the same rule: a
+control the API would refuse is disabled or not shown.
 
 ### Agent
 

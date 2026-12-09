@@ -116,7 +116,9 @@ function IntentOverview() {
     initializationPhasePaths,
     gateAccess,
     mayControlStage,
-    firstNonAutomaticStageId,
+    mayCancelRun,
+    mayReshapeStages,
+    mayRetryFailedStage,
   } = useIntent();
   const navigate = useNavigate();
   const [retryingLoad, setRetryingLoad] = useState(false);
@@ -321,20 +323,13 @@ function IntentOverview() {
     intent.failure?.code !== 'section_aborted' ||
     !recoveryStageId ||
     mayControlStage(recoveryStageId);
-  const activeStages = detail.stages.filter((stage) =>
-    ['RUNNING', 'WAITING_FOR_HUMAN'].includes(stage.state),
-  );
-  const canCancel =
-    !readOnly &&
-    (activeStages.length
-      ? activeStages.every((stage) => mayControlStage(stage.stageId))
-      : mayControlStage(intent.currentStage ?? firstNonAutomaticStageId));
+  const canCancel = !readOnly && mayCancelRun();
   const outcomeActions = {
     restartFromStage: failedStage
       ? {
           stageId: failedStage.stageId,
           pending: pendingAction === 'restart',
-          disabled: readOnly || pendingAction !== null || !mayRecover,
+          disabled: readOnly || pendingAction !== null || !mayRetryFailedStage(failedStage.stageId),
           onClick: () => void runAction('restart', () => rewindIntent(failedStage.stageId)),
         }
       : undefined,
@@ -474,7 +469,7 @@ function IntentOverview() {
         />
         {canReshape && (
           <RecomposePanel
-            mayControlStage={mayControlStage}
+            mayReshapeStages={mayReshapeStages}
             open={reshapeOpen}
             onOpenChange={setReshapeOpen}
             projectId={projectId}

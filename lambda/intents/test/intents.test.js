@@ -9058,21 +9058,32 @@ describe('POST /rewind', () => {
     stageBlock('implement');
   };
 
-  const siOf = (stageId) => planStageInstanceId('aidlc-v2@4', stageId);
+  const siOf = (stageId, unitSlug = null, sectionIndex = null) =>
+    planStageInstanceId('aidlc-v2@4', stageId, unitSlug, sectionIndex);
 
-  const seedStageRow = (intentId, stageId, state = 'SUCCEEDED') =>
-    procStore.set(keyOf(`EXEC#${intentId}`, `STAGE#${siOf(stageId)}`), {
+  const seedStageRow = (
+    intentId,
+    stageId,
+    state = 'SUCCEEDED',
+    { unitSlug = null, sectionIndex = null, cleanPending = false } = {},
+  ) => {
+    const stageInstanceId = siOf(stageId, unitSlug, sectionIndex);
+    return procStore.set(keyOf(`EXEC#${intentId}`, `STAGE#${stageInstanceId}`), {
       pk: `EXEC#${intentId}`,
-      sk: `STAGE#${siOf(stageId)}`,
+      sk: `STAGE#${stageInstanceId}`,
       type: 'Stage',
       executionId: intentId,
-      stageInstanceId: siOf(stageId),
+      stageInstanceId,
       stageId,
+      unitSlug,
+      sectionIndex,
       state,
       attempt: 0,
       cli: 'claude',
-      cliSessionId: 'sess-1',
+      cliSessionId: cleanPending ? null : 'sess-1',
+      startedAt: cleanPending ? null : '2026-01-01T00:00:00Z',
     });
+  };
 
   const rewind = (sub, projectId, intentId, body) =>
     handler({
@@ -9234,10 +9245,76 @@ describe('POST /rewind', () => {
       expectRunUntouched(id, 'h1');
     });
 
-    it('denies a rewind whose reset reaches a stage the member does not decide', async () => {
+    it.each(['SUCCEEDED', 'FAILED', 'CANCELLED', 'SKIPPED'])(
+      'denies a rewind whose reset reaches a later %s stage the member does not decide',
+      async (state) => {
+        const { member, projectId, id } = await seedFencedRun({ memberDecides: ['design'] });
+        setStatus(id, { status: 'WAITING', currentStage: 'design', pendingHumanTaskId: 'h1' });
+        seedStageRow(id, 'design', 'WAITING_FOR_HUMAN');
+        seedStageRow(id, 'implement', state);
+        seedGate(id, 'h1', { callbackId: 'cb-h1', stageInstanceId: siOf('design') });
+        expectStageDenied(await rewind(member, projectId, id, { fromStageId: 'design' }));
+        expectRunUntouched(id, 'h1');
+      },
+    );
+
+    it('denies a rewind whose reset would clear a later pending row left by an earlier attempt', async () => {
       const { member, projectId, id } = await seedFencedRun({ memberDecides: ['design'] });
       setStatus(id, { status: 'WAITING', currentStage: 'design', pendingHumanTaskId: 'h1' });
       seedStageRow(id, 'design', 'WAITING_FOR_HUMAN');
+      seedStageRow(id, 'implement', 'PENDING');
+      seedGate(id, 'h1', { callbackId: 'cb-h1', stageInstanceId: siOf('design') });
+      expectStageDenied(await rewind(member, projectId, id, { fromStageId: 'design' }));
+      expectRunUntouched(id, 'h1');
+    });
+
+    it('lets a member restart the parked stage when every later stage is still pending', async () => {
+      const { member, projectId, id } = await seedFencedRun({ memberDecides: ['design'] });
+      setStatus(id, { status: 'WAITING', currentStage: 'design', pendingHumanTaskId: 'h1' });
+      seedStageRow(id, 'design', 'WAITING_FOR_HUMAN');
+      seedStageRow(id, 'implement', 'PENDING', { cleanPending: true });
+      seedGate(id, 'h1', { callbackId: 'cb-h1', stageInstanceId: siOf('design') });
+      expect((await rewind(member, projectId, id, { fromStageId: 'design' })).statusCode).toBe(202);
+      expect(procStore.get(keyOf(`EXEC#${id}`, `HUMAN#h1`)).status).toBe('superseded');
+      expect(procStore.get(keyOf(`EXEC#${id}`, `STAGE#${siOf('design')}`)).state).toBe('PENDING');
+    });
+
+    it('lets a member restart the parked stage when a later stage has no row yet', async () => {
+      const { member, projectId, id } = await seedFencedRun({ memberDecides: ['design'] });
+      setStatus(id, { status: 'WAITING', currentStage: 'design', pendingHumanTaskId: 'h1' });
+      seedStageRow(id, 'design', 'WAITING_FOR_HUMAN');
+      seedGate(id, 'h1', { callbackId: 'cb-h1', stageInstanceId: siOf('design') });
+      expect((await rewind(member, projectId, id, { fromStageId: 'design' })).statusCode).toBe(202);
+      expect(procStore.get(keyOf(`EXEC#${id}`, `HUMAN#h1`)).status).toBe('superseded');
+      expect(procStore.get(keyOf(`EXEC#${id}`, `STAGE#${siOf('design')}`)).state).toBe('PENDING');
+    });
+
+    // A plain restart keeps a later row's pending commit refs and a guided one
+    // clears them, so only the guided rewind changes that row.
+    it.each([
+      ['allows a plain restart', {}, 202],
+      ['denies a guided rewind', { guidance: 'Use the new API' }, 403],
+    ])(
+      '%s when a later pending row only holds commit refs',
+      async (_title, extraBody, statusCode) => {
+        const { member, projectId, id } = await seedFencedRun({ memberDecides: ['design'] });
+        setStatus(id, { status: 'WAITING', currentStage: 'design', pendingHumanTaskId: 'h1' });
+        seedStageRow(id, 'design', 'WAITING_FOR_HUMAN');
+        seedStageRow(id, 'implement', 'PENDING', { cleanPending: true });
+        procStore.get(keyOf(`EXEC#${id}`, `STAGE#${siOf('implement')}`)).pendingCodeCommitRefs = [
+          { repo: 'owner/repo', sha: 'a'.repeat(40) },
+        ];
+        seedGate(id, 'h1', { callbackId: 'cb-h1', stageInstanceId: siOf('design') });
+        const result = await rewind(member, projectId, id, { fromStageId: 'design', ...extraBody });
+        expect(result.statusCode).toBe(statusCode);
+      },
+    );
+
+    it('denies a rewind when a later unit-lane row ran under another decider', async () => {
+      const { member, projectId, id } = await seedFencedRun({ memberDecides: ['design'] });
+      setStatus(id, { status: 'WAITING', currentStage: 'design', pendingHumanTaskId: 'h1' });
+      seedStageRow(id, 'design', 'WAITING_FOR_HUMAN');
+      seedStageRow(id, 'implement', 'SUCCEEDED', { unitSlug: 'unit-a', sectionIndex: 0 });
       seedGate(id, 'h1', { callbackId: 'cb-h1', stageInstanceId: siOf('design') });
       expectStageDenied(await rewind(member, projectId, id, { fromStageId: 'design' }));
       expectRunUntouched(id, 'h1');
@@ -9300,6 +9377,14 @@ describe('POST /rewind', () => {
       expect(procStore.get(keyOf(`EXEC#${id}`, 'HUMAN#h1')).status).toBe('pending');
       expect(procStore.get(keyOf(`EXEC#${id}`, 'META')).status).toBe('WAITING');
       expect(lambdaMock.commandCalls(SendDurableExecutionCallbackSuccessCommand)).toHaveLength(0);
+    });
+
+    it('denies a cancel while the current stage, with no live row, belongs to another role', async () => {
+      const { member, projectId, id } = await seedFencedRun({ memberDecides: ['design'] });
+      setStatus(id, { status: 'WAITING', currentStage: 'implement' });
+      seedStageRow(id, 'design', 'SUCCEEDED');
+      expectStageDenied(await cancelRun(member, projectId, id));
+      expect(procStore.get(keyOf(`EXEC#${id}`, 'META')).status).toBe('WAITING');
     });
 
     it('lets a member who decides the gate and the first stage cancel a run that names no stage', async () => {

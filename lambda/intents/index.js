@@ -84,6 +84,7 @@ import {
   isTransactionConflict,
   DRAFT_CONFIGURATION_FIELDS,
 } from '../shared/v2-process-store.js';
+import { laterStagesARewindChanges, liveStageIds } from '../shared/restart-fence.js';
 import {
   CONSTRUCTION_AUTONOMY_MODES,
   isHumanTaskAnswerStatus,
@@ -2070,39 +2071,55 @@ const mayActOnGate = async ({ meta, intentId, gate, userId, role, action }) => {
   return mayActOnStages({ ddb, s3, meta, stageIds, userId, action, membershipRole: role });
 };
 
-// A restart (rewind, recompose) retires the parked run: it supersedes every
-// pending gate and discards the work in flight, besides resetting the stages it
-// names. With stage roles enforced the caller must therefore be allowed to
-// decide every stage it destroys, not only the stage it names: the stages
-// being reset or reshaped (`stageIds`), the stages the run is executing or
-// parked on, and the stage behind each pending gate. Records are read
-// consistently so a gate raised a moment ago is not missed. When none of
-// these names a stage, `fallbackStageIds` (resolved lazily) is checked
-// instead, so the caller still needs a decision on some stage.
+// Records are read consistently so a gate raised a moment ago is not missed.
+const readFenceRecords = (intentId) =>
+  store.getExecutionRecords(intentId, { includeOutputs: false, consistentRead: true });
+
+// A restart (rewind, recompose, cancel) retires the parked run: it supersedes
+// every pending gate and discards the work in flight, besides resetting the
+// stages it names. With stage roles enforced the caller must therefore be
+// allowed to decide every stage it destroys, not only the stage it names: the
+// stages being reset or reshaped (`stageIds`), the later stages a rewind
+// would change (`laterStageIds`, see laterStagesARewindChanges), the stages
+// the run is executing or parked on, and the stage behind each pending gate.
+// When none of these names a stage, `fallbackStageIds` (resolved lazily) is
+// checked instead, so the caller still needs a decision on some stage.
 const requireRestartStageDecisions = async ({
   event,
   meta,
   intentId,
   role,
+  records,
   stageIds = [],
+  laterStageIds = [],
+  preservePendingCodeCommitRefs = false,
   fallbackStageIds,
-  gatesOnly = false,
 }) => {
-  const records = await store.getExecutionRecords(intentId, {
-    includeOutputs: false,
-    consistentRead: true,
+  const rows = records.stages ?? [];
+  const changedLaterStageIds = laterStagesARewindChanges({
+    rows,
+    laterStageIds,
+    preservePendingCodeCommitRefs,
   });
-  if (!gatesOnly) {
-    const live = (records.stages ?? [])
-      .filter((row) => ['RUNNING', 'WAITING_FOR_HUMAN'].includes(row.state))
-      .map((row) => row.stageId);
-    let ids = [...new Set([...stageIds, ...live, meta.currentStage])].filter(Boolean);
-    if (!ids.length && fallbackStageIds) ids = (await fallbackStageIds()).filter(Boolean);
-    await requireStageIds(event, meta, ids);
-  }
+  let ids = [
+    ...new Set([...stageIds, ...changedLaterStageIds, ...liveStageIds({ meta, rows })]),
+  ].filter(Boolean);
+  if (!ids.length && fallbackStageIds) ids = (await fallbackStageIds()).filter(Boolean);
+  await requireStageIds(event, meta, ids);
+  await requirePendingGateDecisions({ event, meta, intentId, role, records });
+};
+
+// Every pending gate is superseded by a restart, so each needs its decider.
+// Stage questions are checked in one call; a section question spans several
+// stages and is resolved on its own (mayActOnGate).
+const requirePendingGateDecisions = async ({ event, meta, intentId, role, records }) => {
+  const pending = (records.humanTasks ?? []).filter((gate) => gate.status === 'pending');
+  const stageIdOf = (gate) =>
+    records.stages?.find((row) => row.stageInstanceId === gate.stageInstanceId)?.stageId;
+  const stageGateStageIds = pending.filter((gate) => !isSectionGate(gate)).map(stageIdOf);
+  if (stageGateStageIds.length) await requireStageIds(event, meta, stageGateStageIds);
   const userId = getResponder(event).sub;
-  for (const gate of records.humanTasks ?? []) {
-    if (gate.status !== 'pending') continue;
+  for (const gate of pending.filter(isSectionGate)) {
     if (!(await mayActOnGate({ meta, intentId, gate, userId, role, action: 'decide' })))
       throw stageForbidden();
   }
@@ -4243,6 +4260,7 @@ const handleCancelIntent = async ({ event, projectId, intentId, response, role }
       meta,
       intentId,
       role,
+      records: await readFenceRecords(intentId),
       fallbackStageIds: async () => [
         (await intentMethodology.loadPlan(meta)).plan?.stages.find(
           (stage) => !stage.permissions?.automatic,
@@ -6518,26 +6536,32 @@ const handleRewindIntent = async ({ event, body, projectId, intentId, g, respons
   // Recovery: any writer may retry the failed stage of a FAILED run without
   // guidance. An Abort, guidance, un-skipping, or rewinding an earlier (or any
   // non-failed) stage keeps decision permission.
+  const records = await readFenceRecords(intentId);
   const recoveryRetry =
     meta.status === 'FAILED' &&
     !explicitlyAborted(meta) &&
     !guidance &&
     !unskipping &&
-    (
-      await store.getExecutionRecords(intentId, { includeOutputs: false, consistentRead: true })
-    ).stages.some((stage) => stage.stageId === requestedFromStageId && stage.state === 'FAILED');
+    records.stages.some(
+      (stage) => stage.stageId === requestedFromStageId && stage.state === 'FAILED',
+    );
   const resetStages = stages.slice(idx);
   // The recovery retry skips the stage fence but not the pending gates: the
   // relaunch supersedes them, so another role's open question still needs
   // its decider.
-  if (role !== 'owner' && (await enforceStageRoles(projectId)))
+  const fenced = role !== 'owner' && (await enforceStageRoles(projectId));
+  if (fenced && recoveryRetry)
+    await requirePendingGateDecisions({ event, meta, intentId, role, records });
+  if (fenced && !recoveryRetry)
     await requireRestartStageDecisions({
       event,
       meta,
       intentId,
       role,
-      stageIds: resetStages.map((stage) => stage.stageId),
-      gatesOnly: recoveryRetry,
+      records,
+      stageIds: [fromStageId],
+      laterStageIds: resetStages.slice(1).map((stage) => stage.stageId),
+      preservePendingCodeCommitRefs: !guidance,
     });
   // Per-unit instance expansion (docs/v2-parallel.md WP4): a `forEach:
   // unit-of-work` stage has one STAGE row (and one artifact provenance id)
@@ -6889,6 +6913,8 @@ const handleRecomposeIntent = async ({ event, body, projectId, intentId, g, resp
   // new plan resolves.
   const stageRolesEnforced = role !== 'owner' && (await enforceStageRoles(projectId));
   const currentPlanResult = await intentMethodology.loadPlan(meta);
+  // One consistent read serves both stage fences and the frozen-past check.
+  const records = await readFenceRecords(intentId);
   // A grid that changes no stage leaves nothing to check here (and an empty
   // list would deny); the check below covers the relaunch stage.
   if (stageRolesEnforced) {
@@ -6902,14 +6928,20 @@ const handleRecomposeIntent = async ({ event, body, projectId, intentId, g, resp
       ...[...newStageIds].filter((id) => !currentIds.has(id)),
     ];
     if (changedIds.length > 0)
-      await requireRestartStageDecisions({ event, meta, intentId, role, stageIds: changedIds });
+      await requireRestartStageDecisions({
+        event,
+        meta,
+        intentId,
+        role,
+        records,
+        stageIds: changedIds,
+      });
   }
 
   // Frozen-past enforcement, from the run's own stage rows: a stage that
   // ran (or is running/parked) must stay EXECUTE; a stage the run already
   // SKIPPED must stay out of the projection. Per-unit rows collapse onto
   // their stageId — any unit having run the stage freezes it.
-  const records = await store.getExecutionRecords(intentId, { includeOutputs: false });
   const rowsByStageId = new Map();
   for (const row of records.stages ?? []) {
     if (!row.stageId) continue;
@@ -6983,14 +7015,14 @@ const handleRecomposeIntent = async ({ event, body, projectId, intentId, g, resp
       error: 'Nothing left to run under the recomposed grid — every remaining stage is done',
     });
   }
-  // The stages whose membership the new grid changes, the relaunch point, and
-  // (inside the helper) everything the run is executing or parked on.
   if (!currentPlanResult.valid || !currentPlanResult.plan) {
     return response(409, {
       error: 'Execution plan cannot be resolved',
       errors: currentPlanResult.errors,
     });
   }
+  // The stages whose membership the new grid changes, the relaunch point, and
+  // (inside the helper) everything the run is executing or parked on.
   const newPlanIds = new Set(newPlan.stages.map((stage) => stage.stageId));
   const currentPlanIds = new Set(currentPlanResult.plan.stages.map((stage) => stage.stageId));
   const reshapedStageIds = [
@@ -7003,6 +7035,7 @@ const handleRecomposeIntent = async ({ event, body, projectId, intentId, g, resp
       meta,
       intentId,
       role,
+      records,
       stageIds: [fromStage.stageId, ...reshapedStageIds],
     });
   // Mid-run stage skipping is the run's snapshotted policy (shared/stage-skip.js):

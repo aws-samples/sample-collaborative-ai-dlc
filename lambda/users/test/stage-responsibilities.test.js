@@ -807,3 +807,177 @@ describe('responsibilities member reads', () => {
     expect(labels.filter((label) => label === 'User')).toHaveLength(1);
   });
 });
+
+describe('restart access', () => {
+  const stages = [
+    { stageId: 'design', permissions: { decisionMakerRoles: ['architect'], contributorRoles: [] } },
+    { stageId: 'build', permissions: { decisionMakerRoles: ['developer'], contributorRoles: [] } },
+  ].map((stage, order) => ({ ...stage, sk: `V#3#PLACEMENT#${stage.stageId}`, order }));
+  const ran = (stageId, state) => ({
+    sk: `STAGE#si-${stageId}`,
+    stageId,
+    state,
+    startedAt: '2026-01-01T00:00:00Z',
+    cliSessionId: 'session',
+  });
+  const parkedDesign = ran('design', 'WAITING_FOR_HUMAN');
+  const designQuestion = {
+    humanTaskId: 'q-design',
+    stageInstanceId: 'si-design',
+    status: 'pending',
+  };
+  const restartAccess = async ({
+    rows,
+    gates = [designQuestion],
+    sub = 'architect',
+    currentStage = 'design',
+    planStages = stages,
+  }) => {
+    loadPlan.mockResolvedValue({ valid: true, plan: { stages: planStages } });
+    ddb.send.mockImplementation(async ({ input }) => {
+      if (input.Key) {
+        const meta = { projectId: 'space', workflowId: 'flow', workflowVersion: 3 };
+        return { Item: input.Key.sk === 'META' ? { ...meta, currentStage } : null };
+      }
+      if (input.ExpressionAttributeValues[':pk'].startsWith('WF#'))
+        return {
+          Items: [{ sk: 'V#3#META', cedarPolicies: generateStagePolicies(stages) }, ...stages],
+        };
+      return { Items: input.ExpressionAttributeValues[':prefix'] === 'HUMAN#' ? gates : rows };
+    });
+    store.listMembers.mockResolvedValue({
+      items: [
+        { userId: 'owner', membershipRole: 'owner' },
+        { userId: 'architect', membershipRole: 'member', localRoles: ['architect'] },
+        { userId: 'developer', membershipRole: 'member', localRoles: ['developer'] },
+        { userId: 'viewer', membershipRole: 'viewer', localRoles: ['architect'] },
+      ],
+      nextToken: null,
+    });
+    const result = await load({
+      ...event,
+      queryStringParameters: { intentId: 'intent', actorAccess: 'true' },
+      requestContext: { authorizer: { claims: { sub } } },
+    });
+    return result.restartAccess;
+  };
+
+  it('lets a member restart their parked stage when the later stage never ran', async () => {
+    expect(await restartAccess({ rows: [parkedDesign] })).toEqual({
+      cancel: true,
+      recoveryRetry: true,
+      reshape: true,
+      rewind: {
+        design: { restart: true, guided: true },
+        build: { restart: false, guided: false },
+      },
+    });
+  });
+
+  it('denies the rewind once a later stage another role decides has run', async () => {
+    const access = await restartAccess({ rows: [parkedDesign, ran('build', 'SUCCEEDED')] });
+    expect(access.rewind.design).toEqual({ restart: false, guided: false });
+    expect(access.cancel).toBe(true);
+  });
+
+  it('counts a later row that only keeps commit refs for the guided rewind only', async () => {
+    const keptCommits = {
+      sk: 'STAGE#si-build',
+      stageId: 'build',
+      state: 'PENDING',
+      pendingCodeCommitRefs: [{ repo: 'owner/repo', sha: 'a'.repeat(40) }],
+    };
+    const access = await restartAccess({ rows: [parkedDesign, keptCommits] });
+    expect(access.rewind.design).toEqual({ restart: true, guided: false });
+  });
+
+  it("denies every restart while another role's question is pending", async () => {
+    const buildQuestion = {
+      humanTaskId: 'q-build',
+      stageInstanceId: 'si-build',
+      status: 'pending',
+    };
+    const access = await restartAccess({
+      rows: [parkedDesign, ran('build', 'WAITING_FOR_HUMAN')],
+      gates: [designQuestion, buildQuestion],
+    });
+    expect(access).toMatchObject({ cancel: false, recoveryRetry: false, reshape: false });
+    expect(access.rewind.design).toEqual({ restart: false, guided: false });
+  });
+
+  it("denies every restart while another role's question waits on a finished stage", async () => {
+    const signOff = { humanTaskId: 'q-build', stageInstanceId: 'si-build', status: 'pending' };
+    const access = await restartAccess({
+      rows: [parkedDesign, ran('build', 'SUCCEEDED')],
+      gates: [designQuestion, signOff],
+    });
+    expect(access).toMatchObject({ cancel: false, recoveryRetry: false, reshape: false });
+  });
+
+  it('counts the current stage as live when no row is running', async () => {
+    const access = await restartAccess({
+      rows: [ran('design', 'SUCCEEDED')],
+      gates: [],
+      currentStage: 'build',
+    });
+    expect(access).toMatchObject({ cancel: false, reshape: false });
+    expect(access.rewind.design).toEqual({ restart: false, guided: false });
+  });
+
+  it.each([
+    ['architect', true],
+    ['developer', false],
+  ])(
+    'needs the first decided stage to cancel a run with nothing live (%s)',
+    async (sub, cancel) => {
+      const access = await restartAccess({ rows: [], gates: [], currentStage: null, sub });
+      expect(access.cancel).toBe(cancel);
+    },
+  );
+
+  it('denies a restart while a section question spans a stage the member does not decide', async () => {
+    const sectionStages = stages.map((stage) => ({ ...stage, parallelSection: 1 }));
+    const sectionQuestion = {
+      humanTaskId: 'q-section',
+      stageInstanceId: null,
+      sectionIndex: 1,
+      status: 'pending',
+    };
+    const access = await restartAccess({
+      rows: [parkedDesign],
+      gates: [sectionQuestion],
+      planStages: sectionStages,
+    });
+    expect(access).toMatchObject({ cancel: false, recoveryRetry: false, reshape: false });
+  });
+
+  it('omits restart access from a single-instance lookup', async () => {
+    loadPlan.mockResolvedValue({ valid: true, plan: { stages } });
+    await restartAccess({ rows: [parkedDesign] });
+    const result = await load({
+      ...event,
+      queryStringParameters: {
+        intentId: 'intent',
+        actorAccess: 'true',
+        stageInstanceId: 'si-design',
+      },
+      requestContext: { authorizer: { claims: { sub: 'architect' } } },
+    });
+    expect(result).not.toHaveProperty('restartAccess');
+  });
+
+  it('lets an owner restart anything, as the API exempts owners', async () => {
+    const access = await restartAccess({
+      rows: [parkedDesign, ran('build', 'SUCCEEDED')],
+      sub: 'owner',
+    });
+    expect(access.rewind.design).toEqual({ restart: true, guided: true });
+    expect(access).toMatchObject({ cancel: true, recoveryRetry: true, reshape: true });
+  });
+
+  it('gives a viewer no restart, whatever their business role', async () => {
+    const access = await restartAccess({ rows: [parkedDesign], sub: 'viewer' });
+    expect(access).toMatchObject({ cancel: false, recoveryRetry: false, reshape: false });
+    expect(access.rewind.design).toEqual({ restart: false, guided: false });
+  });
+});
