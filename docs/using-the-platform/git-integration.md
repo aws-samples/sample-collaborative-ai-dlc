@@ -162,10 +162,6 @@ The repository is cloned into the agent workspace and becomes available to the a
 
 The picker shows each page as it arrives and automatically reads up to ten pages. **Load more repositories** continues in batches of ten pages, with no total repository cap. Duplicate rows appear once. After a temporary failure, **Retry loading more repositories** resumes the failed page and keeps earlier results and selections. **Refresh repositories** restarts discovery from the beginning.
 
-![Repository picker retaining loaded rows and a selection while offering retry after a later-page failure](../assets/repository-discovery-retry.png)
-
-The example above uses a synthetic inventory to demonstrate a recoverable failure.
-
 GitLab searches the provider when you enter at least three characters, including namespace paths; its search results also load progressively. Shorter GitLab terms and other providers filter only repositories already loaded. Load more to find repositories beyond that set. Switching provider, instance or authentication source clears the search and selects a separate discovery cache. Reconnecting clears the previous connection's cached discovery.
 
 ### CodeCommit
