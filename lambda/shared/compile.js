@@ -260,7 +260,9 @@ const detectCycle = (adjacency) => {
 // declaration). Takes the workflow's ruleRefs, the rule library blocks they
 // point at (keyed by id), and the stage blocks (for each placement's phase).
 // Returns the priority-ordered universal layer stack, a per-stage applicable-rule
-// list, the rule→sensor pairings, and flags refs that don't resolve.
+// list, the rule→sensor pairings, and flags refs that don't resolve, refs that
+// resolve to a rule no run applies (`inapplicable`), and phase rules whose
+// phase no placed stage has (`unplaced`).
 const UNIVERSAL_LAYERS = ['org', 'team', 'team-learnings', 'project', 'project-learnings'];
 // Resolved-order priority (mirrors blocks.js RULE_LAYER_PRIORITY); learnings
 // tiers sort immediately after their parent tier.
@@ -274,9 +276,22 @@ const LAYER_PRIORITY = {
   stage: 4,
 };
 
+// Why a resolved rule never reaches a run, or null when it does. A rule applies
+// at its block's own layer: a universal layer always, a `phase` rule only with
+// the phase it binds to. Stage-layer rules are not applied yet, and a rule with
+// no layer (or one this chain does not know) has nowhere to go. A ref can be
+// filed under another layer; the block's layer still decides. The workflow
+// API's attach checks call this too, so the two cannot drift.
+const inapplicableReason = (rule) => {
+  if (UNIVERSAL_LAYERS.includes(rule.layer)) return null;
+  if (rule.layer === 'phase') return rule.phase ? null : 'phase_unset';
+  if (rule.layer === 'stage') return 'stage_layer';
+  return rule.layer ? 'layer_unsupported' : 'layer_unset';
+};
+
 const compileRules = (placements, ruleRefs, rulesById, stagesById) => {
-  // A rule may have duplicate refs (for example, after concurrent attaches).
-  // Resolve each stored block once and trust the block's layer, not the ref's.
+  // A rule can have duplicate refs (for example, after concurrent attaches).
+  // Resolve each canonical block once and use its own layer for application.
   const resolvedById = new Map();
   const unresolvedIds = new Set();
   for (const ref of ruleRefs) {
@@ -286,10 +301,29 @@ const compileRules = (placements, ruleRefs, rulesById, stagesById) => {
       continue;
     }
     const ruleId = rule.blockId ?? rule.id ?? ref.ruleId;
-    if (!resolvedById.has(ruleId)) resolvedById.set(ruleId, rule);
+    if (!resolvedById.has(ruleId)) resolvedById.set(ruleId, { rule, ref, ruleId });
   }
-  const resolved = [...resolvedById.values()];
+  const resolvedEntries = [...resolvedById.values()];
+  const resolved = resolvedEntries.map(({ rule }) => rule);
   const unresolved = [...unresolvedIds];
+  // Refs that resolve but that runs skip: the composer warns about them, since
+  // they are otherwise indistinguishable from rules that apply. Use the first
+  // stored ref's layer to preserve the existing diagnostic output contract.
+  const inapplicable = resolvedEntries.flatMap(({ rule, ref, ruleId }) => {
+    const reason = inapplicableReason(rule);
+    return reason ? [{ ruleId, layer: ref.layer, reason }] : [];
+  });
+  // Phase rules that apply, but to a phase no stage of the workflow is placed
+  // in, so no run of this workflow loads them. A scope that skips a phase is
+  // normal and not reported: this looks at every placement, whatever the scope.
+  const placedPhases = new Set(
+    placements.map((p) => stagesById[p.stageId]?.phase).filter((phase) => phase),
+  );
+  const unplaced = resolvedEntries.flatMap(({ rule, ref, ruleId }) =>
+    rule.layer === 'phase' && rule.phase && !placedPhases.has(rule.phase)
+      ? [{ ruleId, layer: ref.layer, phase: rule.phase }]
+      : [],
+  );
 
   const universal = resolved
     .filter((rule) => UNIVERSAL_LAYERS.includes(rule.layer))
@@ -325,7 +359,7 @@ const compileRules = (placements, ruleRefs, rulesById, stagesById) => {
     };
   }
 
-  return { universal, phaseRules, pairings, perStage, unresolved };
+  return { universal, phaseRules, pairings, perStage, unresolved, inapplicable, unplaced };
 };
 
 const compileWorkflow = (
@@ -348,6 +382,7 @@ export {
   compileStageGraph,
   compileRules,
   compileWorkflow,
+  inapplicableReason,
   stageAutonomy,
 };
 export default {
