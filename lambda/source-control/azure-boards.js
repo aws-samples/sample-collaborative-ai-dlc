@@ -113,9 +113,9 @@ async function workItems(ctx, project, ids, expandRelations = false) {
     method: 'POST',
     body: {
       ids,
-      fields: LIST_FIELDS,
       errorPolicy: 'omit',
-      ...(expandRelations && { $expand: 'Relations' }),
+      // Azure rejects field selection together with relation expansion.
+      ...(expandRelations ? { $expand: 'Relations' } : { fields: LIST_FIELDS }),
     },
   });
   return new Map(

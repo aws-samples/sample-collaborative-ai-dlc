@@ -38,6 +38,15 @@ function harness(route, { onRefresh } = {}) {
     if (url.pathname.endsWith('/_apis/git/repositories/widgets')) {
       return response({ project });
     }
+    if (url.pathname.endsWith('/workitemsbatch')) {
+      const body = JSON.parse(init.body);
+      if (body.fields && body.$expand) {
+        return Response.json(
+          { message: 'The expand parameter can not be used with the fields parameter.' },
+          { status: 400 },
+        );
+      }
+    }
     return route(url, init);
   });
   const run = (operation, args = {}) =>
@@ -137,10 +146,15 @@ describe('Azure Boards source-control operations', () => {
         return response({ workItems: [{ id: 41 }, { id: 38 }, { id: 35 }] });
       }
       expect(url.pathname).toMatch(/\/workitemsbatch$/);
-      const { ids, $expand: expand } = JSON.parse(init.body);
-      if (ids.includes(7)) return response({ value: [row(7, { 'System.WorkItemType': 'Epic' })] });
+      const { ids, fields, $expand: expand } = JSON.parse(init.body);
+      if (ids.includes(7)) {
+        expect(fields).toContain('System.Title');
+        expect(expand).toBeUndefined();
+        return response({ value: [row(7, { 'System.WorkItemType': 'Epic' })] });
+      }
       expect(ids).toEqual([41, 38]);
       expect(expand).toBe('Relations');
+      expect(fields).toBeUndefined();
       return response({
         value: [
           {
