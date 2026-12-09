@@ -81,9 +81,9 @@ run "probe_routes_are_throttled_with_the_defaults" {
   assert {
     condition = toset(keys(aws_api_gateway_method_settings.probe_throttling)) == toset([
       "agent_capabilities", "project_agent_capabilities", "agent_verify_mcp", "agent_authentication_setup",
-      "discussion_assist",
+      "intent_compose", "discussion_assist",
     ])
-    error_message = "Exactly the five routes that open a runtime session must be throttled."
+    error_message = "Exactly the six routes that open a runtime session must be throttled."
   }
 
   assert {
@@ -100,6 +100,7 @@ run "probe_routes_are_throttled_with_the_defaults" {
       aws_api_gateway_method_settings.probe_throttling["project_agent_capabilities"].method_path == "api/projects/{projectId}/agent-capabilities/GET" &&
       aws_api_gateway_method_settings.probe_throttling["agent_verify_mcp"].method_path == "api/agents/verify-mcp/POST" &&
       aws_api_gateway_method_settings.probe_throttling["agent_authentication_setup"].method_path == "api/agents/authentication-setup/POST" &&
+      aws_api_gateway_method_settings.probe_throttling["intent_compose"].method_path == "api/projects/{projectId}/intents/{intentId}/compose/POST" &&
       aws_api_gateway_method_settings.probe_throttling["discussion_assist"].method_path == "api/projects/{projectId}/intents/{intentId}/discussions/{discussionId}/assist/POST"
     )
     error_message = "Each setting must target its route and method on the stage."

@@ -646,8 +646,9 @@ resource "aws_api_gateway_stage" "main" {
 }
 
 # Routes that open an AgentCore runtime session per call (capability and MCP
-# probes, the connection check of authentication setup, and discussion assist,
-# which opens one per discussion and may first qualify the runtime in another).
+# probes, the connection check of authentication setup, intent compose, and
+# discussion assist, which opens one per discussion and may first qualify the
+# runtime in another).
 # API Gateway answers 429 above the limit, before the Lambda runs, which caps
 # the rate at which a client in a loop opens sessions. The limit is shared by
 # every caller of a route. The paths are written out (resource path without
@@ -659,6 +660,7 @@ locals {
     project_agent_capabilities = "api/projects/{projectId}/agent-capabilities/GET"
     agent_verify_mcp           = "api/agents/verify-mcp/POST"
     agent_authentication_setup = "api/agents/authentication-setup/POST"
+    intent_compose             = "api/projects/{projectId}/intents/{intentId}/compose/POST"
     discussion_assist          = "api/projects/{projectId}/intents/{intentId}/discussions/{discussionId}/assist/POST"
   }
 }
