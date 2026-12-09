@@ -392,6 +392,40 @@ const cloneOnLatestBase = async ({ store, environment, actor }) => {
   });
 };
 
+const environmentRoute = (event) => {
+  const parts = pathParts(event);
+  const environmentIndex = parts.lastIndexOf('environments');
+  const tail = environmentIndex >= 0 ? parts.slice(environmentIndex + 1) : [];
+  const environmentId = tail[0] ?? null;
+  const revisionIndex = tail.indexOf('revisions');
+  const revisionId = revisionIndex >= 0 ? tail[revisionIndex + 1] : null;
+  const action = tail.at(-1);
+  return { environmentId, revisionId, action, tail };
+};
+
+const readRevision = async ({ response, admin, revisionId, environment, revision }) => {
+  if (!admin && revisionId !== environment.publishedRevisionId) {
+    return response(404, { error: 'Revision not found' });
+  }
+  return revision ? response(200, revision) : response(404, { error: 'Revision not found' });
+};
+
+const readRevisionLogs = async ({ response, admin, revision }) => {
+  if (!admin)
+    return response(403, {
+      error: 'Platform administrator access required',
+    });
+  return revision
+    ? response(200, {
+        buildId: revision.buildId,
+        buildLogUrl: revision.buildLogUrl,
+        failure: revision.failure,
+        scanFindings: revision.scanFindings,
+        verification: revision.verification,
+      })
+    : response(404, { error: 'Revision not found' });
+};
+
 export const createHandler = ({
   store = defaultStore,
   toolStore = defaultToolStore,
@@ -402,6 +436,528 @@ export const createHandler = ({
 } = {}) => {
   const deps = { s3: s3Client, codebuild: codebuildClient };
   const initialize = createRetryableInitializer(() => ensureSeeded(store, { ecrClient }));
+  const handleDefaultSettings = async ({ event, response, admin, actor }) => {
+    if (event.httpMethod === 'GET') {
+      const current = await store.getDefaultEnvironment();
+      const audit = admin ? current : null;
+      return response(200, {
+        environmentId: current?.environmentId ?? STANDARD_ENVIRONMENT_ID,
+        updatedAt: audit?.updatedAt ?? null,
+        updatedBy: audit?.updatedBy ?? null,
+      });
+    }
+    const denied = requirePlatformAdmin(event);
+    if (denied)
+      return response(denied.statusCode, {
+        error: denied.error,
+        code: denied.code,
+      });
+    if (event.httpMethod !== 'PUT') return response(405, { error: 'Method not allowed' });
+    const requested = String(parseBody(event).environmentId ?? '').trim();
+    if (!requested) return response(400, { error: 'environmentId is required' });
+    if (requested !== STANDARD_ENVIRONMENT_ID) {
+      const candidate = await store.getEnvironment(requested);
+      if (!candidate) return response(404, { error: 'Environment not found' });
+      // The same check space creation applies, so a saved default is used.
+      try {
+        await store.resolvePublishedEnvironment(requested);
+      } catch (error) {
+        if (!isEnvironmentResolutionError(error)) throw error;
+        return response(409, {
+          error: `This environment cannot be the default for new spaces: ${error.message}`,
+          code: error.code,
+        });
+      }
+    }
+    const saved = await store.setDefaultEnvironment({ environmentId: requested, actor });
+    return response(200, {
+      environmentId: requested,
+      updatedAt: saved?.updatedAt ?? null,
+      updatedBy: saved?.updatedBy ?? null,
+    });
+  };
+
+  const createEnvironment = async ({ event, response, actor }) => {
+    const denied = requirePlatformAdmin(event);
+    if (denied)
+      return response(denied.statusCode, {
+        error: denied.error,
+        code: denied.code,
+      });
+    const data = parseBody(event);
+    if (!data.name?.trim()) return response(400, { error: 'name is required' });
+    const id = normalizeEnvironmentId(data.environmentId || data.name);
+    if (id === 'rebuild' || id === 'capabilities' || id === 'settings') {
+      return response(400, { error: 'environmentId is reserved by the platform' });
+    }
+    const baseEnvironmentId = data.baseEnvironmentId || 'standard';
+    const compute = normalizeCompute(data.compute);
+    await assertAcyclicBase(store, id, baseEnvironmentId);
+    const prepared = await prepareCatalogRecipe(
+      store,
+      toolStore,
+      data.recipe,
+      baseEnvironmentId,
+      compute,
+    );
+    const created = await store.createEnvironment({
+      environmentId: id,
+      name: data.name.trim(),
+      description: String(data.description ?? '').trim(),
+      baseEnvironmentId,
+      recipe: prepared.recipe,
+      flattenedRecipe: prepared.flattenedRecipe,
+      compute,
+      createdBy: actor,
+    });
+    return response(201, created);
+  };
+
+  const rebuildEnvironments = async ({ event, response, actor }) => {
+    const denied = requirePlatformAdmin(event);
+    if (denied)
+      return response(denied.statusCode, {
+        error: denied.error,
+        code: denied.code,
+      });
+    const data = parseBody(event);
+    const all = await store.listEnvironments();
+    const selected = Array.isArray(data.environmentIds)
+      ? all.filter((item) => data.environmentIds.includes(item.environmentId))
+      : all.filter((item) => item.updateAvailable);
+    // Admission happens for the whole batch before any revision is
+    // created. Environments named explicitly must all be buildable (409
+    // otherwise, nothing started); the implicit "everything with an
+    // update" batch skips the unbuildable ones and reports them, so one
+    // environment on a disabled compute cannot block the others.
+    const candidates = selected.filter((item) => item.baseEnvironmentId);
+    const skipped = [];
+    const admitted = candidates.filter((item) => {
+      try {
+        assertBuildAdmissible(item);
+        return true;
+      } catch (error) {
+        skipped.push({
+          environmentId: item.environmentId,
+          code: error.code,
+          error: error.message,
+        });
+        return false;
+      }
+    });
+    if (Array.isArray(data.environmentIds) && skipped.length > 0) {
+      return response(409, {
+        error: 'Some environments cannot be built on this deployment',
+        code: skipped[0].code,
+        environments: skipped,
+      });
+    }
+    const builds = [];
+    for (const environment of orderRebuilds(admitted)) {
+      const revision = await cloneOnLatestBase({
+        store,
+        environment,
+        actor,
+      });
+      builds.push(
+        await startBuild({
+          store,
+          environment: await store.getEnvironment(environment.environmentId),
+          revision,
+          actor,
+          deps,
+        }),
+      );
+    }
+    return response(202, { builds, ...(skipped.length ? { skipped } : {}) });
+  };
+
+  const readEnvironment = async ({ response, admin, environment, environmentId }) => {
+    if (!admin && (!environment.publishedRevisionId || environment.status === 'RETIRED')) {
+      return response(404, { error: 'Environment not found' });
+    }
+    const revisions = admin ? await store.listRevisions(environmentId) : [];
+    const publishedRevision = environment.publishedRevisionId
+      ? await store.getRevision(environmentId, environment.publishedRevisionId)
+      : null;
+    return response(200, { environment, revisions, publishedRevision });
+  };
+
+  const updateEnvironment = async ({ event, response, environment, environmentId, actor }) => {
+    const denied = requirePlatformAdmin(event);
+    if (denied)
+      return response(denied.statusCode, {
+        error: denied.error,
+        code: denied.code,
+      });
+    if (environmentId === 'standard') {
+      return response(409, {
+        error: 'The Standard environment follows the protected core runtime',
+      });
+    }
+    assertCatalogRevision(
+      environmentId,
+      await store.getRevision(environmentId, environment.currentRevisionId),
+    );
+    const data = parseBody(event);
+    const baseEnvironmentId = data.baseEnvironmentId || environment.baseEnvironmentId || 'standard';
+    await assertAcyclicBase(store, environmentId, baseEnvironmentId);
+    const prepared = await prepareCatalogRecipe(
+      store,
+      toolStore,
+      data.recipe,
+      baseEnvironmentId,
+      environment.compute,
+    );
+    const revision = await store.createRevision({
+      environment,
+      recipe: prepared.recipe,
+      flattenedRecipe: prepared.flattenedRecipe,
+      createdBy: actor,
+    });
+    const updated = await store.updateEnvironment(environmentId, {
+      ...(data.name?.trim() ? { name: data.name.trim() } : {}),
+      ...(data.description !== undefined ? { description: String(data.description).trim() } : {}),
+    });
+    return response(200, { environment: updated, revision });
+  };
+
+  const rebuildEnvironment = async ({ event, response, environment, environmentId, actor }) => {
+    const denied = requirePlatformAdmin(event);
+    if (denied)
+      return response(denied.statusCode, {
+        error: denied.error,
+        code: denied.code,
+      });
+    const revision = await cloneOnLatestBase({ store, environment, actor });
+    return response(
+      202,
+      await startBuild({
+        store,
+        environment: await store.getEnvironment(environmentId),
+        revision,
+        actor,
+        deps,
+      }),
+    );
+  };
+
+  const buildRevision = async ({
+    event,
+    response,
+    environment,
+    environmentId,
+    revision,
+    actor,
+  }) => {
+    const denied = requirePlatformAdmin(event);
+    if (denied)
+      return response(denied.statusCode, {
+        error: denied.error,
+        code: denied.code,
+      });
+    if (!revision) return response(404, { error: 'Revision not found' });
+    assertCatalogRevision(environmentId, revision);
+    if (environment.updateAvailable) {
+      return response(409, {
+        error: 'A newer base is available; rebuild on the latest base',
+        code: 'BASE_UPDATE_AVAILABLE',
+      });
+    }
+    return response(202, await startBuild({ store, environment, revision, actor, deps }));
+  };
+
+  const retryRevision = async ({
+    event,
+    response,
+    environment,
+    environmentId,
+    revision,
+    actor,
+  }) => {
+    const denied = requirePlatformAdmin(event);
+    if (denied)
+      return response(denied.statusCode, {
+        error: denied.error,
+        code: denied.code,
+      });
+    if (!revision) return response(404, { error: 'Revision not found' });
+    assertCatalogRevision(environmentId, revision);
+    if (environment.updateAvailable) {
+      return response(409, {
+        error: 'A newer base is available; rebuild on the latest base',
+        code: 'BASE_UPDATE_AVAILABLE',
+      });
+    }
+    if (revision.status !== 'FAILED') {
+      return response(409, {
+        error: 'Only failed revisions can be retried',
+      });
+    }
+    assertBuildAdmissible(environment);
+    const replacement = await store.createRevision({
+      environment,
+      recipe: revision.recipe,
+      flattenedRecipe: revision.flattenedRecipe,
+      createdBy: actor,
+      reason: 'retry',
+    });
+    return response(
+      202,
+      await startBuild({
+        store,
+        environment: await store.getEnvironment(environmentId),
+        revision: replacement,
+        actor,
+        deps,
+      }),
+    );
+  };
+
+  const acceptRevisionFindings = async ({
+    environmentId,
+    revision,
+    legacySecurityFailure,
+    acceptance,
+  }) => {
+    try {
+      return await store.updateRevision(
+        environmentId,
+        revision.revisionId,
+        {
+          ...(legacySecurityFailure ? { status: 'SECURITY_REVIEW', failure: null } : {}),
+          ...acceptance,
+        },
+        { fromStatus: revision.status },
+      );
+    } catch (error) {
+      if (!legacySecurityFailure || error?.name !== 'ConditionalCheckFailedException') {
+        throw error;
+      }
+      const latest = await store.getRevision(environmentId, revision.revisionId);
+      if (latest?.status !== 'SECURITY_REVIEW') throw error;
+      return await store.updateRevision(environmentId, revision.revisionId, acceptance, {
+        fromStatus: 'SECURITY_REVIEW',
+      });
+    }
+  };
+
+  const acknowledgeRevision = async ({
+    event,
+    response,
+    environment,
+    environmentId,
+    revision,
+    actor,
+  }) => {
+    const denied = requirePlatformAdmin(event);
+    if (denied)
+      return response(denied.statusCode, {
+        error: denied.error,
+        code: denied.code,
+      });
+    if (!revision) return response(404, { error: 'Revision not found' });
+    const legacySecurityFailure =
+      revision.status === 'FAILED' &&
+      revision.failure?.reason === 'critical_vulnerability_findings' &&
+      Boolean(revision.imageDigest);
+    if (revision.status !== 'SECURITY_REVIEW' && !legacySecurityFailure) {
+      return response(409, {
+        error: 'Revision is not awaiting security findings acceptance',
+      });
+    }
+    const acceptedAt = new Date().toISOString();
+    const acceptance = {
+      securityFindingsAcceptedAt: acceptedAt,
+      securityFindingsAcceptedBy: actor,
+    };
+    const acknowledged = await acceptRevisionFindings({
+      environmentId,
+      revision,
+      legacySecurityFailure,
+      acceptance,
+    });
+    let updatedEnvironment = environment;
+    if (legacySecurityFailure && environment.currentRevisionId === revision.revisionId) {
+      try {
+        updatedEnvironment = await store.updateEnvironment(
+          environmentId,
+          { status: 'SECURITY_REVIEW' },
+          {
+            ifCurrentRevisionId: revision.revisionId,
+            unlessRetired: true,
+          },
+        );
+      } catch (error) {
+        if (error?.name !== 'ConditionalCheckFailedException') throw error;
+      }
+    }
+    return response(202, {
+      environment: updatedEnvironment,
+      revision: acknowledged,
+      pending: true,
+    });
+  };
+
+  const publishRevision = async ({
+    event,
+    response,
+    environment,
+    environmentId,
+    revision,
+    actor,
+  }) => {
+    const denied = requirePlatformAdmin(event);
+    if (denied)
+      return response(denied.statusCode, {
+        error: denied.error,
+        code: denied.code,
+      });
+    if (!revision) return response(404, { error: 'Revision not found' });
+    assertCatalogRevision(environmentId, revision);
+    if (revision.status !== 'READY') {
+      return response(409, {
+        error: 'Only READY revisions can be published',
+      });
+    }
+    if (environmentId !== 'standard' && revision.recipe?.base?.environmentId) {
+      await assertAcyclicBase(store, environmentId, revision.recipe.base.environmentId);
+    }
+    const published = await store.publishRevision({
+      environment,
+      revision,
+      actor,
+    });
+    const dependents = await store.markDependentsUpdateAvailable(
+      environmentId,
+      revision.revisionId,
+    );
+    return response(200, { ...published, dependents });
+  };
+
+  const retireEnvironment = async ({ event, response, environment, environmentId, actor }) => {
+    const denied = requirePlatformAdmin(event);
+    if (denied)
+      return response(denied.statusCode, {
+        error: denied.error,
+        code: denied.code,
+      });
+    if (environmentId === 'standard') {
+      return response(409, {
+        error: 'The Standard environment cannot be retired',
+      });
+    }
+    if (['BUILDING', 'VERIFYING'].includes(environment.status)) {
+      return response(409, {
+        error: 'Wait for active environment validation to finish before retiring',
+      });
+    }
+    if ((await store.getDefaultEnvironment())?.environmentId === environmentId) {
+      return response(409, {
+        error:
+          'This environment is the default for new spaces; choose another default before retiring it',
+        code: 'DEFAULT_ENVIRONMENT',
+      });
+    }
+    const retired = await store.updateEnvironment(environmentId, {
+      status: 'RETIRED',
+      retiredAt: new Date().toISOString(),
+      retiredBy: actor,
+    });
+    return response(200, retired);
+  };
+
+  const handleRevisionRequest = async ({
+    event,
+    response,
+    admin,
+    actor,
+    environment,
+    environmentId,
+    revisionId,
+    action,
+    tail,
+  }) => {
+    const effectiveRevisionId =
+      revisionId || (action === 'build' ? environment.currentRevisionId : null);
+    const revision = effectiveRevisionId
+      ? await store.getRevision(environmentId, effectiveRevisionId)
+      : null;
+
+    if (event.httpMethod === 'GET' && revisionId && action === revisionId) {
+      return await readRevision({ response, admin, revisionId, environment, revision });
+    }
+
+    if (event.httpMethod === 'GET' && action === 'logs') {
+      return await readRevisionLogs({ response, admin, revision });
+    }
+
+    if (event.httpMethod === 'POST') {
+      const request = { event, response, environment, environmentId, revision, actor };
+      switch (action) {
+        case 'build':
+          return await buildRevision(request);
+        case 'retry':
+          return await retryRevision(request);
+        case 'acknowledge':
+          return await acknowledgeRevision(request);
+        case 'publish':
+          return await publishRevision(request);
+        case 'retire':
+          return await retireEnvironment(request);
+      }
+    }
+    if (event.httpMethod === 'DELETE' && tail.length === 1) {
+      return await retireEnvironment({ event, response, environment, environmentId, actor });
+    }
+
+    return response(405, { error: 'Method not allowed' });
+  };
+
+  const handleEnvironmentRequest = async ({
+    event,
+    response,
+    admin,
+    actor,
+    environmentId,
+    revisionId,
+    action,
+    tail,
+  }) => {
+    const environment = environmentId ? await store.getEnvironment(environmentId) : null;
+    if (!environment) return response(404, { error: 'Environment not found' });
+
+    if (event.httpMethod === 'GET' && tail.length === 1) {
+      return await readEnvironment({ response, admin, environment, environmentId });
+    }
+
+    if (event.httpMethod !== 'GET' && environment.status === 'RETIRED') {
+      return response(409, {
+        error: 'Retired environments cannot be changed',
+      });
+    }
+
+    if (event.httpMethod === 'PUT' && tail.length === 1) {
+      return await updateEnvironment({ event, response, environment, environmentId, actor });
+    }
+
+    if (event.httpMethod === 'POST' && action === 'rebuild') {
+      return await rebuildEnvironment({ event, response, environment, environmentId, actor });
+    }
+
+    return await handleRevisionRequest({
+      event,
+      response,
+      admin,
+      actor,
+      environment,
+      environmentId,
+      revisionId,
+      action,
+      tail,
+    });
+  };
+
   return async (event, context) => {
     if (context) logger.addContext(context);
     if (event?.httpMethod) logSafeEventIfEnabled(eventLogger, event);
@@ -411,13 +967,7 @@ export const createHandler = ({
     if (missingUser) return response(missingUser.statusCode, { error: missingUser.error });
     try {
       await initialize();
-      const parts = pathParts(event);
-      const environmentIndex = parts.lastIndexOf('environments');
-      const tail = environmentIndex >= 0 ? parts.slice(environmentIndex + 1) : [];
-      const environmentId = tail[0] ?? null;
-      const revisionIndex = tail.indexOf('revisions');
-      const revisionId = revisionIndex >= 0 ? tail[revisionIndex + 1] : null;
-      const action = tail.at(-1);
+      const { environmentId, revisionId, action, tail } = environmentRoute(event);
       const actor = actorFrom(event);
       const admin = isPlatformAdmin(event);
 
@@ -437,81 +987,11 @@ export const createHandler = ({
       // Default environment for new spaces. Unset means Standard. A two-segment
       // path no environment route uses, so no existing environment id is shadowed.
       if (tail.length === 2 && environmentId === 'settings' && tail[1] === 'default') {
-        const denied = requirePlatformAdmin(event);
-        if (denied)
-          return response(denied.statusCode, {
-            error: denied.error,
-            code: denied.code,
-          });
-        if (event.httpMethod === 'GET') {
-          const current = await store.getDefaultEnvironment();
-          return response(200, {
-            environmentId: current?.environmentId ?? STANDARD_ENVIRONMENT_ID,
-            updatedAt: current?.updatedAt ?? null,
-            updatedBy: current?.updatedBy ?? null,
-          });
-        }
-        if (event.httpMethod === 'PUT') {
-          const requested = String(parseBody(event).environmentId ?? '').trim();
-          if (!requested) return response(400, { error: 'environmentId is required' });
-          if (requested !== STANDARD_ENVIRONMENT_ID) {
-            const candidate = await store.getEnvironment(requested);
-            if (!candidate) return response(404, { error: 'Environment not found' });
-            // The same check space creation applies, so a saved default is used.
-            try {
-              await store.resolvePublishedEnvironment(requested);
-            } catch (error) {
-              if (!isEnvironmentResolutionError(error)) throw error;
-              return response(409, {
-                error: `This environment cannot be the default for new spaces: ${error.message}`,
-                code: error.code,
-              });
-            }
-          }
-          const saved = await store.setDefaultEnvironment({ environmentId: requested, actor });
-          return response(200, {
-            environmentId: requested,
-            updatedAt: saved?.updatedAt ?? null,
-            updatedBy: saved?.updatedBy ?? null,
-          });
-        }
-        return response(405, { error: 'Method not allowed' });
+        return await handleDefaultSettings({ event, response, admin, actor });
       }
 
       if (event.httpMethod === 'POST' && tail.length === 0) {
-        const denied = requirePlatformAdmin(event);
-        if (denied)
-          return response(denied.statusCode, {
-            error: denied.error,
-            code: denied.code,
-          });
-        const data = parseBody(event);
-        if (!data.name?.trim()) return response(400, { error: 'name is required' });
-        const id = normalizeEnvironmentId(data.environmentId || data.name);
-        if (id === 'rebuild' || id === 'capabilities' || id === 'settings') {
-          return response(400, { error: 'environmentId is reserved by the platform' });
-        }
-        const baseEnvironmentId = data.baseEnvironmentId || 'standard';
-        const compute = normalizeCompute(data.compute);
-        await assertAcyclicBase(store, id, baseEnvironmentId);
-        const prepared = await prepareCatalogRecipe(
-          store,
-          toolStore,
-          data.recipe,
-          baseEnvironmentId,
-          compute,
-        );
-        const created = await store.createEnvironment({
-          environmentId: id,
-          name: data.name.trim(),
-          description: String(data.description ?? '').trim(),
-          baseEnvironmentId,
-          recipe: prepared.recipe,
-          flattenedRecipe: prepared.flattenedRecipe,
-          compute,
-          createdBy: actor,
-        });
-        return response(201, created);
+        return await createEnvironment({ event, response, actor });
       }
 
       if (event.httpMethod === 'POST' && tail.length === 1 && !environmentId) {
@@ -519,366 +999,19 @@ export const createHandler = ({
       }
 
       if (event.httpMethod === 'POST' && environmentId === 'rebuild') {
-        const denied = requirePlatformAdmin(event);
-        if (denied)
-          return response(denied.statusCode, {
-            error: denied.error,
-            code: denied.code,
-          });
-        const data = parseBody(event);
-        const all = await store.listEnvironments();
-        const selected = Array.isArray(data.environmentIds)
-          ? all.filter((item) => data.environmentIds.includes(item.environmentId))
-          : all.filter((item) => item.updateAvailable);
-        // Admission happens for the whole batch before any revision is
-        // created. Environments named explicitly must all be buildable (409
-        // otherwise, nothing started); the implicit "everything with an
-        // update" batch skips the unbuildable ones and reports them, so one
-        // environment on a disabled compute cannot block the others.
-        const candidates = selected.filter((item) => item.baseEnvironmentId);
-        const skipped = [];
-        const admitted = candidates.filter((item) => {
-          try {
-            assertBuildAdmissible(item);
-            return true;
-          } catch (error) {
-            skipped.push({
-              environmentId: item.environmentId,
-              code: error.code,
-              error: error.message,
-            });
-            return false;
-          }
-        });
-        if (Array.isArray(data.environmentIds) && skipped.length > 0) {
-          return response(409, {
-            error: 'Some environments cannot be built on this deployment',
-            code: skipped[0].code,
-            environments: skipped,
-          });
-        }
-        const builds = [];
-        for (const environment of orderRebuilds(admitted)) {
-          const revision = await cloneOnLatestBase({
-            store,
-            environment,
-            actor,
-          });
-          builds.push(
-            await startBuild({
-              store,
-              environment: await store.getEnvironment(environment.environmentId),
-              revision,
-              actor,
-              deps,
-            }),
-          );
-        }
-        return response(202, { builds, ...(skipped.length ? { skipped } : {}) });
+        return await rebuildEnvironments({ event, response, actor });
       }
 
-      const environment = environmentId ? await store.getEnvironment(environmentId) : null;
-      if (!environment) return response(404, { error: 'Environment not found' });
-
-      if (event.httpMethod === 'GET' && tail.length === 1) {
-        if (!admin && (!environment.publishedRevisionId || environment.status === 'RETIRED')) {
-          return response(404, { error: 'Environment not found' });
-        }
-        const revisions = admin ? await store.listRevisions(environmentId) : [];
-        const publishedRevision = environment.publishedRevisionId
-          ? await store.getRevision(environmentId, environment.publishedRevisionId)
-          : null;
-        return response(200, { environment, revisions, publishedRevision });
-      }
-
-      if (event.httpMethod !== 'GET' && environment.status === 'RETIRED') {
-        return response(409, {
-          error: 'Retired environments cannot be changed',
-        });
-      }
-
-      if (event.httpMethod === 'PUT' && tail.length === 1) {
-        const denied = requirePlatformAdmin(event);
-        if (denied)
-          return response(denied.statusCode, {
-            error: denied.error,
-            code: denied.code,
-          });
-        if (environmentId === 'standard') {
-          return response(409, {
-            error: 'The Standard environment follows the protected core runtime',
-          });
-        }
-        assertCatalogRevision(
-          environmentId,
-          await store.getRevision(environmentId, environment.currentRevisionId),
-        );
-        const data = parseBody(event);
-        const baseEnvironmentId =
-          data.baseEnvironmentId || environment.baseEnvironmentId || 'standard';
-        await assertAcyclicBase(store, environmentId, baseEnvironmentId);
-        const prepared = await prepareCatalogRecipe(
-          store,
-          toolStore,
-          data.recipe,
-          baseEnvironmentId,
-          environment.compute,
-        );
-        const revision = await store.createRevision({
-          environment,
-          recipe: prepared.recipe,
-          flattenedRecipe: prepared.flattenedRecipe,
-          createdBy: actor,
-        });
-        const updated = await store.updateEnvironment(environmentId, {
-          ...(data.name?.trim() ? { name: data.name.trim() } : {}),
-          ...(data.description !== undefined
-            ? { description: String(data.description).trim() }
-            : {}),
-        });
-        return response(200, { environment: updated, revision });
-      }
-
-      if (event.httpMethod === 'POST' && action === 'rebuild') {
-        const denied = requirePlatformAdmin(event);
-        if (denied)
-          return response(denied.statusCode, {
-            error: denied.error,
-            code: denied.code,
-          });
-        const revision = await cloneOnLatestBase({ store, environment, actor });
-        return response(
-          202,
-          await startBuild({
-            store,
-            environment: await store.getEnvironment(environmentId),
-            revision,
-            actor,
-            deps,
-          }),
-        );
-      }
-
-      const effectiveRevisionId =
-        revisionId || (action === 'build' ? environment.currentRevisionId : null);
-      const revision = effectiveRevisionId
-        ? await store.getRevision(environmentId, effectiveRevisionId)
-        : null;
-
-      if (event.httpMethod === 'GET' && revisionId && action === revisionId) {
-        if (!admin && revisionId !== environment.publishedRevisionId) {
-          return response(404, { error: 'Revision not found' });
-        }
-        return revision ? response(200, revision) : response(404, { error: 'Revision not found' });
-      }
-
-      if (event.httpMethod === 'GET' && action === 'logs') {
-        if (!admin)
-          return response(403, {
-            error: 'Platform administrator access required',
-          });
-        return revision
-          ? response(200, {
-              buildId: revision.buildId,
-              buildLogUrl: revision.buildLogUrl,
-              failure: revision.failure,
-              scanFindings: revision.scanFindings,
-              verification: revision.verification,
-            })
-          : response(404, { error: 'Revision not found' });
-      }
-
-      if (event.httpMethod === 'POST' && action === 'build') {
-        const denied = requirePlatformAdmin(event);
-        if (denied)
-          return response(denied.statusCode, {
-            error: denied.error,
-            code: denied.code,
-          });
-        if (!revision) return response(404, { error: 'Revision not found' });
-        assertCatalogRevision(environmentId, revision);
-        if (environment.updateAvailable) {
-          return response(409, {
-            error: 'A newer base is available; rebuild on the latest base',
-            code: 'BASE_UPDATE_AVAILABLE',
-          });
-        }
-        return response(202, await startBuild({ store, environment, revision, actor, deps }));
-      }
-
-      if (event.httpMethod === 'POST' && action === 'retry') {
-        const denied = requirePlatformAdmin(event);
-        if (denied)
-          return response(denied.statusCode, {
-            error: denied.error,
-            code: denied.code,
-          });
-        if (!revision) return response(404, { error: 'Revision not found' });
-        assertCatalogRevision(environmentId, revision);
-        if (environment.updateAvailable) {
-          return response(409, {
-            error: 'A newer base is available; rebuild on the latest base',
-            code: 'BASE_UPDATE_AVAILABLE',
-          });
-        }
-        if (revision.status !== 'FAILED') {
-          return response(409, {
-            error: 'Only failed revisions can be retried',
-          });
-        }
-        assertBuildAdmissible(environment);
-        const replacement = await store.createRevision({
-          environment,
-          recipe: revision.recipe,
-          flattenedRecipe: revision.flattenedRecipe,
-          createdBy: actor,
-          reason: 'retry',
-        });
-        return response(
-          202,
-          await startBuild({
-            store,
-            environment: await store.getEnvironment(environmentId),
-            revision: replacement,
-            actor,
-            deps,
-          }),
-        );
-      }
-
-      if (event.httpMethod === 'POST' && action === 'acknowledge') {
-        const denied = requirePlatformAdmin(event);
-        if (denied)
-          return response(denied.statusCode, {
-            error: denied.error,
-            code: denied.code,
-          });
-        if (!revision) return response(404, { error: 'Revision not found' });
-        const legacySecurityFailure =
-          revision.status === 'FAILED' &&
-          revision.failure?.reason === 'critical_vulnerability_findings' &&
-          Boolean(revision.imageDigest);
-        if (revision.status !== 'SECURITY_REVIEW' && !legacySecurityFailure) {
-          return response(409, {
-            error: 'Revision is not awaiting security findings acceptance',
-          });
-        }
-        const acceptedAt = new Date().toISOString();
-        const acceptance = {
-          securityFindingsAcceptedAt: acceptedAt,
-          securityFindingsAcceptedBy: actor,
-        };
-        let acknowledged;
-        try {
-          acknowledged = await store.updateRevision(
-            environmentId,
-            revision.revisionId,
-            {
-              ...(legacySecurityFailure ? { status: 'SECURITY_REVIEW', failure: null } : {}),
-              ...acceptance,
-            },
-            { fromStatus: revision.status },
-          );
-        } catch (error) {
-          if (!legacySecurityFailure || error?.name !== 'ConditionalCheckFailedException') {
-            throw error;
-          }
-          const latest = await store.getRevision(environmentId, revision.revisionId);
-          if (latest?.status !== 'SECURITY_REVIEW') throw error;
-          acknowledged = await store.updateRevision(
-            environmentId,
-            revision.revisionId,
-            acceptance,
-            { fromStatus: 'SECURITY_REVIEW' },
-          );
-        }
-        let updatedEnvironment = environment;
-        if (legacySecurityFailure && environment.currentRevisionId === revision.revisionId) {
-          try {
-            updatedEnvironment = await store.updateEnvironment(
-              environmentId,
-              { status: 'SECURITY_REVIEW' },
-              {
-                ifCurrentRevisionId: revision.revisionId,
-                unlessRetired: true,
-              },
-            );
-          } catch (error) {
-            if (error?.name !== 'ConditionalCheckFailedException') throw error;
-          }
-        }
-        return response(202, {
-          environment: updatedEnvironment,
-          revision: acknowledged,
-          pending: true,
-        });
-      }
-
-      if (event.httpMethod === 'POST' && action === 'publish') {
-        const denied = requirePlatformAdmin(event);
-        if (denied)
-          return response(denied.statusCode, {
-            error: denied.error,
-            code: denied.code,
-          });
-        if (!revision) return response(404, { error: 'Revision not found' });
-        assertCatalogRevision(environmentId, revision);
-        if (revision.status !== 'READY') {
-          return response(409, {
-            error: 'Only READY revisions can be published',
-          });
-        }
-        if (environmentId !== 'standard' && revision.recipe?.base?.environmentId) {
-          await assertAcyclicBase(store, environmentId, revision.recipe.base.environmentId);
-        }
-        const published = await store.publishRevision({
-          environment,
-          revision,
-          actor,
-        });
-        const dependents = await store.markDependentsUpdateAvailable(
-          environmentId,
-          revision.revisionId,
-        );
-        return response(200, { ...published, dependents });
-      }
-
-      if (
-        (event.httpMethod === 'POST' && action === 'retire') ||
-        (event.httpMethod === 'DELETE' && tail.length === 1)
-      ) {
-        const denied = requirePlatformAdmin(event);
-        if (denied)
-          return response(denied.statusCode, {
-            error: denied.error,
-            code: denied.code,
-          });
-        if (environmentId === 'standard') {
-          return response(409, {
-            error: 'The Standard environment cannot be retired',
-          });
-        }
-        if (['BUILDING', 'VERIFYING'].includes(environment.status)) {
-          return response(409, {
-            error: 'Wait for active environment validation to finish before retiring',
-          });
-        }
-        if ((await store.getDefaultEnvironment())?.environmentId === environmentId) {
-          return response(409, {
-            error:
-              'This environment is the default for new spaces; choose another default before retiring it',
-            code: 'DEFAULT_ENVIRONMENT',
-          });
-        }
-        const retired = await store.updateEnvironment(environmentId, {
-          status: 'RETIRED',
-          retiredAt: new Date().toISOString(),
-          retiredBy: actor,
-        });
-        return response(200, retired);
-      }
-
-      return response(405, { error: 'Method not allowed' });
+      return await handleEnvironmentRequest({
+        event,
+        response,
+        admin,
+        actor,
+        environmentId,
+        revisionId,
+        action,
+        tail,
+      });
     } catch (error) {
       logger.error('Managed environment request failed', error);
       return responseError(response, error);

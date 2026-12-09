@@ -1,3 +1,4 @@
+import { parseGithubRepo } from '../shared/github-instance.js';
 import { spacePermissions, VIEWER_DENIED } from '../shared/space-permissions.js';
 import { realtimePermissions } from '../shared/realtime-permissions.js';
 import { fetchMembershipRole, membershipStore } from '../shared/space-membership.js';
@@ -306,7 +307,7 @@ const readV2Settings = (v) => {
 const buildLegacyBinding = (project) => ({
   id: LEGACY_GITHUB_BINDING_ID,
   provider: 'github-issues',
-  instance: 'public',
+  instance: parseGithubRepo(project.gitRepo).instance ?? 'public',
   externalProjectKey: project.gitRepo,
   displayName: project.gitRepo,
   createdAt: project.createdAt,
@@ -2056,19 +2057,40 @@ export const handler = async (event, context) => {
           laneSyncPolicy: laneSyncValidation.value,
         };
 
+        if (
+          data.environmentId !== undefined &&
+          (typeof data.environmentId !== 'string' || !data.environmentId.trim())
+        ) {
+          return response(400, { error: 'environmentId must be a non-empty string' });
+        }
+        // Validate an explicit selection before writing the space. Only the
+        // inherited default may fall back to Standard.
+        const requestedEnvironmentId = data.environmentId?.trim();
+        if (requestedEnvironmentId) {
+          try {
+            await readPublishedEnvironment(requestedEnvironmentId);
+          } catch (error) {
+            if (isEnvironmentResolutionError(error)) {
+              return response(409, { error: error.message, code: error.code });
+            }
+            throw error;
+          }
+        }
         // The platform's default environment for new spaces; Standard if unset
         // or no longer published (shared/environment-default.js).
-        const environmentId = await resolveDefaultEnvironmentId({
-          ddb,
-          tableName: process.env.ENVIRONMENT_REGISTRY_TABLE,
-          fallback: { compatibilityVersion: process.env.RUNTIME_COMPATIBILITY_VERSION || '1' },
-          onFallback: (error, configured) =>
-            logger.warn('Default environment unavailable; new space uses Standard', {
-              environmentId: configured,
-              code: error?.code,
-              error: error?.message,
-            }),
-        });
+        const environmentId =
+          requestedEnvironmentId ??
+          (await resolveDefaultEnvironmentId({
+            ddb,
+            tableName: process.env.ENVIRONMENT_REGISTRY_TABLE,
+            fallback: { compatibilityVersion: process.env.RUNTIME_COMPATIBILITY_VERSION || '1' },
+            onFallback: (error, configured) =>
+              logger.warn('Default environment unavailable; new space uses Standard', {
+                environmentId: configured,
+                code: error?.code,
+                error: error?.message,
+              }),
+          }));
 
         // Create the project vertex with creator tracking
         const createV = g

@@ -38,6 +38,25 @@ describe('timelineDocuments', () => {
     ).toEqual([current]);
   });
 
+  it('keeps same-id lanes separate when events record logical keys', () => {
+    const api = { ...document, unitSlug: 'api', contentKey: 'api-key' };
+    const ui = { ...document, unitSlug: 'ui', contentKey: 'ui-key' };
+    expect(
+      timelineDocuments(
+        [
+          { ...stamp, detail: { artifactId: 'api-key' } },
+          { ...stamp, detail: { artifactId: 'ui-key' } },
+          { ...stamp, detail: { artifactId: 'api-key' } },
+        ],
+        [api, ui],
+      ),
+    ).toEqual([api, ui]);
+    expect(timelineDocuments([{ ...stamp, unitSlug: 'api' }], [api, ui])).toEqual([api]);
+    expect(
+      timelineDocuments([{ ...stamp, detail: { artifactId: document.id } }], [api, ui]),
+    ).toEqual([]);
+  });
+
   it('never substitutes a same-type document for a missing recorded id', () => {
     expect(
       timelineDocuments([{ ...stamp, detail: { artifactId: 'removed' } }], [document]),

@@ -647,3 +647,64 @@ describe('verifyCodeCommitRoleBinding (platform connection, #531)', () => {
     process.env = env;
   });
 });
+
+describe('GitHub Enterprise credential isolation', () => {
+  afterEach(() => vi.unstubAllEnvs());
+  it('refuses a GitHub.com App binding reference on a private host before minting a token', async () => {
+    vi.clearAllMocks();
+    const repo = 'github:github.example.org/acme/widgets';
+    getGitHubAppConfig.mockResolvedValue({ appId: '123' });
+    await expect(
+      resolveBindingCredential({
+        ddb: {},
+        ssm: {},
+        secrets: {},
+        binding: {
+          authType: 'github-app',
+          provider: 'github',
+          repo,
+          status: 'active',
+          installationId: '1',
+          appId: '123',
+          credentialRef: 'github-app#1',
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'BINDING_INVALID' });
+    expect(discoverGitHubInstallation).not.toHaveBeenCalled();
+    expect(getInstallationToken).not.toHaveBeenCalled();
+  });
+  it('will not resolve an enterprise binding through a public credential reference', async () => {
+    const actual = await vi.importActual('../git-providers.js');
+    vi.mocked(getProvider).mockImplementation(actual.getProvider);
+    vi.clearAllMocks();
+    const instance = 'github.example.org';
+    vi.stubEnv('GITHUB_INSTANCE_SECRETS', JSON.stringify({ [instance]: 'enterprise-app' }));
+    vi.mocked(getGitConnection).mockResolvedValue({
+      parameterName: '/private',
+      instance,
+      scope: 'repo workflow read:user user:email',
+    });
+    vi.mocked(ensureFreshGitToken).mockResolvedValue('enterprise-token');
+    const binding = {
+      provider: 'github',
+      repo: `github:${instance}/acme/widgets`,
+      authType: 'github-oauth',
+      status: 'active',
+      connectionUserId: 'u1',
+      credentialRef: 'oauth#github#u1',
+    };
+    await expect(
+      resolveBindingCredential({ ddb: {}, ssm: {}, secrets: {}, binding }),
+    ).rejects.toMatchObject({ code: 'CONNECTION_REQUIRED' });
+    expect(ensureFreshGitToken).not.toHaveBeenCalled();
+    await expect(
+      resolveBindingCredential({
+        ddb: {},
+        ssm: {},
+        secrets: {},
+        binding: { ...binding, credentialRef: `oauth#github#u1#${instance}` },
+      }),
+    ).resolves.toMatchObject({ token: 'enterprise-token' });
+    expect(getGitConnection).toHaveBeenLastCalledWith({}, 'u1', 'github', instance);
+  });
+});

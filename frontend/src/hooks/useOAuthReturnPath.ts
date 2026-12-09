@@ -6,8 +6,9 @@ import { useEffect, useState } from 'react';
 export function useOAuthReturnPath() {
   const [returnTo] = useState(() => {
     const saved = sessionStorage.getItem('oauth_return_to');
-    if (!saved?.startsWith('/space/')) return null;
+    if (!saved?.startsWith('/')) return null;
     const url = new URL(saved, window.location.origin);
+    if (url.origin === window.location.origin && url.pathname === '/spaces/new') return url;
     return url.origin === window.location.origin &&
       /^\/space\/[^/]+\/settings\/?$/.test(url.pathname)
       ? url
@@ -20,6 +21,9 @@ export function useOAuthReturnPath() {
   const back = new URL(returnTo);
   back.searchParams.delete('reconnectJiraBinding');
   back.searchParams.delete('addJiraProject');
+  if (back.pathname === '/spaces/new' && back.searchParams.get('resumeGit') === '1') {
+    back.searchParams.set('resumeGit', 'error');
+  }
   return {
     resume: `${returnTo.pathname}${returnTo.search}${returnTo.hash}`,
     back: `${back.pathname}${back.search}${back.hash}`,

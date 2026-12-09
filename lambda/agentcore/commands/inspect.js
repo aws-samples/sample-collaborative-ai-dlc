@@ -100,6 +100,12 @@ export const inspect = async (
   if (deps.engineData && (cleanup || drop || apply)) {
     return { ok: false, reason: 'maintenance_not_supported' };
   }
+  // Without engine data they still need the runtime to be put in maintenance
+  // (AIDLC_RUNTIME_MAINTENANCE=true on the runtime): a payload alone does not
+  // delete graph data.
+  if (!deps.maintenance && (cleanup || drop || apply)) {
+    return { ok: false, reason: 'maintenance_disabled' };
+  }
   // Orphan cleanup is partition-wide remediation — it needs no intentId.
   if (!cleanup && !intentId) return { ok: false, reason: 'missing_intentId' };
   if (!cleanup && !drop) {

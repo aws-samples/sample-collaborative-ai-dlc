@@ -6,8 +6,9 @@
 // whether it is there is asked per call and never cached at boot.
 
 import { constants } from 'node:fs';
-import { access, lstat, mkdir, statfs } from 'node:fs/promises';
-import { join, relative, sep } from 'node:path';
+import { access, lstat, mkdir, open, readdir, statfs } from 'node:fs/promises';
+import { isAbsolute, join, normalize, relative, sep } from 'node:path';
+import { repoTargetDirs } from './repo-paths.js';
 
 export const NATIVE_WORKSPACE_ROOT = '/mnt/aidlc';
 
@@ -72,6 +73,34 @@ export const nativeWorkspaceAvailableWithin = (timeoutMs, check = nativeWorkspac
       .then(settle, () => settle(false));
   });
 
+// How long the storage may take to answer before a command of a native intent
+// gives up on it, and the check with that limit.
+const STORAGE_CHECK_TIMEOUT_MS = 5000;
+export const nativeStorageAvailable = ({ root = NATIVE_WORKSPACE_ROOT } = {}) =>
+  nativeWorkspaceAvailableWithin(STORAGE_CHECK_TIMEOUT_MS, () =>
+    nativeWorkspaceAvailable({ root }),
+  );
+
+// What the workspace scope refuses to enter (sandbox/workspace-scope.js). A
+// command of a native intent answers these as its own refusal.
+export const NATIVE_SCOPE_REFUSALS = Object.freeze(
+  new Set(['native_storage_unavailable', 'native_workspace_invalid', 'native_scope_active']),
+);
+
+// Where the repositories of a native intent lie in its workspace, and which
+// one is primary: the one the intent names when it has several, and its only
+// one otherwise. The methodology is installed into the primary repository and
+// a turn runs there, so both ask here. `primary` is undefined for a named
+// repository that is not one of the intent's. Throws for a repository id that
+// is no path, or two repositories in one directory.
+export const nativeCheckouts = ({ meta, workspace }) => {
+  const targets = repoTargetDirs({ repos: meta.repos, workspaceDir: workspace, nested: true });
+  return {
+    targets,
+    primary: meta.primaryRepo ? targets.find(({ url }) => url === meta.primaryRepo) : targets[0],
+  };
+};
+
 // Make a directory of the storage, level by level below the root. Each level
 // has to be a real directory. A link in the place of one would lead a recursive
 // mkdir to wherever it points.
@@ -120,5 +149,72 @@ export const ensureNativeCache = async ({ projectId, name, root = NATIVE_WORKSPA
     Object.assign(new Error('The methodology cache is not a directory'), {
       code: 'native_workspace_invalid',
     }),
+  );
+};
+
+// ── What a process of an intent wrote, read by the runtime ──
+//
+// The runtime sees the whole storage, and a process of an intent can leave a
+// link anywhere in its workspace. Followed, it would lead the runtime into
+// another workspace or into a cache. So a path below a workspace is walked
+// level by level: every level has to be a real directory, and the last one a
+// regular file or a real directory, never a link.
+//
+// A check and then a use. That holds while no process of the intent runs: a
+// native process ends with its launch (the sandbox's process namespace), so
+// the caller reads after the launch has ended and not beside it.
+
+// The directory a relative path names below the workspace, with the levels
+// above it checked. `null` when a level is missing or is no real directory.
+const walkTo = async (workspace, path) => {
+  const names = normalize(path)
+    .split(sep)
+    .filter((name) => name && name !== '.');
+  if (isAbsolute(path) || names.length === 0 || names.includes('..')) return null;
+  let directory = workspace;
+  for (const name of names.slice(0, -1)) {
+    directory = join(directory, name);
+    const entry = await lstat(directory).catch(() => null);
+    if (!entry?.isDirectory()) return null;
+  }
+  return join(directory, names.at(-1));
+};
+
+// The text of a file below a workspace, or `null`: when the path is not there,
+// leaves the workspace, passes a link, names no regular file, or holds more
+// than `maxBytes`.
+export const readWorkspaceFile = async (workspace, path, { maxBytes = 1024 * 1024 } = {}) => {
+  const file = await walkTo(workspace, path);
+  if (!file) return null;
+  let handle;
+  try {
+    // Without O_NOFOLLOW a link put in the place of the file between the walk
+    // and the read would be followed. Without O_NONBLOCK a named pipe in its
+    // place would hold the open, and the runtime with it, until somebody
+    // writes to it.
+    handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const entry = await handle.stat();
+    if (!entry.isFile() || entry.size > maxBytes) return null;
+    return await handle.readFile('utf8');
+  } catch {
+    return null;
+  } finally {
+    await handle?.close().catch(() => {});
+  }
+};
+
+// The entries of a directory below a workspace, each with what it is, or
+// `null` when the path is no real directory there. `.` is the workspace itself.
+export const listWorkspaceDirectory = async (workspace, path) => {
+  const directory = path === '.' ? workspace : await walkTo(workspace, path);
+  if (!directory) return null;
+  const entry = await lstat(directory).catch(() => null);
+  if (!entry?.isDirectory()) return null;
+  const entries = await readdir(directory, { withFileTypes: true }).catch(() => null);
+  return (
+    entries?.map((found) => ({
+      name: found.name,
+      type: found.isFile() ? 'file' : found.isDirectory() ? 'directory' : 'other',
+    })) ?? null
   );
 };

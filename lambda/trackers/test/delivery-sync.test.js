@@ -141,6 +141,17 @@ describe('tracker delivery synchronizer', () => {
     });
   });
 
+  it('links a GHES branch on its own host without the qualified repository prefix', () => {
+    expect(
+      branchUrlFor({
+        provider: 'github',
+        repoId: 'github:git.example.org:8443/acme/app',
+        prUrl: 'https://git.example.org:8443/acme/app/pull/7',
+        branch: 'aidlc/login',
+      }),
+    ).toBe('https://git.example.org:8443/acme/app/tree/aidlc/login');
+  });
+
   it('does not duplicate an existing created comment', async () => {
     provider.getIssueDiscussion.mockResolvedValue([
       {

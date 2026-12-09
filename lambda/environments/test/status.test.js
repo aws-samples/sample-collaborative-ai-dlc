@@ -758,8 +758,10 @@ describe('managed environment status handler', () => {
     });
   });
 
-  // capabilities spawns the image's CLIs (kiro-cli --list-models), so
-  // qualification must run them under the policy agent work would get.
+  // The capabilities command runs under a sandbox policy, and a runtime whose
+  // role cannot read the settings refuses the command without one, so
+  // qualification sends the platform's. It sends no credential: the command
+  // starts no CLI there (kiro-cli --list-models needs a Kiro credential).
   describe('qualification sandbox policy', () => {
     const verifying = {
       ...revision,

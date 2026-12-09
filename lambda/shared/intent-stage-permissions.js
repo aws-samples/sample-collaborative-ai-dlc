@@ -7,6 +7,7 @@ import {
   resolveStageResponsibilities,
 } from './stage-responsibilities.js';
 import { loadWorkflowComposition } from './v2-workflow-plan.js';
+import { isNativeExecution } from './v2-process-keys.js';
 
 // The caller resolves the stage IDs from execution records or the pinned plan.
 // Membership, SSO mappings and fallback are resolved anew for each action.
@@ -24,6 +25,10 @@ export const mayActOnStages = async ({
   const role =
     membershipRole ?? (await membershipStore.get(meta.projectId, userId))?.membershipRole;
   if (!['owner', 'member'].includes(role)) return false;
+  // A native intent has no workflow, so no stage of it carries roles: every
+  // Owner and Member may act. Stage roles for native intents are an open topic
+  // of docs/development/native-execution-plan.md.
+  if (isNativeExecution(meta)) return true;
   const workflow = await loadWorkflowComposition({
     ddb,
     tableName: process.env.BLOCKS_TABLE,

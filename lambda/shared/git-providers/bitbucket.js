@@ -99,6 +99,7 @@ const bbFetch = async (ctx, url, options = {}) => {
       const newToken = await refreshFor(ctx, sentToken);
       return doFetch(url, withAuth(newToken));
     } catch (e) {
+      if (e.errorCode === 'OAUTH_NOT_CONFIGURED') throw e;
       logger.error('bbFetch token refresh failed, returning original 401', e, { url });
       return res;
     }
@@ -300,21 +301,27 @@ const listWorkspaceRepos = async (ctx, workspaceSlug) => {
 };
 
 // Cross-workspace repository listing. First get user's workspaces, then list repos per workspace.
-// Handle 401/403/410 with clear error for repo-scoped tokens that can't enumerate workspaces.
+// A failed workspace request does not identify the token type. Personal OAuth
+// can fail here too (revoked grant, missing consumer permission, upstream change).
 const listRepos = async (ctx) => {
   // First, get user workspaces
   const workspacesRes = await bbFetch(ctx, `${API_BASE}/user/workspaces?pagelen=100`);
   if (!workspacesRes.ok) {
-    if ([401, 403, 410].includes(workspacesRes.status)) {
-      throw new ProviderError(
-        workspacesRes.status,
-        'Repository-scoped tokens cannot enumerate workspaces. Please use an account-scoped token to list repositories across workspaces.',
-      );
-    }
     const data = await workspacesRes.json().catch(() => ({}));
+    const recovery = {
+      401: 'Bitbucket rejected the saved authorization. Reconnect Bitbucket to list repositories.',
+      403: 'Bitbucket denied access to workspaces. Reconnect Bitbucket. If this continues, ask an administrator to check the Account: Read permission on the Bitbucket OAuth consumer.',
+      410: 'The Bitbucket workspace listing endpoint is unavailable. Reconnecting will not resolve an unavailable endpoint.',
+    };
     throw new ProviderError(
       workspacesRes.status,
-      data.error?.message || 'Failed to fetch workspaces',
+      recovery[workspacesRes.status] ||
+        data.error?.message ||
+        'Failed to fetch Bitbucket workspaces',
+      {
+        ...(typeof data.error?.message === 'string' && { providerMessage: data.error.message }),
+        ...([401, 403].includes(workspacesRes.status) && { reconnect: true }),
+      },
     );
   }
 
@@ -836,9 +843,9 @@ const findPullRequest = async (
   // field explicitly (BCLOUD-23659). Without `(draft=true OR draft=false)` a
   // draft unit-PR is silently missed at fan-in, so keep the clause on every
   // lookup regardless of state.
-  let query = `source.branch.name="${sourceBranch}" AND state="${stateFilter}" AND (draft=true OR draft=false)`;
+  let query = `source.branch.name=${JSON.stringify(String(sourceBranch))} AND state="${stateFilter}" AND (draft=true OR draft=false)`;
   if (targetBranch) {
-    query += ` AND destination.branch.name="${targetBranch}"`;
+    query += ` AND destination.branch.name=${JSON.stringify(String(targetBranch))}`;
   }
 
   const res = await bbFetch(
@@ -850,6 +857,14 @@ const findPullRequest = async (
   const data = await res.json();
   return Array.isArray(data.values) && data.values.length > 0 ? data.values[0] : null;
 };
+// A pull request from a fork targets this repository too; delivery publishes
+// only from this repository.
+const isSameRepositoryPr = (row) => {
+  const source = row.source?.repository?.full_name;
+  const destination = row.destination?.repository?.full_name;
+  return !source || !destination || source.toLowerCase() === destination.toLowerCase();
+};
+
 // Every pull request from `sourceBranch` in any state, across all pages, for
 // final-delivery ownership checks. Strict: a failed, malformed or truncated
 // listing throws instead of reporting none. The description is requested
@@ -864,15 +879,8 @@ const listPullRequests = async (ctx, repoId, { sourceBranch }) => {
     if (!res.ok) throw new ProviderError(res.status, 'Pull-request lookup failed');
     const data = await res.json();
     if (!Array.isArray(data.values)) throw new ProviderError(502, 'Invalid pull-request lookup');
-    // A pull request from a fork targets this repository too; delivery
-    // publishes only from this repository.
-    const fromHere = (row) => {
-      const source = row.source?.repository?.full_name;
-      const destination = row.destination?.repository?.full_name;
-      return !source || !destination || source.toLowerCase() === destination.toLowerCase();
-    };
     for (const pr of data.values.filter(
-      (row) => row.source?.branch?.name === sourceBranch && fromHere(row),
+      (row) => row.source?.branch?.name === sourceBranch && isSameRepositoryPr(row),
     ))
       prs.push({
         number: pr.id,

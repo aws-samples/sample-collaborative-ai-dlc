@@ -94,7 +94,7 @@ describe('intentRowMeta', () => {
         currentStage: 'feasibility-assessment',
         pendingHumanTaskId: 'g1',
         updatedAt: daysAgo(10),
-        resumeRequired: { humanTaskId: 'g1', callbackId: 'cb', answeredAt: null },
+        resumeRequired: { humanTaskId: 'g1', answeredAt: null },
       }),
       { now: NOW },
     );

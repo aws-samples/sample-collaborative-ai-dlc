@@ -12,18 +12,14 @@ import {
   runGit,
 } from '../git-engine.js';
 import { HOOKS_DISABLED_ARGS } from '../git-runner.js';
+import { gitTestEnvironment } from '../../../test/git-environment.js';
 import {
   isInSparseCone,
   validateSparseCheckout,
   validateSparseDirectories,
 } from '../../shared/sparse-checkout.js';
 
-// Git exports GIT_DIR / GIT_INDEX_FILE to its hooks. A run started from one
-// (the pre-commit hook) must act on the fixture repositories, never on the
-// repository the hook belongs to.
-const env = Object.fromEntries(
-  Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')),
-);
+const env = gitTestEnvironment();
 const git = (cwd, ...args) => {
   const result = spawnSync('git', args, { cwd, env, encoding: 'utf8' });
   if (result.status !== 0) throw new Error(result.stderr);
@@ -39,26 +35,6 @@ beforeEach(async () => {
   root = await mkdtemp(path.join(tmpdir(), 'aidlc-sparse-'));
   source = path.join(root, 'source');
   target = path.join(root, 'workspace');
-  await mkdir(source);
-  git(source, 'init', '-b', 'main');
-  git(source, 'config', 'user.email', 'test@example.invalid');
-  git(source, 'config', 'user.name', 'Test');
-  for (const file of [
-    'README.md',
-    'services/config.json',
-    'services/api/index.js',
-    'services/web/index.js',
-    'assets/large.txt',
-  ]) {
-    await mkdir(path.dirname(path.join(source, file)), { recursive: true });
-    await writeFile(path.join(source, file), file);
-  }
-  git(source, 'add', '.');
-  git(source, 'commit', '-m', 'initial');
-  git(source, 'checkout', '-b', 'develop');
-  await writeFile(path.join(source, 'services/api/index.js'), 'develop');
-  git(source, 'commit', '-am', 'develop');
-  git(source, 'checkout', 'main');
   calls = [];
   runner = async (command, args, options = {}) => {
     expect(args.slice(0, HOOKS_DISABLED_ARGS.length)).toEqual(HOOKS_DISABLED_ARGS);
@@ -83,6 +59,29 @@ const inputs = () => ({
 });
 
 describe('sparse checkout', () => {
+  beforeEach(async () => {
+    await mkdir(source);
+    git(source, 'init', '-b', 'main');
+    git(source, 'config', 'user.email', 'test@example.invalid');
+    git(source, 'config', 'user.name', 'Test');
+    for (const file of [
+      'README.md',
+      'services/config.json',
+      'services/api/index.js',
+      'services/web/index.js',
+      'assets/large.txt',
+    ]) {
+      await mkdir(path.dirname(path.join(source, file)), { recursive: true });
+      await writeFile(path.join(source, file), file);
+    }
+    git(source, 'add', '.');
+    git(source, 'commit', '-m', 'initial');
+    git(source, 'checkout', '-b', 'develop');
+    await writeFile(path.join(source, 'services/api/index.js'), 'develop');
+    git(source, 'commit', '-am', 'develop');
+    git(source, 'checkout', 'main');
+  });
+
   it('materializes selected and ancestor files, preserves excluded files when committing, and reuses warm work', async () => {
     const result = await checkoutRepo({
       ...inputs(),
@@ -741,7 +740,9 @@ describe('sparse checkout', () => {
     expect(await exists(target)).toBe(false);
     expect(calls.some((args) => args[0] === 'checkout')).toBe(false);
   });
+});
 
+describe('sparse checkout validation', () => {
   it.each([
     '/absolute',
     '../escape',

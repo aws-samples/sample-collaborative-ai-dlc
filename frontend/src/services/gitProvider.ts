@@ -1,4 +1,7 @@
-import { api } from './api';
+import { api, type ApiGetOptions } from './api';
+import { afterWrite } from '@/lib/afterWrite';
+import { qk } from '@/lib/queryKeys';
+import { queryClient } from '@/lib/queryClient';
 
 // =============================================================================
 // Shared types — provider-agnostic shapes returned by every git provider.
@@ -9,6 +12,14 @@ import { api } from './api';
 // the DB — a union assigns directly from those strings with zero runtime cost.
 export type GitProvider = 'github' | 'gitlab' | 'bitbucket' | 'azure-devops' | 'codecommit';
 
+// Connection changes can replace the OAuth identity. Drop its discovery data,
+// including unfinished reads, instead of showing the previous account's repos.
+export function clearGitRepositoryCache(provider: string, instance?: string): void {
+  const queryKey = qk.gitRepositories(provider, instance);
+  void queryClient.cancelQueries({ queryKey });
+  queryClient.removeQueries({ queryKey });
+}
+
 export const GIT_PROVIDER_WEB_URL: Record<Exclude<GitProvider, 'codecommit'>, string> = {
   github: 'https://github.com',
   gitlab: 'https://gitlab.com',
@@ -18,6 +29,18 @@ export const GIT_PROVIDER_WEB_URL: Record<Exclude<GitProvider, 'codecommit'>, st
 
 export const gitlabInstanceForRepo = (repo?: string | null) =>
   /^gitlab:([a-z0-9.-]+(?::[0-9]+)?)\//.exec(repo ?? '')?.[1];
+export const githubInstanceForRepo = (repo?: string | null) =>
+  /^github:([a-z0-9.-]+(?::[0-9]+)?)\//.exec(repo ?? '')?.[1];
+export const gitInstanceForRepo = (provider: GitProvider, repo?: string | null) =>
+  provider === 'github'
+    ? githubInstanceForRepo(repo)
+    : provider === 'gitlab'
+      ? gitlabInstanceForRepo(repo)
+      : undefined;
+const githubRepoWebUrl = (repo: string) =>
+  githubInstanceForRepo(repo)
+    ? `https://${repo.slice('github:'.length)}`
+    : `https://github.com/${repo}`;
 const gitlabRepoWebUrl = (repo: string) =>
   gitlabInstanceForRepo(repo)
     ? `https://${repo.slice('gitlab:'.length)}`
@@ -72,6 +95,8 @@ export const gitBranchWebUrl = (
   if (!provider || !Object.hasOwn(GIT_PROVIDER_WEB_URL, provider)) return null;
   const encodedBranch = branch.split('/').map(encodeURIComponent).join('/');
   const typedProvider = provider as Exclude<GitProvider, 'codecommit'>;
+  if (typedProvider === 'github' && githubInstanceForRepo(repo))
+    return `${githubRepoWebUrl(repo)}/tree/${encodedBranch}`;
   if (typedProvider === 'gitlab' && gitlabInstanceForRepo(repo))
     return `${gitlabRepoWebUrl(repo)}/-/tree/${encodedBranch}`;
   const base =
@@ -133,6 +158,8 @@ export interface GitRepo {
 
 export interface GitProviderStatus {
   connected: boolean;
+  // Explicitly false when the platform OAuth app is missing or incomplete.
+  configured?: boolean;
   instances?: string[];
   provider?: string;
   reauthorizationRequired?: boolean;
@@ -158,15 +185,23 @@ export interface GitHubAdminConfigUpdate {
 export const githubAdminService = {
   getConfig: () => api.get<GitHubAdminConfig>('/github/admin/config'),
   updateConfig: (update: GitHubAdminConfigUpdate) =>
-    api.put<GitHubAdminConfig>('/github/admin/config', update),
+    afterWrite(
+      api.put<GitHubAdminConfig>('/github/admin/config', update),
+      qk.gitRepositories('github', undefined, 'github-app'),
+    ),
 };
 
 // App-credentialed discovery for the create-space GitHub App path. These
 // routes authenticate with the platform App (not the caller's OAuth
 // connection), so they work for users who never connected GitHub personally.
 export const githubAppService = {
-  getStatus: () => api.get<{ configured: boolean }>('/github/app/status'),
-  listRepos: () => api.get<GitRepo[]>('/github/app/repos'),
+  getStatus: () =>
+    api.get<{ configured: boolean; instances?: Record<string, boolean> }>('/github/app/status'),
+  listRepos: (options?: ApiGetOptions, instance?: string) =>
+    api.get<GitRepo[]>(
+      `/github/app/repos${instance ? `?instance=${encodeURIComponent(instance)}` : ''}`,
+      options,
+    ),
 };
 
 export interface GitFile {
@@ -205,14 +240,15 @@ export interface GitComment {
 export interface GitProviderService {
   getAuthUrl: () => Promise<{ url: string }>;
   getStatus: () => Promise<GitProviderStatus>;
-  listRepos: () => Promise<GitRepo[]>;
+  listRepos: (options?: ApiGetOptions) => Promise<GitRepo[]>;
   // Implemented only by providers that can search server-side (GitLab), for
   // projects the capped `listRepos` result leaves out.
-  searchRepos?: (q: string) => Promise<GitRepo[]>;
+  searchRepos?: (q: string, options?: ApiGetOptions) => Promise<GitRepo[]>;
   // Implemented only by providers whose repository list has more pages than
   // one request reads (GitHub): the picker asks for each page in turn.
   listReposPage?: (
     page: number,
+    options?: ApiGetOptions,
   ) => Promise<{ repos: GitRepo[]; nextPage: number | null } | GitRepo[]>;
   disconnect: () => Promise<unknown>;
 }
@@ -222,16 +258,27 @@ export interface GitProviderService {
 // two path segments the GitHub routes expect.
 // =============================================================================
 
-export const githubService: GitProviderService = {
-  getAuthUrl: () => api.get<{ url: string }>('/github/auth'),
-  getStatus: () => api.get<GitProviderStatus>('/github/status'),
-  listRepos: () => api.get<GitRepo[]>('/github/repos'),
-  listReposPage: (page: number) =>
-    api.get<{ repos: GitRepo[]; nextPage: number | null } | GitRepo[]>(
-      `/github/repos?page=${page}`,
-    ),
-  disconnect: () => api.delete('/github/disconnect'),
+const githubConnectionService = (instance?: string): GitProviderService => {
+  const endpoint = (path: string, page?: number) => {
+    const params = new URLSearchParams();
+    if (instance) params.set('instance', instance);
+    if (page !== undefined) params.set('page', String(page));
+    return `/github/${path}${params.size ? `?${params}` : ''}`;
+  };
+  return {
+    getAuthUrl: () => api.get<{ url: string }>(endpoint('auth')),
+    getStatus: () => api.get<GitProviderStatus>(endpoint('status')),
+    listRepos: (options) => api.get<GitRepo[]>(endpoint('repos'), options),
+    listReposPage: (page, options) =>
+      api.get<{ repos: GitRepo[]; nextPage: number | null } | GitRepo[]>(
+        endpoint('repos', page),
+        options,
+      ),
+    disconnect: () =>
+      api.delete(endpoint('disconnect')).finally(() => clearGitRepositoryCache('github', instance)),
+  };
 };
+export const githubService = githubConnectionService();
 
 // =============================================================================
 // GitLab service implementation — GitLab project paths are namespaced
@@ -250,11 +297,12 @@ const gitlabConnectionService = (instance?: string): GitProviderService => {
   return {
     getAuthUrl: () => api.get<{ url: string }>(endpoint('auth')),
     getStatus: () => api.get<GitProviderStatus>(endpoint('status')),
-    listRepos: () => api.get<GitRepo[]>(endpoint('repos')),
+    listRepos: (options) => api.get<GitRepo[]>(endpoint('repos'), options),
     // The unfiltered list is capped server-side, so the picker also sends its
     // search text for GitLab to match across every project the user can push to.
-    searchRepos: (q: string) => api.get<GitRepo[]>(endpoint('repos', q)),
-    disconnect: () => api.delete(endpoint('disconnect')),
+    searchRepos: (q: string, options) => api.get<GitRepo[]>(endpoint('repos', q), options),
+    disconnect: () =>
+      api.delete(endpoint('disconnect')).finally(() => clearGitRepositoryCache('gitlab', instance)),
   };
 };
 export const gitlabService = gitlabConnectionService();
@@ -269,8 +317,9 @@ export const gitlabService = gitlabConnectionService();
 const oauthService = (provider: 'bitbucket' | 'azure-devops'): GitProviderService => ({
   getAuthUrl: () => api.get<{ url: string }>(`/${provider}/auth`),
   getStatus: () => api.get<GitProviderStatus>(`/${provider}/status`),
-  listRepos: () => api.get<GitRepo[]>(`/${provider}/repos`),
-  disconnect: () => api.delete(`/${provider}/disconnect`),
+  listRepos: (options) => api.get<GitRepo[]>(`/${provider}/repos`, options),
+  disconnect: () =>
+    api.delete(`/${provider}/disconnect`).finally(() => clearGitRepositoryCache(provider)),
 });
 export const bitbucketService = oauthService('bitbucket');
 const azureService = oauthService('azure-devops');
@@ -283,6 +332,7 @@ export const getGitProviderService = (
   provider: GitProvider,
   instance?: string,
 ): GitProviderService => {
+  if (provider === 'github') return instance ? githubConnectionService(instance) : githubService;
   if (provider === 'gitlab') return instance ? gitlabConnectionService(instance) : gitlabService;
   if (provider === 'azure-devops') return azureService;
   if (provider === 'bitbucket') return bitbucketService;
@@ -321,7 +371,7 @@ export const codecommitStatusService: GitProviderService = {
   // Lists the repositories the platform role can read in the configured region,
   // as a bare GitRepo[] like the other providers — GitRepoSelect uses its
   // generic path. The backend filters to readable repositories.
-  listRepos: () => api.get<GitRepo[]>('/codecommit/repos'),
+  listRepos: (options) => api.get<GitRepo[]>('/codecommit/repos', options),
   disconnect: () => Promise.resolve(),
 };
 
@@ -381,6 +431,7 @@ export const repoDisplayName = (provider: GitProvider, repoId: string): string =
       return repoId;
     }
   }
+  if (provider === 'github' && githubInstanceForRepo(repoId)) return repoId.slice('github:'.length);
   if (provider === 'gitlab' && gitlabInstanceForRepo(repoId)) return repoId.slice('gitlab:'.length);
   if (provider !== 'codecommit') return repoId;
   const ref = parseCodeCommitRepo(repoId);
@@ -415,5 +466,5 @@ export const repoWebUrl = (
     return `${gitlabRepoWebUrl(repoId)}${enc ? `/-/tree/${enc}${sub}` : ''}`;
   if (provider === 'bitbucket')
     return `https://bitbucket.org/${repoId}${enc ? `/src/${enc}${sub}` : ''}`;
-  return `https://github.com/${repoId}${enc ? `/tree/${enc}${sub}` : ''}`;
+  return `${githubRepoWebUrl(repoId)}${enc ? `/tree/${enc}${sub}` : ''}`;
 };

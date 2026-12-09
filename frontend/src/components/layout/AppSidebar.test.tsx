@@ -33,10 +33,6 @@ vi.mock('@/hooks/useProjectsCache', () => ({
   getCachedIntentSummary: (...args: unknown[]) => mockCachedSummary(...(args as [])),
 }));
 
-vi.mock('@/components/CreateProjectModal', () => ({
-  CreateProjectModal: () => null,
-}));
-
 const mockPrefetchHref = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/routePrefetch', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/routePrefetch')>()),

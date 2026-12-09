@@ -4,10 +4,11 @@ import { useCollaborativeReviewFeedback } from '@/hooks/useCollaborativeReviewFe
 import { CollaborativeTextarea } from '@/components/CollaborativeTextarea';
 import { StagePermissionNotice } from './StagePermissionNotice';
 import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import { useNavigate } from 'react-router';
-import type { GateAnswer, IntentGate } from '@/services/intents';
+import { intentsService, type GateAnswer, type IntentGate } from '@/services/intents';
 import { useIntent } from '@/contexts/IntentContext';
+import { isNativeIntent } from '@/lib/nativeIntent';
 import QuestionEditor, { type QuestionReferences } from '@/components/QuestionEditor';
 import { useIntentGraph } from '@/hooks/useIntentGraph';
 import type { Question } from '@/services/questions';
@@ -16,7 +17,6 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Disclosure } from '@/components/ui/disclosure';
 import { Label } from '@/components/ui/label';
-import { Textarea } from '@/components/ui/textarea';
 import { ClipboardCheck, FilePenLine } from 'lucide-react';
 import { buildUnitBranchItems, type UnitBranchItem } from '@/components/intent/CodeSection';
 import { UnitBranchEntry } from '@/components/intent/UnitBranchEntry';
@@ -92,6 +92,10 @@ export function GateCard({
     openItemPreview,
   } = intentContext;
   const permission = gateAccess(gate);
+  // A note rides the answer into the conversation of a stage. A native intent
+  // has none, and nothing would deliver the note, so it is not offered. Files
+  // with an answer sit in the same block; a native intent takes none either.
+  const offersNote = !isNativeIntent(detail?.intent);
   const readOnly =
     spaceReadOnly || !permission.access?.decide || (supportsAttachments && upload.busy);
   const cannotEdit = spaceReadOnly || !permission.access?.edit;
@@ -112,10 +116,6 @@ export function GateCard({
   // Shared graph cache: lets references such as FR2.4 or dec-session-tokens in a question
   // link to the matching artifact or derived-item preview.
   const { derivedItems } = useIntentGraph(projectId, intentId);
-  // Steering (docs/v2-steering.md): an optional course correction riding the
-  // answer — injected into the resumed agent conversation right after it, so
-  // the human can redirect the agent's direction while answering.
-  const [steering, setSteering] = useState('');
   // Free-text feedback for engine gates offering 'request-changes' (skeleton /
   // batch revision loops): sent as { decision, feedback } so the engine
   // re-runs the increment with it and re-asks.
@@ -144,6 +144,7 @@ export function GateCard({
       questions: parsed,
       sprintId: '',
       createdAt: gate.createdAt ?? '',
+      ...(gate.draftAnswer ? { draftAnswer: gate.draftAnswer } : {}),
     };
   }, [gate]);
   const artifacts = detail?.artifacts;
@@ -417,40 +418,51 @@ export function GateCard({
         connection={connection}
         onRetry={onRetry}
         hideConnectionAlert={hideConnectionAlert}
-        onAnswer={(structuredAnswer) =>
+        onAnswer={(structuredAnswer, agentNote) =>
           onAnswer(gate, {
             answer: structuredAnswer,
-            ...(steering.trim() ? { steering: steering.trim() } : {}),
+            ...(agentNote ? { steering: agentNote } : {}),
           })
         }
+        onAutoSave={async (draft) => {
+          await intentsService.saveGateDraft(projectId, intentId, gate.humanTaskId, draft);
+        }}
       >
-        <div className="space-y-3 rounded-md border bg-background/60 p-3">
-          <Disclosure
-            variant="inline"
-            className="block [&>[data-slot=disclosure-header]]:px-1"
-            contentClassName="space-y-3 px-1 pb-1"
-            title={
-              <span className="flex items-center gap-2 text-sm font-medium text-foreground">
-                <span className="inline-flex size-5 shrink-0 items-center justify-center rounded bg-primary/10 text-primary">
-                  <FilePenLine aria-hidden="true" className="size-3.5" />
-                </span>
-                Add a note to the agent (optional)
-              </span>
-            }
-          >
-            <Textarea
-              id={`gate-note-${gate.humanTaskId}`}
-              aria-label="Add a note to the agent (optional)"
-              disabled={readOnly}
-              value={steering}
-              onChange={(e) => setSteering(e.target.value)}
-              placeholder="Redirect the agent if it is heading the wrong way — e.g. 'Stop building the REST layer; integrate with the existing event bus instead.' Sent with your answer and overrides the agent's current plan."
-              rows={4}
-              className="bg-background text-sm"
-            />
-            {supportsAttachments && <GateAttachments upload={upload} disabled={readOnly} />}
-          </Disclosure>
-        </div>
+        {(agentNote) =>
+          offersNote && (
+            <div className="space-y-3 rounded-md border bg-background/60 p-3">
+              <Disclosure
+                variant="inline"
+                className="block [&>[data-slot=disclosure-header]]:px-1"
+                contentClassName="space-y-3 px-1 pb-1"
+                title={
+                  <span className="flex items-center gap-2 text-sm font-medium text-foreground">
+                    <span className="inline-flex size-5 shrink-0 items-center justify-center rounded bg-primary/10 text-primary">
+                      <FilePenLine aria-hidden="true" className="size-3.5" />
+                    </span>
+                    Add a note to the agent (optional)
+                  </span>
+                }
+              >
+                <CollaborativeTextarea
+                  id={`gate-note-${gate.humanTaskId}`}
+                  aria-label="Add a note to the agent (optional)"
+                  yText={agentNote.yText}
+                  awareness={agentNote.awareness}
+                  value={agentNote.value}
+                  onChange={agentNote.onChange}
+                  disabled={readOnly || agentNote.disabled}
+                  onFocus={agentNote.onFocus}
+                  onBlur={agentNote.onBlur}
+                  placeholder="Redirect the agent if it is heading the wrong way — e.g. 'Stop building the REST layer; integrate with the existing event bus instead.' Sent with your answer and overrides the agent's current plan."
+                  rows={4}
+                  className="bg-background text-sm"
+                />
+                {supportsAttachments && <GateAttachments upload={upload} disabled={readOnly} />}
+              </Disclosure>
+            </div>
+          )
+        }
       </QuestionEditor>
     </div>
   );

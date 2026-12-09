@@ -29,6 +29,7 @@ const hookState = vi.hoisted(() => ({
 // Main's tests set selections through `answer`; they share the hook's map.
 const answer = {
   snapshot: { answers: [] } as StructuredAnswer,
+  agentNote: '',
   get selections() {
     return hookState.selections;
   },
@@ -48,6 +49,8 @@ vi.mock('@/hooks/useCollaborativeStructuredAnswer', () => ({
     retryNow: hookState.retryNow,
     awareness: {},
     remoteUsers: new Map(),
+    agentNote: answer.agentNote,
+    getAgentNoteText: () => collaboration.doc.getText('agentNote'),
     initFromDraft,
     toStructuredAnswer: () => answer.snapshot,
   }),
@@ -112,6 +115,7 @@ describe('QuestionEditor', () => {
     collaboration.synced = true;
     answer.selections.clear();
     answer.snapshot = { answers: [] };
+    answer.agentNote = '';
   });
 
   it('allows a file-only answer to one question and blocks submission during upload', async () => {
@@ -225,7 +229,7 @@ describe('QuestionEditor', () => {
     expect(screen.getByRole('button', { name: 'Submit all answers' })).toBeDisabled();
     rerender(<QuestionEditor {...props} hasQuestionAttachments={() => true} />);
     await userEvent.click(screen.getByRole('button', { name: 'Submit all answers' }));
-    expect(onAnswer).toHaveBeenCalledWith(answer.snapshot);
+    expect(onAnswer).toHaveBeenCalledWith(answer.snapshot, '');
   });
 
   it('opens and reopens each question with its own title and unread badge even when the first open finishes last', async () => {
@@ -356,6 +360,34 @@ describe('QuestionEditor', () => {
     },
   );
 
+  it('gives function children the shared note, and submits it trimmed with the answer', async () => {
+    answer.selections.set(0, [1]);
+    answer.snapshot = { answers: [{ selectedOptions: [1] }] };
+    answer.agentNote = '  Use the event bus  ';
+    const onAnswer = vi.fn().mockResolvedValue(undefined);
+    const children = vi.fn((agentNote) => <p>Note: {agentNote.value}</p>);
+    render(
+      <QuestionEditor
+        question={question}
+        scope={{ kind: 'intent', id: 'i', projectId: 'p' }}
+        userName="u"
+        onAnswer={onAnswer}
+      >
+        {children}
+      </QuestionEditor>,
+    );
+    expect(screen.getByText('Note: Use the event bus')).toBeVisible();
+    expect(children).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        yText: collaboration.doc.getText('agentNote'),
+        disabled: false,
+      }),
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Submit answer/i }));
+    });
+    expect(onAnswer).toHaveBeenLastCalledWith(answer.snapshot, 'Use the event bus');
+  });
   it('keeps questions readable while denying selection and submission for a Viewer', () => {
     access.readOnly = true;
     const onAnswer = vi.fn();

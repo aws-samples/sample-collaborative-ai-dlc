@@ -51,6 +51,8 @@ export type ProjectIntentSummary = Pick<
   Intent,
   'id' | 'title' | 'status' | 'createdAt' | 'updatedAt' | 'completedAt' | 'scope'
 > & {
+  // Present on a native intent only, as on the intent itself.
+  engine?: Intent['engine'];
   pendingHumanTaskId?: string | null;
   orchestratorStartedAt?: string | null;
   // Store only whether a resume is needed; the callback identifiers belong in
@@ -160,6 +162,7 @@ function intentSummary(
     Intent,
     'id' | 'title' | 'status' | 'createdAt' | 'updatedAt' | 'completedAt' | 'scope'
   > & {
+    engine?: Intent['engine'];
     pendingHumanTaskId?: string | null;
     orchestratorStartedAt?: string | null;
     resumeRequired?: Intent['resumeRequired'] | boolean;
@@ -168,6 +171,7 @@ function intentSummary(
   return {
     id: intent.id,
     title: intent.title,
+    ...(intent.engine ? { engine: intent.engine } : {}),
     status: intent.status,
     createdAt: intent.createdAt,
     updatedAt: intent.updatedAt,
@@ -674,6 +678,11 @@ function revalidateProjects(mode: Mode): Promise<void> {
     );
   const id = ++runSeq;
   const superseded = () => currentRun?.id !== id;
+  // A read cancelled because every observer let go (a remount, or React
+  // StrictMode's simulated unmount in development) is read again below while
+  // a page still shows the portfolio; otherwise the remounted page would wait
+  // for this cancelled run and show nothing until the next poll.
+  let cancelled = false;
   const promise = (async () => {
     try {
       // `force` supersedes an in-flight list read (its waiters adopt this one).
@@ -691,7 +700,8 @@ function revalidateProjects(mode: Mode): Promise<void> {
       );
       if (!superseded()) persistView();
     } catch (error) {
-      if (!isCancellation(error)) {
+      if (isCancellation(error)) cancelled = true;
+      else {
         if (denied(error)) discardHydrated(qk.projects());
         // Keep the last value (if any); surface the failure to subscribers.
         portfolioError = error instanceof Error ? error.message : 'Failed to load spaces';
@@ -700,7 +710,10 @@ function revalidateProjects(mode: Mode): Promise<void> {
     // A forced run replaced this one: its callers await the fresh data too.
     if (superseded() && currentRun) await currentRun.promise;
   })().finally(() => {
-    if (currentRun?.id === id) currentRun = null;
+    if (currentRun?.id === id) {
+      currentRun = null;
+      if (cancelled && pollers.length > 0) queueMicrotask(() => void revalidateProjects('stale'));
+    }
     notifyView();
   });
   currentRun = { id, promise };

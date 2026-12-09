@@ -619,7 +619,7 @@ export const CUSTOM_MCP_AUTH_ENV_SCRUB = Object.freeze({
   BOTO_CONFIG: '/dev/null',
 });
 
-const scrubCustomMcpAuth = (customServers = {}) =>
+export const scrubCustomMcpAuth = (customServers = {}) =>
   Object.fromEntries(
     Object.entries(customServers ?? {}).map(([name, server]) => {
       if (!server?.command) return [name, server];

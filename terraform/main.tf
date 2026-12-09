@@ -645,6 +645,8 @@ module "lambda" {
   codecommit_connection_param_arn          = module.git.codecommit_connection_param_arn
   codecommit_external_id                   = module.git.codecommit_external_id
   gitlab_instance_secrets                  = var.gitlab_instance_secrets
+  github_instance_secrets                  = var.github_instance_secrets
+  github_instance_app_secrets              = var.github_instance_app_secrets
   gitlab_oauth_secret_name                 = module.git.gitlab_oauth_secret_name
   gitlab_oauth_secret_arn                  = module.git.gitlab_oauth_secret_arn
   bitbucket_oauth_secret_name              = module.git.bitbucket_oauth_secret_name
@@ -765,6 +767,7 @@ module "api" {
   v2_executions_table_name                 = module.agentcore.v2_executions_table_name
   environment_registry_table_name          = module.dynamodb.environment_registry_table_name
   runtime_compatibility_version            = module.agentcore.runtime_compatibility_version
+  core_runtime_version                     = module.agentcore.runtime_version
   enable_engine_data                       = var.enable_engine_data
   runtime_mcp_credentials                  = var.runtime_mcp_credentials
   private_subnet_ids                       = module.networking.private_subnet_ids

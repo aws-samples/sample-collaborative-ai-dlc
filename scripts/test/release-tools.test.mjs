@@ -711,6 +711,103 @@ test('Terraform plan inspection rejects protected deletion and allows the retire
   assert.match(accepted.stdout, /Allowed retired v1 resource removal/);
 });
 
+test('Terraform plan inspection destroys protected resources only when the operator names them', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'aidlc-plan-'));
+  const plan = join(dir, 'protected.json');
+  const pool = 'module.auth.aws_cognito_user_pool.main';
+  const table = 'module.dynamodb.aws_dynamodb_table.sessions';
+  writeJson(plan, {
+    resource_changes: [
+      { address: pool, type: 'aws_cognito_user_pool', change: { actions: ['delete', 'create'] } },
+      { address: table, type: 'aws_dynamodb_table', change: { actions: ['delete'] } },
+    ],
+  });
+  const inspect = (value, ...mode) =>
+    run('node', [inspector, plan, ...mode], { env: { AIDLC_ALLOW_DESTROY: value } });
+  const hint = `set AIDLC_ALLOW_DESTROY='${pool},${table}' for this run`;
+
+  // A general switch names no resource, so it allows none.
+  for (const value of ['', '0', '1', 'true']) {
+    const rejected = inspect(value);
+    assert.equal(rejected.status, 1, `AIDLC_ALLOW_DESTROY=${value}`);
+    assert.match(rejected.stderr, /protected persistent resources would be destroyed/);
+    assert.ok(rejected.stderr.includes(hint), rejected.stderr);
+  }
+  assert.doesNotMatch(inspect('').stderr, /not named/);
+
+  // The plan destroys one more resource than the operator named.
+  const grown = inspect(table);
+  assert.equal(grown.status, 1);
+  assert.ok(grown.stderr.includes(`${pool} (delete, create, not named in AIDLC_ALLOW_DESTROY)`));
+  assert.ok(grown.stderr.includes(`${table} (delete)\n`));
+  assert.ok(grown.stderr.includes(hint), grown.stderr);
+
+  // The printed value is accepted. A name the plan does not destroy changes nothing.
+  for (const value of [`${pool},${table}`, `${table}, ${pool},module.s3.aws_s3_bucket.artifacts`]) {
+    const allowed = inspect(value);
+    assert.equal(allowed.status, 0, allowed.stderr);
+    assert.match(allowed.stdout, /AIDLC_ALLOW_DESTROY names these protected persistent resources/);
+    assert.ok(allowed.stdout.includes(`${pool} (delete, create)\n`));
+    assert.ok(allowed.stdout.includes(`${table} (delete)\n`));
+    assert.doesNotMatch(allowed.stdout, /check passed/);
+  }
+
+  // Teardown preparation is a separate mode and stays as strict as before.
+  assert.equal(inspect(`${pool},${table}`, '--deletion-protection-only').status, 1);
+});
+
+test('the v1 installer deploy honors the destruction override like the v2 inspector', () => {
+  // deploy_v1 carries its own inline copy of the plan inspection; run that
+  // exact script so the documented AIDLC_ALLOW_DESTROY contract covers
+  // explicit v1 installs, downgrades, and reapplies too.
+  const inline = readFileSync(installer, 'utf8').match(
+    /deploy_v1\(\)[\s\S]*?node -e '([\s\S]+?)'\s+"\$plan_json"/,
+  );
+  assert.ok(inline, 'deploy_v1 inline plan inspector not found in scripts/install.sh');
+
+  const dir = mkdtempSync(join(tmpdir(), 'aidlc-v1-plan-'));
+  const plan = join(dir, 'plan.json');
+  const pool = 'module.auth.aws_cognito_user_pool.main';
+  const bucket = 'module.s3.aws_s3_bucket.artifacts';
+  writeJson(plan, {
+    resource_changes: [
+      { address: pool, type: 'aws_cognito_user_pool', change: { actions: ['delete'] } },
+      { address: bucket, type: 'aws_s3_bucket', change: { actions: ['delete'] } },
+      {
+        address: 'module.dynamodb.aws_dynamodb_table.agent_pool',
+        type: 'aws_dynamodb_table',
+        change: { actions: ['delete'] },
+      },
+    ],
+  });
+  const inspect = (value) =>
+    run('node', ['-e', inline[1], plan], { env: { AIDLC_ALLOW_DESTROY: value } });
+  const hint = `set AIDLC_ALLOW_DESTROY='${pool},${bucket}' for this run`;
+
+  for (const value of ['', '0', '1', 'true']) {
+    const rejected = inspect(value);
+    assert.equal(rejected.status, 1, `AIDLC_ALLOW_DESTROY=${value}`);
+    assert.match(rejected.stderr, /protected persistent resources would be destroyed/);
+    assert.ok(rejected.stderr.includes(hint), rejected.stderr);
+  }
+  assert.doesNotMatch(inspect('').stderr, /not named/);
+
+  // The plan destroys one more resource than the operator named.
+  const grown = inspect(pool);
+  assert.equal(grown.status, 1);
+  assert.ok(grown.stderr.includes(`${pool} (delete)\n`));
+  assert.ok(grown.stderr.includes(`${bucket} (delete, not named in AIDLC_ALLOW_DESTROY)`));
+  assert.ok(grown.stderr.includes(hint), grown.stderr);
+
+  const allowed = inspect(`${pool},${bucket}`);
+  assert.equal(allowed.status, 0, allowed.stderr);
+  assert.match(allowed.stdout, /AIDLC_ALLOW_DESTROY names these protected persistent resources/);
+  assert.ok(allowed.stdout.includes(`${pool} (delete)\n`));
+  assert.ok(allowed.stdout.includes(`${bucket} (delete)\n`));
+  // The retired-pool exemption stays independent of the override.
+  assert.doesNotMatch(allowed.stdout + grown.stderr, /agent_pool/);
+});
+
 test('Terraform plan inspection allows deleting the Gateway grant retirement table, not replacing it', () => {
   const dir = mkdtempSync(join(tmpdir(), 'aidlc-plan-'));
   const address = 'module.agentcore.aws_dynamodb_table.gateway_grant_retirements[0]';

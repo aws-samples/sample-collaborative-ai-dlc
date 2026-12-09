@@ -22,6 +22,20 @@ kms_key_arn = ""
 # "all"           - every Lambda function
 lambda_vpc_scope = "required"
 
+# Optional GHES credentials, independent of existing GitHub.com configuration.
+# Configure either map or both. Store values in existing Secrets Manager secrets
+# in this deployment's account/Region; only their ARNs go here.
+# OAuth secret JSON: {"client_id":"...", "client_secret":"..."}
+# github_instance_secrets = {
+#   "github.example.com" = "arn:aws:secretsmanager:us-east-1:111122223333:secret:ghes-oauth-AbCdEf"
+# }
+# App secret JSON: {"app_id":"123", "private_key":"<complete PEM key>"}
+# github_instance_app_secrets = {
+#   "github.example.com" = "arn:aws:secretsmanager:us-east-1:111122223333:secret:ghes-app-GhIjKl"
+# }
+# For private endpoints/IP allowlists, use lambda_vpc_scope = "public-egress"
+# (or "all") and allow the Collab NAT IPs. See docs/using-the-platform/git-integration.md.
+
 # Set to true when the account enables VPC Block Public Access (ingress-only or
 # bidirectional). CloudFront VPC origins cannot reach the internal Yjs ALB in
 # subnets covered by it. The private subnets get a bidirectional exclusion (they

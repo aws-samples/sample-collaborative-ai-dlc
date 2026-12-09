@@ -230,6 +230,18 @@ variable "github_redirect_uri" {
   default     = ""
 }
 
+variable "github_instance_secrets" {
+  description = "GitHub Enterprise Server HTTPS hostnames mapped to existing Secrets Manager OAuth application secret ARNs (client_id and client_secret)."
+  type        = map(string)
+  default     = {}
+}
+
+variable "github_instance_app_secrets" {
+  description = "GitHub Enterprise Server HTTPS hostnames mapped to existing Secrets Manager GitHub App secret ARNs (app_id and private_key)."
+  type        = map(string)
+  default     = {}
+}
+
 variable "gitlab_instance_secrets" {
   description = "Self-managed GitLab HTTPS hostnames mapped to existing Secrets Manager OAuth application secret ARNs (client_id and client_secret)."
   type        = map(string)

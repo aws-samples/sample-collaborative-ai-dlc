@@ -1,7 +1,7 @@
 import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
 import { useEffect, useState } from 'react';
 import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router';
-import { intentsService, type IntentDetail } from '@/services/intents';
+import { intentsService, type IntentDetail, type IntentGate } from '@/services/intents';
 import { useIntent } from '@/contexts/IntentContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { getCachedIntentSummary, useProjectCache } from '@/hooks/useProjectsCache';
@@ -31,6 +31,8 @@ import { UnitLaneBoard, isFanoutActive } from '@/components/intent/UnitLaneBoard
 import { AgentProgressCard } from '@/components/intent/AgentProgressCard';
 import { IntentOutcomeCallout } from '@/components/intent/IntentOutcomeCallout';
 import { IntentPageHeader } from '@/components/intent/IntentPageHeader';
+import { isNativeIntent } from '@/lib/nativeIntent';
+import { describeFailure } from '@/lib/failureReasons';
 import { aidlcReleasesService } from '@/services/aidlcReleases';
 import { GateCard } from '@/components/intent/GateCard';
 import { StageReviewPanel } from '@/components/intent/StageReviewPanel';
@@ -81,6 +83,64 @@ const GATE_REVIEW_INTRO: Record<string, { noun: (count: number) => string; needs
     needs: 'A reviewer verdict is needed before this stage can continue.',
   },
 };
+
+// A gate of a native intent has no stage, and it is always a question: the
+// title is the noun alone and the reason speaks of the run.
+const NATIVE_GATE_REVIEW_INTRO = {
+  title: (count: number) => (count === 1 ? 'Question' : 'Questions'),
+  needs: 'The agent needs an answer before the run can continue.',
+};
+
+function GateReviewIntro({
+  gate,
+  native,
+  stageName,
+}: {
+  gate: IntentGate;
+  native: boolean;
+  stageName: string;
+}) {
+  const intro = GATE_REVIEW_INTRO[gate.kind] ?? GATE_REVIEW_INTRO.question;
+  const count = gateQuestionCount(gate);
+  return (
+    <div>
+      {/* The question text itself belongs to the card below, once. */}
+      <h2 className="text-base font-semibold">
+        {native ? (
+          NATIVE_GATE_REVIEW_INTRO.title(count)
+        ) : (
+          <>
+            {stageName}
+            {gate.unitSlug ? ` · ${gate.unitSlug}` : ''} — {intro.noun(count)}
+          </>
+        )}
+      </h2>
+      <p className="mt-1 text-sm text-muted-foreground">
+        {native ? NATIVE_GATE_REVIEW_INTRO.needs : intro.needs}
+      </p>
+    </div>
+  );
+}
+
+// A failed stage keeps the recorded reason in its detail. A native intent has
+// no stage, so the reason goes below the line that reports the failure.
+function NativeFailureDetails({ intent }: { intent: IntentDetail['intent'] }) {
+  if (!isNativeIntent(intent) || intent.status !== 'FAILED') return null;
+  const failure = describeFailure(
+    intent.failure?.code,
+    intent.failure?.message ?? intent.failureReason,
+  );
+  if (!failure.technical) return null;
+  return (
+    <TechnicalDetails
+      className="-mt-4"
+      items={[
+        { label: 'Error', value: failure.technical, copy: true },
+        ...(failure.code ? [{ label: 'Code', value: failure.code }] : []),
+      ]}
+    />
+  );
+}
 
 const COMPLETION_NOTICE = {
   incomplete: {
@@ -345,6 +405,9 @@ export default function IntentView() {
   }
 
   const intent = detail.intent;
+  // A native intent has no workflow and, until its stages are synced, no stage
+  // rows. What needs either is left out for it, and nothing waits for a plan.
+  const native = isNativeIntent(intent);
   const completion = detail.unitCompletion;
   const terminalCompletion = intent.status === 'SUCCEEDED' ? completion?.state : null;
   const laneWaits = deriveLaneWaits(detail.stages, gates);
@@ -419,11 +482,14 @@ export default function IntentView() {
           onClick: () => void handleRestartFromStage(),
         }
       : undefined,
-    startAgain: {
-      pending: starting,
-      disabled: readOnly || starting || !mayRecover,
-      onClick: () => void handleStartAgain(),
-    },
+    // Starting again replays a workflow, which a native intent does not have.
+    startAgain: native
+      ? undefined
+      : {
+          pending: starting,
+          disabled: readOnly || starting || !mayRecover,
+          onClick: () => void handleStartAgain(),
+        },
   };
 
   return (
@@ -490,11 +556,14 @@ export default function IntentView() {
         />
       )}
 
+      {!reviewGateId && <NativeFailureDetails intent={intent} />}
+
       {!reviewGateId && isCredentialFailure && credentialSettingsPath && (
         <Alert
           tone="neutral"
           icon={<KeyRound />}
-          title="Fix the agent credential before restarting"
+          // No restart is offered for a native intent, so its title names none.
+          title={native ? 'Fix the agent credential' : 'Fix the agent credential before restarting'}
           action={
             <Button
               type="button"
@@ -560,7 +629,8 @@ export default function IntentView() {
         </Alert>
       )}
 
-      {intent.status === 'SUCCEEDED' && intent.repos?.length !== 0 && (
+      {/* A native intent delivers nothing yet, so there is no pull request to report. */}
+      {intent.status === 'SUCCEEDED' && intent.repos?.length !== 0 && !native && (
         <DeliveryStatus
           key={intentId}
           projectId={projectId}
@@ -677,23 +747,15 @@ export default function IntentView() {
         // same gate card as the Work page — never the approve form.
         <Card className="border-agent-waiting/30">
           <CardContent className="space-y-3 py-4">
-            <div>
-              {/* The question text itself belongs to the card below, once. */}
-              <h2 className="text-base font-semibold">
-                {displayStageName(
-                  reviewGate.stageInstanceId
-                    ? stageNameOf(reviewGate.stageInstanceId)
-                    : reviewGate.humanTaskId,
-                )}
-                {reviewGate.unitSlug ? ` · ${reviewGate.unitSlug}` : ''} —{' '}
-                {(GATE_REVIEW_INTRO[reviewGate.kind] ?? GATE_REVIEW_INTRO.question).noun(
-                  gateQuestionCount(reviewGate),
-                )}
-              </h2>
-              <p className="mt-1 text-sm text-muted-foreground">
-                {(GATE_REVIEW_INTRO[reviewGate.kind] ?? GATE_REVIEW_INTRO.question).needs}
-              </p>
-            </div>
+            <GateReviewIntro
+              gate={reviewGate}
+              native={native}
+              stageName={displayStageName(
+                reviewGate.stageInstanceId
+                  ? stageNameOf(reviewGate.stageInstanceId)
+                  : reviewGate.humanTaskId,
+              )}
+            />
             <GateCard
               gate={reviewGate}
               projectId={projectId}
@@ -778,16 +840,18 @@ export default function IntentView() {
           )}
 
           {/* A stalled run must not look live: the header pill says it stalled,
-              so the pulsing progress card stays out. */}
+              so the pulsing progress card stays out. A native intent never has
+              a stage row to wait for: its agent's progress shows from the start
+              of the run. */}
           {pendingGates.length === 0 &&
-            !noStageRowsYet &&
+            (native || !noStageRowsYet) &&
             isActive &&
             !fanoutActive &&
             !derived.stalled && <AgentProgressCard />}
 
           {/* Workspace setup indicator — init-ws creates no stage row, so without
               this the screen looks idle while repos clone + the anchor is created. */}
-          {noStageRowsYet && isActive && !derived.stalled && (
+          {noStageRowsYet && isActive && !native && !derived.stalled && (
             <div className="flex items-center gap-2 rounded-md border border-agent-running/30 bg-agent-running/[0.06] px-3 py-2 text-sm text-agent-running">
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
               Setting up workspace (cloning repositories, preparing the run)…

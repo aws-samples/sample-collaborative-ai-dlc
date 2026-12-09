@@ -2,8 +2,8 @@
 // harness applies a saved setting to the space the way the settings page does.
 
 import { useState } from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { render, screen, waitFor, within } from '@/test/query';
 import userEvent from '@testing-library/user-event';
 import { ApiError } from '@/services/api';
 import type { AidlcSource, MethodologyConnection, Project } from '@/services/projects';
@@ -31,6 +31,7 @@ vi.mock('@/services/sourceControl', async (importOriginal) => {
 
 const appListRepos = vi.hoisted(() => vi.fn());
 const providerListRepos = vi.hoisted(() => vi.fn());
+const getAuthUrl = vi.hoisted(() => vi.fn());
 vi.mock('@/services/gitProvider', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/services/gitProvider')>();
   return {
@@ -42,6 +43,7 @@ vi.mock('@/services/gitProvider', async (importOriginal) => {
       return {
         ...service,
         listRepos,
+        getAuthUrl,
         // GitHub pages its personal list: serve it as a single page.
         ...(service.listReposPage
           ? { listReposPage: async () => ({ repos: await listRepos(), nextPage: null }) }
@@ -50,6 +52,14 @@ vi.mock('@/services/gitProvider', async (importOriginal) => {
     },
   };
 });
+
+vi.mock('@/hooks/useTrackerProviders', () => ({
+  useTrackerProviders: () => ({
+    providers: [{ id: 'bitbucket-issues', configured: true }],
+    loading: false,
+    failed: false,
+  }),
+}));
 
 import { AidlcSourceCard } from './AidlcSourceCard';
 
@@ -191,7 +201,50 @@ beforeEach(() => {
   providerListRepos.mockReset().mockResolvedValue([]);
 });
 
+afterEach(() => {
+  vi.unstubAllGlobals();
+  sessionStorage.clear();
+});
+
 describe('AidlcSourceCard', () => {
+  it.each(['Source', 'Plugin 1'])(
+    'returns Bitbucket reauthorization for %s to General settings',
+    async (row) => {
+      const user = userEvent.setup();
+      const reference = { provider: 'bitbucket' as const, repository: 'acme/aidlc', ref: 'main' };
+      const initial = space(
+        row === 'Source' ? reference : { ...DEFAULT_SOURCE, plugins: [reference] },
+        {
+          gitProvider: 'bitbucket',
+          gitRepo: 'acme/api',
+          repos: [
+            {
+              url: 'acme/api',
+              provider: 'bitbucket',
+              role: 'primary',
+              detectedStack: '',
+              addedAt: '2026-12-01T00:00:00Z',
+            },
+          ],
+        },
+      );
+      providerListRepos.mockRejectedValue(new ApiError(401, 'Connection expired'));
+      const location = { href: 'http://localhost/space/p1/settings?tab=general' };
+      vi.stubGlobal('location', location);
+      getAuthUrl.mockResolvedValue({ url: 'https://bitbucket.org/authorize' });
+      render(<Harness initial={initial} />);
+      await user.click(
+        screen.getByRole('button', { name: `Change repository for ${row.toLowerCase()}` }),
+      );
+      await user.click(
+        await repositoryList(row).findByRole('button', { name: 'Reauthorize Bitbucket' }),
+      );
+      await waitFor(() => expect(location.href).toBe('https://bitbucket.org/authorize'));
+      expect(sessionStorage.getItem('oauth_return_to')).toBe('/space/p1/settings?tab=general');
+      expect(update).not.toHaveBeenCalled();
+    },
+  );
+
   it('shows upstream AI-DLC and the Default mark for a space that set nothing', () => {
     render(<Harness initial={space(DEFAULT_SOURCE)} />);
 
@@ -376,6 +429,41 @@ describe('AidlcSourceCard', () => {
     expect(screen.queryByText('GitHub not connected')).not.toBeInTheDocument();
   });
 
+  it('uses the GHES App binding without inheriting the public GitHub OAuth binding', async () => {
+    const user = userEvent.setup();
+    const publicStatus = binding('github-oauth');
+    const privateRepo = 'github:git.example.com/acme/api';
+    getStatus.mockResolvedValue({
+      ...publicStatus,
+      repositories: [
+        ...publicStatus.repositories,
+        { ...binding('github-app').repositories[0], repo: privateRepo },
+      ],
+    });
+    appListRepos.mockResolvedValue([repo('github:git.example.com/acme/aidlc')]);
+    render(
+      <Harness
+        initial={space(undefined, {
+          repos: [{ url: privateRepo, provider: 'github', role: 'primary' }] as Project['repos'],
+        })}
+      />,
+    );
+
+    await choose(user, 'Source', 'Repository of a connected provider');
+    await user.click(screen.getByRole('button', { name: 'Choose repository for source' }));
+    await pickRepository(user, 'git.example.com/acme/aidlc');
+
+    expect(screen.getByRole('combobox', { name: 'Source connection' })).toHaveTextContent(
+      'GitHub App',
+    );
+    expect(appListRepos).toHaveBeenCalledWith(
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+      'git.example.com',
+    );
+    expect(providerListRepos).not.toHaveBeenCalled();
+    expect(screen.queryByRole('checkbox', { name: CONFIRMATION })).not.toBeInTheDocument();
+  });
+
   it('lists the personal repositories when the binding cannot be read', async () => {
     const user = userEvent.setup();
     getStatus.mockRejectedValue(new Error('status unavailable'));
@@ -419,59 +507,78 @@ describe('AidlcSourceCard', () => {
     expect(getStatus).toHaveBeenCalledTimes(1);
   });
 
-  it('searches the list of a row and reads a self-managed GitLab through its instance', async () => {
-    const user = userEvent.setup();
-    providerListRepos.mockResolvedValue([
-      repo('gitlab:git.example.com/group/aidlc', 1),
-      repo('gitlab:git.example.com/group/app', 2),
-    ]);
-    render(
-      <Harness
-        initial={space(undefined, {
-          gitProvider: 'gitlab',
-          repos: [
-            { url: 'gitlab:git.example.com/group/app', provider: 'gitlab', role: 'primary' },
-          ] as Project['repos'],
-        })}
-      />,
-    );
+  it.each(['gitlab', 'github'] as const)(
+    'reads self-managed %s repositories through OAuth on their instance',
+    async (provider) => {
+      const user = userEvent.setup();
+      // A public GitHub App binding must never select the credentials for a private host.
+      getStatus.mockResolvedValue(binding('github-app'));
+      providerListRepos.mockResolvedValue([
+        repo(`${provider}:git.example.com/group/aidlc`, 1),
+        repo(`${provider}:git.example.com/group/app`, 2),
+      ]);
+      render(
+        <Harness
+          initial={space(undefined, {
+            gitProvider: provider,
+            repos: [
+              {
+                url: `${provider}:git.example.com/group/app`,
+                provider,
+                role: 'primary',
+              },
+            ] as Project['repos'],
+          })}
+        />,
+      );
 
-    await choose(user, 'Source', 'Repository of a connected provider');
-    expect(screen.getByRole('combobox', { name: 'Source provider' })).toHaveTextContent(
-      'GitLab (git.example.com)',
-    );
-    await user.click(screen.getByRole('button', { name: 'Choose repository for source' }));
-    await repositoryList().findAllByRole('radio');
-    await user.type(repositoryList().getByPlaceholderText('Search repositories...'), 'aidlc');
+      await choose(user, 'Source', 'Repository of a connected provider');
+      expect(screen.getByRole('combobox', { name: 'Source provider' })).toHaveTextContent(
+        `${provider === 'github' ? 'GitHub' : 'GitLab'} (git.example.com)`,
+      );
+      await user.click(screen.getByRole('button', { name: 'Choose repository for source' }));
+      await repositoryList().findAllByRole('radio');
+      await user.type(repositoryList().getByPlaceholderText('Search repositories...'), 'aidlc');
 
-    expect(repositoryList().getAllByRole('radio')).toHaveLength(1);
-    await pickRepository(user, 'git.example.com/group/aidlc');
-    await user.click(confirmation());
-    await user.click(saveButton());
+      expect(repositoryList().getAllByRole('radio')).toHaveLength(1);
+      await pickRepository(user, 'git.example.com/group/aidlc');
+      await user.click(confirmation());
+      await user.click(saveButton());
 
-    await waitFor(() => expect(update).toHaveBeenCalled());
-    expect(providerListRepos).toHaveBeenCalledWith('gitlab', 'git.example.com');
-    expect(getStatus).not.toHaveBeenCalled();
-    expect(savedPayload()).toStrictEqual({
-      nativeMethodology: {
-        id: 'aidlc',
-        settings: {
-          provider: 'gitlab',
-          repository: 'gitlab:git.example.com/group/aidlc',
-          ref: '',
-          plugins: [],
-        },
-        connections: [
-          {
-            provider: 'gitlab',
-            repository: 'gitlab:git.example.com/group/aidlc',
-            authType: 'gitlab-oauth',
+      await waitFor(() => expect(update).toHaveBeenCalled());
+      expect(providerListRepos).toHaveBeenCalledWith(provider, 'git.example.com');
+      expect(getStatus).toHaveBeenCalledTimes(provider === 'github' ? 1 : 0);
+      expect(appListRepos).not.toHaveBeenCalled();
+      if (provider === 'github') {
+        expect(screen.getByRole('combobox', { name: 'Source connection' })).toHaveTextContent(
+          'My GitHub OAuth identity',
+        );
+      } else {
+        expect(
+          screen.queryByRole('combobox', { name: 'Source connection' }),
+        ).not.toBeInTheDocument();
+      }
+      expect(savedPayload()).toStrictEqual({
+        nativeMethodology: {
+          id: 'aidlc',
+          settings: {
+            provider,
+            repository: `${provider}:git.example.com/group/aidlc`,
+            ref: '',
+            plugins: [],
           },
-        ],
-        confirmDelegation: true,
-      },
-    });
-  });
+          connections: [
+            {
+              provider,
+              repository: `${provider}:git.example.com/group/aidlc`,
+              authType: `${provider}-oauth`,
+            },
+          ],
+          confirmDelegation: true,
+        },
+      });
+    },
+  );
 
   it('adds and removes plugins and saves the remaining ones in order', async () => {
     const user = userEvent.setup();

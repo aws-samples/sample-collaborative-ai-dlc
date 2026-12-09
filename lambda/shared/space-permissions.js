@@ -13,6 +13,11 @@ import { fetchMembershipRole } from './space-membership.js';
 export const SPACE_POLICY_URL = new URL('./policies/space.cedar', import.meta.url);
 const policies = { staticPolicies: readFileSync(SPACE_POLICY_URL, 'utf8') };
 
+// Validation depends only on the policy text and the schema. A warm Lambda
+// reads the same stored policy for every request, so the last pair that passed
+// is remembered instead of being validated again.
+let validatedPolicies;
+let validatedSchema;
 export const validateCedarPolicies = (cedarPolicies, schema) => {
   if (typeof cedarPolicies !== 'string' || !cedarPolicies.trim())
     throw Object.assign(
@@ -21,9 +26,12 @@ export const validateCedarPolicies = (cedarPolicies, schema) => {
       ),
       { statusCode: 422 },
     );
+  if (cedarPolicies === validatedPolicies && schema === validatedSchema) return;
   const result = validate({ schema, policies: { staticPolicies: cedarPolicies } });
   if (result.type !== 'success' || result.validationErrors.length)
     throw Object.assign(new Error('Stored Cedar policies are invalid'), { statusCode: 422 });
+  validatedPolicies = cedarPolicies;
+  validatedSchema = schema;
 };
 
 // Cedar exposes no cache eviction API. Reuse one slot rather than retaining a

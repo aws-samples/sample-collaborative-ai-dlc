@@ -2,7 +2,7 @@ import {
   SpacePermissionsProvider,
   SpacePermissionsNotice,
 } from '@/contexts/SpacePermissionsContext';
-import { Outlet, useParams, useLocation, useSearchParams } from 'react-router';
+import { Outlet, useParams, useLocation, useSearchParams, useNavigate } from 'react-router';
 import { cn } from '@/lib/utils';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet';
@@ -23,6 +23,11 @@ const IntentActivityPanel = lazy(() =>
     default: m.IntentActivityPanel,
   })),
 );
+const DiscussionPanel = lazy(() =>
+  import('@/components/discussion/DiscussionPanel').then((m) => ({
+    default: m.DiscussionPanel,
+  })),
+);
 // Lazy: the v1 sprint bar (and its v1 services/hooks) only renders on sprint
 // routes; v2 pages must not pay for it in the shell chunk.
 const SprintPipelineBar = lazyWithPreload(() =>
@@ -32,14 +37,13 @@ const SprintPipelineBar = lazyWithPreload(() =>
 );
 import { StatusBar } from '@/components/layout/StatusBar';
 import { CommandPalette } from '@/components/layout/CommandPalette';
-import { DiscussionProvider } from '@/components/discussion/DiscussionProvider';
+import { DiscussionProvider, useDiscussions } from '@/components/discussion/DiscussionProvider';
 import { IntentProvider } from '@/contexts/IntentContext';
-import { useProjectSprintsCache, useProjectsCache } from '@/hooks/useProjectsCache';
-import { CreateProjectModal } from '@/components/CreateProjectModal';
+import { useProjectSprintsCache } from '@/hooks/useProjectsCache';
 import { CreateSpaceContext } from './createSpaceDialog';
 import { useState, useCallback, useMemo, useEffect, useRef, lazy, Suspense } from 'react';
 import { PANELS_INLINE_MIN_WIDTH, usePanelsInline } from '@/hooks/usePanelsInline';
-import { isGitProvider, type GitProvider } from '@/services/gitProvider';
+import { isGitProvider } from '@/services/gitProvider';
 import { useResizablePanel } from '@/hooks/useResizablePanel';
 import { lazyWithPreload } from '@/lib/lazyWithPreload';
 import { setLastIntentSection } from '@/lib/intentSectionPreference';
@@ -55,14 +59,18 @@ import { useIdleNext } from '@/hooks/useIdleNext';
 // Exported for testing.
 // ---------------------------------------------------------------------------
 
-const NON_WORK_SUFFIXES = ['/graph', '/audit', '/compose', '/observability'];
+const NON_WORK_SUFFIXES = ['/graph', '/audit', '/observability'];
+
+function isIntentCreationRoute(pathname: string): boolean {
+  return /\/intent\/(?:new|[^/]+\/compose)\/?$/.test(pathname);
+}
 
 /** True when the given pathname represents a "work" route where the panel opens. */
 export function shouldDefaultOpen(pathname: string): boolean {
   // Sprint routes are always work routes.
   if (/\/sprint\//.test(pathname)) return true;
   // Intent creation is a focused form, not an active intent workspace.
-  if (/\/intent\/new(?:\/|$)/.test(pathname)) return false;
+  if (isIntentCreationRoute(pathname)) return false;
   // Intent routes: open unless the path ends with a non-work section.
   if (/\/intent\//.test(pathname)) {
     return !NON_WORK_SUFFIXES.some((suffix) => pathname.endsWith(suffix));
@@ -144,6 +152,17 @@ const SIDEBAR_SIZING = {
   anchor: 'left',
 } as const;
 
+function DraftDiscussionPanel({ onClose }: { onClose: () => void }) {
+  const discussions = useDiscussions();
+  return (
+    <Suspense fallback={null}>
+      <div className="flex h-full w-full min-w-0 bg-sidebar">
+        <DiscussionPanel key={discussions?.activeDiscussion?.id} onClose={onClose} />
+      </div>
+    </Suspense>
+  );
+}
+
 export function AppShell() {
   const { sprintId, projectId, intentId } = useParams<{
     sprintId: string;
@@ -171,6 +190,7 @@ export function AppShell() {
   // v2 intent pages get their own 3-tab activity panel (IntentActivityPanel),
   // mounted in the same slots as the sprint one and backed by IntentProvider.
   const inIntent = !!intentId;
+  const creatingIntent = isIntentCreationRoute(location.pathname);
   const onProjectPage = !!projectId && !inSprint && !inIntent;
   // Graph pages render a full-bleed canvas with their own toolbar: the shell's
   // content padding would float that toolbar mid-pane, so drop it there.
@@ -181,32 +201,37 @@ export function AppShell() {
   }, [intentId, location.pathname]);
 
   const panelsInline = usePanelsInline();
-  // The Create space dialog lives here so it survives the sidebar unmounting
-  // when the viewport crosses the inline breakpoint, and so a
-  // `?reopenCreateSpace=1` link (OAuth return, command palette, empty states)
-  // opens it on whatever page the reader lands.
-  const [createSpaceOpen, setCreateSpaceOpen] = useState(false);
-  const [createSpaceProvider, setCreateSpaceProvider] = useState<GitProvider | ''>('');
-  const [createSpaceInstance, setCreateSpaceInstance] = useState<string>();
+  const navigate = useNavigate();
   const openCreateSpace = useCallback(() => {
-    setCreateSpaceProvider('');
-    setCreateSpaceInstance(undefined);
-    setCreateSpaceOpen(true);
-  }, []);
-  const { refresh: refreshProjects } = useProjectsCache();
-  const [searchParams, setSearchParams] = useSearchParams();
+    if (location.pathname === '/spaces/new') return;
+    navigate('/spaces/new', { state: { returnTo: location.pathname + location.search } });
+  }, [navigate, location.pathname, location.search]);
+  const [searchParams] = useSearchParams();
+  // Older links and OAuth callbacks still use this flag. Replace the callback
+  // entry so Back cannot reopen creation, and retain its provider and instance.
   useEffect(() => {
     if (searchParams.get('reopenCreateSpace') !== '1') return;
     const provider = searchParams.get('gitProvider');
-    setCreateSpaceProvider(isGitProvider(provider) ? provider : '');
-    setCreateSpaceInstance(searchParams.get('gitlabInstance') || undefined);
-    setCreateSpaceOpen(true);
+    const creation = new URLSearchParams();
+    if (isGitProvider(provider)) creation.set('gitProvider', provider);
+    const instanceKey = provider === 'github' ? 'githubInstance' : 'gitlabInstance';
+    const instance = searchParams.get(instanceKey);
+    if ((provider === 'gitlab' || provider === 'github') && instance)
+      creation.set(instanceKey, instance);
     const rest = new URLSearchParams(searchParams);
     rest.delete('reopenCreateSpace');
     rest.delete('gitProvider');
     rest.delete('gitlabInstance');
-    setSearchParams(rest, { replace: true });
-  }, [searchParams, setSearchParams]);
+    rest.delete('githubInstance');
+    const returnTo =
+      location.pathname === '/spaces/new'
+        ? '/dashboard'
+        : location.pathname + (rest.size ? `?${rest}` : '');
+    navigate(`/spaces/new${creation.size ? `?${creation}` : ''}`, {
+      replace: true,
+      state: { returnTo },
+    });
+  }, [searchParams, navigate, location.pathname]);
 
   // On a project page (not in a sprint) the activity panel surfaces the
   // latest active sprint so it stays useful outside a sprint context.
@@ -226,6 +251,7 @@ export function AppShell() {
       route: location.pathname,
     }),
   );
+  const [discussionOpen, setDiscussionOpen] = useState(false);
   const [desktopSidebarCollapsed, setDesktopSidebarCollapsed] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
@@ -266,7 +292,10 @@ export function AppShell() {
   }, [location.pathname]);
 
   const showSidebar = !sidebarCollapsed;
-  const showActivity = (inSprint || inIntent || onProjectPage) && activityPanelOpen;
+  const showActivity =
+    (inSprint || inIntent || onProjectPage) &&
+    activityPanelOpen &&
+    (!creatingIntent || (inIntent && discussionOpen));
 
   const toggleSidebar = useCallback(() => {
     if (panelsInline) setDesktopSidebarCollapsed((prev) => !prev);
@@ -280,12 +309,10 @@ export function AppShell() {
   }, []);
 
   // A drawer belongs to the current narrow-screen view. Close it when the
-  // user navigates, switches back to the inline desktop layout, or opens the
-  // Create space dialog (the modal drawer would keep it behind its scrim and
-  // outside its focus trap).
+  // user navigates or switches back to the inline desktop layout.
   useEffect(() => {
     setMobileSidebarOpen(false);
-  }, [location.key, panelsInline, createSpaceOpen]);
+  }, [location.key, panelsInline]);
 
   // Below the breakpoint the activity panel is an overlay that never opens by
   // itself: a panel docked in a wider window closes when it narrows.
@@ -307,16 +334,16 @@ export function AppShell() {
   }, []);
   // Opening a discussion pops the activity panel (the thread renders there).
   const showActivityPanel = useCallback(() => {
-    if (!activityPanelOpen && !panelsInline) {
+    if (!showActivity && (creatingIntent || !panelsInline)) {
       const activeElement = document.activeElement;
       activityReturnFocusRef.current =
         activeElement instanceof HTMLElement && activeElement !== document.body
           ? activeElement
           : null;
-      shouldFocusActivityOverlayRef.current = true;
+      shouldFocusActivityOverlayRef.current = !panelsInline;
     }
     setActivityPanelOpen(true);
-  }, [activityPanelOpen, panelsInline]);
+  }, [showActivity, creatingIntent, panelsInline]);
   const toggleActivity = useCallback(() => {
     if (panelsInline) writePersistedActivityPanelOpen(!activityPanelOpen);
     if (activityPanelOpen) closeActivityPanel();
@@ -328,7 +355,9 @@ export function AppShell() {
     const frame = window.requestAnimationFrame(() => {
       const overlay = activityOverlayRef.current;
       if (!overlay) return;
-      const closeButton = overlay.querySelector<HTMLElement>('[aria-label="Close activity panel"]');
+      const closeButton = overlay.querySelector<HTMLElement>(
+        '[aria-label="Close activity panel"], [aria-label="Close discussion"]',
+      );
       (closeButton ?? overlay).focus();
       shouldFocusActivityOverlayRef.current = false;
     });
@@ -362,7 +391,7 @@ export function AppShell() {
           IntentProvider is likewise always mounted (inert off intent routes)
           so the routed IntentView and the AppShell-hosted IntentActivityPanel
           share one fetch/realtime/output-buffer state. */}
-          <DiscussionProvider onDiscussionOpen={showActivityPanel}>
+          <DiscussionProvider onDiscussionOpen={showActivityPanel} onOpenChange={setDiscussionOpen}>
             <IntentProvider onAgentFocus={showActivityPanel}>
               <div className="flex h-screen flex-col bg-background">
                 <a
@@ -378,10 +407,10 @@ export function AppShell() {
                 {/* Header */}
                 <AppHeader
                   onToggleSidebar={toggleSidebar}
-                  onToggleActivity={toggleActivity}
+                  onToggleActivity={creatingIntent ? undefined : toggleActivity}
                   onOpenCommand={() => setCommandOpen(true)}
                   sidebarCollapsed={sidebarCollapsed}
-                  activityPanelOpen={activityPanelOpen}
+                  activityPanelOpen={showActivity}
                 />
                 <SpacePermissionsNotice />
 
@@ -428,9 +457,16 @@ export function AppShell() {
                         <SprintPipelineBar />
                       </Suspense>
                     )}
+                    {/* `relative` makes the page scroller the containing block of
+                    absolutely positioned page content (the `sr-only` inputs of
+                    question options, for one). Without it that content resolves
+                    against the grid, gives the grid scrollable overflow, and a
+                    `scrollIntoView` near the end of the page scrolls the whole
+                    grid out of view. */}
                     <div
+                      data-slot="page-scroller"
                       className={cn(
-                        'flex-1 overflow-y-auto min-w-0',
+                        'relative flex-1 overflow-y-auto min-w-0',
                         onGraphPage ? 'overflow-hidden' : 'px-6 py-6',
                       )}
                     >
@@ -442,13 +478,15 @@ export function AppShell() {
                   {showActivity && panelsInline && (
                     <aside
                       id={ACTIVITY_PANEL_ID}
-                      aria-label="Activity panel"
+                      aria-label={creatingIntent ? 'Discussion panel' : 'Activity panel'}
                       className="relative flex min-w-0 overflow-hidden border-l border-border shadow-[-4px_0_12px_-4px_rgba(0,0,0,0.08)] dark:shadow-[-4px_0_12px_-4px_rgba(0,0,0,0.4)]"
                     >
                       <div
                         role="separator"
                         aria-orientation="vertical"
-                        aria-label="Resize activity panel"
+                        aria-label={
+                          creatingIntent ? 'Resize discussion panel' : 'Resize activity panel'
+                        }
                         aria-controls={ACTIVITY_PANEL_ID}
                         aria-valuenow={activityPanel.width}
                         aria-valuemin={ACTIVITY_PANEL_SIZING.minWidth}
@@ -460,7 +498,9 @@ export function AppShell() {
                         onDoubleClick={activityPanel.resetWidth}
                         className={cn(RESIZE_HANDLE_CLASS, 'left-0')}
                       />
-                      {inIntent ? (
+                      {creatingIntent ? (
+                        <DraftDiscussionPanel onClose={closeActivityPanel} />
+                      ) : inIntent ? (
                         <Suspense fallback={null}>
                           <IntentActivityPanel onClose={closeActivityPanel} />
                         </Suspense>
@@ -502,11 +542,13 @@ export function AppShell() {
                         closeActivityPanel();
                       }}
                       id={ACTIVITY_PANEL_ID}
-                      aria-label="Activity panel"
+                      aria-label={creatingIntent ? 'Discussion panel' : 'Activity panel'}
                       tabIndex={-1}
                       className="absolute inset-y-0 right-0 z-40 flex w-full max-w-md overflow-hidden bg-background shadow-2xl"
                     >
-                      {inIntent ? (
+                      {creatingIntent ? (
+                        <DraftDiscussionPanel onClose={closeActivityPanel} />
+                      ) : inIntent ? (
                         <Suspense fallback={null}>
                           <IntentActivityPanel onClose={closeActivityPanel} />
                         </Suspense>
@@ -521,15 +563,6 @@ export function AppShell() {
                     </aside>
                   )}
                 </div>
-
-                {createSpaceOpen && (
-                  <CreateProjectModal
-                    initialProvider={createSpaceProvider}
-                    initialInstance={createSpaceInstance}
-                    onClose={() => setCreateSpaceOpen(false)}
-                    onCreated={refreshProjects}
-                  />
-                )}
 
                 {/* Status bar */}
                 <StatusBar />

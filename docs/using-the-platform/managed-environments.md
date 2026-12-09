@@ -41,7 +41,7 @@ Choose the path that matches your task:
 | Create a Java, Go, Rust, Maven, or Gradle runtime | [Publish the required shipped tool versions](#publish-and-recommend-tools), [create an environment](#create-an-environment), then [publish it](#publish-an-environment). |
 | Add another SDK or CLI                            | [Add and verify a tool](#add-a-new-tool), publish its exact version, then include it in an environment.                                                                  |
 | Upgrade a tool without changing existing runs     | [Add the new tool version](#add-or-update-a-tool-version), create and publish a new environment revision, then create new intents.                                       |
-| Make an environment available to a space          | [Assign the published environment](#select-an-environment-for-a-space) before creating the intent.                                                                       |
+| Make an environment available to a space          | [Assign the published environment](#select-an-environment-for-a-space) before configuring the intent's AI-DLC step.                                                      |
 | Diagnose a failed or blocked build                | Review [tool failures and security findings](#review-failures-and-security-findings) or [environment build evidence](#what-an-environment-build-verifies).               |
 
 The normal flow is:
@@ -52,12 +52,12 @@ flowchart LR
     S["Standard<br/>Node.js + Python"] --> E
     E --> P["Publish the environment"]
     P --> A["Assign it to a space"]
-    A --> I["Create an intent<br/>runtime snapshot is pinned"]
+    A --> I["Configure an intent<br/>runtime snapshot is pinned"]
 ```
 
-Publishing a newer tool or environment revision never changes an existing
-intent. New intents snapshot the currently published revision of the
-space-assigned environment.
+Publishing a newer tool or environment revision never changes a configured
+intent. The AI-DLC step captures the currently published revision of the
+space-assigned environment when configuring a business draft for the first time.
 
 ## Detailed guide
 
@@ -75,15 +75,15 @@ change it.
 
 ### The object model
 
-| Object                   | Meaning                                                                                                                                          |
-| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Standard**             | The protected AgentCore base, Node.js, Python, runtime files, user, entrypoint, port, and health behavior.                                       |
-| **Tool family**          | A stable capability such as `java`, `go`, `rust`, `maven`, `gradle`, or `dotnet-sdk`.                                                            |
-| **Tool version**         | An immutable, verified tool artifact for one exact version and one architecture (arm64 or x86_64).                                               |
-| **Environment**          | A named toolchain based on one published environment.                                                                                            |
-| **Environment revision** | An immutable image recipe and runtime created from exact tool-version and base-revision snapshots.                                               |
-| **Space assignment**     | The environment whose current published revision will be used by new intents.                                                                    |
-| **Intent snapshot**      | The exact environment revision, image digest, runtime target, compatibility version, and verification result captured when an intent is created. |
+| Object                   | Meaning                                                                                                                                                |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Standard**             | The protected AgentCore base, Node.js, Python, runtime files, user, entrypoint, port, and health behavior.                                             |
+| **Tool family**          | A stable capability such as `java`, `go`, `rust`, `maven`, `gradle`, or `dotnet-sdk`.                                                                  |
+| **Tool version**         | An immutable, verified tool artifact for one exact version and one architecture (arm64 or x86_64).                                                     |
+| **Environment**          | A named toolchain based on one published environment.                                                                                                  |
+| **Environment revision** | An immutable image recipe and runtime created from exact tool-version and base-revision snapshots.                                                     |
+| **Space assignment**     | The environment whose current published revision will be used by new intents.                                                                          |
+| **Intent snapshot**      | The exact environment revision, image digest, runtime target, compatibility version, and verification result captured at initial AI-DLC configuration. |
 
 The important invariants are:
 
@@ -707,11 +707,11 @@ only offers microVMs, and the API rejects Instances drafts with
 
 Turning the flag **off again** after Instances environments have been used
 does not destroy anything that live runtimes depend on: the capacity-provider
-operator role is created unconditionally (capacity providers are retained and
-keep referencing it), and existing capacity providers, runtimes, and published
-revisions are left in place. New Instances drafts are refused, and no new
-image build of an existing Instances environment is admitted until the flag is
-re-enabled (see below).
+operator role, the instance role and profile, and the operator role's
+PassRole and KMS permissions are kept (capacity providers are retained and
+keep referencing them), and existing capacity providers, runtimes, and
+published revisions are left in place. New Instances drafts are refused, and no new image build of an existing
+Instances environment is admitted until the flag is re-enabled (see below).
 Workspace cleanup is not gated by the flag: the poller keeps its
 `DeleteCapacityProviderSession` permission, so queued releases still complete
 and intents on retained Instances runtimes can still be deleted.
@@ -722,6 +722,41 @@ be selected.
 Changing an allowlist or `instances_workspace_gib`
 produces a new capacity provider on the next runtime creation; runtimes
 created earlier keep the provider they were built with.
+
+**Instance role and volume encryption.** Capacity providers launch
+instances with an instance role and profile the deployment creates,
+`<project>-instances-instance-<env>`, under `iam_role_path` and with
+`iam_permissions_boundary_arn`, so accounts that only allow roles under a set
+path don't need AgentCore's default
+`AmazonBedrockAgentCoreCapacityProviderDefaultInstanceRole`. The role carries
+the AWS managed `BedrockAgentCoreRuntimeInstancesInstanceRolePolicy`, as the
+default role does.
+
+Workspace and root volumes are encrypted with `kms_key_arn` when it is set.
+Otherwise they follow the account's EBS encryption settings: with encryption by default
+on, EBS uses the account's default key. When that default key is customer
+managed, the deployment resolves it and grants the capacity provider operator
+role, which creates the volumes, use of it through EC2. The key's policy must
+let IAM policies in the account grant its use (the default key policy does). A
+default key in another account needs a key policy that authorizes both the
+operator role and the deployment principal.
+The deployment principal needs `ec2:GetEbsDefaultKmsKeyId` on every plan, and
+`kms:DescribeKey` on the default key when `kms_key_arn` is empty and the
+default is not `alias/aws/ebs`. It also needs the instance profile actions (`iam:CreateInstanceProfile`,
+`iam:GetInstanceProfile`, `iam:AddRoleToInstanceProfile`,
+`iam:TagInstanceProfile` and their removal counterparts) under `iam_role_path`. The lookup runs, and the role and profile
+are created, even when `enable_instances_compute` is `false`.
+
+Like any other change to the capacity provider configuration, the instance
+profile and the key produce new capacity providers on the next runtime
+creation; runtimes created earlier keep theirs. On an existing deployment with
+Instances enabled, the first update after this change does the same, and a
+deployment that already sets `kms_key_arn` starts encrypting new root and
+workspace volumes with it. Changing `kms_key_arn` or the
+account's default EBS key removes the operator role's access to the old key,
+while existing volumes keep the old key: grant the operator role access to it
+outside this deployment until no runtime uses it, or those runtimes cannot
+attach their volumes.
 
 **Build admission.** Every new image build of an existing environment —
 **Build**, **Retry**, **Rebuild** and the bulk rebuild — is checked against
@@ -960,12 +995,16 @@ changes space assignments.
 Compatibility warnings compare detected repository stacks with the tools in
 the selected environment. They are advisory; assignment is still allowed.
 
-New spaces are assigned the [default environment](#set-the-default-environment-for-new-spaces),
-which is Standard unless a platform administrator has chosen another.
+In the **Details** step of [space creation](projects.md#creating-a-space), choose
+a published environment under **Workflow settings**, or keep the environment marked **(default)**.
+The [default environment](#set-the-default-environment-for-new-spaces) is Standard
+unless a platform administrator has chosen another. An explicit choice must pass
+the published-runtime compatibility check when the space is created; if it no
+longer does, creation stops so you can select another environment.
 
 The assignment stores the environment ID, not a mutable container reference.
-When an intent is created, the platform resolves that environment's current
-published revision and snapshots:
+When a business draft is first configured in the AI-DLC step, the platform
+resolves that environment's current published revision and snapshots:
 
 - Environment ID and name.
 - Revision ID.
@@ -976,16 +1015,19 @@ published revision and snapshots:
 - Verification result.
 - Resolved tool versions.
 
-Changing the space assignment affects only intents created afterward.
+API requests that create an already configured draft capture the same snapshot
+at creation. Merely saving a business draft does not capture an environment yet.
+
+Changing the space assignment affects only intents configured afterward.
 Running, waiting, rewound, cancelled, and resumed intents continue to target
 their original snapshotted runtime and endpoint.
 
-Choose the environment before creating the intent that should use it.
+Choose the environment before configuring the intent that should use it.
 
 ### Set the default environment for new spaces
 
-New spaces use Standard unless a platform administrator chooses
-another default:
+Spaces created with the environment marked **(default)** use Standard unless a platform
+administrator chooses another default:
 
 1. Open **Admin -> Environments -> Environments**.
 2. Select a published environment and choose **Set as default**. A star marks
@@ -1002,17 +1044,20 @@ The default is read when a space is created and stored as that space's
 assignment, so:
 
 - Existing spaces keep their environment when the default changes.
-- Space owners can still assign another environment afterwards.
+- Space creators can choose another environment during creation, and space
+  owners can change the assignment afterwards.
 - If the default stops passing the check later, for example after a platform
   upgrade raises the runtime compatibility version, new spaces use Standard and
-  the projects Lambda logs a warning. Space creation is never blocked.
+  the projects Lambda logs a warning. Creation with the default environment is never
+  blocked by an unavailable default.
 
 The default environment cannot be retired: retiring it returns
 `DEFAULT_ENVIRONMENT`. Choose another default first.
 
-Platform administrators can also read and change the setting with `GET` and
-`PUT /environments/settings/default`, using a body of
-`{ "environmentId": "<id>" }`.
+Signed-in users can read the default environment ID with
+`GET /environments/settings/default`. Platform administrators can also read its
+audit details and change the setting with `PUT /environments/settings/default`,
+using a body of `{ "environmentId": "<id>" }`.
 
 ### Audit an intent's environment
 

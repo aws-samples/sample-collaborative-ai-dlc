@@ -61,6 +61,7 @@ locals {
   source_control_function_arn      = "arn:${local.partition}:lambda:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:function:${var.project_name}-source-control-${var.environment}"
   credential_broker_function_arn   = "arn:${local.partition}:lambda:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:function:${var.project_name}-credential-broker-${var.environment}"
   credential_metadata_function_arn = "arn:${local.partition}:lambda:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:function:${var.project_name}-credential-metadata-${var.environment}"
+  agents_function_arn              = "arn:${local.partition}:lambda:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:function:${var.project_name}-agents-${var.environment}"
   managed_agentcore_runtime_arn    = "arn:${local.partition}:bedrock-agentcore:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:runtime/*"
 
   # Reusable assume-role policy for Lambda services
@@ -203,6 +204,12 @@ resource "aws_iam_role_policy" "users" {
         Resource = [var.blocks_table_arn, "${var.blocks_table_arn}/index/*", var.v2_executions_table_arn]
       },
       {
+        # An intent's pinned block versions are read in batches for its plan.
+        Effect   = "Allow"
+        Action   = ["dynamodb:BatchGetItem"]
+        Resource = [var.blocks_table_arn]
+      },
+      {
         Effect   = "Allow"
         Action   = ["s3:GetObject"]
         Resource = ["${var.artifacts_bucket_arn}/aidlc-releases/*", "${var.artifacts_bucket_arn}/aidlc-catalogs/*"]
@@ -292,7 +299,7 @@ resource "aws_iam_role_policy" "github_connector" {
       {
         Effect   = "Allow"
         Action   = ["secretsmanager:GetSecretValue"]
-        Resource = [var.github_oauth_secret_arn]
+        Resource = concat([var.github_oauth_secret_arn], values(var.github_instance_secrets), values(var.github_instance_app_secrets))
       },
       # GitHub App auth: read the private key for installation-token minting
       # and validation probes; write it from the Admin "GitHub Integration"
@@ -566,8 +573,8 @@ resource "aws_iam_role_policy" "agents_orchestrator" {
           # with project-level entries at intent-create).
           "arn:${local.partition}:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:parameter/${var.project_name}/${var.environment}/custom-mcp-servers",
           # Token→USD price table, refreshed from the Price List API on a
-          # schedule and on model discovery, read by the intents lambda to
-          # compute cost.
+          # schedule (and by a model picker while no table exists), read by the
+          # intents lambda to compute cost.
           "arn:${local.partition}:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:parameter/${var.project_name}/${var.environment}/model-pricing",
         ]
       },
@@ -598,6 +605,14 @@ resource "aws_iam_role_policy" "agents_orchestrator" {
         Effect   = "Allow"
         Action   = ["lambda:InvokeFunction"]
         Resource = local.credential_metadata_function_arn
+      },
+      {
+        # The function sends itself `refresh-capabilities` events: a stored
+        # capability discovery that is due is read again in an invocation of
+        # its own, not by the request that found it.
+        Effect   = "Allow"
+        Action   = ["lambda:InvokeFunction"]
+        Resource = local.agents_function_arn
       },
       {
         # Sign short-lived, binding-scoped grants for AgentCore capability
@@ -1293,7 +1308,7 @@ resource "aws_iam_role_policy" "source_control" {
           var.gitlab_oauth_secret_arn,
           var.bitbucket_oauth_secret_arn,
           var.azure_devops_oauth_secret_arn,
-        ]), values(var.gitlab_instance_secrets))
+        ]), values(var.gitlab_instance_secrets), values(var.github_instance_app_secrets))
       },
       {
         # CodeCommit (`codecommit-role` bindings): assume the tenant's repository
@@ -1321,6 +1336,10 @@ module "source_control_lambda" {
   handler       = "index.handler"
   runtime       = "nodejs24.x"
   timeout       = 120
+  # At the 128 MB default this function ran at its memory limit. Lambda CPU
+  # scales with memory; 512 MB cut its warm GET duration 4-8x at about the same
+  # cost per invocation.
+  memory_size = 512
 
   source_path = [
     {
@@ -1347,6 +1366,8 @@ module "source_control_lambda" {
 
   environment_variables = merge({
     POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+    GITHUB_INSTANCE_SECRETS           = jsonencode(var.github_instance_secrets)
+    GITHUB_INSTANCE_APP_SECRETS       = jsonencode(var.github_instance_app_secrets)
 
     AWS_SDK_UA_APP_ID                  = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME            = local.powertools_service_name
@@ -1542,7 +1563,7 @@ resource "aws_iam_role_policy" "credential_broker" {
           var.gitlab_oauth_secret_arn,
           var.bitbucket_oauth_secret_arn,
           var.azure_devops_oauth_secret_arn,
-        ]), values(var.gitlab_instance_secrets))
+        ]), values(var.gitlab_instance_secrets), values(var.github_instance_app_secrets))
       },
       {
         # CodeCommit (`codecommit-role` bindings): assume the tenant's repository
@@ -1592,6 +1613,8 @@ module "credential_broker_lambda" {
 
   environment_variables = merge({
     POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+    GITHUB_INSTANCE_SECRETS           = jsonencode(var.github_instance_secrets)
+    GITHUB_INSTANCE_APP_SECRETS       = jsonencode(var.github_instance_app_secrets)
 
     AWS_SDK_UA_APP_ID                  = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME            = local.powertools_service_name
@@ -1626,8 +1649,8 @@ module "credential_broker_lambda" {
 }
 
 # With engine data enabled the broker verifies Gateway grants on Git requests
-# and resolves MCP secrets for the runtime (stage and verify-mcp), deriving the
-# parameter paths itself. Invocation accounting rows use the process-table
+# and resolves MCP secrets for the runtime (a stage, a turn of a native intent
+# and verify-mcp), deriving the parameter paths itself. Invocation accounting rows use the process-table
 # item actions the broker already holds.
 resource "aws_iam_role_policy" "credential_broker_engine_data" {
   count = var.enable_engine_data ? 1 : 0
@@ -1718,6 +1741,10 @@ module "projects_lambda" {
   # Project vertex LAST, so a client-side timeout on a big project leaves it
   # listed and the delete simply re-runs to completion.
   timeout = 300
+  # At the 128 MB default this function ran at its memory limit. Lambda CPU
+  # scales with memory; 512 MB cut its warm GET duration 4-8x at about the same
+  # cost per invocation.
+  memory_size = 512
 
   source_path = [
     {
@@ -1740,6 +1767,8 @@ module "projects_lambda" {
 
   environment_variables = merge({
     POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+    GITHUB_INSTANCE_SECRETS           = jsonencode(var.github_instance_secrets)
+    GITHUB_INSTANCE_APP_SECRETS       = jsonencode(var.github_instance_app_secrets)
 
     AWS_SDK_UA_APP_ID              = var.aws_sdk_ua_app_id
     ACCESS_TABLE                   = var.access_table_name
@@ -1812,6 +1841,10 @@ module "users_lambda" {
   handler       = "index.handler"
   runtime       = "nodejs24.x"
   timeout       = 30
+  # Stage responsibilities load an intent's pinned plan and evaluate the
+  # workflow's Cedar policy, which is CPU-bound. Lambda CPU scales with memory,
+  # and the 128 MB default also ran at its memory limit.
+  memory_size = 1024
 
   source_path = [
     {
@@ -2297,6 +2330,8 @@ module "github_lambda" {
 
   environment_variables = {
     POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+    GITHUB_INSTANCE_SECRETS           = jsonencode(var.github_instance_secrets)
+    GITHUB_INSTANCE_APP_SECRETS       = jsonencode(var.github_instance_app_secrets)
 
     AWS_SDK_UA_APP_ID                  = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME            = local.powertools_service_name
@@ -2772,6 +2807,9 @@ module "trackers_lambda" {
   handler       = "index.handler"
   runtime       = "nodejs24.x"
   timeout       = 60
+  # At the 128 MB default this function ran at its memory limit, and Lambda
+  # CPU scales with memory.
+  memory_size = 512
 
   source_path = [
     {
@@ -2794,6 +2832,8 @@ module "trackers_lambda" {
 
   environment_variables = {
     POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+    GITHUB_INSTANCE_SECRETS           = jsonencode(var.github_instance_secrets)
+    GITHUB_INSTANCE_APP_SECRETS       = jsonencode(var.github_instance_app_secrets)
 
     AWS_SDK_UA_APP_ID              = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME        = local.powertools_service_name
@@ -3068,6 +3108,9 @@ module "discussions_lambda" {
   handler       = "index.handler"
   runtime       = "nodejs24.x"
   timeout       = 30
+  # At the 128 MB default this function ran at its memory limit, and Lambda
+  # CPU scales with memory.
+  memory_size = 512
 
   source_path = [
     {
@@ -3452,6 +3495,10 @@ module "workflows_lambda" {
   handler       = "index.handler"
   runtime       = "nodejs24.x"
   timeout       = 30
+  # At the 128 MB default this function ran at its memory limit. Lambda CPU
+  # scales with memory; 512 MB cut its warm GET duration 4-8x at about the same
+  # cost per invocation.
+  memory_size = 512
 
   source_path = [
     {
@@ -3603,10 +3650,11 @@ resource "aws_iam_role_policy" "intents" {
       },
       {
         # Blocks table: resolve a workflow's latest version to pin at create
-        # (GetItem on the META row) and validate the intent's scope against the
-        # pinned workflow snapshot (Query on the base table + GSI1).
+        # (GetItem on the META row), validate the intent's scope against the
+        # pinned workflow snapshot (Query on the base table + GSI1), and read
+        # the pinned block versions for the plan (BatchGetItem).
         Effect   = "Allow"
-        Action   = ["dynamodb:GetItem", "dynamodb:Query"]
+        Action   = ["dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:Query"]
         Resource = [var.blocks_table_arn, "${var.blocks_table_arn}/index/*"]
       },
       {
@@ -4124,8 +4172,9 @@ resource "aws_iam_role_policy" "v2_orchestrator" {
       },
       {
         # Blocks table: load the pinned workflow + block metadata for the plan.
+        # Pinned block versions are read in batches.
         Effect   = "Allow"
-        Action   = ["dynamodb:GetItem", "dynamodb:Query"]
+        Action   = ["dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:Query"]
         Resource = [var.blocks_table_arn, "${var.blocks_table_arn}/index/*"]
       },
       {
@@ -4163,6 +4212,9 @@ module "v2_orchestrator_lambda" {
   # A single run-stage invoke can be long; the durable runtime suspends across
   # waits, but one step (a stage) must fit the function timeout.
   timeout = 900
+  # At the 128 MB default this function ran at its memory limit, and Lambda
+  # CPU scales with memory.
+  memory_size = 512
 
   # Enable durable execution (checkpoint/replay + zero-compute waits).
   durable_config_execution_timeout = 31622400

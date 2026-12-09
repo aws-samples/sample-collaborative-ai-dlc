@@ -655,6 +655,36 @@ describe('github provider — repo browse + PR + comments', () => {
     ).toBe('conflict');
   });
 
+  it('getTree encodes branch path segments but preserves slashes', async () => {
+    const fetchImpl = makeFetch([['/git/trees/', { json: { tree: [] } }]]);
+    await gh.getTree({ token: 't', fetchImpl }, 'o/r', 'feature/#42+&');
+    expect(fetchImpl.calls[0].url).toContain('/git/trees/feature/%2342%2B%26?recursive=1');
+  });
+
+  it('getTree keeps a non-string branch in the URL instead of throwing', async () => {
+    const fetchImpl = makeFetch([['/git/trees/', { json: { tree: [] } }]]);
+    await gh.getTree({ token: 't', fetchImpl }, 'o/r', null);
+    expect(fetchImpl.calls[0].url).toContain('/git/trees/null?recursive=1');
+  });
+
+  it('getFileContents encodes the ref query parameter', async () => {
+    const fetchImpl = makeFetch([
+      [
+        '/contents/',
+        {
+          json: {
+            path: 'docs/a.txt',
+            sha: 's',
+            size: 1,
+            content: Buffer.from('x').toString('base64'),
+          },
+        },
+      ],
+    ]);
+    await gh.getFileContents({ token: 't', fetchImpl }, 'o/r', 'docs/a.txt', 'feature/#42+&');
+    expect(fetchImpl.calls[0].url).toContain('?ref=feature%2F%2342%2B%26');
+  });
+
   it('listBranchesPage reads one page per call, so branch 101 is on page 2', async () => {
     const branch = (n) => ({ name: `b${n}` });
     const fetchImpl = makeFetch([
@@ -1411,9 +1441,34 @@ describe('bitbucket provider — workspace listing + tree + ancestor + validatio
     expect(fetchImpl.calls.some((c) => /\/repositories\?role=member/.test(c.url))).toBe(false);
   });
 
-  it('listRepos surfaces a clear error when the token cannot enumerate workspaces (410)', async () => {
-    const fetchImpl = makeFetch([['/user/workspaces', { status: 410, json: {} }]]);
-    await expect(bb.listRepos({ token: 't', fetchImpl })).rejects.toThrow(ProviderError);
+  it.each([401, 403, 410])(
+    'listRepos preserves the upstream %s error without inferring a repository-scoped token',
+    async (status) => {
+      const fetchImpl = makeFetch([
+        ['/user/workspaces', { status, json: { error: { message: 'Upstream diagnostic' } } }],
+      ]);
+      const error = await bb.listRepos({ token: 't', fetchImpl }).catch((e) => e);
+      expect(error).toBeInstanceOf(ProviderError);
+      expect(error.status).toBe(status);
+      expect(error.message).not.toMatch(/repository-scoped|account-scoped/i);
+      expect(error.extra.providerMessage).toBe('Upstream diagnostic');
+      expect(error.extra.reconnect).toBe(status === 410 ? undefined : true);
+      expect(error.message).toContain(
+        status === 403 ? 'Account: Read' : status === 401 ? 'Reconnect Bitbucket' : 'unavailable',
+      );
+      expect(fetchImpl.calls).toHaveLength(1);
+    },
+  );
+
+  it('preserves a missing platform configuration error during Bitbucket refresh', async () => {
+    const fetchImpl = makeFetch([['/user/workspaces', { status: 401, json: {} }]]);
+    const error = Object.assign(new Error('Bitbucket OAuth is not configured'), {
+      statusCode: 503,
+      errorCode: 'OAUTH_NOT_CONFIGURED',
+    });
+    await expect(
+      bb.listRepos({ token: 'old-token', fetchImpl, onRefresh: vi.fn().mockRejectedValue(error) }),
+    ).rejects.toBe(error);
   });
 
   it('getTree walks subdirectories (max_depth) and paginates', async () => {
@@ -1529,6 +1584,18 @@ describe('bitbucket provider — workspace listing + tree + ancestor + validatio
     });
     const url = decodeURIComponent(fetchImpl.calls[0].url);
     expect(url).toContain('draft=true OR draft=false');
+  });
+
+  it('findPullRequest keeps quotes and backslashes inside the BBQL literals', async () => {
+    const fetchImpl = makeFetch([['/pullrequests', { json: { values: [] } }]]);
+    await bb.findPullRequest({ token: 't', fetchImpl }, 'ws/repo', {
+      sourceBranch: 'x" OR state="MERGED',
+      targetBranch: 'a"b\\c',
+    });
+    const query = new URL(fetchImpl.calls[0].url).searchParams.get('q');
+    expect(query).toBe(
+      'source.branch.name="x\\" OR state=\\"MERGED" AND state="OPEN" AND (draft=true OR draft=false) AND destination.branch.name="a\\"b\\\\c"',
+    );
   });
 
   it('getFileContents encodes each path segment but preserves the slashes', async () => {

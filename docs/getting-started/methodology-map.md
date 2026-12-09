@@ -92,6 +92,8 @@ Upstream's in-flight recompose lets you flip pending stages while a workflow run
 - **Right on the review gate** — while reviewing a stage's results, open **Reshape upcoming stages**, check the optional stages the results made unnecessary, and they are dropped **with your approval**: applied in place, the run keeps going, nothing relaunches.
 - **The Reshape remaining stages panel** on the intent view (parked or failed runs) — for bigger changes: **Ask composer** (the agent sees the live progress and proposes flips for pending stages only) or **edit the grid by hand** with everything that already ran locked. Applying **relaunches** the run at the first not-yet-done stage.
 
+When stage skipping is off for the intent (the default; see the space settings), a reshape can still drop optional (CONDITIONAL) stages, but not required ones: the panel keeps the required stages the run executes switched on, the composer is told to keep them, and the API refuses a grid that drops one. With stage skipping on, a reshape may also drop required stages, as the grid chosen at creation can; the skip-to and the stage deselection at a gate still only skip optional stages.
+
 Either way the past is frozen: completed stages stay completed, and un-skipping something that already got skipped is the job of…
 
 ### Rewind

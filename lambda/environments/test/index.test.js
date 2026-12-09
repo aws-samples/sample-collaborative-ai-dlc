@@ -1143,17 +1143,49 @@ describe('default environment for new spaces', () => {
     expect(response.statusCode).toBe(400);
   });
 
-  it.each(['GET', 'PUT'])('is platform-admin only (%s)', async (method) => {
+  it('lets a signed-in space creator read the default without administrator audit details', async () => {
+    const store = storeWith({
+      environmentId: 'team-base',
+      updatedBy: 'admin-user',
+      updatedAt: '2026-10-23T00:00:00.000Z',
+    });
+    const response = await call(
+      createHandler({ store }),
+      'GET',
+      '/environments/settings/default',
+      undefined,
+      'member',
+    );
+    expect(response.statusCode).toBe(200);
+    expect(JSON.parse(response.body)).toEqual({
+      environmentId: 'team-base',
+      updatedBy: null,
+      updatedAt: null,
+    });
+    expect(store.setDefaultEnvironment).not.toHaveBeenCalled();
+  });
+
+  it('keeps changing the default platform-admin only', async () => {
     const store = storeWith();
     const response = await call(
       createHandler({ store }),
-      method,
+      'PUT',
       '/environments/settings/default',
       { environmentId: 'team-base' },
       'member',
     );
     expect(response.statusCode).toBe(403);
     expect(store.setDefaultEnvironment).not.toHaveBeenCalled();
+  });
+
+  it('requires authentication to read the default environment', async () => {
+    const store = storeWith();
+    const response = await createHandler({ store })({
+      httpMethod: 'GET',
+      path: '/environments/settings/default',
+    });
+    expect(response.statusCode).toBe(401);
+    expect(store.getDefaultEnvironment).not.toHaveBeenCalled();
   });
 
   it('reserves the settings id for new environments', async () => {

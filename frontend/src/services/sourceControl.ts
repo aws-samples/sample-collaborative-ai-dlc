@@ -1,6 +1,6 @@
 import { api } from './api';
 import {
-  gitlabInstanceForRepo,
+  gitInstanceForRepo,
   type GitComment,
   type GitFile,
   type GitFileContent,
@@ -10,7 +10,7 @@ import { collectListPages } from './pagination';
 import type { ProjectRepo } from './projects';
 
 // A connection a space reaches repositories through: one per provider, and one
-// per GitLab instance. `key` identifies it in lists and selects.
+// per GitHub or GitLab instance. `key` identifies it in lists and selects.
 export interface SourceControlConnection {
   provider: GitProvider;
   instance?: string;
@@ -22,7 +22,7 @@ export const sourceControlConnection = (
   provider: GitProvider,
   repository: string,
 ): SourceControlConnection => {
-  const instance = provider === 'gitlab' ? gitlabInstanceForRepo(repository) : undefined;
+  const instance = gitInstanceForRepo(provider, repository);
   return { provider, instance, key: instance ? `${provider}:${instance}` : provider };
 };
 
@@ -178,9 +178,14 @@ const query = (provider: GitProvider, repository: string, extra?: Record<string,
 export const repoListSource = (
   status: ProjectSourceControlStatus | null,
   provider: GitProvider,
+  instance?: string,
 ): 'oauth' | 'github-app' =>
-  status?.repositories.find((repository) => repository.provider === provider && repository.authType)
-    ?.authType === 'github-app'
+  status?.repositories.find(
+    (repository) =>
+      repository.provider === provider &&
+      repository.authType &&
+      gitInstanceForRepo(provider, repository.repo) === instance,
+  )?.authType === 'github-app'
     ? 'github-app'
     : 'oauth';
 

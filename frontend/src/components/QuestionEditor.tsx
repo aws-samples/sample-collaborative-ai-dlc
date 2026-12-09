@@ -21,6 +21,7 @@ import {
   type OpenArtifact,
 } from '@/components/intent/ArtifactMarkdown';
 import type {
+  DraftAnswer,
   Question,
   StructuredQuestion,
   StructuredAnswer,
@@ -38,8 +39,24 @@ export interface QuestionReferences {
   onOpenItem: (itemId: string) => void;
 }
 
+// The shared note to the agent, for a CollaborativeTextarea in the children.
+export interface AgentNoteBinding {
+  yText: ReturnType<ReturnType<typeof useCollaborativeStructuredAnswer>['getAgentNoteText']>;
+  awareness: ReturnType<typeof useCollaborativeStructuredAnswer>['awareness'];
+  value: string;
+  // Only the unshared fallback textarea calls this; the shared editor writes
+  // to yText itself.
+  onChange: (value: string) => void;
+  disabled: boolean;
+  onFocus: () => void;
+  onBlur?: () => void;
+}
 interface Props {
-  children?: React.ReactNode;
+  /**
+   * Content below the questions. As a function it is given the shared note to
+   * the agent, which is edited with the answer and saved in its draft.
+   */
+  children?: React.ReactNode | ((agentNote: AgentNoteBinding) => React.ReactNode);
   attachmentsBusy?: boolean;
   hasAttachments?: boolean;
   hasQuestionAttachments?: (questionIndex: number) => boolean;
@@ -51,8 +68,8 @@ interface Props {
   references?: QuestionReferences;
   scope: CollabScope;
   userName: string;
-  onAnswer: (structuredAnswer: StructuredAnswer) => Promise<void>;
-  onAutoSave?: (draftAnswer: StructuredAnswer) => Promise<void>;
+  onAnswer: (structuredAnswer: StructuredAnswer, agentNote: string) => Promise<void>;
+  onAutoSave?: (draftAnswer: DraftAnswer) => Promise<void>;
   onFocus?: () => void;
   onBlur?: () => void;
   /**
@@ -100,6 +117,8 @@ export default function QuestionEditor({
     awareness,
     remoteUsers,
     documentReadOnly,
+    agentNote,
+    getAgentNoteText,
     initFromDraft,
     toStructuredAnswer,
   } = useCollaborativeStructuredAnswer(
@@ -141,7 +160,7 @@ export default function QuestionEditor({
     setSubmitting(true);
     setError(null);
     try {
-      await onAnswer(answer);
+      await onAnswer(answer, agentNote.trim());
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to submit answer');
       setSubmitting(false);
@@ -241,7 +260,26 @@ export default function QuestionEditor({
             }
           />
         ))}
-        {children}
+        {typeof children === 'function'
+          ? children({
+              yText: getAgentNoteText(),
+              awareness,
+              value: agentNote,
+              onChange: (value) => {
+                const text = getAgentNoteText();
+                text.doc?.transact(() => {
+                  text.delete(0, text.length);
+                  text.insert(0, value);
+                });
+              },
+              disabled: blocked || !canEdit,
+              onFocus: () => {
+                addContributor();
+                onFocus?.();
+              },
+              onBlur,
+            })
+          : children}
       </div>
 
       {/* `-bottom-6` matches the page scroller's `pb-6` (AppShell): sticky

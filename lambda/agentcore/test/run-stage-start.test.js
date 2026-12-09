@@ -263,6 +263,27 @@ describe('createRunStageStart', () => {
     }
   });
 
+  it('stops heartbeating once Lambda rejects the callback for good while the job runs', async () => {
+    vi.useFakeTimers();
+    try {
+      const gate = makeGate();
+      const sendCallbackHeartbeat = vi
+        .fn()
+        .mockResolvedValueOnce({ delivered: true })
+        .mockResolvedValue({ delivered: false, isPermanent: true, error: 'Callback timed out' });
+      const { deps } = makeDeps({ runStage: vi.fn(() => gate.promise), sendCallbackHeartbeat });
+      const start = createRunStageStart({ ...deps, heartbeatIntervalMs: 1000, log: () => {} });
+      await start(basePayload);
+
+      await vi.advanceTimersByTimeAsync(5500);
+
+      expect(sendCallbackHeartbeat).toHaveBeenCalledTimes(2);
+      gate.resolve({ ok: true, state: 'SUCCEEDED' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('refuses to launch the stage when the initial callback heartbeat cannot be delivered', async () => {
     const logged = [];
     const { deps } = makeDeps({

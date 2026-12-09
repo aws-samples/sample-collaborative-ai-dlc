@@ -60,6 +60,7 @@ function ProviderBindingControl({
   disabled,
   onAuthTypeChange,
   onConfirmedChange,
+  beforeConnect,
 }: {
   provider: GitProvider;
   instance?: string;
@@ -68,6 +69,7 @@ function ProviderBindingControl({
   disabled: boolean;
   onAuthTypeChange: (value: SourceControlAuthType) => void;
   onConfirmedChange: (value: boolean) => void;
+  beforeConnect: () => void;
 }) {
   const { status, loading, error, refresh } = useGitProviderStatus(provider, instance);
   const oauth = authType.endsWith('-oauth');
@@ -128,6 +130,7 @@ function ProviderBindingControl({
               reauthorizationRequired={status?.reauthorizationRequired}
               missingScopes={status?.missingScopes}
               onDisconnect={refresh}
+              beforeConnect={beforeConnect}
             />
           )}
           <label className="flex items-start gap-2 text-xs text-muted-foreground">
@@ -337,6 +340,12 @@ export function SourceControlBindingSection({ project, canEdit, onStatusChange }
                     authType={authTypes[provider] ?? defaultAuthTypeFor(provider)}
                     confirmed={Boolean(confirmed[key])}
                     disabled={saving}
+                    beforeConnect={() =>
+                      sessionStorage.setItem(
+                        'oauth_return_to',
+                        `/space/${project.id}/settings?tab=source-control`,
+                      )
+                    }
                     onAuthTypeChange={(value) =>
                       setAuthTypes((current) => ({ ...current, [provider]: value }))
                     }

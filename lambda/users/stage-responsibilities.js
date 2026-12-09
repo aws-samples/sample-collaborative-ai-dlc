@@ -3,6 +3,7 @@ import { BUSINESS_ROLES } from '../shared/business-roles.js';
 import { spacePermissions } from '../shared/space-permissions.js';
 import { GetCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
 import { S3Client } from '@aws-sdk/client-s3';
+import gremlin from 'gremlin';
 import { getVal } from '../shared/trackers.js';
 import { resolveSpaceMemberRoles } from '../shared/member-role-resolver.js';
 import { workflowPk } from '../shared/workflows.js';
@@ -12,7 +13,12 @@ import {
   createIntentMethodologyLoader,
   intentMethodologyOptions,
 } from '../shared/intent-methodology.js';
-import { executionMetaKey, executionPk, unitPlanKey } from '../shared/v2-process-keys.js';
+import {
+  executionMetaKey,
+  executionPk,
+  isNativeExecution,
+  unitPlanKey,
+} from '../shared/v2-process-keys.js';
 import { stageInstanceId } from '../shared/v2-execution-plan.js';
 import { unitStageSkipReason } from '../shared/unit-kind-pruning.js';
 import {
@@ -26,6 +32,7 @@ import {
   previewStageResponsibilities,
 } from '../shared/stage-responsibilities.js';
 
+const { P } = gremlin.process;
 const s3 = new S3Client({});
 const invalid = (message) => Object.assign(new Error(message), { statusCode: 400 });
 const queryExecutionRows = async (ddb, executionId, prefix) => {
@@ -134,9 +141,8 @@ const loadExecutionStages = async ({ ddb, meta, params: { intentId } }) => {
     s3,
     bucket: process.env.ARTIFACTS_BUCKET,
   });
-  const plan = await loader.loadPlan(meta);
-  if (!plan.valid) throw new Error('Pinned intent plan could not be loaded');
-  const [instances, gates, unitPlan] = await Promise.all([
+  const [plan, instances, gates, unitPlan] = await Promise.all([
+    loader.loadPlan(meta),
     queryExecutionRows(ddb, intentId, 'STAGE#'),
     queryExecutionRows(ddb, intentId, 'HUMAN#'),
     ddb.send(
@@ -147,6 +153,7 @@ const loadExecutionStages = async ({ ddb, meta, params: { intentId } }) => {
       }),
     ),
   ]);
+  if (!plan.valid) throw new Error('Pinned intent plan could not be loaded');
   const namespace = plan.plan.namespace ?? `${meta.workflowId}@${meta.workflowVersion}`;
   const stages = plan.plan.stages.flatMap((stage) => {
     // UNITPLAN contains selected lanes, including ones that have not started.
@@ -189,10 +196,9 @@ const loadExecutionStages = async ({ ddb, meta, params: { intentId } }) => {
   return { stages, instances, gates, planStages: plan.plan.stages, unitPlan: unitPlan.Item };
 };
 
-const loadPreviewStages = async (context) => {
-  const { params, meta, workflow } = context;
-  // Closures imported before importer revision 5 carry no responsibilities and
-  // stay immutable; publishing a workflow version cannot change this intent.
+// Closures imported before importer revision 5 carry no responsibilities and
+// stay immutable; publishing a workflow version cannot change this intent.
+const assertPreviewDefined = ({ meta, workflow }) => {
   if (meta.methodologyRelease && !workflow.cedarPolicies)
     throw Object.assign(
       new Error(
@@ -200,9 +206,13 @@ const loadPreviewStages = async (context) => {
       ),
       { statusCode: 422 },
     );
-  if (!params.intentId) return scopedPlacements(workflow, params.scope);
+};
+
+const loadPreviewStages = async (context) => {
+  const { params, workflow } = context;
+  if (!params.intentId) return { stages: scopedPlacements(workflow, params.scope) };
   const { stages, gates } = await loadExecutionStages(context);
-  return stages.map((stage) => withGateIds(stage, gates));
+  return { stages: stages.map((stage) => withGateIds(stage, gates)) };
 };
 
 const loadActorStages = async (context) => {
@@ -237,31 +247,22 @@ const loadActorStages = async (context) => {
 };
 
 const loadMembers = async ({ projectId, store, resolveRoles, g }) => {
-  const resolvedMembers = await resolveSpaceMemberRoles({
+  const members = await resolveSpaceMemberRoles({
     spaceId: projectId,
     store,
     resolveRoles,
   });
-  const members = [];
-  for (let offset = 0; offset < resolvedMembers.length; offset += 5) {
-    members.push(
-      ...(await Promise.all(
-        resolvedMembers.slice(offset, offset + 5).map(async (member) => {
-          const person = await g
-            .V()
-            .has('User', 'id', member.userId)
-            .valueMap('name', 'email')
-            .next();
-          return {
-            ...member,
-            name: getVal(person.value, 'name'),
-            email: getVal(person.value, 'email'),
-          };
-        }),
-      )),
-    );
-  }
-  return members;
+  if (!members.length) return [];
+  const people = await g
+    .V()
+    .has('User', 'id', P.within(...members.map((member) => member.userId)))
+    .valueMap('id', 'name', 'email')
+    .toList();
+  const byId = new Map(people.map((person) => [getVal(person, 'id'), person]));
+  return members.map((member) => {
+    const person = byId.get(member.userId);
+    return { ...member, name: getVal(person, 'name'), email: getVal(person, 'email') };
+  });
 };
 
 const withActorAccess = ({ result, workflow, members, userId, sectionGates }) => {
@@ -311,9 +312,18 @@ export const getStageResponsibilities = async ({
   const { projectId } = event.pathParameters;
   const params = event.queryStringParameters || {};
   const actorAccess = params.actorAccess === 'true';
-  const meta = await loadResponsibilityMeta({ projectId, params, g, ddb });
-  const { enforceStageRoles } = await readSpaceStageRoleEnforcement(ddb, projectId);
-  if (actorAccess && !enforceStageRoles) {
+  const [meta, { enforceStageRoles }] = await Promise.all([
+    loadResponsibilityMeta({ projectId, params, g, ddb }),
+    readSpaceStageRoleEnforcement(ddb, projectId),
+  ]);
+  if (meta.status === 'DRAFT' && meta.configurationPending === true) {
+    return { previewOnly: true, enforceStageRoles, roles: BUSINESS_ROLES, stages: [] };
+  }
+  // A native intent has no workflow to read stages and their roles from, so it
+  // is answered as an intent without stage roles: the space rights decide, as
+  // `mayActOnStages` does for it.
+  const withoutStageRoles = isNativeExecution(meta);
+  if (withoutStageRoles || (actorAccess && !enforceStageRoles)) {
     const { write } = spacePermissions(actorRole);
     return {
       workflowId: meta.workflowId,
@@ -322,19 +332,22 @@ export const getStageResponsibilities = async ({
       enforceStageRoles,
       roles: BUSINESS_ROLES,
       stages: [],
-      unattributedAccess: { edit: write, decide: write },
+      ...(actorAccess ? { unattributedAccess: { edit: write, decide: write } } : {}),
     };
   }
   const context = await loadResponsibilityContext({ meta, ddb, params });
   const { workflow } = context;
-  let { stages, sectionGates } = actorAccess
-    ? await loadActorStages(context)
-    : { stages: await loadPreviewStages(context) };
+  if (!actorAccess) assertPreviewDefined(context);
+  const [selection, members] = await Promise.all([
+    actorAccess ? loadActorStages(context) : loadPreviewStages(context),
+    loadMembers({ projectId, store, resolveRoles, g }),
+  ]);
+  let { stages } = selection;
+  const { sectionGates } = selection;
   if (params.stageInstanceId) {
     stages = stages.filter((stage) => stage.stageInstanceId === params.stageInstanceId);
     if (!stages.length) throw invalid('Stage instance is not selected by this intent');
   }
-  const members = await loadMembers({ projectId, store, resolveRoles, g });
   const result = previewStageResponsibilities({
     workflow,
     members,

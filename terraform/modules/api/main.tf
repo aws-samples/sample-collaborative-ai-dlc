@@ -267,6 +267,7 @@ resource "aws_api_gateway_deployment" "main" {
     module.cors_intent_discussions_search,
     module.cors_intent_gate_answer,
     module.cors_intent_gate_revise,
+    module.cors_intent_gate_draft,
     module.cors_intent_artifacts,
     module.cors_intent_artifact_impact,
     module.cors_intent_artifact_content,
@@ -498,6 +499,7 @@ resource "aws_api_gateway_deployment" "main" {
       aws_api_gateway_resource.intent_gate.id,
       aws_api_gateway_resource.intent_gate_answer.id,
       aws_api_gateway_resource.intent_gate_revise.id,
+      aws_api_gateway_resource.intent_gate_draft.id,
       # Post-hoc artifact editing (impact / content / verify / quorum edit).
       # Methods+integrations ride the shared `intent` for_each below — hashing
       # the whole route map catches any future intent-route addition too.

@@ -31,6 +31,7 @@ import {
   archiveArtifactsForStages,
   artifactAliases,
   artifactLogicalKeyFromRow,
+  readArtifactHead,
   readCurrentArtifactHeadHashes,
   readIntentArtifactEntries,
   selectCanonicalArtifact,
@@ -117,6 +118,9 @@ export const discussionMessageDto = (v) => ({
   mentions: parseJsonArray(firstValue(v, 'mentions')),
   attachments: parseJsonArray(firstValue(v, 'attachments')),
   redacted: firstValue(v, 'redacted') === 'true' || firstValue(v, 'redacted') === true,
+  redactedBy: firstValue(v, 'redacted_by') || undefined,
+  redactedByName: firstValue(v, 'redacted_by_name') || undefined,
+  redactedAt: firstValue(v, 'redacted_at') || undefined,
   createdAt: firstValue(v, 'created_at'),
   updatedAt: firstValue(v, 'updated_at'),
   discussionId: firstValue(v, 'discussion_id'),
@@ -164,18 +168,12 @@ export const fetchProjectCliConfig = async (g, projectId) => {
   };
 };
 
-// Exact-id read for an edit: the current row, or null when absent or
+// Logical-head read for an edit: the current row, or null when absent or
 // superseded (an edit must never target a rewound-away artifact).
 export const fetchArtifactForEdit = async (g, intentId, artifactId) => {
-  const res = await g
-    .V()
-    .has('Artifact', 'id', artifactId)
-    .has('intent_id', intentId)
-    .valueMap(true)
-    .next();
-  if (res.done || !res.value) return null;
-  const row = flattenVertexMap(res.value);
-  if (row.superseded_at) return null;
+  const head = await readArtifactHead(g, intentId, artifactId);
+  if (!head || head.superseded_at) return null;
+  const { vertexId: _vertexId, ...row } = head;
   return row;
 };
 
@@ -288,6 +286,14 @@ export const discussionMessageInIntent = async (g, { intentId, discussionId, mes
   Boolean(await fetchDiscussion(g, intentId, discussionId)) &&
   (await discussionMessageAt(g, { intentId, discussionId, messageId }).hasNext());
 
+// The stored message of a discussion in the intent (the wire shape every
+// reader gets), or null when the discussion or the message is not there.
+export const readDiscussionMessage = async (g, { intentId, discussionId, messageId }) => {
+  if (!(await fetchDiscussion(g, intentId, discussionId))) return null;
+  const row = await discussionMessageAt(g, { intentId, discussionId, messageId }).valueMap().next();
+  return row.done ? null : discussionMessageDto(row.value);
+};
+
 // `scope` is the trusted scope engine-data rebuilt from the grant (or the
 // runtime's own scope in local mode): { projectId, intentId, executionId,
 // stageInstanceId?, stageId?, sectionIndex?, unitSlug? }.
@@ -351,7 +357,7 @@ export const createEngineGraphOps = ({
   };
 
   const requireArtifact = async (artifactId) => {
-    if (!(await g.V().has('Artifact', 'id', artifactId).has('intent_id', intentId).hasNext())) {
+    if (!(await readArtifactHead(g, intentId, artifactId, { withContent: false }))) {
       throw new EngineGraphScopeError('artifact_not_in_scope');
     }
   };

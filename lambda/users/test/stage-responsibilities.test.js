@@ -36,11 +36,22 @@ const event = {
   pathParameters: { projectId: 'space' },
   queryStringParameters: { workflowId: 'flow', version: '3' },
 };
+// Every requested member has a User vertex; the ids arrive as one within(...) predicate.
+const people = (ids) =>
+  ids.value.map(
+    (id) =>
+      new Map([
+        ['id', [id]],
+        ['email', ['person@example.com']],
+      ]),
+  );
 const g = {
   V: () => ({
-    has: () => ({
+    has: (_label, _key, ids) => ({
       valueMap: () => ({
-        next: async () => ({ value: new Map([['email', ['person@example.com']]]) }),
+        // The Project vertex carries no workflow here; members are listed by id.
+        next: async () => ({ value: new Map() }),
+        toList: async () => people(ids),
       }),
     }),
   }),
@@ -136,6 +147,113 @@ it.each([
   expect(store.listMembers).not.toHaveBeenCalled();
   meta.projectId = 'another-space';
   await expect(loadActor()).rejects.toMatchObject({ statusCode: 404 });
+});
+
+it.each([undefined, 'true'])(
+  'returns an empty preview for an unconfigured draft without loading a workflow (actorAccess: %s)',
+  async (actorAccess) => {
+    const meta = { projectId: 'space', status: 'DRAFT', configurationPending: true };
+    ddb.send.mockImplementation(async ({ input }) => {
+      if (input.TableName === 'executions') return { Item: meta };
+      if (input.TableName === 'blocks') throw new Error('No workflow selected yet');
+      return { Item: { enabled: true } };
+    });
+    const request = {
+      ...event,
+      queryStringParameters: { intentId: 'intent', actorAccess },
+    };
+    expect(await load(request)).toMatchObject({
+      previewOnly: true,
+      enforceStageRoles: true,
+      stages: [],
+    });
+    expect(store.listMembers).not.toHaveBeenCalled();
+    expect(loadPlan).not.toHaveBeenCalled();
+    meta.projectId = 'another-space';
+    await expect(load(request)).rejects.toMatchObject({ statusCode: 404 });
+  },
+);
+
+describe('native intents', () => {
+  // A native intent has no workflow: the row names none, at any status.
+  const nativeMeta = {
+    projectId: 'space',
+    engine: 'native',
+    status: 'WAITING',
+    workflowId: null,
+    workflowVersion: null,
+  };
+  const request = {
+    pathParameters: { projectId: 'space' },
+    queryStringParameters: { intentId: 'intent', actorAccess: 'true' },
+    requestContext: { authorizer: { claims: { sub: 'someone' } } },
+  };
+  const loadAs = (actorRole, over = request) =>
+    getStageResponsibilities({ event: over, g, ddb, store, resolveRoles, actorRole });
+  // Stage roles are enforced: neither the platform nor the space switched them off.
+  const enforced = (meta) =>
+    ddb.send.mockImplementation(async ({ input }) => {
+      if (!input.Key) return { Items: [] };
+      return { Item: input.Key.sk === 'META' ? meta : undefined };
+    });
+  const workflowReads = () =>
+    ddb.send.mock.calls.filter(([{ input }]) => input.TableName === 'blocks');
+
+  it.each([
+    ['owner', true],
+    ['member', true],
+    ['viewer', false],
+  ])(
+    'gives the %s the rights of the space while stage roles are enforced',
+    async (actorRole, write) => {
+      enforced(nativeMeta);
+      expect(await loadAs(actorRole)).toEqual({
+        workflowId: null,
+        workflowVersion: null,
+        previewOnly: true,
+        enforceStageRoles: true,
+        roles: expect.any(Array),
+        stages: [],
+        unattributedAccess: { edit: write, decide: write },
+      });
+      // No workflow is looked up, and no member is resolved.
+      expect(workflowReads()).toEqual([]);
+      expect(loadPlan).not.toHaveBeenCalled();
+      expect(store.listMembers).not.toHaveBeenCalled();
+    },
+  );
+
+  it('answers the same for a draft and for a finished intent', async () => {
+    for (const status of ['DRAFT', 'RUNNING', 'SUCCEEDED', 'FAILED', 'CANCELLED']) {
+      enforced({ ...nativeMeta, status });
+      expect(await loadAs('member')).toMatchObject({
+        stages: [],
+        unattributedAccess: { edit: true, decide: true },
+      });
+    }
+  });
+
+  it('lists no stage in the preview and reports no access there', async () => {
+    enforced(nativeMeta);
+    const preview = await loadAs('member', {
+      ...request,
+      queryStringParameters: { intentId: 'intent' },
+    });
+    expect(preview).toMatchObject({ previewOnly: true, stages: [] });
+    expect(preview).not.toHaveProperty('unattributedAccess');
+    expect(workflowReads()).toEqual([]);
+  });
+
+  it('still refuses a native intent of another space', async () => {
+    enforced({ ...nativeMeta, projectId: 'another-space' });
+    await expect(loadAs('owner')).rejects.toMatchObject({ statusCode: 404 });
+  });
+
+  it('keeps reading the workflow of a platform intent', async () => {
+    enforced({ projectId: 'space', status: 'WAITING', workflowId: 'flow', workflowVersion: 3 });
+    await expect(loadAs('member')).rejects.toThrow('Workflow version is unavailable');
+    expect(workflowReads()).not.toEqual([]);
+  });
 });
 
 describe('release-pinned intents', () => {
@@ -248,16 +366,15 @@ describe('responsibilities member reads', () => {
       const version = pin ?? 8;
       const configuredGraph = {
         V: () => ({
-          has: () => ({
-            valueMap: (...fields) => ({
+          has: (_label, _key, ids) => ({
+            valueMap: () => ({
               next: async () => ({
-                value: fields.length
-                  ? new Map([['email', ['person@example.com']]])
-                  : new Map([
-                      ['workflow_id', ['configured-flow']],
-                      ['workflow_version', [pin]],
-                    ]),
+                value: new Map([
+                  ['workflow_id', ['configured-flow']],
+                  ['workflow_version', [pin]],
+                ]),
               }),
+              toList: async () => people(ids),
             }),
           }),
         }),
@@ -637,5 +754,56 @@ describe('responsibilities member reads', () => {
         queryStringParameters: { ...event.queryStringParameters, stageInstanceId: 'wrong' },
       }),
     ).rejects.toMatchObject({ statusCode: 400 });
+  });
+
+  it('reads names and emails in one graph query and matches them to the right member', async () => {
+    const labels = [];
+    const graph = {
+      V: () => ({
+        has: (label, _key, ids) => {
+          labels.push(label);
+          return {
+            valueMap: () => ({
+              next: async () => ({ value: new Map() }),
+              // Neptune answers in its own order, and one member has no User vertex.
+              toList: async () =>
+                ids.value
+                  .toReversed()
+                  .filter((id) => id !== 'ghost')
+                  .map(
+                    (id) =>
+                      new Map([
+                        ['id', [id]],
+                        ['name', [`Name ${id}`]],
+                        ['email', [`${id}@example.com`]],
+                      ]),
+                  ),
+            }),
+          };
+        },
+      }),
+    };
+    store.listMembers.mockResolvedValue({
+      items: ['first', 'ghost', 'second'].map((userId) => ({
+        userId,
+        membershipRole: 'member',
+        localRoles: ['product-owner'],
+      })),
+      nextToken: null,
+    });
+
+    const result = await getStageResponsibilities({ event, g: graph, ddb, store, resolveRoles });
+
+    expect(result.stages[0].decisionMakers).toEqual([
+      { userId: 'first', name: 'Name first', email: 'first@example.com', roles: ['product-owner'] },
+      { userId: 'ghost', name: '', email: '', roles: ['product-owner'] },
+      {
+        userId: 'second',
+        name: 'Name second',
+        email: 'second@example.com',
+        roles: ['product-owner'],
+      },
+    ]);
+    expect(labels.filter((label) => label === 'User')).toHaveLength(1);
   });
 });

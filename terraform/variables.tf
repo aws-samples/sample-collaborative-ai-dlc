@@ -40,7 +40,7 @@ variable "api_access_log_identity" {
 }
 
 variable "kms_key_arn" {
-  description = "Optional existing customer-managed KMS key ARN. Leave empty to use service-owned encryption."
+  description = "Optional existing customer-managed KMS key ARN for DynamoDB, a new Neptune cluster and Instances root and workspace volumes. Leave empty to use service-owned encryption (Instances volumes follow the account's EBS encryption settings)."
   type        = string
   default     = ""
 
@@ -88,6 +88,38 @@ variable "skip_final_snapshot" {
   description = "Skip the final Neptune snapshot during deletion. Keep false for recoverable teardown."
   type        = bool
   default     = false
+}
+
+variable "github_instance_secrets" {
+  description = "GitHub Enterprise Server HTTPS hostnames mapped to existing Secrets Manager OAuth application secret ARNs (client_id and client_secret)."
+  type        = map(string)
+  default     = {}
+
+  validation {
+    condition = alltrue([for host, arn in var.github_instance_secrets :
+      length(split(":", host)[0]) <= 253 && !contains(["github.com", "public"], split(":", host)[0]) &&
+      (length(split(":", host)) == 1 || (can(regex(":[1-9][0-9]{0,4}$", host)) && length(split(":", host)) == 2 && try(tonumber(split(":", host)[1]) <= 65535 && tonumber(split(":", host)[1]) != 443, false))) &&
+      alltrue([for label in split(".", split(":", host)[0]) : can(regex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", label))]) &&
+      can(regex("^arn:[a-z0-9-]+:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[a-zA-Z0-9/_+=.@-]+$", arn))
+    ])
+    error_message = "Use lowercase DNS hostnames and exact Secrets Manager ARNs, one OAuth application per host."
+  }
+}
+
+variable "github_instance_app_secrets" {
+  description = "GitHub Enterprise Server HTTPS hostnames mapped to existing Secrets Manager GitHub App secret ARNs (app_id and private_key)."
+  type        = map(string)
+  default     = {}
+
+  validation {
+    condition = alltrue([for host, arn in var.github_instance_app_secrets :
+      length(split(":", host)[0]) <= 253 && !contains(["github.com", "public"], split(":", host)[0]) &&
+      (length(split(":", host)) == 1 || (can(regex(":[1-9][0-9]{0,4}$", host)) && length(split(":", host)) == 2 && try(tonumber(split(":", host)[1]) <= 65535 && tonumber(split(":", host)[1]) != 443, false))) &&
+      alltrue([for label in split(".", split(":", host)[0]) : can(regex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", label))]) &&
+      can(regex("^arn:[a-z0-9-]+:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[a-zA-Z0-9/_+=.@-]+$", arn))
+    ])
+    error_message = "Use lowercase DNS hostnames and exact Secrets Manager ARNs, one GitHub App per host."
+  }
 }
 
 variable "gitlab_instance_secrets" {
