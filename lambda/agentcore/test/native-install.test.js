@@ -913,6 +913,8 @@ describe('installMethodology', () => {
       const rewrite = `[url "${publicUrl('decoy')}"]\n\tinsteadOf = ${publicUrl()}\n`;
       await writeFile(path.join(sessionHome, '.gitconfig'), rewrite);
       vi.stubEnv('HOME', sessionHome);
+      // Keep the hostile session config visible to Git unless production isolates it.
+      vi.stubEnv('GIT_CONFIG_GLOBAL', undefined);
       git(temporary, 'init', '--quiet');
       await writeFile(path.join(temporary, '.git', 'config'), rewrite, { flag: 'a' });
 

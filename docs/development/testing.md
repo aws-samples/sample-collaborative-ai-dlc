@@ -6,6 +6,22 @@ separate from the managed installation documentation.
 For collaboration transport, DynamoDB ownership transactions, and deployed
 workload measurements, see [Yjs operations](yjs-operations.md#reproducible-validation).
 
+## Local Git tests
+
+Run `npm run test:git` for verbose Git tests (requires Docker), or
+`npm run test:git -- --maxWorkers=1` for a serial run.
+
+Tests ignore personal Git configuration, including GPG signing. Tests of Git
+configuration supply explicit settings. Normal commits keep their hooks and signing.
+
+Local test runs default to two workers; CI uses the runners' normal parallelism.
+Run full suites and commits sequentially, since limits apply per invocation.
+Override Vitest's limit with `--maxWorkers` or `VITEST_MAX_WORKERS`.
+
+The commit hook normally runs affected backend tests. Shared test setup changes
+run the full backend suite; changes to scripts, the hook, or the Git test environment
+also run tooling tests.
+
 ## AWS SDK application identity
 
 Terraform sets `AWS_SDK_UA_APP_ID` to `Collaborative_AI-DLC-<release version>` and

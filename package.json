@@ -50,6 +50,7 @@
   "type": "module",
   "scripts": {
     "test": "vitest run",
+    "test:git": "vitest run --project=agentcore test/git- test/lane.test.js test/resolve-conflict.test.js test/sparse-checkout.test.js --reporter=verbose",
     "test:aidlc-compatibility": "vitest run --config vitest.aidlc-compatibility.config.js",
     "aidlc:compatibility:snapshot": "node scripts/snapshot-aidlc-compatibility.mjs",
     "dev:agent-output": "npm --prefix frontend run dev:agent-output",
@@ -76,7 +77,7 @@
     "typecheck:frontend": "npm --prefix frontend run typecheck",
     "release:prepare": "node scripts/release.mjs prepare",
     "release:check": "node scripts/release.mjs check",
-    "test:release": "node --test scripts/test/*.test.mjs",
+    "test:release": "node scripts/run-tooling-tests.mjs scripts/test/*.test.mjs",
     "prepare": "husky"
   },
   "devDependencies": {

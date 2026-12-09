@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
+import { gitTestEnvironment } from '../../../test/git-environment.js';
 import { EventEmitter } from 'node:events';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -670,10 +671,7 @@ describe('OpenCode: the durable data store under gateway_only', () => {
     'https://config.example': { type: 'wellknown', key: 'TOKEN', token: SENTINEL },
   });
 
-  // A Git hook's GIT_DIR/GIT_INDEX_FILE would point these commands at this repository.
-  const gitEnv = Object.fromEntries(
-    Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')),
-  );
+  const gitEnv = gitTestEnvironment();
   // A single-repository workspace: the checkout holds the durable store dir.
   const workspace = async ({ tracked }) => {
     const root = await mkdtemp(path.join(tmpdir(), 'aidlc-store-'));
