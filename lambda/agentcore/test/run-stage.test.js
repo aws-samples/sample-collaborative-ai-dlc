@@ -8,6 +8,7 @@ import { authorizeMcpSecretRequest } from '../../credential-broker/mcp-secrets.j
 import { EventEmitter } from 'node:events';
 import { existsSync, readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { gitTestEnvironment } from '../../../test/git-environment.js';
 import { filesFromCompatibilityFixture } from '../../shared/aidlc-compatibility.js';
 import { buildFromFiles } from '../../shared/block-mappers.js';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -4642,10 +4643,7 @@ describe('runStage — OpenCode park/resume lifecycle', () => {
   });
 
   describe('under gateway_only, with the durable store in a single-repository checkout', () => {
-    // A Git hook's GIT_DIR/GIT_INDEX_FILE would point these commands at this repository.
-    const gitEnv = Object.fromEntries(
-      Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')),
-    );
+    const gitEnv = gitTestEnvironment();
     afterEach(() => vi.unstubAllEnvs());
     const resume = async ({ tracked }) => {
       vi.stubEnv('RUNTIME_MCP_CREDENTIALS', 'gateway_only');

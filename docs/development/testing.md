@@ -6,6 +6,44 @@ separate from the managed installation documentation.
 For collaboration transport, DynamoDB ownership transactions, and deployed
 workload measurements, see [Yjs operations](yjs-operations.md#reproducible-validation).
 
+## Local Git tests and commit checks
+
+Backend and frontend Vitest runs default to two workers. The pre-commit hook
+uses the same backend configuration and prints a progress dot as each test
+finishes, including in non-interactive runs. Ordinary changes run affected
+backend tests with `--changed`. Changes to `vitest.config.js` or root `test/`
+run the full backend suite: Vitest's import-based selection does not reliably
+follow shared setup into every project. Changes to the hook or shared Git
+environment also run the tooling tests. `npm run test:release` uses two test processes.
+Run full suites and commits sequentially: worker limits apply to one invocation,
+so separate shells and worktrees can still compete for CPU and disk.
+
+Backend test suites and release-tooling test processes each get a disposable,
+writable global Git config. They ignore the developer's signing settings,
+credential helpers, URL rewrites, templates, and inherited `GIT_*` repository
+state. This also keeps runtime `safe.directory` writes out of the developer's
+config. Tests that exercise particular Git settings supply their own config.
+Cases that deliberately test `HOME` or XDG config unset `GIT_CONFIG_GLOBAL`
+for that case so the suite's default does not hide the behavior under test.
+The parent commit keeps its normal hooks and signing settings.
+
+To investigate Git failures with progress for each completed test:
+
+```bash
+npm run test:git
+```
+
+This runs the AgentCore Git suites, lane lifecycle, conflict resolution, and
+sparse checkout. It uses local repositories, but the root runner still starts
+Gremlin and DynamoDB Local and needs Docker. For a serial comparison, append
+`--maxWorkers=1`. Use `VITEST_MAX_WORKERS=1 git commit ...` to apply a smaller
+budget to tests launched by the hook; it does not change test selection.
+Explicit `--maxWorkers` or `VITEST_MAX_WORKERS` values override the Vitest default.
+
+See [Git test reliability](git-test-reliability.md) for the investigation and
+measurements. A longer timeout or a retry is not a substitute for recording
+the failing command and fixing the fixture.
+
 ## AWS SDK application identity
 
 Terraform sets `AWS_SDK_UA_APP_ID` to `Collaborative_AI-DLC-<release version>` and

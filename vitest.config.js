@@ -18,6 +18,9 @@ const globalSetup = [
 
 export default defineConfig({
   test: {
+    // Keep Git subprocesses and container-backed suites within a local budget.
+    // CLI --maxWorkers and VITEST_MAX_WORKERS can override this default.
+    maxWorkers: 2,
     projects: lambdas.map((name) => ({
       test: {
         name,

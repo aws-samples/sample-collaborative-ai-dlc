@@ -655,6 +655,8 @@ describe('AgentCore git credential and checkout configuration', () => {
     await writeFile(path.join(home, '.config', 'git', 'config'), settings);
     vi.stubEnv('HOME', home);
     vi.stubEnv('XDG_CONFIG_HOME', path.join(home, '.config'));
+    // This case deliberately tests HOME/XDG config, not the suite's empty config.
+    vi.stubEnv('GIT_CONFIG_GLOBAL', undefined);
 
     await credentialed(context(extra()), push);
 
