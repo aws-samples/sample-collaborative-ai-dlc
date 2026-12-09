@@ -313,6 +313,94 @@ describe('existing issue intent confirmation', () => {
 });
 
 describe('IntentSourcePicker', () => {
+  it.each(['jira-cloud', 'azure-boards'])(
+    'omits known leaf chevrons for %s without requesting their children',
+    async (provider) => {
+      const leaf = issue('1', 'Task', { hasChildren: false });
+      const parent = issue('2', 'Epic', { hasChildren: true });
+      const unknown = issue('3', 'Epic');
+      const child = issue('4', 'Task', { hasChildren: false });
+      listIssuePages.mockImplementation(pageOf([leaf, parent, unknown], SOFTWARE_TYPES));
+      listIssues.mockResolvedValue({ items: [child], hasNext: false });
+      renderPicker(provider);
+      expect(await screen.findByRole('button', { name: /#1 Task/ })).toBeEnabled();
+      expect(
+        screen.queryByRole('button', { name: 'Expand children of 1' }),
+      ).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Expand children of 3' })).toBeEnabled();
+      expect(listIssues).not.toHaveBeenCalled();
+      await userEvent.click(screen.getByRole('button', { name: 'Expand children of 2' }));
+      expect(await screen.findByRole('button', { name: /#4 Task/ })).toBeEnabled();
+      expect(
+        screen.queryByRole('button', { name: 'Expand children of 4' }),
+      ).not.toBeInTheDocument();
+      expect(listIssues).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('removes empty filtered branches but checks again after a state change', async () => {
+    listIssuePages.mockImplementation(
+      pageOf([issue('42', 'Epic', { hasChildren: true })], SOFTWARE_TYPES),
+    );
+    listIssues.mockResolvedValueOnce({ items: [], hasNext: false }).mockResolvedValueOnce({
+      items: [issue('43', 'Task', { state: 'closed', hasChildren: false })],
+      hasNext: false,
+    });
+    renderPicker('azure-boards');
+    const expand = await screen.findByRole('button', { name: 'Expand children of 42' });
+    expand.focus();
+    await userEvent.keyboard('{Enter}');
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('button', { name: /^(Expand|Collapse) children of 42$/ }),
+      ).not.toBeInTheDocument(),
+    );
+    expect(screen.queryByText('No open children.')).not.toBeInTheDocument();
+    expect(screen.queryByRole('list', { name: 'children of 42' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /#42 Epic/ })).toHaveFocus();
+    await userEvent.click(screen.getByRole('button', { name: 'Closed' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Expand children of 42' }));
+    expect(await screen.findByRole('button', { name: /#43 Task/ })).toBeEnabled();
+    expect(listIssues.mock.calls.map((call) => call[2])).toEqual(['open', 'closed']);
+  });
+
+  it('does not steal focus when a pending empty branch finishes', async () => {
+    let finish!: (page: Partial<TrackerIssuePage>) => void;
+    listIssuePages.mockImplementation(pageOf([issue('PROJ-1', 'Epic')], SOFTWARE_TYPES));
+    listIssues.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    renderPicker('jira-cloud');
+    await userEvent.click(await screen.findByRole('button', { name: 'Expand children of PROJ-1' }));
+    const search = screen.getByRole('textbox');
+    search.focus();
+    await act(async () => finish({ items: [], hasNext: false }));
+    expect(search).toHaveFocus();
+    expect(
+      screen.queryByRole('button', { name: /^(Expand|Collapse) children of PROJ-1$/ }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('keeps an empty page expandable while there are more results, and allows retry after a failed check', async () => {
+    listIssuePages.mockImplementation(pageOf([issue('PROJ-1', 'Epic')], SOFTWARE_TYPES));
+    listIssues
+      .mockRejectedValueOnce(new Error('Unavailable'))
+      .mockResolvedValueOnce({ items: [], hasNext: true, nextPageToken: 'next' })
+      .mockResolvedValueOnce({ items: [issue('PROJ-2', 'Sub-task')], hasNext: false });
+    renderPicker('jira-cloud');
+    await userEvent.click(await screen.findByRole('button', { name: 'Expand children of PROJ-1' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Unavailable');
+    expect(screen.getByRole('button', { name: 'Collapse children of PROJ-1' })).toBeEnabled();
+    await userEvent.click(screen.getByRole('button', { name: 'Retry children of PROJ-1' }));
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Load more children of PROJ-1' }),
+    );
+    expect(await screen.findByRole('button', { name: /PROJ-2 Sub-task/ })).toBeEnabled();
+  });
+
   it('reuses the hierarchy controls for Azure Boards work items', async () => {
     listIssuePages.mockImplementation(
       pageOf(
@@ -492,7 +580,7 @@ describe('IntentSourcePicker', () => {
   it('expands Discovery links inline without applying the project type filter', async () => {
     listIssuePages.mockImplementationOnce(
       pageOf(
-        [issue('IDEAS-1', 'Idea')],
+        [issue('IDEAS-1', 'Idea', { hasChildren: false })],
         [{ name: 'Idea', iconUrl: null, hierarchyLevel: 0, subtask: false }],
         'product_discovery',
       ),
@@ -537,7 +625,12 @@ describe('IntentSourcePicker', () => {
     );
     expect(select).toHaveValue('Epic');
     expect(search).toHaveValue('PROJ-5');
-    expect(await screen.findByText('No open children.')).toBeInTheDocument();
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('button', { name: /^(Expand|Collapse) children of PROJ-5$/ }),
+      ).not.toBeInTheDocument(),
+    );
+    expect(screen.queryByText('No open children.')).not.toBeInTheDocument();
   });
 
   it('ignores a late response from a tracker that is no longer selected', async () => {
@@ -651,7 +744,11 @@ describe('IntentSourcePicker', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Child request failed');
     expect(screen.getByRole('button', { name: /PROJ-3 Sub-task/ })).toBeEnabled();
     await userEvent.click(screen.getByRole('button', { name: 'Expand children of PROJ-2' }));
-    expect(await screen.findByText('No open children.')).toBeInTheDocument();
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('button', { name: /^(Expand|Collapse) children of PROJ-2$/ }),
+      ).not.toBeInTheDocument(),
+    );
     await userEvent.click(screen.getByRole('button', { name: 'Retry children of PROJ-1' }));
     expect(await screen.findByRole('button', { name: /PROJ-4 Sub-task/ })).toBeEnabled();
     expect(screen.getAllByRole('button', { name: /PROJ-3 Sub-task/ })).toHaveLength(1);
@@ -778,7 +875,11 @@ describe('IntentSourcePicker', () => {
     await userEvent.click(
       await screen.findByRole('button', { name: 'Expand linked items of PROJ-2' }),
     );
-    expect(await screen.findByText('No open linked items.')).toBeInTheDocument();
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('button', { name: /^(Expand|Collapse) linked items of PROJ-2$/ }),
+      ).not.toBeInTheDocument(),
+    );
     expect(screen.getAllByRole('button', { name: /PROJ-1 Idea/ })).toHaveLength(1);
   });
 

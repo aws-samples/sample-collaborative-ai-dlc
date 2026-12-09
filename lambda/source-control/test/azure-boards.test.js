@@ -137,11 +137,24 @@ describe('Azure Boards source-control operations', () => {
         return response({ workItems: [{ id: 41 }, { id: 38 }, { id: 35 }] });
       }
       expect(url.pathname).toMatch(/\/workitemsbatch$/);
-      const { ids } = JSON.parse(init.body);
+      const { ids, $expand: expand } = JSON.parse(init.body);
       if (ids.includes(7)) return response({ value: [row(7, { 'System.WorkItemType': 'Epic' })] });
       expect(ids).toEqual([41, 38]);
+      expect(expand).toBe('Relations');
       return response({
-        value: [row(38, { 'System.Parent': 7 }), row(41, { 'System.Parent': 7 })],
+        value: [
+          {
+            ...row(38, { 'System.Parent': 7 }),
+            relations: [
+              { rel: 'System.LinkTypes.Hierarchy-Reverse' },
+              { rel: 'System.LinkTypes.Related' },
+            ],
+          },
+          {
+            ...row(41, { 'System.Parent': 7 }),
+            relations: [{ rel: 'System.LinkTypes.Hierarchy-Forward' }],
+          },
+        ],
       });
     });
     const result = await run('list-issues', {
@@ -154,14 +167,31 @@ describe('Azure Boards source-control operations', () => {
     });
     expect(result).toMatchObject({
       items: [
-        { resourceId: '41', parent: { resourceId: '7', entityType: 'Epic' } },
-        { resourceId: '38', parent: { resourceId: '7' } },
+        { resourceId: '41', parent: { resourceId: '7', entityType: 'Epic' }, hasChildren: true },
+        { resourceId: '38', parent: { resourceId: '7' }, hasChildren: false },
       ],
       nextPageToken: '38',
       issueTypes: [{ name: 'Bug' }, { name: 'Epic' }],
     });
     expect(fetchImpl).toHaveBeenCalledTimes(5);
   });
+
+  it.each([undefined, []])(
+    'recognizes leaves when Azure returns relations=%j',
+    async (relations) => {
+      const { run, fetchImpl } = harness((url, init) => {
+        if (url.pathname.endsWith('/workitemtypes'))
+          return response({ value: [{ name: 'Bug', states }] });
+        if (url.pathname.endsWith('/wiql')) return response({ workItems: [{ id: 12 }] });
+        expect(url.pathname).toMatch(/\/workitemsbatch$/);
+        expect(JSON.parse(init.body).$expand).toBe('Relations');
+        return response({ value: [{ ...row(12), relations }] });
+      });
+      const result = await run('list-issues');
+      expect(result.items[0].hasChildren).toBe(false);
+      expect(fetchImpl).toHaveBeenCalledTimes(4);
+    },
+  );
 
   it('imports the three HTML fields and recognizes a custom completed state', async () => {
     const { run } = harness((url) => {

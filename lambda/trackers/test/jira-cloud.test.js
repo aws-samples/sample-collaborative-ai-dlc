@@ -450,6 +450,30 @@ describe('jira-cloud — provider methods', () => {
   });
 
   describe('listIssues', () => {
+    it.each([
+      { type: { hierarchyLevel: 0 }, subtasks: [], expected: false },
+      { type: { hierarchyLevel: 0 }, subtasks: [{ key: 'PROJ-43' }], expected: true },
+      { type: { hierarchyLevel: 0 }, subtasks: undefined, expected: undefined },
+      { type: { hierarchyLevel: 1 }, subtasks: [], expected: undefined },
+      { type: { hierarchyLevel: 2 }, subtasks: [], expected: undefined },
+      { type: {}, subtasks: [], expected: undefined },
+      { type: { subtask: true }, subtasks: undefined, expected: false },
+    ])(
+      'reports known child availability for $type with subtasks=$subtasks',
+      async ({ type, subtasks, expected }) => {
+        const issue = issueFixture();
+        issue.fields.issuetype = type;
+        issue.fields.subtasks = subtasks;
+        fetchMock.mockResolvedValueOnce(okResponse({ issues: [issue], isLast: true }));
+        const page = await jiraProvider.listIssues(ctx(), 'PROJ', {});
+        expect(page.items[0].hasChildren).toBe(expected);
+        expect(new URL(fetchMock.mock.calls[0][0]).searchParams.get('fields')).toContain(
+          'subtasks',
+        );
+        expect(fetchMock).toHaveBeenCalledOnce();
+      },
+    );
+
     it('hits the new /search/jql endpoint, builds open-state JQL by default, and returns mapped issues', async () => {
       fetchMock.mockResolvedValueOnce(okResponse({ issues: [issueFixture()], isLast: true }));
       const page = await jiraProvider.listIssues(ctx(), 'PROJ', {});

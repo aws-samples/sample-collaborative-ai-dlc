@@ -458,6 +458,13 @@ const mapIssueToTrackerIssue = (i, siteHost, mediaFilenames) => {
     resourceType: 'issue',
     entityType: issueType.name || null,
     entityIconUrl: issueType.iconUrl || null,
+    // Subtasks describe children of base-level issues, not Epic/Initiative
+    // children. Leave those higher levels unknown instead of marking them leaves.
+    ...(issueType.subtask === true
+      ? { hasChildren: false }
+      : issueType.hierarchyLevel === 0 && Array.isArray(fields.subtasks)
+        ? { hasChildren: fields.subtasks.length > 0 }
+        : {}),
     title: fields.summary || '',
     body: fields.description ? adfToMarkdown(fields.description, mediaFilenames) : null,
     state: stateFromStatus(fields),
@@ -669,7 +676,7 @@ const parseTypes = (raw) =>
 
 // Issue fields every list call asks for.
 const ISSUE_LIST_FIELDS =
-  'summary,status,labels,reporter,created,updated,description,issuetype,parent,project';
+  'summary,status,labels,reporter,created,updated,description,issuetype,parent,project,subtasks';
 
 const DEFAULT_PER_PAGE = 30;
 const MAX_PER_PAGE = 100;

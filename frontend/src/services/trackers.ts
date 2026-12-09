@@ -30,6 +30,9 @@ export interface TrackerIssue {
   updatedAt: string;
   // Jira / Azure Boards: the issue's parent (Epic, Initiative, Feature, ...).
   parent?: { resourceId: string; title: string; entityType: string | null } | null;
+  // Any-state children when known by the provider. Omitted means unknown;
+  // Product Discovery's linked items are separate from this parent hierarchy.
+  hasChildren?: boolean;
 }
 
 // An issue type listed for the picker's type filter.

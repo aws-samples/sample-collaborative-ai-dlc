@@ -110,11 +110,7 @@ For a Jira Cloud binding the panel follows the bound project's own issue types a
 - **Search** matches whole words in any text field, the start of a word in the summary (`auth` finds "authentication"), and an issue key such as `PROJ-7`, which is listed first. Results are newest-updated first.
 - **Issue type** lists the project's types grouped by level: **Parent level** (for example Initiative and Epic), **Standard** (Story, Task, Bug) and **Sub-task level**. **All types** lists every issue, as before.
 - **State** offers **All** next to **Open** and **Closed**.
-- Issues form a tree: use the chevron before a card to expand or collapse its children in place, at any hierarchy level. Select the card itself to import that issue. Each branch loads independently, with **Load more** and **Retry** controls when needed.
-- Search and type filters find the starting issues. Expanding a branch keeps those controls and the surrounding results in place, but loads children without the search or type restriction; the state filter still applies. If an issue's parent is not among the loaded results, the issue stays selectable with its parent shown beneath the title.
-- In Jira Product Discovery, the chevron expands **linked items**, including delivery work in other projects you can see. Linked items are not restricted to the Discovery project's issue types. Foreign linked items can be selected but cannot be expanded further.
-
-Azure Boards uses the same tree for work item hierarchies, including Epic, Feature, User Story and Task. Its type filter lists supported planning and defect types from the project's process; expanding a work item can show children of any type. Changing trackers, search, type or state resets the expanded branches.
+- In Jira and Azure Boards, use the chevron to browse children in place and select a card to import it. Jira Product Discovery shows linked items.
 
 GitHub and GitLab bindings are unchanged.
 

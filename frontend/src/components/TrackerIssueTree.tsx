@@ -31,6 +31,17 @@ interface Branch {
   error?: string;
 }
 
+// Empty branches lose their chevron; retry/paging controls also disappear while
+// loading. Keep keyboard focus on the issue card when its focused control leaves.
+function keepIssueFocus(control: HTMLButtonElement | null) {
+  if (!control) return;
+  return () => {
+    if (document.activeElement === control) {
+      control.closest('li')?.querySelector<HTMLButtonElement>('button[aria-pressed]')?.focus();
+    }
+  };
+}
+
 // Keyed by the picker's query: changing space, binding or filters discards
 // expansion and paging state together. Each branch owns its cursor and errors.
 export function TrackerIssueTree({
@@ -143,8 +154,10 @@ export function TrackerIssueTree({
           (child) => child.resourceId !== id && !ancestors.includes(child.resourceId),
         )
       : (tree.children.get(id) ?? []);
-    const expandable = children.length > 0 || canExpand(issue);
-    const open = expanded.has(expansionKey);
+    const expandable =
+      children.length > 0 ||
+      ((!branch?.loaded || branch.hasNext || !!branch.error) && canExpand(issue));
+    const open = expandable && expanded.has(expansionKey);
     const busy = loading.has(id);
     const isSelected = selected?.bindingId === binding.id && selected.resourceId === id;
     const noun = linkedItems ? 'linked items' : 'children';
@@ -172,6 +185,7 @@ export function TrackerIssueTree({
             {expandable ? (
               <CollapsibleTrigger asChild>
                 <button
+                  ref={keepIssueFocus}
                   type="button"
                   className="shrink-0 px-2 text-muted-foreground hover:text-foreground hover:bg-accent/40 rounded-l-md focus-visible:outline-2 focus-visible:outline-ring"
                   aria-label={`${open ? 'Collapse' : 'Expand'} ${label}`}
@@ -240,6 +254,7 @@ export function TrackerIssueTree({
                   {branch.error}
                 </p>
                 <Button
+                  ref={keepIssueFocus}
                   type="button"
                   variant="outline"
                   size="sm"
@@ -250,14 +265,10 @@ export function TrackerIssueTree({
                   Retry
                 </Button>
               </div>
-            ) : branch?.loaded && children.length === 0 && !branch.hasNext ? (
-              <p className="p-2 text-xs text-muted-foreground">
-                No {state === 'all' ? '' : `${state} `}
-                {noun}.
-              </p>
             ) : null}
             {!busy && !branch?.error && branch?.hasNext && (
               <Button
+                ref={keepIssueFocus}
                 type="button"
                 variant="outline"
                 size="sm"

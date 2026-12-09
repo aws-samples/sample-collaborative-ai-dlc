@@ -107,11 +107,16 @@ function wiql(options, types) {
   return `SELECT [System.Id] FROM WorkItems WHERE ${conditions.join(' AND ')} ORDER BY [System.Id] DESC`;
 }
 
-async function workItems(ctx, project, ids) {
+async function workItems(ctx, project, ids, expandRelations = false) {
   if (!ids.length) return new Map();
   const response = await azureJson(ctx, `${witRoot(project)}/workitemsbatch`, {
     method: 'POST',
-    body: { ids, fields: LIST_FIELDS, errorPolicy: 'omit' },
+    body: {
+      ids,
+      fields: LIST_FIELDS,
+      errorPolicy: 'omit',
+      ...(expandRelations && { $expand: 'Relations' }),
+    },
   });
   return new Map(
     azureRows(response)
@@ -180,7 +185,7 @@ async function listIssues(ctx, project, options) {
     body: { query: wiql(options, types) },
   });
   const ids = refs.slice(0, perPage).map(({ id }) => id);
-  const items = await workItems(ctx, project, ids);
+  const items = await workItems(ctx, project, ids, true);
   const parents = await workItems(ctx, project, [
     ...new Set(
       [...items.values()]
@@ -196,12 +201,13 @@ async function listIssues(ctx, project, options) {
       .filter((id) => items.has(id))
       .map((id) => {
         const item = items.get(id);
-        return mapIssue(
-          item,
-          project,
-          byType.get(item.fields['System.WorkItemType']),
-          parentLookup,
-        );
+        return {
+          ...mapIssue(item, project, byType.get(item.fields['System.WorkItemType']), parentLookup),
+          // Parent and related-item links do not make this item expandable.
+          hasChildren: (item.relations ?? []).some(
+            ({ rel }) => rel === 'System.LinkTypes.Hierarchy-Forward',
+          ),
+        };
       }),
     page,
     perPage,
