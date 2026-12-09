@@ -33,6 +33,25 @@ const parseJsonEnv = (name, fallback) => {
   }
 };
 
+// Added only when set: Terraform leaves them empty while Instances is off, and
+// the volume key is empty without kms_key_arn (the volume then follows the
+// account's EBS encryption settings).
+const instanceProfileParameters = () =>
+  process.env.MANAGED_INSTANCES_INSTANCE_PROFILE_ARN
+    ? { instanceProfileArn: process.env.MANAGED_INSTANCES_INSTANCE_PROFILE_ARN }
+    : {};
+
+const volumeEncryption = () =>
+  process.env.MANAGED_INSTANCES_VOLUME_KMS_KEY_ARN
+    ? { encrypted: true, kmsKeyId: process.env.MANAGED_INSTANCES_VOLUME_KMS_KEY_ARN }
+    : {};
+
+// The root volume takes the same key: left unset, it would follow the
+// account's default EBS key, which the operator role is not granted when
+// kms_key_arn is set.
+const rootVolumeEncryption = () =>
+  process.env.MANAGED_INSTANCES_VOLUME_KMS_KEY_ARN ? { rootVolume: volumeEncryption() } : {};
+
 // The capacity provider create input, minus name/description — and the
 // fingerprint source. Capacity providers are immutable after creation, so
 // any change to this configuration (instance allowlist, VPC, storage,
@@ -53,6 +72,7 @@ const capacityProviderSpec = (architecture) => ({
           instanceRequirements: {
             allowedInstanceTypes: allowedInstanceTypes(architecture),
           },
+          ...instanceProfileParameters(),
         },
       },
       vpcConfiguration: {
@@ -62,12 +82,14 @@ const capacityProviderSpec = (architecture) => ({
       lifecycleConfiguration: {
         maxLifetime: Number(process.env.MANAGED_INSTANCES_MAX_LIFETIME || 28800),
       },
+      ...rootVolumeEncryption(),
       volumes: [
         {
           ebsConfiguration: {
             name: WORKSPACE_VOLUME_NAME,
             sizeGiB: Number(process.env.MANAGED_INSTANCES_WORKSPACE_GIB || 50),
             volumeType: 'gp3',
+            ...volumeEncryption(),
           },
         },
       ],
