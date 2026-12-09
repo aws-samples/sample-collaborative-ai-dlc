@@ -40,7 +40,7 @@ variable "api_access_log_identity" {
 }
 
 variable "api_probe_throttling_rate_limit" {
-  description = "Steady-state requests per second allowed on each API route that opens an AgentCore runtime session per call (capability and MCP probes, the authentication connection check). Shared by all callers of a route."
+  description = "Steady-state requests per second allowed on each API route that opens an AgentCore runtime session per call (capability and MCP probes, the authentication connection check, discussion assist). Shared by all callers of a route."
   type        = number
   default     = 2
 

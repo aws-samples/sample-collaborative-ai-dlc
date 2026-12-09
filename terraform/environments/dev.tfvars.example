@@ -69,8 +69,9 @@ enable_waf = false
 # api_access_log_identity = true
 
 # Rate limit of each API route that opens an AgentCore runtime session per
-# call (capability and MCP probes, the authentication connection check). Above
-# it API Gateway answers 429. Shared by all callers of a route.
+# call (capability and MCP probes, the authentication connection check,
+# discussion assist). Above it API Gateway answers 429. Shared by all callers
+# of a route.
 # api_probe_throttling_rate_limit  = 2
 # api_probe_throttling_burst_limit = 5
 

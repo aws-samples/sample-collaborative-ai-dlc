@@ -646,18 +646,20 @@ resource "aws_api_gateway_stage" "main" {
 }
 
 # Routes that open an AgentCore runtime session per call (capability and MCP
-# probes, and the connection check of authentication setup). API Gateway
-# answers 429 above the limit, before the Lambda runs, which caps the rate at
-# which a client in a loop opens sessions. The limit is shared by every caller
-# of a route. The paths are written out (resource path without the leading
-# slash, then the method) so the plan shows them: keep them in step with the
-# resources in agents.tf and routes.tf when a route moves.
+# probes, the connection check of authentication setup, and discussion assist,
+# which opens one per discussion and may first qualify the runtime in another).
+# API Gateway answers 429 above the limit, before the Lambda runs, which caps
+# the rate at which a client in a loop opens sessions. The limit is shared by
+# every caller of a route. The paths are written out (resource path without
+# the leading slash, then the method) so the plan shows them: keep them in step
+# with the resources in agents.tf and routes.tf when a route moves.
 locals {
   probe_method_paths = {
     agent_capabilities         = "api/agents/capabilities/GET"
     project_agent_capabilities = "api/projects/{projectId}/agent-capabilities/GET"
     agent_verify_mcp           = "api/agents/verify-mcp/POST"
     agent_authentication_setup = "api/agents/authentication-setup/POST"
+    discussion_assist          = "api/projects/{projectId}/intents/{intentId}/discussions/{discussionId}/assist/POST"
   }
 }
 
