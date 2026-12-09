@@ -355,11 +355,9 @@ export function IntentSourcePicker({
           }}
         >
           <AlertDialogHeader>
-            <AlertDialogTitle>Start another intent for this issue?</AlertDialogTitle>
             <AlertDialogDescription>
               This issue already has {pending?.intents.length === 1 ? 'an intent' : 'intents'} in
-              this space. You can open the existing work in a new tab, or start another intent
-              anyway.
+              this space:
             </AlertDialogDescription>
           </AlertDialogHeader>
           <ul className="max-h-60 space-y-2 overflow-y-auto text-sm">
@@ -377,8 +375,21 @@ export function IntentSourcePicker({
               </li>
             ))}
           </ul>
+          <AlertDialogTitle>Start a new intent anyway?</AlertDialogTitle>
           <AlertDialogFooter>
-            <AlertDialogCancel>Keep current intent</AlertDialogCancel>
+            <AlertDialogCancel
+              onClick={() => {
+                if (pending) {
+                  window.open(
+                    `/space/${encodeURIComponent(project.id)}/intent/${encodeURIComponent(pending.intents[0].id)}`,
+                    '_blank',
+                    'noopener,noreferrer',
+                  );
+                }
+              }}
+            >
+              Open existing intent
+            </AlertDialogCancel>
             <AlertDialogAction
               disabled={disabled}
               onClick={() => {

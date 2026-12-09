@@ -58,7 +58,7 @@ If the space has one or more trackers bound (GitHub Issues, GitLab Issues, Jira 
 
 You can edit the imported prompt freely before starting.
 
-If another intent in this space is linked to the same issue, a confirmation lets you open it in a new tab, cancel, or choose **Start anyway**.
+If another intent in this space is linked to the same issue, a confirmation lets you choose **Open existing intent** to open it in a new tab or **Start anyway**.
 
 Reopen **Start from an issue** to see the linked issue number and original title.
 The pencil button opens issue selection again. Selecting another issue replaces

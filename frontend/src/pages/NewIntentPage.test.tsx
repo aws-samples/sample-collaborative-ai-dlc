@@ -117,7 +117,7 @@ describe('Intent wizard business step', () => {
     await screen.findByRole('alertdialog');
     expect(mocks.create).not.toHaveBeenCalled();
     expect(mocks.getIssue).not.toHaveBeenCalled();
-    await userEvent.click(screen.getByRole('button', { name: 'Keep current intent' }));
+    await userEvent.keyboard('{Escape}');
     expect(screen.getByLabelText('Title')).toHaveValue('My brief');
     expect(screen.getByLabelText('Description')).toHaveValue('Keep this description');
     expect(screen.getByRole('listitem', { name: 'Attachment brief.md' })).toBeInTheDocument();

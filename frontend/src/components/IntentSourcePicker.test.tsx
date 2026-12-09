@@ -1,6 +1,6 @@
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Project, TrackerBinding } from '@/services/projects';
 import type { TrackerIssue, TrackerIssueType } from '@/services/trackers';
 
@@ -84,6 +84,7 @@ beforeEach(() => {
 });
 
 describe('existing issue intent confirmation', () => {
+  const openWindow = vi.fn<typeof window.open>();
   const selectedIssue = issue('PROJ-1', 'Task');
   const project = {
     id: 'p1',
@@ -100,7 +101,10 @@ describe('existing issue intent confirmation', () => {
 
   beforeEach(() => {
     listIssuePages.mockImplementation(pageOf([selectedIssue]));
+    openWindow.mockReset().mockReturnValue(null);
+    vi.spyOn(window, 'open').mockImplementation(openWindow);
   });
+  afterEach(() => vi.mocked(window.open).mockRestore());
 
   it('checks before selecting an issue and excludes the draft being edited', async () => {
     const input = props();
@@ -126,7 +130,9 @@ describe('existing issue intent confirmation', () => {
     await pick();
     const dialog = await screen.findByRole('alertdialog');
     expect(input.onSelect).not.toHaveBeenCalled();
-    const links = within(dialog).getAllByRole('link');
+    expect(dialog).toHaveAccessibleName('Start a new intent anyway?');
+    expect(dialog).toHaveAccessibleDescription('This issue already has intents in this space:');
+    const links = within(within(dialog).getByRole('list')).getAllByRole('link');
     expect(links.map((link) => link.getAttribute('href'))).toEqual([
       '/space/p1/intent/first',
       '/space/p1/intent/second',
@@ -135,21 +141,32 @@ describe('existing issue intent confirmation', () => {
       expect(link).toHaveAttribute('target', '_blank');
       expect(link).toHaveAttribute('rel', 'noopener noreferrer');
     }
-    expect(within(dialog).getByRole('button', { name: 'Keep current intent' })).toHaveFocus();
+    const openExisting = within(dialog).getByRole('button', { name: 'Open existing intent' });
+    expect(openExisting).toHaveFocus();
     await userEvent.click(within(dialog).getByRole('button', { name: 'Start anyway' }));
     expect(input.onSelect).toHaveBeenCalledExactlyOnceWith(selectedIssue, project.trackers[0]);
+    expect(openWindow).not.toHaveBeenCalled();
   });
 
-  it.each(['Keep current intent', 'Escape'])(
-    'cancels with %s without selecting the issue',
+  it.each(['Open existing intent', 'Escape'])(
+    'dismisses with %s without selecting the issue',
     async (action) => {
       findBySource.mockResolvedValue([{ id: 'first', title: 'Search feature' }]);
       const input = props();
       render(<IntentSourcePicker {...input} />);
       await pick();
-      await screen.findByRole('alertdialog');
+      expect(await screen.findByRole('alertdialog')).toHaveAccessibleDescription(
+        'This issue already has an intent in this space:',
+      );
       if (action === 'Escape') await userEvent.keyboard('{Escape}');
       else await userEvent.click(screen.getByRole('button', { name: action }));
+      if (action === 'Open existing intent') {
+        expect(openWindow).toHaveBeenCalledExactlyOnceWith(
+          '/space/p1/intent/first',
+          '_blank',
+          'noopener,noreferrer',
+        );
+      } else expect(openWindow).not.toHaveBeenCalled();
       expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
       expect(input.onSelect).not.toHaveBeenCalled();
       await waitFor(() =>
