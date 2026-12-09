@@ -40,7 +40,7 @@ import {
   BedrockAgentCoreClient,
   InvokeAgentRuntimeCommand,
 } from '@aws-sdk/client-bedrock-agentcore';
-import { requirePlatformAdmin } from '../shared/authz.js';
+import { isPlatformAdmin, requirePlatformAdmin } from '../shared/authz.js';
 import { COMPOSE_GRANT_TTL_SECONDS } from '../shared/gateway-grant.js';
 import { gatewayGrantIssuerFromEnv } from '../shared/gateway-grant-issuer.js';
 import { GatewayGrantRetirementError } from '../shared/gateway-grant-retirement.js';
@@ -225,7 +225,12 @@ import { captureSandboxSettings, readSandboxSettings } from '../shared/sandbox-s
 import { SYSTEM_TENANT } from '../shared/tenant.js';
 import { fetchKnowledgeGraph } from './knowledge-graph.js';
 import { buildIntentAudit } from './audit.js';
-import { buildArtifactImpact, editBlockReason, activeQuorumEdit } from './impact.js';
+import {
+  buildArtifactImpact,
+  editBlockReason,
+  activeQuorumEdit,
+  isExecutionActive,
+} from './impact.js';
 import {
   createNativeExport,
   EXPORT_MISCONFIGURED,
@@ -2104,6 +2109,22 @@ const mayActOnGate = async ({ meta, intentId, gate, userId, role, action }) => {
   return mayActOnStages({ ddb, s3, meta, stageIds, userId, action, membershipRole: role });
 };
 
+// A restart retires the run and resets its stages: it must not happen under an
+// open Quorum edit session (the session would stay attached to a run that no
+// longer exists) nor while a stage is executing. Same answer, same codes, as
+// the document edit routes.
+const restartEditBlocked = async (intentId, meta, response) => {
+  const reason = editBlockReason({ meta, quorumEdits: await store.listQuorumEdits(intentId) });
+  if (!reason) return null;
+  return response(409, {
+    error:
+      reason === 'execution_active'
+        ? `Intent is ${meta.status} — wait for the stage to park or finish`
+        : 'A Quorum edit is in progress for this intent — wait for it to finish (or reject its plan) first',
+    code: reason,
+  });
+};
+
 // A restart (rewind, recompose) retires the parked run: it supersedes every
 // pending gate and discards the work in flight, besides resetting the stages it
 // names. With stage roles enforced the caller must therefore be allowed to
@@ -3285,7 +3306,7 @@ const handleQuorumEditDecision = async ({
   if (!decision) {
     return response(400, { error: 'decision must be "approve" or "reject"' });
   }
-  const meta = await store.getExecution(intentId);
+  const meta = await store.getExecution(intentId, { consistentRead: true });
   if (!meta || meta.projectId !== projectId) {
     return response(404, { error: 'Intent not found' });
   }
@@ -3293,6 +3314,15 @@ const handleQuorumEditDecision = async ({
   if (!edit) return response(404, { error: 'Quorum edit not found' });
   if (edit.state !== 'AWAITING_APPROVAL' || !edit.callbackId) {
     return response(409, { error: `Quorum edit is ${edit.state}, not awaiting approval` });
+  }
+  // Applying the plan rewrites documents: never underneath a stage that is
+  // executing (the document PUT is refused then too). Rejecting stays allowed
+  // so an edit left open by an older relaunch can always be closed.
+  if (decision === 'approve' && isExecutionActive(meta)) {
+    return response(409, {
+      error: `Intent is ${meta.status} — wait for the stage to park before approving the edit`,
+      code: 'execution_active',
+    });
   }
   const responder = getResponder(event);
   // Only plan items can be approved — a fabricated id is dropped, never
@@ -4291,6 +4321,22 @@ const handleCancelIntent = async ({ event, projectId, intentId, response, role }
   const CANCELLABLE = new Set(['WAITING', 'CREATED', 'FAILED']);
   if (!CANCELLABLE.has(meta.status)) {
     return response(409, { error: `Intent is ${meta.status}, cannot cancel` });
+  }
+  // An open Quorum edit belongs to the member who asked for it. Others wait
+  // for it to finish; its owner, a space owner and a platform admin can still
+  // stop the run (a CREATED run must stay cancellable, so only the edit lock
+  // applies, not the execution lock).
+  const cancelBlockingEdit = activeQuorumEdit(await store.listQuorumEdits(intentId));
+  if (
+    cancelBlockingEdit &&
+    cancelBlockingEdit.requestedBy !== getResponder(event).sub &&
+    role !== 'owner' &&
+    !isPlatformAdmin(event)
+  ) {
+    return response(409, {
+      error: 'A Quorum edit is in progress for this intent — wait for it to finish first',
+      code: 'quorum_edit_active',
+    });
   }
   // Cancel supersedes every pending gate, like a restart: the same fence
   // applies. A run that names no stage at all still needs a decision on its
@@ -6497,6 +6543,8 @@ const handleRewindIntent = async ({ event, body, projectId, intentId, g, respons
       error: `Intent is ${meta.status}, cannot rewind — wait for the stage to park or finish`,
     });
   }
+  const rewindBlocked = await restartEditBlocked(intentId, meta, response);
+  if (rewindBlocked) return rewindBlocked;
   // Resolve the pinned plan to find the rewind point + the downstream set.
   // The intent's skip overlay rides along — EXCEPT the rewind target
   // itself: rewinding TO a stage that was deselected at create UN-skips it
@@ -6912,6 +6960,8 @@ const handleRecomposeIntent = async ({ event, body, projectId, intentId, g, resp
       error: `Intent is ${meta.status}, cannot recompose — wait for the run to park or fail`,
     });
   }
+  const recomposeBlocked = await restartEditBlocked(intentId, meta, response);
+  if (recomposeBlocked) return recomposeBlocked;
   if (meta.constructionAutonomyMode === 'autonomous') {
     return response(409, {
       error:
