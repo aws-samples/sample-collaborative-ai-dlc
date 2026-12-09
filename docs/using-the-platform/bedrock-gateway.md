@@ -32,7 +32,7 @@ OpenCode and Codex can only call AWS endpoints. The runtime never hands them a g
 
 When it starts, Claude Code also sends an unauthenticated `GET /inference-profiles` request to the gateway. The gateway may reject it.
 
-**Network.** Only the agent runtime calls the gateway. It runs in the deployment's VPC and reaches the gateway over the internet through the deployment's NAT gateways. If the gateway accepts known addresses only, allow-list the addresses in the Terraform output `nat_egress_public_ips`; see [Static egress IPs](git-integration.md#static-egress-ips). A gateway that is reachable only inside a private network needs a route from the deployment's VPC, which this project does not create.
+**Network.** Only the agent runtime calls the gateway. It runs in the deployment's VPC and reaches the gateway over the internet through the deployment's NAT gateways. If the gateway accepts known addresses only, allow-list the addresses in the Terraform output `nat_egress_public_ips`; see [Static egress IPs](../development/git-integration.md#static-egress-ips). A gateway that is reachable only inside a private network needs a route from the deployment's VPC, which this project does not create.
 
 ## Set it up
 

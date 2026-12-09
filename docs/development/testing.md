@@ -984,24 +984,13 @@ A failing case names the token and the theme. Fix the token value in
 ## Progressive repository discovery
 
 Run `npx vitest run --project=shared lambda/shared/test/repository-discovery.test.js`
-for deterministic large-inventory, filtering, continuation, throttling, deadline
-and refresh tests. The fixtures enumerate more than 5,000 repositories per
-provider, 101 Bitbucket workspaces, multiple Azure organizations and 1,001 GitHub
-App installations. Per-request assertions bound upstream calls independently of
-inventory size. CodeCommit verifies all scanned positions, including 1,000
-denied repositories, and at most five concurrent access probes. Connector and
-picker suites cover authentication, compatibility, retained rows, retry, search,
-and switching discovery scope.
+for deterministic coverage of large inventories, bounded requests, access
+filtering, continuation, retries, timeouts and token refresh.
 
-These are injected-client/clock tests, not live provider or Lambda performance
-measurements. Live measurements for issue #1034 remain outstanding without a
-configured test stack and representative provider accounts. At the current
-Terraform defaults, GitLab has 512 MB; GitHub, Bitbucket, Azure DevOps and
-CodeCommit inherit the Lambda module's 128 MB default. Before release, invoke the
-cursor routes at those settings with more than 5,000 repositories and multiple
-workspaces/organizations/installations. Record cold/warm duration, peak memory,
-first-page time, completion request count, throttled/slow-response behavior and
-retry results. Verify that every page returns before API Gateway's deadline and
-that retry reaches the same remaining inventory. Record provider, inventory
-size, memory setting and date alongside measurements; do not substitute local
-mock timing for deployed results.
+Before release, measure deployed discovery with more than 5,000 repositories
+across multiple workspaces, organizations or installations. Use the configured
+Lambda memory (current defaults: GitLab 512 MB; other connectors 128 MB).
+Record provider, inventory size, memory, date, cold/warm duration, peak memory,
+first-page time and total request count. Include slow and throttled responses;
+verify pages return before the API Gateway deadline and retries preserve
+completeness. Mock timing does not replace live measurements.
