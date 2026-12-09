@@ -56,3 +56,18 @@ output "private_route_table_ids" {
   description = "IDs of the private route tables"
   value       = local.private_route_table_ids
 }
+
+output "network_profile" {
+  description = "public or private"
+  value       = var.network_profile
+}
+
+output "onprem_gateway_id" {
+  description = "Private profile: the virtual private gateway, or the transit gateway attachment, that on-premises traffic enters through. Null otherwise"
+  value       = one(concat(aws_vpn_gateway.onprem[*].id, aws_ec2_transit_gateway_vpc_attachment.onprem[*].id))
+}
+
+output "resolver_inbound_ips" {
+  description = "IP addresses of the Resolver inbound endpoint; forward the application zone to them from on-premises resolvers"
+  value       = flatten([for endpoint in aws_route53_resolver_endpoint.inbound : [for ip in endpoint.ip_address : ip.ip]])
+}

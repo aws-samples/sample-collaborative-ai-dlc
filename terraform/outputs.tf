@@ -453,3 +453,20 @@ output "azure_devops_oauth_secret_name" {
   description = "Name of the Secrets Manager secret holding the Azure Repos OAuth client_id/client_secret"
   value       = module.git.azure_devops_oauth_secret_name
 }
+
+output "private_network" {
+  description = "network_profile = \"private\": what on-premises DNS and the network team need"
+  value = {
+    enabled                = local.private_profile
+    onprem_gateway_id      = module.networking.onprem_gateway_id
+    resolver_inbound_ips   = module.networking.resolver_inbound_ips
+    interface_endpoint_ids = local.private_profile ? one(module.vpc_endpoints[*].interface_endpoint_ids) : {}
+    security_group_ids = {
+      default   = module.networking.default_security_group_id
+      lambda    = module.lambda.lambda_security_group_id
+      yjs       = module.yjs_server.security_group_id
+      neptune   = module.neptune.security_group_id
+      agentcore = try(module.agentcore.runtime_security_group_ids[0], null)
+    }
+  }
+}

@@ -682,3 +682,60 @@ variable "mcp_gateway_custom_targets" {
   default  = {}
   nullable = false
 }
+
+# ---------------------------------------------------------------------------
+# Private network profile (preview, built on a feature branch)
+# ---------------------------------------------------------------------------
+
+variable "network_profile" {
+  description = "public: NAT egress and CloudFront in front (default). private: no internet or NAT gateway; the VPC reaches on premises over Direct Connect or a transit gateway and AWS APIs through VPC endpoints. Preview, see private_profile_acknowledge_gaps"
+  type        = string
+  default     = "public"
+
+  validation {
+    condition     = contains(["public", "private"], var.network_profile)
+    error_message = "network_profile must be public or private."
+  }
+}
+
+variable "private_profile_acknowledge_gaps" {
+  description = "Confirm that the private profile is incomplete: its entry point, sign-in, live updates, file transfers, Git access and builds are not private yet. Required with network_profile = \"private\""
+  type        = bool
+  default     = false
+}
+
+variable "onprem_cidrs" {
+  description = "Private profile: on-premises client CIDRs allowed to query the Resolver inbound endpoint; also the transit gateway route destinations"
+  type        = list(string)
+  default     = []
+}
+
+variable "vgw_amazon_side_asn" {
+  description = "Private profile: BGP ASN of the virtual private gateway"
+  type        = number
+  default     = 64512
+}
+
+variable "dx_gateway_id" {
+  description = "Private profile: Direct Connect gateway to associate the virtual private gateway with. Empty leaves the association to the network team"
+  type        = string
+  default     = ""
+}
+
+variable "transit_gateway_id" {
+  description = "Private profile: attach this transit gateway instead of creating a virtual private gateway"
+  type        = string
+  default     = ""
+}
+
+variable "enable_resolver_inbound_endpoint" {
+  description = "Private profile: create a Route 53 Resolver inbound endpoint for on-premises DNS forwarding. Turn off when a shared one already serves the VPC"
+  type        = bool
+  default     = true
+}
+
+variable "interface_endpoint_services" {
+  description = "Private profile: interface endpoint service suffixes to create. Null uses the platform's default list (see locals in main.tf)"
+  type        = list(string)
+  default     = null
+}

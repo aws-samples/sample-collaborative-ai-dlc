@@ -374,11 +374,12 @@ resource "aws_security_group" "yjs_server" {
   }
 
   egress {
-    description = "Allow all egress for AWS API calls (Cognito JWKS, CloudWatch Logs) via VPC endpoints / NAT"
-    from_port   = 0
-    to_port     = 0
-    protocol    = "-1"
-    cidr_blocks = ["0.0.0.0/0"]
+    description     = "Allow all egress for AWS API calls (Cognito JWKS, CloudWatch Logs) via VPC endpoints / NAT"
+    from_port       = 0
+    to_port         = 0
+    protocol        = "-1"
+    cidr_blocks     = var.egress_cidr_blocks
+    prefix_list_ids = var.egress_prefix_list_ids
   }
 
   lifecycle {
@@ -411,11 +412,12 @@ resource "aws_security_group" "alb" {
   }
 
   egress {
-    description = "Allow ALB health checks and traffic forwarding to the Yjs target group"
-    from_port   = 0
-    to_port     = 0
-    protocol    = "-1"
-    cidr_blocks = ["0.0.0.0/0"]
+    description     = "Allow ALB health checks and traffic forwarding to the Yjs target group"
+    from_port       = 0
+    to_port         = 0
+    protocol        = "-1"
+    cidr_blocks     = var.egress_cidr_blocks
+    prefix_list_ids = var.egress_prefix_list_ids
   }
 
   lifecycle {

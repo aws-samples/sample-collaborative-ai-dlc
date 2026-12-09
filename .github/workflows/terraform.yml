@@ -153,6 +153,9 @@ jobs:
       - name: Existing VPC networking and AgentCore subnets (mock providers)
         run: terraform test -filter=tests/existing-vpc.tftest.hcl
 
+      - name: Private network profile (mock providers)
+        run: terraform test -filter=tests/private-network.tftest.hcl
+
       - name: Native workspace storage on the core runtime (mock providers)
         run: terraform test -filter=tests/native-workspace-storage.tftest.hcl
 

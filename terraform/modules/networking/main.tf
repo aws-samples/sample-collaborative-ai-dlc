@@ -8,7 +8,19 @@ locals {
   # security group is, inside the given VPC. An empty string counts as unset,
   # so a blank tfvars line creates a VPC rather than an unfiltered VPC lookup.
   create_vpc = var.existing_vpc_id == null || var.existing_vpc_id == ""
-  nat_count  = local.create_vpc ? (var.environment == "prod" ? 2 : 1) : 0
+
+  # network_profile = "private": no internet gateway, no public subnets, no NAT
+  # and no default route. The VPC reaches on premises over Direct Connect
+  # (virtual private gateway) or a transit gateway, and AWS APIs through VPC
+  # endpoints only.
+  private_profile = var.network_profile == "private"
+  create_public   = local.create_vpc && !local.private_profile
+  nat_count       = local.create_public ? (var.environment == "prod" ? 2 : 1) : 0
+  # One isolated route table per AZ in the private profile, so each can carry
+  # its own propagated or transit gateway routes.
+  private_route_table_count = local.create_vpc ? (local.private_profile ? 2 : local.nat_count) : 0
+  use_transit_gateway       = local.private_profile && var.transit_gateway_id != ""
+  create_vgw                = local.private_profile && local.create_vpc && !local.use_transit_gateway
 
   # Flow logs are only created for a VPC this module creates. The owner of an
   # existing VPC may already capture its traffic.
@@ -110,7 +122,7 @@ data "aws_eip" "existing_nat_secondary" {
 # at apply time. With no gateway attached at all, the lookup itself fails
 # with "no matching EC2 Internet Gateway found".
 data "aws_internet_gateway" "existing" {
-  count = local.create_vpc ? 0 : 1
+  count = local.create_vpc || local.private_profile ? 0 : 1
 
   filter {
     name   = "attachment.vpc-id"
@@ -156,7 +168,7 @@ resource "aws_vpc" "main" {
 
 # Internet Gateway
 resource "aws_internet_gateway" "main" {
-  count = local.create_vpc ? 1 : 0
+  count = local.create_public ? 1 : 0
 
   vpc_id = aws_vpc.main[0].id
 
@@ -168,7 +180,7 @@ resource "aws_internet_gateway" "main" {
 
 # Public Subnets
 resource "aws_subnet" "public" {
-  count = local.create_vpc ? 2 : 0
+  count = local.create_public ? 2 : 0
 
   vpc_id                  = aws_vpc.main[0].id
   cidr_block              = cidrsubnet(var.vpc_cidr, 8, count.index)
@@ -227,7 +239,7 @@ resource "aws_nat_gateway" "main" {
 
 # Public Route Table
 resource "aws_route_table" "public" {
-  count = local.create_vpc ? 1 : 0
+  count = local.create_public ? 1 : 0
 
   vpc_id = aws_vpc.main[0].id
 
@@ -244,13 +256,16 @@ resource "aws_route_table" "public" {
 
 # Private Route Tables
 resource "aws_route_table" "private" {
-  count = local.nat_count
+  count = local.private_route_table_count
 
   vpc_id = aws_vpc.main[0].id
 
-  route {
-    cidr_block     = "0.0.0.0/0"
-    nat_gateway_id = aws_nat_gateway.main[count.index].id
+  dynamic "route" {
+    for_each = local.private_profile ? [] : [1]
+    content {
+      cidr_block     = "0.0.0.0/0"
+      nat_gateway_id = aws_nat_gateway.main[count.index].id
+    }
   }
 
   tags = {
@@ -272,7 +287,7 @@ resource "aws_route_table_association" "private" {
   count = length(aws_subnet.private)
 
   subnet_id      = aws_subnet.private[count.index].id
-  route_table_id = var.environment == "prod" ? aws_route_table.private[count.index].id : aws_route_table.private[0].id
+  route_table_id = var.environment == "prod" || local.private_profile ? aws_route_table.private[count.index].id : aws_route_table.private[0].id
 }
 
 # Default Security Group
@@ -282,11 +297,25 @@ resource "aws_security_group" "default" {
   vpc_id      = local.vpc_id
 
   egress {
-    description = "Allow all egress to the internet (via NAT / VPC endpoints)"
+    description = local.private_profile ? "Egress inside the VPC only (interface endpoints, in-VPC services)" : "Allow all egress to the internet (via NAT / VPC endpoints)"
     from_port   = 0
     to_port     = 0
     protocol    = "-1"
-    cidr_blocks = ["0.0.0.0/0"]
+    cidr_blocks = local.private_profile ? local.vpc_cidr_blocks : ["0.0.0.0/0"]
+  }
+
+  # S3 and DynamoDB are reached through gateway endpoints: the destination is
+  # still the service's public range, which the route table sends to the
+  # endpoint, so the private profile also allows their managed prefix lists.
+  dynamic "egress" {
+    for_each = local.private_profile ? [1] : []
+    content {
+      description     = "S3 and DynamoDB through their gateway endpoints"
+      from_port       = 0
+      to_port         = 0
+      protocol        = "-1"
+      prefix_list_ids = [for list in data.aws_prefix_list.gateway : list.id]
+    }
   }
 
   tags = {
@@ -303,6 +332,16 @@ resource "aws_security_group" "default" {
     precondition {
       condition     = local.create_vpc || length(distinct([for subnet in data.aws_subnet.existing_private : subnet.availability_zone_id])) >= 2
       error_message = "existing_private_subnet_ids must cover at least two distinct Availability Zones."
+    }
+
+    precondition {
+      condition = !local.private_profile || local.create_vpc || alltrue([
+        for id in var.existing_private_subnet_ids : !anytrue([
+          for route in data.aws_route_table.existing_private[id].routes :
+          (route.gateway_id != null && startswith(coalesce(route.gateway_id, "-"), "igw-")) || (route.nat_gateway_id != null && route.nat_gateway_id != "")
+        ])
+      ])
+      error_message = "network_profile = \"private\": a route table of existing_private_subnet_ids routes to an internet or NAT gateway."
     }
   }
 }
@@ -342,6 +381,14 @@ resource "aws_vpc_block_public_access_exclusion" "nat" {
 # investigated after the fact. Retention follows the other log groups.
 data "aws_caller_identity" "current" {}
 data "aws_region" "current" {}
+
+# AWS-managed prefix lists of the S3 and DynamoDB gateway endpoints, looked up
+# by name so the default security group does not depend on the endpoints module.
+data "aws_prefix_list" "gateway" {
+  for_each = local.private_profile ? toset(["s3", "dynamodb"]) : toset([])
+
+  name = "com.amazonaws.${data.aws_region.current.region}.${each.value}"
+}
 data "aws_partition" "current" {}
 
 resource "aws_cloudwatch_log_group" "vpc_flow_logs" {

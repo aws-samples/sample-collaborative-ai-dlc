@@ -49,3 +49,49 @@ variable "existing_private_subnet_ids" {
   type        = list(string)
   default     = []
 }
+
+variable "network_profile" {
+  description = "public: today's layout (public subnets, internet gateway, NAT, CloudFront in front). private: isolated subnets only, no internet or NAT gateway, reached from on premises over Direct Connect or a transit gateway"
+  type        = string
+  default     = "public"
+
+  validation {
+    condition     = contains(["public", "private"], var.network_profile)
+    error_message = "network_profile must be public or private."
+  }
+}
+
+variable "onprem_cidrs" {
+  description = "On-premises CIDRs (private profile): clients allowed to reach the application and to query the Resolver inbound endpoint, and the destinations routed to the transit gateway"
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for c in var.onprem_cidrs : can(cidrhost(c, 0)) && c != "0.0.0.0/0"])
+    error_message = "onprem_cidrs must be IPv4 CIDRs, and not 0.0.0.0/0."
+  }
+}
+
+variable "vgw_amazon_side_asn" {
+  description = "BGP ASN of the virtual private gateway (private profile without transit_gateway_id)"
+  type        = number
+  default     = 64512
+}
+
+variable "dx_gateway_id" {
+  description = "Direct Connect gateway to associate the virtual private gateway with, advertising the VPC CIDR. Empty leaves the association to the network team"
+  type        = string
+  default     = ""
+}
+
+variable "transit_gateway_id" {
+  description = "Transit gateway to attach instead of creating a virtual private gateway (private profile). Routes for onprem_cidrs point at it; its route tables are managed outside this stack"
+  type        = string
+  default     = ""
+}
+
+variable "enable_resolver_inbound_endpoint" {
+  description = "Create a Route 53 Resolver inbound endpoint (private profile) so on-premises DNS can forward the application zone into the VPC. Turn off when a shared one already serves the VPC"
+  type        = bool
+  default     = true
+}
