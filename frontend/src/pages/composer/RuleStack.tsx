@@ -156,11 +156,11 @@ export function RuleStack({
                     const block = blockFor(ref);
                     const broken = unresolved.includes(ref.ruleId);
                     const ignored = inapplicable.find(
-                      (entry) => entry.ruleId === ref.ruleId && entry.layer === ref.layer,
+                      (entry) => entry.ruleId === ref.ruleId,
                     );
                     const misfiled = Boolean(block) && !ignored && appliedLayer(ref) !== ref.layer;
                     const idle = unplaced.find(
-                      (entry) => entry.ruleId === ref.ruleId && entry.layer === ref.layer,
+                      (entry) => entry.ruleId === ref.ruleId,
                     );
                     return (
                       <li
