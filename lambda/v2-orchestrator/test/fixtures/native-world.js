@@ -112,7 +112,7 @@ export const chooseContinue = Object.freeze({ answers: [{ selectedOptions: [0] }
 //   world.answers    what the member answers, one entry per gate, in order: an
 //                    answer object, or a function `(gate, world) => void`
 //   world.deliver    set by the driver of the durable context: completes a
-//                    callback by its id
+//                    callback by its id; world.failCallback fails one
 //   world.delayMs    how long a job takes before it reports, and a member
 //                    before they answer; long enough, and the durable
 //                    execution suspends in between
@@ -283,8 +283,10 @@ export const nativeWorld = async (store, { meta = {}, jobs = [], answers = [] } 
       world.invokes.push({ payload, sessionId, target });
       return runtime(payload);
     },
+    // Answers as the shared stop does (runtime-session.js): it never throws.
     stopSession: async (sessionId) => {
       world.stops.push(sessionId);
+      return { stopped: true };
     },
     broadcast: async (_intentId, payload) => {
       world.broadcasts.push(payload);
@@ -300,7 +302,9 @@ export const nativeWorld = async (store, { meta = {}, jobs = [], answers = [] } 
 // A durable context that runs every operation once and never replays, for the
 // tests of the control flow. Callbacks and timers are in the hands of the
 // test. It records the name of every operation, so that a test can hold that
-// each one is its own durable identity.
+// each one is its own durable identity. A step that names a retry strategy is
+// tried again as the strategy says, without the wait in between; a step that
+// names none fails at its first throw.
 export const directCtx = (world) => {
   const names = [];
   const callbacks = new Map();
@@ -310,14 +314,25 @@ export const directCtx = (world) => {
     if (!callback) throw new Error(`no callback ${callbackId}`);
     callback.resolve(body);
   };
+  world.failCallback = async (callbackId, message) => {
+    const callback = callbacks.get(callbackId);
+    if (!callback) throw new Error(`no callback ${callbackId}`);
+    callback.reject(new Error(message));
+  };
   const ctx = {
     names,
     callbacks,
     timers,
     logger: { info() {}, debug() {}, warn() {}, error() {} },
-    step: async (name, fn) => {
+    step: async (name, fn, options) => {
       names.push(name);
-      return fn();
+      for (let attempt = 1; ; attempt += 1) {
+        try {
+          return await fn();
+        } catch (error) {
+          if (!options?.retryStrategy?.(error, attempt).shouldRetry) throw error;
+        }
+      }
     },
     createCallback: async (name, options) => {
       names.push(name);

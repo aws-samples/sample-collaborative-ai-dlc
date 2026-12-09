@@ -30,6 +30,7 @@
 // loop does afterwards lands, and the loop ends without a further write.
 
 import { randomUUID } from 'node:crypto';
+import { JitterStrategy, createRetryStrategy } from '@aws/durable-execution-sdk-js';
 import { Logger } from '@aws-lambda-powertools/logger';
 import {
   nativeGatePrompt,
@@ -68,6 +69,20 @@ const CALLBACK_HEARTBEAT_TIMEOUT = { minutes: 15 };
 // intent without activity for 30 minutes stalled. The mark is conditional on
 // the run still being this loop's, so it is also where a cancel shows.
 const ALIVE_SECONDS = 300;
+
+// A stop of the session has to be seen to land (stopSessionOf). One that is
+// not confirmed is tried again: 5s doubling to a 60s cap over 8 attempts, two
+// to four minutes with half jitter, which outlasts an API that throttles.
+const SESSION_STOP_RETRY = createRetryStrategy({
+  maxAttempts: 8,
+  initialDelay: { seconds: 5 },
+  maxDelay: { seconds: 60 },
+  backoffRate: 2,
+  jitter: JitterStrategy.HALF,
+});
+// What the failure of a job says when its session could not be stopped.
+const SESSION_NOT_STOPPED =
+  'the session of the agent could not be stopped, so a job may still be running in its workspace';
 
 const DURABLE_EXECUTION_TIMEOUT_SECONDS = () =>
   Number(process.env.DURABLE_EXECUTION_TIMEOUT_SECONDS || 31622400);
@@ -270,32 +285,51 @@ const dispatchJob = (run, key, payload, gatewayGrantId) =>
     }
   });
 
-// Stop the session of the intent. A session that cannot be stopped does not
-// keep the loop from what it does next.
-const stopSessionOf = async (run) => {
+// What a stop answers when no job can be left in the session: it was stopped,
+// it was not there, or the intent has no runtime to stop one in
+// (shared/runtime-session.js, which answers and never throws).
+const sessionIsDown = (outcome) =>
+  outcome?.stopped === true || outcome?.notFound === true || outcome?.skipped === true;
+
+// Stop the session of the intent in the step `name`, and see the stop land.
+// The job in it has no deadline of its own, and the intent is about to be
+// given up as failed: a job that is left works on in its workspace, with
+// nobody waiting for it. A stop that is not confirmed fails the step, so the
+// service tries it again (SESSION_STOP_RETRY). Every attempt first asks that
+// the run is still this loop's: a run that was retired leaves the session to
+// whoever retired it, and the failure it reports next is not written. Returns
+// false when the session could not be stopped in any attempt; the failure of
+// the job then says so (unstopped).
+const stopSessionOf = async (run, name) => {
   try {
-    await run.stopSession(run.sessionId);
+    await run.ctx.step(
+      name,
+      async () => {
+        if (!(await stillOwned(run))) return { stopped: false };
+        const outcome = await run.stopSession(run.sessionId);
+        if (!sessionIsDown(outcome)) {
+          throw new Error(outcome?.error ?? 'the stop of the session was not confirmed');
+        }
+        return { stopped: true };
+      },
+      { retryStrategy: SESSION_STOP_RETRY },
+    );
+    return true;
   } catch (error) {
     logger.error('the session of a native job could not be stopped', {
-      error: error?.name ?? 'Error',
+      code: 'NATIVE_SESSION_STOP_FAILED',
+      step: name,
+      error: error?.cause?.name ?? error?.name ?? 'Error',
     });
+    return false;
   }
 };
 
-// A timeout, a heartbeat that stopped, or an explicit failure of a job's
-// callback. The job has no deadline of its own: stop the session, so that
-// what is left of it cannot run beside the next attempt.
-const stopJob = (run, key) => run.ctx.step(`native-${key}-stop`, () => stopSessionOf(run));
-
-// A dispatch that brought no answer. The runtime starts a job before it
-// answers, so one may be running with nobody waiting for it, in a workspace
-// the intent is about to give up as failed. Stop the session while the run is
-// this loop's; a run that was retired leaves the session to whoever retired
-// it, and the failure it reports next is not written.
-const stopUnanswered = (run, key) =>
-  run.ctx.step(`native-${key}-unanswered`, async () => {
-    if (await stillOwned(run)) await stopSessionOf(run);
-  });
+// The detail of a job's failure, with the word that its session still stands.
+const unstopped = (detail, stopped) => {
+  if (stopped) return detail;
+  return detail ? `${detail} (${SESSION_NOT_STOPPED})` : SESSION_NOT_STOPPED;
+};
 
 // What a job that was accepted comes to: its result, a failure in the job's
 // own shape, or RETIRED.
@@ -303,11 +337,13 @@ const jobOutcome = async (run, { key, failure }, done) => {
   const waited = await awaitJob(run, key, done);
   if (waited === RETIRED) return RETIRED;
   if (waited.error) {
-    await stopJob(run, key);
+    // A timeout, a heartbeat that stopped, or an explicit failure of the
+    // callback: what is left of the job must not run beside what comes next.
+    const stopped = await stopSessionOf(run, `native-${key}-stop`);
     return {
       ok: false,
       reason: `${failure}_callback_failed`,
-      detail: waited.error?.message ?? String(waited.error),
+      detail: unstopped(waited.error?.message ?? String(waited.error), stopped),
     };
   }
   return decodeCallback(waited.raw) ?? { ok: false, reason: `${failure}_result_invalid` };
@@ -343,9 +379,15 @@ const runJob = async (run, job) => {
   try {
     dispatch = await dispatchJob(run, key, { ...payload, callbackId }, gatewayGrantId);
   } catch (error) {
-    await stopUnanswered(run, key);
+    // The dispatch brought no answer. The runtime starts a job before it
+    // answers, so one may be running all the same.
+    const stopped = await stopSessionOf(run, `native-${key}-unanswered`);
     await retireGrant('error', error);
-    return { ok: false, reason: `${failure}_dispatch_failed`, detail: error?.message ?? null };
+    return {
+      ok: false,
+      reason: `${failure}_dispatch_failed`,
+      detail: unstopped(error?.message ?? null, stopped),
+    };
   }
   // The accept only says that the job started. A refusal fails here: the
   // other job of the workspace is running, the heartbeat channel is not

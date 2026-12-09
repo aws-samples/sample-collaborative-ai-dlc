@@ -269,3 +269,96 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)(
     }, 60_000);
   },
 );
+
+// The stop of a session that did not land is a step that fails, which the
+// service tries again after a wait. Time is skipped here, so that the waits
+// between the attempts do not slow the suite; no test in this block waits on a
+// timer of the loop, which would fire at once.
+describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)(
+  'the stop of a session on the durable runner',
+  () => {
+    let store;
+    let destroy;
+
+    beforeAll(async () => {
+      await LocalDurableTestRunner.setupTestEnvironment({ skipTime: true });
+      ({ store, destroy } = await createNativeStore());
+    }, 60_000);
+
+    afterAll(async () => {
+      await destroy?.();
+      await LocalDurableTestRunner.teardownTestEnvironment();
+    });
+
+    // The runtime starts the job of prepare and loses every answer, as often
+    // as the service tries the dispatch. `running` holds what it started.
+    const unanswered = async () => {
+      const running = new Set();
+      const lost = (payload) => {
+        running.add(payload.callbackId);
+        throw new Error('socket hang up');
+      };
+      const world = await nativeWorld(store, { jobs: Array.from({ length: 12 }, () => lost) });
+      return { world, running };
+    };
+    const stopsWith = (world, running, lands) => {
+      const stops = [];
+      world.deps.stopSession = async (sessionId) => {
+        stops.push(sessionId);
+        if (!lands(stops.length))
+          return { stopped: false, notFound: false, error: 'Rate exceeded' };
+        running.clear();
+        return { stopped: true };
+      };
+      return stops;
+    };
+
+    it('tries a stop that did not land again as the same operation, and fails the intent once it has', async () => {
+      const { world, running } = await unanswered();
+      const stops = stopsWith(world, running, (attempt) => attempt === 3);
+      const { execution } = startOnRunner(world);
+      const finished = await execution;
+
+      expect(finished.getResult()).toMatchObject({
+        ok: false,
+        reason: 'native_prepare_dispatch_failed',
+        detail: 'socket hang up',
+      });
+      // One dispatch with one callback, however often it was tried.
+      expect(new Set(world.invokes.map(({ payload }) => payload.callbackId)).size).toBe(1);
+      expect(stops).toEqual([world.sessionId, world.sessionId, world.sessionId]);
+      expect(running.size).toBe(0);
+      expect(
+        operationNames(finished).filter((name) => name === 'native-prepare-unanswered'),
+      ).toHaveLength(1);
+      expect(await world.row()).toMatchObject({
+        status: 'FAILED',
+        failure: { code: 'native_prepare_dispatch_failed', message: 'socket hang up' },
+      });
+      expect(
+        (await world.events()).filter((event) => event.type === 'v2.execution.failed'),
+      ).toHaveLength(1);
+    }, 60_000);
+
+    it('gives the stop up after its attempts, and says in the failure that a job may still be running', async () => {
+      const { world, running } = await unanswered();
+      const stops = stopsWith(world, running, () => false);
+      const { execution } = startOnRunner(world);
+      const finished = await execution;
+
+      const detail =
+        'socket hang up (the session of the agent could not be stopped, so a job may still be running in its workspace)';
+      expect(finished.getResult()).toEqual({
+        ok: false,
+        reason: 'native_prepare_dispatch_failed',
+        detail,
+      });
+      expect(stops).toHaveLength(8);
+      expect(running.size).toBe(1);
+      expect(await world.row()).toMatchObject({
+        status: 'FAILED',
+        failure: { code: 'native_prepare_dispatch_failed', message: detail },
+      });
+    }, 60_000);
+  },
+);

@@ -7,6 +7,7 @@ import { readFile } from 'node:fs/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { __durableHandler } from '../index.js';
 import { NATIVE_CONTINUE_LIMIT } from '../native.js';
+import { stopSession as stopRuntimeSession } from '../../shared/runtime-session.js';
 import {
   PREPARED,
   carryOn,
@@ -641,6 +642,7 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
         world.deps.stopSession = async (sessionId) => {
           statusAtStop.push((await world.row()).status);
           world.stops.push(sessionId);
+          return { stopped: true };
         };
         const { ctx, result } = start(world);
 
@@ -671,13 +673,14 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
       world.deps.stopSession = async (sessionId) => {
         running.clear();
         world.stops.push(sessionId);
+        return { stopped: true };
       };
       // A step that is tried three times before it fails, as the service
       // tries one.
       const ctx = directCtx(world);
       const once = ctx.step;
-      ctx.step = async (name, fn) => {
-        if (!name.endsWith('-dispatch')) return once(name, fn);
+      ctx.step = async (name, fn, options) => {
+        if (!name.endsWith('-dispatch')) return once(name, fn, options);
         let failed;
         for (let attempt = 0; attempt < 3; attempt += 1) {
           try {
@@ -752,17 +755,215 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
       });
     });
 
-    it('records the failure also when the session cannot be stopped', async () => {
-      const world = await nativeWorld(store, { jobs: [accepted] });
+    // A job that fails in one of the two ways that leave its session to the
+    // loop: the runtime had started it, and nobody waits for it any more.
+    // `running` holds the jobs the runtime has started and nothing has ended.
+    const UNATTENDED = [
+      [
+        'a dispatch that brought no answer',
+        {
+          operation: 'native-turn-0-unanswered',
+          reason: 'native_turn_dispatch_failed',
+          detail: 'socket hang up',
+          job: (running) => (payload) => {
+            running.add(payload.callbackId);
+            throw new Error('socket hang up');
+          },
+        },
+      ],
+      [
+        'a callback that failed',
+        {
+          operation: 'native-turn-0-stop',
+          reason: 'native_turn_callback_failed',
+          detail: 'Callback timed out on heartbeat',
+          job: (running) => (payload, world) => {
+            running.add(payload.callbackId);
+            setImmediate(() =>
+              world.failCallback(payload.callbackId, 'Callback timed out on heartbeat'),
+            );
+            return accepted(payload);
+          },
+        },
+      ],
+    ];
+    const unattended = async ({ job }) => {
+      const running = new Set();
+      const world = await nativeWorld(store, { jobs: [PREPARED, job(running)] });
+      return { world, running };
+    };
+
+    // The stop of a session as production does it: the shared helper, which
+    // answers `{ stopped: false }` for a stop that failed and never throws,
+    // against a client that answers attempt by attempt as `answer` says.
+    const stopsThrough = (world, answer) => {
+      const sent = [];
+      world.deps.stopSession = (sessionId, target) =>
+        stopRuntimeSession({
+          client: {
+            send: async (command) => {
+              sent.push(command.input.runtimeSessionId);
+              return answer(sent.length);
+            },
+          },
+          target,
+          sessionId,
+        });
+      return sent;
+    };
+    const throttled = () => {
+      throw Object.assign(new Error('Rate exceeded'), { name: 'ThrottlingException' });
+    };
+    const NOT_STOPPED =
+      'the session of the agent could not be stopped, so a job may still be running in its workspace';
+    // How often a stop is tried before the loop gives it up.
+    const STOP_ATTEMPTS = 8;
+
+    it.each(UNATTENDED)(
+      'tries the stop of the session again after %s until it lands, and only then fails the intent',
+      async (_name, failing) => {
+        const { world, running } = await unattended(failing);
+        const statusAtStop = [];
+        const sent = stopsThrough(world, async (attempt) => {
+          statusAtStop.push((await world.row()).status);
+          if (attempt < 3) throttled();
+          running.clear();
+          return {};
+        });
+        const { ctx, result } = start(world);
+
+        await expect(result).resolves.toEqual({
+          ok: false,
+          reason: failing.reason,
+          detail: failing.detail,
+        });
+        // Two stops that failed and the one that landed, all of them while the
+        // intent was still running, in one operation of the execution.
+        expect(sent).toEqual([world.sessionId, world.sessionId, world.sessionId]);
+        expect(statusAtStop).toEqual(['RUNNING', 'RUNNING', 'RUNNING']);
+        expect(ctx.names.filter((name) => name === failing.operation)).toHaveLength(1);
+        expect(running.size).toBe(0);
+        expect(await world.row()).toMatchObject({
+          status: 'FAILED',
+          failure: { code: failing.reason, message: failing.detail },
+        });
+      },
+    );
+
+    it.each(UNATTENDED)(
+      'says in the failure after %s that a job may still be running when no stop landed',
+      async (_name, failing) => {
+        const { world, running } = await unattended(failing);
+        const sent = stopsThrough(world, throttled);
+
+        const said = `${failing.detail} (${NOT_STOPPED})`;
+        await expect(start(world).result).resolves.toEqual({
+          ok: false,
+          reason: failing.reason,
+          detail: said,
+        });
+        expect(sent).toHaveLength(STOP_ATTEMPTS);
+        expect(running.size).toBe(1);
+        expect(await world.row()).toMatchObject({
+          status: 'FAILED',
+          failureReason: `${failing.reason}: ${said}`,
+          failure: { code: failing.reason, message: said },
+        });
+        expect((await world.events()).at(-1)).toMatchObject({
+          type: 'v2.execution.failed',
+          summary: `${failing.reason}: ${said}`,
+        });
+      },
+    );
+
+    it.each(UNATTENDED)(
+      'stops trying after %s once the run is no longer its own',
+      async (_name, failing) => {
+        const { world } = await unattended(failing);
+        let cancelled;
+        const sent = stopsThrough(world, async () => {
+          cancelled = await world.cancel();
+          throttled();
+        });
+
+        await expect(start(world).result).resolves.toEqual({
+          ok: false,
+          reason: 'retired',
+          intentId: world.executionId,
+        });
+        // One stop of the loop, which failed, and then the one of the cancel.
+        expect(sent).toEqual([world.sessionId]);
+        expect(world.stops).toEqual([world.sessionId]);
+        expect(await world.row()).toEqual(cancelled);
+        expect((await world.events()).map((event) => event.type)).not.toContain(
+          'v2.execution.failed',
+        );
+      },
+    );
+
+    it.each([
+      ['that is not there', { stopped: false, notFound: true, error: 'no such session' }],
+      ['of an intent that has no runtime', { stopped: false, skipped: true }],
+    ])('takes a session %s as stopped', async (_name, outcome) => {
+      const { world } = await unattended(UNATTENDED[0][1]);
+      let stops = 0;
       world.deps.stopSession = async () => {
-        throw new Error('throttled');
+        stops += 1;
+        return outcome;
       };
-      const { ctx, result } = start(world);
-      const callback = await eventually(() => ctx.callbacks.get('cb-native-prepare-cb'));
-      await eventually(() => world.commands().length === 1);
-      callback.reject(new Error('Callback timed out'));
-      await expect(result).resolves.toMatchObject({ reason: 'native_prepare_callback_failed' });
-      expect(await world.row()).toMatchObject({ status: 'FAILED' });
+
+      await expect(start(world).result).resolves.toEqual({
+        ok: false,
+        reason: 'native_turn_dispatch_failed',
+        detail: 'socket hang up',
+      });
+      expect(stops).toBe(1);
+    });
+
+    it.each([
+      ['answers that it failed', async () => ({ stopped: false, notFound: false, error: 'no' })],
+      ['answers nothing', async () => undefined],
+      [
+        'throws',
+        async () => {
+          throw new Error('no');
+        },
+      ],
+    ])('takes a stop that %s as one that did not land', async (_name, stop) => {
+      const { world } = await unattended(UNATTENDED[0][1]);
+      let stops = 0;
+      world.deps.stopSession = async () => {
+        stops += 1;
+        return stop();
+      };
+
+      await expect(start(world).result).resolves.toEqual({
+        ok: false,
+        reason: 'native_turn_dispatch_failed',
+        detail: `socket hang up (${NOT_STOPPED})`,
+      });
+      expect(stops).toBe(STOP_ATTEMPTS);
+    });
+
+    it('says only that the session still stands when the failure of the job has no detail', async () => {
+      const world = await nativeWorld(store, {
+        jobs: [
+          () => {
+            throw Object.assign(new Error(''), { name: 'TimeoutError' });
+          },
+        ],
+      });
+      stopsThrough(world, throttled);
+
+      await expect(start(world).result).resolves.toEqual({
+        ok: false,
+        reason: 'native_prepare_dispatch_failed',
+        detail: NOT_STOPPED,
+      });
+      expect(await world.row()).toMatchObject({
+        status: 'FAILED',
+        failure: { code: 'native_prepare_dispatch_failed', message: NOT_STOPPED },
+      });
     });
 
     it.each([
@@ -1236,6 +1437,37 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
         status: 'FAILED',
         failure: { code: 'gateway_grant_retirement_failed' },
       });
+    });
+
+    it('stops the session of a dispatch that brought no answer before it retires the grant, which may fail', async () => {
+      const world = await nativeWorld(store, {
+        jobs: [
+          PREPARED,
+          () => {
+            throw new Error('socket hang up');
+          },
+        ],
+      });
+      const order = [];
+      world.deps.stopSession = async () => {
+        order.push('stop');
+        return { stopped: true };
+      };
+      withGrants(world, {
+        retire: async (grant) => {
+          order.push(`retire:${grant.outcome}`);
+          if (grant.outcome === 'error') throw new Error('retirement table unavailable');
+        },
+      });
+
+      await expect(start(world).result).resolves.toMatchObject({
+        ok: false,
+        reason: 'gateway_grant_retirement_failed',
+      });
+      // The grant of prepare, then the stop, and only then the grant of the
+      // turn: a retirement that fails ends the loop, and the job is stopped.
+      expect(order.slice(0, 3)).toEqual(['retire:returned', 'stop', 'retire:error']);
+      expect(order.filter((entry) => entry === 'stop')).toHaveLength(1);
     });
 
     it('signs no grant without engine data, as for every command of an execution', async () => {
