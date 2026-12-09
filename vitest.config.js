@@ -18,9 +18,9 @@ const globalSetup = [
 
 export default defineConfig({
   test: {
-    // Keep Git subprocesses and container-backed suites within a local budget.
+    // Bound local contention; let CI use Vitest's normal worker count.
     // CLI --maxWorkers and VITEST_MAX_WORKERS can override this default.
-    maxWorkers: 2,
+    maxWorkers: process.env.CI ? undefined : 2,
     projects: lambdas.map((name) => ({
       test: {
         name,

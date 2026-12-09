@@ -14,9 +14,9 @@ Run `npm run test:git` for verbose Git tests (requires Docker), or
 Tests ignore personal Git configuration, including GPG signing. Tests of Git
 configuration supply explicit settings. Normal commits keep their hooks and signing.
 
-Test runners default to two workers. Run full suites and commits sequentially,
-since limits apply per invocation. Override Vitest's limit with `--maxWorkers`
-or `VITEST_MAX_WORKERS`.
+Local test runs default to two workers; CI uses the runners' normal parallelism.
+Run full suites and commits sequentially, since limits apply per invocation.
+Override Vitest's limit with `--maxWorkers` or `VITEST_MAX_WORKERS`.
 
 The commit hook normally runs affected backend tests. Shared test setup changes
 run the full backend suite; changes to scripts, the hook, or the Git test environment

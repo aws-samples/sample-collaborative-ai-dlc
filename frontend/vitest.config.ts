@@ -16,8 +16,8 @@ export default defineConfig({
     alias: { '@': path.resolve(import.meta.dirname, './src') },
   },
   test: {
-    // Bound local CPU/process contention, including the real Git fixtures.
-    maxWorkers: 2,
+    // Bound local contention; let CI use Vitest's normal worker count.
+    maxWorkers: process.env.CI ? undefined : 2,
     environment: 'jsdom',
     globals: true,
     setupFiles: ['./src/test/setup.ts'],

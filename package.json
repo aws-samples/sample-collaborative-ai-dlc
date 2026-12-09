@@ -77,7 +77,7 @@
     "typecheck:frontend": "npm --prefix frontend run typecheck",
     "release:prepare": "node scripts/release.mjs prepare",
     "release:check": "node scripts/release.mjs check",
-    "test:release": "node --import ./test/git-environment-setup.js --test --test-concurrency=2 scripts/test/*.test.mjs",
+    "test:release": "node scripts/run-tooling-tests.mjs scripts/test/*.test.mjs",
     "prepare": "husky"
   },
   "devDependencies": {
