@@ -122,12 +122,20 @@ describe('Azure Boards source-control operations', () => {
   });
 
   it('queries open children using one metadata request and preserves WIQL order', async () => {
+    const bugIcon =
+      'https://dev.azure.com/acme/_apis/wit/workItemIcons/icon_insect?color=CC293D&v=2';
+    const epicIcon =
+      'https://dev.azure.com/acme/_apis/wit/workItemIcons/icon_crown?color=FF7B00&v=2';
     const { run, fetchImpl } = harness((url, init) => {
       if (url.pathname.endsWith('/workitemtypes')) {
         return response({
           value: [
-            { name: 'Bug', states },
-            { name: 'Epic', states: [{ name: 'Done', category: 'Completed' }] },
+            { name: 'Bug', states, icon: { id: 'icon_insect', url: bugIcon } },
+            {
+              name: 'Epic',
+              states: [{ name: 'Done', category: 'Completed' }],
+              icon: { id: 'icon_crown', url: epicIcon },
+            },
           ],
         });
       }
@@ -181,13 +189,62 @@ describe('Azure Boards source-control operations', () => {
     });
     expect(result).toMatchObject({
       items: [
-        { resourceId: '41', parent: { resourceId: '7', entityType: 'Epic' }, hasChildren: true },
-        { resourceId: '38', parent: { resourceId: '7' }, hasChildren: false },
+        {
+          resourceId: '41',
+          parent: { resourceId: '7', entityType: 'Epic' },
+          hasChildren: true,
+          entityIconUrl: bugIcon,
+        },
+        {
+          resourceId: '38',
+          parent: { resourceId: '7' },
+          hasChildren: false,
+          entityIconUrl: bugIcon,
+        },
       ],
       nextPageToken: '38',
-      issueTypes: [{ name: 'Bug' }, { name: 'Epic' }],
+      issueTypes: [
+        { name: 'Bug', iconUrl: bugIcon },
+        { name: 'Epic', iconUrl: epicIcon },
+      ],
     });
     expect(fetchImpl).toHaveBeenCalledTimes(5);
+  });
+
+  it('uses each work item type icon and tolerates missing icon metadata', async () => {
+    const iconUrl = 'https://dev.azure.com/acme/_apis/wit/workItemIcons/icon_star?color=009CCC&v=2';
+    const { run, fetchImpl } = harness((url) => {
+      if (url.pathname.endsWith('/workitemtypes')) {
+        return response({
+          value: [
+            { name: 'Custom type', states, icon: { id: 'icon_star', url: iconUrl } },
+            { name: 'Bug', states },
+            { name: 'Task', states, icon: { id: 'icon_clipboard' } },
+          ],
+        });
+      }
+      if (url.pathname.endsWith('/wiql')) {
+        return response({ workItems: [4, 3, 2, 1].map((id) => ({ id })) });
+      }
+      expect(url.pathname).toMatch(/\/workitemsbatch$/);
+      return response({
+        value: [
+          row(1, { 'System.WorkItemType': 'Unknown type' }),
+          row(2, { 'System.WorkItemType': 'Task' }),
+          row(3),
+          row(4, { 'System.WorkItemType': 'Custom type', 'System.State': 'Shipped' }),
+        ],
+      });
+    });
+    const result = await run('list-issues', { state: 'all' });
+    expect(result.items).toMatchObject([
+      { resourceId: '4', entityIconUrl: iconUrl, state: 'closed' },
+      { resourceId: '3', entityIconUrl: null, state: 'open' },
+      { resourceId: '2', entityIconUrl: null, state: 'open' },
+      { resourceId: '1', entityIconUrl: null, state: 'open' },
+    ]);
+    expect(result.issueTypes).toBeUndefined();
+    expect(fetchImpl).toHaveBeenCalledTimes(4);
   });
 
   it.each([undefined, []])(
