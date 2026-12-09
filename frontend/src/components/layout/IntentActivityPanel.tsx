@@ -1,3 +1,4 @@
+import { artifactReference, findArtifactByReference } from '@/contexts/artifactContent';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUp, Bot, Clock, Eye, Maximize2, MessageSquare, X } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
@@ -787,11 +788,11 @@ function TimelineDocuments({ events }: { events: IntentActivityEvent[] }) {
     <div className="col-span-2 mt-1 flex flex-wrap gap-1 pt-0.5">
       {documents.map((document) => (
         <Button
-          key={document.id}
+          key={artifactReference(document)}
           size="xs"
           variant="outline"
           className="h-auto min-h-7 max-w-full whitespace-normal py-1 text-left"
-          onClick={() => openArtifactPreview(document.id)}
+          onClick={() => openArtifactPreview(artifactReference(document))}
           title={`Open ${document.title || document.id} in Preview`}
         >
           {document.title || document.id}
@@ -905,11 +906,11 @@ function PreviewTab() {
   const overlayRef = useRef<HTMLDivElement>(null);
   // Shared module-level SWR cache + in-flight dedup → no extra fetch.
   const { derivedItems, getNeighbors } = useIntentGraph(projectId, intentId);
-  const artifact = detail?.artifacts.find((a) => a.id === previewArtifactId) ?? null;
+  const artifact = findArtifactByReference(detail?.artifacts ?? [], previewArtifactId);
   const item = previewItemId ? (derivedItems.find((n) => n.id === previewItemId) ?? null) : null;
   const [editingId, setEditingId] = useState<string | null>(null);
   const [overlayOpen, setOverlayOpen] = useState(false);
-  const editing = artifact != null && editingId === artifact.id;
+  const editing = artifact != null && editingId === artifactReference(artifact);
   // A link to an identifier's definition opens its document at that row or
   // heading, in whichever view of the preview is showing. Once per click: the
   // anchor is cleared afterwards, so edits, refreshes and opening the overlay
@@ -953,6 +954,7 @@ function PreviewTab() {
       <ScrollArea className="flex-1">
         <div ref={previewRef}>
           <ArtifactPreviewContent
+            key={artifactReference(artifact)}
             artifact={artifact}
             artifacts={detail?.artifacts ?? []}
             derivedItems={derivedItems}
@@ -960,7 +962,7 @@ function PreviewTab() {
             onOpenItem={openItemPreview}
             editing={editing}
             onDoneEditing={() => setEditingId(null)}
-            onStartEdit={() => setEditingId(artifact.id)}
+            onStartEdit={() => setEditingId(artifactReference(artifact))}
             onOpenOverlay={() => setOverlayOpen(true)}
             onRetryContent={retryContent}
             discussions={discussions}
@@ -980,6 +982,7 @@ function PreviewTab() {
           <ScrollArea className="min-h-0">
             <div ref={overlayRef}>
               <ArtifactPreviewContent
+                key={artifactReference(artifact)}
                 artifact={artifact}
                 artifacts={detail?.artifacts ?? []}
                 derivedItems={derivedItems}
@@ -987,7 +990,7 @@ function PreviewTab() {
                 onOpenItem={openItemPreview}
                 editing={editing}
                 onDoneEditing={() => setEditingId(null)}
-                onStartEdit={() => setEditingId(artifact.id)}
+                onStartEdit={() => setEditingId(artifactReference(artifact))}
                 onRetryContent={retryContent}
                 discussions={discussions}
                 className="px-6 py-5"
@@ -1084,7 +1087,7 @@ function ArtifactPreviewContent({
           <ArtifactContent
             artifactType={artifact.artifactType}
             content={artifact.content}
-            artifactId={artifact.id}
+            artifactId={artifactReference(artifact)}
             title={title}
             artifacts={artifacts}
             derivedItems={derivedItems}
