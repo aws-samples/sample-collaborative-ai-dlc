@@ -1,3 +1,4 @@
+import { parseGithubRepo } from './github-instance.js';
 import { parseScopes, missingConnectionScopes } from './git-scopes.js';
 import { getGitConnection } from './git-connection-store.js';
 import {
@@ -22,7 +23,7 @@ import { signCodeCommitGitCredential } from './git-providers/codecommit-credenti
 import { DEFAULT_AUTHOR_NAME, defaultAuthorEmail } from './git-providers/codecommit.js';
 
 const missingScopes = (connection, provider) =>
-  missingConnectionScopes(connection?.scope, getProvider(provider).oauth);
+  missingConnectionScopes(connection?.scope, getProvider(provider).oauth, connection?.instance);
 
 const capabilitiesFor = (provider, access) => ({
   metadata: 'read',
@@ -121,21 +122,23 @@ const verifyOAuthBinding = async ({
 // the write permissions a repository of the space needs: the read-scoped mint
 // for this one repository is the proof, and GitHub refuses it for an
 // installation that does not cover the repository or lacks a permission.
-const verifyGitHubAppReadBinding = async ({ secrets, appId, repo, discovered }) => {
+const verifyGitHubAppReadBinding = async ({ secrets, appId, repo, discovered, instance }) => {
   const token = await getInstallationToken({
     secrets,
     appId,
+    instance,
     installationId: discovered.installationId,
     repositories: [repo],
     permissions: GITHUB_APP_READ_PERMISSIONS,
   });
   const [access, identity] = await Promise.all([
-    getProvider('github').getRepositoryAccess({ token }, repo),
-    getGitHubAppIdentity({ secrets, appId }),
+    getProvider('github').getRepositoryAccess({ token, instance }, repo),
+    getGitHubAppIdentity({ secrets, appId, instance }),
   ]);
   return {
     authType: 'github-app',
-    credentialRef: appCredentialRef(discovered.installationId),
+    credentialRef: appCredentialRef(discovered.installationId, instance),
+    ...(instance ? { appId } : {}),
     installationId: discovered.installationId,
     installationAccount: discovered.installationAccount,
     actorLogin: identity.login,
@@ -146,7 +149,8 @@ const verifyGitHubAppReadBinding = async ({ secrets, appId, repo, discovered }) 
 };
 
 const verifyGitHubAppBinding = async ({ ssm, secrets, repo, access: verifiedAccess = 'write' }) => {
-  const { appId } = await getGitHubAppConfig(ssm);
+  const { instance } = parseGithubRepo(repo);
+  const { appId } = await getGitHubAppConfig(ssm, { secrets, instance });
   if (!appId) {
     throw Object.assign(new Error('GitHub App ID and private key must be configured'), {
       code: 'APP_CONFIG_INCOMPLETE',
@@ -155,12 +159,18 @@ const verifyGitHubAppBinding = async ({ ssm, secrets, repo, access: verifiedAcce
   const discovered = await discoverGitHubInstallation({
     secrets,
     appId,
+    instance,
     repository: repo,
   });
   if (verifiedAccess === 'read') {
-    return verifyGitHubAppReadBinding({ secrets, appId, repo, discovered });
+    return verifyGitHubAppReadBinding({ secrets, appId, repo, discovered, instance });
   }
-  const validated = await validateGitHubAppInstallation(secrets, appId, discovered.installationId);
+  const validated = await validateGitHubAppInstallation(
+    secrets,
+    appId,
+    discovered.installationId,
+    instance,
+  );
   // workflows:write is recommended, not required — an installation without it
   // binds fine but the agent cannot modify .github/workflows/ files. Never
   // request a permission the installation lacks: GitHub rejects the mint.
@@ -168,6 +178,7 @@ const verifyGitHubAppBinding = async ({ ssm, secrets, repo, access: verifiedAcce
   const token = await getInstallationToken({
     secrets,
     appId,
+    instance,
     installationId: discovered.installationId,
     repositories: [repo],
     permissions: {
@@ -184,13 +195,14 @@ const verifyGitHubAppBinding = async ({ ssm, secrets, repo, access: verifiedAcce
   // contents:write and the repo-scoped contents:write mint above succeeded
   // (GitHub refuses to mint permissions the installation lacks).
   const [access, identity] = await Promise.all([
-    getProvider('github').getRepositoryAccess({ token }, repo),
-    getGitHubAppIdentity({ secrets, appId }),
+    getProvider('github').getRepositoryAccess({ token, instance }, repo),
+    getGitHubAppIdentity({ secrets, appId, instance }),
   ]);
   const appAccess = { ...access, canRead: true, canWrite: true };
   return {
     authType: 'github-app',
-    credentialRef: appCredentialRef(discovered.installationId),
+    credentialRef: appCredentialRef(discovered.installationId, instance),
+    ...(instance ? { appId } : {}),
     installationId: discovered.installationId,
     installationAccount: validated.accountLogin || discovered.installationAccount,
     actorLogin: identity.login,
@@ -399,8 +411,15 @@ const resolveBindingCredential = async ({
   let username;
   let refresh = null;
   if (binding.authType === 'github-app') {
-    const { appId } = await getGitHubAppConfig(ssm);
-    if (!appId || !binding.installationId) {
+    const { instance } = parseGithubRepo(binding.repo);
+    const { appId } = await getGitHubAppConfig(ssm, { secrets, instance });
+    if (
+      !appId ||
+      !binding.installationId ||
+      (instance &&
+        (binding.appId !== appId ||
+          binding.credentialRef !== appCredentialRef(binding.installationId, instance)))
+    ) {
       throw Object.assign(new Error('GitHub App binding is incomplete'), {
         code: 'BINDING_INVALID',
       });
@@ -411,6 +430,7 @@ const resolveBindingCredential = async ({
     token = await getInstallationToken({
       secrets,
       appId,
+      instance,
       installationId: binding.installationId,
       repositories: [binding.repo],
       permissions:

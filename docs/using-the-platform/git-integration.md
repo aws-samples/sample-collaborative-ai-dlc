@@ -29,6 +29,85 @@ Set it to `"all"` to place every Lambda function in the private subnets. This in
 
 Development environments have one address; production environments have two, and both must be allow-listed to avoid intermittent provider failures. These addresses are printed after applying the Terraform configuration.
 
+### Register a GitHub Enterprise Server instance
+
+GitHub Enterprise Server (GHES) uses the GitHub provider and supports **personal OAuth**, **GitHub Apps**, or both. Each host has its own credentials. GitHub.com keeps its existing OAuth connections and App configuration; registering a private host does not change them.
+
+Register credentials through the deployment `.tfvars`. The two maps are independent and default to `{}`. Use one secret per host and authentication method, in the **Collab deployment account and Region**. Terraform references existing secret ARNs; credential values stay in Secrets Manager.
+
+#### OAuth setup
+
+1. Register an **OAuth app on the GHES instance**, with homepage `https://<your-collab-domain>` and authorization callback URL `https://<your-collab-domain>/github/callback`. See GitHub's [OAuth authorization documentation](https://docs.github.com/en/enterprise-server@3.19/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps).
+2. Store the application's credentials as a Secrets Manager JSON secret:
+
+   ```json
+   {
+     "client_id": "<OAuth app client ID>",
+     "client_secret": "<OAuth app client secret>"
+   }
+   ```
+
+3. Add its ARN to `.tfvars`:
+
+   ```hcl
+   github_instance_secrets = {
+     "github.example.com" = "arn:aws:secretsmanager:eu-central-1:111122223333:secret:collab/ghes-oauth-AbCdEf"
+   }
+   ```
+
+The connection requests `repo`, `workflow`, `read:user`, and `user:email`. The last scope lets the engine use the account's verified primary email when its profile has no public email, rather than constructing a GitHub.com noreply address. See GitHub's [OAuth scopes](https://docs.github.com/en/enterprise-server@3.19/apps/oauth-apps/building-oauth-apps/scopes-for-oauth-apps) and [email API](https://docs.github.com/en/enterprise-server@3.19/rest/users/emails).
+
+Before connecting, set a verified primary email in the GHES account's **Settings → Emails**. The Connect control links to that host's email settings. Collab reads the account after OAuth authorization and requires an email for commit attribution; it cannot check the account's email before authorization.
+
+#### GitHub App setup
+
+1. On the GHES instance, open your account or organization's **Settings → Developer settings → GitHub Apps → New GitHub App**. Follow GitHub's [registration guide](https://docs.github.com/en/enterprise-server@3.23/apps/creating-github-apps/setting-up-a-github-app/creating-a-github-app).
+2. Set repository permissions to **Contents: Read & write**, **Pull requests: Read & write**, **Issues: Read & write**, and metadata read access. **Workflows: Read & write** is optional; without it, the agent cannot modify `.github/workflows/` files.
+3. Leave user authorization disabled and the callback URL empty. Deselect **Active** under webhooks; this integration does not require a webhook.
+4. Generate a private key and note the **App ID**. GitHub downloads a `.pem` file; keep the complete file, including its `BEGIN` and `END` lines. See GitHub's [private-key guide](https://docs.github.com/en/enterprise-server@3.23/apps/creating-github-apps/authenticating-with-a-github-app/managing-private-keys-for-github-apps). Install the App on the personal account or organization that owns your test repositories, granting access to those repositories.
+5. In Secrets Manager, create a separate **Other type of secret**. Use **Key/value** entries: set `app_id` to the numeric App ID and paste the **entire contents** of the downloaded `.pem` file into `private_key`. Collab accepts real line breaks, literal `\n`, and spaces introduced by a single-line paste. It restores PEM formatting and validates the RSA key before using it. The secret has this JSON structure:
+
+   ```json
+   {
+     "app_id": "<numeric App ID>",
+     "private_key": "<paste the complete PEM file, including BEGIN and END lines>"
+   }
+   ```
+
+6. Add its ARN to `.tfvars`:
+
+   ```hcl
+   github_instance_app_secrets = {
+     "github.example.com" = "arn:aws:secretsmanager:eu-central-1:111122223333:secret:collab/ghes-app-GhIjKl"
+   }
+   ```
+
+Use the App ID, not its OAuth client ID. No client secret or personal OAuth connection is needed for this mode. Collab discovers installation IDs and mints repository-scoped installation tokens. GitHub documents this flow, including REST, GraphQL and HTTPS Git access, in [authentication as an App installation](https://docs.github.com/en/enterprise-server@3.23/apps/creating-github-apps/authenticating-with-a-github-app/authenticating-as-a-github-app-installation). API actions appear as the App; GHES Git commits use the engine's neutral committer because the App API does not supply a bot email address.
+
+If repository discovery reports an invalid private key, replace `private_key` with the complete downloaded file. A client secret, public key, or incomplete PEM cannot sign App requests. Allow up to 60 seconds for a corrected GHES secret to leave the cache, then retry; changing the secret value does not require redeploying Collab.
+
+#### Deploy and test each method
+
+Use a lowercase HTTPS hostname, optionally with a non-default port, with GHES at the site root. Omit `https://`, `:443`, and any path from map keys.
+
+For a private endpoint or an IP allowlist, set `lambda_vpc_scope = "public-egress"` (or use an existing `"all"` deployment). Supply DNS and routes from the platform's private subnets to the instance. The user's browser needs access for OAuth consent; the OAuth connector, source-control API and credential broker need API access; the agent runtime needs HTTPS Git access. Use a TLS chain trusted by those clients. Private CA distribution, SSH-only Git, and proxies requiring interactive login for every API request are outside this integration.
+
+Deploy the frontend, updated Lambdas and Terraform together. Existing GitHub.com records need no migration or reauthorization for this change.
+
+| Configuration                                        | GHES choices in **New space → GitHub → GitHub instance**                    |
+| ---------------------------------------------------- | --------------------------------------------------------------------------- |
+| Only `github_instance_secrets` contains the host     | **My GitHub OAuth identity**; connect and confirm delegation                |
+| Only `github_instance_app_secrets` contains the host | **GitHub App**; select an installed repository, with no personal connection |
+| Both maps contain the host                           | Both methods; choose one for the space                                      |
+
+To test independently, set the unused GHES map to `{}` and deploy, or configure both and create a separate test space for each method. Keep the existing GitHub.com settings throughout. For each method, select a private repository, enable GitHub Issues, import an issue with a file in its description and an image in a comment, and verify both attachments arrive in the intent. Run an intent that pushes a branch, opens a pull request and posts a delivery comment. For the App test, verify that a repository excluded from the installation is not listed. Also open an existing GitHub.com OAuth space and an existing GitHub.com App space to verify repository access.
+
+GitHub.com does not need to be configured to use GHES. Repository identities include the host (`github:github.example.com/owner/repo`), so same-name repositories and installation IDs on different hosts remain separate. A space uses one GitHub authentication type for its code repositories; methodology and plugin repositories can select their own method.
+
+During space creation, only authentication methods configured for the selected GitHub host are offered.
+
+Disconnecting one OAuth host invalidates only bindings delegated to that connection, including when an App is configured on the same host. Disconnect OAuth users before removing their host from `github_instance_secrets`. Removing an App host or changing its App ID requires rebinding its spaces; it does not retarget them to the public App.
+
 ### Register a self-managed GitLab instance
 
 Register a confidential OAuth application on your GitLab instance with the `api` and `read_user` scopes and redirect URI `https://<your-collab-domain>/gitlab/callback`. Create a Secrets Manager secret in the deployment account and Region containing the application's `client_id` and `client_secret` as JSON strings. Use one secret per instance. In the deployment `.tfvars`, map each lowercase hostname to its secret ARN, then apply Terraform:
@@ -47,7 +126,7 @@ In **Create New Space**, select **GitLab**, select the instance, then connect an
 
 GitHub OAuth and GitHub App configuration remain available at the same time. There is no platform-wide runtime mode:
 
-- A Space Owner selects **GitHub OAuth** or **GitHub App** for that space's GitHub repositories.
+- A Space Owner selects **GitHub OAuth** or **GitHub App** for that space's GitHub.com or GHES repositories, from the methods configured for the selected host.
 - A space may use only one GitHub authentication type, but different spaces may choose differently.
 - OAuth delegation is explicit. The Owner can delegate only their own connected identity and must confirm that the space may act through it.
 - For GitHub App bindings, the platform discovers and stores the installation for each repository. No global installation ID is configured.
@@ -62,7 +141,7 @@ Each user connects their own account on each provider instance they use. A perso
 
 During space creation, connecting and reauthorizing happen in **Git Provider** (step 1). A repository authorization error in step 2 offers **Review connection** to return there. Successful authorization resumes **Git Repositories** with your choices preserved; confirm repository delegation again before continuing. Cancelling authorization returns to the Git Provider step with your choices retained. Saved choices expire after ten minutes.
 
-- **GitHub**: from the **Spaces** page (or the space-creation flow), click **Connect GitHub** and approve the OAuth flow. The connection requests `repo`, `workflow`, and `read:user` so the engine can also push workflow-file changes. After upgrading an older connection that lacks `workflow`, click **Reauthorize GitHub** when prompted. The button stays disabled if your administrator hasn't configured GitHub OAuth credentials yet.
+- **GitHub**: in the space-creation flow, choose GitHub and the configured instance, then click **Connect GitHub** and approve the OAuth flow. The connection requests `repo`, `workflow`, and `read:user` so the engine can also push workflow-file changes. GHES also requests `user:email` for commit attribution. After upgrading an older connection that lacks `workflow`, click **Reauthorize GitHub** when prompted. The button stays disabled if your administrator hasn't configured OAuth credentials for that host yet.
 - **GitLab**: choose **GitLab** as the provider in the space-creation flow, then click **Connect GitLab** and approve the OAuth flow. The required `api` scope covers repository writes, including `.gitlab-ci.yml`; GitLab has no separate workflow-file scope. The button stays disabled until your administrator has configured GitLab OAuth credentials. GitLab access tokens are short-lived; the platform refreshes them automatically using the stored refresh token, so you don't need to reconnect periodically.
 - **Bitbucket**: choose **Bitbucket** as the provider in the space-creation flow, then click **Connect Bitbucket** and approve the OAuth flow. The connection requests the `account`, `email`, `repository`, `repository:write`, `pullrequest` and `pullrequest:write` scopes (the `email` scope is used for commit attribution). The button stays disabled until your administrator has configured Bitbucket OAuth credentials. Bitbucket access tokens are short-lived (~2h); the platform refreshes them automatically from the stored refresh token, so you don't need to reconnect periodically.
 - **Azure Repos**: choose **Connect Azure Repos** and authorize the Entra application. Select an `organization/project/repository` and confirm personal delegation. The connection requires repository write access. Pull requests, drafts and review threads appear in Azure DevOps Services. The platform periodically checks pull request state. [Entra app setup](../getting-started/setup.md#azure-repos-code-host)
@@ -75,7 +154,7 @@ A connection is scoped to its provider and instance: connecting GitHub does not 
 
 1. Click **New space** on the **Spaces** page.
 2. Choose the code host — **GitHub**, **GitLab**, **Bitbucket**, **Azure Repos** or **AWS CodeCommit**.
-3. For GitHub, choose the authentication type: **GitHub App** (uses the platform App's installations — no personal connection needed) or **My GitHub OAuth identity** (delegates your own connection). GitLab, Bitbucket and Azure Repos always delegate your OAuth identity. On the OAuth paths the platform prompts you to connect if no active connection exists. CodeCommit needs no connection step from you: it uses the shared platform connection a platform admin configured (see below).
+3. For GitHub.com or GHES, choose a configured authentication type: **GitHub App** (uses that host's App installations — no personal connection needed) or **My GitHub OAuth identity** (delegates your own connection). GitLab, Bitbucket and Azure Repos delegate your OAuth identity. On the OAuth paths the platform prompts you to connect if no active connection exists. CodeCommit needs no connection step from you: it uses the shared platform connection a platform admin configured (see below).
 4. Pick the repository (GitHub / Bitbucket / Azure Repos / CodeCommit) or project (GitLab) that should back the space. On the App path the picker lists the repositories the App is installed on; on the OAuth paths it lists your own (on GitHub, the 1,000 most recently updated, loaded one page of 100 at a time; an older repository beyond that is not listed, and the base branch list of a new intent holds the first 1,000 branches); on the CodeCommit path it lists the repositories the platform role can read (the ones an AWS admin has shared), in the connection's region — the same generic repository picker as every other provider.
 5. Confirm the binding (OAuth delegation requires an explicit confirmation). If verification fails, the space is created unbound — rebind it in **Space Settings → Repositories** before starting intents.
 

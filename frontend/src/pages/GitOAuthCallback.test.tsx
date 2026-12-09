@@ -176,27 +176,30 @@ it('without a settings page to resume, continues the Create space flow on the Sp
   );
 });
 
-it('carries the self-managed GitLab instance back to the Create space flow', async () => {
-  vi.stubGlobal(
-    'fetch',
-    vi.fn().mockResolvedValue({
-      json: async () => ({ success: true, instance: 'git.example.org' }),
-    }),
-  );
-  render(
-    <MemoryRouter initialEntries={['/gitlab/callback?code=sample&state=s']}>
-      <CurrentLocation />
-      <GitOAuthCallback trackerProviderId="gitlab-issues" />
-    </MemoryRouter>,
-  );
-  await waitFor(
-    () =>
-      expect(screen.getByTestId('current-location')).toHaveTextContent(
-        '/dashboard?reopenCreateSpace=1&gitProvider=gitlab&gitlabInstance=git.example.org',
-      ),
-    { timeout: 3000 },
-  );
-});
+it.each(['github', 'gitlab'])(
+  'carries the %s instance back to the Create space flow',
+  async (provider) => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        json: async () => ({ success: true, instance: 'git.example.org' }),
+      }),
+    );
+    render(
+      <MemoryRouter initialEntries={[`/${provider}/callback?code=sample&state=s`]}>
+        <CurrentLocation />
+        <GitOAuthCallback trackerProviderId={`${provider}-issues`} />
+      </MemoryRouter>,
+    );
+    await waitFor(
+      () =>
+        expect(screen.getByTestId('current-location')).toHaveTextContent(
+          `/dashboard?reopenCreateSpace=1&gitProvider=${provider}&${provider}Instance=git.example.org`,
+        ),
+      { timeout: 3000 },
+    );
+  },
+);
 
 it('labels the error return by its destination', () => {
   vi.stubGlobal('fetch', vi.fn());

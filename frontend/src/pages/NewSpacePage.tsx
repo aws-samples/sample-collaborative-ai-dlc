@@ -22,7 +22,9 @@ export default function NewSpacePage() {
   const { refresh } = useProjectsCache();
   const provider = searchParams.get('gitProvider');
   const initialProvider = isGitProvider(provider) ? provider : '';
-  const initialInstance = searchParams.get('gitlabInstance') || undefined;
+  const initialInstance =
+    searchParams.get(initialProvider === 'github' ? 'githubInstance' : 'gitlabInstance') ||
+    undefined;
   const returnTo = (location.state as { returnTo?: string } | null)?.returnTo;
   const close = () =>
     navigate(returnTo?.startsWith('/') && !returnTo.startsWith('//') ? returnTo : '/dashboard');

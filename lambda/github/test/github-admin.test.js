@@ -157,6 +157,21 @@ describe('GET/PUT /github/admin/config', () => {
     ).toBe(400);
   });
 
+  it('rejects a damaged replacement key before overwriting the existing secret', async () => {
+    stubState({ appId: '123', privateKey: TEST_PEM });
+    const handler = await loadHandler();
+    const response = await handler(
+      makeEvent('PUT', {
+        body: JSON.stringify({ privateKey: TEST_PEM.replace(/-----END RSA PRIVATE KEY-----/, '') }),
+      }),
+    );
+    expect(response.statusCode).toBe(400);
+    expect(JSON.parse(response.body).code).toBe('APP_PRIVATE_KEY_INVALID');
+    expect(secretsMock.commandCalls(PutSecretValueCommand)).toHaveLength(0);
+    expect(ssmMock.commandCalls(PutParameterCommand)).toHaveLength(0);
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+
   it('stores and validates platform App identity without a global installation', async () => {
     let storedAppId = null;
     stubState({ privateKey: TEST_PEM });
@@ -171,7 +186,7 @@ describe('GET/PUT /github/admin/config', () => {
 
     const response = await handler(
       makeEvent('PUT', {
-        body: JSON.stringify({ appId: '123', privateKey: TEST_PEM }),
+        body: JSON.stringify({ appId: '123', privateKey: TEST_PEM.replace(/\n/g, ' ') }),
       }),
     );
 
@@ -182,6 +197,9 @@ describe('GET/PUT /github/admin/config', () => {
       appIdentity: 'aidlc[bot]',
     });
     expect(secretsMock.commandCalls(PutSecretValueCommand)).toHaveLength(1);
+    expect(secretsMock.commandCalls(PutSecretValueCommand)[0].args[0].input.SecretString).toBe(
+      TEST_PEM,
+    );
     expect(ssmMock.commandCalls(PutParameterCommand)).toHaveLength(1);
     expect(JSON.parse(ssmMock.commandCalls(PutParameterCommand)[0].args[0].input.Value)).toEqual({
       appId: '123',

@@ -232,7 +232,7 @@ export const createGitHandler = (provider, routes, instance) => {
       });
     }
     const Item = await getConnection(userId);
-    const missingScopes = missingConnectionScopes(Item?.scope, provider.oauth);
+    const missingScopes = missingConnectionScopes(Item?.scope, provider.oauth, instance);
     if (Item && missingScopes.length > 0) {
       await invalidateBindingsByCredentialRef(
         ddb,

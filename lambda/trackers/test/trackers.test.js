@@ -397,26 +397,32 @@ describe('GET /trackers (unified listing)', () => {
     ]);
   });
 
-  it('keeps healthy GitLab connections when one instance read fails', async () => {
-    const host = 'private.example.org';
-    const previousRegistry = process.env.GITLAB_INSTANCE_SECRETS;
-    const previousTable = process.env.GIT_PROVIDER_CONNECTIONS_TABLE;
-    vi.stubEnv('GITLAB_INSTANCE_SECRETS', JSON.stringify({ [host]: 'private-app' }));
-    vi.stubEnv('GIT_PROVIDER_CONNECTIONS_TABLE', 'git-by-instance');
-    try {
-      ddbMock.on(GetCommand, { TableName: 'git-by-instance' }).callsFake(({ Key }) => {
-        if (Key.providerInstance === 'gitlab#public') throw new Error('Read failed');
-        return Key.providerInstance === `gitlab#${host}` ? { Item: { instance: host } } : {};
-      });
-      const res = await handler(baseEvent());
-      expect(JSON.parse(res.body)).toContainEqual(
-        expect.objectContaining({ provider: 'gitlab-issues', instance: host }),
+  it.each(['github', 'gitlab'])(
+    'keeps healthy %s connections when one instance read fails',
+    async (provider) => {
+      const host = 'private.example.org';
+      const previousRegistry = process.env[`${provider.toUpperCase()}_INSTANCE_SECRETS`];
+      const previousTable = process.env.GIT_PROVIDER_CONNECTIONS_TABLE;
+      vi.stubEnv(
+        `${provider.toUpperCase()}_INSTANCE_SECRETS`,
+        JSON.stringify({ [host]: 'private-app' }),
       );
-    } finally {
-      vi.stubEnv('GITLAB_INSTANCE_SECRETS', previousRegistry);
-      vi.stubEnv('GIT_PROVIDER_CONNECTIONS_TABLE', previousTable);
-    }
-  });
+      vi.stubEnv('GIT_PROVIDER_CONNECTIONS_TABLE', 'git-by-instance');
+      try {
+        ddbMock.on(GetCommand, { TableName: 'git-by-instance' }).callsFake(({ Key }) => {
+          if (Key.providerInstance === `${provider}#public`) throw new Error('Read failed');
+          return Key.providerInstance === `${provider}#${host}` ? { Item: { instance: host } } : {};
+        });
+        const res = await handler(baseEvent());
+        expect(JSON.parse(res.body)).toContainEqual(
+          expect.objectContaining({ provider: `${provider}-issues`, instance: host }),
+        );
+      } finally {
+        vi.stubEnv(`${provider.toUpperCase()}_INSTANCE_SECRETS`, previousRegistry);
+        vi.stubEnv('GIT_PROVIDER_CONNECTIONS_TABLE', previousTable);
+      }
+    },
+  );
 
   it('returns empty list when nothing is connected', async () => {
     ddbMock.on(GetCommand, { TableName: GIT_TABLE }).resolves({});
@@ -446,24 +452,27 @@ describe('GET /trackers (unified listing)', () => {
 });
 
 describe('DELETE /trackers/{provider}/{instance}', () => {
-  describe('GitLab issues', () => {
+  describe.each(['github', 'gitlab'])('%s issues', (provider) => {
     const host = 'git.example.org';
     const table = 'git-by-instance';
     const disconnect = (instance) =>
       handler({
         httpMethod: 'DELETE',
-        path: `/trackers/gitlab-issues/${instance}`,
-        pathParameters: { provider: 'gitlab-issues', instance },
+        path: `/trackers/${provider}-issues/${instance}`,
+        pathParameters: { provider: `${provider}-issues`, instance },
         ...claims(),
       });
 
     beforeEach(({ onTestFinished }) => {
-      const previousRegistry = process.env.GITLAB_INSTANCE_SECRETS;
+      const previousRegistry = process.env[`${provider.toUpperCase()}_INSTANCE_SECRETS`];
       const previousTable = process.env.GIT_PROVIDER_CONNECTIONS_TABLE;
-      vi.stubEnv('GITLAB_INSTANCE_SECRETS', JSON.stringify({ [host]: 'private-app' }));
+      vi.stubEnv(
+        `${provider.toUpperCase()}_INSTANCE_SECRETS`,
+        JSON.stringify({ [host]: 'private-app' }),
+      );
       vi.stubEnv('GIT_PROVIDER_CONNECTIONS_TABLE', table);
       onTestFinished(() => {
-        vi.stubEnv('GITLAB_INSTANCE_SECRETS', previousRegistry);
+        vi.stubEnv(`${provider.toUpperCase()}_INSTANCE_SECRETS`, previousRegistry);
         vi.stubEnv('GIT_PROVIDER_CONNECTIONS_TABLE', previousTable);
       });
     });
@@ -472,13 +481,13 @@ describe('DELETE /trackers/{provider}/{instance}', () => {
       'disconnects only the %s connection and its bindings',
       async (instance) => {
         for (const target of ['public', host]) {
-          const providerInstance = `gitlab#${target}`;
+          const providerInstance = `${provider}#${target}`;
           const key = { userId: 'user-1', providerInstance };
           ddbMock.on(GetCommand, { TableName: table, Key: key }).resolves({
-            Item: { ...key, provider: 'gitlab', parameterName: `${PARAM_NAME}/${target}` },
+            Item: { ...key, provider, parameterName: `${PARAM_NAME}/${target}` },
           });
           const credentialRef =
-            target === 'public' ? 'oauth#gitlab#user-1' : `oauth#gitlab#user-1#${target}`;
+            target === 'public' ? `oauth#${provider}#user-1` : `oauth#${provider}#user-1#${target}`;
           ddbMock
             .on(QueryCommand, { ExpressionAttributeValues: { ':credentialRef': credentialRef } })
             .resolves({
@@ -490,11 +499,19 @@ describe('DELETE /trackers/{provider}/{instance}', () => {
         expect(ssmMock).toHaveReceivedCommandWith(DeleteParameterCommand, {
           Name: `${PARAM_NAME}/${instance}`,
         });
-        expect(ddbMock).toHaveReceivedCommandTimes(DeleteCommand, 1);
+        // The fixture also has an unmigrated public GitHub connection.
+        const deletesLegacy = provider === 'github' && instance === 'public';
+        expect(ddbMock).toHaveReceivedCommandTimes(DeleteCommand, deletesLegacy ? 2 : 1);
         expect(ddbMock).toHaveReceivedCommandWith(DeleteCommand, {
           TableName: table,
-          Key: { userId: 'user-1', providerInstance: `gitlab#${instance}` },
+          Key: { userId: 'user-1', providerInstance: `${provider}#${instance}` },
         });
+        if (deletesLegacy) {
+          expect(ddbMock).toHaveReceivedCommandWith(DeleteCommand, {
+            TableName: GIT_TABLE,
+            Key: { userId: 'user-1' },
+          });
+        }
         expect(ddbMock).toHaveReceivedCommandTimes(UpdateCommand, 1);
         expect(ddbMock.commandCalls(UpdateCommand)[0].args[0].input).toMatchObject({
           Key: { projectId: instance, bindingKey: 'widgets' },
@@ -704,6 +721,91 @@ describe('POST /projects/{id}/trackers', () => {
       externalProjectKey: 'octo/repo',
       createdBy: 'user-1',
     });
+  });
+
+  it.each([
+    ['git.example.org', 'github:git.example.org/octo/repo', 201],
+    ['public', 'github:git.example.org/octo/repo', 400],
+    ['git.example.org', 'octo/repo', 400],
+    ['other.example.org', 'github:other.example.org/octo/repo', 400],
+  ])(
+    'validates GHES tracker instance %s against repository %s',
+    async (instance, repository, status) => {
+      const previousRegistry = process.env.GITHUB_INSTANCE_SECRETS;
+      vi.stubEnv('GITHUB_INSTANCE_SECRETS', JSON.stringify({ 'git.example.org': 'private-app' }));
+      try {
+        const projectId = await seedProjectWithRole('owner');
+        const res = await handler({
+          httpMethod: 'POST',
+          path: `/projects/${projectId}/trackers`,
+          pathParameters: { projectId },
+          body: JSON.stringify({
+            provider: 'github-issues',
+            instance,
+            externalProjectKey: repository,
+          }),
+          ...claims(),
+        });
+        expect(res.statusCode).toBe(status);
+        if (status === 201) {
+          expect(JSON.parse(res.body)).toMatchObject({ instance, externalProjectKey: repository });
+          expect(
+            JSON.parse(
+              Buffer.from(
+                lambdaMock.commandCalls(InvokeCommand)[0].args[0].input.Payload,
+              ).toString(),
+            ),
+          ).toMatchObject({ provider: 'github', repo: repository, operation: 'default-branch' });
+        } else {
+          expect(lambdaMock.commandCalls(InvokeCommand)).toHaveLength(0);
+        }
+      } finally {
+        vi.stubEnv('GITHUB_INSTANCE_SECRETS', previousRegistry);
+      }
+    },
+  );
+
+  it('creates a tracker and lists issues for an App-only GHES host', async () => {
+    const previousOAuth = process.env.GITHUB_INSTANCE_SECRETS;
+    const previousApp = process.env.GITHUB_INSTANCE_APP_SECRETS;
+    vi.stubEnv('GITHUB_INSTANCE_SECRETS', '{}');
+    vi.stubEnv('GITHUB_INSTANCE_APP_SECRETS', JSON.stringify({ 'git.example.org': 'private-app' }));
+    try {
+      const projectId = await seedProjectWithRole('owner');
+      const repository = 'github:git.example.org/octo/repo';
+      const created = await handler({
+        httpMethod: 'POST',
+        path: `/projects/${projectId}/trackers`,
+        pathParameters: { projectId },
+        body: JSON.stringify({
+          provider: 'github-issues',
+          instance: 'git.example.org',
+          externalProjectKey: repository,
+        }),
+        ...claims(),
+      });
+      expect(created.statusCode).toBe(201);
+      const bindingId = JSON.parse(created.body).id;
+      lambdaMock
+        .on(InvokeCommand)
+        .resolves(sourceControlResponse({ items: [trackerIssueFixture()], hasNext: false }));
+      const listed = await handler({
+        httpMethod: 'GET',
+        path: `/projects/${projectId}/trackers/${bindingId}/issues`,
+        pathParameters: { projectId, bindingId },
+        ...claims(),
+      });
+      expect(listed.statusCode).toBe(200);
+      expect(JSON.parse(listed.body).items).toHaveLength(1);
+      expect(sourceControlRequest(1)).toMatchObject({
+        provider: 'github',
+        repo: repository,
+        operation: 'list-issues',
+      });
+    } finally {
+      vi.stubEnv('GITHUB_INSTANCE_SECRETS', previousOAuth);
+      vi.stubEnv('GITHUB_INSTANCE_APP_SECRETS', previousApp);
+    }
   });
 
   it('rejects non-owner/admin members with 403', async () => {
@@ -1601,6 +1703,34 @@ describe('Jira Cloud — GET /trackers/external-projects/jira-cloud/cloud', () =
 });
 
 describe('GET /trackers/providers — operator OAuth-config status', () => {
+  it('offers registered GHES hosts even when GitHub.com OAuth is not configured', async () => {
+    const previousRegistry = process.env.GITHUB_INSTANCE_SECRETS;
+    vi.stubEnv('GITHUB_INSTANCE_SECRETS', JSON.stringify({ 'git.example.org': 'private-app' }));
+    secretsMock.on(GetSecretValueCommand, { SecretId: GITHUB_OAUTH_SECRET_NAME }).resolves({
+      SecretString: '{}',
+    });
+    try {
+      const res = await handler({
+        ...baseEvent(),
+        path: '/trackers/providers',
+      });
+      expect(JSON.parse(res.body)).toContainEqual(
+        expect.objectContaining({
+          id: 'github-issues',
+          configured: false,
+          instances: ['public', 'git.example.org'],
+        }),
+      );
+      expect(
+        secretsMock
+          .commandCalls(GetSecretValueCommand)
+          .some((call) => call.args[0].input.SecretId === 'private-app'),
+      ).toBe(false);
+    } finally {
+      vi.stubEnv('GITHUB_INSTANCE_SECRETS', previousRegistry);
+    }
+  });
+
   it('reports configured: true for all providers when their secrets are populated', async () => {
     secretsMock.on(GetSecretValueCommand, { SecretId: 'azure-oauth-test' }).resolves({
       SecretString: JSON.stringify({

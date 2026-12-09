@@ -1,4 +1,5 @@
 import { azureCheckoutPath } from './git-providers/azure-devops-repo.js';
+import { parseGithubRepo } from './github-instance.js';
 import { parseGitlabRepo } from './gitlab-instance.js';
 
 // Shared shell-injection guards for repo identifiers and git refs.
@@ -38,6 +39,14 @@ const repoCheckoutPath = (value) => {
   if (value.startsWith('azure-devops:')) {
     try {
       return azureCheckoutPath(value);
+    } catch {
+      return null;
+    }
+  }
+  if (value.startsWith('github:')) {
+    try {
+      const { instance, path } = parseGithubRepo(value);
+      return `github/${instance.replace(':', '_')}/${path}`;
     } catch {
       return null;
     }

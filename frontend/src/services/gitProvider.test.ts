@@ -78,6 +78,14 @@ describe('repoWebUrl', () => {
       'https://git.example.com/team/sub/repo/-/tree/feature/new%20item',
     );
   });
+  it('keeps enterprise GitHub repository and branch links on their registered host and port', () => {
+    const repo = 'github:git.example.com:8443/owner/repo';
+    expect(repoDisplayName('github', repo)).toBe('git.example.com:8443/owner/repo');
+    expect(repoWebUrl('github', repo)).toBe('https://git.example.com:8443/owner/repo');
+    expect(gitBranchWebUrl('github', repo, 'feature/new item')).toBe(
+      'https://git.example.com:8443/owner/repo/tree/feature/new%20item',
+    );
+  });
   it('points a CodeCommit ARN at the regional console', () => {
     expect(repoWebUrl('codecommit', ARN)).toBe(
       'https://eu-west-1.console.aws.amazon.com/codesuite/codecommit/repositories/widgets/browse?region=eu-west-1',

@@ -8,6 +8,11 @@ import { gitRepositoryListQuery, gitRepositorySearchQuery } from './gitRepositor
 describe('repository query request wiring', () => {
   it.each<{ provider: GitProvider; instance?: string; path: string }>([
     { provider: 'github', path: '/github/repos?page=1' },
+    {
+      provider: 'github',
+      instance: 'git.example.org:8443',
+      path: '/github/repos?instance=git.example.org%3A8443&page=1',
+    },
     { provider: 'gitlab', path: '/gitlab/repos' },
     {
       provider: 'gitlab',
@@ -33,6 +38,22 @@ describe('repository query request wiring', () => {
     get.mockRestore();
   });
 
+  it('keeps App and OAuth discovery caches independent on public and private GitHub', async () => {
+    const get = vi.spyOn(api, 'get').mockResolvedValue([]);
+    for (const instance of [undefined, 'git.example.org:8443']) {
+      for (const source of ['oauth', 'github-app'] as const) {
+        await queryClient.fetchInfiniteQuery(gitRepositoryListQuery('github', instance, source));
+      }
+    }
+    expect(get.mock.calls.map(([path]) => path)).toEqual([
+      '/github/repos?page=1',
+      '/github/app/repos',
+      '/github/repos?instance=git.example.org%3A8443&page=1',
+      '/github/app/repos?instance=git.example.org%3A8443',
+    ]);
+    get.mockRestore();
+  });
+
   it('scopes search to the selected GitLab host and forwards cancellation', async () => {
     const get = vi.spyOn(api, 'get').mockResolvedValue([]);
     await queryClient.fetchQuery(
@@ -49,6 +70,7 @@ describe('repository query request wiring', () => {
 describe('connection changes', () => {
   it.each<{ provider: GitProvider; instance?: string }>([
     { provider: 'github' },
+    { provider: 'github', instance: 'git.example.org' },
     { provider: 'gitlab' },
     { provider: 'gitlab', instance: 'git.example.org' },
     { provider: 'bitbucket' },
@@ -60,13 +82,19 @@ describe('connection changes', () => {
       const list = qk.gitRepositoryList(provider, instance);
       const search = qk.gitRepositorySearch(provider, instance, 'example');
       const app = qk.gitRepositoryList('github', undefined, 'github-app');
+      const otherHost = qk.gitRepositoryList('github', 'another.example.org');
       queryClient.setQueryData(list, { pages: [{ repos: [], nextPage: null }], pageParams: [1] });
       queryClient.setQueryData(search, []);
       queryClient.setQueryData(app, { pages: [{ repos: [], nextPage: null }], pageParams: [1] });
+      queryClient.setQueryData(otherHost, {
+        pages: [{ repos: [], nextPage: null }],
+        pageParams: [1],
+      });
       await getGitProviderService(provider, instance).disconnect();
       expect(queryClient.getQueryData(list)).toBeUndefined();
       expect(queryClient.getQueryData(search)).toBeUndefined();
       expect(queryClient.getQueryData(app)).toBeDefined();
+      expect(queryClient.getQueryData(otherHost)).toBeDefined();
       disconnect.mockRestore();
     },
   );
