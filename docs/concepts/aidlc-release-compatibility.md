@@ -412,9 +412,10 @@ in a document that has no template, and the platform follows it. The runner
 reads this from the release's own sensor, whose output schema declares
 `message` from 2.11.2 on: an intent pinned to 2.11.3 or later is not held to a
 heading count, and one pinned to 2.11.1 or earlier keeps the two-heading floor
-the platform applied before. The platform has no heading templates, so without
-the floor only the unit-of-work dependency block and the structured blocks are
-checked.
+the platform applied before, including on JSON records, which the upstream
+sensor skips. 2.11.2 itself is not an allowlisted release. The platform has no
+heading templates, so without the floor only the unit-of-work dependency block
+and the structured blocks are checked.
 
 Two sensor behaviours change upstream in 2.11.3 and are not reproduced:
 
@@ -721,9 +722,12 @@ as every release does: an input whose producer was skipped, in the plan or at
 runtime, is not demanded. An input whose lookup fails is not checked, and a
 pass that leaves it out reads inconclusive. When the release's sensor takes the
 stage deliverables (2.6.18 and later), the deliverables this stage instance and
-unit wrote are judged together, so a citation in any of them counts, and the
-questions and timestamp markers are left out. Without a release, and on 2.3.3,
-each produced artifact is judged alone. The platform does not yet reproduce
+unit wrote are judged together (a row that records no stage instance or unit
+still counts), so a citation in any of them counts, and the questions and
+timestamp markers are left out. Without a release, and on 2.3.3, each produced
+artifact of the type is judged alone, whichever stage wrote it. A citation is
+matched at word boundaries, so `nfr-requirements` also counts for
+`requirements`, where upstream requires the whole token. The platform does not yet reproduce
 the 2.11.1 rule that skips an optional input the stage does not mark as cited,
 so on a brownfield intent an optional input that exists is still demanded.
 
