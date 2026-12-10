@@ -2,12 +2,24 @@
 // adapter. The model is scripted: a stand-in for Claude Code leaves, at the end
 // of each run, the records AI-DLC 2.11.5 had left at that point of a real run
 // (fixtures/aidlc-records), and says what the script gives it.
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { materializeAttachments } from '../attachments.js';
 import { nativeTurn } from '../commands/native-turn.js';
+import { REPLY_FILES } from './helpers/native-file-wording.js';
 import { scriptedClaude } from './helpers/scripted-claude.js';
 
 const records = fileURLToPath(new URL('./fixtures/aidlc-records', import.meta.url));
@@ -40,6 +52,19 @@ const checkoutHolds = async (files) => {
     await writeFile(join(workspace, 'acme', 'app', file), text);
   }
 };
+// A stand-in for the bucket of the attachments: the bytes of each object by
+// its key, and the keys it was asked for. Every turn fetches the files of the
+// intent from it with the runtime's own fetch (attachments.js).
+const HEALTH_CONTRACT = '# Health contract\n\nGET /health answers 200 with {"status":"ok"}.\n';
+let objects;
+let fetched;
+const bucket = {
+  send: async ({ input }) => {
+    fetched.push(input.Key);
+    if (!(input.Key in objects)) throw new Error(`the bucket holds no object ${input.Key}`);
+    return { Body: { transformToByteArray: async () => Buffer.from(objects[input.Key]) } };
+  },
+};
 const store = {
   getExecution: vi.fn(async () => row),
   appendOutput: vi.fn(async (output) => ({ ...output, seq: 1, timestamp: 'now' })),
@@ -58,6 +83,8 @@ const turn = (requested) =>
       storageAvailable: async () => true,
       // The cover of the scope needs bubblewrap; the image fixture proves it.
       enterScope: (_ids, operation) => operation(),
+      materializeAttachments: (args) =>
+        materializeAttachments({ ...args, bucket: 'artifacts', client: bucket, env: {} }),
       env: { AWS_BEARER_TOKEN_BEDROCK: fakeToken, AWS_REGION: 'us-east-1' },
       availableClis: ['claude'],
       temporary: root,
@@ -81,15 +108,25 @@ beforeEach(async () => {
     repos: ['acme/app'],
     primaryRepo: 'acme/app',
     attachments: [
-      { attachmentId: 'a1', filename: 'health-contract.md', mimeType: 'text/markdown', s3Key: 'k' },
+      {
+        attachmentId: 'a1',
+        filename: 'health-contract.md',
+        mimeType: 'text/markdown',
+        s3Key: 'k',
+        s3VersionId: 'v',
+      },
     ],
     nativeWorkspace: { repos: [{ repo: 'acme/app', startCommit: null }] },
     nativeInstall: { id: 'aidlc', version: '2.11.5', sources: [] },
   };
+  objects = { k: HEALTH_CONTRACT };
+  fetched = [];
   vi.clearAllMocks();
 });
 afterEach(async () => {
   await claude?.remove();
+  // The files of the intent are placed read-only, the directory included.
+  await chmod(join(workspace, '.aidlc', 'references'), 0o755).catch(() => {});
   await rm(root, { recursive: true, force: true });
 });
 
@@ -161,6 +198,135 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
       expect(run.args[run.args.indexOf('--append-system-prompt') + 1]).toContain(
         '- ../../.aidlc/references/a1-health-contract.md',
       );
+    }
+  });
+
+  // A member answers a question with a file. The answer route puts it on the
+  // row under the gate that was answered, and the loop names that gate with
+  // the turn of the answer (v2-orchestrator/native.js).
+  it('brings the file of an answer into the workspace before the run of that answer, and says below the reply where it is', async () => {
+    const GATE = '12345678-1234-1234-1234-123456789abc';
+    const LOAD_TEST = 'endpoint;p95 ms\n/health;12\n';
+    const directory = '../../.aidlc/references';
+    const file = `${directory}/b1-load_test__final_.csv`;
+    claude = await scriptedClaude([
+      {
+        say: "I'd run the express plan. Go ahead?",
+        write: await recordsOf('plan-question'),
+        run: ['ls', directory],
+      },
+      // The run of the answer reads the file, as a model does with a tool.
+      {
+        say: 'Intent capture is ready. Approve?',
+        write: await recordsOf('gate'),
+        run: ['cat', file],
+      },
+      {
+        say: 'Reverse engineering is under way.',
+        write: await recordsOf('in-progress'),
+        run: ['ls', directory],
+      },
+    ]);
+
+    // 1. The first turn: the row holds the attachment of the intent alone.
+    expect(await turn({ kind: 'start' })).toMatchObject({ ok: true, result: 'waiting' });
+    expect(fetched).toEqual(['k']);
+
+    // 2. The member answers with a file. The answer route accepted it: it is
+    //    on the row under its gate. A second file was uploaded for the same
+    //    question and not sent, and a third upload was never finished.
+    const answered = {
+      attachmentId: 'b1',
+      filename: 'load test (final).csv',
+      mimeType: 'text/csv',
+      s3Key: 'intent-attachments/committed/i1/b1.csv',
+      s3VersionId: 'v-b1',
+      humanTaskId: GATE,
+      questionIndex: null,
+    };
+    const notSent = {
+      ...answered,
+      attachmentId: 'c1',
+      filename: 'draft.csv',
+      s3Key: 'intent-attachments/committed/i1/c1.csv',
+      humanTaskId: 'gate-of-a-later-question',
+    };
+    objects = { ...objects, [answered.s3Key]: LOAD_TEST, [notSent.s3Key]: 'not sent\n' };
+    row = {
+      ...row,
+      answerAttachments: [answered],
+      pendingGateAttachments: [notSent],
+      pendingAttachmentUploads: [
+        { ...notSent, attachmentId: 'd1', s3Key: 'intent-attachments/staging/i1/d1.csv' },
+      ],
+    };
+    // The reply as the loop words an answer with a file (shared/native-gate.js).
+    const reply = '1\nAttached file: load test (final).csv';
+    expect(await turn({ kind: 'answer', reply, gate: GATE })).toEqual({
+      ok: true,
+      methodology: 'aidlc',
+      result: 'waiting',
+      message: 'Intent capture is ready. Approve?',
+      wait: { kind: 'approval', subject: 'intent-capture' },
+      begun: true,
+    });
+    // The file is in the workspace, with its bytes, read-only, beside the
+    // attachment of the intent; what was not sent is not.
+    const references = join(workspace, '.aidlc', 'references');
+    expect(await readFile(join(references, 'b1-load_test__final_.csv'), 'utf8')).toBe(LOAD_TEST);
+    expect((await stat(join(references, 'b1-load_test__final_.csv'))).mode & 0o222).toBe(0);
+    expect((await readdir(references)).toSorted()).toEqual([
+      'a1-health-contract.md',
+      'b1-load_test__final_.csv',
+      'manifest.json',
+    ]);
+    expect(fetched).not.toContain(notSent.s3Key);
+    expect(fetched).not.toContain('intent-attachments/staging/i1/d1.csv');
+    const afterAnswer = [...fetched];
+    expect(afterAnswer).toContain(answered.s3Key);
+
+    // 3. The approval brings no file and names no gate: nothing is fetched,
+    //    and the file of the answer before it stays where it is.
+    expect(await turn({ kind: 'answer', reply: 'Approve' })).toEqual({
+      ok: true,
+      methodology: 'aidlc',
+      result: 'continue',
+      message: 'Reverse engineering is under way.',
+      begun: true,
+    });
+    expect(fetched).toEqual(afterAnswer);
+
+    const runs = await claude.runs();
+    // The run of the answer is given the words of the member, and below them
+    // where the file is that came with them. The other runs get no such lines.
+    expect(runs.map((run) => run.prompt)).toEqual([
+      '/aidlc Add a health endpoint\n\nAdd GET /health to the HTTP service in src/server.js, with a test.',
+      [reply, '', REPLY_FILES, `- ${file} (load test (final).csv)`].join('\n'),
+      'Approve',
+    ]);
+    expect(runs[1].prompt.endsWith(`\n- ${file} (load test (final).csv)`)).toBe(true);
+    // The file was there while the CLI of its answer ran, which read it from
+    // the directory it works in; before that answer it was not, and after it
+    // it still is.
+    expect(await claude.ran()).toEqual([
+      { status: 0, stdout: 'a1-health-contract.md\nmanifest.json\n', stderr: '' },
+      { status: 0, stdout: LOAD_TEST, stderr: '' },
+      {
+        status: 0,
+        stdout: 'a1-health-contract.md\nb1-load_test__final_.csv\nmanifest.json\n',
+        stderr: '',
+      },
+    ]);
+    // Every run from that answer on is told in its system prompt that the
+    // file is there, with the name the member gave it; the first run is not.
+    const told = runs.map((run) => run.args[run.args.indexOf('--append-system-prompt') + 1]);
+    expect(told[0]).not.toContain('b1-load_test__final_.csv');
+    for (const instructions of told.slice(1)) {
+      expect(instructions).toContain(`- ${file} (load test (final).csv)`);
+    }
+    for (const instructions of told) {
+      expect(instructions).toContain(`- ${directory}/a1-health-contract.md`);
+      expect(instructions).not.toContain('draft.csv');
     }
   });
 
