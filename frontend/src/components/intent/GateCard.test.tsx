@@ -1,5 +1,5 @@
-import { beforeEach, expect, it, vi } from 'vitest';
-import { render, screen } from '@/test/query';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { render, screen, within } from '@/test/query';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import type { GateAnswer, IntentGate } from '@/services/intents';
@@ -7,9 +7,15 @@ import { GateCard } from './GateCard';
 
 const state = vi.hoisted(() => ({
   supported: true as boolean | undefined,
+  // What the intent runs with: absent for a platform intent.
+  engine: undefined as 'native' | undefined,
+  // The choices of the one question that are picked in the shared answer.
+  picked: [0] as number[],
   access: { edit: true, decide: true },
   upload: {
-    files: [{ attachmentId: 'a1', filename: 'design.pdf', size: 42, uploadedByName: 'Ada' }],
+    files: [
+      { attachmentId: 'a1', filename: 'design.pdf', size: 42, uploadedByName: 'Ada' },
+    ] as Record<string, unknown>[],
     attachmentIds: ['a1'],
     busy: false,
     progress: null,
@@ -25,7 +31,10 @@ vi.mock('@/contexts/SpacePermissionsContext', () => ({
 }));
 vi.mock('@/contexts/IntentContext', () => ({
   useIntent: () => ({
-    detail: { intent: { gateAttachmentsSupported: state.supported }, artifacts: [] },
+    detail: {
+      intent: { engine: state.engine, gateAttachmentsSupported: state.supported },
+      artifacts: [],
+    },
     attachmentVersion: 0,
     gateAccess: () => ({ stage: { reason: 'unmapped' }, access: state.access }),
     stageNameOf: () => 'Design',
@@ -61,25 +70,31 @@ vi.mock('@/hooks/useCollaborativeStructuredAnswer', async () => {
         agentNote,
         getAgentNoteText: () => doc.getText('agentNote'),
         addContributor: () => {},
-        selections: new Map([[0, [0]]]),
+        selections: new Map(state.picked.length ? [[0, state.picked]] : []),
         freeTexts: new Map(),
         getFreeText: () => null,
         synced: true,
         connection: 'synced',
         remoteUsers: new Map(),
         documentReadOnly: false,
-        toStructuredAnswer: () => ({ answers: [{ selectedOptions: [0], freeText: '' }] }),
+        toStructuredAnswer: () => ({ answers: [{ selectedOptions: state.picked, freeText: '' }] }),
       };
     },
   };
 });
 vi.mock('@/components/discussion', () => ({ DiscussButton: () => null }));
 
+const SHARED_FILE = state.upload.files[0];
+
 beforeEach(() => {
   vi.clearAllMocks();
   state.supported = true;
+  state.engine = undefined;
+  state.picked = [0];
   Object.assign(state.access, { edit: true, decide: true });
   state.upload.busy = false;
+  state.upload.files = [SHARED_FILE];
+  state.upload.attachmentIds = ['a1'];
 });
 
 const renderGate = (kind: IntentGate['kind'], overrides: Partial<IntentGate> = {}) => {
@@ -236,4 +251,156 @@ it('keeps stage permissions: a contributor can edit answers but cannot submit or
   expect(
     screen.getByRole('textbox', { name: 'Add a note to the agent (optional)' }),
   ).toBeDisabled();
+});
+
+// A native intent has no stage whose conversation a note would reach. Its card
+// offers the files of an answer where the note of a platform card would be.
+describe('the card of a native intent', () => {
+  const NOTE = 'Add a note to the agent (optional)';
+  const QUESTION_FILE = {
+    attachmentId: 'q1',
+    filename: 'team-conventions.md',
+    mimeType: 'text/markdown',
+    size: 2048,
+    questionIndex: 0,
+    uploadedByName: 'Ada',
+  };
+  const paperclip = () => screen.queryByRole('button', { name: /^Add attachment for question/ });
+
+  beforeEach(() => {
+    state.engine = 'native';
+  });
+
+  it('offers the files of the whole answer in an open block below the question, without a note to the agent', () => {
+    renderGate('question');
+
+    expect(screen.queryByRole('button', { name: NOTE })).not.toBeInTheDocument();
+    expect(screen.queryByRole('textbox', { name: NOTE })).not.toBeInTheDocument();
+    expect(screen.queryByText(NOTE)).not.toBeInTheDocument();
+    // Open as the card is: nothing has to be unfolded first.
+    const heading = screen.getByText('Attachments (optional)');
+    const attach = screen.getByRole('button', { name: 'Attach files' });
+    expect(heading).toBeVisible();
+    expect(attach).toBeEnabled();
+    expect(screen.getByRole('listitem', { name: 'Attachment design.pdf' })).toHaveTextContent(
+      'Uploaded by Ada',
+    );
+    // Inside the card of the question: below the question, above Submit.
+    const title = screen.getByText('Which design?');
+    const submit = screen.getByRole('button', { name: 'Submit answer' });
+    const card = submit.closest('[data-slot="question-editor"]')!;
+    expect(card).toContainElement(title);
+    expect(card).toContainElement(heading);
+    expect(card).toContainElement(attach);
+    expect(title.compareDocumentPosition(attach) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(attach.compareDocumentPosition(submit) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(useUploads).toHaveBeenCalledWith('p1', 'i1', 'h1', true, 0);
+  });
+
+  it.each([
+    ['the comment on the picked choice', [0], 'Comment for: Which design?'],
+    ['the answer in own words, while nothing is picked', [], 'Answer for: Which design?'],
+  ] as const)(
+    'offers the paperclip of the question in the field for %s, and lists the files of the question below it',
+    (_name, picked, fieldName) => {
+      state.picked = [...picked];
+      state.upload.files = [SHARED_FILE, QUESTION_FILE];
+      state.upload.attachmentIds = ['a1', 'q1'];
+      renderGate('question');
+
+      const field = screen.getByRole('textbox', { name: fieldName });
+      const control = screen.getByRole('button', { name: 'Add attachment for question 1' });
+      expect(control).toBeEnabled();
+      // The paperclip sits in the corner of that field.
+      expect(control.parentElement?.parentElement).toContainElement(field);
+      expect(screen.getAllByRole('textbox')).toHaveLength(1);
+
+      // Each file where it belongs: the one of the question below the question,
+      // the one of the whole answer in the block.
+      const ofQuestion = within(screen.getByLabelText('Attachments for question 1'));
+      expect(ofQuestion.getByRole('listitem', { name: 'Attachment team-conventions.md' })).toBe(
+        screen.getByRole('listitem', { name: 'Attachment team-conventions.md' }),
+      );
+      expect(ofQuestion.queryByText('design.pdf')).not.toBeInTheDocument();
+      expect(screen.getAllByRole('listitem', { name: /^Attachment / })).toHaveLength(2);
+      const question = screen
+        .getByText('Which design?')
+        .closest('[data-slot="structured-question"]')!;
+      expect(question).toContainElement(control);
+      expect(question).not.toContainElement(screen.getByRole('button', { name: 'Attach files' }));
+      expect(question).not.toContainElement(
+        screen.getByRole('listitem', { name: 'Attachment design.pdf' }),
+      );
+    },
+  );
+
+  it('sends the files with the answer, and no note', async () => {
+    state.upload.files = [SHARED_FILE, QUESTION_FILE];
+    state.upload.attachmentIds = ['a1', 'q1'];
+    const onAnswer = renderGate('question');
+
+    await userEvent.click(screen.getByRole('button', { name: 'Submit answer' }));
+
+    expect(onAnswer).toHaveBeenCalledOnce();
+    expect(onAnswer.mock.calls[0][0]).toMatchObject({ humanTaskId: 'h1' });
+    // The whole of what is sent: no `steering` beside the answer and its files.
+    expect(onAnswer.mock.calls[0][1]).toEqual({
+      answer: { answers: [{ selectedOptions: [0], freeText: '' }] },
+      attachmentIds: ['a1', 'q1'],
+    });
+  });
+
+  it('holds the answer back while a file is uploaded', async () => {
+    state.upload.busy = true;
+    const onAnswer = renderGate('question');
+
+    const submit = screen.getByRole('button', { name: 'Submit answer' });
+    expect(submit).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Attach files' })).toBeDisabled();
+    expect(paperclip()).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Remove design.pdf' })).toBeDisabled();
+    await userEvent.click(submit);
+    expect(onAnswer).not.toHaveBeenCalled();
+  });
+
+  // A run whose image was built before files were taken records no support.
+  it.each([
+    ['records none', false, [0]],
+    ['records none', false, []],
+    ['says nothing about it', undefined, [0]],
+    ['says nothing about it', undefined, []],
+  ] as const)(
+    'offers no file for a run that %s (support %s, picked %j), and sends the answer without one',
+    async (_name, supported, picked) => {
+      state.supported = supported;
+      state.picked = [...picked];
+      // What a list of files would hold is not read, and holds nothing back.
+      state.upload.busy = true;
+      const onAnswer = renderGate('question');
+
+      // The field a paperclip would sit in is there, and holds none.
+      expect(screen.getAllByRole('textbox')).toHaveLength(1);
+      expect(paperclip()).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Attach files' })).not.toBeInTheDocument();
+      expect(screen.queryByText('Attachments (optional)')).not.toBeInTheDocument();
+      expect(screen.queryByLabelText(/^Attachments for question/)).not.toBeInTheDocument();
+      expect(screen.queryByText('design.pdf')).not.toBeInTheDocument();
+      expect(screen.queryByText(NOTE)).not.toBeInTheDocument();
+      // The files of the gate are not asked for.
+      expect(useUploads).toHaveBeenCalledWith('p1', 'i1', 'h1', false, 0);
+      expect(useUploads).not.toHaveBeenCalledWith('p1', 'i1', 'h1', true, 0);
+
+      const submit = screen.getByRole('button', { name: 'Submit answer' });
+      if (picked.length === 0) {
+        // Nothing picked, nothing written, and no file counts as an answer.
+        expect(submit).toBeDisabled();
+        return;
+      }
+      await userEvent.click(submit);
+      expect(onAnswer).toHaveBeenCalledOnce();
+      expect(onAnswer.mock.calls[0][1]).toEqual({
+        answer: { answers: [{ selectedOptions: [0], freeText: '' }] },
+      });
+    },
+  );
 });
