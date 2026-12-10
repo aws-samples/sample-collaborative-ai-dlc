@@ -727,8 +727,8 @@ export const createSensorRunner = ({
       consumes.map((artifactType) => graph.lookupArtifacts({ artifactType }).catch(() => null)),
     );
     return {
-      written: consumes.filter((_, i) => lookups[i]?.length > 0),
-      unverified: consumes.filter((_, i) => lookups[i] === null),
+      written: consumes.filter((_, i) => Array.isArray(lookups[i]) && lookups[i].length > 0),
+      unverified: consumes.filter((_, i) => !Array.isArray(lookups[i])),
     };
   };
   // Upstream-coverage over the stage's whole output, for a catalog whose sensor
@@ -853,7 +853,10 @@ export const createSensorRunner = ({
       }
     }
     if (gatePlane(sensor, plane) && deliverables === 0 && details.length === 0) {
-      return notApplicable('no matching deliverable at the gate', { fireOn: FIRE_ON_GATE });
+      return withUnverifiedConsumes(
+        notApplicable('no matching deliverable at the gate', { fireOn: FIRE_ON_GATE }),
+        unverified,
+      );
     }
     return withUnverifiedConsumes({ result: worst, detail: { artifacts: details } }, unverified);
   };

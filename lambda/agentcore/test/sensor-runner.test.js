@@ -1700,6 +1700,36 @@ describe('runStageSensors — upstream-coverage across the stage deliverables', 
     });
   });
 
+  it('reads INCONCLUSIVE when a consume lookup failed and the rest is cited', async () => {
+    const written = fakeGraph({
+      ...WRITTEN_INPUTS,
+      ...SPREAD,
+      'build-instructions': [{ id: 'b2', content: 'From code-generation-plan.' }],
+    });
+    const graph = {
+      lookupArtifacts: async (query) => {
+        if (query.artifactType === 'code-summary') throw new Error('graph unavailable');
+        return written.lookupArtifacts(query);
+      },
+    };
+    const [verdict] = await createSensorRunner({
+      graph,
+      loadBlockScript: async () => '',
+      workspaceDir: null,
+    }).runStageSensors({
+      sensors: [{ ...COVERAGE, coversStageDeliverables: true }],
+      outputArtifacts: OUTPUTS,
+      inputArtifacts: INPUTS,
+      stageId: 'build-and-test',
+      planes: ['gate'],
+    });
+    expect(verdict.result).toBe('INCONCLUSIVE');
+    expect(verdict.detail).toMatchObject({
+      unreferenced: [],
+      unverifiedConsumes: ['code-summary'],
+    });
+  });
+
   it('does not count a citation in a row another stage wrote', async () => {
     const byType = {
       'results-summary': [

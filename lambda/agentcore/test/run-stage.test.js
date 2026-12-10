@@ -2109,6 +2109,57 @@ describe('runStage — deterministic sensors', () => {
     }
   });
 
+  // The stage-wide coverage keeps only this stage instance's rows, so the
+  // runner has to be told which instance it judges.
+  it('judges stage-wide upstream coverage on the rows this stage instance wrote', async () => {
+    const lib = { ...library(), fromRelease: true };
+    lib.stagesById['requirements-analysis'].sensors = ['upstream-coverage'];
+    lib.sensorsById = {
+      'upstream-coverage': {
+        id: 'upstream-coverage',
+        command: '{{INVOKE}} engine sensor-upstream-coverage',
+        runtime: 'bun',
+        severity: 'advisory',
+        inputSchema: { output_path: 'string', consumes: 'string[]', deliverables: 'string[]' },
+      },
+    };
+    const rows = [
+      {
+        id: ['a1'],
+        content: ['Written by another stage.'],
+        artifact_type: ['requirements-analysis'],
+        created_by_stage_instance_id: ['si-another-stage'],
+      },
+    ];
+    const proxy = new Proxy(
+      {},
+      {
+        get(_t, prop) {
+          if (prop === 'then' || typeof prop === 'symbol') return undefined;
+          if (prop === 'toList') return async () => rows;
+          if (prop === 'next') return async () => ({ value: rows[0] });
+          if (prop === 'hasNext') return async () => true;
+          return () => proxy;
+        },
+      },
+    );
+    const deps = baseDeps({
+      spawnFn: okSpawn,
+      loadLibrary: async () => ({ workflow: workflow(), library: lib }),
+      openGraph: async () => proxy,
+    });
+
+    await runStage({ ...baseArgs, methodologyRelease: { releaseId: 'release-a' } }, deps);
+
+    const [, run] = deps.store.calls.find(
+      ([name, row]) => name === 'recordSensorRun' && row.sensorId === 'upstream-coverage',
+    );
+    expect(run.result).toBe('INCONCLUSIVE');
+    expect(run.detail.artifacts).toEqual([
+      { artifact: 'requirements-analysis', reason: 'not found in graph' },
+    ]);
+  });
+
   it('keeps an advisory stage successful when its legacy sensor script is absent', async () => {
     const workspaceDir = await mkdtemp(nodePath.join(tmpdir(), 'run-stage-legacy-sensor-'));
     await writeFile(nodePath.join(workspaceDir, 'a.ts'), 'export const value = 1;');
