@@ -2912,67 +2912,118 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
       },
     );
 
-    it('goes on when the stop of the session reports an error', async () => {
-      const world = await failedIntent({ jobs: [PREPARED, failedTurn('cli_error')] });
-      await world.resume({ jobs: [FOUND, done()] });
-      const asked = [];
+    // The stop of a resume is the stop of a job that failed (stopSessionOf): it
+    // has to be seen to land, and one that is not confirmed is tried again.
+    describe('a stop of the session that does not land', () => {
+      // How often a stop is tried before the loop gives it up.
+      const STOP_ATTEMPTS = 8;
       // What the stop of a session answers when the service refuses it.
-      world.deps.stopSession = async (sessionId) => {
-        asked.push(sessionId);
-        return { stopped: false, notFound: false, error: 'ThrottlingException' };
-      };
-      await expect(start(world).result).resolves.toEqual({
-        ok: true,
-        intentId: world.executionId,
-        turns: 1,
-      });
-      expect(asked).toEqual([world.sessionId]);
-      expect(world.commands()).toEqual(['native-prepare-start', 'native-turn-start']);
-      expect(await world.row()).toMatchObject({ status: 'SUCCEEDED' });
-    });
+      const REFUSED = { stopped: false, notFound: false, error: 'ThrottlingException' };
 
-    it('goes on when the stop of the session throws: the run is not failed for it', async () => {
-      const world = await failedIntent({ jobs: [PREPARED, failedTurn('cli_error')] });
-      await world.resume({ jobs: [FOUND, done()] });
-      const asked = [];
-      world.deps.stopSession = async (sessionId) => {
-        asked.push(sessionId);
-        throw Object.assign(new Error('throttled'), { name: 'ThrottlingException' });
-      };
-      // The clock of the grants is waited for all the same.
-      const waited = retiringGrants(world);
-      const { ctx, result } = start(world);
-      await expect(result).resolves.toEqual({
-        ok: true,
-        intentId: world.executionId,
-        turns: 1,
+      it('tries the stop again until it lands, as one operation, and prepares only then', async () => {
+        const world = await failedIntent({ jobs: [PREPARED, failedTurn('cli_error')] });
+        await world.resume({ jobs: [FOUND, done()] });
+        const asked = [];
+        const sentByThen = [];
+        world.deps.stopSession = async (sessionId) => {
+          asked.push(sessionId);
+          sentByThen.push(world.invokes.length);
+          return asked.length < 3 ? REFUSED : { stopped: true };
+        };
+        const { ctx, result } = start(world);
+        await expect(result).resolves.toEqual({
+          ok: true,
+          intentId: world.executionId,
+          turns: 1,
+        });
+
+        // Two stops that failed and the one that landed, and nothing was sent
+        // to the runtime before the last of them.
+        expect(asked).toEqual([world.sessionId, world.sessionId, world.sessionId]);
+        expect(sentByThen).toEqual([0, 0, 0]);
+        expect(ctx.names.filter((name) => name === 'native-resume-stop')).toHaveLength(1);
+        expect(world.commands()).toEqual(['native-prepare-start', 'native-turn-start']);
+        expect(await world.row()).toMatchObject({ status: 'SUCCEEDED' });
       });
 
-      // Asked once, in its own step, and then prepare and the turn as ever.
-      expect(asked).toEqual([world.sessionId]);
-      expect(waited).toEqual([world.executionId]);
-      expect(ctx.names.slice(0, 7)).toEqual([
-        'load-meta',
-        'native-claim',
-        'native-resumed-event',
-        'native-prepare-event',
-        'native-resume-stop',
-        'native-resume-grants',
-        'native-prepare-cb',
-      ]);
-      expect(world.commands()).toEqual(['native-prepare-start', 'native-turn-start']);
-      expect(world.turns()).toEqual([{ kind: 'start' }]);
-      const row = await world.row();
-      expect(row).toMatchObject({ status: 'SUCCEEDED' });
-      expect(row.failure ?? null).toBeNull();
-      expect(row.failureReason ?? null).toBeNull();
-      expect((await world.newEvents()).map((event) => event.type)).toEqual([
-        'v2.native.resumed',
-        'v2.workspace.initializing',
-        'v2.workspace.initialized',
-        'v2.native.installed',
-        'v2.execution.succeeded',
-      ]);
+      it.each([
+        ['answers that it failed', async () => REFUSED],
+        ['answers nothing', async () => undefined],
+        [
+          'throws',
+          async () => {
+            throw Object.assign(new Error('throttled'), { name: 'ThrottlingException' });
+          },
+        ],
+      ])('goes on when every stop %s: the run is not failed for it', async (_name, stop) => {
+        const world = await failedIntent({ jobs: [PREPARED, failedTurn('cli_error')] });
+        await world.resume({ jobs: [FOUND, done()] });
+        const asked = [];
+        world.deps.stopSession = async (sessionId) => {
+          asked.push(sessionId);
+          return stop();
+        };
+        // The clock of the grants is waited for all the same.
+        const waited = retiringGrants(world);
+        const { ctx, result } = start(world);
+        await expect(result).resolves.toEqual({
+          ok: true,
+          intentId: world.executionId,
+          turns: 1,
+        });
+
+        // Tried as often as the stop of a job, in its own step, and then
+        // prepare and the turn as ever.
+        expect(asked).toEqual(Array.from({ length: STOP_ATTEMPTS }, () => world.sessionId));
+        expect(waited).toEqual([world.executionId]);
+        expect(ctx.names.slice(0, 7)).toEqual([
+          'load-meta',
+          'native-claim',
+          'native-resumed-event',
+          'native-prepare-event',
+          'native-resume-stop',
+          'native-resume-grants',
+          'native-prepare-cb',
+        ]);
+        expect(world.commands()).toEqual(['native-prepare-start', 'native-turn-start']);
+        expect(world.turns()).toEqual([{ kind: 'start' }]);
+        const row = await world.row();
+        expect(row).toMatchObject({ status: 'SUCCEEDED' });
+        expect(row.failure ?? null).toBeNull();
+        expect(row.failureReason ?? null).toBeNull();
+        expect((await world.newEvents()).map((event) => event.type)).toEqual([
+          'v2.native.resumed',
+          'v2.workspace.initializing',
+          'v2.workspace.initialized',
+          'v2.native.installed',
+          'v2.execution.succeeded',
+        ]);
+      });
+
+      it('stops trying once the run is no longer its own, and goes no further', async () => {
+        const world = await failedIntent({ jobs: [PREPARED, failedTurn('cli_error')] });
+        await world.resume({ jobs: [FOUND, done()] });
+        const waited = retiringGrants(world);
+        const asked = [];
+        let cancelled;
+        world.deps.stopSession = async (sessionId) => {
+          asked.push(sessionId);
+          cancelled = await world.cancel();
+          return REFUSED;
+        };
+        const { ctx, result } = start(world);
+        await expect(result).resolves.toEqual(retiredFrom(world));
+
+        // One stop of the loop, which failed, and then the one of the cancel.
+        // The clock of the grants is not waited for, and nothing is sent to
+        // the runtime.
+        expect(asked).toEqual([world.sessionId]);
+        expect(world.stops).toEqual([world.sessionId]);
+        expect(waited).toEqual([]);
+        expect(world.invokes).toEqual([]);
+        expect(ctx.names.at(-1)).toBe('native-resume-stop');
+        expect(await world.row()).toEqual(cancelled);
+      });
     });
 
     // The session is the intent's, not the run's: a loop that is no longer

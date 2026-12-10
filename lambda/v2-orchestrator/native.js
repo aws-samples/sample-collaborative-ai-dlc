@@ -322,11 +322,12 @@ const sessionIsDown = (outcome) =>
 // service tries it again (SESSION_STOP_RETRY). Every attempt first asks that
 // the run is still this loop's: a run that was retired leaves the session to
 // whoever retired it, and the failure it reports next is not written. Returns
-// false when the session could not be stopped in any attempt; the failure of
-// the job then says so (unstopped).
+// true when the session is down, RETIRED when the run was no longer this
+// loop's and the session was left alone, and false when the session could not
+// be stopped in any attempt; the failure of a job then says so (unstopped).
 const stopSessionOf = async (run, name) => {
   try {
-    await run.ctx.step(
+    const { stopped } = await run.ctx.step(
       name,
       async () => {
         if (!(await stillOwned(run))) return { stopped: false };
@@ -338,7 +339,7 @@ const stopSessionOf = async (run, name) => {
       },
       { retryStrategy: SESSION_STOP_RETRY },
     );
-    return true;
+    return stopped ? true : RETIRED;
   } catch (error) {
     logger.error('the session of a native job could not be stopped', {
       code: 'NATIVE_SESSION_STOP_FAILED',
@@ -552,22 +553,13 @@ const announceResume = (run) =>
 // grants retired up to this second, and a grant of this run must not be born
 // retired. A read that fails only risks a refused grant.
 const freshSession = async (run) => {
-  const stopped = await run.ctx.step('native-resume-stop', async () => {
-    // Only the run that owns the intent stops its session: a loop that a
-    // cancel or a later launch has retired would stop the session of that one.
-    if (!(await stillOwned(run))) return { retired: true };
-    try {
-      await run.stopSession(run.sessionId);
-    } catch (error) {
-      // A session that cannot be stopped does not keep the intent failed: a
-      // job that is left in it refuses the one of this run, which says so.
-      logger.error('the session of a resumed native intent could not be stopped', {
-        error: error?.name ?? 'Error',
-      });
-    }
-    return { retired: false };
-  });
-  if (stopped.retired) return RETIRED;
+  // The stop is the one of a job that failed (stopSessionOf): only the run
+  // that owns the intent stops its session, since a loop that a cancel or a
+  // later launch has retired would stop the session of that one, and the stop
+  // is tried again until it lands. A session that no attempt could stop does
+  // not keep the intent failed: a job that is left in it refuses the one of
+  // this run, which says so.
+  if ((await stopSessionOf(run, 'native-resume-stop')) === RETIRED) return RETIRED;
   if (!run.grantRetirement || typeof run.deps.awaitGrantIssuance !== 'function') return null;
   await run.ctx.step('native-resume-grants', async () => {
     try {
