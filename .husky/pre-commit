@@ -51,8 +51,9 @@ if [ -n "$staged_frontend_ts" ] && [ -d frontend/node_modules ]; then
   npm run typecheck:frontend
 fi
 
-# Terraform: only if .tf is staged AND the binaries are present.
-staged_tf=$(git diff --cached --name-only --diff-filter=ACMR | grep -E '^terraform/.*\.tf$' || true)
+# Terraform: only if a file that terraform fmt checks is staged AND the
+# binaries are present. CI's terraform fmt also checks test and mock files.
+staged_tf=$(git diff --cached --name-only --diff-filter=ACMR | grep -E '^terraform/.*\.(tf|tfvars|tftest\.hcl|tfmock\.hcl)$' || true)
 if [ -n "$staged_tf" ]; then
   if command -v terraform >/dev/null 2>&1; then
     terraform -chdir=terraform fmt -check -recursive

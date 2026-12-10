@@ -11,16 +11,16 @@ const hook = fileURLToPath(new URL('../../.husky/pre-commit', import.meta.url));
 
 // Exercise the real hook's selection against a real Git index. Validation tools
 // are stand-ins here; the actual suites must still be run for the change.
-const fixture = (t, file, { deleted = false } = {}) => {
+const fixture = (t, file, { deleted = false, failing = [] } = {}) => {
   const root = mkdtempSync(path.join(tmpdir(), 'pre-commit-selection-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const bin = path.join(root, 'bin');
   mkdirSync(bin);
   const log = path.join(root, 'commands.log');
-  for (const tool of ['npm', 'npx', 'opengrep']) {
+  for (const tool of ['npm', 'npx', 'node', 'opengrep', 'terraform']) {
     writeFileSync(
       path.join(bin, tool),
-      `#!/bin/sh\nprintf '%s\\n' '${tool}'" $*" >> "$HOOK_LOG"\n`,
+      `#!/bin/sh\nprintf '%s\\n' '${tool}'" $*" >> "$HOOK_LOG"\n${failing.includes(tool) ? 'exit 3\n' : ''}`,
       { mode: 0o755 },
     );
   }
@@ -89,4 +89,31 @@ test('removing shared Git test setup also checks backend and tooling consumers',
     commands.some((command) => command.includes('--changed')),
     false,
   );
+});
+
+const terraformFmt = 'terraform -chdir=terraform fmt -check -recursive';
+
+// CI runs terraform fmt over every file it formats, test files included, so
+// a commit that stages only a test file must be checked too.
+for (const file of [
+  'terraform/main.tf',
+  'terraform/tests/demo.tftest.hcl',
+  'terraform/modules/demo/tests/demo.tftest.hcl',
+  'terraform/tests/mocks/demo.tfmock.hcl',
+  'terraform/environments/demo.tfvars',
+]) {
+  test(`staging ${file} checks Terraform formatting and runs the text-reading tests`, (t) => {
+    const commands = fixture(t, file);
+    assert.ok(commands.includes(terraformFmt));
+    assert.ok(commands.some((command) => command.startsWith('node --test')));
+    assert.ok(commands.some((command) => command.startsWith('npx vitest run --passWithNoTests')));
+  });
+}
+
+test('a Terraform formatting failure blocks the commit', (t) => {
+  assert.throws(() => fixture(t, 'terraform/tests/demo.tftest.hcl', { failing: ['terraform'] }));
+});
+
+test('staging a non-Terraform file under terraform/ skips Terraform formatting', (t) => {
+  assert.equal(fixture(t, 'terraform/README.md').includes(terraformFmt), false);
 });
