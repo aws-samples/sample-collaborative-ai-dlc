@@ -238,7 +238,7 @@ const TIMESTAMP_MARKER_RE = /-timestamp(?:\.md)?$/;
 // the stage memory. Upstream-coverage leaves them out of the stage's output.
 const isScaffoldingArtifact = (name) => {
   const type = String(name).replace(/\.md$/, '');
-  return type === 'memory' || type.endsWith('-questions') || type.endsWith('-timestamp');
+  return type === 'memory' || type.endsWith('-questions') || TIMESTAMP_MARKER_RE.test(type);
 };
 
 // Classify a resolved sensor into its execution kind. A sensor whose id is one

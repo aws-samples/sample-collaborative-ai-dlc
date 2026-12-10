@@ -695,26 +695,47 @@ describe('runStageSensors — graph kind', () => {
     expect(verdicts[0].detail.artifacts[0].consumes).toEqual(['intent-statement']);
   });
 
-  it('upstream-coverage still checks a consume whose lookup failed', async () => {
-    const graph = {
-      lookupArtifacts: async ({ artifactType }) => {
-        if (artifactType === 'architecture') throw new Error('graph unavailable');
-        return artifactType === 'requirements' ? [{ id: 'r1', content: 'no citation' }] : [];
-      },
-    };
-    const runner = createSensorRunner({
-      graph,
-      loadBlockScript: async () => '',
-      workspaceDir: null,
-    });
-    const verdicts = await runner.runStageSensors({
-      sensors: [{ sensorId: 'upstream-coverage', severity: 'advisory' }],
-      outputArtifacts: [{ artifact: 'requirements' }],
-      inputArtifacts: [{ artifact: 'architecture' }],
-      stageId: 'requirements-analysis',
-    });
-    expect(verdicts[0].result).toBe('FAIL');
-    expect(verdicts[0].detail.artifacts[0].unreferenced).toEqual(['architecture']);
+  // A consume whose lookup throws: the requirements cite intent-statement only.
+  const flakyGraph = {
+    lookupArtifacts: async ({ artifactType }) => {
+      if (artifactType === 'architecture') throw new Error('graph unavailable');
+      if (artifactType === 'requirements') return [{ id: 'r1', content: 'from intent-statement' }];
+      return artifactType === 'intent-statement' || artifactType === 'scope-document'
+        ? [{ id: `${artifactType}-1` }]
+        : [];
+    },
+  };
+  const flakyVerdict = async (inputArtifacts) =>
+    (
+      await createSensorRunner({
+        graph: flakyGraph,
+        loadBlockScript: async () => '',
+        workspaceDir: null,
+      }).runStageSensors({
+        sensors: [{ sensorId: 'upstream-coverage', severity: 'advisory' }],
+        outputArtifacts: [{ artifact: 'requirements' }],
+        inputArtifacts,
+        stageId: 'requirements-analysis',
+      })
+    )[0];
+
+  it('upstream-coverage reads INCONCLUSIVE when a consume lookup failed', async () => {
+    const verdict = await flakyVerdict([
+      { artifact: 'intent-statement' },
+      { artifact: 'architecture' },
+    ]);
+    expect(verdict.result).toBe('INCONCLUSIVE');
+    expect(verdict.detail.unverifiedConsumes).toEqual(['architecture']);
+  });
+
+  it('upstream-coverage keeps a FAIL on a checked input when another lookup failed', async () => {
+    const verdict = await flakyVerdict([
+      { artifact: 'scope-document' },
+      { artifact: 'architecture' },
+    ]);
+    expect(verdict.result).toBe('FAIL');
+    expect(verdict.detail.artifacts[0].unreferenced).toEqual(['scope-document']);
+    expect(verdict.detail.unverifiedConsumes).toEqual(['architecture']);
   });
 
   it('graph-coverage runs intent-wide off getCoverage (not per produced artifact)', async () => {
@@ -1620,7 +1641,7 @@ describe('runStageSensors — upstream-coverage across the stage deliverables', 
   ];
   const WRITTEN_INPUTS = { 'code-generation-plan': [{ id: 'p1' }], 'code-summary': [{ id: 'c1' }] };
 
-  const verdictFor = async (byType, sensor) =>
+  const verdictFor = async (byType, sensor, { outputArtifacts = OUTPUTS, ...owner } = {}) =>
     (
       await createSensorRunner({
         graph: fakeGraph({ ...WRITTEN_INPUTS, ...byType }),
@@ -1628,10 +1649,11 @@ describe('runStageSensors — upstream-coverage across the stage deliverables', 
         workspaceDir: null,
       }).runStageSensors({
         sensors: [sensor],
-        outputArtifacts: OUTPUTS,
+        outputArtifacts,
         inputArtifacts: INPUTS,
         stageId: 'build-and-test',
         planes: ['gate'],
+        ...owner,
       })
     )[0];
 
@@ -1676,6 +1698,64 @@ describe('runStageSensors — upstream-coverage across the stage deliverables', 
       artifact: 'results-summary',
       reason: 'not found in graph',
     });
+  });
+
+  it('does not count a citation in a row another stage wrote', async () => {
+    const byType = {
+      'results-summary': [
+        { id: 'b1', content: 'All 12 pass.', created_by_stage_instance_id: 'si-build' },
+        {
+          id: 'x1',
+          content: 'code-generation-plan, code-summary',
+          created_by_stage_instance_id: 'si-other',
+        },
+      ],
+      'build-instructions': [
+        { id: 'b2', content: 'Run npm ci.', created_by_stage_instance_id: 'si-build' },
+      ],
+    };
+    const verdict = await verdictFor(
+      byType,
+      { ...COVERAGE, coversStageDeliverables: true },
+      { stageInstanceId: 'si-build' },
+    );
+    expect(verdict.result).toBe('FAIL');
+    expect(verdict.detail.unreferenced).toEqual(['code-generation-plan', 'code-summary']);
+  });
+
+  it('does not count a citation in a row another unit wrote', async () => {
+    const byType = {
+      'results-summary': [
+        { id: 'a1', content: 'code-generation-plan, code-summary', unit_slug: 'unit-a' },
+        { id: 'b1', content: 'All 12 pass.', unit_slug: 'unit-b' },
+      ],
+      'build-instructions': [{ id: 'b2', content: 'Run npm ci.', unit_slug: 'unit-b' }],
+    };
+    const verdict = await verdictFor(
+      byType,
+      { ...COVERAGE, coversStageDeliverables: true },
+      { unitSlug: 'unit-b' },
+    );
+    expect(verdict.result).toBe('FAIL');
+    expect(verdict.detail.artifacts.map((a) => a.id)).toEqual(['b1', 'b2']);
+  });
+
+  it('does not report an absent optional deliverable as missing', async () => {
+    const verdict = await verdictFor(
+      SPREAD,
+      { ...COVERAGE, coversStageDeliverables: true },
+      { outputArtifacts: [...OUTPUTS, { artifact: 'performance-report', optional: true }] },
+    );
+    expect(verdict.result).toBe('PASS');
+  });
+
+  it('is not applicable at the gate when the stage wrote only scaffolding', async () => {
+    const verdict = await verdictFor(
+      { 'build-questions': SPREAD['build-questions'] },
+      { ...COVERAGE, coversStageDeliverables: true },
+      { outputArtifacts: [{ artifact: 'build-questions' }] },
+    );
+    expect(verdict.applicability).toBe('NOT_APPLICABLE');
   });
 
   it('judges each deliverable alone without the plan flag', async () => {
