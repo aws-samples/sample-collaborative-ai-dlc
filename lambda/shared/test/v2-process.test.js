@@ -1775,6 +1775,104 @@ describe('createProcessStore', () => {
   });
 });
 
+describe('listRecentProjectExecutionSummaries', () => {
+  const row = (id, startedAt, extra = {}) => ({
+    intentId: id,
+    executionId: id,
+    startedAt,
+    ...extra,
+  });
+  const setup = (read) => {
+    const ddb = { send: vi.fn(({ input }) => read(input)) };
+    return { ddb, store: createProcessStore({ ddb, tableName: 't' }) };
+  };
+
+  it('selects the latest 200 across statuses, with bounded projected reads', async () => {
+    const drafts = Array.from({ length: 205 }, (_, i) =>
+      row(`draft-${i}`, new Date(Date.UTC(2026, 11, 10, 0, 205 - i)).toISOString()),
+    );
+    const { ddb, store } = setup(async (input) => ({
+      Items: input.ExpressionAttributeValues[':sk'].includes('DRAFT')
+        ? drafts.slice(0, input.Limit)
+        : [row(input.ExpressionAttributeValues[':sk'], '2025-01-01T00:00:00.000Z')],
+      // Even if more history exists, stop once the per-status limit is reached.
+      ...(input.ExpressionAttributeValues[':sk'].includes('DRAFT')
+        ? { LastEvaluatedKey: { pk: 'older', sk: 'META' } }
+        : {}),
+    }));
+    const result = await store.listRecentProjectExecutionSummaries({ projectId: 'p1' });
+    expect(result.complete).toBe(true);
+    expect(result.items.map((item) => item.intentId)).toEqual(
+      drafts.slice(0, 200).map((item) => item.intentId),
+    );
+    expect(ddb.send).toHaveBeenCalledTimes(7);
+    for (const [{ input }] of ddb.send.mock.calls) {
+      expect(input).toMatchObject({
+        IndexName: 'GSI1',
+        Limit: 200,
+        ScanIndexForward: false,
+        ExpressionAttributeValues: { ':pk': 'PROJECT#p1' },
+      });
+      expect(Object.values(input.ExpressionAttributeNames)).not.toContain('prompt');
+      expect(Object.values(input.ExpressionAttributeNames)).not.toContain('attachments');
+    }
+  });
+
+  it('keeps earlier pages and other statuses when a later page fails', async () => {
+    const known = row('known', '2026-12-10', { source: { resourceId: 'ISSUE-1' } });
+    const other = row('draft', '2026-12-09');
+    const cursor = { pk: 'known', sk: 'META' };
+    const { ddb, store } = setup(async (input) => {
+      if (input.ExpressionAttributeValues[':sk'] === 'STATUS#DRAFT#') return { Items: [other] };
+      if (input.ExpressionAttributeValues[':sk'] !== 'STATUS#RUNNING#') return { Items: [] };
+      if (input.ExclusiveStartKey) throw new Error('Later page unavailable');
+      return { Items: [known], LastEvaluatedKey: cursor };
+    });
+    expect(await store.listRecentProjectExecutionSummaries({ projectId: 'p1' })).toEqual({
+      items: [known, other],
+      complete: false,
+    });
+    const continued = ddb.send.mock.calls.find(([command]) => command.input.ExclusiveStartKey);
+    expect(continued[0].input).toMatchObject({ Limit: 199, ExclusiveStartKey: cursor });
+  });
+
+  it('returns an empty partial result when every status read fails', async () => {
+    const { store } = setup(async () => {
+      throw new Error('Unavailable');
+    });
+    expect(await store.listRecentProjectExecutionSummaries({ projectId: 'p1' })).toEqual({
+      items: [],
+      complete: false,
+    });
+  });
+
+  it('keeps the newest version when status and source changes repeat an intent', async () => {
+    const old = row('same', '2026-12-01', {
+      status: 'DRAFT',
+      updatedAt: '2026-12-01',
+      source: { resourceId: 'OLD' },
+    });
+    const current = {
+      ...old,
+      status: 'RUNNING',
+      updatedAt: '2026-12-02',
+      source: { resourceId: 'NEW' },
+    };
+    const { store } = setup(async (input) => ({
+      Items:
+        input.ExpressionAttributeValues[':sk'] === 'STATUS#DRAFT#'
+          ? [old]
+          : input.ExpressionAttributeValues[':sk'] === 'STATUS#RUNNING#'
+            ? [current]
+            : [],
+    }));
+    expect(await store.listRecentProjectExecutionSummaries({ projectId: 'p1' })).toEqual({
+      items: [current],
+      complete: true,
+    });
+  });
+});
+
 describe('buildExecutionMeta intent-config + DRAFT', () => {
   it('pins the immutable AI-DLC release alongside the ref and the block pins', () => {
     const methodologyRelease = {

@@ -204,6 +204,19 @@ export interface Intent {
   orchestratorStartedAt?: string | null;
 }
 
+export type IntentSourceMatch = Pick<
+  Intent,
+  | 'id'
+  | 'title'
+  | 'status'
+  | 'createdAt'
+  | 'updatedAt'
+  | 'completedAt'
+  | 'currentStage'
+  | 'pendingHumanTaskId'
+  | 'resumeRequired'
+>;
+
 export interface IntentAttachment {
   attachmentId: string;
   humanTaskId?: string;
@@ -1279,36 +1292,23 @@ const listWrite = <T>(projectId: string, request: Promise<T>): Promise<T> =>
   });
 
 export const intentsService = {
-  // Read every page: the legacy unpaged list stops at 100 intents.
+  // The API searches the space's latest 200 intents and returns only matching
+  // summaries, retaining known matches if part of the advisory read fails.
   findBySource: async (
     projectId: string,
     source: Pick<IntentSource, 'bindingId' | 'resourceType' | 'resourceId'>,
     options: ApiGetOptions & { excludeIntentId?: string } = {},
-  ): Promise<Intent[]> => {
-    const matches = new Map<string, Intent>();
-    let nextToken: string | null = null;
-    do {
-      const query = new URLSearchParams({ paged: '1' });
-      if (nextToken) query.set('nextToken', nextToken);
-      const page: { items: Intent[]; nextToken: string | null } = await api.get(
-        `/projects/${projectId}/intents?${query}`,
-        { signal: options.signal },
-      );
-      for (const intent of page.items) {
-        if (
-          intent.id !== options.excludeIntentId &&
-          intent.source?.bindingId === source.bindingId &&
-          intent.source.resourceType === source.resourceType &&
-          intent.source.resourceId === source.resourceId
-        ) {
-          matches.set(intent.id, intent);
-        }
-      }
-      nextToken = page.nextToken;
-    } while (nextToken);
-    return [...matches.values()].filter(
-      (intent) => intent.status !== 'CANCELLED' && intent.status !== 'FAILED',
+  ): Promise<IntentSourceMatch[]> => {
+    const query = new URLSearchParams({
+      sourceBindingId: source.bindingId,
+      sourceResourceType: source.resourceType,
+      sourceResourceId: source.resourceId,
+    });
+    const result = await api.get<{ items: IntentSourceMatch[]; complete: boolean }>(
+      `/projects/${projectId}/intents?${query}`,
+      { signal: options.signal },
     );
+    return result.items.filter((intent) => intent.id !== options.excludeIntentId);
   },
   // `options.signal` lets the query cache cancel the read;
   // omitted, the request is exactly the plain GET.

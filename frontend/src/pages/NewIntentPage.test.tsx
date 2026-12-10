@@ -149,6 +149,35 @@ describe('Intent wizard business step', () => {
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
+  it.each(['success', 'failure'])(
+    'keeps attachment edits made during a duplicate lookup that ends in %s',
+    async (outcome) => {
+      let finish!: () => void;
+      mocks.findBySource.mockReturnValueOnce(
+        new Promise((resolve, reject) => {
+          finish = () =>
+            outcome === 'success' ? resolve([]) : reject(new Error('Lookup unavailable'));
+        }),
+      );
+      renderPage();
+      await userEvent.upload(
+        screen.getByTestId('attachment-picker'),
+        new File(['old'], 'old.md', { type: 'text/markdown' }),
+      );
+      await userEvent.click(await screen.findByRole('button', { name: /PROJ-1/ }));
+      await userEvent.click(screen.getByRole('button', { name: 'Remove old.md' }));
+      await userEvent.upload(
+        screen.getByTestId('attachment-picker'),
+        new File(['new'], 'new.md', { type: 'text/markdown' }),
+      );
+      await act(async () => finish());
+      const destination = await screen.findByTestId('destination');
+      expect(JSON.parse(destination.textContent!)).toMatchObject({
+        incomingFiles: [{ name: 'new.md', size: 3 }],
+      });
+      expect(mocks.create).toHaveBeenCalledOnce();
+    },
+  );
   it('cancels an unsaved intent and returns to the space without creating a draft', async () => {
     renderPage();
     await userEvent.type(screen.getByLabelText('Title'), 'Discard me');

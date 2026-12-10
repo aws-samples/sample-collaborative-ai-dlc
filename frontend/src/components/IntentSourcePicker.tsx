@@ -35,7 +35,7 @@ import {
   type TrackerIssueType,
 } from '@/services/trackers';
 import { ApiError } from '@/services/api';
-import { intentsService, type Intent } from '@/services/intents';
+import { intentsService, type IntentSourceMatch } from '@/services/intents';
 import type { Project, TrackerBinding } from '@/services/projects';
 import { getTrackerProvider } from '@/lib/trackerProviders';
 import { intentEntryPath } from '@/lib/intentEntry';
@@ -154,10 +154,16 @@ export function IntentSourcePicker({
   const [pending, setPending] = useState<{
     issue: TrackerIssue;
     binding: TrackerBinding;
-    intents: Intent[];
+    intents: IntentSourceMatch[];
   } | null>(null);
   const selectionRequest = useRef<AbortController | null>(null);
   const selectionTrigger = useRef<HTMLButtonElement | null>(null);
+  const onSelectRef = useRef(onSelect);
+
+  useEffect(() => {
+    // The form can change (for example, queued attachments) during the lookup.
+    onSelectRef.current = onSelect;
+  }, [onSelect]);
 
   useEffect(() => {
     setChecking(false);
@@ -179,7 +185,8 @@ export function IntentSourcePicker({
     selectionRequest.current = request;
     setChecking(true);
     try {
-      // The duplicate check is advisory: a failed lookup must not block import.
+      // Known matches survive partial failures in the API. A failed request
+      // with no usable result must not block import.
       const intents = await intentsService
         .findBySource(
           project.id,
@@ -190,7 +197,7 @@ export function IntentSourcePicker({
       if (request.signal.aborted) return;
       if (intents.length)
         setPending({ issue, binding: selectedBinding, intents: orderIntents(intents) });
-      else onSelect(issue, selectedBinding);
+      else onSelectRef.current(issue, selectedBinding);
     } finally {
       if (selectionRequest.current === request) {
         selectionRequest.current = null;
