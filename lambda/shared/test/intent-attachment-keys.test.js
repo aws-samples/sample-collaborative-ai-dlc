@@ -89,6 +89,76 @@ describe('current answer attachments', () => {
       ),
     ).toEqual([]);
   });
+  // A native intent has no stage, and a resume carries its conversation on
+  // under a new run: the files of its answers stay its inputs.
+  describe('of a native execution', () => {
+    const gateOfRun = (humanTaskId, orchestratorRunId, more = {}) => ({
+      humanTaskId,
+      stageInstanceId: null,
+      orchestratorRunId,
+      status: 'answered',
+      createdAt: '2026-12-01T10:00:00Z',
+      ...more,
+    });
+    const fileOf = (humanTaskId) => ({ attachmentId: `file-${humanTaskId}`, humanTaskId });
+    const earlier = fileOf('earlier');
+    const current = fileOf('current');
+    const records = {
+      humanTasks: [
+        gateOfRun('earlier', 'run-1'),
+        gateOfRun('current', 'run-2'),
+        gateOfRun('closed', 'run-1', { status: 'superseded' }),
+        gateOfRun('closed-now', 'run-2', { status: 'superseded' }),
+      ],
+    };
+    const answerAttachments = [
+      earlier,
+      fileOf('closed'),
+      current,
+      fileOf('not-there'),
+      fileOf('closed-now'),
+    ];
+
+    it.each([
+      ['the run that follows the one that took them', 'run-2'],
+      ['a run that took none of them', 'run-9'],
+      ['no run, as after a cancel', null],
+      ['no run at all', undefined],
+    ])(
+      'keeps the files of every answered gate while the row names %s, and none of a gate that is missing or superseded',
+      (_name, orchestratorRunId) => {
+        const row = { engine: 'native', orchestratorRunId, attachments: [], answerAttachments };
+        expect(currentAnswerAttachments(row, records)).toEqual([earlier, current]);
+        expect(row.answerAttachments).toEqual(answerAttachments);
+      },
+    );
+
+    it('keeps for a platform execution the files of the run on the row alone', () => {
+      for (const engine of [undefined, 'platform']) {
+        const row = { engine, orchestratorRunId: 'run-2', answerAttachments };
+        expect(currentAnswerAttachments(row, records)).toEqual([current]);
+        expect(currentAnswerAttachments({ ...row, orchestratorRunId: 'run-9' }, records)).toEqual(
+          [],
+        );
+        expect(currentAnswerAttachments({ ...row, orchestratorRunId: null }, records)).toEqual([]);
+      }
+    });
+
+    it('still judges the file of a stage gate by its stage', () => {
+      const staged = fileOf('staged');
+      const row = { engine: 'native', orchestratorRunId: 'run-2', answerAttachments: [staged] };
+      const gates = [
+        gateOfRun('staged', 'run-1', { stageInstanceId: 's1', createdAt: '2026-12-01T10:10:00Z' }),
+      ];
+      expect(currentAnswerAttachments(row, { stages: [], humanTasks: gates })).toEqual([]);
+      expect(
+        currentAnswerAttachments(row, {
+          stages: [{ stageInstanceId: 's1', startedAt: '2026-12-01T10:00:00Z' }],
+          humanTasks: gates,
+        }),
+      ).toEqual([staged]);
+    });
+  });
   it.each([false, true])(
     'keeps the latest loop-back instruction through a target restart (later answer has files: %s)',
     (withFiles) => {
