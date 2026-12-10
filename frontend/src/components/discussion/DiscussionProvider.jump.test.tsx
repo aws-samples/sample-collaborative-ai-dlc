@@ -1,7 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter, Outlet, Route, Routes, useLocation, useNavigate } from 'react-router';
+import {
+  createMemoryRouter,
+  MemoryRouter,
+  Outlet,
+  Route,
+  RouterProvider,
+  Routes,
+  useLocation,
+  useNavigate,
+} from 'react-router';
 import type { NavigateFunction } from 'react-router';
+import { UnsavedChangesGuard, useUnsavedChangesGuard } from '@/components/UnsavedChangesGuard';
 import type { Discussion, DiscussionScope } from '@/services/discussions';
 
 // Jump to thread from a mention toast, exercised through the real router, the
@@ -96,21 +106,38 @@ function Shell() {
   );
 }
 
+// A settings page holding input that is not saved yet, as SecretField does.
+function UnsavedForm() {
+  useUnsavedChangesGuard(true);
+  return <p>settings</p>;
+}
+
+const routes = (
+  <Routes>
+    <Route element={<Shell />}>
+      <Route path="/dashboard" element={<p>dashboard</p>} />
+      <Route path="/space/:projectId" element={<p>project</p>} />
+      <Route path="/space/:projectId/settings" element={<UnsavedForm />} />
+      <Route path="/space/:projectId/intent/:intentId" element={<p>intent</p>} />
+      <Route path="/space/:projectId/intent/:intentId/compose" element={<p>compose</p>} />
+      <Route path="/space/:projectId/intent/:intentId/graph" element={<p>graph</p>} />
+      <Route path="/space/:projectId/sprint/:sprintId" element={<p>sprint</p>} />
+    </Route>
+  </Routes>
+);
+
 function renderAt(path: string) {
-  return render(
-    <MemoryRouter initialEntries={[path]}>
-      <Routes>
-        <Route element={<Shell />}>
-          <Route path="/dashboard" element={<p>dashboard</p>} />
-          <Route path="/space/:projectId" element={<p>project</p>} />
-          <Route path="/space/:projectId/intent/:intentId" element={<p>intent</p>} />
-          <Route path="/space/:projectId/intent/:intentId/compose" element={<p>compose</p>} />
-          <Route path="/space/:projectId/intent/:intentId/graph" element={<p>graph</p>} />
-          <Route path="/space/:projectId/sprint/:sprintId" element={<p>sprint</p>} />
-        </Route>
-      </Routes>
-    </MemoryRouter>,
+  return render(<MemoryRouter initialEntries={[path]}>{routes}</MemoryRouter>);
+}
+
+// As App.tsx mounts the shell: in a data router, inside the guard that asks
+// before a route change discards unsaved input.
+function renderGuardedAt(path: string) {
+  const router = createMemoryRouter(
+    [{ path: '*', element: <UnsavedChangesGuard>{routes}</UnsavedChangesGuard> }],
+    { initialEntries: [path] },
   );
+  return render(<RouterProvider router={router} />);
 }
 
 const mention = (overrides: Record<string, unknown> = {}) => ({
@@ -148,8 +175,24 @@ const navigateTo = (to: string | number) => {
 };
 
 const toasts = () => screen.queryAllByTestId('mention-toast');
-const clickJump = (index = 0) =>
-  fireEvent.click(within(toasts()[index]).getByTestId('mention-toast-jump-button'));
+const jumpButton = (index = 0) => within(toasts()[index]).getByTestId('mention-toast-jump-button');
+const clickJump = (index = 0) => fireEvent.click(jumpButton(index));
+const clickDismiss = (index = 0) =>
+  fireEvent.click(within(toasts()[index]).getByTestId('mention-toast-dismiss-button'));
+// A lookup the test answers by hand, so a jump can be caught while it waits.
+const holdLookup = () => {
+  let answer!: (threads: Discussion[]) => void;
+  listDiscussions.mockImplementation(
+    () =>
+      new Promise<Discussion[]>((resolve) => {
+        answer = resolve;
+      }),
+  );
+  return (threads: Discussion[]) =>
+    act(async () => {
+      answer(threads);
+    });
+};
 const path = () => screen.getByTestId('path').textContent;
 const openThread = () => screen.getByTestId('thread').textContent;
 const highlight = () => screen.getByTestId('highlight').textContent;
@@ -317,6 +360,37 @@ describe('jump to thread from a mention notification', () => {
     );
   });
 
+  it('does not change the page when its notification is dismissed during the lookup', async () => {
+    renderAt(INTENT_1);
+    deliver(mention());
+    navigateTo('/dashboard');
+    const answerLookup = holdLookup();
+
+    clickJump();
+    clickDismiss();
+    expect(toasts()).toHaveLength(0);
+    await answerLookup(threadsByRoot['intent-1']);
+
+    expect(path()).toBe('/dashboard');
+    expect(openThread()).toBe('none');
+    expect(onDiscussionOpen).not.toHaveBeenCalled();
+  });
+
+  it('finishes when another notification is dismissed during the lookup', async () => {
+    renderAt(INTENT_1);
+    deliver(mention());
+    deliver(mention({ messageId: 'dm-2', byName: 'Grace' }));
+    navigateTo('/dashboard');
+    const answerLookup = holdLookup();
+
+    clickJump(0);
+    clickDismiss(1);
+    await answerLookup(threadsByRoot['intent-1']);
+
+    await expectOpened(INTENT_1, 'disc-1', 'dm-1');
+    await waitFor(() => expect(toasts()).toHaveLength(0));
+  });
+
   it('closes the open thread when the user moves to another intent, keeps it on sub-pages', async () => {
     renderAt(INTENT_1);
     deliver(mention());
@@ -345,6 +419,45 @@ describe('jump to thread from a mention notification', () => {
     await waitFor(() => expect(openThread()).toBe('disc-odd'));
     expect(path()).toBe('/space/proj%2F..%2Fadmin/intent/a%20b%3Fx%3D1%23frag');
     expect(listDiscussions).toHaveBeenCalledWith({ kind: 'intent', projectId, intentId });
+  });
+});
+
+describe('jump from a page with unsaved changes', () => {
+  const SETTINGS = '/space/project-1/settings';
+
+  it('opens the thread once the user discards the changes', async () => {
+    renderGuardedAt(SETTINGS);
+    deliver(mention());
+
+    clickJump();
+    fireEvent.click(await screen.findByRole('button', { name: 'Discard changes' }));
+
+    await expectOpened(INTENT_1, 'disc-1', 'dm-1');
+    await waitFor(() => expect(toasts()).toHaveLength(0));
+  });
+
+  it('ends when the user keeps editing, and opens nothing on a later visit to the intent', async () => {
+    renderGuardedAt(SETTINGS);
+    deliver(mention());
+
+    clickJump();
+    fireEvent.click(await screen.findByRole('button', { name: 'Keep editing' }));
+
+    // Neither opened nor failed: the notification is back to normal.
+    await waitFor(() => expect(jumpButton()).toHaveAttribute('aria-busy', 'false'));
+    expect(path()).toBe(SETTINGS);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+    // The user reaches the intent another way: the old jump must not finish there.
+    navigateTo(INTENT_1);
+    fireEvent.click(await screen.findByRole('button', { name: 'Discard changes' }));
+    await waitFor(() => expect(path()).toBe(INTENT_1));
+    await act(async () => {});
+    expect(openThread()).toBe('none');
+    expect(toasts()).toHaveLength(1);
+
+    clickJump();
+    await expectOpened(INTENT_1, 'disc-1', 'dm-1');
   });
 });
 

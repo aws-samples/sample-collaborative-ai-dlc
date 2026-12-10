@@ -1,4 +1,5 @@
 import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
+import { useNavigationHeld } from '@/components/UnsavedChangesGuard';
 import {
   createContext,
   useCallback,
@@ -283,11 +284,6 @@ export function DiscussionProvider({
     return unsub;
   }, []);
 
-  const dismissToast = useCallback(
-    (id: string) => setToasts((prev) => prev.filter((t) => t.id !== id)),
-    [],
-  );
-
   // ── Thread open/close ──
   const showThread = useCallback(
     async (title: string, load: () => Promise<Discussion>) => {
@@ -395,6 +391,7 @@ export function DiscussionProvider({
   const scopeRef = useRef(scope);
   scopeRef.current = scope;
   const jumpTokenRef = useRef(0);
+  const jumpToastIdRef = useRef<string | null>(null);
   const ownPendingJump = useRef<PendingMentionJump | null>(null);
   const pendingJumpRef = pendingJump ?? ownPendingJump;
   const [jumpTick, setJumpTick] = useState(0);
@@ -404,7 +401,8 @@ export function DiscussionProvider({
     async (toast: MentionToast): Promise<MentionJumpOutcome> => {
       // The last click wins: an earlier jump still waiting is told it lost.
       const token = ++jumpTokenRef.current;
-      pendingJumpRef.current?.resolve('superseded');
+      jumpToastIdRef.current = toast.id;
+      pendingJumpRef.current?.resolve('cancelled');
       pendingJumpRef.current = null;
 
       const located = !!toast.projectId && !!toast.intentId;
@@ -431,7 +429,7 @@ export function DiscussionProvider({
         return 'failed';
       }
       if (!found) return 'failed';
-      if (token !== jumpTokenRef.current) return 'superseded';
+      if (token !== jumpTokenRef.current) return 'cancelled';
 
       let route: string | null = null;
       if (rootKeyRef.current !== targetKey) {
@@ -455,6 +453,29 @@ export function DiscussionProvider({
     },
     [navigate, pendingJumpRef],
   );
+
+  // Dismissing a notification calls off the jump it started: a lookup still
+  // on its way then changes nothing, instead of moving the user to another
+  // page after they closed the notification.
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+    if (jumpToastIdRef.current === id) jumpTokenRef.current++;
+  }, []);
+
+  // The unsaved-changes dialog can hold a jump's route change back. When the
+  // user keeps editing, that route never comes: the jump ends here. Left
+  // waiting, it would keep its notification busy for good and open the thread
+  // on a later, unrelated visit to that intent.
+  const navigationHeld = useNavigationHeld();
+  const wasNavigationHeld = useRef(false);
+  useEffect(() => {
+    const released = wasNavigationHeld.current && !navigationHeld;
+    wasNavigationHeld.current = navigationHeld;
+    const pending = pendingJumpRef.current;
+    if (!released || !pending || pending.rootKey === rootKey) return;
+    pendingJumpRef.current = null;
+    pending.resolve('cancelled');
+  }, [navigationHeld, rootKey, pendingJumpRef]);
 
   // Completes a jump once the route belongs to the thread's sprint or intent,
   // so its thread is never shown on another intent's route.

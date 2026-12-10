@@ -21,8 +21,12 @@ export interface MentionToast {
   intentId?: string;
 }
 
-/** `superseded`: a later jump took over, so this one neither opened nor failed. */
-export type MentionJumpOutcome = 'opened' | 'failed' | 'superseded';
+/**
+ * `cancelled`: the jump was called off, so it neither opened nor failed. A
+ * later jump took over, its notification was dismissed, or the user chose to
+ * stay on a page with unsaved changes.
+ */
+export type MentionJumpOutcome = 'opened' | 'failed' | 'cancelled';
 
 export const MENTION_TOAST_TTL_MS = 8000;
 export const MENTION_JUMP_ERROR = 'Could not open the thread';
