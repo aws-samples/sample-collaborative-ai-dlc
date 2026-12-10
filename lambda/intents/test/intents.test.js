@@ -9271,6 +9271,10 @@ describe('POST /rewind', () => {
       (await rewind(contributor, projectId, id, { fromStageId: 'implement' })).statusCode,
     ).toBe(202);
     expect(orchestratorInvokes()).toHaveLength(1);
+    const rewound = [...procStore.values()].find(
+      (i) => i.pk === `EXEC#${id}` && i.eventType === 'v2.execution.rewound',
+    );
+    expect(rewound).toMatchObject({ actorId: contributor, actorType: 'human' });
   });
 
   it.each([
