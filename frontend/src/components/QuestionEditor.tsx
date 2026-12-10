@@ -78,6 +78,13 @@ interface Props {
    * services"), and must not take the row "Other (free text)" away for that.
    */
   ownWordsByLabel?: boolean;
+  /**
+   * Whether the one choice a member picks for a question takes a comment in
+   * their own words, sent with the choice: an approval with a remark. By
+   * default a question for one choice takes a choice or a text, and only a
+   * choice that asks for words opens a field.
+   */
+  commentOnChoice?: boolean;
   references?: QuestionReferences;
   scope: CollabScope;
   userName: string;
@@ -98,6 +105,7 @@ export default function QuestionEditor({
   question,
   message,
   ownWordsByLabel = false,
+  commentOnChoice = false,
   children,
   attachmentsBusy = false,
   hasAttachments = false,
@@ -242,6 +250,7 @@ export default function QuestionEditor({
             key={qIdx}
             question={q}
             ownWordsByLabel={ownWordsByLabel}
+            commentOnChoice={commentOnChoice}
             references={references}
             attachmentControl={renderAnswerAttachmentControl?.(
               qIdx,
@@ -414,6 +423,14 @@ function requiresFreeTextOption(opt: QuestionOption, byLabel = false): boolean {
   );
 }
 
+/** What the field below a picked choice asks for. */
+function choiceFieldPlaceholder(opt: QuestionOption, requiresFreeText: boolean): string {
+  if (!requiresFreeText) return 'Add a comment (optional)...';
+  return opt.label.toLowerCase().includes('request changes')
+    ? 'Describe what needs to change...'
+    : 'Type your answer...';
+}
+
 function OptionIndicator({ single, checked }: { single: boolean; checked: boolean }) {
   return (
     <span
@@ -456,6 +473,7 @@ const optionRowClass = (selected: boolean, disabled?: boolean) =>
 function StructuredQuestionBlock({
   question,
   ownWordsByLabel = false,
+  commentOnChoice = false,
   references,
   questionIndex,
   totalQuestions,
@@ -475,6 +493,7 @@ function StructuredQuestionBlock({
 }: {
   question: StructuredQuestion;
   ownWordsByLabel?: boolean;
+  commentOnChoice?: boolean;
   references?: QuestionReferences;
   questionIndex: number;
   totalQuestions: number;
@@ -500,19 +519,36 @@ function StructuredQuestionBlock({
   // body paragraphs stay left-aligned with the option rows below.
   const [titleMd, bodyMd] = splitLeadingBlock(question.text);
   const answerLabel = `Answer for: ${plainText(titleMd)}`;
+  const commentLabel = `Comment for: ${plainText(titleMd)}`;
 
   useEffect(() => {
     if (freeText.length > 0) setOtherOpen(true);
   }, [freeText]);
 
-  const isOtherActive = otherOpen || freeText.length > 0;
+  // The text beside the one picked choice is a comment on that choice, and
+  // not an answer of its own.
+  const commentsChoice = commentOnChoice && isSingle;
+  const commented = commentsChoice && selectedOptions.length > 0;
+  const isOtherActive = !commented && (otherOpen || freeText.length > 0);
+  // The words of a choice that asks for them, such as a change request, are
+  // the answer itself and no comment: they must not ride along with another
+  // choice, an approval least of all.
+  const keepsComment =
+    commented &&
+    !selectedOptions.some((index) => {
+      const picked = question.options[index];
+      return picked !== undefined && requiresFreeTextOption(picked, ownWordsByLabel);
+    });
 
   const handleOptionToggle = useCallback(
     (optionIdx: number) => {
       if (disabled) return;
       if (isSingle) {
         onSelectionChange([optionIdx]);
-        if (freeText) onFreeTextChange('');
+        // A text that stood in the place of a choice, or was the words a
+        // choice asked for, goes when a choice is picked. A comment on a
+        // choice stays with the member's next choice.
+        if (freeText && !keepsComment) onFreeTextChange('');
         setOtherOpen(false);
       } else {
         const newSelection = selectedOptions.includes(optionIdx)
@@ -521,7 +557,15 @@ function StructuredQuestionBlock({
         onSelectionChange(newSelection);
       }
     },
-    [disabled, isSingle, selectedOptions, freeText, onSelectionChange, onFreeTextChange],
+    [
+      disabled,
+      isSingle,
+      keepsComment,
+      selectedOptions,
+      freeText,
+      onSelectionChange,
+      onFreeTextChange,
+    ],
   );
 
   const handleOtherToggle = useCallback(() => {
@@ -611,23 +655,19 @@ function StructuredQuestionBlock({
                   )}
                 </span>
               </label>
-              {isSelected && requiresFreeText && (
+              {isSelected && (requiresFreeText || commentsChoice) && (
                 <div className="relative mt-1.5 ml-6 mr-2">
                   <CollaborativeTextarea
                     yText={freeTextDoc}
                     awareness={awareness}
                     value={freeText}
-                    aria-label={answerLabel}
-                    placeholder={
-                      opt.label.toLowerCase().includes('request changes')
-                        ? 'Describe what needs to change...'
-                        : 'Type your answer...'
-                    }
+                    aria-label={requiresFreeText ? answerLabel : commentLabel}
+                    placeholder={choiceFieldPlaceholder(opt, requiresFreeText)}
                     className={cn(
                       'w-full px-2 py-1 border border-border rounded-md text-sm bg-background',
                       attachmentControl && 'pr-11 min-h-16',
                     )}
-                    rows={4}
+                    rows={requiresFreeText ? 4 : 2}
                     disabled={disabled}
                     onFocus={onFocus}
                     onBlur={onBlur}
