@@ -19,6 +19,7 @@ import {
   conversationLanguageLabel,
   resolveConversationLanguage,
 } from '@/lib/conversationLanguage';
+import { isImeComposing } from '@/lib/ime';
 
 const DEFAULT_OPTION = '__default';
 const OTHER_OPTION = '__other';
@@ -179,7 +180,7 @@ export function ConversationLanguageField({
             if (value !== focusValueRef.current) setOtherOpen(false);
           }}
           onKeyDown={(e) => {
-            if (e.key === 'Enter') commit();
+            if (e.key === 'Enter' && !isImeComposing(e)) commit();
           }}
         />
       )}
