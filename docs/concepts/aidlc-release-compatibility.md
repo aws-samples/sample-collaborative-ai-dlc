@@ -407,6 +407,15 @@ human plan review. Administrators can inspect these differences before approval:
 | `engine intent add-checkout` | refused     | The agent cannot add an arbitrary local checkout to the reviewed source manifest. Only repositories already bound to the intent are in scope.                                                                                              |
 | `engine plan first`          | adapted     | Use `request_plan_approval` when available, otherwise a recorded `ask_question` containing the plan and test instructions. The lead waits for the answer. This does not change the configured policy or reproduce the native one-off flag. |
 
+From 2.11.2, the required-sections sensor no longer requires two `##` headings
+in a document that has no template, and the platform follows it. The runner
+reads this from the release's own sensor, whose output schema declares
+`message` from 2.11.2 on: an intent pinned to 2.11.3 or later is not held to a
+heading count, and one pinned to 2.11.1 or earlier keeps the two-heading floor
+the platform applied before. The platform has no heading templates, so without
+the floor only the unit-of-work dependency block and the structured blocks are
+checked.
+
 Two sensor behaviours change upstream in 2.11.3 and are not reproduced:
 
 - **`engine sensor-traceability --stage <stage> --output-path <path> --write-upstream`.**
@@ -421,13 +430,6 @@ Two sensor behaviours change upstream in 2.11.3 and are not reproduced:
   can dispatch over a set of paths. The platform runs a stage's declared
   sensors through its own runner, one matching file at a time, and maps their
   exit codes itself, so these dispatcher outcomes do not apply.
-
-One sensor behaviour that changed upstream in 2.11.2 is reproduced: the
-required-sections sensor no longer requires two `##` headings in a document
-that has no template. The runner reads this from the release's own sensor,
-whose output schema declares `message` from 2.11.2 on, so an intent pinned to
-2.11.3 or later requires no heading count, and one pinned to 2.11.1 or earlier
-keeps the two-heading floor it had.
 
 The 2.11.3 release is structurally valid and can be promoted after these
 limitations are reviewed. A workflow that requires any of the refused
@@ -716,12 +718,14 @@ stage fails with a rewind-eligible reason.
 
 The upstream-coverage sensor checks only the inputs some stage actually wrote,
 as every release does: an input whose producer was skipped, in the plan or at
-runtime, is not demanded. When the release's sensor takes the stage
-deliverables (2.6.18 and later), the stage's deliverables are judged together,
-so a citation in any of them counts, and the questions and timestamp markers
-are left out. Without a release, and on 2.3.3, each produced artifact is judged
-alone. The platform does not yet reproduce the 2.11.1 rule that skips an
-optional input the stage does not mark as cited.
+runtime, is not demanded. An input whose lookup fails is not checked, and a
+pass that leaves it out reads inconclusive. When the release's sensor takes the
+stage deliverables (2.6.18 and later), the deliverables this stage instance and
+unit wrote are judged together, so a citation in any of them counts, and the
+questions and timestamp markers are left out. Without a release, and on 2.3.3,
+each produced artifact is judged alone. The platform does not yet reproduce
+the 2.11.1 rule that skips an optional input the stage does not mark as cited,
+so on a brownfield intent an optional input that exists is still demanded.
 
 ### Scope policy
 
