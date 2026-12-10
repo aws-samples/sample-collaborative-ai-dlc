@@ -18,6 +18,7 @@ import { cn } from '@/lib/utils';
 interface Props {
   id?: string;
   'aria-label'?: string;
+  required?: boolean;
   /**
    * The shared type is the editor's source of truth. When supplied, edits are
    * applied as CodeMirror transactions directly to Y.Text instead of diffing a
@@ -116,6 +117,7 @@ interface RemotePosition {
 export function CollaborativeTextarea({
   id,
   'aria-label': ariaLabel,
+  required = false,
   yText,
   awareness,
   value = '',
@@ -188,6 +190,7 @@ export function CollaborativeTextarea({
         ...(id ? { id } : {}),
         role: 'textbox',
         'aria-multiline': singleLine ? 'false' : 'true',
+        'aria-required': required ? 'true' : 'false',
         ...(ariaLabel ? { 'aria-label': ariaLabel } : {}),
       }),
       EditorView.domEventHandlers({
@@ -247,7 +250,7 @@ export function CollaborativeTextarea({
       viewRef.current = null;
       setRemotePositions([]);
     };
-  }, [ariaLabel, awareness, editable, id, placeholder, singleLine, yText]);
+  }, [ariaLabel, awareness, editable, id, placeholder, required, singleLine, yText]);
 
   useEffect(() => {
     const view = viewRef.current;
@@ -279,6 +282,7 @@ export function CollaborativeTextarea({
         <input
           id={id}
           aria-label={ariaLabel}
+          required={required}
           value={value}
           onChange={(event) =>
             onChange?.(event.target.value, event.target.selectionStart ?? event.target.value.length)
@@ -302,6 +306,7 @@ export function CollaborativeTextarea({
       <textarea
         id={id}
         aria-label={ariaLabel}
+        required={required}
         value={value}
         onChange={(event) => onChange?.(event.target.value, event.target.selectionStart)}
         onSelect={(event) => {

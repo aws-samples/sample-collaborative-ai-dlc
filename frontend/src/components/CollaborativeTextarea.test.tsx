@@ -38,6 +38,40 @@ const createSharedText = (initial = '', name = 'Test user', color = '#3b82f6') =
 };
 
 describe('CollaborativeTextarea', () => {
+  it.each([true, false])(
+    'exposes required state on the shared textbox (singleLine=%s)',
+    (singleLine) => {
+      const shared = createSharedText('Brief');
+      const { unmount } = render(
+        <CollaborativeTextarea
+          yText={shared.text}
+          awareness={shared.awareness}
+          aria-label="Brief"
+          required
+          singleLine={singleLine}
+        />,
+      );
+      const editor = screen.getByRole('textbox', { name: 'Brief' });
+      expect(editor).toHaveAttribute('contenteditable', 'true');
+      expect(editor).toBeRequired();
+      unmount();
+      shared.awareness.destroy();
+      shared.doc.destroy();
+    },
+  );
+
+  it.each([true, false])(
+    'keeps required state in the fallback control (singleLine=%s)',
+    (singleLine) => {
+      const { rerender } = render(
+        <CollaborativeTextarea aria-label="Brief" singleLine={singleLine} required />,
+      );
+      expect(screen.getByRole('textbox', { name: 'Brief' })).toBeRequired();
+      rerender(<CollaborativeTextarea aria-label="Brief" singleLine={singleLine} />);
+      expect(screen.getByRole('textbox', { name: 'Brief' })).not.toBeRequired();
+    },
+  );
+
   it('styles the focused selection with the theme token, not the CodeMirror base colour', () => {
     const shared = createSharedText('hello world');
     const { unmount } = render(

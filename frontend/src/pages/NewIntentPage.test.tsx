@@ -78,6 +78,30 @@ beforeEach(() => {
   });
 });
 describe('Intent wizard business step', () => {
+  it.each([
+    ['', 'Build X'],
+    ['Build X', ''],
+    ['   ', 'Build X'],
+    ['Build X', '   '],
+  ])('requires nonblank title and description (%j, %j)', async (title, description) => {
+    renderPage();
+    const titleInput = screen.getByRole('textbox', { name: 'Title' });
+    const descriptionInput = screen.getByRole('textbox', { name: 'Description' });
+    expect(titleInput).toBeRequired();
+    expect(descriptionInput).toBeRequired();
+    expect(screen.getByTestId('attachment-picker')).not.toBeRequired();
+    if (title) await userEvent.type(titleInput, title);
+    if (description) await userEvent.type(descriptionInput, description);
+    const next = screen.getByRole('button', { name: 'Next' });
+    expect(next).toBeDisabled();
+    await userEvent.click(next);
+    expect(mocks.create).not.toHaveBeenCalled();
+    await userEvent.clear(titleInput);
+    await userEvent.type(titleInput, 'Build X');
+    await userEvent.clear(descriptionInput);
+    await userEvent.type(descriptionInput, 'Build X');
+    expect(next).toBeEnabled();
+  });
   it('cancels an unsaved intent and returns to the space without creating a draft', async () => {
     renderPage();
     await userEvent.type(screen.getByLabelText('Title'), 'Discard me');
@@ -209,6 +233,7 @@ describe('Intent wizard business step', () => {
     expect(screen.getByRole('listitem', { name: 'Attachment brief.md' })).toBeInTheDocument();
     expect(mocks.create).not.toHaveBeenCalled();
     expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
+    await userEvent.type(screen.getByLabelText('Title'), 'Build X');
     await userEvent.type(screen.getByLabelText('Description'), 'Build X');
     await userEvent.click(screen.getByRole('button', { name: 'Next' }));
     expect(JSON.parse((await screen.findByTestId('destination')).textContent!)).toMatchObject({
@@ -217,7 +242,7 @@ describe('Intent wizard business step', () => {
     });
     expect(mocks.create.mock.calls[0][1]).toEqual({
       draftOnly: true,
-      title: '',
+      title: 'Build X',
       prompt: 'Build X',
     });
   });
@@ -229,6 +254,7 @@ describe('Intent wizard business step', () => {
     );
     await userEvent.click(screen.getByRole('button', { name: 'Remove brief.md' }));
     expect(screen.queryByRole('listitem', { name: 'Attachment brief.md' })).not.toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText('Title'), 'Build X');
     await userEvent.type(screen.getByLabelText('Description'), 'Build X');
     await userEvent.click(screen.getByRole('button', { name: 'Next' }));
     expect(JSON.parse((await screen.findByTestId('destination')).textContent!)).toMatchObject({
@@ -266,6 +292,7 @@ describe('Intent wizard business step', () => {
       screen.getByTestId('attachment-picker'),
       new File(['brief'], 'brief.md', { type: 'text/markdown' }),
     );
+    await userEvent.type(screen.getByLabelText('Title'), 'Build X');
     await userEvent.type(screen.getByLabelText('Description'), 'Build X');
     await userEvent.dblClick(screen.getByRole('button', { name: 'Next' }));
     expect(mocks.create).toHaveBeenCalledTimes(1);
@@ -282,6 +309,7 @@ describe('Intent wizard business step', () => {
   it('persists release validation context without configuring the business draft', async () => {
     renderPage('/space/p1/intent/new?release=aidlc:chosen&testRelease=1');
     expect(screen.getByRole('status')).toHaveTextContent('Version validation');
+    await userEvent.type(screen.getByLabelText('Title'), 'Build X');
     await userEvent.type(screen.getByLabelText('Description'), 'Build X');
     await userEvent.click(screen.getByRole('button', { name: 'Next' }));
     expect(JSON.parse((await screen.findByTestId('destination')).textContent!)).toMatchObject({
@@ -312,6 +340,7 @@ describe('Intent wizard business step', () => {
     mocks.get.mockRejectedValue(new Error('Not found'));
     renderPage('/space/p1/intent/new?fromIntent=old');
     expect(await screen.findByRole('status')).toHaveTextContent('starting from a blank intent');
+    await userEvent.type(screen.getByLabelText('Title'), 'New title');
     await userEvent.type(screen.getByLabelText('Description'), 'New brief');
     await userEvent.click(screen.getByRole('button', { name: 'Next' }));
     await screen.findByTestId('destination');
@@ -355,6 +384,7 @@ describe('Intent wizard business step', () => {
         </Routes>
       </MemoryRouter>,
     );
+    await userEvent.type(screen.getByLabelText('Title'), 'Build X');
     await userEvent.type(screen.getByLabelText('Description'), 'Build X');
     await userEvent.click(screen.getByRole('button', { name: 'Next' }));
     expect(await screen.findByTestId('compose-page')).toHaveTextContent('loading');

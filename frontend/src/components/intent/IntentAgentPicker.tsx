@@ -1,3 +1,4 @@
+import { useId } from 'react';
 import type { AgentCapabilities, AgentModel } from '@/services/agents';
 import type { AgentCli } from '@/services/projects';
 import {
@@ -54,6 +55,7 @@ export function IntentAgentPicker({
   onSelect,
   onAddCredential,
 }: AgentPickerProps) {
+  const groupId = useId();
   const runtimeCliStatus = new Map(
     (agentCapabilities?.runtimeClis ?? []).map((status) => [status.cli, status]),
   );
@@ -72,7 +74,9 @@ export function IntentAgentPicker({
       <div className="flex items-center gap-2">
         <Bot className="h-4 w-4 text-muted-foreground" />
         <div className="flex items-center gap-1">
-          <Label className="text-sm font-medium">Agent CLI</Label>
+          <span id={groupId} className="text-sm font-medium">
+            Agent CLI
+          </span>
           <span className="text-destructive" title="Required" aria-hidden="true">
             *
           </span>
@@ -96,7 +100,12 @@ export function IntentAgentPicker({
           ))}
         </div>
       ) : (
-        <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+        <div
+          role="radiogroup"
+          aria-labelledby={groupId}
+          aria-required="true"
+          className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4"
+        >
           {offeredClis.map((cli) => {
             const status = runtimeCliStatus.get(cli);
             const available = cliAvailable(cli);
@@ -117,21 +126,27 @@ export function IntentAgentPicker({
                     ? BEDROCK_GATEWAY_UNAVAILABLE
                     : 'unavailable';
             return (
-              <button
+              <label
                 key={cli}
-                type="button"
-                aria-pressed={selected}
-                disabled={disabled || capabilitiesLoading || !available}
-                onClick={() => onSelect(cli)}
-                className={`relative min-h-20 rounded-md border px-3 py-2.5 text-left transition-colors ${
+                className={`relative min-h-20 rounded-md border px-3 py-2.5 text-left transition-colors focus-within:ring-2 focus-within:ring-ring ${
                   selected
                     ? 'border-primary bg-primary/[0.04] ring-1 ring-primary'
                     : available
                       ? 'hover:border-primary/40 hover:bg-muted/30'
                       : 'cursor-not-allowed bg-muted/30 opacity-60'
                 }`}
-                data-testid={`agent-cli-${cli}`}
               >
+                <input
+                  type="radio"
+                  name={groupId}
+                  value={cli}
+                  required
+                  checked={selected}
+                  disabled={disabled || capabilitiesLoading || !available}
+                  onChange={() => onSelect(cli)}
+                  className="sr-only"
+                  data-testid={`agent-cli-${cli}`}
+                />
                 {selected && (
                   <CheckCircle2 className="absolute right-2.5 top-2.5 h-4 w-4 text-primary" />
                 )}
@@ -151,7 +166,7 @@ export function IntentAgentPicker({
                   )}
                   {!available && <span>{unavailableReason}</span>}
                 </span>
-              </button>
+              </label>
             );
           })}
         </div>

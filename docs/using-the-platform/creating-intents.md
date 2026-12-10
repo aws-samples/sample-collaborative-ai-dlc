@@ -13,6 +13,11 @@ during the wizard; closing it returns the form to its full width.
 
 Inside a space, choose **New Intent**. This page has these fields:
 
+**Title** and **Description** are both required. Blank or whitespace-only values
+must be filled in before choosing **Next** or **Start Intent**, including when
+reopening a saved draft. Required controls expose their required state to
+assistive technologies as well as showing an asterisk.
+
 ### Title
 
 A short human name, for example "Add user authentication". The title also names the intent's git branch: the platform derives a readable slug, so this intent works on `aidlc/add-user-authentication` (name collisions get a short suffix).
@@ -141,6 +146,10 @@ Choose **Next** to save the draft and continue. Selecting an issue also saves a 
 ## Step 2: AI-DLC configuration
 
 Choose the agent CLI and AI-DLC version, then **Use this configuration** to prepare the scope and stage choices. This pins the workflow version and the space's runtime, environment, repository list, and other execution defaults to the draft. Later space changes do not retarget it. While it is a draft, use the pen beside the version to select another release. The existing scope and stages are validated before saving; an incompatible selection leaves the current version unchanged. Editing the version preserves the business inputs, attachments, Git choices, and captured runtime settings. Opening a saved draft from the space list returns to this step, and **Previous** returns to its business inputs.
+
+**Agent CLI**, **AI-DLC version**, and **Scope** are required. The selected version
+and scope defaults satisfy those requirements; you can keep them. Attachments,
+AI-DLC options, and Git overrides remain optional.
 
 Scope, **Compose with AI**, and stages share one block. Expand **AI-DLC options** to change the methodology settings or output language. It starts collapsed when using defaults, and opens for existing overrides.
 
@@ -275,7 +284,7 @@ From **AI-DLC configuration**, choose **Start Intent** to start with the current
 or **Next** to review them in **Git (optional)**. Previously saved Git choices are kept; any
 unsaved repository edits must be saved before starting from either step.
 
-**Start Intent** is enabled once the draft has a prompt, a scope, and an agent CLI. Starting the intent:
+**Start Intent** is enabled once the draft has a title, a description, a configured AI-DLC version, a scope, and an agent CLI, and its pending edits and uploads are saved. Starting the intent:
 
 1. Uses the workflow, runtime settings, and exact managed-environment revision
    snapshotted when the draft was configured.
