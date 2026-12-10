@@ -355,7 +355,7 @@ function EditablePhaseName({
             e.preventDefault();
             e.currentTarget.blur();
           }
-          if (e.key === 'Escape') {
+          if (e.key === 'Escape' && !isImeComposing(e)) {
             e.preventDefault();
             cancelledRef.current = true;
             setDraft(name);

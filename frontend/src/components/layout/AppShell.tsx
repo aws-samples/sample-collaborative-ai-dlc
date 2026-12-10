@@ -52,6 +52,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { installNavIntent } from '@/lib/navIntent';
 import { notifyNavigation } from '@/lib/routePrefetch';
 import { useIdleNext } from '@/hooks/useIdleNext';
+import { isImeComposing } from '@/lib/ime';
 
 // ---------------------------------------------------------------------------
 // Route classification: determines whether the activity panel should default
@@ -538,6 +539,7 @@ export function AppShell() {
                       ref={activityOverlayRef}
                       onKeyDown={(event) => {
                         if (event.key !== 'Escape' || event.defaultPrevented) return;
+                        if (isImeComposing(event)) return;
                         event.stopPropagation();
                         closeActivityPanel();
                       }}

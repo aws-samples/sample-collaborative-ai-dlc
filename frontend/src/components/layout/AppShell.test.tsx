@@ -810,6 +810,23 @@ describe('AppShell panel default behavior', () => {
     await waitFor(() => expect(preview).toHaveFocus());
   });
 
+  it('keeps a narrow activity overlay open on an Escape that cancels an IME composition', async () => {
+    setViewport(false);
+    const user = userEvent.setup();
+    renderAtRoute('/space/p1/intent/i1');
+
+    await user.click(screen.getByTestId('open-preview'));
+    await screen.findByTestId('intent-activity-panel');
+    const close = screen.getByRole('button', { name: 'Close activity panel' });
+
+    fireEvent.keyDown(close, { key: 'Escape', isComposing: true });
+    fireEvent.keyDown(close, { key: 'Escape', isComposing: false, keyCode: 229 });
+    expect(screen.getByTestId('intent-activity-panel')).toBeInTheDocument();
+
+    fireEvent.keyDown(close, { key: 'Escape', keyCode: 27 });
+    expect(screen.queryByTestId('intent-activity-panel')).not.toBeInTheDocument();
+  });
+
   it('keeps the activity overlay closed on first render below 1024px even when a desktop preference says open', () => {
     setViewport(false);
     window.localStorage.setItem(ACTIVITY_PANEL_OPEN_STORAGE_KEY, 'true');
