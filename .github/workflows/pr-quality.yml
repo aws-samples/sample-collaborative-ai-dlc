@@ -142,7 +142,7 @@ jobs:
           node tooling/scripts/complexity-coverage.mjs --cwd "$PWD/source" --scope frontend \
             --input "$PWD/source/frontend/coverage/coverage-final.json" \
             --output "$PWD/coverage-frontend.json" "${args[@]}"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: coverage-${{ matrix.revision }}-${{ github.run_attempt }}
@@ -275,19 +275,19 @@ jobs:
           fi
           npm run complexity:compare -- --base "$BASE_SHA" --base-ref "$BASE_REF" --pr "$PR_SHA" "${args[@]}"
           cat reports/complexity/comparison.md >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pr-quality-${{ github.run_attempt }}
           path: reports/complexity/comparison.json
           if-no-files-found: error
           retention-days: 7
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: complexity-${{ github.run_attempt }}
           path: reports/complexity/complexity.*
           if-no-files-found: error
           retention-days: 7
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dependencies-${{ github.run_attempt }}
           path: reports/complexity/dependencies.*
