@@ -843,6 +843,29 @@ const buildStageRow = ({
 // two shapes cannot drift apart at a call site again.
 const eventTypeOf = (row) => row?.eventType ?? row?.type ?? null;
 
+// Who acted, as stable values: `actor` is a display name for the timeline and
+// changes with the profile, so a row a human caused also keeps the account id.
+// Only the intents Lambda passes them, from the authorizer's claims; the
+// engine-data gateway drops both from runtime writes. `actor` stays free text,
+// so a row without `actorType` (every older row, and every row the engine or
+// the runtime writes) is unattested, not "system".
+const EVENT_ACTOR_TYPES = new Set(['human', 'system']);
+
+const eventActorFields = (actorId, actorType) => {
+  if (actorType === undefined && actorId === undefined) return {};
+  if (!EVENT_ACTOR_TYPES.has(actorType)) {
+    throw new Error(`actorType must be one of ${[...EVENT_ACTOR_TYPES].join(', ')}`);
+  }
+  if (actorType === 'system') {
+    if (actorId !== undefined) throw new Error('a system event has no actorId');
+    return { actorType };
+  }
+  if (typeof actorId !== 'string' || !actorId) {
+    throw new Error('a human event needs an actorId');
+  }
+  return { actorId, actorType };
+};
+
 const buildEventRow = ({
   executionId,
   type,
@@ -852,6 +875,10 @@ const buildEventRow = ({
   unitSlug = null,
   sectionIndex = null,
   actor,
+  // Written ONLY when supplied, like `detail`: rows from callers that do not
+  // pass them stay byte-identical.
+  actorId = undefined,
+  actorType = undefined,
   summary,
   payloadRef = null,
   // Structured payload for events a MACHINE reads back (`v2.artifact.stamped`'s
@@ -872,6 +899,7 @@ const buildEventRow = ({
   unitSlug,
   sectionIndex,
   actor,
+  ...eventActorFields(actorId, actorType),
   summary,
   payloadRef,
   ...(detail === undefined ? {} : { detail }),

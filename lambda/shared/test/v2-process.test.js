@@ -3016,6 +3016,38 @@ describe('unit dimension on row builders', () => {
   });
 });
 
+describe('buildEventRow actor identity', () => {
+  const base = { executionId: 'e1', now: 'T', type: 'v2.x', actor: 'Ana', eventId: 'ev1' };
+
+  it('leaves a row without actor fields unchanged', () => {
+    const row = buildEventRow(base);
+    expect(row).not.toHaveProperty('actorId');
+    expect(row).not.toHaveProperty('actorType');
+  });
+
+  it('keeps the account id of a human and the type of a system actor', () => {
+    expect(buildEventRow({ ...base, actorId: 'sub-1', actorType: 'human' })).toMatchObject({
+      actor: 'Ana',
+      actorId: 'sub-1',
+      actorType: 'human',
+    });
+    const system = buildEventRow({ ...base, actor: 'system', actorType: 'system' });
+    expect(system.actorType).toBe('system');
+    expect(system).not.toHaveProperty('actorId');
+  });
+
+  it.each([
+    ['an unknown actor type', { actorId: 'sub-1', actorType: 'admin' }],
+    ['an id without a type', { actorId: 'sub-1' }],
+    ['a human without an id', { actorType: 'human' }],
+    ['a human with an empty id', { actorId: '', actorType: 'human' }],
+    ['a human with a non-string id', { actorId: 123, actorType: 'human' }],
+    ['a system actor with an id', { actorId: 'sub-1', actorType: 'system' }],
+  ])('refuses %s', (_label, fields) => {
+    expect(() => buildEventRow({ ...base, ...fields })).toThrow(/actor/);
+  });
+});
+
 describe('unit dimension through the store', () => {
   const ddb = mockClient(DynamoDBDocumentClient);
   let store;
@@ -3049,6 +3081,22 @@ describe('unit dimension through the store', () => {
     });
     const items = ddb.commandCalls(PutCommand).map((c) => c.args[0].input.Item);
     expect(items.map((i) => i.unitSlug)).toEqual(['auth', 'auth', 'auth']);
+  });
+
+  it('appendEvent persists the actor id and type', async () => {
+    ddb.on(PutCommand).resolves({});
+    await store.appendEvent({
+      executionId: 'e1',
+      type: 'v2.execution.started',
+      actor: 'Ana',
+      actorId: 'sub-1',
+      actorType: 'human',
+      summary: 'Run started',
+    });
+    expect(ddb.commandCalls(PutCommand)[0].args[0].input.Item).toMatchObject({
+      actorId: 'sub-1',
+      actorType: 'human',
+    });
   });
 
   it('recordMetric / recordSensorRun / appendOutput persist the lane attribution', async () => {
