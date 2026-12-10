@@ -44,7 +44,7 @@ import {
 import { DiscussionsTab } from '@/components/discussion/DiscussionsTab';
 import { DiscussionPanel, useDiscussions } from '@/components/discussion';
 import { INTENT_OUTPUT_KEY, useIntent, type OutputPaneStatus } from '@/contexts/IntentContext';
-import { isNativeIntent } from '@/lib/nativeIntent';
+import { isNativeIntent, nativeChoiceText } from '@/lib/nativeIntent';
 import { artifactAccent } from '@/components/intent/artifactAccent';
 import { crossUnitReportForEvent } from '@/components/intent/CrossUnitFindings';
 import { ArtifactEditControls, ArtifactStaleBadge } from '@/components/intent/ArtifactEditControls';
@@ -747,9 +747,9 @@ function TimelineStageGroup({
   );
 }
 
-function parseQuestions(
-  raw: string | null | undefined,
-): { text?: string; options?: { label?: string }[] }[] {
+type AnsweredQuestion = { text?: string; options?: { label?: string; description?: string }[] };
+
+function parseQuestions(raw: string | null | undefined): AnsweredQuestion[] {
   try {
     const parsed = JSON.parse(raw ?? '[]');
     return Array.isArray(parsed) ? parsed : [];
@@ -758,10 +758,10 @@ function parseQuestions(
   }
 }
 
-function answerSummary(
-  answer: unknown,
-  questions: { text?: string; options?: { label?: string }[] }[],
-): string {
+// `native`: the choices are those a run of a methodology reported. A picked
+// one reads with its description (nativeChoiceText), which can hold a comma,
+// so a semicolon stands between two of them.
+function answerSummary(answer: unknown, questions: AnsweredQuestion[], native = false): string {
   if (answer == null) return '';
   if (typeof answer === 'string') return answer;
   if (typeof answer !== 'object') return String(answer);
@@ -773,11 +773,12 @@ function answerSummary(
           ? a.selectedOptions
               .map((opt) => {
                 const optionIndex = typeof opt === 'number' ? opt : Number(opt);
-                return Number.isInteger(optionIndex)
-                  ? (questions[idx]?.options?.[optionIndex]?.label ?? String(opt))
-                  : String(opt);
+                const option = Number.isInteger(optionIndex)
+                  ? questions[idx]?.options?.[optionIndex]
+                  : undefined;
+                return (native && option ? nativeChoiceText(option) : option?.label) ?? String(opt);
               })
-              .join(', ')
+              .join(native ? '; ' : ', ')
           : '';
         const free = a.freeText?.trim() ?? '';
         return [selected, free].filter(Boolean).join(' · ') || `Answer ${idx + 1}`;
@@ -824,7 +825,9 @@ function IntentTimelineItem({
   const isAnswer = !entry.grouped && event.type === 'v2.question.answered';
   const questions = isAnswer ? parseQuestions(event.questions) : [];
   const questionTexts = questions.map((q) => String(q.text ?? '')).filter(Boolean);
-  const answer = isAnswer ? answerSummary(event.answer, questions) : '';
+  const answer = isAnswer
+    ? answerSummary(event.answer, questions, isNativeIntent(detail?.intent))
+    : '';
   const time =
     dayKey(entry.timestamp) === dayKey(groupTimestamp)
       ? formatEntryTime(entry.timestamp)

@@ -1277,12 +1277,98 @@ describe('the questions of a native turn, apart from its message', () => {
     const second = row.getByText('Which parts should it check?');
     expect(isAbove(row.getByText('Q1.'), second)).toBe(true);
     expect(row.getByText('Who may call it?')).toBeInTheDocument();
-    // The answer names the choices by their labels, one line for each question.
+    // The answer names the choices by their labels, and by what they mean
+    // where they say it, one line for each question.
     const answer = row.getByText(/^Q1: /);
-    expect(answer.textContent).toBe('Q1: /healthz\nQ2: Database, Queue\nQ3: Only the gateway');
+    expect(answer.textContent).toBe(
+      'Q1: /healthz — As the probes of the cluster name it\nQ2: Database; Queue\nQ3: Only the gateway',
+    );
     expect(isAbove(second, answer)).toBe(true);
     expect(row.getByText(/^by Alex/)).toBeInTheDocument();
   });
+
+  // A run may label its choices "A" to "D" and say in the description what
+  // each one means. The label alone does not say what was decided, so an
+  // answer names a picked choice with its description. A platform intent
+  // reads as before: the label.
+  const LETTERED: GateQuestion[] = [
+    {
+      text: 'Which skyline should the game show?',
+      type: 'single',
+      options: [
+        { label: 'A', description: 'Daytime skyline' },
+        { label: 'B', description: 'Night skyline' },
+      ],
+    },
+    {
+      text: 'What should fly past?',
+      type: 'multi',
+      options: [
+        { label: 'A', description: 'Pigeons' },
+        { label: 'B' },
+        { label: 'C', description: 'Balloons, in three colours' },
+      ],
+    },
+  ];
+  const lettered = (detail: typeof nativeDetail | typeof platformDetail) => {
+    const answer = {
+      answers: [{ selectedOptions: [1] }, { selectedOptions: [0, 1, 2], freeText: 'and a kite' }],
+    };
+    return detail('RUNNING', {
+      gates: [
+        {
+          ...structuredGate(LETTERED, AGENT_MESSAGE),
+          status: 'answered',
+          answer,
+          answeredBy: 'u1',
+          answeredByName: 'Alex',
+          answeredAt: ago(2 * MINUTE),
+        },
+      ],
+      events: [
+        {
+          ...runEvent('a1', 'v2.question.answered', 'Alex answered', 2, 'Alex'),
+          humanTaskId: 'native-question',
+          questions: JSON.stringify(LETTERED),
+          answer,
+        },
+      ],
+    });
+  };
+
+  it.each([
+    [
+      'with what it means, for a native intent',
+      nativeDetail,
+      ['B — Night skyline', 'A — Pigeons; B; C — Balloons, in three colours · and a kite'],
+    ],
+    [
+      'by its label, as before, for a platform intent',
+      platformDetail,
+      ['B', 'A, B, C · and a kite'],
+    ],
+  ])(
+    'names a picked choice %s, under the past questions and on the timeline',
+    async (_name, detail, [first, second]) => {
+      get.mockResolvedValue(lettered(detail));
+      renderSection('Work');
+
+      await userEvent.click(
+        await screen.findByRole('button', { name: /Past questions & corrections/ }),
+      );
+      const row = within(await screen.findByTestId('history-row-native-question'));
+      await userEvent.click(
+        row.getByRole('button', { name: /Which skyline should the game show\?/ }),
+      );
+      expect(row.getByText(/^Q1: /).textContent).toBe(`Q1: ${first}\nQ2: ${second}`);
+
+      const panel = within(await screen.findByTestId('activity-panel'));
+      const entry = (
+        await panel.findByText('Which skyline should the game show?', { exact: false })
+      ).parentElement as HTMLElement;
+      expect(within(entry).getByText(/and a kite$/).textContent).toBe(`${first}\n${second}`);
+    },
+  );
 });
 
 describe('the output of a native intent in the activity panel', () => {

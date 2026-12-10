@@ -10,6 +10,7 @@ import { cn } from '@/lib/utils';
 import { DiscussButton } from '@/components/discussion/DiscussButton';
 import { useIntent } from '@/contexts/IntentContext';
 import { humanizeStageId } from '@/components/intent/documentHelpers';
+import { isNativeIntent, nativeChoiceText } from '@/lib/nativeIntent';
 import { formatTimelineTimestamp } from '@/lib/timeAgo';
 import { focusWorkProduct } from '@/components/intent/workProductsFocus';
 import type { IntentGate, IntentSteering } from '@/services/intents';
@@ -155,7 +156,7 @@ function CompactQuestionRow({
 }) {
   const { detail, steering, reviseGate, gateAccess, projectId, intentId } = useIntent();
   const questions = parseGateQuestions(gate.questions);
-  const answer = formatGateAnswer(gate.answer, questions);
+  const answer = formatGateAnswer(gate.answer, questions, isNativeIntent(detail?.intent));
   const superseded = gate.status === 'superseded';
   const answered = !superseded && (gate.status !== 'pending' || Boolean(gate.answeredAt));
 
@@ -416,9 +417,9 @@ function SteeringCompact({ steering }: { steering: IntentSteering[] }) {
   );
 }
 
-function parseGateQuestions(
-  raw: string | null,
-): { text?: string; options?: { label: string }[] }[] {
+type GateQuestionChoices = { text?: string; options?: { label: string; description?: string }[] };
+
+function parseGateQuestions(raw: string | null): GateQuestionChoices[] {
   try {
     const parsed = raw ? JSON.parse(raw) : [];
     return Array.isArray(parsed) ? parsed : [];
@@ -428,9 +429,13 @@ function parseGateQuestions(
   }
 }
 
+// `native`: the choices are those a run of a methodology reported. A picked
+// one reads with its description (nativeChoiceText), which can hold a comma,
+// so a semicolon stands between two of them.
 function formatGateAnswer(
   answer: unknown,
-  questions: { text?: string; options?: { label: string }[] }[],
+  questions: GateQuestionChoices[],
+  native = false,
 ): string {
   if (answer == null) return '';
   if (typeof answer === 'string') return answer;
@@ -445,11 +450,12 @@ function formatGateAnswer(
           ? a.selectedOptions
               .map((opt) => {
                 const optionIndex = typeof opt === 'number' ? opt : Number(opt);
-                return Number.isInteger(optionIndex)
-                  ? (questions[idx]?.options?.[optionIndex]?.label ?? String(opt))
-                  : String(opt);
+                const option = Number.isInteger(optionIndex)
+                  ? questions[idx]?.options?.[optionIndex]
+                  : undefined;
+                return (native && option ? nativeChoiceText(option) : option?.label) ?? String(opt);
               })
-              .join(', ')
+              .join(native ? '; ' : ', ')
           : '';
         const free = a.freeText?.trim() ?? '';
         const response = [selected, free].filter(Boolean).join(' · ');
