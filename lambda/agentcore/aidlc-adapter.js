@@ -722,6 +722,23 @@ const instructionsFor = (references, project) => {
   ].join('\n');
 };
 
+// The reply names each file below the answer it came with, and two files of
+// one answer can have one name: a picture for each of two questions. Only
+// then a line says more than the name: which of the answers above the file
+// belongs to, counted as they stand there, since the questions of a run
+// carry numbers of their own (shared/native-gate.js).
+const ordinal = (position) => {
+  const number = position + 1;
+  const teens = number % 100 >= 11 && number % 100 <= 13;
+  return `${number}${(!teens && { 1: 'st', 2: 'nd', 3: 'rd' }[number % 10]) || 'th'}`;
+};
+const whichOf = ({ filename, question = null }, files) => {
+  if (files.filter((other) => other.filename === filename).length < 2) return '';
+  return question === null
+    ? ', with the answer as a whole'
+    : `, with the ${ordinal(question)} answer above`;
+};
+
 // The reply of a member as a run is given it: their words, and below them
 // where the files are that came with this answer. The words name each file
 // (shared/native-gate.js); the paths are the runtime's to say. A member
@@ -735,7 +752,7 @@ const replyWithFiles = (reply, references, project) => {
         reply,
         '',
         'Files attached to this answer, at these paths from the project root. Read each of them before you go on:',
-        ...files.map((file) => fileLine(project, file)),
+        ...files.map((file) => `${fileLine(project, file)}${whichOf(file, files)}`),
         ...howToRead(files),
       ].join('\n');
 };
