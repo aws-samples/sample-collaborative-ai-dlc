@@ -99,6 +99,17 @@ export default function IntentObservabilityPage() {
   return <IntentOverview key={intentId} />;
 }
 
+// Whether Overview offers to start the intent again. A platform intent
+// replays its workflow when it failed before a stage did, or when its hand-off
+// was never picked up; a stage that failed is restarted from instead. A native
+// intent has no workflow to replay: its run is resumed.
+function startAgainAvailable(intent: Intent, stalled: boolean, hasFailedStage: boolean): boolean {
+  if (isNativeIntent(intent)) return nativeResumeAvailable(intent, stalled);
+  return (
+    (intent.status === 'FAILED' && !hasFailedStage) || (intent.status === 'CREATED' && stalled)
+  );
+}
+
 function IntentOverview() {
   const {
     projectId,
@@ -318,10 +329,7 @@ function IntentOverview() {
   // where a platform intent is restarted, its run is resumed.
   const native = isNativeIntent(intent);
   const derived = deriveIntentStatus(intent, { lastActivityAt, gates });
-  const mayStartAgain = native
-    ? nativeResumeAvailable(intent, derived.stalled)
-    : (intent.status === 'FAILED' && !failedStage) ||
-      (intent.status === 'CREATED' && derived.stalled);
+  const mayStartAgain = startAgainAvailable(intent, derived.stalled, Boolean(failedStage));
   const reshapeBlockedReason = readOnly ? VIEW_ONLY_REASON : reshapeDisabledReason(intent);
   const canReshape = reshapeBlockedReason === undefined;
 
