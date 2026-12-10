@@ -534,6 +534,9 @@ export const nativeWorld = async (store, { meta = {}, jobs = [], answers = [] } 
 // names none fails at its first throw.
 export const directCtx = (world) => {
   const names = [];
+  // What each step answered, by its name: what a durable execution would
+  // keep as the result of that operation.
+  const results = new Map();
   const callbacks = new Map();
   const timers = new Map();
   world.deliver = async (callbackId, body) => {
@@ -548,6 +551,7 @@ export const directCtx = (world) => {
   };
   const ctx = {
     names,
+    results,
     callbacks,
     timers,
     logger: { info() {}, debug() {}, warn() {}, error() {} },
@@ -555,7 +559,9 @@ export const directCtx = (world) => {
       names.push(name);
       for (let attempt = 1; ; attempt += 1) {
         try {
-          return await fn();
+          const result = await fn();
+          results.set(name, result);
+          return result;
         } catch (error) {
           if (!options?.retryStrategy?.(error, attempt).shouldRetry) throw error;
         }

@@ -68,7 +68,12 @@ import { conditionCheckPasses } from '../../shared/test/ddb-condition-eval.js';
 import { createGraphWriter } from '../../shared/mcp/graph-writer.js';
 import { archiveArtifactsForStages, artifactLogicalKey } from '../../shared/artifact-versioning.js';
 import { intentSessionIdFor } from '../../shared/runtime-session-ids.js';
-import { storedNativeGateAnswer } from '../../shared/native-gate.js';
+import {
+  answeredNativeGate,
+  nativeGateReply,
+  readNativeGateAnswer,
+  storedNativeGateAnswer,
+} from '../../shared/native-gate.js';
 
 const RELEASE_PROFILE = 'current-stable';
 
@@ -23238,6 +23243,43 @@ describe('native engine', () => {
         // One answer, one callback: the loop starts one turn from it.
         expect(callbacks().map((input) => input.CallbackId)).toEqual(['cb-native']);
         expect(givenToTheLoop()).toStrictEqual([{ answer: kept }]);
+      });
+
+      // The loop reads the row of the gate back and builds the reply of the
+      // next turn from it (shared/native-gate.js). Its own tests feed it rows
+      // that a fixture writes; this one feeds it the row this route wrote.
+      it('leaves a row from which the loop reads the reply of the turn, with the files of each question', async () => {
+        const { owner, projectId, id, gateKey } = await waitingForFiles({ questions: TWO });
+        const scene = committed(id, 'scene', { questionIndex: 0, filename: 'scene.png' });
+        const rules = committed(id, 'rules', { questionIndex: 1, filename: 'brand rules.pdf' });
+        const whole = committed(id, 'whole', { filename: 'notes.md' });
+        setStatus(id, { pendingGateAttachments: [scene, rules, whole] });
+
+        const res = await answerGate(owner, projectId, id, GATE, {
+          // A choice with a comment, and a question that its file answers.
+          answer: {
+            answers: [
+              { selectedOptions: [1], freeText: 'as in the picture' },
+              { selectedOptions: [] },
+            ],
+          },
+          attachmentIds: ['scene', 'rules', 'whole'],
+        });
+
+        expect(res.statusCode).toBe(200);
+        const row = procStore.get(gateKey);
+        const kept = answeredNativeGate(row);
+        expect(kept.attachments).toStrictEqual([
+          { filename: 'scene.png', questionIndex: 0 },
+          { filename: 'brand rules.pdf', questionIndex: 1 },
+          { filename: 'notes.md', questionIndex: null },
+        ]);
+        expect(nativeGateReply(readNativeGateAnswer(kept, kept.answer))).toBe(
+          [
+            `${JSON.parse(row.questions)[0].text}\nB — Night skyline\nas in the picture\nAttached file: scene.png`,
+            `${JSON.parse(row.questions)[1].text}\nAttached file: brand rules.pdf`,
+          ].join('\n\n'),
+        );
       });
 
       it.each([

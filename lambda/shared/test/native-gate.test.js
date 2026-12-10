@@ -3,6 +3,7 @@ import {
   NATIVE_FILES_ALONE,
   NATIVE_GATE_QUESTIONS_BYTES,
   NATIVE_REPLY_CHARACTERS,
+  answeredNativeGate,
   nativeGateAnswerIssue,
   nativeGatePrompt,
   nativeGateQuestions,
@@ -501,6 +502,66 @@ const file = (filename, questionIndex = null) => ({
   attachmentId: `id-of-${filename}`,
   filename,
   questionIndex,
+});
+
+describe('what the loop keeps of an answered native gate', () => {
+  const row = {
+    pk: 'EXEC#i1',
+    sk: 'HUMAN#eg-native-gate-0-run-1',
+    humanTaskId: 'eg-native-gate-0-run-1',
+    orchestratorRunId: 'run-1',
+    kind: 'question',
+    status: 'answered',
+    prompt: 'Which path?',
+    questions: JSON.stringify([{ text: 'Which path?', type: 'single', options: [] }]),
+    message: 'What the turn said beside its question.',
+    answer: { answers: [{ selectedOptions: [], freeText: '/healthz' }] },
+    draftAnswer: { answers: [{ freeText: '/heal' }] },
+    draftSavedBy: 'member-1',
+    answeredBy: 'member-1',
+    answeredByName: 'Alex Example',
+    callbackId: 'durable-1',
+  };
+  const stored = (filename, questionIndex) => ({
+    attachmentId: `id-${filename}`,
+    filename,
+    mimeType: 'text/markdown',
+    size: 12,
+    s3Key: `intent-attachments/committed/i1/id-${filename}`,
+    s3VersionId: 'v1',
+    uploadedBy: 'member-1',
+    uploadedByName: 'Alex Example',
+    humanTaskId: row.humanTaskId,
+    ...(questionIndex === undefined ? {} : { questionIndex }),
+  });
+
+  it('keeps the questions, the answer and its id, and nothing else of the row', () => {
+    expect(answeredNativeGate(row)).toStrictEqual({
+      humanTaskId: row.humanTaskId,
+      questions: row.questions,
+      answer: row.answer,
+    });
+    expect(answeredNativeGate({ ...row, attachments: [] })).not.toHaveProperty('attachments');
+    expect(answeredNativeGate({ ...row, attachments: 'none' })).not.toHaveProperty('attachments');
+  });
+
+  it('keeps of each file its name and its question, and reads as the row does', () => {
+    const attachments = [stored('schema.md', 0), stored('brief.md', null), stored('notes.md')];
+    expect(answeredNativeGate({ ...row, attachments }).attachments).toStrictEqual([
+      { filename: 'schema.md', questionIndex: 0 },
+      { filename: 'brief.md', questionIndex: null },
+      { filename: 'notes.md', questionIndex: null },
+    ]);
+    // A question that was answered with a file alone reads from what is kept.
+    const alone = { ...row, answer: { answers: [{ selectedOptions: [] }] }, attachments };
+    const kept = answeredNativeGate(alone);
+    expect(readNativeGateAnswer(kept, kept.answer)).toEqual(
+      readNativeGateAnswer(alone, alone.answer),
+    );
+    expect(nativeGateReply(readNativeGateAnswer(kept, kept.answer))).toBe(
+      'Attached file: schema.md',
+    );
+  });
 });
 
 describe('the files of the answer to a native gate', () => {

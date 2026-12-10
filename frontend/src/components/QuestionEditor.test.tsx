@@ -938,6 +938,25 @@ describe('QuestionEditor comment on the picked choice', () => {
     expect(screen.getAllByRole('textbox')).toHaveLength(1);
   });
 
+  it('keeps the comment as the answer in own words when "Other (free text)" is picked instead', () => {
+    hookState.selections = new Map([[0, [0]]]);
+    hookState.freeTexts = new Map([[0, 'The probes expect the short form']]);
+    const { rerender } = render(editor(pathQuestion));
+
+    fireEvent.click(other());
+
+    // The choice goes and the words stay: they are shown in the field of the
+    // own answer, where the member reads them before sending.
+    expect(setSelection).toHaveBeenCalledExactlyOnceWith(0, []);
+    expect(setFreeText).not.toHaveBeenCalled();
+    hookState.selections = new Map();
+    rerender(editor(pathQuestion));
+    const field = screen.getByRole('textbox', { name: `Answer for: ${PATH}` });
+    expect(field).toHaveValue('The probes expect the short form');
+    expect(other().closest('label')!.parentElement).toContainElement(field);
+    expect(screen.getAllByRole('textbox')).toEqual([field]);
+  });
+
   it('clears a text that stood in the place of a choice when a choice is picked', () => {
     hookState.freeTexts = new Map([[0, 'Under /status, as the old service has it']]);
     render(editor(pathQuestion));

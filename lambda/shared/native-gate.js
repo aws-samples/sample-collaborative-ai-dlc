@@ -183,6 +183,26 @@ const readEntry = (question, entry, { files, attached }) => {
   };
 };
 
+// What the loop keeps of an answered gate when it reads the row back: the
+// questions, the answer, and of each file its name and its question. That
+// read is the result of one durable step, which holds 256 KiB, and the row
+// holds more than the loop needs: the message of the turn, a draft that was
+// saved while the gate was open, and where each file is stored. Kept whole,
+// a gate at every bound at once with the files of its answer would not fit.
+export const answeredNativeGate = ({ humanTaskId, questions, answer, attachments }) => ({
+  humanTaskId,
+  questions,
+  answer,
+  ...(Array.isArray(attachments) && attachments.length > 0
+    ? {
+        attachments: attachments.map(({ filename, questionIndex }) => ({
+          filename,
+          questionIndex: questionIndex ?? null,
+        })),
+      }
+    : {}),
+});
+
 // What an answer says, read against the questions of its gate: one entry per
 // question with the first line of the question, the indexes and labels of the
 // chosen options, each choice in words, the text the member wrote, and the

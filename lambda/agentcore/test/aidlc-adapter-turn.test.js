@@ -582,6 +582,55 @@ describe('what a run of AI-DLC is told of the files of the intent', () => {
     });
   });
 
+  // The reply names each file below the answer it came with. Two files of one
+  // answer can have one name; only then a line says which answer a file is of.
+  it('says which answer a file belongs to where two files of the answer have one name', async () => {
+    await withRecords('gate');
+    const picture = (name, question) => ({
+      ...reference(name, 'image.png', 'reply'),
+      mimeType: 'image/png',
+      question,
+    });
+    const [{ input }] = await runsOf({
+      kind: 'answer',
+      reply:
+        'First question\nAttached file: image.png\n\nSecond question\nAttached file: image.png',
+      references: [
+        picture('b7-image.png', 1),
+        picture('b6-image.png', 0),
+        picture('b8-image.png', null),
+        picture('b9-image.png', 10),
+        picture('c1-image.png', 20),
+        picture('c2-image.png', 22),
+        { ...notes, question: 1 },
+      ],
+    });
+    expect(input.split('\n').slice(-8)).toEqual([
+      REPLY_FILES,
+      '- ../../.aidlc/references/b7-image.png (image.png), with the 2nd answer above',
+      '- ../../.aidlc/references/b6-image.png (image.png), with the 1st answer above',
+      '- ../../.aidlc/references/b8-image.png (image.png), with the answer as a whole',
+      '- ../../.aidlc/references/b9-image.png (image.png), with the 11th answer above',
+      '- ../../.aidlc/references/c1-image.png (image.png), with the 21st answer above',
+      '- ../../.aidlc/references/c2-image.png (image.png), with the 23rd answer above',
+      // A name that stands once says no more than before.
+      '- ../../.aidlc/references/b3-notes.md (notes.md)',
+    ]);
+  });
+
+  it('says no more than the name of a file whose name another answer also has', async () => {
+    await withRecords('gate');
+    const [{ input }] = await runsOf({
+      kind: 'answer',
+      reply: 'Approve',
+      references: [
+        { ...reference('b1-notes.md', 'notes.md', 'answer'), question: 0 },
+        { ...notes, question: 0 },
+      ],
+    });
+    expect(input).toBe(below('Approve', notes));
+  });
+
   it('gives an answer that brought no file as the words of the member alone', async () => {
     await withRecords('gate');
     const [{ input, instructions }] = await runsOf({

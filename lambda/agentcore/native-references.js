@@ -15,6 +15,7 @@
 // and a native process ends with its launch, so no process of the intent runs
 // while the directory is replaced.
 
+import { chmod, lstat, readdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { executionAttachments } from '../shared/intent-attachment-keys.js';
 import {
@@ -27,16 +28,65 @@ import { NATIVE_WORKSPACE_ROOT, realDirectory } from './native-workspace.js';
 // Where each file of the intent is, from the workspace, and what it came with:
 // `intent` for an attachment of the intent, `reply` for a file of the answer
 // that the gate `repliedTo` holds, which is the answer a turn is given, and
-// `answer` for a file of any other answer.
+// `answer` for a file of any other answer. A file of an answer also says
+// which question of its gate it came for, counted from zero, or null for the
+// answer as a whole.
 export const nativeReferences = (meta, { repliedTo = null } = {}) =>
   attachmentReferences(executionAttachments(meta)).map(
-    ({ path: file, filename, mimeType, humanTaskId }) => ({
+    ({ path: file, filename, mimeType, humanTaskId, questionIndex }) => ({
       path: file,
       filename,
       mimeType,
-      source: !humanTaskId ? 'intent' : humanTaskId === repliedTo ? 'reply' : 'answer',
+      ...(humanTaskId
+        ? {
+            source: humanTaskId === repliedTo ? 'reply' : 'answer',
+            question: questionIndex ?? null,
+          }
+        : { source: 'intent' }),
     }),
   );
+
+// The manifest of the files names each of them in a line or two; one that is
+// larger was not written by the runtime.
+const MANIFEST_BYTES = 1024 * 1024;
+
+// Remove a directory of the workspace with all it holds, also where a process
+// of the intent took the right to write from a directory in it. Nothing is
+// followed: a link is removed as a link.
+const removeTree = async (directory) => {
+  const entry = await lstat(directory).catch(() => null);
+  if (!entry) return;
+  if (entry.isDirectory()) {
+    await chmod(directory, 0o700);
+    for (const name of await readdir(directory)) await removeTree(path.join(directory, name));
+  }
+  await rm(directory, { recursive: true, force: true });
+};
+
+// What a process of the intent can have left in the place of the files. It
+// runs as the user of the runtime, so the read-only directory does not hold
+// it: a pipe in the place of the manifest would keep the runtime reading for
+// as long as the turn may take, a directory without the right to write could
+// not be replaced, and a link would stand for a file. The files are the
+// runtime's own, fetched again at no loss, so a directory that holds anything
+// but plain files of a plain size is removed and built anew. So is what a
+// fetch left behind that ended with its session.
+const settleReferences = async (workspace) => {
+  const directory = path.join(workspace, ATTACHMENTS_DIR);
+  const parent = path.dirname(directory);
+  for (const name of await readdir(parent).catch(() => [])) {
+    if (name.startsWith(`${path.basename(directory)}.tmp-`)) {
+      await removeTree(path.join(parent, name));
+    }
+  }
+  const entries = await readdir(directory, { withFileTypes: true }).catch(() => null);
+  if (entries === null) return;
+  const plain = entries.every((entry) => entry.isFile());
+  const manifest = plain
+    ? await lstat(path.join(directory, 'manifest.json')).catch(() => null)
+    : null;
+  if (!plain || (manifest && manifest.size > MANIFEST_BYTES)) await removeTree(directory);
+};
 
 // Put the files of the intent into its workspace. Null when they are there,
 // or the reason they are not. An intent without files has no directory for
@@ -70,6 +120,7 @@ export const placeNativeReferences = async ({
     };
   }
   try {
+    await settleReferences(workspace);
     await materializeAttachments({ workspaceDir: workspace, attachments });
   } catch (error) {
     return { reason: 'attachment_materialization_failed', detail: error.message };

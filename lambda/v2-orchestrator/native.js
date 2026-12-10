@@ -45,6 +45,7 @@ import { randomUUID } from 'node:crypto';
 import { JitterStrategy, createRetryStrategy } from '@aws/durable-execution-sdk-js';
 import { Logger } from '@aws-lambda-powertools/logger';
 import {
+  answeredNativeGate,
   nativeGatePrompt,
   nativeGateQuestions,
   nativeGateReply,
@@ -470,6 +471,9 @@ const ask = async (run, { gate, eventType, eventSummary }) => {
       questions: gate.questions,
       message: gate.message,
       stageLabel: 'Question',
+      // The loop reads the answer, the questions it answers and the names of
+      // its files; the step that reads the gate back holds no more.
+      keep: answeredNativeGate,
     },
   );
   if (outcome.superseded) return RETIRED;
@@ -689,6 +693,9 @@ const mayStartTurn = async (run, state) => {
     paragraphs(
       'Native execution is switched off for this platform, so the agent was not started again.',
       'Choose Continue once an administrator has switched it on.',
+      // The turn that was due runs as it was: what is sent here does not
+      // reach it, and a file would lie among the files of the intent unsaid.
+      'A reply or a file that is sent here is not passed on to the agent.',
     ),
   );
   return answered === RETIRED ? RETIRED : false;
