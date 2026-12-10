@@ -782,8 +782,12 @@ const withEarlier = (earlier, next) => {
 // questions themselves. It is a reply and not a continuation, because AI-DLC
 // takes this choice from a person only. The turn has ended at a question
 // either way: a reply that cannot be given, or a run of it that fails, leaves
-// the question to the member, and the turn does not fail for it.
-const afterAnswerMode = async ({ said, end }, { cli, read }) => {
+// the question to the member, and the turn does not fail for it. That holds
+// while the records still hold the question open. A run can fail after
+// AI-DLC took the reply: the question is answered then, and the member is not
+// asked it. What AI-DLC asks instead went down with the run, so the turn
+// says what it knows, and a member decides how to go on.
+const afterAnswerMode = async ({ said, end }, { cli, read, open }) => {
   const earlier = besideAnswered(said);
   let answered;
   try {
@@ -792,7 +796,14 @@ const afterAnswerMode = async ({ said, end }, { cli, read }) => {
     // The host fails a run with the reason of the turn; anything else that is
     // thrown is not a run that failed.
     if (!error?.turnReason) throw error;
-    return end;
+    return (await open())
+      ? end
+      : {
+          result: 'needs-attention',
+          message: earlier,
+          found:
+            'the run that answered for the platform how the questions of AI-DLC are answered failed, and the records of AI-DLC no longer hold that question open',
+        };
   }
   return answered.lost ? end : withEarlier(earlier, await read(answered));
 };
@@ -840,6 +851,7 @@ export const turnAidlc = async ({ kind, title, prompt, reply, project, reference
   if (said.lost) host.fail('the conversation with the coding CLI could not be continued');
   const read = (run) => readEnd(project, run, host, before.finished);
   const end = await read(said);
-  const asked = end.result === 'waiting' && (await answerModeAsked(project, host));
-  return asked ? afterAnswerMode({ said, end }, { cli, read }) : end;
+  const open = () => answerModeAsked(project, host);
+  const asked = end.result === 'waiting' && (await open());
+  return asked ? afterAnswerMode({ said, end }, { cli, read, open }) : end;
 };

@@ -614,6 +614,51 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
     expect(row.nativeConversation.sessionId).toBe(runs[0].sessionId);
   });
 
+  it('asks for a member, and not how to answer, when the run of its own reply fails after AI-DLC took the reply', async () => {
+    const asked = await asksTheQuestions();
+    claude = await scriptedClaude([
+      { say: "I'd run the express plan. Go ahead?", write: await recordsOf('plan-question') },
+      await asksHowToAnswer(),
+      // AI-DLC logged the answer, and the run failed before it said anything.
+      {
+        exit: 1,
+        stderr: 'the model endpoint did not answer\n',
+        result: null,
+        write: asked.write,
+      },
+      asked,
+    ]);
+
+    await turn({ kind: 'start' });
+    // The question how to answer is answered in the records of AI-DLC: the
+    // member is not asked it. The turn says what its first run found, and
+    // that a member has to look.
+    expect(await turn({ kind: 'answer', reply: '1' })).toEqual({
+      ok: true,
+      methodology: 'aidlc',
+      result: 'needs-attention',
+      message: 'I wrote three questions for intent capture.',
+      found:
+        'the run that answered for the platform how the questions of AI-DLC are answered failed, and the records of AI-DLC no longer hold that question open',
+    });
+    // The member lets it go on: AI-DLC carries on from its records, in the
+    // same conversation, and asks the questions of the stage.
+    expect(await turn({ kind: 'continue' })).toEqual(waitsForTheQuestions);
+
+    const runs = await claude.runs();
+    expect(runs.map(({ prompt, resumed }) => [prompt, resumed])).toEqual([
+      [
+        '/aidlc Add a health endpoint\n\nAdd GET /health to the HTTP service in src/server.js, with a test.',
+        false,
+      ],
+      ['1', true],
+      // The reply of the adapter, once.
+      ['Guide me', true],
+      ['/aidlc', true],
+    ]);
+    expect(new Set(runs.map((run) => run.sessionId)).size).toBe(1);
+  });
+
   it('resumes after a failed turn in a new conversation, from the records of AI-DLC', async () => {
     claude = await scriptedClaude([
       { say: 'Intent capture is ready. Approve?', write: await recordsOf('gate') },

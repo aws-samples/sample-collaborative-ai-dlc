@@ -2361,8 +2361,7 @@ describe('the question of AI-DLC how its questions are to be answered', () => {
 
   // A host whose CLI fails the run that is given `input`, as the real host
   // does for a CLI that exits with 1 or runs out of time: it throws.
-  const hostWhoseRunFails = (input, answers) => {
-    const host = hostWith(answers);
+  const hostWhoseRunFails = (input, answers, host = hostWith(answers)) => {
     const cli = host.cli;
     host.cli = async (run) => {
       const answer = await cli(run);
@@ -2382,6 +2381,61 @@ describe('the question of AI-DLC how its questions are to be answered', () => {
       ['poc', 'continue', {}],
       ['Guide me', 'continue', {}],
     ]);
+  });
+
+  // The run of the reply can fail after AI-DLC took the reply. Its records
+  // have moved on then: that question is answered, and another may be open.
+  // The member is not asked a question that AI-DLC no longer asks. The turn
+  // says what the first run found and that a member has to look.
+  it.each([
+    ['logged the answer', async () => {}],
+    [
+      'logged the answer and asked the next question',
+      () =>
+        log(
+          logged('DECISION_RECORDED', '17:27:53', [
+            '**Decision**: Does the contract of health-contract.md match what you need?',
+            '**Options**: Yes,No',
+          ]),
+        ),
+    ],
+    [
+      'left a file of the audit log that cannot be read',
+      () => symlink(join(workspace, 'elsewhere.md'), inProject(RECORD, 'audit', 'another.md')),
+    ],
+  ])('asks for a member when the run of the reply fails after it %s', async (_name, leaves) => {
+    await withRecords('question');
+    const host = hostWhoseRunFails(
+      'Guide me',
+      [],
+      hostThatTakesTheReply([asksTheMode, asksTheStage, asksTheStage], async (run) => {
+        if (run === 2) await leaves();
+      }),
+    );
+    expect(await turnAidlc(turn({ kind: 'answer', reply: 'poc' }), host)).toEqual({
+      result: 'needs-attention',
+      message: EARLIER,
+      found:
+        'the run that answered for the platform how the questions of AI-DLC are answered failed, and the records of AI-DLC no longer hold that question open',
+    });
+    // The reply is not given a second time, and no run follows it.
+    expect(given(host)).toEqual([
+      ['poc', 'continue', {}],
+      ['Guide me', 'continue', {}],
+    ]);
+  });
+
+  it('says what a first run without a report said when the run of the reply fails after it logged the answer', async () => {
+    await withRecords('question');
+    const host = hostWhoseRunFails(
+      'Guide me',
+      [],
+      hostThatTakesTheReply([{ message: 'The database has no health check.' }, asksTheStage]),
+    );
+    expect(await turnAidlc(turn({ kind: 'answer', reply: 'poc' }), host)).toMatchObject({
+      result: 'needs-attention',
+      message: 'The database has no health check.',
+    });
   });
 
   it('throws on what the run of the reply throws when that is no run that failed', async () => {
