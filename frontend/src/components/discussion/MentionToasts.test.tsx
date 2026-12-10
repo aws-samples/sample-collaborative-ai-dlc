@@ -164,14 +164,14 @@ describe('MentionToasts', () => {
     expect(onDismiss).toHaveBeenCalledExactlyOnceWith('toast-1');
   });
 
-  it('returns to its normal state, expiry included, when a later jump takes over', async () => {
+  it('returns to its normal state, expiry included, when its jump is called off', async () => {
     const jump = deferredJump();
     const onOpen = vi.fn(() => jump.promise);
     const onDismiss = vi.fn();
     render(<MentionToasts toasts={[toast]} onOpen={onOpen} onDismiss={onDismiss} />);
 
     fireEvent.click(jumpButton());
-    await settleWith(jump.settle, 'superseded');
+    await settleWith(jump.settle, 'cancelled');
 
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(jumpButton()).toHaveAttribute('aria-busy', 'false');

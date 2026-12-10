@@ -33,6 +33,17 @@ interface DirtyRegistry {
 }
 
 const DirtyContext = createContext<DirtyRegistry | null>(null);
+const NavigationHeldContext = createContext(false);
+
+/**
+ * True from the moment the guard holds a navigation back until the user's
+ * choice has taken effect: the route has changed ("Discard changes") or the
+ * navigation was called off ("Keep editing"). Lets code that waits for a route
+ * it navigated to stop waiting. Always false without a guard.
+ */
+export function useNavigationHeld(): boolean {
+  return useContext(NavigationHeldContext);
+}
 
 const EMPTY: readonly string[] = [];
 
@@ -123,7 +134,9 @@ export function UnsavedChangesGuard({ children }: { children: ReactNode }) {
 
   return (
     <DirtyContext.Provider value={registry}>
-      {children}
+      <NavigationHeldContext.Provider value={blocker.state !== 'unblocked'}>
+        {children}
+      </NavigationHeldContext.Provider>
       <AlertDialog
         open={blocked}
         onOpenChange={(open) => {

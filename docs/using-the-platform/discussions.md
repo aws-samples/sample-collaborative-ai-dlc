@@ -71,8 +71,9 @@ that intent.
   opened — for example you no longer have access to the space, or the
   thread is gone — you stay on the current page and the notification shows
   **Could not open the thread**; click **Jump to thread** again to retry, or
-  dismiss it. A notification you do not act on disappears after 8 seconds,
-  and at most three are shown at once.
+  dismiss it. Dismissing a notification while it is still opening its thread
+  cancels the jump. A notification you do not act on disappears after 8
+  seconds, and at most three are shown at once.
 - A mention in a read-only sprint (v1) thread can be opened from that
   sprint's own page only; from any other page its notification reports that
   the thread could not be opened.
