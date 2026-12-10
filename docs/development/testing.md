@@ -197,15 +197,17 @@ A bare `terraform destroy` remains blocked by those protections.
 
 ## WAF origin verification
 
-Run the credential-free Terraform configuration tests from the module directory, after the root init, the same way CI does:
+Run the credential-free Terraform configuration tests from the module directory:
 
 ```sh
-terraform -chdir=terraform init -backend=false -lockfile=readonly
-terraform -chdir=terraform/modules/security/waf init -backend=false -plugin-dir="$PWD/terraform/.terraform/providers"
+cp terraform/.terraform.lock.hcl terraform/modules/security/waf/.terraform.lock.hcl
+terraform -chdir=terraform/modules/security/waf init -backend=false
 terraform -chdir=terraform/modules/security/waf test
 ```
 
-The `-plugin-dir` path must be absolute. It reuses the providers the root init installed from `terraform/.terraform.lock.hcl`, so the module tests run against the same provider version and nothing is downloaded. After a change to the root lock file, add `-upgrade` to the module init.
+The copied lock file pins the module tests to the provider versions of `terraform/.terraform.lock.hcl`. Git ignores it, so copy it again after the root lock file changes. This works with or without a Terraform plugin cache (`TF_PLUGIN_CACHE_DIR` or `plugin_cache_dir`).
+
+CI instead points the module init at the root's providers with `-plugin-dir`, because its runners have no plugin cache. Do not use `-plugin-dir` locally when a plugin cache is configured: the init fails and replaces the cached provider with a symlink into your checkout, and later inits that use the cache fail. If that happened, delete the provider version directory from the cache (for example `<cache>/registry.terraform.io/hashicorp/aws/<version>`) and run the root init again.
 
 The tests live in `terraform/modules/security/waf/tests/` because the module needs an `aws.us_east_1` provider from its caller, and `terraform validate` cannot pass one to a test run that plans the module on its own ([hashicorp/terraform#28490](https://github.com/hashicorp/terraform/issues/28490)). A test for another module that declares `configuration_aliases` goes in that module's `tests/` directory too, with its own step in `.github/workflows/terraform.yml`. For the same reason, `terraform validate` inside the module directory fails; validate from `terraform/`. A plain `terraform -chdir=terraform test` does not run the WAF tests; run them from the module directory as above.
 
