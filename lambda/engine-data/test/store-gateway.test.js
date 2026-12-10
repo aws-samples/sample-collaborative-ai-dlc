@@ -455,6 +455,22 @@ describe('engine-data authorization', () => {
     expect(ddb.commandCalls(PutCommand)[0].args[0].input.Item).not.toHaveProperty('unknownField');
   });
 
+  it('drops a human actor id sent by the runtime', async () => {
+    const audit = [];
+    const store = await remoteStore({ audit });
+    await store.appendEvent({
+      executionId: 'e-1',
+      type: 'v2.execution.started',
+      actor: 'agent',
+      actorId: 'user-sub-1',
+      actorType: 'human',
+    });
+    expect(audit.at(-1).strippedKeys).toEqual(['0.actorId', '0.actorType']);
+    const item = ddb.commandCalls(PutCommand)[0].args[0].input.Item;
+    expect(item).not.toHaveProperty('actorId');
+    expect(item).not.toHaveProperty('actorType');
+  });
+
   it('creates only its own execution and reports an existing one as the store does', async () => {
     seed(items({ META: undefined }));
     const store = await remoteStore();
