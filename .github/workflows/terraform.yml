@@ -86,9 +86,10 @@ jobs:
       - name: Terraform init (no backend)
         run: terraform init -backend=false -lockfile=readonly
 
+      # Without -no-tests, validate also checks the files in tests/, the same
+      # command a contributor runs locally.
       - name: Terraform validate
-        # Mocked provider aliases are validated by the terraform test steps below.
-        run: terraform validate -no-tests
+        run: terraform validate
 
       - name: Membership and audit storage tests (mock providers)
         run: terraform test -filter=tests/membership.tftest.hcl

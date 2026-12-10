@@ -230,7 +230,7 @@ npm run format:check
 npm run secretlint
 npm run dep:check
 terraform -chdir=terraform init -backend=false
-terraform -chdir=terraform validate -no-tests
+terraform -chdir=terraform validate
 terraform -chdir=terraform fmt -check -recursive
 ```
 
