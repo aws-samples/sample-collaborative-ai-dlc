@@ -39,6 +39,7 @@ import { stageSkipBlockReason } from './stage-skip.js';
 import {
   FILE_PATH_FLAG,
   recordSensorsCoverRunRecords,
+  sensorCoversStageDeliverables,
   sensorDeclaresDispatcherExitCodes,
   sensorKind,
   sensorPathFlag,
@@ -353,6 +354,13 @@ const resolveSensors = (
         // when they claim that coverage, so a catalog that does not keeps a
         // byte-identical plan and keeps the heading floor.
         ...(recordTimestampExempt ? { recordTimestampExempt: true } : {}),
+        // Whether the pinned release's upstream-coverage judges the stage's whole
+        // output, read off the sensor it authors. Emitted only in release mode and
+        // only when the catalog authors it, so every other plan keeps its bytes
+        // and its verdicts.
+        ...(policyEnabled && sid === 'upstream-coverage' && sensorCoversStageDeliverables(sensor)
+          ? { coversStageDeliverables: true }
+          : {}),
       };
     })
     .filter(Boolean);

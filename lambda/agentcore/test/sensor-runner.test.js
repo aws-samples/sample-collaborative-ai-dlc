@@ -1607,6 +1607,87 @@ describe('runStageSensors — a timestamp run record at the gate', () => {
   });
 });
 
+// Build and Test in a 2.11 release: one deliverable cites the inputs and
+// another cites none, and only the plan flag says to judge them together. The
+// names avoid "test", which the gremlin setup plants as an AWS credential.
+describe('runStageSensors — upstream-coverage across the stage deliverables', () => {
+  const COVERAGE = { sensorId: 'upstream-coverage', severity: 'advisory', fireOn: 'gate' };
+  const INPUTS = [{ artifact: 'code-generation-plan' }, { artifact: 'code-summary' }];
+  const OUTPUTS = [
+    { artifact: 'results-summary' },
+    { artifact: 'build-instructions' },
+    { artifact: 'build-questions' },
+  ];
+  const WRITTEN_INPUTS = { 'code-generation-plan': [{ id: 'p1' }], 'code-summary': [{ id: 'c1' }] };
+
+  const verdictFor = async (byType, sensor) =>
+    (
+      await createSensorRunner({
+        graph: fakeGraph({ ...WRITTEN_INPUTS, ...byType }),
+        loadBlockScript: async () => '',
+        workspaceDir: null,
+      }).runStageSensors({
+        sensors: [sensor],
+        outputArtifacts: OUTPUTS,
+        inputArtifacts: INPUTS,
+        stageId: 'build-and-test',
+        planes: ['gate'],
+      })
+    )[0];
+
+  const SPREAD = {
+    'results-summary': [{ id: 'b1', content: 'All 12 tests pass.' }],
+    'build-instructions': [{ id: 'b2', content: 'From code-generation-plan and code-summary.' }],
+    'build-questions': [{ id: 'q1', content: 'None asked.' }],
+  };
+
+  it('passes when the inputs are cited in a sibling deliverable', async () => {
+    const verdict = await verdictFor(SPREAD, { ...COVERAGE, coversStageDeliverables: true });
+    expect(verdict).toMatchObject({ result: 'PASS', held: false });
+    expect(verdict.detail.unreferenced).toEqual([]);
+  });
+
+  it('fails an input no deliverable cites', async () => {
+    const byType = {
+      ...SPREAD,
+      'build-instructions': [{ id: 'b2', content: 'From code-generation-plan.' }],
+    };
+    const verdict = await verdictFor(byType, { ...COVERAGE, coversStageDeliverables: true });
+    expect(verdict.result).toBe('FAIL');
+    expect(verdict.detail.unreferenced).toEqual(['code-summary']);
+  });
+
+  it('does not count a citation in the questions marker', async () => {
+    const byType = {
+      'results-summary': [{ id: 'b1', content: 'All 12 tests pass.' }],
+      'build-instructions': [{ id: 'b2', content: 'Run npm test.' }],
+      'build-questions': [{ id: 'q1', content: 'code-generation-plan, code-summary' }],
+    };
+    const verdict = await verdictFor(byType, { ...COVERAGE, coversStageDeliverables: true });
+    expect(verdict.result).toBe('FAIL');
+    expect(verdict.detail.artifacts.map((a) => a.artifact)).not.toContain('build-questions');
+  });
+
+  it('reports a missing required deliverable as INCONCLUSIVE', async () => {
+    const byType = { 'build-instructions': SPREAD['build-instructions'] };
+    const verdict = await verdictFor(byType, { ...COVERAGE, coversStageDeliverables: true });
+    expect(verdict.result).toBe('INCONCLUSIVE');
+    expect(verdict.detail.artifacts[0]).toEqual({
+      artifact: 'results-summary',
+      reason: 'not found in graph',
+    });
+  });
+
+  it('judges each deliverable alone without the plan flag', async () => {
+    const verdict = await verdictFor(SPREAD, COVERAGE);
+    expect(verdict.result).toBe('FAIL');
+    expect(verdict.detail.artifacts[0]).toMatchObject({
+      artifact: 'results-summary',
+      unreferenced: ['code-generation-plan', 'code-summary'],
+    });
+  });
+});
+
 // A release sensor script's sibling imports. Without them the spawned
 // interpreter fails at startup with `Cannot find module` before the sensor
 // checks anything, which is what every pinned document sensor did.

@@ -688,6 +688,34 @@ describe('release coexistence matrix', () => {
     }
   });
 
+  // Every release from 2.6.18 judges upstream coverage over the stage's whole
+  // output; 2.3.3 judges each file alone, and so does every unpinned plan.
+  it('judges upstream coverage across the stage deliverables from 2.6.18 on', async () => {
+    const acrossByProfile = {};
+
+    for (const profileId of PROFILE_IDS) {
+      const { workflow, releaseLibrary, legacyLibrary } = await fixtureContext(profileId);
+      const release = buildExecutionPlan({ workflow, scope: 'poc', library: releaseLibrary }).plan;
+      const legacy = buildExecutionPlan({ workflow, scope: 'poc', library: legacyLibrary }).plan;
+      const coverageOf = (plan) =>
+        (plan?.stages ?? [])
+          .flatMap((stage) => stage.sensors ?? [])
+          .filter((sensor) => sensor.sensorId === 'upstream-coverage');
+      expect(coverageOf(release).length, profileId).toBeGreaterThan(0);
+      acrossByProfile[profileId] = [
+        ...new Set(coverageOf(release).map((sensor) => Boolean(sensor.coversStageDeliverables))),
+      ];
+      expect(
+        coverageOf(legacy).filter((sensor) => sensor.coversStageDeliverables),
+        profileId,
+      ).toEqual([]);
+    }
+
+    expect(acrossByProfile).toEqual(
+      Object.fromEntries(PROFILE_IDS.map((id) => [id, [id !== 'current-stable']])),
+    );
+  });
+
   // Every script sensor every allowlisted release runs, with the flag it is
   // spawned on and the budget it gets. A release that authors no input contract
   // keeps `--file-path`, and every authored budget is honoured as authored up to

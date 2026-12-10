@@ -97,6 +97,14 @@ const recordSensorsCoverRunRecords = (sensorsById = {}) =>
     String(sensorsById?.[sensorId]?.matches ?? '').includes(RUN_RECORD_COVERAGE_MARKER),
   );
 
+// An upstream-coverage sensor that takes `deliverables` judges the stage's whole
+// output: a citation in any sibling deliverable counts. Every catalog from 2.6.18
+// authors it; one without it (2.3.3) judges each file alone.
+const sensorCoversStageDeliverables = (sensor) => {
+  const schema = sensor?.inputSchema;
+  return Boolean(schema) && typeof schema === 'object' && Object.hasOwn(schema, 'deliverables');
+};
+
 // A catalog that routes a sensor through its OWN engine sensor dispatcher
 // (`{{INVOKE}} engine sensor-<id>`) authors that dispatcher's documented
 // exit-code contract for the per-sensor script behind it: exit 0 carries the
@@ -216,6 +224,13 @@ const dispatcherExitReason = (fileResults = [], total = 0) => {
 
 // The run-record naming convention: `<artifact>-timestamp[.md]`.
 const TIMESTAMP_MARKER_RE = /-timestamp(?:\.md)?$/;
+
+// Stage scaffolding, not a deliverable: the questions and timestamp markers and
+// the stage memory. Upstream-coverage leaves them out of the stage's output.
+const isScaffoldingArtifact = (name) => {
+  const type = String(name).replace(/\.md$/, '');
+  return type === 'memory' || type.endsWith('-questions') || type.endsWith('-timestamp');
+};
 
 // Classify a resolved sensor into its execution kind. A sensor whose id is one
 // of the graph evaluators runs in-process; otherwise it is a script sensor that
@@ -745,6 +760,8 @@ export {
   FILE_PATH_FLAG,
   OUTPUT_PATH_FLAG,
   recordSensorsCoverRunRecords,
+  sensorCoversStageDeliverables,
+  isScaffoldingArtifact,
   sensorDeclaresDispatcherExitCodes,
   SCRIPT_EXIT_TOOL_UNAVAILABLE,
   sensorKind,
@@ -779,6 +796,8 @@ export default {
   FILE_PATH_FLAG,
   OUTPUT_PATH_FLAG,
   recordSensorsCoverRunRecords,
+  sensorCoversStageDeliverables,
+  isScaffoldingArtifact,
   sensorDeclaresDispatcherExitCodes,
   SCRIPT_EXIT_TOOL_UNAVAILABLE,
   sensorKind,

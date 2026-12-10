@@ -49,6 +49,7 @@ import {
   evalRequiredSections,
   evalUpstreamCoverage,
   evalGraphCoverage,
+  isScaffoldingArtifact,
   TOOL_UNAVAILABLE_EXIT,
 } from '../shared/v2-sensor-contract.js';
 import {
@@ -709,6 +710,40 @@ export const createSensorRunner = ({
     }
     return written;
   };
+  // Upstream-coverage over the stage's whole output, for a catalog whose sensor
+  // judges it that way: the deliverables are read as one text, so a citation in
+  // a sibling deliverable counts. Scaffolding is left out of it.
+  const runStageCoverage = async ({ sensor, produced, consumes, plane }) => {
+    const missing = [];
+    const scanned = [];
+    const bodies = [];
+    for (const { artifact: artifactType, optional } of produced) {
+      if (isScaffoldingArtifact(artifactType)) continue;
+      const rows = await graph
+        .lookupArtifacts({ artifactType, includeContent: true })
+        .catch(() => []);
+      if (!rows.length && !optional) {
+        missing.push({ artifact: artifactType, reason: 'not found in graph' });
+      }
+      for (const row of rows) {
+        scanned.push({ artifact: artifactType, id: row.id ?? null });
+        bodies.push(row.content ?? '');
+      }
+    }
+    if (scanned.length === 0) {
+      if (gatePlane(sensor, plane) && missing.length === 0) {
+        return notApplicable('no matching deliverable at the gate', { fireOn: FIRE_ON_GATE });
+      }
+      const result = missing.length ? SENSOR_RESULT.INCONCLUSIVE : SENSOR_RESULT.PASS;
+      return { result, detail: { artifacts: missing, reason: 'no deliverables yet' } };
+    }
+    const evalled = evalUpstreamCoverage(bodies.join('\n'), consumes);
+    const result =
+      evalled.result === SENSOR_RESULT.PASS && missing.length
+        ? SENSOR_RESULT.INCONCLUSIVE
+        : evalled.result;
+    return { result, detail: { artifacts: [...missing, ...scanned], ...evalled.detail } };
+  };
   // Evaluate one `graph` sensor against the artifacts this stage produced. Each
   // produced artifact's content is read from Neptune and fed to the in-process
   // evaluator. The worst result across the produced artifacts wins (a single
@@ -738,6 +773,9 @@ export const createSensorRunner = ({
     }
     const isCoverage = sensor.sensorId === 'upstream-coverage';
     const checkedConsumes = isCoverage ? await writtenConsumes(consumes) : [];
+    if (isCoverage && sensor.coversStageDeliverables) {
+      return runStageCoverage({ sensor, produced, consumes: checkedConsumes, plane });
+    }
     const details = [];
     let worst = SENSOR_RESULT.PASS;
     let deliverables = 0;

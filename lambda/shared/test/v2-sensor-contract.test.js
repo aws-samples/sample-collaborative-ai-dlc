@@ -2,7 +2,9 @@ import { describe, it, expect } from 'vitest';
 import {
   SENSOR_RESULT,
   recordSensorsCoverRunRecords,
+  sensorCoversStageDeliverables,
   sensorDeclaresDispatcherExitCodes,
+  isScaffoldingArtifact,
   sensorKind,
   severityGate,
   sensorPathFlag,
@@ -323,6 +325,32 @@ describe('evalRequiredSections — a timestamp run record', () => {
     const withExemption = evalRequiredSections(cyclic, name, { recordTimestampExempt: true });
     expect(withExemption).toEqual(evalRequiredSections(cyclic, name));
     expect(withExemption.pass).toBe(false);
+  });
+});
+
+describe('sensorCoversStageDeliverables', () => {
+  it('is true for an upstream-coverage sensor that takes the stage deliverables', () => {
+    const inputSchema = { output_path: 'string', consumes: 'string[]', deliverables: 'string[]' };
+    expect(sensorCoversStageDeliverables({ inputSchema })).toBe(true);
+  });
+
+  it('is false for the 2.3.3 sensor, which judges one file', () => {
+    const inputSchema = { output_path: 'string', consumes: 'string[]' };
+    expect(sensorCoversStageDeliverables({ inputSchema })).toBe(false);
+    expect(sensorCoversStageDeliverables({})).toBe(false);
+  });
+});
+
+describe('isScaffoldingArtifact', () => {
+  it('names the questions and timestamp markers and the stage memory', () => {
+    expect(isScaffoldingArtifact('requirements-analysis-questions')).toBe(true);
+    expect(isScaffoldingArtifact('practices-discovery-timestamp.md')).toBe(true);
+    expect(isScaffoldingArtifact('memory')).toBe(true);
+  });
+
+  it('does not name a deliverable', () => {
+    expect(isScaffoldingArtifact('requirements')).toBe(false);
+    expect(isScaffoldingArtifact('build-test-results')).toBe(false);
   });
 });
 
