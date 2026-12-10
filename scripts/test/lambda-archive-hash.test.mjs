@@ -126,3 +126,11 @@ test('every Lambda that builds inside its source directory keeps .build out of t
     );
   }
 });
+
+test('no bundled Lambda command embeds an absolute path', () => {
+  // Commands are part of the archive hash; an absolute path renames the
+  // archive in every new checkout directory.
+  for (const { id, block } of bundledLambdas) {
+    assert.doesNotMatch(block, /abspath\(/, `${id} must use a relative cd in its commands`);
+  }
+});
