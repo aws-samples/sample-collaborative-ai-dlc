@@ -40,6 +40,7 @@ module "agents_lambda" {
         "cd ../.. && npm run build -w agents",
         ":zip lambda/agents/.build",
       ]
+      patterns = ["!\\.build/.*"]
     }
   ]
 

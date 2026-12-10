@@ -169,6 +169,7 @@ module "engine_data_lambda" {
         "cd ../.. && npm run build -w engine-data",
         ":zip lambda/engine-data/.build",
       ]
+      patterns = ["!\\.build/.*"]
     }
   ]
   hash_extra = local.mcp_shared_sources_hash

@@ -222,6 +222,7 @@ module "mcp_tools_lambda" {
         "cd ../.. && npm run build -w mcp-tools",
         ":zip lambda/mcp-tools/.build",
       ]
+      patterns = ["!\\.build/.*"]
     }
   ]
   hash_extra = local.mcp_shared_sources_hash
@@ -368,6 +369,7 @@ module "mcp_interceptor_lambda" {
         "cd ../.. && npm run build -w mcp-interceptor",
         ":zip lambda/mcp-interceptor/.build",
       ]
+      patterns = ["!\\.build/.*"]
     }
   ]
   hash_extra = local.mcp_shared_sources_hash

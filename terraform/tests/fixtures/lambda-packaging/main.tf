@@ -55,3 +55,21 @@ module "workflows" {
 }
 output "lookup_zip" { value = module.lookup.local_filename }
 output "workflows_zip" { value = module.workflows.local_filename }
+# Shaped like the real Lambdas: the build writes into the hashed source directory.
+module "bundled" {
+  source        = "terraform-aws-modules/lambda/aws"
+  version       = "~> 8.0"
+  function_name = "inert-bundled"
+  artifacts_dir = "builds/lambda-packaging/bundled"
+  runtime       = "nodejs24.x"
+  handler       = "index.handler"
+  create_role   = false
+  lambda_role   = "arn:aws:iam::123456789012:role/inert"
+  source_path = [{
+    path     = "${path.module}/src/bundled${substr(data.external.workspace.result.epoch, 0, 0)}"
+    commands = ["mkdir -p .build && cp index.js .build/index.mjs", ":zip .build"]
+    patterns = ["!\\.build/.*"]
+  }]
+  hash_extra = var.hash_extra
+}
+output "bundled_zip" { value = module.bundled.local_filename }

@@ -16,6 +16,20 @@ run "initial_module_owned_build" {
     error_message = "Module must build both local archives before completing mocked Lambda creation."
   }
 }
+run "rebuilt_source_keeps_package_name" {
+  module {
+    source = "./tests/fixtures/lambda-packaging"
+  }
+  command = plan
+  assert {
+    condition     = output.bundled_zip == run.initial_module_owned_build.bundled_zip
+    error_message = "Build output left in the source directory must not change the package name."
+  }
+  assert {
+    condition     = output.workflows_zip == run.initial_module_owned_build.workflows_zip
+    error_message = "With nothing changed, a dependent Lambda's package name must be known at plan time."
+  }
+}
 run "configuration_change_plan" {
   module {
     source = "./tests/fixtures/lambda-packaging"
@@ -55,6 +69,10 @@ run "clean_runner_unchanged" {
     condition     = fileexists(output.lookup_zip) && fileexists(output.workflows_zip)
     error_message = "Unchanged source must still have archives recreated on a clean runner."
   }
+  assert {
+    condition     = output.bundled_zip == run.initial_module_owned_build.bundled_zip
+    error_message = "A fresh checkout of unchanged source must keep the package name."
+  }
 }
 run "clean_runner_configuration_change" {
   module {
@@ -85,5 +103,9 @@ run "clean_runner_code_change" {
   assert {
     condition     = fileexists(output.lookup_zip) && fileexists(output.workflows_zip)
     error_message = "New source hashes must be built by the module."
+  }
+  assert {
+    condition     = output.bundled_zip != run.initial_module_owned_build.bundled_zip
+    error_message = "A shared-source or lockfile change (hash_extra) must still rename the package."
   }
 }

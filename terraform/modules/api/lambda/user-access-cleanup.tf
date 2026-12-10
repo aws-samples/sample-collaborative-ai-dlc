@@ -68,6 +68,7 @@ module "user_access_cleanup_lambda" {
       "cd ../.. && npm run build -w user-access-cleanup-lambda",
       ":zip lambda/user-access-cleanup/.build",
     ]
+    patterns = ["!\\.build/.*"]
   }]
   hash_extra                        = local.shared_sources_hash
   create_role                       = false

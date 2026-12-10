@@ -90,3 +90,39 @@ test('every bundled Lambda archive hash covers the root lockfile', () => {
     );
   }
 });
+
+// Lambdas whose build writes into a .build folder under lambda/ (at any
+// depth, with or without ./ or a trailing slash); the managed-environments
+// ones build into terraform/builds and need no filter.
+const buildsInSourceDir = bundledLambdas.filter(({ block }) =>
+  /":zip (?:\.\/)?lambda\/[^"]*\.build\/?"/.test(block),
+);
+
+test('every bundled Lambda zips either its own .build folder or a folder under terraform/builds', () => {
+  // A Lambda that zipped another folder inside its source path would be
+  // skipped by the .build check below and churn the same way.
+  for (const { id, block } of bundledLambdas) {
+    const targets = [...block.matchAll(/":zip ([^"]+)"/g)].map((match) => match[1]);
+    assert.ok(targets.length > 0, `${id} must zip its build output`);
+    for (const target of targets) {
+      assert.match(
+        target,
+        /^(?:(?:\.\/)?lambda\/[^"]*\.build\/?|terraform\/builds\/.+)$/,
+        `${id} zips ${target}: build into lambda/<name>/.build or under terraform/builds`,
+      );
+    }
+  }
+  assert.ok(buildsInSourceDir.length > 0);
+});
+
+test('every Lambda that builds inside its source directory keeps .build out of the archive name', () => {
+  // The module hashes every file under source_path. Without the filter, the
+  // first build adds .build/ there, so the next plan gets a new archive name
+  // and uploads unchanged code again.
+  for (const { id, block } of buildsInSourceDir) {
+    assert.ok(
+      block.includes('patterns = ["!\\\\.build/.*"]'),
+      `${id} must exclude .build/ from the hash`,
+    );
+  }
+});
