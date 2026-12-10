@@ -119,6 +119,36 @@ describe('deriveIntentStatus', () => {
     ).toBe(stalled);
   });
 
+  // While the agent of a native intent works, the loop touches the row of the
+  // intent and writes nothing else a page reads: no event, no stage row, and
+  // the lists load no output. The row alone has to keep the run alive.
+  it.each([
+    [5, false],
+    [29, false],
+    [40, true],
+  ])(
+    'a native run whose row was touched %s minutes ago, with nothing else, is stalled=%s',
+    (minutes, stalled) => {
+      const intent = {
+        status: 'RUNNING' as const,
+        engine: 'native' as const,
+        createdAt: daysAgo(1),
+        updatedAt: minutesAgo(minutes),
+      };
+      // What a list has: the summary of the intent.
+      expect(deriveIntentStatus(intent, { now: NOW }).stalled).toBe(stalled);
+      // What Overview and the sidebar have: the detail, with no event and no stage.
+      const fromDetail = statusFromDetail(
+        { intent, events: [], stages: [], gates: [] },
+        { now: NOW },
+      );
+      expect(fromDetail.stalled).toBe(stalled);
+      // What Work has beside it: the newest output it loaded, here none.
+      expect(deriveIntentStatus(intent, { now: NOW, lastActivityAt: null }).stalled).toBe(stalled);
+      if (stalled) expect(fromDetail.since).toBe(minutesAgo(minutes));
+    },
+  );
+
   it('falls back to updatedAt when no activity timestamp is given', () => {
     expect(
       deriveIntentStatus(

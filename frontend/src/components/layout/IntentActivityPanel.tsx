@@ -500,7 +500,8 @@ function TimelineTab({
   /** The intent detail has not answered yet: nothing is known about its events. */
   pending?: boolean;
 }) {
-  const { stageNameOf, stageRows } = useIntent();
+  const { detail, stageNameOf, stageRows } = useIntent();
+  const native = isNativeIntent(detail?.intent);
   const { user } = useAuth();
   const members = useDiscussions()?.members ?? NO_MEMBERS;
   const [filter, setFilter] = useState<TimelineFilter>('all');
@@ -532,8 +533,15 @@ function TimelineTab({
   }, [events]);
 
   const groups = useMemo(
-    () => buildTimeline(rendered, { stageNameOf, stages: stageRows, currentUser: user, members }),
-    [rendered, stageNameOf, stageRows, user, members],
+    () =>
+      buildTimeline(rendered, {
+        stageNameOf,
+        stages: stageRows,
+        currentUser: user,
+        members,
+        native,
+      }),
+    [rendered, stageNameOf, stageRows, user, members, native],
   );
   const totals = useMemo(() => countTimeline(groups), [groups]);
   const visible = useMemo(() => filterTimeline(groups, filter), [groups, filter]);

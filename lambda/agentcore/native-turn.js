@@ -50,6 +50,7 @@ import {
   RUNTIME_MCP_GATEWAY_ONLY,
   RUNTIME_MCP_GATEWAY_ONLY_MESSAGE,
 } from '../shared/runtime-mcp-policy.js';
+import { NATIVE_AGENT_CLIS } from '../shared/v2-process-keys.js';
 import { turnAidlc } from './aidlc-adapter.js';
 import { isCredentialFailure, isCreditExhaustion } from './cli/credential-errors.js';
 import { getDriver, selectCli } from './cli/drivers.js';
@@ -66,9 +67,6 @@ import { OFF_MOUNT_CACHE_ENV } from './persona-dispatch.js';
 import { scrubCustomMcpAuth } from './stage-materializer.js';
 
 const logger = new Logger({ persistentKeys: { component: 'agentcore', module: 'native-turn' } });
-
-// The coding CLIs a native turn runs. Claude Code is the first (D8).
-export const NATIVE_CLIS = Object.freeze(['claude']);
 
 // How a turn ends when the CLI ran to its end (D87). The adapter answers one
 // of them; a turn that did not get that far is `failed`.
@@ -227,7 +225,7 @@ const createEnding = () => {
 // and this invocation has it. `{ cli }`, or `{ refusal }` with the failed turn.
 const pinnedCli = ({ meta, availableClis, missingCredentialBindings }) => {
   const requested = meta.agentCli ?? null;
-  if (!NATIVE_CLIS.includes(requested)) {
+  if (!NATIVE_AGENT_CLIS.includes(requested)) {
     return {
       refusal: failed(
         TURN_REASONS.cliUnsupported,

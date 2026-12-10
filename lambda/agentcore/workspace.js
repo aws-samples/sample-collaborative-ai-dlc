@@ -14,6 +14,7 @@ import { buildCloneUrl } from '../shared/git-providers.js';
 import { withGitCredential as defaultWithGitCredential } from './git-auth.js';
 import { validateSparseDirectories, validateSparseCheckout } from '../shared/sparse-checkout.js';
 import { runGitCommand, withGitHooksDisabled } from './git-runner.js';
+import { lastLines } from './last-lines.js';
 import { isValidRepoPath } from '../shared/repo-validation.js';
 import { repoTargetDirs } from './repo-paths.js';
 
@@ -72,6 +73,12 @@ export const SHALLOW_CLONE_ARGS = Object.freeze(['clone', '--depth', '1', '--no-
 // device" or "error: unable to write file ...: Disk quota exceeded".
 const STORAGE_EXHAUSTED = /no space left on device|disk quota exceeded/i;
 export const isStorageExhausted = (result) => STORAGE_EXHAUSTED.test(result?.stderr ?? '');
+
+// How much of what Git printed for a failed clone is kept. Its last line
+// alone can name no cause: "fetch-pack: invalid index-pack output" follows a
+// connection that was cut as it follows a write that failed, and only the
+// lines before it say which.
+const CLONE_DETAIL = Object.freeze({ lines: 6, characters: 1000 });
 
 // The sparse (cone) part of a checkout, for a validated selection. An empty
 // selection is a full checkout: no extra arguments, and both steps succeed
@@ -308,12 +315,13 @@ export const checkoutRepo = async ({
   }
   const cloned = clone.code === 0;
   if (!cloned) {
+    // The full clone's stderr is captured rather than streamed; keep its last
+    // lines (the remote URL is credential-free; a helper supplies the secret).
+    const detail = lastLines(clone.stderr, CLONE_DETAIL);
     logger.error('clone failed', {
       provider: gitProvider,
       reason: clone.error || 'clone_failed',
-      // The full clone's stderr is captured rather than streamed; keep its
-      // last line (the remote URL is credential-free; a helper supplies the secret).
-      detail: clone.stderr?.trim().split('\n').at(-1),
+      detail: detail || undefined,
     });
     // Empty remote repositories clone successfully. Any clone failure is a
     // real authentication/authorization/repository error; remove partial git
@@ -325,6 +333,8 @@ export const checkoutRepo = async ({
       cloned: false,
       branchOk: false,
       error: clone.error || 'clone_failed',
+      // What Git said, for a caller that reports the failure to a member.
+      ...(detail ? { detail } : {}),
     };
   }
   // Defense in depth: origin was cloned from this same clean URL, but re-stamp

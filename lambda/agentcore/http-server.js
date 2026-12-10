@@ -21,13 +21,15 @@ import {
 //     → accepts in ms, runs init-ws as a background job (clone + branch
 //       publish can outlive the orchestrator Lambda), completes the
 //       orchestrator's durable callback with init-ws's {ok, reason, detail}.
-//   { "command": "native-prepare-start", projectId, intentId, executionId, callbackId }
+//   { "command": "native-prepare-start", projectId, intentId, executionId, callbackId,
+//     orchestratorRunId? }
 //     → accepts in ms like init-ws-start; a background job prepares the
 //       workspace of a NATIVE intent on the workspace storage (directory,
 //       checkouts, attachments) and completes the orchestrator's durable
 //       callback with {ok, reason, detail}. What belongs to the intent is read
 //       from its execution row, not from the payload.
 //   { "command": "native-turn-start", projectId, intentId, executionId, callbackId,
+//     orchestratorRunId?,
 //     turn: { kind: "start" | "answer" | "continue" | "resume", reply? } }
 //     → accepts in ms; a background job runs the intent's coding CLI in its
 //       workspace (once, or again where the conversation was lost) and

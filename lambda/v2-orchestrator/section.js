@@ -290,11 +290,17 @@ export const awaitEngineGate = async (
     // A gate for one unit lane (requires unitSlug) while sibling lanes keep
     // running: it never parks META, whose RUNNING status they still need.
     laneGate = false,
+    // The structured questions of a `question` gate, as the JSON string the
+    // row holds. Only the loop of a native intent passes them; a gate without
+    // them writes and broadcasts what it did before.
+    questions = null,
   },
 ) => {
   const { store, broadcast, ids, runId } = toolkit;
   const { executionId, intentId, projectId } = ids;
   const humanTaskId = `eg-${name}-${runId}`;
+  // Written to the row and broadcast with the gate, when the gate has them.
+  const questionFields = questions ? { questions } : {};
   const ownsRun = async () => {
     const meta = await store.getExecution(executionId, { consistentRead: true });
     return Boolean(meta) && (!runId || !meta.orchestratorRunId || meta.orchestratorRunId === runId);
@@ -327,6 +333,7 @@ export const awaitEngineGate = async (
         kind,
         prompt,
         options,
+        ...questionFields,
         ...(laneGate ? { laneGate: true } : {}),
         ...(skipTargets ? { skipTargets } : {}),
         ...(recomposeTargets ? { recomposeTargets } : {}),
@@ -379,6 +386,7 @@ export const awaitEngineGate = async (
         kind,
         prompt,
         options,
+        ...questionFields,
         ...(skipTargets ? { skipTargets } : {}),
         ...(recomposeTargets ? { recomposeTargets } : {}),
         ...(nextStageId !== undefined ? { nextStageId } : {}),

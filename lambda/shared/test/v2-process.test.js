@@ -4068,4 +4068,136 @@ describe('createProcessStore — native workspace record', () => {
       });
     });
   });
+
+  // Start captures the methodology of the space onto the row, as it captures
+  // the sandbox policy: in the conditional first launch, and its rollback
+  // takes it off again.
+  describe('the methodology an intent is started with', () => {
+    const DEFAULT = { id: 'aidlc', settings: null };
+    const FORK = {
+      id: 'aidlc',
+      settings: { provider: 'github', repository: 'acme/aidlc-fork', ref: 'v3', plugins: [] },
+    };
+    const draft = (executionId) =>
+      store.createExecution({ ...native(executionId), status: 'DRAFT' });
+    const launch = (executionId, nativeMethodology, more = {}) =>
+      store.updateExecution({
+        executionId,
+        projectId: 'p1',
+        status: 'CREATED',
+        fromStatus: 'DRAFT',
+        nativeMethodology,
+        ...more,
+      });
+    const rollBack = (executionId, more = {}) =>
+      store.updateExecution({
+        executionId,
+        projectId: 'p1',
+        status: 'DRAFT',
+        fromStatus: 'CREATED',
+        nativeMethodology: null,
+        ...more,
+      });
+
+    it.each([
+      ['the default of the methodology', DEFAULT],
+      ['settings of the space', FORK],
+    ])('captures %s in the first launch and returns the row', async (_label, captured) => {
+      const executionId = `e-capture-${captured.settings ? 'fork' : 'default'}`;
+      await draft(executionId);
+      time = LATER;
+      const row = await launch(executionId, captured);
+      expect(row).toMatchObject({ status: 'CREATED', updatedAt: LATER });
+      expect(row.nativeMethodology).toEqual(captured);
+      expect(await stored(executionId)).toEqual(row);
+    });
+
+    it('removes it in the rollback of that launch, so the draft follows its space again', async () => {
+      await draft('e-rollback');
+      const before = await stored('e-rollback');
+      await launch('e-rollback', FORK);
+      const row = await rollBack('e-rollback');
+      expect(row.status).toBe('DRAFT');
+      expect(row).not.toHaveProperty('nativeMethodology');
+      expect(await stored('e-rollback')).toEqual({ ...before, GSI1SK: row.GSI1SK });
+    });
+
+    // The write of Start: it pins the credential in the same update, which
+    // makes the update one item of a transaction.
+    it('is captured and removed in the transaction that pins the credential', async () => {
+      await draft('e-transaction');
+      const pinned = {
+        agentCli: 'claude',
+        credentialBinding: { provider: 'bedrock', source: 'platform' },
+        agentSandbox: { enabled: false, version: null, settings: {} },
+      };
+      const launched = await launch('e-transaction', FORK, pinned);
+      expect(launched).toMatchObject({ status: 'CREATED', ...pinned, nativeMethodology: FORK });
+      const rolledBack = await rollBack('e-transaction', {
+        agentCli: null,
+        credentialBinding: null,
+        agentSandbox: null,
+      });
+      expect(rolledBack.status).toBe('DRAFT');
+      expect(rolledBack).not.toHaveProperty('nativeMethodology');
+    });
+
+    it('captures nothing when the row is no draft any more', async () => {
+      await store.createExecution(native('e-not-draft'));
+      const before = await stored('e-not-draft');
+      await expect(launch('e-not-draft', DEFAULT)).rejects.toMatchObject({
+        name: 'ConditionalCheckFailedException',
+      });
+      expect(await stored('e-not-draft')).toEqual(before);
+    });
+
+    it.each([
+      ['a write without a status', {}],
+      ['a launch without a condition', { status: 'CREATED' }],
+      ['a relaunch of a failed run', { status: 'CREATED', fromStatus: 'FAILED' }],
+      ['a relaunch of a stranded run', { status: 'CREATED', fromStatus: 'CREATED' }],
+      ['a write of a running intent', { status: 'RUNNING', fromStatus: 'CREATED' }],
+      ['a draft that was never launched', { status: 'DRAFT', fromStatus: 'DRAFT' }],
+      ['a cancel', { status: 'CANCELLED', fromStatus: 'CREATED' }],
+    ])('throws on %s before any write', async (_label, write) => {
+      for (const nativeMethodology of [DEFAULT, null]) {
+        ddb.send.mockClear();
+        await expect(
+          store.updateExecution({
+            executionId: 'e-lifecycle',
+            projectId: 'p1',
+            startedAt: PREPARED,
+            ...write,
+            nativeMethodology,
+          }),
+        ).rejects.toThrow(/can only be captured during the first conditional launch/);
+        expect(ddb.send).not.toHaveBeenCalled();
+      }
+    });
+
+    it.each([
+      ['a string', 'aidlc'],
+      ['a list', [DEFAULT]],
+      ['no id', { settings: null }],
+      ['an empty id', { id: '', settings: null }],
+      ['an id that is not a string', { id: 7, settings: null }],
+      ['no settings', { id: 'aidlc' }],
+      ['settings that are a string', { id: 'aidlc', settings: 'v3' }],
+      ['settings that are a list', { id: 'aidlc', settings: [] }],
+      ['another key', { ...DEFAULT, connections: [] }],
+    ])('throws on %s before any write', async (_label, nativeMethodology) => {
+      ddb.send.mockClear();
+      await expect(
+        store.updateExecution({
+          executionId: 'e-shape',
+          projectId: 'p1',
+          startedAt: PREPARED,
+          status: 'CREATED',
+          fromStatus: 'DRAFT',
+          nativeMethodology,
+        }),
+      ).rejects.toThrow(/can only be captured during the first conditional launch/);
+      expect(ddb.send).not.toHaveBeenCalled();
+    });
+  });
 });

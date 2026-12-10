@@ -16,7 +16,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { NATIVE_CLIS, runTurn, TURN_REASONS, TURN_RESULTS } from '../native-turn.js';
+import { NATIVE_AGENT_CLIS } from '../../shared/v2-process-keys.js';
+import { runTurn, TURN_REASONS, TURN_RESULTS } from '../native-turn.js';
 import { scriptedClaude } from './helpers/scripted-claude.js';
 
 const fakeToken = ['fixture', 'bearer', 'token', '9a41'].join('-');
@@ -993,7 +994,7 @@ describe('a turn that fails', () => {
 
 describe('what a turn refuses before it runs', () => {
   it('runs Claude Code and no other CLI', async () => {
-    expect(NATIVE_CLIS).toEqual(['claude']);
+    expect(NATIVE_AGENT_CLIS).toEqual(['claude']);
     for (const agentCli of ['kiro', 'codex', 'opencode', undefined]) {
       row = nativeMeta({ agentCli });
       expect(await turnWith({}, { availableClis: ['claude', 'kiro', 'codex'] })).toMatchObject({

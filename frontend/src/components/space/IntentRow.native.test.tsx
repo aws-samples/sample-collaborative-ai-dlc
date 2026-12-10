@@ -8,6 +8,7 @@ import type { Intent } from '@/services/intents';
 
 const NOW = Date.parse('2026-12-04T12:00:00Z');
 const hoursAgo = (h: number) => new Date(NOW - h * 3_600_000).toISOString();
+const minutesAgo = (m: number) => new Date(NOW - m * 60_000).toISOString();
 
 function intent(id: string, status: Intent['status'], extra: Partial<Intent> = {}): Intent {
   return {
@@ -77,5 +78,19 @@ describe('IntentRow for a native intent', () => {
   it('keeps the text of the meta line after the mark', () => {
     renderRows(native('n1', 'FAILED'));
     expect(row('n1').getByTestId('intent-row-meta')).toHaveTextContent(/^Native\s*Failed 2 h ago$/);
+  });
+
+  // While its agent works, a native intent writes nothing a list reads but its
+  // own row, which the loop touches: the row keeps it from reading as stalled.
+  it('reads a running native intent as running while its row was touched five minutes ago', () => {
+    renderRows(native('n1', 'RUNNING', { updatedAt: minutesAgo(5) }));
+    expect(row('n1').getByText('Running')).toBeInTheDocument();
+    expect(row('n1').queryByText(/Stalled/)).toBeNull();
+  });
+
+  it('reads it as stalled once its row was last touched forty minutes ago', () => {
+    renderRows(native('n1', 'RUNNING', { updatedAt: minutesAgo(40) }));
+    expect(row('n1').getByTestId('intent-row-meta')).toHaveTextContent(/Stalled/);
+    expect(row('n1').queryByText('Running')).toBeNull();
   });
 });

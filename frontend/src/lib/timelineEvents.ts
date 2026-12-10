@@ -95,6 +95,8 @@ export interface TimelineContext {
   members?: readonly TimelinePerson[];
   /** Readable unit name for a unit slug; defaults to the humanised slug. */
   unitNameOf?: (slug: string) => string;
+  /** The events of a native intent: a failed run is described without a stage. */
+  native?: boolean;
 }
 
 function unitName(ctx: TimelineContext, slug: string): string {
@@ -118,8 +120,8 @@ const GIT_FAILURE_SENTENCES: Record<string, string> = {
   merge_failed: 'The branches could not be merged.',
 };
 
-function failureSentence(code: string | undefined, summary: string): string {
-  const failure = describeFailure(code, summary);
+function failureSentence(code: string | undefined, summary: string, native = false): string {
+  const failure = describeFailure(code, summary, { native });
   if (failure.sentence !== GENERIC_FAILURE_SENTENCE) return failure.sentence;
   return (failure.code && GIT_FAILURE_SENTENCES[failure.code]) || failure.sentence;
 }
@@ -356,6 +358,14 @@ function humanizeType(type: string): string {
   return `${family}: ${outcome}`;
 }
 
+// The events only a native run records. The install of its methodology is the
+// last part of preparing its workspace, and a run that stopped for a member
+// waits as a question does.
+const NATIVE_EVENT_TONES: Record<string, TimelineTone> = {
+  'v2.native.installed': 'workspace',
+  'v2.native.attention': 'waiting',
+};
+
 function releaseTone(type: string): TimelineTone | null {
   if (!RELEASE_EVENT_FAMILIES.some((family) => type.startsWith(family))) return null;
   if (RELEASE_OUTCOME_FAILED.test(type)) return 'error';
@@ -397,7 +407,7 @@ export function timelineTone(event: IntentActivityEvent): TimelineTone {
   if (/\.(failed|record_failed|merge_failed|push_failed)$/.test(type)) return 'error';
   if (type === 'v2.review.not_ready' || type === 'v2.review.inconclusive') return 'waiting';
   if (type === 'v2.review.ready') return 'success';
-  return releaseTone(type) ?? 'neutral';
+  return NATIVE_EVENT_TONES[type] ?? releaseTone(type) ?? 'neutral';
 }
 
 function technicalItems(event: IntentActivityEvent): TimelineTechnicalItem[] {
@@ -524,7 +534,7 @@ function describeRunEvent(
       const where = failure.stageId ? ` in ${displayStageName(failure.stageId)}` : '';
       return {
         label: `Run failed${where}`,
-        excerpt: failureSentence(undefined, summary),
+        excerpt: failureSentence(undefined, summary, ctx.native),
         category: 'error',
         runLevel: true,
       };
@@ -1023,6 +1033,21 @@ function describeWorkspaceEvent(event: IntentActivityEvent): TimelineContent | n
   return null;
 }
 
+// What a native run records beside the events it shares with a platform run.
+// The summaries are the backend's: which methodology was installed, at which
+// version and commit, and why the run needs a member. They are shown as they
+// are, so this names no methodology.
+function describeNativeEvent(event: IntentActivityEvent): TimelineContent | null {
+  const excerpt = boundedExcerpt(event.summary) || null;
+  switch (event.type) {
+    case 'v2.native.installed':
+      return { label: 'Methodology installed', excerpt, category: 'workspace', runLevel: true };
+    case 'v2.native.attention':
+      return { label: 'The run needs attention', excerpt, category: 'question', runLevel: true };
+  }
+  return null;
+}
+
 function describeOtherEvent(event: IntentActivityEvent, ctx: TimelineContext): TimelineContent {
   const { type } = event;
   const summary = event.summary ?? '';
@@ -1067,6 +1092,7 @@ function describeCore(
     describeUnitLifecycleEvent(event, ctx) ??
     describeUnitPlanEvent(event, ctx) ??
     describeWorkspaceEvent(event) ??
+    describeNativeEvent(event) ??
     describeOtherEvent(event, ctx);
   return { excerpt: null, groupKey: null, runLevel: false, stageId, ...content };
 }
