@@ -7404,14 +7404,14 @@ describe('PUT /gates/{humanTaskId}/draft', () => {
     );
     const entry = { selectedOptions: [0], freeText: 'why', comment: 'only if X' };
     const kept = await saveDraft(sub, projectId, intent.id, 'h-fields', {
-      answers: Array(6).fill(entry),
+      answers: Array.from({ length: 6 }, () => ({ ...entry })),
     });
     expect(kept.statusCode).toBe(200);
     expect(procStore.get(humanKey).draftAnswer.answers[0]).toEqual(entry);
 
     const long = { selectedOptions: [], freeText: 'x'.repeat(20_000) };
     const oversized = await saveDraft(sub, projectId, intent.id, 'h-fields', {
-      answers: Array(6).fill(long),
+      answers: Array.from({ length: 6 }, () => ({ ...long })),
     });
     expect(oversized.statusCode).toBe(400);
     expect(JSON.parse(oversized.body).code).toBe('invalid_gate_draft');
