@@ -1306,7 +1306,9 @@ export const intentsService = {
       }
       nextToken = page.nextToken;
     } while (nextToken);
-    return [...matches.values()];
+    return [...matches.values()].filter(
+      (intent) => intent.status !== 'CANCELLED' && intent.status !== 'FAILED',
+    );
   },
   // `options.signal` lets the query cache cancel the read;
   // omitted, the request is exactly the plain GET.

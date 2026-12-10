@@ -58,8 +58,14 @@ If the space has one or more trackers bound (GitHub Issues, GitLab Issues, Jira 
 
 You can edit the imported prompt freely before starting.
 
-If another intent in this space is linked to the same issue, a confirmation lets you choose **Open existing intent** to close the dialog and open it in the current tab or **Start anyway**.
-The intent title links open in a new tab.
+If another intent in this space is linked to the same issue, a confirmation lists the matching intents and lets you choose **Cancel** or **Start anyway**.
+**Cancel** is focused initially and closes the dialog while keeping your brief and attachments.
+Each match shows its status and update time. The list uses the space's ordering:
+work needing attention, other active work, drafts, then completed intents, with
+the most recent activity first within each group. Cancelled and failed intents
+do not trigger the warning.
+The intent title links open in a new tab, on Overview unless human action is needed.
+The duplicate check is advisory: if it fails, the issue is imported normally.
 
 Reopen **Start from an issue** to see the linked issue number and original title.
 The pencil button opens issue selection again. Selecting another issue replaces

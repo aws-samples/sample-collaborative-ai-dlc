@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate } from 'react-router';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
+import { StatusPill } from '@/components/ui/status-pill';
+import { RelativeTime } from '@/components/ui/relative-time';
+import { intentRowTitle } from '@/components/space/IntentRow';
+import { orderIntents } from '@/components/space/intentGrouping';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -35,6 +38,7 @@ import { ApiError } from '@/services/api';
 import { intentsService, type Intent } from '@/services/intents';
 import type { Project, TrackerBinding } from '@/services/projects';
 import { getTrackerProvider } from '@/lib/trackerProviders';
+import { intentEntryPath } from '@/lib/intentEntry';
 import { cn } from '@/lib/utils';
 
 interface Props {
@@ -102,7 +106,6 @@ export function IntentSourcePicker({
   currentIntentId,
   onSelect,
 }: Props) {
-  const navigate = useNavigate();
   const trackers = project.trackers;
   const [bindingId, setBindingId] = useState(trackers[0]?.id ?? '');
   const binding = useMemo(
@@ -148,7 +151,6 @@ export function IntentSourcePicker({
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
-  const [selectionError, setSelectionError] = useState<string | null>(null);
   const [pending, setPending] = useState<{
     issue: TrackerIssue;
     binding: TrackerBinding;
@@ -159,7 +161,6 @@ export function IntentSourcePicker({
 
   useEffect(() => {
     setChecking(false);
-    setSelectionError(null);
     setPending(null);
     return () => {
       selectionRequest.current?.abort();
@@ -177,20 +178,19 @@ export function IntentSourcePicker({
     const request = new AbortController();
     selectionRequest.current = request;
     setChecking(true);
-    setSelectionError(null);
     try {
-      const intents = await intentsService.findBySource(
-        project.id,
-        { ...issue, bindingId: selectedBinding.id },
-        { excludeIntentId: currentIntentId, signal: request.signal },
-      );
+      // The duplicate check is advisory: a failed lookup must not block import.
+      const intents = await intentsService
+        .findBySource(
+          project.id,
+          { ...issue, bindingId: selectedBinding.id },
+          { excludeIntentId: currentIntentId, signal: request.signal },
+        )
+        .catch(() => []);
       if (request.signal.aborted) return;
-      if (intents.length) setPending({ issue, binding: selectedBinding, intents });
+      if (intents.length)
+        setPending({ issue, binding: selectedBinding, intents: orderIntents(intents) });
       else onSelect(issue, selectedBinding);
-    } catch {
-      if (!request.signal.aborted) {
-        setSelectionError('Could not check for existing intents. Select the issue again to retry.');
-      }
     } finally {
       if (selectionRequest.current === request) {
         selectionRequest.current = null;
@@ -361,38 +361,36 @@ export function IntentSourcePicker({
               {pending?.intents.length === 1 ? 'Existing intent found' : 'Existing intents found'}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              This issue already has {pending?.intents.length === 1 ? 'an intent' : 'intents'} in
-              this space:
+              This issue already has {pending?.intents.length}{' '}
+              {pending?.intents.length === 1 ? 'intent' : 'intents'} in this space. Start a new
+              intent anyway?
             </AlertDialogDescription>
           </AlertDialogHeader>
           <ul className="max-h-60 space-y-2 overflow-y-auto text-sm">
             {pending?.intents.map((intent) => (
               <li key={intent.id}>
                 <a
-                  className="text-primary underline"
-                  href={`/space/${encodeURIComponent(project.id)}/intent/${encodeURIComponent(intent.id)}`}
+                  className="flex flex-col gap-1 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  href={intentEntryPath(project.id, intent)}
                   target="_blank"
                   rel="noopener noreferrer"
                 >
-                  {intent.title || 'Open existing intent'}
+                  <span className="text-primary underline">{intentRowTitle(intent)}</span>{' '}
+                  <span className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                    <StatusPill kind="intent" status={intent.status} />{' '}
+                    <RelativeTime
+                      value={intent.updatedAt ?? intent.createdAt}
+                      prefix={intent.updatedAt ? 'Updated' : 'Created'}
+                      focusable={false}
+                    />
+                  </span>{' '}
                   <span className="sr-only"> (opens in a new tab)</span>
                 </a>
               </li>
             ))}
           </ul>
-          <p className="text-sm text-muted-foreground">Start a new intent anyway?</p>
           <AlertDialogFooter>
-            <AlertDialogCancel
-              onClick={() => {
-                if (pending) {
-                  navigate(
-                    `/space/${encodeURIComponent(project.id)}/intent/${encodeURIComponent(pending.intents[0].id)}`,
-                  );
-                }
-              }}
-            >
-              Open existing intent
-            </AlertDialogCancel>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction
               disabled={disabled}
               onClick={() => {
@@ -408,11 +406,6 @@ export function IntentSourcePicker({
         <p role="status" className="flex items-center gap-1.5 text-xs text-muted-foreground">
           <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
           Checking for existing intents…
-        </p>
-      )}
-      {selectionError && (
-        <p role="alert" className="text-xs text-destructive">
-          {selectionError}
         </p>
       )}
       {/* Binding tabs — only when the project has more than one tracker. */}

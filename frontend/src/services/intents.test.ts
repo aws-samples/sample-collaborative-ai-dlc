@@ -39,6 +39,7 @@ describe('finding intents for a tracker issue', () => {
           intent('draft', { status: 'DRAFT' }),
           intent('completed', { status: 'SUCCEEDED' }),
           intent('cancelled', { status: 'CANCELLED' }),
+          intent('failed', { status: 'FAILED' }),
         ],
         nextToken: null,
       });
@@ -49,13 +50,43 @@ describe('finding intents for a tracker issue', () => {
       signal,
     });
 
-    expect(matches.map(({ id }) => id)).toEqual(['running', 'draft', 'completed', 'cancelled']);
+    expect(matches.map(({ id }) => id)).toEqual(['running', 'draft', 'completed']);
     expect(get.mock.calls).toEqual([
       ['/projects/p1/intents?paged=1', { signal }],
       ['/projects/p1/intents?paged=1&nextToken=page%2F2%3D', { signal }],
       ['/projects/p1/intents?paged=1&nextToken=page3', { signal }],
     ]);
   });
+
+  it.each(['CANCELLED', 'FAILED'])(
+    'returns no matches when only %s intents exist',
+    async (status) => {
+      get
+        .mockReset()
+        .mockResolvedValue({ items: [intent('previous', { status })], nextToken: null });
+      await expect(intentsService.findBySource('p1', source)).resolves.toEqual([]);
+    },
+  );
+
+  it.each(['CANCELLED', 'FAILED'])(
+    'uses the latest status when a repeated intent has become %s on a later page',
+    async (status) => {
+      get
+        .mockReset()
+        .mockResolvedValueOnce({ items: [intent('previous')], nextToken: 'page2' })
+        .mockResolvedValueOnce({ items: [intent('previous', { status })], nextToken: null });
+      await expect(intentsService.findBySource('p1', source)).resolves.toEqual([]);
+    },
+  );
+
+  it.each(['DRAFT', 'CREATED', 'RUNNING', 'WAITING', 'SUCCEEDED'])(
+    'still warns for %s intents',
+    async (status) => {
+      const existing = intent('previous', { status });
+      get.mockReset().mockResolvedValue({ items: [existing], nextToken: null });
+      await expect(intentsService.findBySource('p1', source)).resolves.toEqual([existing]);
+    },
+  );
 
   it('does not treat a failed later page as a completed check', async () => {
     get

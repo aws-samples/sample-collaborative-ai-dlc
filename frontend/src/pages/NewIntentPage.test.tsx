@@ -105,7 +105,9 @@ describe('Intent wizard business step', () => {
     expect(next).toBeEnabled();
   });
   it('keeps the brief and attachments on cancellation and creates a duplicate only after confirmation', async () => {
-    mocks.findBySource.mockResolvedValue([{ id: 'existing', title: 'Existing search intent' }]);
+    mocks.findBySource.mockResolvedValue([
+      { id: 'existing', title: 'Existing search intent', status: 'RUNNING' },
+    ]);
     renderPage();
     await userEvent.type(screen.getByLabelText('Title'), 'My brief');
     await userEvent.type(screen.getByLabelText('Description'), 'Keep this description');
@@ -117,7 +119,10 @@ describe('Intent wizard business step', () => {
     await screen.findByRole('alertdialog');
     expect(mocks.create).not.toHaveBeenCalled();
     expect(mocks.getIssue).not.toHaveBeenCalled();
-    await userEvent.keyboard('{Escape}');
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(mocks.getIssue).not.toHaveBeenCalled();
     expect(screen.getByLabelText('Title')).toHaveValue('My brief');
     expect(screen.getByLabelText('Description')).toHaveValue('Keep this description');
     expect(screen.getByRole('listitem', { name: 'Attachment brief.md' })).toBeInTheDocument();
@@ -129,6 +134,20 @@ describe('Intent wizard business step', () => {
       title: 'Add search',
       source: { bindingId: 'jira', resourceId: 'PROJ-1' },
     });
+  });
+  it('imports the selected issue when the duplicate lookup fails without another prompt', async () => {
+    mocks.findBySource.mockRejectedValue(new Error('List endpoint unavailable'));
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /PROJ-1/ }));
+    await screen.findByTestId('destination');
+    expect(mocks.create).toHaveBeenCalledOnce();
+    expect(mocks.getIssue).toHaveBeenCalledOnce();
+    expect(mocks.create.mock.calls[0][1]).toMatchObject({
+      title: 'Add search',
+      source: { bindingId: 'jira', resourceId: 'PROJ-1' },
+    });
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
   it('cancels an unsaved intent and returns to the space without creating a draft', async () => {
     renderPage();
