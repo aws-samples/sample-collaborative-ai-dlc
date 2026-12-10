@@ -55,10 +55,10 @@ vi.mock('@/components/theme/ThemeToggle', () => ({ ThemeToggle: () => null }));
 
 import { AppHeader } from './AppHeader';
 
-function renderHeader(path: string, activityAvailable = true) {
+function renderHeader(path: string, activityAvailable = true, sidebarToggle = true) {
   const header = (
     <AppHeader
-      onToggleSidebar={() => {}}
+      onToggleSidebar={sidebarToggle ? () => {} : undefined}
       onToggleActivity={activityAvailable ? () => {} : undefined}
       onOpenCommand={() => {}}
       sidebarCollapsed={false}
@@ -130,6 +130,25 @@ describe('AppHeader intent crumb before the detail is known', () => {
     renderHeader('/space/p1/intent/i1/compose');
     const trail = within(screen.getByRole('navigation', { name: 'Breadcrumb' })).getByRole('list');
     expect(within(trail).getByRole('link', { name: 'Cached promo title' })).toBeInTheDocument();
+  });
+});
+
+describe('AppHeader sidebar toggle', () => {
+  it('announces whether the sidebar is open', () => {
+    renderHeader('/space/p1/intent/i1');
+    expect(screen.getByRole('button', { name: 'Toggle sidebar' })).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    );
+  });
+
+  // At and above the inline breakpoint the panels fold from the grip on their
+  // edge, and the shell passes no toggle handler.
+  it('offers neither panel toggle when the shell passes no handler', () => {
+    renderHeader('/space/p1/intent/i1', false, false);
+    expect(screen.queryByRole('button', { name: 'Toggle sidebar' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Toggle activity panel' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'User menu' })).toBeInTheDocument();
   });
 });
 

@@ -113,7 +113,7 @@ export function useResizablePanel({
   useEffect(() => () => dragTeardownRef.current?.(), []);
 
   const handleResizeStart = useCallback(
-    (e: React.PointerEvent<HTMLDivElement>) => {
+    (e: React.PointerEvent<HTMLElement>) => {
       e.preventDefault();
       // Track a delta from the drag's start, based on the effective (clamped)
       // width so a shrink-drag responds immediately after the viewport shrank.

@@ -8,6 +8,11 @@ import { TooltipProvider } from '@/components/ui/tooltip';
 import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet';
 import { AppSidebar } from '@/components/layout/AppSidebar';
 import { AppHeader } from '@/components/layout/AppHeader';
+import {
+  FOLDED_PANEL_WIDTH,
+  FoldedPanelStrip,
+  PanelEdgeHandle,
+} from '@/components/layout/PanelEdgeHandle';
 import { ACTIVITY_PANEL_ID } from '@/components/layout/activityPanelId';
 import { detectSection } from '@/components/layout/IntentPipelineBar';
 // Lazy: the activity panels pull react-markdown (+ transitively heavy deps)
@@ -38,10 +43,20 @@ const SprintPipelineBar = lazyWithPreload(() =>
 import { StatusBar } from '@/components/layout/StatusBar';
 import { CommandPalette } from '@/components/layout/CommandPalette';
 import { DiscussionProvider, useDiscussions } from '@/components/discussion/DiscussionProvider';
-import { IntentProvider } from '@/contexts/IntentContext';
+import { IntentProvider, useIntentOptional } from '@/contexts/IntentContext';
+import { isAgentRunning } from '@/lib/nativeIntent';
 import { useProjectSprintsCache } from '@/hooks/useProjectsCache';
 import { CreateSpaceContext } from './createSpaceDialog';
-import { useState, useCallback, useMemo, useEffect, useRef, lazy, Suspense } from 'react';
+import {
+  useState,
+  useCallback,
+  useMemo,
+  useEffect,
+  useRef,
+  lazy,
+  Suspense,
+  type ComponentProps,
+} from 'react';
 import { PANELS_INLINE_MIN_WIDTH, usePanelsInline } from '@/hooks/usePanelsInline';
 import { isGitProvider } from '@/services/gitProvider';
 import { useResizablePanel } from '@/hooks/useResizablePanel';
@@ -163,6 +178,36 @@ function DraftDiscussionPanel({ onClose }: { onClose: () => void }) {
   );
 }
 
+/** The activity grip also says when an agent is running behind the fold. */
+function ActivityEdgeHandle(
+  props: Pick<
+    ComponentProps<typeof PanelEdgeHandle>,
+    'open' | 'offset' | 'onToggle' | 'onResizeStart'
+  >,
+) {
+  const intent = useIntentOptional();
+  return (
+    <PanelEdgeHandle
+      {...props}
+      side="right"
+      name="activity"
+      shortcutHint="⌥⌘B"
+      keyShortcuts="Alt+Meta+B Alt+Control+B"
+      controls={ACTIVITY_PANEL_ID}
+      live={isAgentRunning(intent?.stageRows ?? [], intent?.detail?.intent)}
+    />
+  );
+}
+
+/** True while the reader types somewhere that has its own use for the keys. */
+function isTypingTarget(target: EventTarget | null): boolean {
+  return (
+    target instanceof Element &&
+    target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])') !==
+      null
+  );
+}
+
 export function AppShell() {
   const { sprintId, projectId, intentId } = useParams<{
     sprintId: string;
@@ -259,9 +304,12 @@ export function AppShell() {
   const sidebarPanel = useResizablePanel(SIDEBAR_SIZING);
   const activityPanel = useResizablePanel({
     ...ACTIVITY_PANEL_SIZING,
+    // What the main column and the sidebar (or the strip it folds into) keep.
     reserveWidth:
       MAIN_MIN_WIDTH +
-      (sidebarCollapsed ? 0 : Math.min(sidebarPanel.width, Math.round(window.innerWidth * 0.3))),
+      (sidebarCollapsed
+        ? FOLDED_PANEL_WIDTH
+        : Math.min(sidebarPanel.width, Math.round(window.innerWidth * 0.3))),
   });
   const activityOverlayRef = useRef<HTMLElement | null>(null);
   const activityReturnFocusRef = useRef<HTMLElement | null>(null);
@@ -350,6 +398,30 @@ export function AppShell() {
     else showActivityPanel();
   }, [activityPanelOpen, closeActivityPanel, panelsInline, showActivityPanel]);
 
+  // The reader opens and closes the activity panel on sprint and intent pages,
+  // but not while creating an intent.
+  const activityToggleAvailable = !creatingIntent && (inSprint || inIntent);
+
+  // VS Code's pair: Cmd/Ctrl+B for the sidebar, Alt+Cmd/Ctrl+B for the activity
+  // panel. Not while typing, where Cmd/Ctrl+B is bold.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.shiftKey || event.repeat) return;
+      // With Alt held, macOS reports the character Alt produces: go by the key's position.
+      if (event.altKey ? event.code !== 'KeyB' : event.key.toLowerCase() !== 'b') return;
+      if (isTypingTarget(event.target)) return;
+      if (!event.altKey) {
+        event.preventDefault();
+        toggleSidebar();
+      } else if (activityToggleAvailable) {
+        event.preventDefault();
+        toggleActivity();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activityToggleAvailable, toggleActivity, toggleSidebar]);
+
   useEffect(() => {
     if (!showActivity || panelsInline || !shouldFocusActivityOverlayRef.current) return;
     const frame = window.requestAnimationFrame(() => {
@@ -366,20 +438,25 @@ export function AppShell() {
 
   // Grid columns only contain panels that render INLINE at the current
   // breakpoint — overlay panels must not reserve track space.
-  const sidebarColumn = `min(${sidebarPanel.width}px, 30vw)`;
-  const gridColumns = [
-    showSidebar && panelsInline ? sidebarColumn : null,
-    'minmax(0, 1fr)',
-    // Never wider than what leaves the sidebar and MAIN_MIN_WIDTH, also after
-    // the window shrinks below a stored width.
-    showActivity && panelsInline
-      ? `min(${activityPanel.width}px, max(${ACTIVITY_PANEL_SIZING.minWidth}px, calc(100vw - ${
-          showSidebar ? `${sidebarColumn} - ` : ''
-        }${MAIN_MIN_WIDTH}px)))`
-      : null,
-  ]
-    .filter(Boolean)
-    .join(' ');
+  // A folded inline panel keeps a strip on its screen edge, under the grip that
+  // opens it again.
+  const foldedColumn = `${FOLDED_PANEL_WIDTH}px`;
+  const leftColumn = !panelsInline
+    ? null
+    : showSidebar
+      ? `min(${sidebarPanel.width}px, 30vw)`
+      : foldedColumn;
+  const rightColumn = !panelsInline
+    ? null
+    : showActivity
+      ? // Never wider than what leaves the sidebar and MAIN_MIN_WIDTH, also after
+        // the window shrinks below a stored width.
+        `min(${activityPanel.width}px, max(${ACTIVITY_PANEL_SIZING.minWidth}px, calc(100vw - ${leftColumn} - ${MAIN_MIN_WIDTH}px)))`
+      : activityToggleAvailable
+        ? foldedColumn
+        : null;
+  const gridColumns = [leftColumn, 'minmax(0, 1fr)', rightColumn].filter(Boolean).join(' ');
+  const inlineActivityClose = activityToggleAvailable ? undefined : closeActivityPanel;
 
   return (
     <SpacePermissionsProvider projectId={projectId}>
@@ -404,10 +481,13 @@ export function AppShell() {
                 >
                   Skip to content
                 </a>
-                {/* Header */}
+                {/* Header. It carries the panel toggles only below the inline
+                breakpoint: an inline panel folds from the grip on its edge. */}
                 <AppHeader
-                  onToggleSidebar={toggleSidebar}
-                  onToggleActivity={creatingIntent ? undefined : toggleActivity}
+                  onToggleSidebar={panelsInline ? undefined : toggleSidebar}
+                  onToggleActivity={
+                    panelsInline || !activityToggleAvailable ? undefined : toggleActivity
+                  }
                   onOpenCommand={() => setCommandOpen(true)}
                   sidebarCollapsed={sidebarCollapsed}
                   activityPanelOpen={showActivity}
@@ -445,6 +525,22 @@ export function AppShell() {
                       />
                     </aside>
                   )}
+                  {!showSidebar && panelsInline && (
+                    <FoldedPanelStrip side="left" onOpen={toggleSidebar} />
+                  )}
+                  {leftColumn && (
+                    <PanelEdgeHandle
+                      side="left"
+                      open={showSidebar}
+                      offset={leftColumn}
+                      name="sidebar"
+                      shortcutHint="⌘B"
+                      keyShortcuts="Meta+B Control+B"
+                      controls="app-sidebar"
+                      onToggle={toggleSidebar}
+                      onResizeStart={sidebarPanel.handleResizeStart}
+                    />
+                  )}
 
                   {/* Main content */}
                   <main
@@ -474,7 +570,17 @@ export function AppShell() {
                     </div>
                   </main>
 
-                  {/* Activity panel - inline column on lg+, with a resize handle */}
+                  {/* Activity panel - inline column on lg+, with a resize handle.
+                  Where the reader may toggle it, its grip is the one control that
+                  closes it, so the panel shows no button of its own. */}
+                  {rightColumn && activityToggleAvailable && (
+                    <ActivityEdgeHandle
+                      open={showActivity}
+                      offset={rightColumn}
+                      onToggle={toggleActivity}
+                      onResizeStart={activityPanel.handleResizeStart}
+                    />
+                  )}
                   {showActivity && panelsInline && (
                     <aside
                       id={ACTIVITY_PANEL_ID}
@@ -502,17 +608,20 @@ export function AppShell() {
                         <DraftDiscussionPanel onClose={closeActivityPanel} />
                       ) : inIntent ? (
                         <Suspense fallback={null}>
-                          <IntentActivityPanel onClose={closeActivityPanel} />
+                          <IntentActivityPanel onClose={inlineActivityClose} />
                         </Suspense>
                       ) : (
                         <Suspense fallback={null}>
                           <ActivityPanel
                             sprintId={inSprint ? sprintId : (latestActiveSprintId ?? undefined)}
-                            onClose={closeActivityPanel}
+                            onClose={inlineActivityClose}
                           />
                         </Suspense>
                       )}
                     </aside>
+                  )}
+                  {!showActivity && panelsInline && activityToggleAvailable && (
+                    <FoldedPanelStrip side="right" onOpen={toggleActivity} />
                   )}
 
                   {/* Small-screen navigation drawer: the shared Sheet brings the scrim,

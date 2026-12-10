@@ -12,6 +12,10 @@ import {
 const shellTestState = vi.hoisted(() => ({
   panelsInline: true,
   onAgentFocus: null as null | (() => void),
+  // What useIntentOptional answers: null off an intent page.
+  intent: null as null | { stageRows: Array<{ state: string }>; detail: null },
+  // What the shell asks the activity panel's resize to leave for the rest.
+  activityReserveWidth: undefined as number | undefined,
   mediaListeners: [] as Array<(event: MediaQueryListEvent) => void>,
   sprintPipelineBarImported: vi.fn(),
   installNavIntent: vi.fn(),
@@ -189,22 +193,24 @@ vi.mock('@/components/layout/AppHeader', () => ({
     sidebarCollapsed,
     activityPanelOpen,
   }: {
-    onToggleSidebar: () => void;
+    onToggleSidebar?: () => void;
     onToggleActivity?: () => void;
     onOpenCommand: () => void;
     sidebarCollapsed: boolean;
     activityPanelOpen: boolean;
   }) => (
     <header>
-      <button
-        id="sidebar-toggle"
-        data-testid="toggle-sidebar"
-        aria-label="Toggle sidebar"
-        aria-expanded={!sidebarCollapsed}
-        onClick={onToggleSidebar}
-      >
-        toggle sidebar
-      </button>
+      {onToggleSidebar && (
+        <button
+          id="sidebar-toggle"
+          data-testid="toggle-sidebar"
+          aria-label="Toggle sidebar"
+          aria-expanded={!sidebarCollapsed}
+          onClick={onToggleSidebar}
+        >
+          toggle sidebar
+        </button>
+      )}
       {onToggleActivity && (
         <button data-testid="toggle-activity" onClick={onToggleActivity}>
           toggle
@@ -218,15 +224,27 @@ vi.mock('@/components/layout/SprintPipelineBar', () => {
   shellTestState.sprintPipelineBarImported();
   return { SprintPipelineBar: () => <div data-testid="sprint-pipeline-bar" /> };
 });
+// Like the real panels, the stand-ins show a close button only when the shell
+// passes onClose.
 vi.mock('@/components/layout/ActivityPanel', () => ({
-  ActivityPanel: () => <div data-testid="activity-panel" />,
+  ActivityPanel: ({ onClose }: { onClose?: () => void }) => (
+    <div data-testid="activity-panel">
+      {onClose && (
+        <button aria-label="Close activity panel" onClick={onClose}>
+          close
+        </button>
+      )}
+    </div>
+  ),
 }));
 vi.mock('@/components/layout/IntentActivityPanel', () => ({
-  IntentActivityPanel: ({ onClose }: { onClose: () => void }) => (
+  IntentActivityPanel: ({ onClose }: { onClose?: () => void }) => (
     <div data-testid="intent-activity-panel">
-      <button data-testid="close-panel" aria-label="Close activity panel" onClick={onClose}>
-        close
-      </button>
+      {onClose && (
+        <button data-testid="close-panel" aria-label="Close activity panel" onClick={onClose}>
+          close
+        </button>
+      )}
     </div>
   ),
 }));
@@ -287,19 +305,23 @@ vi.mock('@/contexts/IntentContext', () => ({
     shellTestState.onAgentFocus = onAgentFocus ?? null;
     return <>{children}</>;
   },
+  useIntentOptional: () => shellTestState.intent,
 }));
 vi.mock('@/hooks/useProjectsCache', () => ({
   useProjectSprintsCache: () => ({ sprints: [] }),
   useProjectsCache: () => ({ projects: [], loading: false, refresh: vi.fn() }),
 }));
 vi.mock('@/hooks/useResizablePanel', () => ({
-  useResizablePanel: () => ({
-    width: 380,
-    effectiveMaxWidth: 540,
-    handleResizeStart: () => {},
-    handleResizeKey: () => {},
-    resetWidth: () => {},
-  }),
+  useResizablePanel: (options: { anchor: 'left' | 'right'; reserveWidth?: number }) => {
+    if (options.anchor === 'right') shellTestState.activityReserveWidth = options.reserveWidth;
+    return {
+      width: 380,
+      effectiveMaxWidth: 540,
+      handleResizeStart: () => {},
+      handleResizeKey: () => {},
+      resetWidth: () => {},
+    };
+  },
 }));
 
 import { AppShell } from './AppShell';
@@ -395,6 +417,7 @@ function renderAtRoute(path: string) {
             element={<div>observability</div>}
           />
           <Route path="/space/:projectId/sprint/:sprintId" element={<div>sprint</div>} />
+          <Route path="/space/:projectId" element={<div>space</div>} />
           <Route
             path="/dashboard"
             element={
@@ -465,6 +488,7 @@ function setPanelsInline(panelsInline: boolean) {
 beforeEach(() => {
   setViewport(true);
   shellTestState.onAgentFocus = null;
+  shellTestState.intent = null;
   shellTestState.mediaListeners = [];
   shellTestState.sprintPipelineBarImported.mockClear();
   shellTestState.discussionList.mockReset().mockResolvedValue([
@@ -645,6 +669,7 @@ describe('AppShell panel default behavior', () => {
       expect(screen.queryByRole('complementary', { name: 'Activity panel' })).toBeNull();
       expect(screen.queryByRole('separator', { name: 'Resize activity panel' })).toBeNull();
       expect(screen.queryByTestId('toggle-activity')).toBeNull();
+      expect(screen.queryByRole('button', { name: /^(Hide|Show) activity$/ })).toBeNull();
       expect(screen.getByTestId('panel-state')).toHaveTextContent('closed');
     };
     expectHidden();
@@ -667,12 +692,12 @@ describe('AppShell panel default behavior', () => {
 
     await userEvent.click(screen.getByRole('link', { name: 'Edit draft' }));
     expect(screen.queryByTestId('intent-activity-panel')).toBeNull();
-    expect(screen.queryByTestId('toggle-activity')).toBeNull();
+    expect(screen.queryByRole('button', { name: /^(Hide|Show) activity$/ })).toBeNull();
     expect(window.localStorage.getItem(ACTIVITY_PANEL_OPEN_STORAGE_KEY)).toBe('true');
 
     await userEvent.click(screen.getByRole('link', { name: 'Open workspace' }));
     expect(await screen.findByTestId('intent-activity-panel')).toBeInTheDocument();
-    expect(screen.getByTestId('toggle-activity')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Hide activity' })).toBeInTheDocument();
   });
 
   it.each([true, false])(
@@ -694,6 +719,7 @@ describe('AppShell panel default behavior', () => {
         ).toBeInTheDocument();
       expect(screen.queryByTestId('intent-activity-panel')).not.toBeInTheDocument();
       expect(screen.queryByTestId('toggle-activity')).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /^(Hide|Show) activity$/ })).toBeNull();
       expect(screen.getByTestId('panel-state')).toHaveTextContent('open');
       expect(shellTestState.discussionGetOrCreate).toHaveBeenCalledWith(
         { kind: 'intent', projectId: 'p1', intentId: 'i1' },
@@ -748,7 +774,7 @@ describe('AppShell panel default behavior', () => {
     const opener = screen.getByRole('button', { name: 'Discuss description' });
     await userEvent.click(opener);
     expect(await screen.findByTestId('intent-activity-panel')).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: 'Close activity panel' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Hide activity' }));
     expect(screen.queryByTestId('intent-activity-panel')).not.toBeInTheDocument();
 
     await userEvent.click(opener);
@@ -761,7 +787,7 @@ describe('AppShell panel default behavior', () => {
     renderAtRoute('/space/p1/intent/i1/graph');
     expect(screen.getByTestId('panel-state').textContent).toBe('closed');
 
-    await user.click(screen.getByTestId('toggle-activity'));
+    await user.click(screen.getByRole('button', { name: 'Show activity' }));
     expect(screen.getByTestId('panel-state').textContent).toBe('open');
   });
 
@@ -770,7 +796,7 @@ describe('AppShell panel default behavior', () => {
     renderAtRoute('/space/p1/intent/i1');
     expect(screen.getByTestId('panel-state').textContent).toBe('open');
 
-    await user.click(screen.getByTestId('toggle-activity'));
+    await user.click(screen.getByRole('button', { name: 'Hide activity' }));
     expect(screen.getByTestId('panel-state').textContent).toBe('closed');
   });
 
@@ -862,7 +888,7 @@ describe('AppShell panel default behavior', () => {
     const user = userEvent.setup();
     renderAtRoute('/space/p1/intent/i1');
 
-    await user.click(screen.getByTestId('toggle-activity'));
+    await user.click(screen.getByRole('button', { name: 'Hide activity' }));
     expect(window.localStorage.getItem(ACTIVITY_PANEL_OPEN_STORAGE_KEY)).toBe('false');
 
     setPanelsInline(false);
@@ -909,7 +935,7 @@ describe('AppShell panel default behavior', () => {
 
     setPanelsInline(true);
     await waitFor(() => expect(screen.getByTestId('sidebar')).toBeInTheDocument());
-    await user.click(screen.getByTestId('toggle-sidebar'));
+    await user.click(screen.getByRole('button', { name: 'Hide sidebar' }));
     expect(screen.queryByTestId('sidebar')).not.toBeInTheDocument();
 
     setPanelsInline(false);
@@ -929,6 +955,183 @@ describe('AppShell panel default behavior', () => {
 
     setPanelsInline(true);
     await waitFor(() => expect(screen.queryByTestId('sidebar')).not.toBeInTheDocument());
+  });
+});
+
+describe('AppShell panel edge handles', () => {
+  const gridColumns = () =>
+    (screen.getByRole('main').parentElement as HTMLElement).style.gridTemplateColumns;
+
+  it('puts one grip on each divider at 1024px and above, instead of header toggles and a close button', async () => {
+    renderAtRoute('/space/p1/intent/i1');
+    await screen.findByTestId('intent-activity-panel');
+
+    const sidebarGrip = screen.getByRole('button', { name: 'Hide sidebar' });
+    expect(sidebarGrip).toHaveAttribute('aria-expanded', 'true');
+    expect(sidebarGrip).toHaveAttribute('aria-controls', 'app-sidebar');
+    const activityGrip = screen.getByRole('button', { name: 'Hide activity' });
+    expect(activityGrip).toHaveAttribute('aria-expanded', 'true');
+    expect(activityGrip).toHaveAttribute('aria-controls', 'activity-panel');
+
+    expect(screen.queryByTestId('toggle-sidebar')).toBeNull();
+    expect(screen.queryByTestId('toggle-activity')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Close activity panel' })).toBeNull();
+  });
+
+  it('folds each panel into a strip on its screen edge and opens it again from the same grip', async () => {
+    const user = userEvent.setup();
+    renderAtRoute('/space/p1/intent/i1');
+    await screen.findByTestId('intent-activity-panel');
+
+    await user.click(screen.getByRole('button', { name: 'Hide sidebar' }));
+    await user.click(screen.getByRole('button', { name: 'Hide activity' }));
+    expect(screen.queryByTestId('sidebar')).toBeNull();
+    expect(screen.queryByTestId('intent-activity-panel')).toBeNull();
+    expect(gridColumns()).toBe('16px minmax(0, 1fr) 16px');
+    expect(screen.getByRole('button', { name: 'Show sidebar' })).toHaveAttribute(
+      'aria-expanded',
+      'false',
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Show sidebar' }));
+    await user.click(screen.getByRole('button', { name: 'Show activity' }));
+    expect(screen.getByTestId('sidebar')).toBeInTheDocument();
+    expect(await screen.findByTestId('intent-activity-panel')).toBeInTheDocument();
+    expect(gridColumns()).not.toContain('16px');
+  });
+
+  // The grid applies the same rule in CSS (`calc(100vw - 16px - 360px)`), which
+  // jsdom cannot parse, so this holds the half the resize gets as a number.
+  it('lets the activity panel grow into the room a folded sidebar frees, less its strip', async () => {
+    const user = userEvent.setup();
+    renderAtRoute('/space/p1/intent/i1');
+    await screen.findByTestId('intent-activity-panel');
+    // Main column minimum plus the open sidebar.
+    expect(shellTestState.activityReserveWidth).toBe(360 + 380);
+
+    await user.click(screen.getByRole('button', { name: 'Hide sidebar' }));
+    expect(shellTestState.activityReserveWidth).toBe(360 + 16);
+  });
+
+  it('offers no activity grip on a page that has no activity panel', () => {
+    renderAtRoute('/dashboard');
+    expect(screen.getByRole('button', { name: 'Hide sidebar' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^(Hide|Show) activity$/ })).toBeNull();
+    expect(gridColumns()).toBe('min(380px, 30vw) minmax(0, 1fr)');
+  });
+
+  // A space page never offered a toggle for the panel an earlier choice left
+  // open there: it keeps its close button and gets no grip.
+  it('leaves the panel of a space page with its own close button', async () => {
+    window.localStorage.setItem(ACTIVITY_PANEL_OPEN_STORAGE_KEY, 'true');
+    renderAtRoute('/space/p1');
+    expect(await screen.findByTestId('activity-panel')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^(Hide|Show) activity$/ })).toBeNull();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Close activity panel' }));
+    expect(screen.queryByTestId('activity-panel')).toBeNull();
+    expect(gridColumns()).toBe('min(380px, 30vw) minmax(0, 1fr)');
+  });
+
+  it('gives the grips to a sprint page too', async () => {
+    renderAtRoute('/space/p1/sprint/s1');
+    expect(await screen.findByTestId('activity-panel')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Hide activity' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Close activity panel' })).toBeNull();
+  });
+
+  it('keeps the header toggles and the close button below 1024px, where there is no divider', async () => {
+    setViewport(false);
+    const user = userEvent.setup();
+    renderAtRoute('/space/p1/intent/i1');
+
+    expect(screen.queryByRole('button', { name: /^(Hide|Show) (sidebar|activity)$/ })).toBeNull();
+    expect(screen.getByTestId('toggle-sidebar')).toBeInTheDocument();
+    await user.click(screen.getByTestId('toggle-activity'));
+    expect(await screen.findByRole('button', { name: 'Close activity panel' })).toBeInTheDocument();
+  });
+
+  it('marks the folded activity grip while an agent runs', async () => {
+    shellTestState.intent = { stageRows: [{ state: 'RUNNING' }], detail: null };
+    window.localStorage.setItem(ACTIVITY_PANEL_OPEN_STORAGE_KEY, 'false');
+    renderAtRoute('/space/p1/intent/i1');
+
+    const grip = screen.getByRole('button', { name: 'Show activity' });
+    expect(grip.querySelector('[data-slot="live-dot"]')).not.toBeNull();
+    expect(
+      screen.getByRole('button', { name: 'Hide sidebar' }).querySelector('[data-slot="live-dot"]'),
+    ).toBeNull();
+  });
+});
+
+describe('AppShell panel shortcuts', () => {
+  const press = (init: KeyboardEventInit, target: Element = document.body) =>
+    fireEvent.keyDown(target, { key: 'b', code: 'KeyB', ...init });
+
+  it.each([{ metaKey: true }, { ctrlKey: true }])(
+    'folds and opens the sidebar on Cmd/Ctrl+B (%o)',
+    async (modifier) => {
+      renderAtRoute('/space/p1/intent/i1');
+      await screen.findByTestId('intent-activity-panel');
+
+      expect(press(modifier)).toBe(false);
+      expect(screen.queryByTestId('sidebar')).toBeNull();
+      // Activity is a different shortcut.
+      expect(screen.getByTestId('intent-activity-panel')).toBeInTheDocument();
+
+      press(modifier);
+      expect(screen.getByTestId('sidebar')).toBeInTheDocument();
+    },
+  );
+
+  it('folds and opens the activity panel on Alt+Cmd/Ctrl+B, by the position of the key', async () => {
+    renderAtRoute('/space/p1/intent/i1');
+    await screen.findByTestId('intent-activity-panel');
+
+    // macOS reports the character Alt produces, not "b".
+    expect(press({ metaKey: true, altKey: true, key: '∫' })).toBe(false);
+    expect(screen.queryByTestId('intent-activity-panel')).toBeNull();
+    expect(screen.getByTestId('sidebar')).toBeInTheDocument();
+    expect(window.localStorage.getItem(ACTIVITY_PANEL_OPEN_STORAGE_KEY)).toBe('false');
+
+    press({ ctrlKey: true, altKey: true });
+    expect(await screen.findByTestId('intent-activity-panel')).toBeInTheDocument();
+  });
+
+  it('leaves the keys to a text field, and to the browser where there is nothing to toggle', async () => {
+    renderAtRoute('/space/p1/intent/i1');
+    await screen.findByTestId('intent-activity-panel');
+    const field = document.createElement('input');
+    document.body.append(field);
+
+    try {
+      // Not prevented: the field (bold in an editor) keeps the key.
+      expect(press({ metaKey: true }, field)).toBe(true);
+      expect(press({ metaKey: true, altKey: true }, field)).toBe(true);
+      expect(screen.getByTestId('sidebar')).toBeInTheDocument();
+      expect(screen.getByTestId('intent-activity-panel')).toBeInTheDocument();
+      // Other chords with B are not ours.
+      expect(press({ metaKey: true, shiftKey: true })).toBe(true);
+      expect(press({})).toBe(true);
+      expect(screen.getByTestId('sidebar')).toBeInTheDocument();
+    } finally {
+      field.remove();
+    }
+  });
+
+  it('does not take Alt+Cmd+B on a page without an activity panel', () => {
+    renderAtRoute('/dashboard');
+    expect(press({ metaKey: true, altKey: true })).toBe(true);
+    expect(screen.getByTestId('sidebar')).toBeInTheDocument();
+  });
+
+  it('opens the drawer below 1024px too', async () => {
+    setViewport(false);
+    renderAtRoute('/dashboard');
+    expect(screen.queryByTestId('sidebar')).toBeNull();
+
+    press({ metaKey: true });
+    expect(await screen.findByTestId('sidebar')).toHaveAttribute('data-variant', 'drawer');
   });
 });
 

@@ -43,7 +43,10 @@ const ACCOUNT_SETTINGS = '/account/settings';
 const ADMIN = '/admin';
 
 interface AppHeaderProps {
-  onToggleSidebar: () => void;
+  // The header offers a panel toggle only where the shell passes its handler:
+  // below the inline breakpoint, where the panels are overlays. Docked panels
+  // fold from the grip on their own edge (PanelEdgeHandle).
+  onToggleSidebar?: () => void;
   onToggleActivity?: () => void;
   onOpenCommand: () => void;
   sidebarCollapsed: boolean;
@@ -112,28 +115,32 @@ export function AppHeader({
   return (
     <header className="flex h-12 shrink-0 items-center border-b bg-background px-2 gap-1 sm:px-3 sm:gap-2">
       {/* Sidebar toggle */}
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <Button
-            variant="ghost"
-            size="icon"
-            className="h-7 w-7"
-            onClick={onToggleSidebar}
-            aria-label="Toggle sidebar"
-            aria-expanded={!sidebarCollapsed}
-            id="sidebar-toggle"
-          >
-            {sidebarCollapsed ? (
-              <PanelLeftOpen className="h-4 w-4" />
-            ) : (
-              <PanelLeftClose className="h-4 w-4" />
-            )}
-          </Button>
-        </TooltipTrigger>
-        <TooltipContent>{sidebarCollapsed ? 'Show sidebar' : 'Hide sidebar'}</TooltipContent>
-      </Tooltip>
+      {onToggleSidebar && (
+        <>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-7 w-7"
+                onClick={onToggleSidebar}
+                aria-label="Toggle sidebar"
+                aria-expanded={!sidebarCollapsed}
+                id="sidebar-toggle"
+              >
+                {sidebarCollapsed ? (
+                  <PanelLeftOpen className="h-4 w-4" />
+                ) : (
+                  <PanelLeftClose className="h-4 w-4" />
+                )}
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>{sidebarCollapsed ? 'Show sidebar' : 'Hide sidebar'}</TooltipContent>
+          </Tooltip>
 
-      <Separator orientation="vertical" className="h-5" />
+          <Separator orientation="vertical" className="h-5" />
+        </>
+      )}
 
       {/* Logo: the visible wordmark text names the link, so the image is decorative */}
       <Link

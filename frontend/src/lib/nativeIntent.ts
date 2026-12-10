@@ -1,4 +1,4 @@
-import type { Intent } from '@/services/intents';
+import type { Intent, StageState } from '@/services/intents';
 
 /**
  * A native intent runs with its methodology's own tooling instead of the
@@ -24,4 +24,18 @@ export function nativeChoiceText(choice: {
 }): string | undefined {
   const meaning = typeof choice.description === 'string' ? choice.description.trim() : '';
   return choice.label !== undefined && meaning ? `${choice.label} — ${meaning}` : choice.label;
+}
+
+/**
+ * Whether an agent is at work on the intent. A native intent has no stage
+ * rows: its agent runs while the intent does.
+ */
+export function isAgentRunning(
+  stageRows: ReadonlyArray<{ state: StageState }>,
+  intent: Pick<Intent, 'engine' | 'status'> | null | undefined,
+): boolean {
+  return (
+    stageRows.some((row) => row.state === 'RUNNING') ||
+    (isNativeIntent(intent) && intent?.status === 'RUNNING')
+  );
 }
