@@ -66,7 +66,9 @@ test('every Terraform test file has a step in the Terraform workflow', () => {
     .jobs.validate.steps.map((step) => step.run ?? '')
     .join('\n');
   const listed = new Set(
-    [...run.matchAll(/terraform test -filter=(tests\/[\w.-]+\.tftest\.hcl)/g)].map((m) => m[1]),
+    [...run.matchAll(/^\s*terraform test -filter=(tests\/[\w.-]+\.tftest\.hcl)(?:\s|$)/gm)].map(
+      (m) => m[1],
+    ),
   );
   const tests = filesUnder('terraform/tests', /\.tftest\.hcl$/).map((path) =>
     path.replace(/^terraform\//, ''),
