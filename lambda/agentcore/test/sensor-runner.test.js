@@ -632,7 +632,11 @@ describe('runStageSensors — graph kind', () => {
 
   it('upstream-coverage flags an unreferenced consume', async () => {
     const runner = createSensorRunner({
-      graph: fakeGraph({ design: [{ id: 'd1', content: 'mentions requirements only' }] }),
+      graph: fakeGraph({
+        design: [{ id: 'd1', content: 'mentions requirements only' }],
+        requirements: [{ id: 'r1' }],
+        'security-design': [{ id: 's1' }],
+      }),
       loadBlockScript: async () => '',
       workspaceDir: null,
     });
@@ -651,7 +655,10 @@ describe('runStageSensors — graph kind', () => {
     // the output can't legitimately reference it, so it must not be threaded
     // into the coverage check. Only the present input counts.
     const runner = createSensorRunner({
-      graph: fakeGraph({ design: [{ id: 'd1', content: 'derived from requirements' }] }),
+      graph: fakeGraph({
+        design: [{ id: 'd1', content: 'derived from requirements' }],
+        requirements: [{ id: 'r1' }],
+      }),
       loadBlockScript: async () => '',
       workspaceDir: null,
     });
@@ -665,6 +672,49 @@ describe('runStageSensors — graph kind', () => {
       stageId: 's',
     });
     expect(verdicts[0].result).toBe('PASS');
+  });
+
+  // reverse-engineering is in scope but skips itself on a greenfield project, so
+  // the plan cannot mark its artifacts expectedAbsent; they are just never written.
+  it('upstream-coverage drops a consume no stage wrote', async () => {
+    const runner = createSensorRunner({
+      graph: fakeGraph({
+        requirements: [{ id: 'r1', content: 'derived from intent-statement' }],
+        'intent-statement': [{ id: 'i1' }],
+      }),
+      loadBlockScript: async () => '',
+      workspaceDir: null,
+    });
+    const verdicts = await runner.runStageSensors({
+      sensors: [{ sensorId: 'upstream-coverage', severity: 'advisory' }],
+      outputArtifacts: [{ artifact: 'requirements' }],
+      inputArtifacts: [{ artifact: 'intent-statement' }, { artifact: 'architecture' }],
+      stageId: 'requirements-analysis',
+    });
+    expect(verdicts[0].result).toBe('PASS');
+    expect(verdicts[0].detail.artifacts[0].consumes).toEqual(['intent-statement']);
+  });
+
+  it('upstream-coverage still checks a consume whose lookup failed', async () => {
+    const graph = {
+      lookupArtifacts: async ({ artifactType }) => {
+        if (artifactType === 'architecture') throw new Error('graph unavailable');
+        return artifactType === 'requirements' ? [{ id: 'r1', content: 'no citation' }] : [];
+      },
+    };
+    const runner = createSensorRunner({
+      graph,
+      loadBlockScript: async () => '',
+      workspaceDir: null,
+    });
+    const verdicts = await runner.runStageSensors({
+      sensors: [{ sensorId: 'upstream-coverage', severity: 'advisory' }],
+      outputArtifacts: [{ artifact: 'requirements' }],
+      inputArtifacts: [{ artifact: 'architecture' }],
+      stageId: 'requirements-analysis',
+    });
+    expect(verdicts[0].result).toBe('FAIL');
+    expect(verdicts[0].detail.artifacts[0].unreferenced).toEqual(['architecture']);
   });
 
   it('graph-coverage runs intent-wide off getCoverage (not per produced artifact)', async () => {

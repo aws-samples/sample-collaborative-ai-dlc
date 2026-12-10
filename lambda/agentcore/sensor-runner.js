@@ -696,6 +696,19 @@ export const createSensorRunner = ({
   const sensitiveValues = sensitiveEnvironmentValues(childEnv);
   const readRemainingStageMs = () =>
     typeof remainingStageMs === 'function' ? remainingStageMs() : remainingStageMs;
+  // The consumes some stage actually wrote. One that was never written cannot
+  // be cited, so every release's dispatcher drops it (`presentConsumes`): its
+  // producer may have skipped at runtime (reverse-engineering on a greenfield
+  // project), which the plan's `expectedAbsent` cannot know. A failed lookup
+  // keeps the consume, so a graph error never reads as coverage.
+  const writtenConsumes = async (consumes) => {
+    const written = [];
+    for (const artifactType of consumes) {
+      const rows = await graph.lookupArtifacts({ artifactType }).catch(() => null);
+      if (rows === null || rows.length > 0) written.push(artifactType);
+    }
+    return written;
+  };
   // Evaluate one `graph` sensor against the artifacts this stage produced. Each
   // produced artifact's content is read from Neptune and fed to the in-process
   // evaluator. The worst result across the produced artifacts wins (a single
@@ -723,6 +736,8 @@ export const createSensorRunner = ({
         detail: { reason: 'stage produced no artifacts' },
       };
     }
+    const isCoverage = sensor.sensorId === 'upstream-coverage';
+    const checkedConsumes = isCoverage ? await writtenConsumes(consumes) : [];
     const details = [];
     let worst = SENSOR_RESULT.PASS;
     let deliverables = 0;
@@ -748,7 +763,7 @@ export const createSensorRunner = ({
         const body = row?.content ?? '';
         const evalled =
           sensor.sensorId === 'upstream-coverage'
-            ? evalUpstreamCoverage(body, consumes)
+            ? evalUpstreamCoverage(body, checkedConsumes)
             : evalRequiredSections(body, artifactType, {
                 // Strictness ladder: the sensor ROW (authored in the block
                 // library) opts a workflow into failing on ABSENT structured
