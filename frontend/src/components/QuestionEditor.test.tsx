@@ -14,6 +14,7 @@ import userEvent from '@testing-library/user-event';
 import { projectsService } from '@/services/projects';
 
 const setSelection = vi.fn();
+const setFreeText = vi.fn();
 const initFromDraft = vi.fn();
 const collaboration = { doc: new Y.Doc(), synced: true, documentReadOnly: false };
 const access = vi.hoisted(() => ({ readOnly: false }));
@@ -40,7 +41,7 @@ vi.mock('@/hooks/useCollaborativeStructuredAnswer', () => ({
     selections: hookState.selections,
     freeTexts: hookState.freeTexts,
     setSelection,
-    setFreeText: vi.fn(),
+    setFreeText,
     getFreeText: () => collaboration.doc.getText('t'),
     addContributor: vi.fn(),
     ...collaboration,
@@ -62,11 +63,15 @@ vi.mock('@/components/CollaborativeTextarea', () => ({
     className,
     disabled,
     placeholder,
+    rows,
+    value,
   }: {
     'aria-label'?: string;
     className?: string;
     disabled?: boolean;
     placeholder?: string;
+    rows?: number;
+    value?: string;
   }) => (
     <textarea
       readOnly
@@ -74,6 +79,8 @@ vi.mock('@/components/CollaborativeTextarea', () => ({
       className={className}
       disabled={disabled}
       placeholder={placeholder}
+      rows={rows}
+      value={value}
     />
   ),
 }));
@@ -830,5 +837,306 @@ describe('QuestionEditor free-text answer field', () => {
     expect(
       screen.getByRole('textbox', { name: 'Answer for: Approve the design?' }),
     ).toHaveAttribute('placeholder', 'Describe what needs to change...');
+  });
+});
+
+// A card may let the one choice of a question take a comment in the member's
+// own words (`commentOnChoice`): an approval with a remark. The text of the
+// question is then a comment while a choice is picked, and an answer of its
+// own while none is.
+describe('QuestionEditor comment on the picked choice', () => {
+  const PATH = 'Which path should the endpoint have?';
+  const pathQuestion: Question = {
+    ...question,
+    questions: [
+      {
+        text: `**${PATH}**\n\nThe probes of the cluster call it every ten seconds.`,
+        type: 'single',
+        options: [{ label: '/health', description: 'The short form' }, { label: '/healthz' }],
+      },
+    ],
+  };
+  const approval: Question = {
+    ...question,
+    questions: [
+      {
+        text: 'Do you approve the requirements?',
+        type: 'single',
+        options: [
+          { label: 'Approve', description: 'Continue to Code Generation' },
+          { label: 'Request Changes', description: 'Provide revision feedback' },
+        ],
+      },
+    ],
+  };
+  const editor = (asked: Question, props: Partial<Parameters<typeof QuestionEditor>[0]> = {}) => (
+    <QuestionEditor
+      question={asked}
+      scope={{ kind: 'intent', id: 'i', projectId: 'p' }}
+      userName="u"
+      onAnswer={vi.fn()}
+      commentOnChoice
+      {...props}
+    />
+  );
+  // The row of a choice with the field that belongs to it.
+  const rowOf = (choice: RegExp | string) =>
+    screen.getByRole('radio', { name: choice }).closest('label')!.parentElement!;
+  const other = () => screen.getByRole('radio', { name: 'Other (free text)' });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    hookState.connection = 'synced';
+    hookState.selections = new Map();
+    hookState.freeTexts = new Map();
+  });
+
+  it('opens a field for a comment below the choice that is picked, named after the question', () => {
+    hookState.selections = new Map([[0, [1]]]);
+    render(editor(pathQuestion));
+
+    const field = screen.getByRole('textbox', { name: `Comment for: ${PATH}` });
+    expect(field).toHaveAttribute('placeholder', 'Add a comment (optional)...');
+    // Smaller than the field of an answer in own words: a remark, two rows.
+    expect(field).toHaveAttribute('rows', '2');
+    expect(rowOf('/healthz')).toContainElement(field);
+    expect(rowOf(/The short form/)).not.toContainElement(field);
+    // The one field of the question: the row for an own answer opens none.
+    expect(screen.getAllByRole('textbox')).toEqual([field]);
+    expect(screen.queryByRole('textbox', { name: /^Answer for/ })).not.toBeInTheDocument();
+  });
+
+  it('shows no field for a comment while no choice is picked', () => {
+    render(editor(pathQuestion));
+
+    expect(screen.queryByRole('textbox', { name: /^Comment for/ })).not.toBeInTheDocument();
+    // What stands there is the field of an answer in own words, as before.
+    const field = screen.getByRole('textbox', { name: `Answer for: ${PATH}` });
+    expect(field).toHaveAttribute('placeholder', 'Type your answer...');
+    expect(field).toHaveAttribute('rows', '4');
+    expect(other().closest('label')!.parentElement).toContainElement(field);
+  });
+
+  it('keeps the comment when the member picks another choice', () => {
+    hookState.selections = new Map([[0, [0]]]);
+    hookState.freeTexts = new Map([[0, 'The probes expect the short form']]);
+    const { rerender } = render(editor(pathQuestion));
+    expect(screen.getByRole('textbox', { name: `Comment for: ${PATH}` })).toHaveValue(
+      'The probes expect the short form',
+    );
+
+    fireEvent.click(screen.getByRole('radio', { name: '/healthz' }));
+
+    expect(setSelection).toHaveBeenCalledExactlyOnceWith(0, [1]);
+    expect(setFreeText).not.toHaveBeenCalled();
+    // The comment moves below the choice that is picked now.
+    hookState.selections = new Map([[0, [1]]]);
+    rerender(editor(pathQuestion));
+    const field = screen.getByRole('textbox', { name: `Comment for: ${PATH}` });
+    expect(field).toHaveValue('The probes expect the short form');
+    expect(rowOf('/healthz')).toContainElement(field);
+    expect(screen.getAllByRole('textbox')).toHaveLength(1);
+  });
+
+  it('clears a text that stood in the place of a choice when a choice is picked', () => {
+    hookState.freeTexts = new Map([[0, 'Under /status, as the old service has it']]);
+    render(editor(pathQuestion));
+    expect(other()).toBeChecked();
+    expect(screen.getByRole('textbox', { name: `Answer for: ${PATH}` })).toHaveValue(
+      'Under /status, as the old service has it',
+    );
+
+    fireEvent.click(screen.getByRole('radio', { name: '/healthz' }));
+
+    expect(setSelection).toHaveBeenCalledExactlyOnceWith(0, [1]);
+    expect(setFreeText).toHaveBeenCalledExactlyOnceWith(0, '', undefined);
+  });
+
+  it('does not mark "Other (free text)" and opens no second field while a choice has a comment', () => {
+    hookState.selections = new Map([[0, [0]]]);
+    hookState.freeTexts = new Map([[0, 'The probes expect the short form']]);
+    render(editor(pathQuestion));
+
+    expect(screen.getByRole('radio', { name: /The short form/ })).toBeChecked();
+    expect(other()).not.toBeChecked();
+    const otherRow = other().closest('label')!.parentElement!;
+    expect(otherRow).not.toHaveClass('border-primary');
+    expect(otherRow).toHaveClass('border-border');
+    expect(within(otherRow).queryByRole('textbox')).not.toBeInTheDocument();
+    expect(screen.getAllByRole('textbox')).toHaveLength(1);
+  });
+
+  it('keeps the field of a choice that asks for words, with its name, its hint and its size', () => {
+    hookState.selections = new Map([[0, [1]]]);
+    const { rerender } = render(editor(approval, { ownWordsByLabel: true }));
+
+    const changes = screen.getByRole('textbox', {
+      name: 'Answer for: Do you approve the requirements?',
+    });
+    expect(changes).toHaveAttribute('placeholder', 'Describe what needs to change...');
+    expect(changes).toHaveAttribute('rows', '4');
+    expect(rowOf(/^Request Changes/)).toContainElement(changes);
+    expect(screen.queryByRole('textbox', { name: /^Comment for/ })).not.toBeInTheDocument();
+    expect(screen.getAllByRole('textbox')).toHaveLength(1);
+
+    // "Approve" beside it takes a comment.
+    hookState.selections = new Map([[0, [0]]]);
+    rerender(editor(approval, { ownWordsByLabel: true }));
+    const comment = screen.getByRole('textbox', {
+      name: 'Comment for: Do you approve the requirements?',
+    });
+    expect(comment).toHaveAttribute('placeholder', 'Add a comment (optional)...');
+    expect(comment).toHaveAttribute('rows', '2');
+    expect(rowOf(/^Approve/)).toContainElement(comment);
+    expect(screen.queryByRole('textbox', { name: /^Answer for/ })).not.toBeInTheDocument();
+  });
+
+  it('clears the words of a change request when "Approve" is picked instead', () => {
+    // The words a choice asked for are its answer and no comment: an approval
+    // must not go out with a change request that the member turned away from.
+    hookState.selections = new Map([[0, [1]]]);
+    hookState.freeTexts = new Map([[0, 'Store the items in the home directory']]);
+    render(editor(approval, { ownWordsByLabel: true }));
+    expect(
+      screen.getByRole('textbox', { name: 'Answer for: Do you approve the requirements?' }),
+    ).toHaveValue('Store the items in the home directory');
+
+    fireEvent.click(screen.getByRole('radio', { name: /^Approve/ }));
+
+    expect(setSelection).toHaveBeenCalledExactlyOnceWith(0, [0]);
+    expect(setFreeText).toHaveBeenCalledExactlyOnceWith(0, '', undefined);
+  });
+
+  it('keeps the comment on "Approve" as the words of "Request Changes" when that is picked instead', () => {
+    hookState.selections = new Map([[0, [0]]]);
+    hookState.freeTexts = new Map([[0, 'The route should be /healthz']]);
+    render(editor(approval, { ownWordsByLabel: true }));
+
+    fireEvent.click(screen.getByRole('radio', { name: /^Request Changes/ }));
+
+    expect(setSelection).toHaveBeenCalledExactlyOnceWith(0, [1]);
+    expect(setFreeText).not.toHaveBeenCalled();
+  });
+
+  it('keeps the field of a choice that is labelled as the other answer', () => {
+    hookState.selections = new Map([[0, [1]]]);
+    render(
+      editor({
+        ...question,
+        questions: [
+          {
+            text: PATH,
+            type: 'single',
+            options: [{ label: '/health' }, { label: 'Other (please specify)' }],
+          },
+        ],
+      }),
+    );
+
+    const field = screen.getByRole('textbox', { name: `Answer for: ${PATH}` });
+    expect(field).toHaveAttribute('placeholder', 'Type your answer...');
+    expect(field).toHaveAttribute('rows', '4');
+    expect(screen.queryByRole('textbox', { name: /^Comment for/ })).not.toBeInTheDocument();
+  });
+
+  it('puts the paperclip of the question into the field of the comment', () => {
+    hookState.selections = new Map([[0, [0]]]);
+    render(
+      editor(pathQuestion, {
+        renderAnswerAttachmentControl: (index) => (
+          <button type="button">{`Attach to question ${index + 1}`}</button>
+        ),
+      }),
+    );
+
+    const field = screen.getByRole('textbox', { name: `Comment for: ${PATH}` });
+    const control = screen.getByRole('button', { name: 'Attach to question 1' });
+    expect(control.parentElement?.parentElement).toContainElement(field);
+    expect(rowOf(/The short form/)).toContainElement(control);
+    // Room for the control in the corner of a field of two rows.
+    expect(field).toHaveClass('pr-11', 'min-h-16');
+  });
+
+  describe('without it, as on the card of a platform intent', () => {
+    it('opens no field below a picked choice', () => {
+      hookState.selections = new Map([[0, [1]]]);
+      render(editor(pathQuestion, { commentOnChoice: false }));
+
+      expect(screen.getByRole('radio', { name: '/healthz' })).toBeChecked();
+      expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+    });
+
+    it('is the default', () => {
+      hookState.selections = new Map([[0, [1]]]);
+      render(editor(pathQuestion, { commentOnChoice: undefined }));
+
+      expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+    });
+
+    it('still clears a text another member wrote when a second choice is picked', () => {
+      hookState.selections = new Map([[0, [0]]]);
+      hookState.freeTexts = new Map([[0, 'Under /status']]);
+      render(editor(pathQuestion, { commentOnChoice: false }));
+      // A text beside a choice reads as an own answer: its row is marked.
+      const otherRow = other().closest('label')!.parentElement!;
+      expect(otherRow).toHaveClass('border-primary');
+      expect(within(otherRow).getByRole('textbox', { name: `Answer for: ${PATH}` })).toHaveValue(
+        'Under /status',
+      );
+      expect(screen.queryByRole('textbox', { name: /^Comment for/ })).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('radio', { name: '/healthz' }));
+
+      expect(setSelection).toHaveBeenCalledExactlyOnceWith(0, [1]);
+      expect(setFreeText).toHaveBeenCalledExactlyOnceWith(0, '', undefined);
+    });
+
+    it('still opens the field of "Request changes" with its own name', () => {
+      hookState.selections = new Map([[0, [0]]]);
+      const { rerender } = render(editor(approval, { commentOnChoice: false }));
+      // "Approve" alone is the answer.
+      expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+
+      hookState.selections = new Map([[0, [1]]]);
+      rerender(editor(approval, { commentOnChoice: false }));
+      expect(
+        screen.getByRole('textbox', { name: 'Answer for: Do you approve the requirements?' }),
+      ).toHaveAttribute('rows', '4');
+    });
+  });
+
+  it('opens no field for a comment on a question that takes several choices', () => {
+    hookState.selections = new Map([[0, [0, 2]]]);
+    hookState.freeTexts = new Map();
+    const several: Question = {
+      ...question,
+      questions: [
+        {
+          text: 'Which parts should it check?',
+          type: 'multi',
+          options: [{ label: 'Database' }, { label: 'Cache' }, { label: 'Queue' }],
+        },
+      ],
+    };
+    const { rerender } = render(editor(several));
+
+    expect(screen.getByRole('checkbox', { name: 'Database' })).toBeChecked();
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+
+    // A pick beside a text takes nothing away, and the text stays an answer
+    // of its own in the row "Other (free text)".
+    hookState.freeTexts = new Map([[0, 'And the search index']]);
+    rerender(editor(several));
+    const otherBox = screen.getByRole('checkbox', { name: 'Other (free text)' });
+    expect(otherBox).toBeChecked();
+    expect(
+      within(otherBox.closest('label')!.parentElement!).getByRole('textbox', {
+        name: 'Answer for: Which parts should it check?',
+      }),
+    ).toHaveValue('And the search index');
+    expect(screen.queryByRole('textbox', { name: /^Comment for/ })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Cache' }));
+    expect(setSelection).toHaveBeenCalledExactlyOnceWith(0, [0, 2, 1]);
+    expect(setFreeText).not.toHaveBeenCalled();
   });
 });
