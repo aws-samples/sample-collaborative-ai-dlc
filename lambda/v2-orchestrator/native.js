@@ -438,10 +438,11 @@ const textGate = (text, options = []) => ({
   count: 1,
 });
 
-// Open a gate and wait for its answer. Returns what the answer says (see
-// readNativeGateAnswer), null for an answer that does not fit the gate, or
-// RETIRED when the gate was superseded: a cancel, or a run that is no longer
-// this loop's.
+// Open a gate and wait for its answer. Returns the answer: what it says (see
+// readNativeGateAnswer) as `read`, and as `files` the gate itself when files
+// came with it, which the turn of the answer names to the runtime. Null for
+// an answer that does not fit the gate, or RETIRED when the gate was
+// superseded: a cancel, or a run that is no longer this loop's.
 const ask = async (run, { gate, eventType, eventSummary }) => {
   const index = run.gates;
   run.gates += 1;
@@ -472,15 +473,27 @@ const ask = async (run, { gate, eventType, eventSummary }) => {
     },
   );
   if (outcome.superseded) return RETIRED;
-  return readNativeGateAnswer(outcome.gate, outcome.gate.answer);
+  const read = readNativeGateAnswer(outcome.gate, outcome.gate.answer);
+  if (!read) return null;
+  const attached = Array.isArray(outcome.gate.attachments) && outcome.gate.attachments.length > 0;
+  return { read, files: attached ? outcome.gate.humanTaskId : null };
 };
+
+// The turn of an answer: the words of the member, and the gate whose files
+// came with them. The runtime finds those files on the row and tells the run
+// which ones belong to this answer.
+const answerTurn = (reply, { files }) => ({
+  kind: 'answer',
+  reply,
+  ...(files ? { gate: files } : {}),
+});
 
 // Ask until an answer can be read. The answer route refuses one that does
 // not fit, so a second round is for a row that was written another way.
 const askUntilRead = async (run, asked) => {
-  let read = await ask(run, asked);
-  while (read === null) {
-    read = await ask(run, {
+  let answered = await ask(run, asked);
+  while (answered === null) {
+    answered = await ask(run, {
       ...asked,
       gate: {
         ...asked.gate,
@@ -488,7 +501,7 @@ const askUntilRead = async (run, asked) => {
       },
     });
   }
-  return read;
+  return answered;
 };
 
 // The loop stopped by itself and leaves the intent to a member: a gate that
@@ -615,6 +628,11 @@ const prepare = async (run) => {
         fromStatus: 'CREATED',
         ifOrchestratorRunId: run.runId,
         startedAt: meta.startedAt,
+        // Files with an answer are offered and taken for the run whose
+        // runtime said that it puts them into the workspace, as for a
+        // platform intent (shared/intent-attachment-keys.js). An image from
+        // before that says nothing, and its run takes none.
+        gateAttachmentsRunId: prepared.gateAttachments === true ? run.runId : null,
       }),
     );
     if (marked) await live(run, { action: 'agent.execution', status: 'RUNNING' });
@@ -665,7 +683,7 @@ const mayStartTurn = async (run, state) => {
   // Switched off, no new turn starts. The one that is due waits behind a
   // gate, and nothing of the intent is lost: whatever the answer says, the
   // turn that was due is the one that runs.
-  const read = await askForAttention(
+  const answered = await askForAttention(
     run,
     'native execution is switched off',
     paragraphs(
@@ -673,7 +691,7 @@ const mayStartTurn = async (run, state) => {
       'Choose Continue once an administrator has switched it on.',
     ),
   );
-  return read === RETIRED ? RETIRED : false;
+  return answered === RETIRED ? RETIRED : false;
 };
 
 const finish = async (run, turns) => {
@@ -739,32 +757,35 @@ const nextTurn = async (run, result, state) => {
     // The questions the turn reported, each with its choices, below what it
     // said; or its message alone, with a reply in free text.
     const gate = nativeTurnGate(result, 'The agent waits for an answer.');
-    const read = await askUntilRead(run, {
+    const answered = await askUntilRead(run, {
       gate,
       eventType: 'v2.question.asked',
       // The words the timeline reads the number of questions from.
       eventSummary: `Agent asked ${plural(gate.count, 'question', 'questions')}`,
     });
-    if (read === RETIRED) return RETIRED;
+    if (answered === RETIRED) return RETIRED;
     state.continues = 0;
-    return { kind: 'answer', reply: nativeGateReply(read) };
+    return answerTurn(nativeGateReply(answered.read), answered);
   }
   if (result.result === RESULT_CONTINUE && state.continues < NATIVE_CONTINUE_LIMIT) {
     state.continues += 1;
     return { kind: 'continue' };
   }
   const { why, found } = stopOf(result);
-  const read = await askForAttention(
+  const answered = await askForAttention(
     run,
     why,
     paragraphs(found, lastMessage(result.message), CONTINUE_OR_REPLY),
   );
-  if (read === RETIRED) return RETIRED;
+  if (answered === RETIRED) return RETIRED;
   state.continues = 0;
-  // What a member wrote is theirs, and the next turn is given it. Continue
-  // alone is the platform's word: the turn carries on unattended.
-  const [{ text: reply }] = read;
-  return reply ? { kind: 'answer', reply } : { kind: 'continue' };
+  // What a member wrote is theirs, and the next turn is given it; so are
+  // files that came without a word. Continue alone is the platform's word:
+  // the turn carries on unattended.
+  const [said] = answered.read;
+  return said.text || answered.files
+    ? answerTurn(nativeGateReply([{ ...said, choices: [] }]), answered)
+    : { kind: 'continue' };
 };
 
 // ── 2. TURNS ─────────────────────────────────────────────────────────────────

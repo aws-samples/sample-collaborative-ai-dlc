@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
+import { GATE_ANSWER_MAX_BYTES } from '../../shared/gate-answer.js';
 import {
+  NATIVE_GATE_MESSAGE_CHARACTERS,
+  NATIVE_GATE_QUESTIONS_BYTES,
+} from '../../shared/native-gate.js';
+import {
+  MAX_ATTACHMENTS,
   activePendingAttachments,
   attachmentCommittedKey,
   attachmentStagingKey,
@@ -312,5 +318,52 @@ describe('intent attachments', () => {
       pendingAttachmentUploads: [sibling, creation],
     });
     expect(send).not.toHaveBeenCalled();
+  });
+});
+
+// The loop of a native intent reads an answered gate back as the result of one
+// durable step, which holds 256 KiB. The gate keeps its questions, the message
+// of the turn, the answer and the files of the answer, each within a bound of
+// its own; this holds their sum below that of the step.
+describe('the gate of a native intent with the files of its answer', () => {
+  it('stays within one result of a durable step at every bound at once', () => {
+    const id = '0f8fad5b-d9cb-469f-a165-70867728950e';
+    const gate = {
+      pk: `EXEC#${id}`,
+      sk: `HUMAN#eg-native-gate-999-run-1765362000000-abcdefgh`,
+      type: 'HumanTask',
+      executionId: id,
+      humanTaskId: 'eg-native-gate-999-run-1765362000000-abcdefgh',
+      orchestratorRunId: 'run-1765362000000-abcdefgh',
+      kind: 'question',
+      status: 'answered',
+      prompt: '界'.repeat(200),
+      questions: 'q'.repeat(NATIVE_GATE_QUESTIONS_BYTES),
+      // The message is bounded in characters, and a character takes up to
+      // three bytes where it takes one place.
+      message: '界'.repeat(NATIVE_GATE_MESSAGE_CHARACTERS),
+      answer: 'a'.repeat(GATE_ANSWER_MAX_BYTES),
+      answeredBy: id,
+      answeredByName: 'n'.repeat(254),
+      answeredAt: '2026-12-10T10:00:00.000Z',
+      createdAt: '2026-12-10T09:00:00.000Z',
+      callbackId: 'c'.repeat(1024),
+      attachments: Array.from({ length: MAX_ATTACHMENTS }, () => ({
+        attachmentId: id,
+        // The longest name the upload takes: 255 bytes.
+        filename: `${'f'.repeat(250)}.docx`,
+        mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        size: 5 * 1024 * 1024,
+        s3Key: attachmentCommittedKey(id, id, '.docx'),
+        s3VersionId: 'v'.repeat(64),
+        uploadedBy: id,
+        // A name of a person, or the address they sign in with.
+        uploadedByName: 'n'.repeat(254),
+        uploadedAt: '2026-12-10T09:30:00.000Z',
+        humanTaskId: 'eg-native-gate-999-run-1765362000000-abcdefgh',
+        questionIndex: 31,
+      })),
+    };
+    expect(Buffer.byteLength(JSON.stringify(gate), 'utf8')).toBeLessThan(256 * 1024);
   });
 });

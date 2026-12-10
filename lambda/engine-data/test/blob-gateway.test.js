@@ -317,6 +317,44 @@ describe('blob gateway — attachment chunks', () => {
     expect(await read(handler, 0, 'unsent')).toEqual(denial('attachment_not_found'));
   });
 
+  // The files of an answer of a native intent stay its inputs under every run
+  // that follows. The gateway reads them from the row, which names no run for
+  // them, under a grant that names none either.
+  it('serves a native execution the file of an answer an earlier run took, and no upload that is not part of an answer', async () => {
+    Object.assign(metas['i-1'], {
+      engine: 'native',
+      orchestratorRunId: 'run-2',
+      gateAttachmentsRunId: 'run-2',
+      answerAttachments: [
+        attachment('earlier', 3, { humanTaskId: 'gate-of-run-1', questionIndex: 0 }),
+      ],
+      pendingGateAttachments: [
+        attachment('unsent', 3, { humanTaskId: 'gate-of-run-2', questionIndex: null }),
+      ],
+    });
+    serveObjects({
+      'intent-attachments/committed/i-1/earlier.png': { body: 'old' },
+      'intent-attachments/committed/i-1/unsent.png': { body: 'new' },
+    });
+    const handler = gatewayWith();
+    expect(await read(handler, 0, 'earlier')).toEqual({
+      ok: true,
+      result: {
+        attachmentId: 'earlier',
+        versionId: 'v-earlier',
+        offset: 0,
+        totalBytes: 3,
+        bytesBase64: Buffer.from('old').toString('base64'),
+        nextOffset: null,
+      },
+    });
+    expect(await read(handler, 0, 'unsent')).toEqual(denial('attachment_not_found'));
+    // The one object that was read is the one of the answer.
+    expect(s3Mock.commandCalls(GetObjectCommand).map((c) => c.args[0].input.Key)).toEqual([
+      'intent-attachments/committed/i-1/earlier.png',
+    ]);
+  });
+
   it('serves version-pinned fixed-size chunks with the next offset', async () => {
     const handler = gatewayWith({ chunkBytes: 4 });
     const first = await read(handler, 0);
