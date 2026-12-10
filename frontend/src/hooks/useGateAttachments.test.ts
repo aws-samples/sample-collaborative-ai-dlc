@@ -146,6 +146,42 @@ it('aborts old uploads and never carries files into another parallel question', 
   expect(result.current.files).toEqual([]);
 });
 
+it('shows the files of one gate in no render for another gate, also before the list of that gate is read', async () => {
+  vi.mocked(intentsService.gateAttachments).mockResolvedValue({
+    attachments: [file],
+    attachmentRevision: 1,
+  });
+  // Every render, as a card would draw it: the gate with the files it is given.
+  const renders: { gate: string; files: string[]; attachmentIds: string[] }[] = [];
+  const { result, rerender } = renderHook(
+    ({ gate }) => {
+      const upload = useGateAttachments('p1', 'i1', gate);
+      renders.push({
+        gate,
+        files: upload.files.map((entry) => entry.attachmentId),
+        attachmentIds: upload.attachmentIds,
+      });
+      return upload;
+    },
+    { initialProps: { gate: 'h1' } },
+  );
+  await waitFor(() => expect(result.current.attachmentIds).toEqual(['a1']));
+
+  // The list of the second gate does not answer yet.
+  vi.mocked(intentsService.gateAttachments).mockReturnValue(new Promise(() => {}));
+  rerender({ gate: 'h2' });
+
+  const second = renders.filter((render) => render.gate === 'h2');
+  expect(second.length).toBeGreaterThan(0);
+  for (const render of second) {
+    expect(render.files).toEqual([]);
+    expect(render.attachmentIds).toEqual([]);
+  }
+  // And an answer waits until the list of the gate is read.
+  expect(result.current.busy).toBe(true);
+  expect(intentsService.gateAttachments).toHaveBeenLastCalledWith('p1', 'i1', 'h2');
+});
+
 it('removes a file with the latest attachment revision and its owning gate', async () => {
   const sharedFile = { ...file, uploadedBy: 'someone-else', uploadedByName: 'Ada' };
   vi.mocked(intentsService.gateAttachments).mockResolvedValue({
