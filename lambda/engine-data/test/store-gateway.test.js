@@ -430,6 +430,7 @@ describe('engine-data authorization', () => {
     ['credentialBinding', { credentialBinding: { provider: 'bedrock', source: 'platform' } }],
     ['projectId', { projectId: 'p-2' }],
     ['startedAt', { startedAt: '2026-01-01T00:00:00.000Z' }],
+    ['firstStartedBy', { firstStartedBy: 'user-sub-1' }],
     ['a GSI key', { GSI1PK: 'PROJECT#p-2' }],
   ])('refuses updateExecution with %s', async (_label, extra) => {
     const audit = [];
