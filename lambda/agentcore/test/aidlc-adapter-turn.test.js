@@ -1947,10 +1947,52 @@ describe('the question of AI-DLC how its questions are to be answered', () => {
       waitsAtTheStage.wait.message,
     ],
     [
-      'the question in other marks, space and case',
+      'the question in other marks, space and case, below a sentence of the same paragraph',
       "I've created 3 questions at `the file`.\n**how would you   like to\nanswer them?**",
-      waitsAtTheStage.message,
-      waitsAtTheStage.wait.message,
+      `I've created 3 questions at \`the file\`.\n\n${waitsAtTheStage.message}`,
+      `I've created 3 questions at \`the file\`.\n\n${waitsAtTheStage.wait.message}`,
+    ],
+    [
+      'what it found and the question in one paragraph',
+      'The database has no health check. How would you like to answer them?',
+      `The database has no health check.\n\n${waitsAtTheStage.message}`,
+      `The database has no health check.\n\n${waitsAtTheStage.wait.message}`,
+    ],
+    [
+      'the question between two sentences of a paragraph',
+      'The database has no health check. How would you like to answer them? The cache has one.',
+      `The database has no health check. The cache has one.\n\n${waitsAtTheStage.message}`,
+      `The database has no health check. The cache has one.\n\n${waitsAtTheStage.wait.message}`,
+    ],
+    [
+      'the question twice in a paragraph, once in marks',
+      'How would you like to answer them? The database has no `health_check`. _How would you like to answer them?_',
+      `The database has no \`health_check\`.\n\n${waitsAtTheStage.message}`,
+      `The database has no \`health_check\`.\n\n${waitsAtTheStage.wait.message}`,
+    ],
+    [
+      'the question inside words that are marked as a whole',
+      '**The database has no health check. How would you like to answer them?**',
+      `**The database has no health check.**\n\n${waitsAtTheStage.message}`,
+      `**The database has no health check.**\n\n${waitsAtTheStage.wait.message}`,
+    ],
+    [
+      'the question first inside words that are marked as a whole',
+      '*How would you like to answer them? The database has no health check.*',
+      `*The database has no health check.*\n\n${waitsAtTheStage.message}`,
+      `*The database has no health check.*\n\n${waitsAtTheStage.wait.message}`,
+    ],
+    [
+      'the question with a mark before it that nothing closes, and space after it',
+      'The folder holds no code yet.\n\n**How would you like to answer them? \n\nI wrote 3 questions.',
+      `The folder holds no code yet.\n\nI wrote 3 questions.\n\n${waitsAtTheStage.message}`,
+      `The folder holds no code yet.\n\nI wrote 3 questions.\n\n${waitsAtTheStage.wait.message}`,
+    ],
+    [
+      'a line of marks alone, which is no question',
+      'The folder holds no code yet.\n\n```\n\nnpm test\n\n```\n\nHow would you like to answer them?',
+      `The folder holds no code yet.\n\n\`\`\`\n\nnpm test\n\n\`\`\`\n\n${waitsAtTheStage.message}`,
+      `The folder holds no code yet.\n\n\`\`\`\n\nnpm test\n\n\`\`\`\n\n${waitsAtTheStage.wait.message}`,
     ],
     [
       'what it found, and then the question',
@@ -1999,6 +2041,43 @@ describe('the question of AI-DLC how its questions are to be answered', () => {
     };
     const host = hostThatTakesTheReply([first, asksTheStage]);
     const found = 'The folder has no code yet. If the work is on existing code, tell me.';
+    expect(await turnAidlc(turn({ kind: 'answer', reply: 'poc' }), host)).toEqual({
+      ...waitsAtTheStage,
+      message: `${found}\n\n${waitsAtTheStage.message}`,
+      wait: { ...waitsAtTheStage.wait, message: `${found}\n\n${waitsAtTheStage.wait.message}` },
+    });
+  });
+
+  it('leaves out a question that the report words inside marks and space', async () => {
+    await withRecords('question');
+    const first = {
+      ...asksTheMode,
+      report: {
+        state: 'waiting',
+        message: 'The folder holds no code yet.\n\nHow would you like to answer them?',
+        questions: [{ ...mode, question: '** How would you like to answer them? **' }],
+      },
+    };
+    const host = hostThatTakesTheReply([first, asksTheStage]);
+    const found = 'The folder holds no code yet.';
+    expect(await turnAidlc(turn({ kind: 'answer', reply: 'poc' }), host)).toMatchObject({
+      message: `${found}\n\n${waitsAtTheStage.message}`,
+      wait: { message: `${found}\n\n${waitsAtTheStage.wait.message}` },
+    });
+  });
+
+  it('keeps what a first run said whose report holds a question of marks alone', async () => {
+    await withRecords('question');
+    const first = {
+      ...asksTheMode,
+      report: {
+        state: 'waiting',
+        message: 'The folder holds no code yet.\n\nI wrote 3 questions.',
+        questions: [{ ...mode, question: '**' }],
+      },
+    };
+    const host = hostThatTakesTheReply([first, asksTheStage]);
+    const found = 'The folder holds no code yet.\n\nI wrote 3 questions.';
     expect(await turnAidlc(turn({ kind: 'answer', reply: 'poc' }), host)).toEqual({
       ...waitsAtTheStage,
       message: `${found}\n\n${waitsAtTheStage.message}`,
@@ -2133,20 +2212,44 @@ describe('the question of AI-DLC how its questions are to be answered', () => {
     ]);
   });
 
+  // What such a run said stays above what the run after the reply says. A
+  // run that reports nothing has its last message, whole: no report says
+  // which of its words put the question.
+  const LAST = 'The database has no health check. How would you like to answer them?';
   it.each([
-    ['says it is working', { state: 'working', message: 'I wrote the questions down.' }],
-    ['reports nothing', null],
+    [
+      'says it is working',
+      { state: 'working', message: 'I wrote the questions down.' },
+      'I wrote the questions down.',
+    ],
+    ['reports nothing', null, LAST],
+    [
+      'says it waits and reports no question',
+      { state: 'waiting', message: 'The database has no health check.' },
+      'The database has no health check.',
+    ],
+    [
+      'says it waits and reports more questions than a card holds',
+      {
+        state: 'waiting',
+        message: 'The database has no health check. How would you like to answer them?',
+        questions: [mode, ...Array.from({ length: 32 }, (_unused, n) => ({ question: `Q${n}?` }))],
+      },
+      'The database has no health check.',
+    ],
   ])(
     'gives the reply for a question the records alone hold open, when the run %s',
-    async (_name, report) => {
+    async (_name, report, earlier) => {
       await withRecords('question');
-      const host = hostThatTakesTheReply([
-        { message: 'How would you like to answer them?', report },
-        asksTheStage,
-      ]);
-      expect(await turnAidlc(turn({ kind: 'answer', reply: 'poc' }), host)).toEqual(
-        waitsAtTheStage,
-      );
+      const host = hostThatTakesTheReply([{ message: LAST, report }, asksTheStage]);
+      expect(await turnAidlc(turn({ kind: 'answer', reply: 'poc' }), host)).toEqual({
+        ...waitsAtTheStage,
+        message: `${earlier}\n\n${waitsAtTheStage.message}`,
+        wait: {
+          ...waitsAtTheStage.wait,
+          message: `${earlier}\n\n${waitsAtTheStage.wait.message}`,
+        },
+      });
       expect(given(host)).toEqual([
         ['poc', 'continue', {}],
         ['Guide me', 'continue', {}],

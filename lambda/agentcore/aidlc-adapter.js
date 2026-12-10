@@ -691,24 +691,83 @@ const workflowBefore = async (kind, project, host) => {
   };
 };
 
+// The words of a passage as they are compared: its characters without the
+// marks of Markdown and without space, in lower case. `places` holds, for
+// each of them, where it stands in the passage.
+const MARKS = new Set(['`', '*', '_']);
+const plainWords = (passage) => {
+  const words = [];
+  const places = [];
+  for (let place = 0; place < passage.length; place += 1) {
+    if (MARKS.has(passage[place]) || /\s/.test(passage[place])) continue;
+    for (const letter of passage[place].toLowerCase()) {
+      words.push(letter);
+      places.push(place);
+    }
+  }
+  return { words: words.join(''), places };
+};
+
+// What is left of a paragraph when words are cut out of it, from the parts
+// around each cut. The space on one side of a cut goes with the words: the
+// space before them, or the space after them where none stood before.
+const joinedAtCuts = (parts) => {
+  const left = [...parts];
+  for (let cut = 1; cut < left.length; cut += 1) {
+    if (/\s$/.test(left[cut - 1])) left[cut - 1] = left[cut - 1].trimEnd();
+    else left[cut] = left[cut].trimStart();
+  }
+  return left.join('');
+};
+
+// A paragraph without the words of a question, wherever it holds them. What
+// stands around them stays; the marks that enclose them go with them.
+// Nothing is left of a paragraph that held no other word.
+const withoutWords = (paragraph, question) => {
+  const { words, places } = plainWords(paragraph);
+  const kept = [];
+  let end = 0;
+  for (
+    let at = words.indexOf(question);
+    at >= 0;
+    at = words.indexOf(question, at + question.length)
+  ) {
+    let from = places[at];
+    let to = places[at + question.length - 1] + 1;
+    while (MARKS.has(paragraph[from - 1]) && paragraph[from - 1] === paragraph[to]) {
+      from -= 1;
+      to += 1;
+    }
+    kept.push(paragraph.slice(end, from));
+    end = to;
+  }
+  if (end === 0) return paragraph;
+  const left = joinedAtCuts([...kept, paragraph.slice(end)]);
+  return plainWords(left).words ? left : '';
+};
+
 // What the first run of a turn said beside the question the adapter answers
-// in the member's place: its message without the paragraphs that put that
-// question, which the member is not asked. The words are compared without
-// the marks of Markdown and without regard to space and case.
-const plainWords = (words) => words.replace(/[`*_]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
-const besideAnswered = (first) => {
-  const asked = (first.wait?.questions ?? []).map(({ text }) => plainWords(text));
-  return (first.wait?.message ?? '')
+// in the member's place: the message of its report, or its last message
+// where it reported none, without the words of the questions it reported.
+// The member is not asked them, and reads everything else the run said. A
+// run without a report says its question in words no report names, so its
+// message stays whole.
+const besideAnswered = (said) => {
+  const report = readReport(said.report);
+  const asked = (report?.questions ?? [])
+    .map(({ question }) => plainWords(question).words)
+    .filter(Boolean);
+  return (report?.message || said.message)
     .split(/\n{2,}/)
-    .filter((paragraph) => !asked.some((question) => plainWords(paragraph).includes(question)))
+    .map((paragraph) => asked.reduce(withoutWords, paragraph))
+    .filter(Boolean)
     .join('\n\n');
 };
 
 // What a turn of two runs says. The first run said what it did and found
 // before it asked how to answer; the second asks the questions. A member
 // reads both, in that order.
-const withEarlier = (first, next) => {
-  const earlier = besideAnswered(first);
+const withEarlier = (earlier, next) => {
   if (!earlier) return next;
   const both = (later) => [earlier, later].filter(Boolean).join('\n\n');
   const wait = next.wait?.questions
@@ -724,7 +783,8 @@ const withEarlier = (first, next) => {
 // takes this choice from a person only. The turn has ended at a question
 // either way: a reply that cannot be given, or a run of it that fails, leaves
 // the question to the member, and the turn does not fail for it.
-const afterAnswerMode = async (end, { cli, read }) => {
+const afterAnswerMode = async ({ said, end }, { cli, read }) => {
+  const earlier = besideAnswered(said);
   let answered;
   try {
     answered = await cli(ANSWER_MODE_REPLY, { conversation: 'continue', attended: true });
@@ -734,7 +794,7 @@ const afterAnswerMode = async (end, { cli, read }) => {
     if (!error?.turnReason) throw error;
     return end;
   }
-  return answered.lost ? end : withEarlier(end, await read(answered));
+  return answered.lost ? end : withEarlier(earlier, await read(answered));
 };
 
 export const turnAidlc = async ({ kind, title, prompt, reply, project, references }, host) => {
@@ -781,5 +841,5 @@ export const turnAidlc = async ({ kind, title, prompt, reply, project, reference
   const read = (run) => readEnd(project, run, host, before.finished);
   const end = await read(said);
   const asked = end.result === 'waiting' && (await answerModeAsked(project, host));
-  return asked ? afterAnswerMode(end, { cli, read }) : end;
+  return asked ? afterAnswerMode({ said, end }, { cli, read }) : end;
 };

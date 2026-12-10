@@ -516,6 +516,50 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
     }
   });
 
+  // What the run that asked how to answer found stays above the questions of
+  // the run after it, also where it stands in one paragraph with that
+  // question, and where the run reported nothing.
+  const FOUND = 'The database has no health check.';
+  it.each([
+    [
+      'in one paragraph with that question',
+      async () => {
+        const asks = await asksHowToAnswer();
+        return {
+          ...asks,
+          report: { ...asks.report, message: `${FOUND} How would you like to answer them?` },
+        };
+      },
+      FOUND,
+    ],
+    [
+      'in a last message without a report',
+      async () => ({
+        say: `${FOUND} How would you like to answer them?`,
+        write: await recordsOf('question'),
+      }),
+      // No report says which of its words put the question: all of it stays.
+      `${FOUND} How would you like to answer them?`,
+    ],
+  ])('keeps what the run that asked how to answer found, %s', async (_name, asks, earlier) => {
+    claude = await scriptedClaude([
+      { say: "I'd run the express plan. Go ahead?", write: await recordsOf('plan-question') },
+      await asks(),
+      await asksTheQuestions(),
+    ]);
+
+    await turn({ kind: 'start' });
+    expect(await turn({ kind: 'answer', reply: '1' })).toEqual({
+      ...waitsForTheQuestions,
+      message: `${earlier}\n\n${waitsForTheQuestions.message}`,
+      wait: {
+        ...waitsForTheQuestions.wait,
+        message: `${earlier}\n\n${waitsForTheQuestions.wait.message}`,
+      },
+    });
+    expect((await claude.runs()).map((run) => run.prompt).slice(1)).toEqual(['1', 'Guide me']);
+  });
+
   it('asks the member how to answer when the run of its own reply fails, and does not fail the turn', async () => {
     claude = await scriptedClaude([
       { say: "I'd run the express plan. Go ahead?", write: await recordsOf('plan-question') },
