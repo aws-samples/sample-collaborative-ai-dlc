@@ -400,6 +400,19 @@ describe('evalRequiredSections — a catalog without the heading floor', () => {
     expect(r.detail).toMatchObject({ h2_count: 0, edge_block: 'cyclic' });
   });
 
+  it('still fails a unit-of-work dependency with no DAG block', () => {
+    const r = evalRequiredSections('One line.\n', 'unit-of-work-dependency', {
+      noHeadingFloor: true,
+    });
+    expect(r).toMatchObject({ pass: false, detail: { edge_block: 'absent' } });
+  });
+
+  it('still fails a malformed structured block', () => {
+    const body = ['## Stories', '```yaml', 'stories:', '  - [', '```'].join('\n');
+    const r = evalRequiredSections(body, 'stories', { noHeadingFloor: true });
+    expect(r).toMatchObject({ pass: false, detail: { structured_block: 'malformed' } });
+  });
+
   it('keeps the floor when the option is absent', () => {
     const r = evalRequiredSections('## Coverage\n', 'traceability');
     expect(r).toMatchObject({ pass: false, detail: { findings_count: 1 } });

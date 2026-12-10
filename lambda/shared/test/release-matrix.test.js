@@ -697,9 +697,14 @@ describe('release coexistence matrix', () => {
     const floorBySensor = {};
 
     for (const profileId of PROFILE_IDS) {
-      const { workflow, releaseLibrary } = await fixtureContext(profileId);
+      const { workflow, releaseLibrary, legacyLibrary } = await fixtureContext(profileId);
       const dropped = NO_HEADING_FLOOR_RELEASES.has(profileId);
       const { plan } = buildExecutionPlan({ workflow, scope: 'poc', library: releaseLibrary });
+      const legacy = buildExecutionPlan({ workflow, scope: 'poc', library: legacyLibrary }).plan;
+      expect(
+        legacy.stages.flatMap((stage) => stage.sensors ?? []).filter((s) => s.noHeadingFloor),
+        `${profileId} unpinned`,
+      ).toEqual([]);
       for (const stage of plan?.stages ?? []) {
         const sensor = stage.sensors?.find((s) => s.sensorId === 'required-sections');
         if (!sensor) continue;
