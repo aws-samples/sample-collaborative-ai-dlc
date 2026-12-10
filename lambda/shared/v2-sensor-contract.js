@@ -97,6 +97,15 @@ const recordSensorsCoverRunRecords = (sensorsById = {}) =>
     String(sensorsById?.[sensorId]?.matches ?? '').includes(RUN_RECORD_COVERAGE_MARKER),
   );
 
+// 2.11.2 dropped required-sections' generic two-heading floor (with no template,
+// no heading is required) in the same change that added `message` to the
+// sensor's authored output schema. Reading that field keeps the switch
+// version-agnostic; every catalog that shipped before it keeps the floor.
+const sensorDropsHeadingFloor = (sensor) => {
+  const schema = sensor?.outputSchema;
+  return Boolean(schema) && typeof schema === 'object' && Object.hasOwn(schema, 'message');
+};
+
 // An upstream-coverage sensor that takes `deliverables` judges the stage's whole
 // output: a citation in any sibling deliverable counts. Every catalog from 2.6.18
 // authors it; one without it (2.3.3) judges each file alone.
@@ -440,8 +449,10 @@ const buildScriptArgv = (spec, { scriptPath, substitutions = {} } = {}) => {
 
 // ─── In-process evaluator: required-sections ───
 // Ported from core/tools/aidlc-sensor-required-sections.ts. Counts DISTINCT
-// `## ` (exactly two hashes + space) headings; passes at ≥2. The unit-of-work
-// dependency artifact additionally requires a valid acyclic `units:` DAG block.
+// `## ` (exactly two hashes + space) headings; passes at ≥2, or at any count
+// for a catalog that dropped the floor (`options.noHeadingFloor`). The
+// unit-of-work dependency artifact additionally requires a valid acyclic
+// `units:` DAG block.
 // `body` is the artifact content (from Neptune); `name` is the artifact type /
 // filename used to gate the DAG extension.
 //
@@ -460,11 +471,14 @@ const evalRequiredSections = (body = '', name = '', options = {}) => {
   // the floor, because each question is its own `##` section.
   const timestampMarker =
     Boolean(options.recordTimestampExempt) && TIMESTAMP_MARKER_RE.test(String(name));
+  // A catalog without the floor (`noHeadingFloor`) requires no heading at all;
+  // the headings are still reported.
+  const headingsExempt = timestampMarker || Boolean(options.noHeadingFloor);
   // An HTML artifact's <h2> elements are its sections, reported as `## <text>`.
   const headings = sectionHeadings(body);
   const h2Count = headings.length;
-  let pass = timestampMarker || h2Count >= 2;
-  let findingsCount = timestampMarker ? 0 : Math.max(0, 2 - h2Count);
+  let pass = headingsExempt || h2Count >= 2;
+  let findingsCount = headingsExempt ? 0 : Math.max(0, 2 - h2Count);
   const detail = { h2_count: h2Count, headings };
 
   // The machine-readable DAG check fires for the unit-of-work-dependency
@@ -760,6 +774,7 @@ export {
   FILE_PATH_FLAG,
   OUTPUT_PATH_FLAG,
   recordSensorsCoverRunRecords,
+  sensorDropsHeadingFloor,
   sensorCoversStageDeliverables,
   isScaffoldingArtifact,
   sensorDeclaresDispatcherExitCodes,
@@ -796,6 +811,7 @@ export default {
   FILE_PATH_FLAG,
   OUTPUT_PATH_FLAG,
   recordSensorsCoverRunRecords,
+  sensorDropsHeadingFloor,
   sensorCoversStageDeliverables,
   isScaffoldingArtifact,
   sensorDeclaresDispatcherExitCodes,

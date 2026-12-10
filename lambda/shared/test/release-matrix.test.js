@@ -688,6 +688,43 @@ describe('release coexistence matrix', () => {
     }
   });
 
+  // 2.11.2 dropped the two-heading floor, so of the allowlisted releases only
+  // 2.11.3 and later run without it. An intent pinned to 2.11.0 or 2.11.1 keeps
+  // the verdict it had: a one-heading document still reports a missing heading.
+  const NO_HEADING_FLOOR_RELEASES = new Set(['v2.11.3', 'v2.11.4', 'v2.11.5']);
+  it('drops the heading floor only for a release whose own sensor dropped it', async () => {
+    const ONE_HEADING = '## Coverage\n| FR-1 | ok |\n';
+    const floorBySensor = {};
+
+    for (const profileId of PROFILE_IDS) {
+      const { workflow, releaseLibrary } = await fixtureContext(profileId);
+      const dropped = NO_HEADING_FLOOR_RELEASES.has(profileId);
+      const { plan } = buildExecutionPlan({ workflow, scope: 'poc', library: releaseLibrary });
+      for (const stage of plan?.stages ?? []) {
+        const sensor = stage.sensors?.find((s) => s.sensorId === 'required-sections');
+        if (!sensor) continue;
+        floorBySensor[`${profileId}/${stage.stageId}`] = !sensor.noHeadingFloor;
+        expect(
+          evalRequiredSections(ONE_HEADING, 'traceability', {
+            noHeadingFloor: Boolean(sensor.noHeadingFloor),
+          }),
+          `${profileId}/${stage.stageId}`,
+        ).toMatchObject(dropped ? { pass: true } : { pass: false, detail: { findings_count: 1 } });
+      }
+    }
+
+    const entries = Object.entries(floorBySensor);
+    expect(entries.length).toBeGreaterThan(0);
+    const keepsFloor = (key) => !NO_HEADING_FLOOR_RELEASES.has(key.split('/')[0]);
+    expect(entries.filter(([key, floor]) => floor !== keepsFloor(key))).toEqual([]);
+    for (const profileId of PROFILE_IDS) {
+      expect(
+        entries.some(([key]) => key.startsWith(`${profileId}/`)),
+        profileId,
+      ).toBe(true);
+    }
+  });
+
   // Every release from 2.6.18 judges upstream coverage over the stage's whole
   // output; 2.3.3 judges each file alone, and so does every unpinned plan.
   it('judges upstream coverage across the stage deliverables from 2.6.18 on', async () => {

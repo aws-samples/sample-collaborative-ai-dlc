@@ -41,6 +41,7 @@ import {
   recordSensorsCoverRunRecords,
   sensorCoversStageDeliverables,
   sensorDeclaresDispatcherExitCodes,
+  sensorDropsHeadingFloor,
   sensorKind,
   sensorPathFlag,
   validateSensorContractFields,
@@ -354,10 +355,13 @@ const resolveSensors = (
         // when they claim that coverage, so a catalog that does not keeps a
         // byte-identical plan and keeps the heading floor.
         ...(recordTimestampExempt ? { recordTimestampExempt: true } : {}),
-        // Whether the pinned release's upstream-coverage judges the stage's whole
-        // output, read off the sensor it authors. Emitted only in release mode and
-        // only when the catalog authors it, so every other plan keeps its bytes
-        // and its verdicts.
+        // How the pinned release's own document sensors judge a stage, read off
+        // the sensor it authors. Emitted only in release mode and only when the
+        // catalog authors the newer behaviour, so every other plan keeps its
+        // bytes and its verdicts.
+        ...(policyEnabled && sid === 'required-sections' && sensorDropsHeadingFloor(sensor)
+          ? { noHeadingFloor: true }
+          : {}),
         ...(policyEnabled && sid === 'upstream-coverage' && sensorCoversStageDeliverables(sensor)
           ? { coversStageDeliverables: true }
           : {}),

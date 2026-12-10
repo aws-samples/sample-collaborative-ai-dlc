@@ -1688,6 +1688,39 @@ describe('runStageSensors — upstream-coverage across the stage deliverables', 
   });
 });
 
+// code-generation's traceability record in a 2.11.4 run: one heading, written
+// as the stage asks.
+describe('runStageSensors — required-sections and the heading floor', () => {
+  const verdictFor = async (sensor) =>
+    (
+      await createSensorRunner({
+        graph: fakeGraph({ traceability: [{ id: 't1', content: '## Coverage\n| FR-1 | ok |\n' }] }),
+        loadBlockScript: async () => '',
+        workspaceDir: null,
+      }).runStageSensors({
+        sensors: [sensor],
+        outputArtifacts: [{ artifact: 'traceability' }],
+        stageId: 'code-generation',
+      })
+    )[0];
+
+  it('passes when the plan says the catalog dropped the floor', async () => {
+    const verdict = await verdictFor({
+      sensorId: 'required-sections',
+      severity: 'advisory',
+      noHeadingFloor: true,
+    });
+    expect(verdict.result).toBe('PASS');
+    expect(verdict.detail.artifacts[0]).toMatchObject({ h2_count: 1, findings_count: 0 });
+  });
+
+  it('keeps the floor otherwise', async () => {
+    const verdict = await verdictFor({ sensorId: 'required-sections', severity: 'advisory' });
+    expect(verdict.result).toBe('FAIL');
+    expect(verdict.detail.artifacts[0]).toMatchObject({ h2_count: 1, findings_count: 1 });
+  });
+});
+
 // A release sensor script's sibling imports. Without them the spawned
 // interpreter fails at startup with `Cannot find module` before the sensor
 // checks anything, which is what every pinned document sensor did.

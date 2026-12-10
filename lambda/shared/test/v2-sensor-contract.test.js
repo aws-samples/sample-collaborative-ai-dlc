@@ -4,6 +4,7 @@ import {
   recordSensorsCoverRunRecords,
   sensorCoversStageDeliverables,
   sensorDeclaresDispatcherExitCodes,
+  sensorDropsHeadingFloor,
   isScaffoldingArtifact,
   sensorKind,
   severityGate,
@@ -328,6 +329,27 @@ describe('evalRequiredSections — a timestamp run record', () => {
   });
 });
 
+// 2.11.2 dropped the generic two-heading floor in the change that added
+// `message` to the required-sections output schema; the plan reads that field.
+describe('sensorDropsHeadingFloor', () => {
+  it('is true for a sensor that authors `message` in its output schema', () => {
+    const outputSchema = { pass: 'boolean', h2_count: 'integer', message: 'string' };
+    expect(sensorDropsHeadingFloor({ outputSchema })).toBe(true);
+  });
+
+  it('is false for the output schema every earlier release authors', () => {
+    expect(
+      sensorDropsHeadingFloor({ outputSchema: { pass: 'boolean', h2_count: 'integer' } }),
+    ).toBe(false);
+  });
+
+  it('is false for a sensor with no output schema', () => {
+    expect(sensorDropsHeadingFloor({})).toBe(false);
+    expect(sensorDropsHeadingFloor({ outputSchema: 'message' })).toBe(false);
+    expect(sensorDropsHeadingFloor()).toBe(false);
+  });
+});
+
 describe('sensorCoversStageDeliverables', () => {
   it('is true for an upstream-coverage sensor that takes the stage deliverables', () => {
     const inputSchema = { output_path: 'string', consumes: 'string[]', deliverables: 'string[]' };
@@ -351,6 +373,36 @@ describe('isScaffoldingArtifact', () => {
   it('does not name a deliverable', () => {
     expect(isScaffoldingArtifact('requirements')).toBe(false);
     expect(isScaffoldingArtifact('build-test-results')).toBe(false);
+  });
+});
+
+describe('evalRequiredSections — a catalog without the heading floor', () => {
+  it('passes a document with one heading', () => {
+    const r = evalRequiredSections('## Coverage\n| a | b |\n', 'traceability', {
+      noHeadingFloor: true,
+    });
+    expect(r).toMatchObject({ pass: true, result: SENSOR_RESULT.PASS });
+    expect(r.detail).toMatchObject({ h2_count: 1, headings: ['## Coverage'], findings_count: 0 });
+  });
+
+  it('passes a JSON artifact with no heading', () => {
+    const r = evalRequiredSections('{"ids":[]}\n', 'cross-unit-traceability', {
+      noHeadingFloor: true,
+    });
+    expect(r).toMatchObject({ pass: true, detail: { h2_count: 0, findings_count: 0 } });
+  });
+
+  it('still fails a unit-of-work DAG with a cycle', () => {
+    const cyclic =
+      '```yaml\nunits:\n  - name: a\n    depends_on: [b]\n  - name: b\n    depends_on: [a]\n```';
+    const r = evalRequiredSections(cyclic, 'unit-of-work-dependency', { noHeadingFloor: true });
+    expect(r).toMatchObject({ pass: false, result: SENSOR_RESULT.FAIL });
+    expect(r.detail).toMatchObject({ h2_count: 0, edge_block: 'cyclic' });
+  });
+
+  it('keeps the floor when the option is absent', () => {
+    const r = evalRequiredSections('## Coverage\n', 'traceability');
+    expect(r).toMatchObject({ pass: false, detail: { findings_count: 1 } });
   });
 });
 

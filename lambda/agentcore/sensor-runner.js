@@ -809,6 +809,7 @@ export const createSensorRunner = ({
                 // field-test compliance justifies flipping the switch.
                 strictStructuredBlocks: Boolean(sensor.strictStructuredBlocks),
                 recordTimestampExempt: Boolean(sensor.recordTimestampExempt),
+                noHeadingFloor: Boolean(sensor.noHeadingFloor),
               });
         details.push({ artifact: artifactType, id: row.id ?? null, ...evalled.detail });
         if (evalled.result === SENSOR_RESULT.FAIL) worst = SENSOR_RESULT.FAIL;
