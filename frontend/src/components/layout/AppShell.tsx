@@ -60,6 +60,7 @@ import {
 import { PANELS_INLINE_MIN_WIDTH, usePanelsInline } from '@/hooks/usePanelsInline';
 import { isGitProvider } from '@/services/gitProvider';
 import { useResizablePanel } from '@/hooks/useResizablePanel';
+import { useScrollbarWidth } from '@/hooks/useScrollbarWidth';
 import { lazyWithPreload } from '@/lib/lazyWithPreload';
 import { setLastIntentSection } from '@/lib/intentSectionPreference';
 import { useLayoutEffect } from 'react';
@@ -184,7 +185,7 @@ const DRAWER_GRIP_CLASS = 'top-12 bottom-6';
 
 type EdgeHandleProps = Pick<
   ComponentProps<typeof PanelEdgeHandle>,
-  'open' | 'offset' | 'onToggle' | 'onResizeStart' | 'drawer' | 'className' | 'id'
+  'open' | 'offset' | 'pageScrollbar' | 'onToggle' | 'onResizeStart' | 'drawer' | 'className' | 'id'
 >;
 
 function SidebarEdgeHandle(props: EdgeHandleProps) {
@@ -263,6 +264,9 @@ export function AppShell() {
   }, [intentId, location.pathname]);
 
   const panelsInline = usePanelsInline();
+  // The page's own scrollbar runs down the activity side of the page: that
+  // panel's grip stands clear of it.
+  const [pageScrollerRef, pageScrollbar] = useScrollbarWidth();
   const navigate = useNavigate();
   const openCreateSpace = useCallback(() => {
     if (location.pathname === '/spaces/new') return;
@@ -603,6 +607,7 @@ export function AppShell() {
                     `scrollIntoView` near the end of the page scrolls the whole
                     grid out of view. */}
                     <div
+                      ref={pageScrollerRef}
                       data-slot="page-scroller"
                       className={cn(
                         'relative flex-1 overflow-y-auto min-w-0',
@@ -618,6 +623,7 @@ export function AppShell() {
                     <ActivityEdgeHandle
                       open={showActivity}
                       offset={rightColumn}
+                      pageScrollbar={pageScrollbar}
                       onToggle={toggleActivity}
                       onResizeStart={activityPanel.handleResizeStart}
                     />
@@ -713,12 +719,14 @@ export function AppShell() {
                     </Sheet>
                   )}
                   {/* Closed, the activity drawer leaves its grip on the right screen
-                  edge. The grip stays mounted, hidden, while the drawer is open:
-                  that is where focus returns. */}
+                  edge, beside the page's scrollbar where a narrow desktop window
+                  shows one. The grip stays mounted, hidden, while the drawer is
+                  open: that is where focus returns. */}
                   {!panelsInline && activityToggleAvailable && (
                     <ActivityEdgeHandle
                       drawer
                       open={false}
+                      pageScrollbar={pageScrollbar}
                       onToggle={toggleActivity}
                       className={showActivity ? 'invisible' : undefined}
                     />

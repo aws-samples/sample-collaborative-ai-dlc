@@ -56,6 +56,27 @@ describe('PanelEdgeHandle', () => {
     });
   });
 
+  // The page's scrollbar runs down the activity divider: the gutter the grip
+  // stands in begins beyond it.
+  it('stands beyond the scrollbar the page shows along its edge', () => {
+    const { unmount } = renderHandle({
+      side: 'right',
+      name: 'activity',
+      offset: '380px',
+      pageScrollbar: 6,
+    });
+    expect(screen.getByRole('button', { name: 'Hide activity' }).parentElement).toHaveStyle({
+      right: '380px',
+      marginRight: '6px',
+    });
+    unmount();
+
+    renderHandle({ side: 'right', name: 'activity', offset: '380px' });
+    expect(
+      screen.getByRole('button', { name: 'Hide activity' }).parentElement?.style.marginRight,
+    ).toBe('');
+  });
+
   it('toggles on a click and on Enter', async () => {
     const user = userEvent.setup();
     const { onToggle } = renderHandle();

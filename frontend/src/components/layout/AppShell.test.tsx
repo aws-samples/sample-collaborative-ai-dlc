@@ -937,6 +937,27 @@ describe('AppShell panel default behavior', () => {
   });
 });
 
+// jsdom lays nothing out: this says that the shell's page scroller shows a
+// scrollbar of that width. Returns what undoes it.
+function showPageScrollbar(width: number) {
+  const isPageScroller = (element: Element) =>
+    element.getAttribute('data-slot') === 'page-scroller';
+  const offsetWidth = vi
+    .spyOn(HTMLElement.prototype, 'offsetWidth', 'get')
+    .mockImplementation(function (this: HTMLElement) {
+      return isPageScroller(this) ? 800 : 0;
+    });
+  const clientWidth = vi
+    .spyOn(Element.prototype, 'clientWidth', 'get')
+    .mockImplementation(function (this: Element) {
+      return isPageScroller(this) ? 800 - width : 0;
+    });
+  return () => {
+    offsetWidth.mockRestore();
+    clientWidth.mockRestore();
+  };
+}
+
 describe('AppShell panel edge handles', () => {
   const gridColumns = () =>
     (screen.getByRole('main').parentElement as HTMLElement).style.gridTemplateColumns;
@@ -953,6 +974,24 @@ describe('AppShell panel edge handles', () => {
     expect(activityGrip).toHaveAttribute('aria-controls', 'activity-panel');
 
     expect(screen.queryByRole('button', { name: 'Close activity panel' })).toBeNull();
+  });
+
+  // The page's scrollbar runs down the activity divider, where that panel's
+  // grip would stand: the grip moves into the gutter beyond it.
+  it('keeps the activity grip clear of the scrollbar of the page', async () => {
+    const restore = showPageScrollbar(6);
+    try {
+      renderAtRoute('/space/p1/intent/i1');
+      await screen.findByTestId('intent-activity-panel');
+
+      expect(screen.getByRole('button', { name: 'Hide activity' }).parentElement).toHaveStyle({
+        marginRight: '6px',
+      });
+      const sidebarAnchor = screen.getByRole('button', { name: 'Hide sidebar' }).parentElement;
+      expect(sidebarAnchor?.style.marginLeft).toBe('');
+    } finally {
+      restore();
+    }
   });
 
   it('folds each panel into a strip on its screen edge and opens it again from the same grip', async () => {
@@ -1048,6 +1087,21 @@ describe('AppShell drawers below 1024px', () => {
     expect(screen.getByRole('main').parentElement).toHaveStyle({
       gridTemplateColumns: 'minmax(0, 1fr)',
     });
+  });
+
+  // A narrow desktop window has a page scrollbar on the right screen edge,
+  // where the closed activity drawer leaves its grip.
+  it('keeps the grip of the closed activity drawer clear of the scrollbar of the page', () => {
+    const restore = showPageScrollbar(6);
+    try {
+      renderAtRoute('/space/p1/intent/i1');
+      expect(screen.getByRole('button', { name: 'Show activity' }).parentElement).toHaveStyle({
+        right: '12px',
+        marginRight: '6px',
+      });
+    } finally {
+      restore();
+    }
   });
 
   it('offers no activity grip on a page that has no activity panel', () => {

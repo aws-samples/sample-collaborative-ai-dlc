@@ -17,13 +17,15 @@ const SWIPE_THRESHOLD = 24;
 const TAP_SLOP = 10;
 
 // A docked panel's grip stands in the page gutter beside its divider, not on
-// it. A scrollbar runs down either divider: the sidebar's on the panel side of
-// the left one, the page's (6 px) on the page side of the right one. 8 px away,
-// the grip and its halo clear both, and the 24 px gutter still holds them. The
-// line the grip draws out on hover runs through its middle.
+// it: the sidebar's scrollbar runs down the panel side of the left divider.
+// The gutter is the 24 px between the divider and the page's content; the
+// 14 px grip stands in its middle, 5 px from either. Where the page's own
+// scrollbar runs down the divider, the gutter starts beyond it (see
+// `pageScrollbar`). The line the grip draws out on hover runs through its
+// middle.
 const DOCKED = {
-  left: { grip: 'left-2', line: 'left-3.5' },
-  right: { grip: 'right-2', line: 'right-3.5' },
+  left: { grip: 'left-[5px]', line: 'left-[11px]' },
+  right: { grip: 'right-[5px]', line: 'right-[11px]' },
 } as const;
 
 // A closed drawer has no edge on screen: its grip stands in the page gutter,
@@ -44,6 +46,11 @@ interface PanelEdgeHandleProps {
    * no edge on screen: leave it out.
    */
   offset?: string;
+  /**
+   * Width in px of the scrollbar the page shows along that edge right now. The
+   * grip stands beyond it, in the gutter the scrollbar leaves.
+   */
+  pageScrollbar?: number;
   /** What the label calls the panel: "Hide sidebar", "Show activity". */
   name: string;
   /** The shortcut as the tooltip shows it, and as `aria-keyshortcuts` announces it. */
@@ -76,6 +83,7 @@ export function PanelEdgeHandle({
   side,
   open,
   offset,
+  pageScrollbar = 0,
   name,
   shortcutHint,
   keyShortcuts,
@@ -127,9 +135,13 @@ export function PanelEdgeHandle({
   };
 
   return (
-    // A zero-width anchor on the panel's edge: only the grip takes the pointer.
+    // A zero-width anchor on the panel's edge, or on the near side of the
+    // scrollbar that runs down it: only the grip takes the pointer.
     <div
-      style={{ [side]: offset ?? CLOSED_DRAWER_OFFSET }}
+      style={{
+        [side]: offset ?? CLOSED_DRAWER_OFFSET,
+        [side === 'left' ? 'marginLeft' : 'marginRight']: pageScrollbar || undefined,
+      }}
       className={cn('group pointer-events-none absolute inset-y-0 z-30 w-0', className)}
     >
       {/* The grip draws itself out into a line over the full height: the whole
