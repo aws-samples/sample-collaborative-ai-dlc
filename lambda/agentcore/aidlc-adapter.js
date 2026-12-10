@@ -814,6 +814,9 @@ const afterAnswerMode = async ({ said, end }, { cli, read, open }) => {
           message: earlier,
           found:
             'the run that answered for the platform how the questions of AI-DLC are answered failed, and the records of AI-DLC no longer hold that question open',
+          // The end of the first run was read from the workflow of the intent
+          // where it says so, and this end stands in its place.
+          ...(end.begun === true ? { begun: true } : {}),
         };
   }
   return answered.lost ? end : withEarlier(earlier, await read(answered));
