@@ -4337,6 +4337,8 @@ const launchIntent = async ({ event, meta, intentId, projectId, response, captur
           starterName: starter.displayName,
           starterEmail: starter.email,
           ...captured,
+          // Who took the intent out of DRAFT: written once, with the CAS.
+          ...(priorStatus === 'DRAFT' ? { firstStartedBy: starter.sub } : {}),
         }),
       response,
     );
@@ -4372,9 +4374,24 @@ const launchIntent = async ({ event, meta, intentId, projectId, response, captur
       starterName: meta.starterName ?? null,
       starterEmail: meta.starterEmail ?? null,
       ...restored,
+      ...(priorStatus === 'DRAFT' ? { firstStartedBy: null } : {}),
     });
     throw err;
   }
+  // Written here and not by the orchestrator: only this request knows who
+  // started the run. Best-effort like the other timeline events; the first
+  // starter is also on META (`firstStartedBy`, written with the status CAS).
+  // After the invoke, so a start that rolls back leaves no row; the invoke is
+  // asynchronous, so the engine's first event may sort before this one.
+  const firstStart = priorStatus === 'DRAFT';
+  await store
+    .appendEvent({
+      executionId: intentId,
+      type: firstStart ? 'v2.execution.started' : 'v2.execution.restarted',
+      ...humanActor(starter),
+      summary: `${starter.displayName || 'Someone'} ${firstStart ? 'started' : 'restarted'} the run`,
+    })
+    .catch((err) => logger.error('Start event append failed', err));
   return response(202, mapIntent(updated));
 };
 
@@ -6196,7 +6213,7 @@ const handleDeriveIntent = async ({ event, projectId, intentId, response }) => {
 // POST /projects/{projectId}/intents/{intentId}/delivery
 // Publication recovery is independent of stage recovery and always scoped
 // to the current run. Preview performs reads only, including old executions.
-const handleRetryDelivery = async ({ g, body, projectId, intentId, sub, response }) => {
+const handleRetryDelivery = async ({ event, g, body, projectId, intentId, sub, response }) => {
   const records = await store.getExecutionRecords(intentId, {
     includeOutputs: false,
     consistentRead: true,
@@ -6228,6 +6245,15 @@ const handleRetryDelivery = async ({ g, body, projectId, intentId, sub, response
       attemptId: randomUUID(),
       ifUnitPlan: records.unitPlan,
     });
+    const requester = getResponder(event);
+    await store
+      .appendEvent({
+        executionId: intentId,
+        type: 'v2.delivery.requested',
+        ...humanActor(requester),
+        summary: `${requester.displayName || 'Someone'} asked to open the pull requests`,
+      })
+      .catch((err) => logger.error('Delivery request event append failed', err));
     try {
       await lambdaClient.send(
         new InvokeCommand({
@@ -9603,7 +9629,7 @@ export const handler = async (event, context) => {
     }
 
     if (intentId && httpMethod === 'POST' && path?.endsWith('/delivery')) {
-      return await handleRetryDelivery({ g, body, projectId, intentId, sub, response });
+      return await handleRetryDelivery({ event, g, body, projectId, intentId, sub, response });
     }
 
     if (intentId && httpMethod === 'POST' && path?.endsWith('/repair')) {

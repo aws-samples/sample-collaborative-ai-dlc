@@ -42,6 +42,27 @@ describe('event actor identity in the intents Lambda', () => {
     expect(appends.length).toBeGreaterThan(20);
   });
 
+  // Routes that change a run's state record who did it. A route listed here
+  // whose handler writes no event fails.
+  it.each([
+    'handleStartIntent',
+    'handleCancelIntent',
+    'handleResumeIntent',
+    'handleGateAnswer',
+    'handleGateRevise',
+    'handleRetryDelivery',
+    'handleRepairIntent',
+    'handleRewindIntent',
+    'handleRecomposeIntent',
+    'handleExportIntent',
+  ])('%s writes an event', (name) => {
+    const start = SOURCE.indexOf(`const ${name} = async`);
+    expect(start).toBeGreaterThan(-1);
+    const next = SOURCE.indexOf('\nconst handle', start + 1);
+    const body = SOURCE.slice(start, next === -1 ? undefined : next);
+    expect(body).toMatch(/\.appendEvent\(\{|repairExpiredDurableExecution\(\{/);
+  });
+
   it('passes an actor id or type on every event write', () => {
     const missing = [...appends, ...repairs]
       .filter(({ text }) => !/\.\.\.humanActor\(|\bactorType(:|,)/.test(text))

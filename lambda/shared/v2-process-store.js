@@ -546,6 +546,17 @@ const EXECUTION_FIELDS = [
   asGiven('startedBy', ':sby'),
   asGiven('starterName', ':snm'),
   asGiven('starterEmail', ':sem'),
+  // Who took the intent out of DRAFT. Only the launch of a start writes it, on
+  // the DRAFT -> CREATED write, whose status condition makes it once per
+  // intent; restart, rewind, repair and recompose take over `startedBy` (it
+  // names the run's git author) but never this. null REMOVEs it (a
+  // rolled-back first start).
+  whenGiven('firstStartedBy', ({ firstStartedBy }, expr) => {
+    if (firstStartedBy !== null && (typeof firstStartedBy !== 'string' || !firstStartedBy)) {
+      throw new Error('firstStartedBy must be a non-empty string or null');
+    }
+    setOrRemoveField(expr, 'firstStartedBy', ':fsb', firstStartedBy);
+  }),
   stringOrNull('agentCli', ':acl'),
   whenGiven('credentialBinding', ({ credentialBinding }, expr) => {
     if (!isMapOrNull(credentialBinding)) {
