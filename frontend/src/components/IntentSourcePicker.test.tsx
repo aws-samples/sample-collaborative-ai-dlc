@@ -1,17 +1,35 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render as renderComponent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ReactNode } from 'react';
+import { MemoryRouter, useLocation } from 'react-router';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Project, TrackerBinding } from '@/services/projects';
 import type { TrackerIssue, TrackerIssueType } from '@/services/trackers';
 
 // Records every listIssuePages call and yields one page.
 const listIssuePages = vi.hoisted(() => vi.fn());
+const findBySource = vi.hoisted(() => vi.fn());
+vi.mock('@/services/intents', () => ({ intentsService: { findBySource } }));
 vi.mock('@/services/trackers', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/services/trackers')>();
   return { ...actual, trackersService: { listIssuePages } };
 });
 
 import { IntentSourcePicker } from './IntentSourcePicker';
+
+function CurrentLocation() {
+  return <div data-testid="location">{useLocation().pathname}</div>;
+}
+
+const render = (ui: ReactNode) =>
+  renderComponent(ui, {
+    wrapper: ({ children }) => (
+      <MemoryRouter initialEntries={['/space/p1/intent/new']}>
+        {children}
+        <CurrentLocation />
+      </MemoryRouter>
+    ),
+  });
 
 const binding = (provider: string): TrackerBinding =>
   ({ id: 'b1', provider, instance: 'cloud', externalProjectKey: 'ARC' }) as TrackerBinding;
@@ -78,6 +96,215 @@ const lastRequest = () => {
 
 beforeEach(() => {
   listIssuePages.mockReset();
+  findBySource.mockReset().mockResolvedValue([]);
+});
+
+describe('existing issue intent confirmation', () => {
+  const openWindow = vi.fn<typeof window.open>();
+  const selectedIssue = issue('PROJ-1', 'Task');
+  const project = {
+    id: 'p1',
+    trackers: [binding('jira-cloud'), { ...binding('jira-cloud'), id: 'b2', displayName: 'Other' }],
+  } as Project;
+  const props = () => ({
+    project,
+    selected: null,
+    currentIntentId: 'draft',
+    onSelect: vi.fn(),
+  });
+  const pick = async () =>
+    userEvent.click(await screen.findByRole('button', { name: /Task PROJ-1/ }));
+
+  beforeEach(() => {
+    listIssuePages.mockImplementation(pageOf([selectedIssue]));
+    openWindow.mockReset().mockReturnValue(null);
+    vi.spyOn(window, 'open').mockImplementation(openWindow);
+  });
+  afterEach(() => vi.mocked(window.open).mockRestore());
+
+  it('checks before selecting an issue and excludes the draft being edited', async () => {
+    const input = props();
+    render(<IntentSourcePicker {...input} />);
+    await pick();
+    await waitFor(() => expect(input.onSelect).toHaveBeenCalledOnce());
+    expect(findBySource).toHaveBeenCalledWith(
+      'p1',
+      expect.objectContaining({ bindingId: 'b1', resourceType: 'issue', resourceId: 'PROJ-1' }),
+      { excludeIntentId: 'draft', signal: expect.any(AbortSignal) },
+    );
+    expect(input.onSelect).toHaveBeenCalledWith(selectedIssue, project.trackers[0]);
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
+
+  it('distinguishes matches by status and time, orders active work first, and selects only after confirmation', async () => {
+    findBySource.mockResolvedValue([
+      {
+        id: 'completed',
+        title: 'Search feature',
+        status: 'SUCCEEDED',
+        updatedAt: '2026-12-09T00:00:00Z',
+      },
+      {
+        id: 'older',
+        title: 'Search feature',
+        status: 'RUNNING',
+        updatedAt: '2026-10-01T00:00:00Z',
+      },
+      {
+        id: 'first',
+        title: 'Search feature',
+        status: 'RUNNING',
+        updatedAt: '2026-11-01T00:00:00Z',
+      },
+      { id: 'draft', title: '', status: 'DRAFT', createdAt: '2026-12-08T00:00:00Z' },
+    ]);
+    const input = props();
+    render(<IntentSourcePicker {...input} />);
+    await pick();
+    const dialog = await screen.findByRole('alertdialog');
+    expect(input.onSelect).not.toHaveBeenCalled();
+    expect(dialog).toHaveAccessibleName('Existing intents found');
+    expect(dialog).toHaveAccessibleDescription(
+      'This issue already has 4 intents in this space. Start a new intent anyway?',
+    );
+    const links = within(within(dialog).getByRole('list')).getAllByRole('link');
+    expect(links.map((link) => link.getAttribute('href'))).toEqual([
+      '/space/p1/intent/first/observability',
+      '/space/p1/intent/older/observability',
+      '/space/p1/intent/draft/observability',
+      '/space/p1/intent/completed/observability',
+    ]);
+    expect(links[0]).toHaveAccessibleName(/Search feature Running Updated/);
+    expect(links[2]).toHaveAccessibleName(/Untitled draft Draft Created/);
+    expect(links[3]).toHaveAccessibleName(/Search feature Completed Updated/);
+    expect(links.map((link) => link.querySelector('time')?.dateTime)).toEqual([
+      '2026-11-01T00:00:00.000Z',
+      '2026-10-01T00:00:00.000Z',
+      '2026-12-08T00:00:00.000Z',
+      '2026-12-09T00:00:00.000Z',
+    ]);
+    for (const link of links) {
+      expect(link).toHaveAttribute('target', '_blank');
+      expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    }
+    expect(
+      within(dialog).queryByRole('button', { name: 'Open existing intent' }),
+    ).not.toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Cancel' })).toHaveFocus();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Start anyway' }));
+    expect(input.onSelect).toHaveBeenCalledExactlyOnceWith(selectedIssue, project.trackers[0]);
+    expect(openWindow).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { pendingHumanTaskId: 'question', resumeRequired: null, path: '/space/p1/intent/waiting' },
+    {
+      pendingHumanTaskId: null,
+      resumeRequired: { humanTaskId: 'question' },
+      path: '/space/p1/intent/waiting',
+    },
+    {
+      pendingHumanTaskId: null,
+      resumeRequired: null,
+      path: '/space/p1/intent/waiting/observability',
+    },
+  ])('opens a waiting intent at $path for its pending action', async ({ path, ...action }) => {
+    findBySource.mockResolvedValue([
+      { id: 'waiting', title: 'Search feature', status: 'WAITING', ...action },
+    ]);
+    render(<IntentSourcePicker {...props()} />);
+    await pick();
+    const dialog = await screen.findByRole('alertdialog');
+    expect(within(dialog).getByRole('link', { name: /Search feature/ })).toHaveAttribute(
+      'href',
+      path,
+    );
+  });
+
+  it.each(['Cancel', 'Enter', 'Escape'])(
+    'dismisses with %s without selecting the issue',
+    async (action) => {
+      findBySource.mockResolvedValue([{ id: 'first', title: 'Search feature', status: 'RUNNING' }]);
+      const input = props();
+      render(<IntentSourcePicker {...input} />);
+      await pick();
+      const dialog = await screen.findByRole('alertdialog');
+      expect(dialog).toHaveAccessibleName('Existing intent found');
+      expect(dialog).toHaveAccessibleDescription(
+        'This issue already has 1 intent in this space. Start a new intent anyway?',
+      );
+      expect(
+        within(dialog).queryByRole('button', { name: 'Open existing intent' }),
+      ).not.toBeInTheDocument();
+      expect(within(dialog).getByRole('button', { name: 'Cancel' })).toHaveFocus();
+      if (action === 'Escape') await userEvent.keyboard('{Escape}');
+      else if (action === 'Enter') await userEvent.keyboard('{Enter}');
+      else await userEvent.click(screen.getByRole('button', { name: action }));
+      expect(screen.getByTestId('location')).toHaveTextContent('/space/p1/intent/new');
+      expect(openWindow).not.toHaveBeenCalled();
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+      expect(input.onSelect).not.toHaveBeenCalled();
+      await waitFor(() =>
+        expect(screen.getByRole('button', { name: /Task PROJ-1/ })).toHaveFocus(),
+      );
+      await pick();
+      await screen.findByRole('alertdialog');
+      expect(findBySource).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it('holds selection during the lookup and imports automatically when the check fails', async () => {
+    let fail!: (error: Error) => void;
+    findBySource.mockReturnValueOnce(
+      new Promise((_, reject) => {
+        fail = reject;
+      }),
+    );
+    const input = props();
+    render(<IntentSourcePicker {...input} />);
+    await userEvent.dblClick(await screen.findByRole('button', { name: /Task PROJ-1/ }));
+    expect(findBySource).toHaveBeenCalledOnce();
+    expect(screen.getByRole('status')).toHaveTextContent('Checking for existing intents');
+    expect(input.onSelect).not.toHaveBeenCalled();
+    await act(async () => fail(new Error('Offline')));
+    expect(input.onSelect).toHaveBeenCalledExactlyOnceWith(selectedIssue, project.trackers[0]);
+    expect(findBySource).toHaveBeenCalledOnce();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  });
+
+  it.each(
+    ['project', 'binding', 'intent', 'disabled', 'unmount'].flatMap((change) =>
+      ['success', 'failure'].map((outcome) => ({ change, outcome })),
+    ),
+  )('ignores a late $outcome after changing $change', async ({ change, outcome }) => {
+    let finish!: () => void;
+    findBySource.mockReturnValue(
+      new Promise((resolve, reject) => {
+        finish = () =>
+          outcome === 'success'
+            ? resolve([{ id: 'old', title: 'Old match', status: 'RUNNING' }])
+            : reject(new Error('Lookup failed'));
+      }),
+    );
+    const input = props();
+    const view = render(<IntentSourcePicker {...input} />);
+    await pick();
+    const signal = findBySource.mock.calls[0][2].signal;
+    if (change === 'project')
+      view.rerender(<IntentSourcePicker {...input} project={{ ...project, id: 'p2' }} />);
+    else if (change === 'binding')
+      await userEvent.click(screen.getByRole('button', { name: /Other/ }));
+    else if (change === 'intent')
+      view.rerender(<IntentSourcePicker {...input} currentIntentId="other-draft" />);
+    else if (change === 'disabled') view.rerender(<IntentSourcePicker {...input} disabled />);
+    else view.unmount();
+    expect(signal.aborted).toBe(true);
+    await act(async () => finish());
+    expect(input.onSelect).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
 });
 
 describe('IntentSourcePicker', () => {

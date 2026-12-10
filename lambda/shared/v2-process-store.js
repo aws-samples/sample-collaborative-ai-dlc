@@ -78,6 +78,7 @@ import {
   RECEIPT_KINDS,
   CONSTRUCTION_AUTONOMY_MODES,
   ACTIVE_EXECUTION_STATUSES,
+  EXECUTION_STATUS,
 } from './v2-process-keys.js';
 
 const bySk = (a, b) => a.sk.localeCompare(b.sk);
@@ -3117,6 +3118,67 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     return items;
   };
 
+  // GSI1 orders by status before date. The newest `limit` of each status
+  // contain the newest `limit` overall, without draining the project's history.
+  // This advisory read keeps successful pages when another page/status fails.
+  const listRecentProjectExecutionSummaries = async ({ projectId, limit = 200 }) => {
+    const fields = [
+      'intentId',
+      'executionId',
+      'status',
+      'source',
+      'title',
+      'startedAt',
+      'updatedAt',
+      'completedAt',
+      'currentStage',
+      'pendingHumanTaskId',
+      'resumeRequired',
+    ];
+    const pages = await Promise.all(
+      EXECUTION_STATUS.map(async (status) => {
+        const items = [];
+        let cursor;
+        try {
+          do {
+            const page = await ddb.send(
+              new QueryCommand({
+                ...projectExecutionsQuery(projectId, status),
+                Limit: limit - items.length,
+                ExclusiveStartKey: cursor,
+                ProjectionExpression: fields.map((field) => `#${field}`).join(', '),
+                ExpressionAttributeNames: Object.fromEntries(
+                  fields.map((field) => [`#${field}`, field]),
+                ),
+              }),
+            );
+            items.push(...(page.Items ?? []));
+            cursor = page.LastEvaluatedKey;
+          } while (cursor && items.length < limit);
+          return { items, complete: true };
+        } catch {
+          return { items, complete: false };
+        }
+      }),
+    );
+    // A status change can repeat a row across queries. Keep its newest observed
+    // version before applying the window or matching a source.
+    const unique = new Map();
+    for (const item of pages.flatMap((page) => page.items)) {
+      const id = item.intentId ?? item.executionId;
+      const previous = unique.get(id);
+      if (!previous || (item.updatedAt ?? '') >= (previous.updatedAt ?? '')) unique.set(id, item);
+    }
+    const items = [...unique.values()]
+      .sort(
+        (a, b) =>
+          (b.startedAt ?? '').localeCompare(a.startedAt ?? '') ||
+          (b.executionId ?? b.intentId).localeCompare(a.executionId ?? a.intentId),
+      )
+      .slice(0, limit);
+    return { items, complete: pages.every((page) => page.complete) };
+  };
+
   // One page of listProjectExecutions: a single Query, so a request reads at
   // most `limit` rows and 1MB however many intents the project has. `cursor`
   // is the previous page's LastEvaluatedKey. Only its four key attributes are
@@ -4810,6 +4872,7 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     getOutputs,
     getOutputsPage,
     listProjectExecutions,
+    listRecentProjectExecutionSummaries,
     listProjectExecutionsPage,
     getCompletionRecords,
     listCompletionAuditPage,

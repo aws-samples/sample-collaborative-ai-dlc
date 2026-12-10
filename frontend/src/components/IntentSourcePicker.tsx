@@ -3,6 +3,20 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
+import { StatusPill } from '@/components/ui/status-pill';
+import { RelativeTime } from '@/components/ui/relative-time';
+import { intentRowTitle } from '@/components/space/IntentRow';
+import { orderIntents } from '@/components/space/intentGrouping';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 import {
   AlertCircle,
   CheckCircle2,
@@ -21,8 +35,10 @@ import {
   type TrackerIssueType,
 } from '@/services/trackers';
 import { ApiError } from '@/services/api';
+import { intentsService, type IntentSourceMatch } from '@/services/intents';
 import type { Project, TrackerBinding } from '@/services/projects';
 import { getTrackerProvider } from '@/lib/trackerProviders';
+import { intentEntryPath } from '@/lib/intentEntry';
 import { cn } from '@/lib/utils';
 
 interface Props {
@@ -32,6 +48,7 @@ interface Props {
   // bindings (PROJ-1 vs OTHER-1).
   selected: { bindingId: string; resourceId: string } | null;
   disabled?: boolean;
+  currentIntentId?: string;
   onSelect: (issue: TrackerIssue, binding: TrackerBinding) => void;
 }
 
@@ -82,7 +99,13 @@ const formatError = (err: unknown): string => {
 // Embeddable tracker-issue picker for seeding a v2 intent. Mirrors
 // TrackerIssueListPanel's binding-tabs + search + infinite-scroll pattern but
 // returns the chosen issue via onSelect instead of starting a sprint.
-export function IntentSourcePicker({ project, selected, disabled = false, onSelect }: Props) {
+export function IntentSourcePicker({
+  project,
+  selected,
+  disabled = false,
+  currentIntentId,
+  onSelect,
+}: Props) {
   const trackers = project.trackers;
   const [bindingId, setBindingId] = useState(trackers[0]?.id ?? '');
   const binding = useMemo(
@@ -127,6 +150,61 @@ export function IntentSourcePicker({ project, selected, disabled = false, onSele
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [pending, setPending] = useState<{
+    issue: TrackerIssue;
+    binding: TrackerBinding;
+    intents: IntentSourceMatch[];
+  } | null>(null);
+  const selectionRequest = useRef<AbortController | null>(null);
+  const selectionTrigger = useRef<HTMLButtonElement | null>(null);
+  const onSelectRef = useRef(onSelect);
+
+  useEffect(() => {
+    // The form can change (for example, queued attachments) during the lookup.
+    onSelectRef.current = onSelect;
+  }, [onSelect]);
+
+  useEffect(() => {
+    setChecking(false);
+    setPending(null);
+    return () => {
+      selectionRequest.current?.abort();
+      selectionRequest.current = null;
+    };
+  }, [project.id, binding?.id, currentIntentId, disabled]);
+
+  const selectIssue = async (
+    issue: TrackerIssue,
+    selectedBinding: TrackerBinding,
+    trigger: HTMLButtonElement,
+  ) => {
+    if (disabled || selectionRequest.current || pending) return;
+    selectionTrigger.current = trigger;
+    const request = new AbortController();
+    selectionRequest.current = request;
+    setChecking(true);
+    try {
+      // Known matches survive partial failures in the API. A failed request
+      // with no usable result must not block import.
+      const intents = await intentsService
+        .findBySource(
+          project.id,
+          { ...issue, bindingId: selectedBinding.id },
+          { excludeIntentId: currentIntentId, signal: request.signal },
+        )
+        .catch(() => []);
+      if (request.signal.aborted) return;
+      if (intents.length)
+        setPending({ issue, binding: selectedBinding, intents: orderIntents(intents) });
+      else onSelectRef.current(issue, selectedBinding);
+    } finally {
+      if (selectionRequest.current === request) {
+        selectionRequest.current = null;
+        setChecking(false);
+      }
+    }
+  };
 
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   // The current request and the binding it is for. A response from any other
@@ -275,6 +353,68 @@ export function IntentSourcePicker({ project, selected, disabled = false, onSele
 
   return (
     <div className="flex min-h-0 flex-1 flex-col space-y-2">
+      <AlertDialog open={pending !== null} onOpenChange={(open) => !open && setPending(null)}>
+        <AlertDialogContent
+          onCloseAutoFocus={(event) => {
+            // The dialog opens after a lookup, without an AlertDialogTrigger.
+            if (selectionTrigger.current?.isConnected && !selectionTrigger.current.disabled) {
+              event.preventDefault();
+              selectionTrigger.current.focus();
+            }
+          }}
+        >
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {pending?.intents.length === 1 ? 'Existing intent found' : 'Existing intents found'}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              This issue already has {pending?.intents.length}{' '}
+              {pending?.intents.length === 1 ? 'intent' : 'intents'} in this space. Start a new
+              intent anyway?
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <ul className="max-h-60 space-y-2 overflow-y-auto text-sm">
+            {pending?.intents.map((intent) => (
+              <li key={intent.id}>
+                <a
+                  className="flex flex-col gap-1 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  href={intentEntryPath(project.id, intent)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <span className="text-primary underline">{intentRowTitle(intent)}</span>{' '}
+                  <span className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                    <StatusPill kind="intent" status={intent.status} />{' '}
+                    <RelativeTime
+                      value={intent.updatedAt ?? intent.createdAt}
+                      prefix={intent.updatedAt ? 'Updated' : 'Created'}
+                      focusable={false}
+                    />
+                  </span>{' '}
+                  <span className="sr-only"> (opens in a new tab)</span>
+                </a>
+              </li>
+            ))}
+          </ul>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={disabled}
+              onClick={() => {
+                if (pending && !disabled) onSelect(pending.issue, pending.binding);
+              }}
+            >
+              Start anyway
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+      {checking && (
+        <p role="status" className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+          Checking for existing intents…
+        </p>
+      )}
       {/* Binding tabs — only when the project has more than one tracker. */}
       {trackers.length > 1 && (
         <div className="flex items-center gap-1 border-b">
@@ -463,8 +603,8 @@ export function IntentSourcePicker({ project, selected, disabled = false, onSele
                 >
                   <button
                     type="button"
-                    disabled={disabled}
-                    onClick={() => onSelect(issue, binding)}
+                    disabled={disabled || checking}
+                    onClick={(event) => selectIssue(issue, binding, event.currentTarget)}
                     aria-pressed={isSelected}
                     className="flex-1 min-w-0 text-left p-2.5 rounded-md enabled:hover:bg-accent/40 disabled:cursor-not-allowed disabled:opacity-50"
                   >

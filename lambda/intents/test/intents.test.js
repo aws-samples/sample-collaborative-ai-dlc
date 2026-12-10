@@ -6440,6 +6440,100 @@ describe('GET list + detail', () => {
       return pages;
     };
 
+    it('filters source matches within the latest 200 across statuses and returns compact summaries', async () => {
+      const sub = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(sub);
+      const source = { bindingId: 'b1', resourceType: 'issue', resourceId: 'PROJ-1' };
+      // Old SUCCEEDED rows sort before DRAFT in GSI1, but must not consume
+      // the recent window. The first 193 new rows do not match this issue.
+      const old = seedMetas(projectId, 205);
+      for (const id of old) procStore.get(keyOf(`EXEC#${id}`, 'META')).source = source;
+      const drafts = seedMetas(projectId, 193, 'DRAFT');
+      for (const id of drafts) {
+        const meta = procStore.get(keyOf(`EXEC#${id}`, 'META'));
+        meta.startedAt = '2026-12-09T00:00:00.000Z';
+        meta.GSI1SK = `STATUS#DRAFT#STARTED#${meta.startedAt}#EXEC#${id}`;
+      }
+      const matches = [];
+      for (const status of [
+        'DRAFT',
+        'CREATED',
+        'RUNNING',
+        'WAITING',
+        'SUCCEEDED',
+        'FAILED',
+        'CANCELLED',
+      ]) {
+        const [id] = seedMetas(projectId, 1, status);
+        const meta = procStore.get(keyOf(`EXEC#${id}`, 'META'));
+        Object.assign(meta, {
+          source,
+          startedAt: '2026-12-10T00:00:00.000Z',
+          GSI1SK: `STATUS#${status}#STARTED#2026-12-10T00:00:00.000Z#EXEC#${id}`,
+          prompt: 'A large private prompt',
+          resumeRequired: { humanTaskId: 'h1', answeredAt: 'T', callbackId: 'private-callback' },
+        });
+        if (!['FAILED', 'CANCELLED'].includes(status)) matches.push(id);
+      }
+      // Differently bound issues, other resource types and other issue IDs
+      // inside the window must also be excluded.
+      for (const [i, changed] of [
+        { bindingId: 'other' },
+        { resourceType: 'pull-request' },
+        { resourceId: 'PROJ-2' },
+      ].entries()) {
+        procStore.get(keyOf(`EXEC#${drafts[i]}`, 'META')).source = { ...source, ...changed };
+      }
+      const query = {
+        sourceBindingId: 'b1',
+        sourceResourceType: 'issue',
+        sourceResourceId: 'PROJ-1',
+      };
+      const res = await listPage(sub, projectId, query);
+      expect(res.statusCode).toBe(200);
+      const result = JSON.parse(res.body);
+      expect(result.complete).toBe(true);
+      expect(result.items.map((item) => item.id).toSorted()).toEqual(matches.toSorted());
+      for (const item of result.items) {
+        expect(item).not.toHaveProperty('prompt');
+        expect(item).not.toHaveProperty('attachments');
+        expect(item.resumeRequired).toEqual({ humanTaskId: 'h1', answeredAt: 'T' });
+      }
+      const outsider = await listPage(`outsider-${randomUUID()}`, projectId, query);
+      expect(outsider.statusCode).toBe(403);
+      for (const invalid of [
+        { sourceBindingId: 'b1' },
+        { ...query, sourceResourceId: '' },
+        { ...query, sourceResourceType: ' ' },
+      ]) {
+        expect((await listPage(sub, projectId, invalid)).statusCode).toBe(400);
+      }
+    });
+
+    it('returns known source matches when a later database page fails', async () => {
+      const sub = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(sub);
+      const source = { bindingId: 'b1', resourceType: 'issue', resourceId: 'PROJ-1' };
+      ddbMock.on(QueryCommand, { IndexName: 'GSI1' }).callsFake((input) => {
+        if (input.ExpressionAttributeValues[':sk'] !== 'STATUS#RUNNING#') return { Items: [] };
+        if (input.ExclusiveStartKey) throw new Error('Second page unavailable');
+        return {
+          Items: [{ intentId: 'known', executionId: 'known', status: 'RUNNING', source }],
+          LastEvaluatedKey: { pk: 'EXEC#known', sk: 'META' },
+        };
+      });
+      const res = await listPage(sub, projectId, {
+        sourceBindingId: 'b1',
+        sourceResourceType: 'issue',
+        sourceResourceId: 'PROJ-1',
+      });
+      expect(res.statusCode).toBe(200);
+      expect(JSON.parse(res.body)).toMatchObject({
+        items: [{ id: 'known', status: 'RUNNING' }],
+        complete: false,
+      });
+    });
+
     it('reaches every intent past the first 100, a bounded page at a time', async () => {
       const sub = `u-${randomUUID()}`;
       const projectId = await seedV2Project(sub);

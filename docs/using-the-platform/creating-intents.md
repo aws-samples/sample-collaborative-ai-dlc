@@ -58,6 +58,19 @@ If the space has one or more trackers bound (GitHub Issues, GitLab Issues, Jira 
 
 You can edit the imported prompt freely before starting.
 
+The issue lookup checks the space's 200 most recently created intents. If another
+intent in that window is linked to the same issue, a confirmation lists the
+matching intents and lets you choose **Cancel** or **Start anyway**.
+**Cancel** is focused initially and closes the dialog while keeping your brief and attachments.
+Each match shows its status and update time. The list uses the space's ordering:
+work needing attention, other active work, drafts, then completed intents, with
+the most recent activity first within each group. Cancelled and failed intents
+do not trigger the warning.
+The intent title links open in a new tab, on Overview unless human action is needed.
+The duplicate check is advisory. If part of the lookup fails, any matches already
+found still trigger the confirmation. If no matches could be found, the issue is
+imported normally. Intents outside the recent window do not trigger the warning.
+
 Reopen **Start from an issue** to see the linked issue number and original title.
 The pencil button opens issue selection again. Selecting another issue replaces
 the source, title, and description in the same draft, keeping your AI-DLC and Git

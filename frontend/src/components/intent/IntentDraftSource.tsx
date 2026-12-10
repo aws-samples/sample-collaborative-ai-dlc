@@ -11,6 +11,7 @@ import { Pencil, Ticket, Undo2 } from 'lucide-react';
 
 interface Props {
   projectId: string;
+  intentId: string;
   project: ComponentProps<typeof IntentSourcePicker>['project'];
   source: NonNullable<Intent['source']>;
   selectedIssue?: SelectedSourceIssue;
@@ -24,6 +25,7 @@ interface Props {
 }
 export function IntentDraftSource({
   projectId,
+  intentId,
   project,
   source,
   selectedIssue,
@@ -89,6 +91,7 @@ export function IntentDraftSource({
       {editing && (
         <IntentSourcePicker
           project={project}
+          currentIntentId={intentId}
           selected={source}
           disabled={disabled}
           onSelect={onSelect}

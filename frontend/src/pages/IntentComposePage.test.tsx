@@ -86,6 +86,7 @@ const importTrackerAttachment = vi.fn();
 const getIssue = vi.fn();
 const listComments = vi.fn();
 const listIssuePages = vi.fn();
+const findBySource = vi.fn();
 vi.mock('@/services/trackers', () => ({
   trackersService: {
     getIssue: (...a: unknown[]) => getIssue(...a),
@@ -95,6 +96,7 @@ vi.mock('@/services/trackers', () => ({
 }));
 vi.mock('@/services/intents', () => ({
   intentsService: {
+    findBySource: (...a: unknown[]) => findBySource(...a),
     get: (...a: unknown[]) => get(...a),
     delete: (...a: unknown[]) => deleteIntent(...a),
     draftEditState: (...a: unknown[]) => draftEditState(...a),
@@ -259,6 +261,7 @@ describe('IntentComposePage', () => {
     getIssue.mockReset().mockResolvedValue({ title: 'Original issue', entityType: null });
     listComments.mockReset().mockResolvedValue([]);
     listIssuePages.mockReset();
+    findBySource.mockReset().mockResolvedValue([]);
     setTitle.mockReset();
     setPrompt.mockReset();
     configure.mockReset().mockResolvedValue({});
@@ -626,6 +629,11 @@ describe('IntentComposePage', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Change source issue' }));
     await userEvent.click(await screen.findByRole('button', { name: /#42 Add search/ }));
     await waitFor(() => expect(setPrompt).toHaveBeenCalledWith('# Add search\n\nFind books'));
+    expect(findBySource).toHaveBeenCalledWith(
+      'p1',
+      expect.objectContaining({ bindingId: 'b1', resourceId: '42' }),
+      { excludeIntentId: 'i1', signal: expect.any(AbortSignal) },
+    );
     expect(setTitle).toHaveBeenCalledWith('Add search');
     expect(update).toHaveBeenCalledExactlyOnceWith('p1', 'i1', {
       ifDraftRevision: 0,

@@ -13,6 +13,39 @@ vi.mock('./api', () => ({
 
 import { intentsService } from './intents';
 
+describe('finding intents for a tracker issue', () => {
+  const source = { bindingId: 'jira', resourceType: 'issue', resourceId: 'PROJ/1&2' };
+
+  it.each([true, false])(
+    'requests only source matches once and preserves results when complete=%s',
+    async (complete) => {
+      const existing = { id: 'running', title: 'Existing work', status: 'RUNNING' };
+      get.mockReset().mockResolvedValue({
+        items: [{ id: 'current', status: 'DRAFT' }, existing],
+        complete,
+      });
+      const signal = new AbortController().signal;
+      await expect(
+        intentsService.findBySource('p1', source, { excludeIntentId: 'current', signal }),
+      ).resolves.toEqual([existing]);
+      expect(get).toHaveBeenCalledExactlyOnceWith(
+        '/projects/p1/intents?sourceBindingId=jira&sourceResourceType=issue&sourceResourceId=PROJ%2F1%262',
+        { signal },
+      );
+    },
+  );
+
+  it('returns no matches from an empty partial result', async () => {
+    get.mockReset().mockResolvedValue({ items: [], complete: false });
+    await expect(intentsService.findBySource('p1', source)).resolves.toEqual([]);
+  });
+
+  it('propagates a failed request for the picker to handle', async () => {
+    get.mockReset().mockRejectedValue(new Error('Request failed'));
+    await expect(intentsService.findBySource('p1', source)).rejects.toThrow('Request failed');
+  });
+});
+
 describe('intentsService request paths', () => {
   beforeEach(() => {
     get.mockReset().mockResolvedValue([]);
