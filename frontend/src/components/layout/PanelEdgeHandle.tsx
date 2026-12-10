@@ -10,11 +10,40 @@ export const FOLDED_PANEL_WIDTH = 16;
 // panel; it was not a click on the grip.
 const DRAG_THRESHOLD = 4;
 
+// On a drawer's grip, a press that travels this far the way the chevron points
+// has pulled the drawer, like a tap would. Up to TAP_SLOP it is a tap that
+// wobbled; in between, and the wrong way, it is nothing.
+const SWIPE_THRESHOLD = 24;
+const TAP_SLOP = 10;
+
+// A docked panel's grip stands in the page gutter beside its divider, not on
+// it. A scrollbar runs down either divider: the sidebar's on the panel side of
+// the left one, the page's (6 px) on the page side of the right one. 8 px away,
+// the grip and its halo clear both, and the 24 px gutter still holds them. The
+// line the grip draws out on hover runs through its middle.
+const DOCKED = {
+  left: { grip: 'left-2', line: 'left-3.5' },
+  right: { grip: 'right-2', line: 'right-3.5' },
+} as const;
+
+// A closed drawer has no edge on screen: its grip stands in the page gutter,
+// 2 px from the screen edge, and its 44 px wide target grows towards the page.
+// A target that reached off the screen would give the shell room to scroll.
+const CLOSED_DRAWER_OFFSET = '12px';
+const DRAWER_TARGET = {
+  open: 'before:-inset-x-3',
+  left: 'before:-left-0.5 before:-right-[22px]',
+  right: 'before:-left-[22px] before:-right-0.5',
+} as const;
+
 interface PanelEdgeHandleProps {
   side: 'left' | 'right';
   open: boolean;
-  /** CSS length from that screen edge to the panel's divider. */
-  offset: string;
+  /**
+   * CSS length from that screen edge to the panel's edge. A closed drawer has
+   * no edge on screen: leave it out.
+   */
+  offset?: string;
   /** What the label calls the panel: "Hide sidebar", "Show activity". */
   name: string;
   /** The shortcut as the tooltip shows it, and as `aria-keyshortcuts` announces it. */
@@ -22,16 +51,26 @@ interface PanelEdgeHandleProps {
   keyShortcuts: string;
   controls: string;
   onToggle: () => void;
-  /** Dragging the grip of an open panel resizes it, like the rest of its divider. */
-  onResizeStart: (event: PointerEvent<HTMLElement>) => void;
-  /** Something is running in the folded panel. */
+  /** Dragging the grip of an open docked panel resizes it, like its divider. */
+  onResizeStart?: (event: PointerEvent<HTMLElement>) => void;
+  /** Something is running in the closed panel. */
   live?: boolean;
+  /**
+   * The panel is a drawer over the page (below the inline breakpoint), not a
+   * docked column. Its grip is finger-sized, sits on the drawer's edge, and
+   * answers to a swipe as well as a tap.
+   */
+  drawer?: boolean;
+  /** Placement overrides: vertical extent, visibility. */
+  className?: string;
+  id?: string;
 }
 
 /**
- * The control of a docked side panel, on the divider it moves: click the grip
- * to fold the panel into a strip on the screen edge, click it again to bring
- * the panel back. The grip stays on the divider in both states.
+ * The one control of a side panel, where the panel meets the page: click the
+ * grip to close the panel, click it again to bring the panel back. A docked
+ * panel folds into a strip on the screen edge and its grip stays beside the
+ * divider; a drawer slides away and leaves its grip on the screen edge.
  */
 export function PanelEdgeHandle({
   side,
@@ -44,9 +83,13 @@ export function PanelEdgeHandle({
   onToggle,
   onResizeStart,
   live = false,
+  drawer = false,
+  className,
+  id,
 }: PanelEdgeHandleProps) {
   const pressX = useRef<number | null>(null);
-  // The chevron points where the divider will travel.
+  const swiped = useRef(false);
+  // The chevron points where the panel's edge will travel.
   const pointsLeft = side === 'left' ? open : !open;
   const Chevron = pointsLeft ? ChevronLeft : ChevronRight;
   const label = `${open ? 'Hide' : 'Show'} ${name}`;
@@ -54,47 +97,84 @@ export function PanelEdgeHandle({
   const handlePointerDown = (event: PointerEvent<HTMLButtonElement>) => {
     if (event.button !== 0) return;
     pressX.current = event.clientX;
-    if (open) onResizeStart(event);
+    swiped.current = false;
+    // A swipe leaves the grip: keep its moves coming.
+    if (drawer) event.currentTarget.setPointerCapture?.(event.pointerId);
+    else if (open) onResizeStart?.(event);
+  };
+  const handlePointerMove = (event: PointerEvent<HTMLButtonElement>) => {
+    if (!drawer || pressX.current === null || swiped.current) return;
+    const travel = event.clientX - pressX.current;
+    if (pointsLeft ? travel < -SWIPE_THRESHOLD : travel > SWIPE_THRESHOLD) {
+      swiped.current = true;
+      onToggle();
+    }
   };
   const handleClick = (event: MouseEvent<HTMLButtonElement>) => {
     // A keyboard activation has no travel to measure (`detail` is 0).
+    const byPointer = event.detail > 0;
     const dragged =
-      event.detail > 0 &&
+      byPointer &&
       pressX.current !== null &&
-      Math.abs(event.clientX - pressX.current) > DRAG_THRESHOLD;
+      Math.abs(event.clientX - pressX.current) > (drawer ? TAP_SLOP : DRAG_THRESHOLD);
     pressX.current = null;
+    // The swipe already toggled.
+    if (byPointer && swiped.current) {
+      swiped.current = false;
+      return;
+    }
     if (!dragged) onToggle();
   };
 
   return (
-    // A zero-width anchor on the divider: only the grip takes the pointer.
+    // A zero-width anchor on the panel's edge: only the grip takes the pointer.
     <div
-      style={{ [side]: offset }}
-      className="group pointer-events-none absolute inset-y-0 z-30 w-0"
+      style={{ [side]: offset ?? CLOSED_DRAWER_OFFSET }}
+      className={cn('group pointer-events-none absolute inset-y-0 z-30 w-0', className)}
     >
-      {/* The divider lights up with the grip: the whole edge is what moves. */}
-      <span
-        aria-hidden="true"
-        className="absolute inset-y-0 -left-px w-0.5 bg-primary opacity-0 transition-opacity group-hover:opacity-100 group-active:opacity-100 group-has-[:focus-visible]:opacity-100"
-      />
+      {/* The grip draws itself out into a line over the full height: the whole
+      edge is what moves. It runs through the grip, clear of the scrollbars. */}
+      {!drawer && (
+        <span
+          aria-hidden="true"
+          data-slot="edge-line"
+          className={cn(
+            'absolute inset-y-0 w-0.5 scale-y-0 bg-primary transition-transform duration-300 ease-out motion-reduce:transition-none',
+            'group-hover:scale-y-100 group-active:scale-y-100 group-has-[:focus-visible]:scale-y-100',
+            DOCKED[side].line,
+          )}
+        />
+      )}
       <Tooltip>
         <TooltipTrigger asChild>
           <button
             type="button"
+            id={id}
             onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
             onClick={handleClick}
             aria-label={label}
             aria-expanded={open}
             aria-controls={controls}
             aria-keyshortcuts={keyShortcuts}
             className={cn(
-              'pointer-events-auto absolute left-0 top-1/2 flex h-10 w-4 -translate-x-1/2 -translate-y-1/2 cursor-pointer touch-none flex-col items-center justify-center gap-0.5 rounded-full shadow-sm ring-2 ring-background transition-[background-color,color,height] motion-reduce:transition-none',
+              'pointer-events-auto absolute top-1/2 flex -translate-y-1/2 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-full shadow-sm ring-2 ring-background transition-[background-color,color,height] motion-reduce:transition-none before:absolute before:-inset-y-1 before:content-[""]',
+              drawer
+                ? cn(
+                    // Centred on the edge; a vertical scroll may start on it.
+                    'left-0 h-14 w-5 -translate-x-1/2 touch-pan-y',
+                    DRAWER_TARGET[open ? 'open' : side],
+                  )
+                : cn(
+                    'h-10 w-3.5 touch-none hover:h-12 before:-inset-x-0.5',
+                    // Without its halo, the grip and its line are one shape.
+                    'hover:ring-transparent active:ring-transparent',
+                    DOCKED[side].grip,
+                  ),
               // Grey at rest, like a sheet grabber: it shows on the sidebar and on the page.
               'bg-[color-mix(in_oklab,var(--muted-foreground)_55%,var(--background))] text-background',
-              'hover:h-12 hover:bg-primary hover:text-primary-foreground active:bg-primary active:text-primary-foreground',
+              'hover:bg-primary hover:text-primary-foreground active:bg-primary active:text-primary-foreground',
               'focus-visible:bg-primary focus-visible:text-primary-foreground focus-visible:outline-none focus-visible:ring-ring',
-              // The pointer target is 24 px wide; the grip looks slimmer.
-              'before:absolute before:-inset-1 before:content-[""]',
             )}
           >
             {live && !open && (
@@ -109,7 +189,11 @@ export function PanelEdgeHandle({
                 </span>
               </span>
             )}
-            <Chevron className="h-3.5 w-3.5" strokeWidth={2.5} aria-hidden="true" />
+            <Chevron
+              className={drawer ? 'h-4 w-4' : 'h-3.5 w-3.5'}
+              strokeWidth={2.5}
+              aria-hidden="true"
+            />
           </button>
         </TooltipTrigger>
         <TooltipContent side={side === 'left' ? 'right' : 'left'} sideOffset={10}>
@@ -130,8 +214,8 @@ export function PanelEdgeHandle({
 
 /**
  * What a folded panel leaves on its screen edge. The whole strip opens the
- * panel for the pointer; the grip on its divider carries the name, the state
- * and the keyboard focus.
+ * panel for the pointer; the grip beside it carries the name, the state and
+ * the keyboard focus.
  */
 export function FoldedPanelStrip({ side, onOpen }: { side: 'left' | 'right'; onOpen: () => void }) {
   return (

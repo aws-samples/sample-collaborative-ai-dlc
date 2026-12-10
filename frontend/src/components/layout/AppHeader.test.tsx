@@ -55,16 +55,8 @@ vi.mock('@/components/theme/ThemeToggle', () => ({ ThemeToggle: () => null }));
 
 import { AppHeader } from './AppHeader';
 
-function renderHeader(path: string, activityAvailable = true, sidebarToggle = true) {
-  const header = (
-    <AppHeader
-      onToggleSidebar={sidebarToggle ? () => {} : undefined}
-      onToggleActivity={activityAvailable ? () => {} : undefined}
-      onOpenCommand={() => {}}
-      sidebarCollapsed={false}
-      activityPanelOpen={false}
-    />
-  );
+function renderHeader(path: string) {
+  const header = <AppHeader onOpenCommand={() => {}} />;
   return render(
     <TooltipProvider>
       <MemoryRouter initialEntries={[path]}>
@@ -133,39 +125,14 @@ describe('AppHeader intent crumb before the detail is known', () => {
   });
 });
 
-describe('AppHeader sidebar toggle', () => {
-  it('announces whether the sidebar is open', () => {
+describe('AppHeader panel controls', () => {
+  // A side panel opens and closes from the grip on its own edge, at every
+  // width: the header is not a second place for it.
+  it('has no panel toggles', () => {
     renderHeader('/space/p1/intent/i1');
-    expect(screen.getByRole('button', { name: 'Toggle sidebar' })).toHaveAttribute(
-      'aria-expanded',
-      'true',
-    );
-  });
-
-  // At and above the inline breakpoint the panels fold from the grip on their
-  // edge, and the shell passes no toggle handler.
-  it('offers neither panel toggle when the shell passes no handler', () => {
-    renderHeader('/space/p1/intent/i1', false, false);
-    expect(screen.queryByRole('button', { name: 'Toggle sidebar' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Toggle activity panel' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /sidebar/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /activity/i })).toBeNull();
     expect(screen.getByRole('button', { name: 'User menu' })).toBeInTheDocument();
-  });
-});
-
-describe('AppHeader activity toggle', () => {
-  it('hides the toggle when the shell disables activity during creation', () => {
-    renderHeader('/space/p1/intent/i1/compose', false);
-    expect(screen.queryByRole('button', { name: 'Toggle activity panel' })).toBeNull();
-  });
-
-  it('announces whether the activity panel is open and which landmark it controls', () => {
-    renderHeader('/space/p1/intent/i1');
-
-    const toggle = screen.getByRole('button', {
-      name: 'Toggle activity panel',
-    });
-    expect(toggle).toHaveAttribute('aria-expanded', 'false');
-    expect(toggle).toHaveAttribute('aria-controls', 'activity-panel');
   });
 });
 

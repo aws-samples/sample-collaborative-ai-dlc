@@ -186,40 +186,7 @@ vi.mock('@/components/CreateSpaceWizard', () => ({
     </section>
   ),
 }));
-vi.mock('@/components/layout/AppHeader', () => ({
-  AppHeader: ({
-    onToggleSidebar,
-    onToggleActivity,
-    sidebarCollapsed,
-    activityPanelOpen,
-  }: {
-    onToggleSidebar?: () => void;
-    onToggleActivity?: () => void;
-    onOpenCommand: () => void;
-    sidebarCollapsed: boolean;
-    activityPanelOpen: boolean;
-  }) => (
-    <header>
-      {onToggleSidebar && (
-        <button
-          id="sidebar-toggle"
-          data-testid="toggle-sidebar"
-          aria-label="Toggle sidebar"
-          aria-expanded={!sidebarCollapsed}
-          onClick={onToggleSidebar}
-        >
-          toggle sidebar
-        </button>
-      )}
-      {onToggleActivity && (
-        <button data-testid="toggle-activity" onClick={onToggleActivity}>
-          toggle
-        </button>
-      )}
-      <span data-testid="panel-state">{activityPanelOpen ? 'open' : 'closed'}</span>
-    </header>
-  ),
-}));
+vi.mock('@/components/layout/AppHeader', () => ({ AppHeader: () => <header /> }));
 vi.mock('@/components/layout/SprintPipelineBar', () => {
   shellTestState.sprintPipelineBarImported();
   return { SprintPipelineBar: () => <div data-testid="sprint-pipeline-bar" /> };
@@ -446,6 +413,9 @@ function renderAtRoute(path: string) {
   );
 }
 
+// The activity panel is open when it is in the document, docked or as a drawer.
+const panelState = () => (document.getElementById('activity-panel') ? 'open' : 'closed');
+
 function setViewport(panelsInline: boolean) {
   shellTestState.panelsInline = panelsInline;
   window.innerWidth = panelsInline ? DESKTOP_WIDTH : MOBILE_WIDTH;
@@ -532,7 +502,7 @@ describe('AppShell Create space page', () => {
     const user = userEvent.setup();
     setViewport(false);
     renderAtRoute('/dashboard');
-    await user.click(screen.getByTestId('toggle-sidebar'));
+    await user.click(screen.getByRole('button', { name: 'Show sidebar' }));
     expect(screen.getByLabelText('Main navigation')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'New space' }));
@@ -616,7 +586,7 @@ describe('AppShell Create space page', () => {
 describe('AppShell panel default behavior', () => {
   it('opens panel on intent work root', async () => {
     renderAtRoute('/space/p1/intent/i1');
-    expect(screen.getByTestId('panel-state').textContent).toBe('open');
+    expect(panelState()).toBe('open');
     // The panel is lazy-loaded — wait for the chunk to resolve.
     expect(await screen.findByTestId('intent-activity-panel')).toBeInTheDocument();
   });
@@ -642,18 +612,18 @@ describe('AppShell panel default behavior', () => {
 
   it('closes panel on intent graph', () => {
     renderAtRoute('/space/p1/intent/i1/graph');
-    expect(screen.getByTestId('panel-state').textContent).toBe('closed');
+    expect(panelState()).toBe('closed');
     expect(screen.queryByTestId('intent-activity-panel')).not.toBeInTheDocument();
   });
 
   it('closes panel on intent audit', () => {
     renderAtRoute('/space/p1/intent/i1/audit');
-    expect(screen.getByTestId('panel-state').textContent).toBe('closed');
+    expect(panelState()).toBe('closed');
   });
 
   it('closes panel on intent compose', () => {
     renderAtRoute('/space/p1/intent/i1/compose');
-    expect(screen.getByTestId('panel-state').textContent).toBe('closed');
+    expect(panelState()).toBe('closed');
   });
 
   it.each([
@@ -668,9 +638,8 @@ describe('AppShell panel default behavior', () => {
     const expectHidden = () => {
       expect(screen.queryByRole('complementary', { name: 'Activity panel' })).toBeNull();
       expect(screen.queryByRole('separator', { name: 'Resize activity panel' })).toBeNull();
-      expect(screen.queryByTestId('toggle-activity')).toBeNull();
       expect(screen.queryByRole('button', { name: /^(Hide|Show) activity$/ })).toBeNull();
-      expect(screen.getByTestId('panel-state')).toHaveTextContent('closed');
+      expect(panelState()).toBe('closed');
     };
     expectHidden();
     expect(screen.getByRole('main').parentElement).toHaveStyle({
@@ -711,16 +680,19 @@ describe('AppShell panel default behavior', () => {
 
       await userEvent.click(screen.getByRole('button', { name: 'Discuss description' }));
       expect(await screen.findByTestId('discussion-panel')).toHaveTextContent('Draft discussion');
-      expect(screen.getByRole('complementary', { name: 'Discussion panel' })).toBeInTheDocument();
+      // Docked it is a landmark beside the page, below 1024px a drawer over it.
+      expect(
+        screen.getByRole(inline ? 'complementary' : 'dialog', { name: 'Discussion panel' }),
+      ).toBeInTheDocument();
       expect(screen.queryByRole('complementary', { name: 'Activity panel' })).toBeNull();
+      expect(screen.queryByRole('dialog', { name: 'Activity panel' })).toBeNull();
       if (inline)
         expect(
           screen.getByRole('separator', { name: 'Resize discussion panel' }),
         ).toBeInTheDocument();
       expect(screen.queryByTestId('intent-activity-panel')).not.toBeInTheDocument();
-      expect(screen.queryByTestId('toggle-activity')).not.toBeInTheDocument();
       expect(screen.queryByRole('button', { name: /^(Hide|Show) activity$/ })).toBeNull();
-      expect(screen.getByTestId('panel-state')).toHaveTextContent('open');
+      expect(panelState()).toBe('open');
       expect(shellTestState.discussionGetOrCreate).toHaveBeenCalledWith(
         { kind: 'intent', projectId: 'p1', intentId: 'i1' },
         { entityType: 'intent', entityTitle: 'Draft discussion' },
@@ -728,7 +700,7 @@ describe('AppShell panel default behavior', () => {
 
       await userEvent.click(screen.getByRole('button', { name: 'Close discussion' }));
       expect(screen.queryByTestId('discussion-panel')).not.toBeInTheDocument();
-      expect(screen.getByTestId('panel-state')).toHaveTextContent('closed');
+      expect(panelState()).toBe('closed');
       expect(window.localStorage.getItem(ACTIVITY_PANEL_OPEN_STORAGE_KEY)).toBe('true');
     },
   );
@@ -743,7 +715,7 @@ describe('AppShell panel default behavior', () => {
 
     await userEvent.click(screen.getByRole('link', { name: 'Open another draft' }));
     expect(screen.queryByTestId('discussion-panel')).not.toBeInTheDocument();
-    expect(screen.getByTestId('panel-state')).toHaveTextContent('closed');
+    expect(panelState()).toBe('closed');
     expect(shellTestState.discussionList).toHaveBeenCalledWith({
       kind: 'intent',
       projectId: 'p1',
@@ -762,7 +734,7 @@ describe('AppShell panel default behavior', () => {
 
     await userEvent.keyboard('{Escape}');
     expect(screen.queryByTestId('discussion-panel')).not.toBeInTheDocument();
-    expect(screen.getByTestId('panel-state')).toHaveTextContent('closed');
+    expect(panelState()).toBe('closed');
     await waitFor(() => expect(opener).toHaveFocus());
   });
 
@@ -785,94 +757,100 @@ describe('AppShell panel default behavior', () => {
   it('allows manual toggle on a closed-by-default route', async () => {
     const user = userEvent.setup();
     renderAtRoute('/space/p1/intent/i1/graph');
-    expect(screen.getByTestId('panel-state').textContent).toBe('closed');
+    expect(panelState()).toBe('closed');
 
     await user.click(screen.getByRole('button', { name: 'Show activity' }));
-    expect(screen.getByTestId('panel-state').textContent).toBe('open');
+    expect(panelState()).toBe('open');
   });
 
   it('allows manual close on a work route', async () => {
     const user = userEvent.setup();
     renderAtRoute('/space/p1/intent/i1');
-    expect(screen.getByTestId('panel-state').textContent).toBe('open');
+    expect(panelState()).toBe('open');
 
     await user.click(screen.getByRole('button', { name: 'Hide activity' }));
-    expect(screen.getByTestId('panel-state').textContent).toBe('closed');
+    expect(panelState()).toBe('closed');
   });
 
-  it('moves focus into a narrow activity overlay and restores its invoking control', async () => {
+  it('moves focus into a narrow activity drawer and restores its invoking control', async () => {
     setViewport(false);
     const user = userEvent.setup();
     renderAtRoute('/space/p1/intent/i1');
 
-    expect(screen.getByTestId('panel-state').textContent).toBe('closed');
+    expect(panelState()).toBe('closed');
     expect(screen.queryByTestId('intent-activity-panel')).not.toBeInTheDocument();
 
     const preview = screen.getByTestId('open-preview');
     await user.click(preview);
 
-    const close = await screen.findByRole('button', {
-      name: 'Close activity panel',
-    });
-    await waitFor(() => expect(close).toHaveFocus());
+    // The panel has no button of its own here: focus goes to the drawer, and
+    // the grip on its edge is what closes it.
+    const drawer = await screen.findByRole('dialog', { name: 'Activity panel' });
+    await waitFor(() => expect(drawer).toHaveFocus());
+    expect(screen.queryByRole('button', { name: 'Close activity panel' })).toBeNull();
 
-    await user.click(close);
+    await user.click(screen.getByRole('button', { name: 'Hide activity' }));
     expect(screen.queryByTestId('intent-activity-panel')).not.toBeInTheDocument();
     await waitFor(() => expect(preview).toHaveFocus());
   });
 
-  it('closes a narrow activity overlay with Escape and restores its invoking control', async () => {
+  it('closes a narrow activity drawer with Escape and restores its invoking control', async () => {
     setViewport(false);
     const user = userEvent.setup();
     renderAtRoute('/space/p1/intent/i1');
 
     const preview = screen.getByTestId('open-preview');
     await user.click(preview);
-    const close = await screen.findByRole('button', { name: 'Close activity panel' });
-    await waitFor(() => expect(close).toHaveFocus());
+    const drawer = await screen.findByRole('dialog', { name: 'Activity panel' });
+    await waitFor(() => expect(drawer).toHaveFocus());
 
     await user.keyboard('{Escape}');
     expect(screen.queryByTestId('intent-activity-panel')).not.toBeInTheDocument();
     await waitFor(() => expect(preview).toHaveFocus());
   });
 
-  it('keeps the activity overlay closed on first render below 1024px even when a desktop preference says open', () => {
+  it('keeps the activity drawer closed on first render below 1024px even when a desktop preference says open', () => {
     setViewport(false);
     window.localStorage.setItem(ACTIVITY_PANEL_OPEN_STORAGE_KEY, 'true');
     renderAtRoute('/space/p1/intent/i1');
 
-    expect(screen.getByTestId('panel-state').textContent).toBe('closed');
+    expect(panelState()).toBe('closed');
     expect(screen.queryByLabelText('Activity panel')).not.toBeInTheDocument();
   });
 
   it('closes the docked activity panel when the window narrows below 1024px instead of overlaying the page', async () => {
     renderAtRoute('/space/p1/intent/i1');
     expect(await screen.findByTestId('intent-activity-panel')).toBeInTheDocument();
-    expect(screen.getByTestId('panel-state').textContent).toBe('open');
+    expect(panelState()).toBe('open');
 
     setPanelsInline(false);
 
-    expect(screen.getByTestId('panel-state').textContent).toBe('closed');
+    expect(panelState()).toBe('closed');
     expect(screen.queryByLabelText('Activity panel')).not.toBeInTheDocument();
   });
 
-  it('closes a narrow activity overlay when the route category changes', async () => {
+  it('takes a narrow activity drawer along at once when the route category changes', async () => {
     setViewport(false);
     const user = userEvent.setup();
     renderAtRoute('/space/p1/intent/i1');
 
-    await user.click(screen.getByTestId('toggle-activity'));
-    expect(await screen.findByLabelText('Activity panel')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Show activity' }));
+    expect(await screen.findByRole('dialog', { name: 'Activity panel' })).toBeInTheDocument();
 
-    await user.click(screen.getByTestId('navigate-dashboard'));
-    await waitFor(() => expect(screen.getByTestId('panel-state').textContent).toBe('closed'));
+    // The page behind the drawer is inert, but a navigation still happens:
+    // browser back, or a link inside the panel.
+    fireEvent.click(screen.getByTestId('navigate-dashboard'));
+    await waitFor(() => expect(panelState()).toBe('closed'));
+    // Nothing modal is left behind on the page the reader arrives at.
+    expect(document.body).not.toHaveStyle('pointer-events: none');
+    expect(screen.getByText('dashboard').closest('[aria-hidden="true"]')).toBeNull();
   });
 
   it('respects a persisted closed preference at 1024px and above', () => {
     window.localStorage.setItem(ACTIVITY_PANEL_OPEN_STORAGE_KEY, 'false');
     renderAtRoute('/space/p1/intent/i1');
 
-    expect(screen.getByTestId('panel-state').textContent).toBe('closed');
+    expect(panelState()).toBe('closed');
     expect(screen.queryByTestId('intent-activity-panel')).not.toBeInTheDocument();
   });
 
@@ -880,7 +858,7 @@ describe('AppShell panel default behavior', () => {
     window.localStorage.setItem(ACTIVITY_PANEL_OPEN_STORAGE_KEY, 'true');
     renderAtRoute('/space/p1/intent/i1/graph');
 
-    expect(screen.getByTestId('panel-state').textContent).toBe('open');
+    expect(panelState()).toBe('open');
     expect(await screen.findByTestId('intent-activity-panel')).toBeInTheDocument();
   });
 
@@ -892,8 +870,8 @@ describe('AppShell panel default behavior', () => {
     expect(window.localStorage.getItem(ACTIVITY_PANEL_OPEN_STORAGE_KEY)).toBe('false');
 
     setPanelsInline(false);
-    await user.click(screen.getByTestId('toggle-activity'));
-    expect(screen.getByTestId('panel-state').textContent).toBe('open');
+    await user.click(screen.getByRole('button', { name: 'Show activity' }));
+    expect(panelState()).toBe('open');
     expect(window.localStorage.getItem(ACTIVITY_PANEL_OPEN_STORAGE_KEY)).toBe('false');
   });
 
@@ -922,16 +900,17 @@ describe('AppShell panel default behavior', () => {
     expect(screen.getByTestId('sidebar')).toHaveAttribute('data-variant', 'inline');
     setPanelsInline(false);
     await waitFor(() => expect(screen.queryByTestId('sidebar')).not.toBeInTheDocument());
-    expect(screen.getByTestId('toggle-sidebar')).toHaveAttribute('aria-expanded', 'false');
+    const showSidebar = () => screen.getByRole('button', { name: 'Show sidebar' });
+    expect(showSidebar()).toHaveAttribute('aria-expanded', 'false');
 
-    await user.click(screen.getByTestId('toggle-sidebar'));
+    await user.click(showSidebar());
     // Narrow drawer: My work, Spaces and intents only (no space list).
     expect(screen.getByTestId('sidebar')).toHaveAttribute('data-variant', 'drawer');
     expect(screen.getByLabelText('Main navigation')).toBeInTheDocument();
 
     await user.keyboard('{Escape}');
     await waitFor(() => expect(screen.queryByTestId('sidebar')).not.toBeInTheDocument());
-    await waitFor(() => expect(screen.getByTestId('toggle-sidebar')).toHaveFocus());
+    await waitFor(() => expect(showSidebar()).toHaveFocus());
 
     setPanelsInline(true);
     await waitFor(() => expect(screen.getByTestId('sidebar')).toBeInTheDocument());
@@ -939,7 +918,7 @@ describe('AppShell panel default behavior', () => {
     expect(screen.queryByTestId('sidebar')).not.toBeInTheDocument();
 
     setPanelsInline(false);
-    await user.click(screen.getByTestId('toggle-sidebar'));
+    await user.click(showSidebar());
     expect(screen.getByTestId('sidebar')).toBeInTheDocument();
     // The drawer is modal (scrim + focus trap): the page behind it is inert,
     // so navigation comes from the drawer itself and closes it.
@@ -947,7 +926,7 @@ describe('AppShell panel default behavior', () => {
     await user.click(screen.getByTestId('sidebar-dashboard-link'));
     await waitFor(() => expect(screen.queryByTestId('sidebar')).not.toBeInTheDocument());
 
-    await user.click(screen.getByTestId('toggle-sidebar'));
+    await user.click(showSidebar());
     expect(screen.getByTestId('sidebar')).toBeInTheDocument();
     // Browser back (history) while the drawer is open: the route change closes it.
     fireEvent.click(screen.getByTestId('go-back'));
@@ -962,7 +941,7 @@ describe('AppShell panel edge handles', () => {
   const gridColumns = () =>
     (screen.getByRole('main').parentElement as HTMLElement).style.gridTemplateColumns;
 
-  it('puts one grip on each divider at 1024px and above, instead of header toggles and a close button', async () => {
+  it('puts one grip beside each divider at 1024px and above, instead of a close button', async () => {
     renderAtRoute('/space/p1/intent/i1');
     await screen.findByTestId('intent-activity-panel');
 
@@ -973,8 +952,6 @@ describe('AppShell panel edge handles', () => {
     expect(activityGrip).toHaveAttribute('aria-expanded', 'true');
     expect(activityGrip).toHaveAttribute('aria-controls', 'activity-panel');
 
-    expect(screen.queryByTestId('toggle-sidebar')).toBeNull();
-    expect(screen.queryByTestId('toggle-activity')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Close activity panel' })).toBeNull();
   });
 
@@ -1040,17 +1017,6 @@ describe('AppShell panel edge handles', () => {
     expect(screen.queryByRole('button', { name: 'Close activity panel' })).toBeNull();
   });
 
-  it('keeps the header toggles and the close button below 1024px, where there is no divider', async () => {
-    setViewport(false);
-    const user = userEvent.setup();
-    renderAtRoute('/space/p1/intent/i1');
-
-    expect(screen.queryByRole('button', { name: /^(Hide|Show) (sidebar|activity)$/ })).toBeNull();
-    expect(screen.getByTestId('toggle-sidebar')).toBeInTheDocument();
-    await user.click(screen.getByTestId('toggle-activity'));
-    expect(await screen.findByRole('button', { name: 'Close activity panel' })).toBeInTheDocument();
-  });
-
   it('marks the folded activity grip while an agent runs', async () => {
     shellTestState.intent = { stageRows: [{ state: 'RUNNING' }], detail: null };
     window.localStorage.setItem(ACTIVITY_PANEL_OPEN_STORAGE_KEY, 'false');
@@ -1061,6 +1027,89 @@ describe('AppShell panel edge handles', () => {
     expect(
       screen.getByRole('button', { name: 'Hide sidebar' }).querySelector('[data-slot="live-dot"]'),
     ).toBeNull();
+  });
+});
+
+// Below the inline breakpoint both panels are drawers of the same kind: a grip
+// on the screen edge opens them, the grip on their own edge closes them.
+describe('AppShell drawers below 1024px', () => {
+  beforeEach(() => setViewport(false));
+
+  it('leaves the grip of each closed drawer on its screen edge, and nothing to resize', () => {
+    renderAtRoute('/space/p1/intent/i1');
+
+    const sidebarGrip = screen.getByRole('button', { name: 'Show sidebar' });
+    expect(sidebarGrip).toHaveAttribute('aria-expanded', 'false');
+    expect(sidebarGrip).toHaveAttribute('aria-controls', 'app-sidebar');
+    const activityGrip = screen.getByRole('button', { name: 'Show activity' });
+    expect(activityGrip).toHaveAttribute('aria-expanded', 'false');
+    expect(activityGrip).toHaveAttribute('aria-controls', 'activity-panel');
+    expect(screen.queryByRole('separator')).toBeNull();
+    expect(screen.getByRole('main').parentElement).toHaveStyle({
+      gridTemplateColumns: 'minmax(0, 1fr)',
+    });
+  });
+
+  it('offers no activity grip on a page that has no activity panel', () => {
+    renderAtRoute('/dashboard');
+    expect(screen.getByRole('button', { name: 'Show sidebar' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^(Hide|Show) activity$/ })).toBeNull();
+  });
+
+  it('opens the sidebar drawer from its grip and closes it from the grip on its edge', async () => {
+    const user = userEvent.setup();
+    renderAtRoute('/space/p1/intent/i1');
+
+    await user.click(screen.getByRole('button', { name: 'Show sidebar' }));
+    const drawer = screen.getByRole('dialog', { name: 'Main navigation' });
+    expect(drawer).toContainElement(screen.getByTestId('sidebar'));
+    const hide = screen.getByRole('button', { name: 'Hide sidebar' });
+    expect(drawer).toContainElement(hide);
+    expect(hide).toHaveAttribute('aria-expanded', 'true');
+
+    await user.click(hide);
+    await waitFor(() => expect(screen.queryByTestId('sidebar')).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Show sidebar' })).toHaveFocus());
+  });
+
+  // The same drawer as the sidebar's: modal over an inert page, closed by the
+  // grip on its edge and not by a button of its own.
+  it('opens the activity panel as a drawer of the same kind', async () => {
+    const user = userEvent.setup();
+    renderAtRoute('/space/p1/intent/i1');
+
+    const show = screen.getByRole('button', { name: 'Show activity' });
+    show.focus();
+    await user.click(show);
+    const drawer = await screen.findByRole('dialog', { name: 'Activity panel' });
+    expect(drawer).toHaveAttribute('id', 'activity-panel');
+    expect(drawer).toContainElement(await screen.findByTestId('intent-activity-panel'));
+    const hide = screen.getByRole('button', { name: 'Hide activity' });
+    expect(drawer).toContainElement(hide);
+    expect(screen.queryByRole('button', { name: 'Close activity panel' })).toBeNull();
+    expect(screen.getByTestId('open-preview')).toHaveStyle('pointer-events: none');
+
+    await user.click(hide);
+    expect(panelState()).toBe('closed');
+    expect(document.body).not.toHaveStyle('pointer-events: none');
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Show activity' })).toHaveFocus(),
+    );
+  });
+
+  it('opens and closes the activity drawer with a swipe on its grip', async () => {
+    renderAtRoute('/space/p1/intent/i1');
+
+    // Towards the page, from the right screen edge.
+    const show = screen.getByRole('button', { name: 'Show activity' });
+    fireEvent.pointerDown(show, { button: 0, clientX: 380 });
+    fireEvent.pointerMove(show, { clientX: 340 });
+    expect(await screen.findByRole('dialog', { name: 'Activity panel' })).toBeInTheDocument();
+
+    const hide = screen.getByRole('button', { name: 'Hide activity' });
+    fireEvent.pointerDown(hide, { button: 0, clientX: 28 });
+    fireEvent.pointerMove(hide, { clientX: 70 });
+    expect(panelState()).toBe('closed');
   });
 });
 
@@ -1132,6 +1181,25 @@ describe('AppShell panel shortcuts', () => {
 
     press({ metaKey: true });
     expect(await screen.findByTestId('sidebar')).toHaveAttribute('data-variant', 'drawer');
+  });
+
+  // A drawer is modal: a second one must not open over it.
+  it('opens one drawer at a time below 1024px', async () => {
+    setViewport(false);
+    renderAtRoute('/space/p1/intent/i1');
+
+    press({ metaKey: true });
+    expect(await screen.findByTestId('sidebar')).toBeInTheDocument();
+    // Taken from the browser, but the activity drawer waits.
+    expect(press({ metaKey: true, altKey: true })).toBe(false);
+    expect(panelState()).toBe('closed');
+
+    press({ metaKey: true });
+    await waitFor(() => expect(screen.queryByTestId('sidebar')).not.toBeInTheDocument());
+    press({ metaKey: true, altKey: true });
+    expect(await screen.findByRole('dialog', { name: 'Activity panel' })).toBeInTheDocument();
+    expect(press({ metaKey: true })).toBe(false);
+    expect(screen.queryByTestId('sidebar')).toBeNull();
   });
 });
 

@@ -178,13 +178,30 @@ function DraftDiscussionPanel({ onClose }: { onClose: () => void }) {
   );
 }
 
+// The grip on an open drawer keeps the height of the grip the closed drawer
+// leaves in the page, between the header (h-12) and the status bar (h-6).
+const DRAWER_GRIP_CLASS = 'top-12 bottom-6';
+
+type EdgeHandleProps = Pick<
+  ComponentProps<typeof PanelEdgeHandle>,
+  'open' | 'offset' | 'onToggle' | 'onResizeStart' | 'drawer' | 'className' | 'id'
+>;
+
+function SidebarEdgeHandle(props: EdgeHandleProps) {
+  return (
+    <PanelEdgeHandle
+      {...props}
+      side="left"
+      name="sidebar"
+      shortcutHint="⌘B"
+      keyShortcuts="Meta+B Control+B"
+      controls="app-sidebar"
+    />
+  );
+}
+
 /** The activity grip also says when an agent is running behind the fold. */
-function ActivityEdgeHandle(
-  props: Pick<
-    ComponentProps<typeof PanelEdgeHandle>,
-    'open' | 'offset' | 'onToggle' | 'onResizeStart'
-  >,
-) {
+function ActivityEdgeHandle(props: EdgeHandleProps) {
   const intent = useIntentOptional();
   return (
     <PanelEdgeHandle
@@ -311,7 +328,7 @@ export function AppShell() {
         ? FOLDED_PANEL_WIDTH
         : Math.min(sidebarPanel.width, Math.round(window.innerWidth * 0.3))),
   });
-  const activityOverlayRef = useRef<HTMLElement | null>(null);
+  const activityOverlayRef = useRef<HTMLDivElement | null>(null);
   const activityReturnFocusRef = useRef<HTMLElement | null>(null);
   const shouldFocusActivityOverlayRef = useRef(false);
 
@@ -340,10 +357,11 @@ export function AppShell() {
   }, [location.pathname]);
 
   const showSidebar = !sidebarCollapsed;
-  const showActivity =
-    (inSprint || inIntent || onProjectPage) &&
-    activityPanelOpen &&
-    (!creatingIntent || (inIntent && discussionOpen));
+  // In two steps: a drawer the reader closes slides out, while a page without
+  // an activity panel has none at once.
+  const activityHosted =
+    (inSprint || inIntent || onProjectPage) && (!creatingIntent || (inIntent && discussionOpen));
+  const showActivity = activityHosted && activityPanelOpen;
 
   const toggleSidebar = useCallback(() => {
     if (panelsInline) setDesktopSidebarCollapsed((prev) => !prev);
@@ -410,17 +428,26 @@ export function AppShell() {
       // With Alt held, macOS reports the character Alt produces: go by the key's position.
       if (event.altKey ? event.code !== 'KeyB' : event.key.toLowerCase() !== 'b') return;
       if (isTypingTarget(event.target)) return;
+      // A drawer is modal: while one is open, the other panel's shortcut waits.
+      const drawerOpen = panelsInline ? null : showSidebar ? 'sidebar' : showActivity && 'activity';
       if (!event.altKey) {
         event.preventDefault();
-        toggleSidebar();
+        if (drawerOpen !== 'activity') toggleSidebar();
       } else if (activityToggleAvailable) {
         event.preventDefault();
-        toggleActivity();
+        if (drawerOpen !== 'sidebar') toggleActivity();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activityToggleAvailable, toggleActivity, toggleSidebar]);
+  }, [
+    activityToggleAvailable,
+    panelsInline,
+    showActivity,
+    showSidebar,
+    toggleActivity,
+    toggleSidebar,
+  ]);
 
   useEffect(() => {
     if (!showActivity || panelsInline || !shouldFocusActivityOverlayRef.current) return;
@@ -456,7 +483,24 @@ export function AppShell() {
         ? foldedColumn
         : null;
   const gridColumns = [leftColumn, 'minmax(0, 1fr)', rightColumn].filter(Boolean).join(' ');
-  const inlineActivityClose = activityToggleAvailable ? undefined : closeActivityPanel;
+  // What the activity panel shows, docked or as a drawer. Where the reader may
+  // toggle the panel, its grip is the one control that closes it, so the panel
+  // shows no button of its own.
+  const activityPanelClose = activityToggleAvailable ? undefined : closeActivityPanel;
+  const activityPanelBody = creatingIntent ? (
+    <DraftDiscussionPanel onClose={closeActivityPanel} />
+  ) : inIntent ? (
+    <Suspense fallback={null}>
+      <IntentActivityPanel onClose={activityPanelClose} />
+    </Suspense>
+  ) : (
+    <Suspense fallback={null}>
+      <ActivityPanel
+        sprintId={inSprint ? sprintId : (latestActiveSprintId ?? undefined)}
+        onClose={activityPanelClose}
+      />
+    </Suspense>
+  );
 
   return (
     <SpacePermissionsProvider projectId={projectId}>
@@ -481,20 +525,12 @@ export function AppShell() {
                 >
                   Skip to content
                 </a>
-                {/* Header. It carries the panel toggles only below the inline
-                breakpoint: an inline panel folds from the grip on its edge. */}
-                <AppHeader
-                  onToggleSidebar={panelsInline ? undefined : toggleSidebar}
-                  onToggleActivity={
-                    panelsInline || !activityToggleAvailable ? undefined : toggleActivity
-                  }
-                  onOpenCommand={() => setCommandOpen(true)}
-                  sidebarCollapsed={sidebarCollapsed}
-                  activityPanelOpen={showActivity}
-                />
+                {/* Header. It has no panel toggles: a side panel opens and closes
+                from the grip on its edge. */}
+                <AppHeader onOpenCommand={() => setCommandOpen(true)} />
                 <SpacePermissionsNotice />
 
-                {/* Main content area (relative: hosts the small-screen overlays,
+                {/* Main content area (relative: the panel grips are placed in it,
               clipped between header and status bar) */}
                 <div
                   className="relative flex-1 overflow-hidden grid"
@@ -529,16 +565,23 @@ export function AppShell() {
                     <FoldedPanelStrip side="left" onOpen={toggleSidebar} />
                   )}
                   {leftColumn && (
-                    <PanelEdgeHandle
-                      side="left"
+                    <SidebarEdgeHandle
                       open={showSidebar}
                       offset={leftColumn}
-                      name="sidebar"
-                      shortcutHint="⌘B"
-                      keyShortcuts="Meta+B Control+B"
-                      controls="app-sidebar"
                       onToggle={toggleSidebar}
                       onResizeStart={sidebarPanel.handleResizeStart}
+                    />
+                  )}
+                  {/* Below the breakpoint the sidebar is a drawer. Closed, it leaves
+                  its grip in the page gutter on the left screen edge. A phone has
+                  no room for it next to the edge of an open activity drawer. */}
+                  {!panelsInline && !showSidebar && (
+                    <SidebarEdgeHandle
+                      drawer
+                      id="sidebar-toggle"
+                      open={false}
+                      onToggle={toggleSidebar}
+                      className={showActivity ? 'max-[568px]:hidden' : undefined}
                     />
                   )}
 
@@ -570,9 +613,7 @@ export function AppShell() {
                     </div>
                   </main>
 
-                  {/* Activity panel - inline column on lg+, with a resize handle.
-                  Where the reader may toggle it, its grip is the one control that
-                  closes it, so the panel shows no button of its own. */}
+                  {/* Activity panel - inline column on lg+, with a resize handle */}
                   {rightColumn && activityToggleAvailable && (
                     <ActivityEdgeHandle
                       open={showActivity}
@@ -604,28 +645,17 @@ export function AppShell() {
                         onDoubleClick={activityPanel.resetWidth}
                         className={cn(RESIZE_HANDLE_CLASS, 'left-0')}
                       />
-                      {creatingIntent ? (
-                        <DraftDiscussionPanel onClose={closeActivityPanel} />
-                      ) : inIntent ? (
-                        <Suspense fallback={null}>
-                          <IntentActivityPanel onClose={inlineActivityClose} />
-                        </Suspense>
-                      ) : (
-                        <Suspense fallback={null}>
-                          <ActivityPanel
-                            sprintId={inSprint ? sprintId : (latestActiveSprintId ?? undefined)}
-                            onClose={inlineActivityClose}
-                          />
-                        </Suspense>
-                      )}
+                      {activityPanelBody}
                     </aside>
                   )}
                   {!showActivity && panelsInline && activityToggleAvailable && (
                     <FoldedPanelStrip side="right" onOpen={toggleActivity} />
                   )}
 
-                  {/* Small-screen navigation drawer: the shared Sheet brings the scrim,
-                tap-outside and Escape to close, and focus return. */}
+                  {/* Below the breakpoint both panels are drawers of the same kind: the
+                  shared Sheet brings the scrim, the slide, tap-outside and Escape
+                  to close, and focus return. A drawer's grip rides on its edge,
+                  so the box inside does the clipping. */}
                   <Sheet
                     open={showSidebar && !panelsInline}
                     onOpenChange={(open) => !open && closeMobileSidebar()}
@@ -634,42 +664,64 @@ export function AppShell() {
                       side="left"
                       id="app-sidebar"
                       aria-describedby={undefined}
-                      className="flex w-72 max-w-[85vw] overflow-hidden p-0 [&>button]:hidden"
+                      className="flex w-72 max-w-[85vw] p-0 [&>button]:hidden"
                     >
                       <SheetTitle className="sr-only">Main navigation</SheetTitle>
-                      <AppSidebar variant="drawer" onCreateSpace={openCreateSpace} />
+                      <div className="flex min-w-0 flex-1 overflow-hidden">
+                        <AppSidebar variant="drawer" onCreateSpace={openCreateSpace} />
+                      </div>
+                      <SidebarEdgeHandle
+                        drawer
+                        open
+                        offset="100%"
+                        onToggle={closeMobileSidebar}
+                        className={DRAWER_GRIP_CLASS}
+                      />
                     </SheetContent>
                   </Sheet>
-                  {/* The activity overlay stays NON-modal: the content behind it
-                remains visible and interactive. */}
-                  {showActivity && !panelsInline && (
-                    <aside
-                      ref={activityOverlayRef}
-                      onKeyDown={(event) => {
-                        if (event.key !== 'Escape' || event.defaultPrevented) return;
-                        event.stopPropagation();
-                        closeActivityPanel();
-                      }}
-                      id={ACTIVITY_PANEL_ID}
-                      aria-label={creatingIntent ? 'Discussion panel' : 'Activity panel'}
-                      tabIndex={-1}
-                      className="absolute inset-y-0 right-0 z-40 flex w-full max-w-md overflow-hidden bg-background shadow-2xl"
+                  {/* The activity drawer exists only on a page that hosts the panel:
+                  leaving such a page takes it along at once. It leaves a sliver
+                  of the page, so it has an edge for its grip. */}
+                  {!panelsInline && activityHosted && (
+                    <Sheet
+                      open={activityPanelOpen}
+                      onOpenChange={(open) => !open && closeActivityPanel()}
                     >
-                      {creatingIntent ? (
-                        <DraftDiscussionPanel onClose={closeActivityPanel} />
-                      ) : inIntent ? (
-                        <Suspense fallback={null}>
-                          <IntentActivityPanel onClose={closeActivityPanel} />
-                        </Suspense>
-                      ) : (
-                        <Suspense fallback={null}>
-                          <ActivityPanel
-                            sprintId={inSprint ? sprintId : (latestActiveSprintId ?? undefined)}
-                            onClose={closeActivityPanel}
+                      <SheetContent
+                        ref={activityOverlayRef}
+                        side="right"
+                        id={ACTIVITY_PANEL_ID}
+                        aria-describedby={undefined}
+                        className="flex w-[calc(100%-28px)] max-w-md p-0 sm:max-w-md [&>button]:hidden"
+                      >
+                        <SheetTitle className="sr-only">
+                          {creatingIntent ? 'Discussion panel' : 'Activity panel'}
+                        </SheetTitle>
+                        <div className="flex min-w-0 flex-1 overflow-hidden">
+                          {activityPanelBody}
+                        </div>
+                        {activityToggleAvailable && (
+                          <ActivityEdgeHandle
+                            drawer
+                            open
+                            offset="100%"
+                            onToggle={toggleActivity}
+                            className={DRAWER_GRIP_CLASS}
                           />
-                        </Suspense>
-                      )}
-                    </aside>
+                        )}
+                      </SheetContent>
+                    </Sheet>
+                  )}
+                  {/* Closed, the activity drawer leaves its grip on the right screen
+                  edge. The grip stays mounted, hidden, while the drawer is open:
+                  that is where focus returns. */}
+                  {!panelsInline && activityToggleAvailable && (
+                    <ActivityEdgeHandle
+                      drawer
+                      open={false}
+                      onToggle={toggleActivity}
+                      className={showActivity ? 'invisible' : undefined}
+                    />
                   )}
                 </div>
 

@@ -43,7 +43,7 @@ describe('PanelEdgeHandle', () => {
     );
   });
 
-  it('sits on the divider, measured from the screen edge of its panel', () => {
+  it('is anchored to the divider, measured from the screen edge of its panel', () => {
     const { unmount } = renderHandle({ offset: '260px' });
     expect(screen.getByRole('button', { name: 'Hide sidebar' }).parentElement).toHaveStyle({
       left: '260px',
@@ -69,9 +69,9 @@ describe('PanelEdgeHandle', () => {
     expect(onToggle).toHaveBeenCalledTimes(2);
   });
 
-  // The grip covers part of the divider: a drag that starts on it must resize
-  // the panel like the rest of the divider does, and its release must not fold
-  // the panel the reader just resized.
+  // The grip belongs to the divider: a drag that starts on it must resize the
+  // panel like the divider does, and its release must not fold the panel the
+  // reader just resized.
   it('hands a drag to the resize and does not toggle when the drag ends on the grip', () => {
     const { onToggle, onResizeStart } = renderHandle();
     const grip = screen.getByRole('button', { name: 'Hide sidebar' });
@@ -116,6 +116,11 @@ describe('PanelEdgeHandle', () => {
     expect(open.onResizeStart).not.toHaveBeenCalled();
   });
 
+  it('carries the line it draws out over the height of the edge', () => {
+    const { container } = renderHandle();
+    expect(container.querySelector('[data-slot="edge-line"]')).not.toBeNull();
+  });
+
   it('marks a folded panel in which something is running, and only a folded one', () => {
     const folded = renderHandle({ open: false, live: true });
     expect(folded.container.querySelector('[data-slot="live-dot"]')).not.toBeNull();
@@ -127,6 +132,79 @@ describe('PanelEdgeHandle', () => {
 
     const idle = renderHandle({ open: false });
     expect(idle.container.querySelector('[data-slot="live-dot"]')).toBeNull();
+  });
+});
+
+// Below the inline breakpoint a panel is a drawer over the page: its grip has
+// no divider to resize, and a finger pulls it as readily as it taps it.
+describe('PanelEdgeHandle on a drawer', () => {
+  const swipe = (grip: HTMLElement, from: number, to: number) => {
+    fireEvent.pointerDown(grip, { button: 0, clientX: from });
+    fireEvent.pointerMove(grip, { clientX: (from + to) / 2 });
+    fireEvent.pointerMove(grip, { clientX: to });
+    // The release ends in a click where the finger left the screen.
+    fireEvent.click(grip, { detail: 1, clientX: to });
+  };
+
+  it('stands in the page gutter on the screen edge while its drawer is closed', () => {
+    const { unmount } = renderHandle({ drawer: true, open: false, offset: undefined });
+    expect(screen.getByRole('button', { name: 'Show sidebar' }).parentElement).toHaveStyle({
+      left: '12px',
+    });
+    unmount();
+
+    renderHandle({ drawer: true, open: false, offset: undefined, side: 'right', name: 'activity' });
+    expect(screen.getByRole('button', { name: 'Show activity' }).parentElement).toHaveStyle({
+      right: '12px',
+    });
+  });
+
+  it('opens a closed drawer on a swipe towards the page, once', () => {
+    const { onToggle } = renderHandle({ drawer: true, open: false, offset: undefined });
+    swipe(screen.getByRole('button', { name: 'Show sidebar' }), 12, 72);
+    expect(onToggle).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes an open drawer on a swipe towards its screen edge, once', () => {
+    const left = renderHandle({ drawer: true, offset: '100%' });
+    swipe(screen.getByRole('button', { name: 'Hide sidebar' }), 288, 228);
+    expect(left.onToggle).toHaveBeenCalledTimes(1);
+    left.unmount();
+
+    // The activity drawer comes from the right: its directions mirror.
+    const right = renderHandle({ drawer: true, offset: '100%', side: 'right', name: 'activity' });
+    swipe(screen.getByRole('button', { name: 'Hide activity' }), 28, 88);
+    expect(right.onToggle).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores a swipe the wrong way and a press that wandered without getting anywhere', () => {
+    const { onToggle } = renderHandle({ drawer: true, open: false, offset: undefined });
+    const grip = screen.getByRole('button', { name: 'Show sidebar' });
+
+    swipe(grip, 60, 0);
+    expect(onToggle).not.toHaveBeenCalled();
+    // Further than a wobbling tap, short of a swipe.
+    swipe(grip, 12, 30);
+    expect(onToggle).not.toHaveBeenCalled();
+  });
+
+  it('takes a tap that wobbled a little as a tap', () => {
+    const { onToggle } = renderHandle({ drawer: true, open: false, offset: undefined });
+    const grip = screen.getByRole('button', { name: 'Show sidebar' });
+
+    fireEvent.pointerDown(grip, { button: 0, clientX: 12 });
+    fireEvent.click(grip, { detail: 1, clientX: 19 });
+    expect(onToggle).toHaveBeenCalledTimes(1);
+  });
+
+  it('resizes nothing and draws no line: a drawer has no divider', () => {
+    const { onResizeStart, container } = renderHandle({ drawer: true, offset: '100%' });
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Hide sidebar' }), {
+      button: 0,
+      clientX: 288,
+    });
+    expect(onResizeStart).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-slot="edge-line"]')).toBeNull();
   });
 });
 

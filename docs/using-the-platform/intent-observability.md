@@ -18,7 +18,7 @@ The right-hand rail is an activity panel available on all intent views:
 - **Discuss** — intent-scoped discussion threads. See [Discussions](discussions.md).
 - **Preview** — the selected document or graph item's content and relationships.
 
-To hide the panel, click the grip in the middle of its left edge, or press **⌥⌘B** (**Ctrl+Alt+B** on Windows and Linux). A slim strip stays on the screen edge, and the grip shows a pulsing dot while an agent is running: click the strip or the grip to bring the panel back. Drag the edge to resize the panel. On narrow screens the panel opens over the page from the button in the top bar and closes with its **✕**.
+To hide the panel, click the grip next to its left edge, or press **⌥⌘B** (**Ctrl+Alt+B** on Windows and Linux). A slim strip stays on the screen edge, and the grip shows a pulsing dot while an agent is running: click the strip or the grip to bring the panel back. Drag the edge to resize the panel. On narrow screens the panel is a drawer: tap the grip on the right screen edge, or swipe it towards the page, to open it. The grip on the drawer's edge, a tap outside the drawer, or **Esc** closes it.
 
 ## The workbench
 
