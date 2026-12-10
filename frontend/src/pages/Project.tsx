@@ -6,7 +6,7 @@ import { useProjectCache, useProjectSprintsCache, useSpaceIntents } from '@/hook
 import { type Project as ProjectType } from '@/services/projects';
 import { type Sprint } from '@/services/sprints';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Badge, badgeVariants } from '@/components/ui/badge';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { StatusPill } from '@/components/ui/status-pill';
 import { RelativeTime } from '@/components/ui/relative-time';
@@ -32,7 +32,6 @@ import {
   Archive,
   RotateCw,
   Sparkles,
-  UserPlus,
 } from 'lucide-react';
 import { GitRepoLink } from '@/components/GitRepoLink';
 import { effectiveSprintStatus } from '@/lib/sprintStatus';
@@ -43,6 +42,7 @@ import { qk } from '@/lib/queryKeys';
 import { useQuery } from '@tanstack/react-query';
 import { INTENT_PAGE_PARAM, IntentList } from '@/components/space/IntentList';
 import { SpaceActivityCost } from '@/components/space/SpaceActivityCost';
+import { AccessRequestsPill } from '@/components/space/SignalPill';
 import { intentRowTitle } from '@/components/space/IntentRow';
 import { cancelConfirmationCopy } from '@/components/intent/IntentActionsMenu';
 import { SpaceIntentActions } from '@/components/space/SpaceIntentActions';
@@ -428,13 +428,7 @@ function IntentsView({
         }
         meta={
           pendingRequests > 0 && (
-            <Link
-              to={`${settingsPath}?tab=members`}
-              className={badgeVariants({ variant: 'warning', className: 'hover:bg-warning/25' })}
-            >
-              <UserPlus aria-hidden="true" />
-              {pendingRequests} access {pendingRequests === 1 ? 'request' : 'requests'} waiting
-            </Link>
+            <AccessRequestsPill projectId={projectId} count={pendingRequests} />
           )
         }
         primaryAction={

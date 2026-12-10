@@ -108,9 +108,10 @@ Owners see an **Access requests** card above the member list while anyone is
 waiting. Pick the role (Member by default) and choose **Approve** to add the
 person, or **Decline**. Adding someone directly also settles their request.
 The Spaces dashboard and the space page also show Owners how many requests are
-waiting, for example **2 access requests waiting** next to the space name. Both
-link to this tab. The number is read with the list of spaces, which is
-refreshed every 30 seconds.
+waiting, for example **2 access requests** next to the space name. Both
+link to this tab, and **Needs attention first** sorts such a space with the
+spaces that wait for a decision. The number is read with the list of spaces,
+which is refreshed every 30 seconds.
 
 #### Business roles
 

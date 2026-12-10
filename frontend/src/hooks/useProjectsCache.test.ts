@@ -183,6 +183,37 @@ describe('useProjectsCache — sessionStorage hydration', () => {
     expect(cacheServiceMocks.listIntents).toHaveBeenCalledOnce();
   });
 
+  it('corrects a pending access request count on a list shown from sessionStorage', async () => {
+    const fetchedAt = Date.now();
+    const entry = (id: string, pendingAccessRequests?: number) => ({
+      project: { ...v2Space(id), pendingAccessRequests },
+      latestSprint: null,
+      latestIntent: null,
+      intents: [],
+      lastIntentActivityAt: null,
+      activity: { inProgress: 0, attention: 0 },
+    });
+    const key = 'aidlc-cache:v2:fixture-user:projects';
+    sessionStorage.setItem(key, JSON.stringify({ data: [entry('p1', 2), entry('p2')], fetchedAt }));
+
+    const { useProjectsCache, updatePendingAccessRequests } = await import('./useProjectsCache');
+    const { result } = renderHook(() => useProjectsCache());
+    await waitFor(() => expect(result.current.projects).toHaveLength(2));
+    const count = () => result.current.projects[0].project.pendingAccessRequests;
+    expect(count()).toBe(2);
+
+    act(() => updatePendingAccessRequests('p1', (pending) => pending - 1));
+    await waitFor(() => expect(count()).toBe(1));
+    // Shown before the next read, and kept for a reload with its original age.
+    expect(cacheServiceMocks.listProjects).not.toHaveBeenCalled();
+    const saved = JSON.parse(sessionStorage.getItem(key)!);
+    expect(saved.fetchedAt).toBe(fetchedAt);
+    expect(saved.data.map((e: { project: Project }) => e.project.pendingAccessRequests)).toEqual([
+      1,
+      undefined,
+    ]);
+  });
+
   it('re-renders sprint subscribers after adopting a fresh persisted cache', async () => {
     sessionStorage.setItem(
       'aidlc-cache:v2:fixture-user:sprints:p1',

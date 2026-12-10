@@ -52,6 +52,7 @@ vi.mock('@/contexts/SpacePermissionsContext', async (importOriginal) => {
 import Project from './Project';
 import { queryClient } from '@/lib/queryClient';
 import { qk } from '@/lib/queryKeys';
+import { TONE_CLASSES } from '@/lib/statusModel';
 
 function NewIntentStub() {
   return <span data-testid="new-intent-page">NewIntentPage</span>;
@@ -739,7 +740,7 @@ describe('Project page — access requests', () => {
       project: { ...V2_PROJECT, pendingAccessRequests, ...extra },
       loading: false,
     });
-  const badge = () => screen.queryByRole('link', { name: /access requests? waiting/ });
+  const badge = () => screen.queryByRole('link', { name: /access requests?$/ });
 
   beforeEach(() => {
     permissions.canManage = true;
@@ -748,8 +749,10 @@ describe('Project page — access requests', () => {
   it('tells an Owner how many requests wait and links to Members settings', async () => {
     withRequests(2);
     renderProject();
-    const link = await screen.findByRole('link', { name: '2 access requests waiting' });
+    const link = await screen.findByRole('link', { name: '2 access requests' });
     expect(link).toHaveAttribute('href', '/space/p1/settings?tab=members');
+    // The dashboard's pill: the waiting tone of a question, and a 24 px target.
+    expect(link).toHaveClass('min-h-6', ...TONE_CLASSES.waiting.pill.split(' '));
     await userEvent.click(link);
     expect(screen.getByTestId('location')).toHaveTextContent('/space/p1/settings?tab=members');
   });
@@ -757,9 +760,7 @@ describe('Project page — access requests', () => {
   it('uses the singular for one request', async () => {
     withRequests(1);
     renderProject();
-    expect(
-      await screen.findByRole('link', { name: '1 access request waiting' }),
-    ).toBeInTheDocument();
+    expect(await screen.findByRole('link', { name: '1 access request' })).toBeInTheDocument();
   });
 
   it.each([

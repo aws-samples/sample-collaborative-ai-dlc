@@ -39,6 +39,7 @@ import Spaces from './Spaces';
 import { CreateSpaceContext } from '@/components/layout/createSpaceDialog';
 import { queryClient } from '@/lib/queryClient';
 import { setProjectSort } from '@/hooks/useProjectSort';
+import { TONE_CLASSES } from '@/lib/statusModel';
 
 const NOW = new Date('2026-11-21T12:00:00Z');
 const daysAgo = (days: number) => new Date(NOW.getTime() - days * 86_400_000).toISOString();
@@ -270,6 +271,8 @@ describe('Work status', () => {
       expect(pills).toHaveLength(1);
       expect(pills[0]).toHaveAccessibleName('2 access requests');
       expect(pills[0]).toHaveAttribute('href', '/space/asked/settings?tab=members');
+      // A request waits for someone like a question does, not like a stalled run.
+      expect(pills[0]).toHaveClass(...TONE_CLASSES.waiting.pill.split(' '));
       await user.click(pills[0]);
       expect(screen.getByTestId('current-location')).toHaveTextContent(
         '/space/asked/settings?tab=members',
@@ -298,6 +301,23 @@ describe('Work status', () => {
       expect(
         within(rowOf('Quiet')).queryByRole('link', { name: /access request/ }),
       ).not.toBeInTheDocument();
+    });
+
+    it('puts a space with a request among those that need attention in the default order', () => {
+      rememberListView();
+      fixtures.projects = [
+        quiet(),
+        space('failing', 'Failing', [intent('f1', 'FAILED', hoursAgo(0.5))]),
+        space('only', 'Only asked', [], { pendingAccessRequests: 1 }),
+      ];
+      renderSpaces();
+      const table = screen.getByRole('table', { name: 'Spaces' });
+      const rows = within(table).getAllByRole('row').slice(1);
+      expect(rows.map((r) => within(r).getByRole('rowheader').textContent)).toEqual([
+        'Only asked',
+        'Failing',
+        'Quiet',
+      ]);
     });
   });
 });
