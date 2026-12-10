@@ -87,7 +87,7 @@ jobs:
             /scripts/pr-impact/publish.mjs
       - name: Find the newest review signals artifact of the run
         id: signals
-        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             const { reviewSignalsArtifact } = await import(
@@ -105,7 +105,7 @@ jobs:
           path: review-report
       - name: Find latest legacy quality under the publication lock
         id: latest
-        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             const { legacyQualityArtifact } = await import(
@@ -124,7 +124,7 @@ jobs:
           path: previous-quality
           run-id: ${{ steps.latest.outputs.run }}
           github-token: ${{ github.token }}
-      - uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           LEGACY_RUN_ID: ${{ steps.latest.outputs.run }}
           LEGACY_ARTIFACT: ${{ steps.latest.outputs.artifact }}
