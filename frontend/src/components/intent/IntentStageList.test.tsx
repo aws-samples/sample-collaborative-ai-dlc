@@ -498,35 +498,38 @@ describe('IntentStageList', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
-  it('ignores failure evidence from before the latest rewind and never overrides a settled row', () => {
-    g.intentStageRows = [
-      row('SUCCEEDED', { stageId: 'reverse-engineering', stageInstanceId: 'si-re', phase: '02' }),
-      row('PENDING', { stageId: 'requirements-analysis', stageInstanceId: null, phase: '02' }),
-    ];
-    g.intentStageDetail = {
-      intent: { status: 'FAILED', currentStage: null, failureReason: 'not_implemented' },
-      metrics: [],
-      events: [
-        {
-          eventId: 'e1',
-          type: 'v2.execution.failed',
-          summary: 'stage_failed: requirements-analysis: agent_crashed: old run',
-        },
-        { eventId: 'e2', type: 'v2.execution.rewound', summary: 'Ana retried the run' },
-        {
-          eventId: 'e3',
-          type: 'v2.execution.failed',
-          summary: 'stage_failed: reverse-engineering: agent_crashed: stale lane',
-        },
-      ],
-    };
+  it.each(['v2.execution.rewound', 'v2.execution.restarted'])(
+    'ignores failure evidence from before the latest %s and never overrides a settled row',
+    (relaunch) => {
+      g.intentStageRows = [
+        row('SUCCEEDED', { stageId: 'reverse-engineering', stageInstanceId: 'si-re', phase: '02' }),
+        row('PENDING', { stageId: 'requirements-analysis', stageInstanceId: null, phase: '02' }),
+      ];
+      g.intentStageDetail = {
+        intent: { status: 'FAILED', currentStage: null, failureReason: 'not_implemented' },
+        metrics: [],
+        events: [
+          {
+            eventId: 'e1',
+            type: 'v2.execution.failed',
+            summary: 'stage_failed: requirements-analysis: agent_crashed: old run',
+          },
+          { eventId: 'e2', type: relaunch, summary: 'Ana retried the run' },
+          {
+            eventId: 'e3',
+            type: 'v2.execution.failed',
+            summary: 'stage_failed: reverse-engineering: agent_crashed: stale lane',
+          },
+        ],
+      };
 
-    render(<IntentStageList />);
+      render(<IntentStageList />);
 
-    expect(screen.queryByText('Failed')).not.toBeInTheDocument();
-    expect(screen.queryByText(/old run/)).not.toBeInTheDocument();
-    expect(screen.queryByText(/stale lane/)).not.toBeInTheDocument();
-  });
+      expect(screen.queryByText('Failed')).not.toBeInTheDocument();
+      expect(screen.queryByText(/old run/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/stale lane/)).not.toBeInTheDocument();
+    },
+  );
 
   it('marks only the lane named by the failure, and no lane when it is ambiguous', () => {
     const lanes = () => [
