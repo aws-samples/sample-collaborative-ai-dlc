@@ -6,9 +6,15 @@
 // invocation's grant, and not from the payload. The payload names the intent
 // and says what kind of turn this is: the first one, the answer of a member,
 // a continuation without a member, or a resume after a turn that failed. The
-// answer is the one thing a payload brings. Where the payload names the run of
-// the loop that dispatched it, the row has to name the same one: a turn of a
-// run that was cancelled meanwhile starts no CLI.
+// answer is the one thing a payload brings. With it the payload can name the
+// gate that was answered: files that came with the answer are on the row,
+// under that gate, and the turn tells the run which of the files of the
+// intent they are. Where the payload names the run of the loop that
+// dispatched it, the row has to name the same one: a turn of a run that was
+// cancelled meanwhile starts no CLI.
+//
+// Before the CLI starts, the files of the intent are put into the workspace
+// (native-references.js): the answer a turn is given may have added some.
 //
 // A turn runs only in a workspace that prepare has finished: the row holds the
 // record of the checkouts and the record of the install. Without them the
@@ -18,7 +24,7 @@ import path from 'node:path';
 import { Logger } from '@aws-lambda-powertools/logger';
 import { NATIVE_REPLY_CHARACTERS } from '../../shared/native-gate.js';
 import { isNativeExecution, nativeRunRetired } from '../../shared/v2-process-keys.js';
-import { attachmentReferences } from '../attachments.js';
+import { nativeReferences, placeNativeReferences } from '../native-references.js';
 import { runTurn, TURN_FAILED } from '../native-turn.js';
 import {
   listWorkspaceDirectory,
@@ -45,15 +51,42 @@ const failure = (reason, detail) => ({
   ...(detail ? { detail } : {}),
 });
 
-// The turn a payload names, or null when it names none that can run.
+// The id of a gate, as a payload may name one. It selects among the files the
+// row holds and reaches no path.
+const GATE_ID = /^[A-Za-z0-9._:-]{1,256}$/;
+
+// The turn a payload names, or null when it names none that can run. Only an
+// answer brings a reply, and only an answer names the gate it answers.
 const requestedTurn = (turn) => {
   if (turn === null || typeof turn !== 'object' || !TURN_KINDS.includes(turn.kind)) return null;
-  if (turn.kind !== 'answer') return 'reply' in turn ? null : { kind: turn.kind };
-  const { reply } = turn;
+  if (turn.kind !== 'answer') {
+    return 'reply' in turn || 'gate' in turn ? null : { kind: turn.kind };
+  }
+  const { reply, gate } = turn;
   if (typeof reply !== 'string' || reply.trim() === '' || reply.length > NATIVE_REPLY_CHARACTERS) {
     return null;
   }
-  return { kind: 'answer', reply };
+  if (gate === undefined) return { kind: 'answer', reply };
+  return typeof gate === 'string' && GATE_ID.test(gate) ? { kind: 'answer', reply, gate } : null;
+};
+
+// The checkout of the primary repository, where the CLI of a turn runs, or
+// the refusal of a row that names none.
+const primaryCheckout = ({ meta, workspace }) => {
+  let primary;
+  try {
+    ({ primary } = nativeCheckouts({ meta, workspace }));
+  } catch (error) {
+    return { refusal: failure('native_repository_required', error.message) };
+  }
+  return primary
+    ? { primary }
+    : {
+        refusal: failure(
+          'native_repository_required',
+          'the primary repository of the intent is not one of its repositories',
+        ),
+      };
 };
 
 export const nativeTurn = async (
@@ -67,6 +100,8 @@ export const nativeTurn = async (
     storageAvailable = () => nativeStorageAvailable({ root }),
     enterScope = (ids, operation) => withWorkspaceScope(ids, operation, { root }),
     runTurn: turnRunner = runTurn,
+    // The way the files of the intent are fetched; for tests.
+    materializeAttachments,
     // Everything else is the turn's: the invocation's credentials and CLIs.
     ...turnDeps
   } = deps;
@@ -100,19 +135,18 @@ export const nativeTurn = async (
   }
   if (!(await storageAvailable())) return failure('native_storage_unavailable');
 
-  let primary;
-  try {
-    ({ primary } = nativeCheckouts({ meta, workspace }));
-  } catch (error) {
-    return failure('native_repository_required', error.message);
-  }
-  if (!primary) {
-    return failure(
-      'native_repository_required',
-      'the primary repository of the intent is not one of its repositories',
-    );
-  }
+  const { primary, refusal } = primaryCheckout({ meta, workspace });
+  if (refusal) return refusal;
   const project = path.relative(workspace, primary.targetDir);
+
+  // The files of the intent, with those of the answer this turn is given.
+  // Like prepare, the runtime fetches them itself, outside the scope of the
+  // workspace, and no process of the intent runs meanwhile: prepare and a
+  // turn share a reservation. The scope is entered only after it, so the
+  // placing asks itself that the workspace is a real directory of the storage.
+  const missing = await placeNativeReferences({ meta, workspace, root, materializeAttachments });
+  if (missing) return failure(missing.reason, missing.detail);
+  const { gate: repliedTo, ...given } = requested;
 
   try {
     return await enterScope({ projectId, intentId }, async () => {
@@ -132,10 +166,8 @@ export const nativeTurn = async (
           executionId,
           workspace,
           project,
-          references: attachmentReferences(
-            Array.isArray(meta.attachments) ? meta.attachments : [],
-          ).map(({ path: file, filename, mimeType }) => ({ path: file, filename, mimeType })),
-          turn: requested,
+          references: nativeReferences(meta, { repliedTo }),
+          turn: given,
         },
         { store, ...turnDeps },
       );
