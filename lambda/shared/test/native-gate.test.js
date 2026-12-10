@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  NATIVE_FILES_ALONE,
   NATIVE_GATE_QUESTIONS_BYTES,
   NATIVE_REPLY_CHARACTERS,
   nativeGateAnswerIssue,
@@ -490,6 +491,375 @@ describe('the answer route’s check of an answer', () => {
     expect(nativeGateAnswerIssue(gate('?'), freeText('界'.repeat(33_333)))).toBeNull();
     expect(nativeGateAnswerIssue(gate('?'), freeText('界'.repeat(33_334)))).toMatchObject({
       code: 'native_answer_invalid',
+    });
+  });
+});
+
+// A file of an answer as the gate and the row keep it: for one question of
+// the gate, or for the answer as a whole.
+const file = (filename, questionIndex = null) => ({
+  attachmentId: `id-of-${filename}`,
+  filename,
+  questionIndex,
+});
+
+describe('the files of the answer to a native gate', () => {
+  const THREE = gateOf(PLAN, CHECKS, NAME);
+  const PICKS = [
+    { selectedOptions: [1] },
+    { selectedOptions: [0], freeText: 'and a link check' },
+    { selectedOptions: [], freeText: 'ledger' },
+  ];
+  const INVALID = {
+    error:
+      'The answer does not fit the questions: answer each of them with one of its options or with a reply',
+    code: 'native_answer_invalid',
+  };
+
+  it('reads the names of the files of each question, in their order, and none for a question without', () => {
+    const read = readNativeGateAnswer(THREE, { answers: PICKS }, [
+      file('lint.md', 1),
+      file('plan.pdf', 0),
+      file('tests.md', 1),
+    ]);
+    expect(read).toStrictEqual([
+      {
+        question: 'Which plan should this run?',
+        selected: [1],
+        labels: ['poc'],
+        choices: ['poc — Four stages'],
+        text: '',
+        files: ['plan.pdf'],
+      },
+      {
+        question: 'Which checks should run?',
+        selected: [0],
+        labels: ['Lint'],
+        choices: ['Lint'],
+        text: 'and a link check',
+        files: ['lint.md', 'tests.md'],
+      },
+      {
+        question: 'What is the service called?',
+        selected: [],
+        labels: [],
+        choices: [],
+        text: 'ledger',
+      },
+    ]);
+  });
+
+  it.each([
+    ['no question', { attachmentId: 'a', filename: 'whole.pdf' }],
+    ['the question null', file('whole.pdf', null)],
+  ])('reads a file with %s, one for the whole answer, into no entry', (_name, whole) => {
+    const without = readNativeGateAnswer(THREE, { answers: PICKS }, []);
+    expect(readNativeGateAnswer(THREE, { answers: PICKS }, [whole])).toStrictEqual(without);
+    for (const entry of without) expect(entry).not.toHaveProperty('files');
+    // The one question of a gate does not name it either.
+    expect(readNativeGateAnswer(gateOf(NAME), freeText('ledger'), [whole])).toStrictEqual([
+      {
+        question: 'What is the service called?',
+        selected: [],
+        labels: [],
+        choices: [],
+        text: 'ledger',
+      },
+    ]);
+  });
+
+  it.each([
+    ['no choice and no text', { selectedOptions: [] }],
+    ['nothing at all', {}],
+    ['a blank text', { selectedOptions: [], freeText: '  \n' }],
+    ['a text that is null', { freeText: null }],
+  ])('takes a file as the whole answer to its question: an entry with %s', (_name, entry) => {
+    const answer = { answers: [PICKS[0], PICKS[1], entry] };
+    expect(readNativeGateAnswer(THREE, answer)).toBeNull();
+    const read = readNativeGateAnswer(THREE, answer, [file('name.txt', 2)]);
+    expect(read?.[2]).toStrictEqual({
+      question: 'What is the service called?',
+      selected: [],
+      labels: [],
+      choices: [],
+      text: '',
+      files: ['name.txt'],
+    });
+    expect(nativeGateAnswerIssue(THREE, answer, [file('name.txt', 2)])).toBeNull();
+  });
+
+  it('takes any file of the answer as the answer to the one question of a gate', () => {
+    const empty = { answers: [{ selectedOptions: [] }] };
+    const asked = gateOf(NAME);
+    expect(readNativeGateAnswer(asked, empty)).toBeNull();
+    expect(readNativeGateAnswer(asked, empty, [])).toBeNull();
+    expect(nativeGateAnswerIssue(asked, empty, [])).toEqual(INVALID);
+    // For the whole answer: the entry names no file.
+    const whole = readNativeGateAnswer(asked, empty, [file('whole.pdf')]);
+    expect(whole).toStrictEqual([
+      { question: 'What is the service called?', selected: [], labels: [], choices: [], text: '' },
+    ]);
+    expect(nativeGateAnswerIssue(asked, empty, [file('whole.pdf')])).toBeNull();
+    // For the question: the entry names it.
+    expect(readNativeGateAnswer(asked, empty, [file('own.pdf', 0)])?.[0].files).toEqual([
+      'own.pdf',
+    ]);
+  });
+
+  it.each([
+    ['no file', []],
+    ['a file for the whole answer', [file('whole.pdf')]],
+    ['a file of another question', [file('plan.pdf', 0)]],
+    ['files of every other question', [file('plan.pdf', 0), file('name.txt', 2), file('all.md')]],
+    ['a file of a question the gate does not have', [file('fourth.pdf', 3)]],
+  ])(
+    'reads nothing when one of several questions has no choice, no text and no file of its own: %s',
+    (_name, files) => {
+      const answer = { answers: [PICKS[0], { selectedOptions: [] }, PICKS[2]] };
+      expect(readNativeGateAnswer(THREE, answer, files)).toBeNull();
+      expect(nativeGateAnswerIssue(THREE, answer, files)).toEqual(INVALID);
+      expect(storedNativeGateAnswer(THREE, answer, files)).toBeNull();
+      // A file of its own is what was missing.
+      expect(readNativeGateAnswer(THREE, answer, [...files, file('lint.md', 1)])).toHaveLength(3);
+    },
+  );
+
+  it.each([
+    ['an option the gate does not have', { selectedOptions: [7] }],
+    ['two choices where one can be taken', { selectedOptions: [0, 1] }],
+    ['a text that is no string', { freeText: 7 }],
+    ['an entry that is no object', 'see the file'],
+    ['no entry', undefined],
+  ])('reads nothing from %s, whatever files come with it', (_name, entry) => {
+    const files = [file('plan.pdf', 0), file('whole.pdf')];
+    expect(readNativeGateAnswer(gateOf(PLAN), { answers: [entry] }, files)).toBeNull();
+    expect(readNativeGateAnswer(THREE, { answers: [entry, PICKS[1], PICKS[2]] }, files)).toBeNull();
+    expect(nativeGateAnswerIssue(gateOf(PLAN), { answers: [entry] }, files)).toEqual(INVALID);
+  });
+
+  it('reads nothing from files alone where an entry is missing for a question', () => {
+    const files = [file('plan.pdf', 0), file('lint.md', 1), file('name.txt', 2)];
+    expect(readNativeGateAnswer(THREE, { answers: PICKS.slice(0, 2) }, files)).toBeNull();
+    expect(readNativeGateAnswer(THREE, { answers: [] }, files)).toBeNull();
+    expect(readNativeGateAnswer(THREE, undefined, files)).toBeNull();
+    expect(readNativeGateAnswer(gateOf(NAME), {}, [file('whole.pdf')])).toBeNull();
+  });
+
+  it.each([
+    ['null', null],
+    ['a name', 'design.pdf'],
+    ['one file that is not in a list', file('design.pdf', 0)],
+    ['a number', 7],
+  ])('counts files that are %s as none', (_name, files) => {
+    expect(readNativeGateAnswer(gateOf(NAME), freeText('ledger'), files)).toStrictEqual(
+      readNativeGateAnswer(gateOf(NAME), freeText('ledger'), []),
+    );
+    expect(readNativeGateAnswer(gateOf(NAME), { answers: [{}] }, files)).toBeNull();
+    expect(nativeGateAnswerIssue(gateOf(NAME), { answers: [{}] }, files)).toEqual(INVALID);
+  });
+
+  // The loop reads an answered gate back from its row, which keeps the files
+  // of the answer as `attachments`.
+  it('reads the files a gate keeps when none are given, and the ones given in their place', () => {
+    const row = {
+      ...gateOf(PLAN, NAME),
+      status: 'answered',
+      answer: { answers: [{ selectedOptions: [0] }, { selectedOptions: [] }] },
+      attachments: [file('name.txt', 1), file('whole.pdf')],
+    };
+    const read = readNativeGateAnswer(row, row.answer);
+    expect(read?.map((entry) => entry.files)).toEqual([undefined, ['name.txt']]);
+    expect(nativeGateReply(read)).toBe(
+      'Which plan should this run?\nexpress — Six stages\n\nWhat is the service called?\nAttached file: name.txt',
+    );
+    expect(storedNativeGateAnswer(row, row.answer)).toEqual(row.answer);
+    expect(nativeGateAnswerIssue(row, row.answer)).toBeNull();
+    // Files that are given are the files of the answer, not those of the row.
+    expect(readNativeGateAnswer(row, row.answer, [])).toBeNull();
+    expect(readNativeGateAnswer(row, row.answer, [file('other.md', 1)])?.[1].files).toEqual([
+      'other.md',
+    ]);
+    // A row that keeps no file reads as an answer without one.
+    expect(readNativeGateAnswer({ ...row, attachments: undefined }, row.answer)).toBeNull();
+  });
+
+  describe('in the reply a turn is given', () => {
+    it('stand after what was chosen and what was written, each on a line of its own', () => {
+      const read = readNativeGateAnswer(
+        gateOf(CHECKS),
+        { answers: [{ selectedOptions: [0, 1], freeText: 'as in the files\n\nboth of them' }] },
+        [file('lint.md', 0), file('whole.pdf'), file('tests.md', 0)],
+      );
+      expect(nativeGateReply(read)).toBe(
+        [
+          'Lint',
+          'Tests',
+          'as in the files\n\nboth of them',
+          'Attached file: lint.md',
+          'Attached file: tests.md',
+        ].join('\n'),
+      );
+    });
+
+    it('are the whole reply to a question that was answered with them alone', () => {
+      const read = readNativeGateAnswer(gateOf(NAME), { answers: [{}] }, [
+        file('name.txt', 0),
+        file('logo.png', 0),
+      ]);
+      expect(nativeGateReply(read)).toBe('Attached file: name.txt\nAttached file: logo.png');
+    });
+
+    it('are pointed at, without a name, where they came for the whole answer and nothing else was said', () => {
+      const read = readNativeGateAnswer(gateOf(NAME), { answers: [{}] }, [file('whole.pdf')]);
+      expect(NATIVE_FILES_ALONE).toBe('(see the attached files)');
+      expect(nativeGateReply(read)).toBe('(see the attached files)');
+      // What was said stands alone: the files of the whole answer add no line.
+      expect(
+        nativeGateReply(readNativeGateAnswer(gateOf(NAME), freeText('ledger'), [file('all.pdf')])),
+      ).toBe('ledger');
+    });
+
+    it('stand below the first line of their question, each question apart from the next', () => {
+      const read = readNativeGateAnswer(
+        THREE,
+        { answers: [PICKS[0], { selectedOptions: [] }, PICKS[2]] },
+        [file('plan.pdf', 0), file('lint.md', 1), file('tests.md', 1), file('whole.pdf')],
+      );
+      expect(nativeGateReply(read)).toBe(
+        [
+          'Which plan should this run?\npoc — Four stages\nAttached file: plan.pdf',
+          'Which checks should run?\nAttached file: lint.md\nAttached file: tests.md',
+          'What is the service called?\nledger',
+        ].join('\n\n'),
+      );
+    });
+
+    it('say for each of several parts that is empty that the files are attached', () => {
+      // What the loop reads of an answer whose choice it leaves out.
+      expect(
+        nativeGateReply([
+          { question: 'First?', choices: [], text: '' },
+          { question: 'Second?', choices: ['B'], text: '', files: [] },
+          { question: 'Third?', choices: [], text: '', files: ['third.md'] },
+        ]),
+      ).toBe('First?\n(see the attached files)\n\nSecond?\nB\n\nThird?\nAttached file: third.md');
+    });
+
+    it.each([
+      'Q3 plan (final) v2.pdf',
+      'Übersicht – 設計 №1.png',
+      "reference's [draft] #2 & notes.md",
+      '.env.example.txt',
+    ])('give the name %j as it is', (filename) => {
+      const read = readNativeGateAnswer(gateOf(NAME), freeText('as attached'), [file(filename, 0)]);
+      expect(read[0].files).toEqual([filename]);
+      expect(nativeGateReply(read)).toBe(`as attached\nAttached file: ${filename}`);
+    });
+  });
+
+  describe('in the answer a gate keeps', () => {
+    it('are no part: a question answered with a file alone keeps no choice and no text', () => {
+      expect(
+        storedNativeGateAnswer(gateOf(NAME), { answers: [{ freeText: '  ' }] }, [
+          file('name.txt', 0),
+        ]),
+      ).toStrictEqual({ answers: [{ selectedOptions: [] }] });
+      expect(
+        storedNativeGateAnswer(gateOf(NAME), { answers: [{}] }, [file('whole.pdf')]),
+      ).toStrictEqual({ answers: [{ selectedOptions: [] }] });
+      expect(
+        storedNativeGateAnswer(
+          THREE,
+          {
+            answers: [
+              { selectedOptions: [1, 1], files: ['plan.pdf'] },
+              { attachmentIds: ['id-of-lint.md'] },
+              { freeText: ' ledger ' },
+            ],
+            attachmentIds: ['id-of-lint.md'],
+          },
+          [file('plan.pdf', 0), file('lint.md', 1)],
+        ),
+      ).toStrictEqual({
+        answers: [
+          { selectedOptions: [1] },
+          { selectedOptions: [] },
+          { selectedOptions: [], freeText: 'ledger' },
+        ],
+      });
+    });
+
+    it('read back with the files the gate keeps as the answer that was given with them', () => {
+      const answer = { answers: [PICKS[0], {}, { selectedOptions: [], freeText: ' ledger' }] };
+      const files = [file('lint.md', 1), file('whole.pdf')];
+      const stored = storedNativeGateAnswer(THREE, answer, files);
+      const row = { ...THREE, status: 'answered', answer: stored, attachments: files };
+      expect(readNativeGateAnswer(row, row.answer)).toStrictEqual(
+        readNativeGateAnswer(THREE, answer, files),
+      );
+      expect(nativeGateReply(readNativeGateAnswer(row, row.answer))).toBe(
+        nativeGateReply(readNativeGateAnswer(THREE, answer, files)),
+      );
+    });
+  });
+
+  describe('in the answer route’s check', () => {
+    const TOO_LONG = {
+      error:
+        'The reply is too long: at most 100000 characters, and fewer where they are not plain letters',
+      code: 'native_answer_invalid',
+    };
+
+    it('count with their lines in the size of a reply', () => {
+      // A reply that fills what a turn takes goes over it with the name of a file.
+      const full = freeText('x'.repeat(NATIVE_REPLY_CHARACTERS));
+      expect(nativeGateAnswerIssue(gate('?'), full)).toBeNull();
+      expect(nativeGateAnswerIssue(gate('?'), full, [])).toBeNull();
+      expect(nativeGateAnswerIssue(gate('?'), full, [file('a.pdf', 0)])).toEqual(TOO_LONG);
+      // The text, a line break, 'Attached file: ' and the name.
+      const room = NATIVE_REPLY_CHARACTERS - 1 - 15 - 'a.pdf'.length;
+      expect(
+        nativeGateAnswerIssue(gate('?'), freeText('x'.repeat(room)), [file('a.pdf', 0)]),
+      ).toBeNull();
+      expect(
+        nativeGateAnswerIssue(gate('?'), freeText('x'.repeat(room + 1)), [file('a.pdf', 0)]),
+      ).toEqual(TOO_LONG);
+      // Each file has a line.
+      expect(
+        nativeGateAnswerIssue(gate('?'), freeText('x'.repeat(room)), [
+          file('a.pdf', 0),
+          file('b.pdf', 0),
+        ]),
+      ).toEqual(TOO_LONG);
+    });
+
+    it('count by the bytes of their names', () => {
+      // Three bytes for the wide character: one letter less than the room in characters.
+      const room = NATIVE_REPLY_CHARACTERS - 1 - 15 - Buffer.byteLength('界.pdf');
+      expect(
+        nativeGateAnswerIssue(gate('?'), freeText('x'.repeat(room)), [file('界.pdf', 0)]),
+      ).toBeNull();
+      expect(
+        nativeGateAnswerIssue(gate('?'), freeText('x'.repeat(room + 1)), [file('界.pdf', 0)]),
+      ).toEqual(TOO_LONG);
+    });
+
+    it('add nothing to the size of a reply where they came for the whole answer', () => {
+      const full = freeText('x'.repeat(NATIVE_REPLY_CHARACTERS));
+      expect(nativeGateAnswerIssue(gate('?'), full, [file('whole.pdf')])).toBeNull();
+    });
+
+    it('count for each of several questions, below the first line of its question', () => {
+      const text = 'x'.repeat(NATIVE_REPLY_CHARACTERS / 2);
+      const two = gateOf(NAME, { ...NAME, text: 'Who owns it?' });
+      const answer = (second) => ({ answers: [{ freeText: text }, { freeText: second }] });
+      // 'What is the service called?\n' + text + '\nAttached file: a.pdf' + '\n\n'
+      // + 'Who owns it?\n' + the second text
+      const room = NATIVE_REPLY_CHARACTERS - text.length - 28 - 21 - 2 - 13;
+      const files = [file('a.pdf', 0)];
+      expect(nativeGateAnswerIssue(two, answer('y'.repeat(room)), files)).toBeNull();
+      expect(nativeGateAnswerIssue(two, answer('y'.repeat(room + 1)), files)).toEqual(TOO_LONG);
+      expect(nativeGateAnswerIssue(two, answer('y'.repeat(room + 1)), [])).toBeNull();
     });
   });
 });

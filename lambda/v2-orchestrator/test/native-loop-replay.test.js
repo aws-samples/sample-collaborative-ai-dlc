@@ -26,9 +26,11 @@ import {
   WaitingOperationStatus,
 } from '@aws/durable-execution-sdk-js-testing';
 import { __durableHandler } from '../index.js';
+import { supportsGateAttachments } from '../../shared/intent-attachment-keys.js';
 import {
   FOUND,
   PREPARED,
+  PREPARED_FOR_FILES,
   carryOn,
   createNativeStore,
   done,
@@ -37,6 +39,7 @@ import {
   freeText,
   nativeWorld,
   waiting,
+  withFiles,
 } from './fixtures/native-world.js';
 
 const accepted = (payload) => ({ ok: true, accepted: true, callbackId: payload.callbackId });
@@ -96,6 +99,24 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)(
       await LocalDurableTestRunner.teardownTestEnvironment();
     });
 
+    // What the execution of a first start records among its operations when
+    // its first turn asks, its second carries on and its third ends the intent.
+    const FIRST_START_OPERATIONS = [
+      'native-claim',
+      'native-prepare-cb',
+      'native-prepare-dispatch',
+      'native-mark-running',
+      'native-begin-0',
+      'native-turn-0-cb',
+      'native-turn-0-dispatch',
+      'gate-open-native-gate-0',
+      'native-begin-1',
+      'native-turn-1-dispatch',
+      'native-begin-2',
+      'native-turn-2-dispatch',
+      'native-finish',
+    ];
+
     it('runs from the start to the end across suspensions, with every side effect once', async () => {
       const world = await nativeWorld(store, {
         jobs: [PREPARED, waiting('Which plan should this run?'), carryOn(), done()],
@@ -143,23 +164,7 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)(
       const names = operationNames(finished);
       expect(names[0]).toBe('load-meta');
       expect(names.slice(1).every((name) => name.includes('native-'))).toBe(true);
-      expect(names).toEqual(
-        expect.arrayContaining([
-          'native-claim',
-          'native-prepare-cb',
-          'native-prepare-dispatch',
-          'native-mark-running',
-          'native-begin-0',
-          'native-turn-0-cb',
-          'native-turn-0-dispatch',
-          'gate-open-native-gate-0',
-          'native-begin-1',
-          'native-turn-1-dispatch',
-          'native-begin-2',
-          'native-turn-2-dispatch',
-          'native-finish',
-        ]),
-      );
+      expect(names).toEqual(expect.arrayContaining(FIRST_START_OPERATIONS));
       for (const once of ['native-claim', 'native-mark-running', 'native-finish']) {
         expect(names.filter((name) => name === once)).toHaveLength(1);
       }
@@ -348,6 +353,157 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)(
         { kind: 'continue' },
       ]);
     }, 60_000);
+
+    it('gives an answer with files to exactly one turn across suspensions, with the gate it came for', async () => {
+      const world = await nativeWorld(store, {
+        jobs: [
+          PREPARED_FOR_FILES,
+          waiting('Which plan should this run?'),
+          carryOn(),
+          waiting('Which database?'),
+          done(),
+        ],
+        answers: [
+          withFiles(freeText('the small plan'), [
+            { filename: 'plan.md', questionIndex: 0 },
+            { filename: 'notes.md' },
+          ]),
+          freeText('Postgres'),
+        ],
+      });
+      const { execution } = startOnRunner(world);
+      const finished = await execution;
+
+      expect(finished.getResult()).toEqual({ ok: true, intentId: world.executionId, turns: 4 });
+      // After the answer the handler was invoked again, more than once, and
+      // each time it read the answered gate from what the execution recorded.
+      expect(finished.getInvocations().length).toBeGreaterThan(3);
+
+      // Each job once. The turn of the answer names the gate and the file of
+      // its question; no turn after it does.
+      const [gateId] = world.gates;
+      expect(world.commands()).toEqual([
+        'native-prepare-start',
+        'native-turn-start',
+        'native-turn-start',
+        'native-turn-start',
+        'native-turn-start',
+      ]);
+      expect(world.turns()).toStrictEqual([
+        { kind: 'start' },
+        { kind: 'answer', reply: 'the small plan\nAttached file: plan.md', gate: gateId },
+        { kind: 'continue' },
+        { kind: 'answer', reply: 'Postgres' },
+      ]);
+      const names = operationNames(finished);
+      for (const once of [
+        'native-mark-running',
+        'gate-open-native-gate-0',
+        'gate-after-native-gate-0',
+        'native-turn-0-dispatch',
+        'native-turn-1-dispatch',
+        'native-turn-2-dispatch',
+        'native-turn-3-dispatch',
+        'native-finish',
+      ]) {
+        expect(timesOf(names, once)).toBe(1);
+      }
+
+      // One write said that the run takes files, with its running mark: no
+      // replay wrote it again.
+      const row = await world.row();
+      expect(row).toMatchObject({ status: 'SUCCEEDED', pendingHumanTaskId: null });
+      expect(gateId).toBe(`eg-native-gate-0-${row.orchestratorRunId}`);
+      expect(world.writes.filter((write) => 'gateAttachmentsRunId' in write)).toEqual([
+        expect.objectContaining({
+          status: 'RUNNING',
+          ifOrchestratorRunId: row.orchestratorRunId,
+          gateAttachmentsRunId: row.orchestratorRunId,
+        }),
+      ]);
+      expect(supportsGateAttachments(row)).toBe(true);
+      // The files are the gate's and the row's, once each.
+      const gate = await world.gate(gateId);
+      expect(gate.attachments.map(({ filename }) => filename)).toEqual(['plan.md', 'notes.md']);
+      expect(row.answerAttachments).toEqual(gate.attachments);
+    }, 60_000);
+
+    // Operation names and their order are what an execution in progress is
+    // replayed by: an answer with files adds, renames and moves none.
+    it.each([
+      ['without files', PREPARED, freeText('the small plan'), { reply: 'the small plan' }],
+      [
+        'with files',
+        PREPARED_FOR_FILES,
+        withFiles(freeText('the small plan'), [{ filename: 'plan.md', questionIndex: 0 }]),
+        { reply: 'the small plan\nAttached file: plan.md', named: true },
+      ],
+    ])(
+      'records the same operations in the same order for a first start whose one question was answered %s',
+      async (_name, prepared, answer, { reply, named = false }) => {
+        const world = await nativeWorld(store, {
+          jobs: [prepared, waiting('Which plan should this run?'), carryOn(), done()],
+          answers: [answer],
+        });
+        const finished = await startOnRunner(world).execution;
+
+        expect(finished.getResult()).toEqual({ ok: true, intentId: world.executionId, turns: 3 });
+        expect(finished.getInvocations().length).toBeGreaterThan(1);
+        const [gateId] = world.gates;
+        expect(world.turns()).toStrictEqual([
+          { kind: 'start' },
+          { kind: 'answer', reply, ...(named ? { gate: gateId } : {}) },
+          { kind: 'continue' },
+        ]);
+
+        const names = operationNames(finished);
+        expect(names).toEqual(expect.arrayContaining(FIRST_START_OPERATIONS));
+        for (const name of FIRST_START_OPERATIONS) expect(timesOf(names, name)).toBe(1);
+        for (const resume of [
+          'native-resumed-event',
+          'native-resume-stop',
+          'native-resume-grants',
+        ]) {
+          expect(names).not.toContain(resume);
+        }
+        expect(names).toEqual([
+          'load-meta',
+          'native-claim',
+          'native-prepare-event',
+          'native-prepare-cb',
+          'native-prepare-dispatch',
+          'native-prepare-timer-0',
+          'native-prepare-wait-0',
+          'native-mark-running',
+          'native-prepared-event',
+          'native-installed-event',
+          'native-begin-0',
+          'native-turn-0-cb',
+          'native-turn-0-dispatch',
+          'native-turn-0-timer-0',
+          'native-turn-0-wait-0',
+          'gate-pre-native-gate-0',
+          'gate-open-native-gate-0',
+          `await-${gateId}`,
+          `bind-callback-${gateId}`,
+          'gate-after-native-gate-0',
+          'gate-unpark-native-gate-0',
+          'native-begin-1',
+          'native-turn-1-cb',
+          'native-turn-1-dispatch',
+          'native-turn-1-timer-0',
+          'native-turn-1-wait-0',
+          'native-begin-2',
+          'native-turn-2-cb',
+          'native-turn-2-dispatch',
+          'native-turn-2-timer-0',
+          'native-turn-2-wait-0',
+          'native-finish',
+          'native-finish-event',
+        ]);
+      },
+      60_000,
+    );
 
     it('resumes a failed intent across suspensions, with every side effect of the resume once', async () => {
       // The first execution: a turn reports that the work has begun, and the

@@ -17,6 +17,10 @@
 // `questions` in the shape above with `message`, what it said beside them. A
 // loop that cannot show the questions on their own still shows all of it.
 //
+// Files can come with an answer (shared/intent-attachment-keys.js): each one
+// for a question of the gate, or for the answer as a whole. The gate keeps
+// them as its `attachments`. A file can be the whole answer to its question.
+//
 // This module knows no methodology: the texts are what a turn reported.
 
 // What a turn takes as the reply of a member at once. The runtime refuses a
@@ -38,6 +42,9 @@ export const NATIVE_GATE_DESCRIPTION_CHARACTERS = 1000;
 export const NATIVE_GATE_QUESTIONS_BYTES = 32 * 1024;
 // What a turn says to a member, at most.
 export const NATIVE_GATE_MESSAGE_CHARACTERS = 30_000;
+// What a reply says for a question that was answered with files and with
+// nothing else, where it has no file of its own to name.
+export const NATIVE_FILES_ALONE = '(see the attached files)';
 const QUESTION_TYPES = ['single', 'multi'];
 
 // The `questions` of a gate row: a JSON string, as every writer of a question
@@ -148,7 +155,11 @@ const questionsOf = (gate) => {
 const choiceWords = ({ label, description }) =>
   description ? `${label} — ${description}` : String(label);
 
-const readEntry = (question, entry) => {
+// The names of the files that came with the answer to one question.
+const filesOf = (files, index) =>
+  files.filter((file) => file?.questionIndex === index).map((file) => String(file.filename));
+
+const readEntry = (question, entry, { files, attached }) => {
   if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return null;
   const options = Array.isArray(question?.options) ? question.options : [];
   const chosen = entry.selectedOptions ?? [];
@@ -161,38 +172,56 @@ const readEntry = (question, entry) => {
   const { freeText = '' } = entry;
   if (freeText !== null && typeof freeText !== 'string') return null;
   const text = (freeText ?? '').trim();
-  if (selected.length === 0 && text === '') return null;
+  if (selected.length === 0 && text === '' && !attached) return null;
   return {
     question: nativeGatePrompt(question?.text),
     selected,
     labels: selected.map((index) => String(options[index].label)),
     choices: selected.map((index) => choiceWords(options[index])),
     text,
+    ...(files.length > 0 ? { files } : {}),
   };
 };
 
 // What an answer says, read against the questions of its gate: one entry per
 // question with the first line of the question, the indexes and labels of the
-// chosen options, each choice in words, and the text the member wrote. Null
-// for an answer that does not fit the gate: no entry for a question, an
-// option the gate does not have, or neither a choice nor a text.
-export const readNativeGateAnswer = (gate, answer) => {
+// chosen options, each choice in words, the text the member wrote, and the
+// names of the files that came with it. Null for an answer that does not fit
+// the gate: no entry for a question, an option the gate does not have, or a
+// question with neither a choice nor a text nor a file. `files` are the files
+// of the answer: those the gate keeps once it is answered, and before that
+// the ones the answer route is about to accept with it. The one question of
+// a gate is answered by any file of the answer; of several questions each
+// needs its own.
+export const readNativeGateAnswer = (gate, answer, files = gate?.attachments) => {
   const questions = questionsOf(gate);
   const entries = answer?.answers;
   if (questions.length === 0 || !Array.isArray(entries) || entries.length !== questions.length) {
     return null;
   }
-  const read = questions.map((question, index) => readEntry(question, entries[index]));
+  const sent = Array.isArray(files) ? files : [];
+  const read = questions.map((question, index) => {
+    const own = filesOf(sent, index);
+    const attached = own.length > 0 || (questions.length === 1 && sent.length > 0);
+    return readEntry(question, entries[index], { files: own, attached });
+  });
   return read.includes(null) ? null : read;
 };
 
 // The words of the member as a turn is given them. The answer to one question
 // is the text as it was written, after what was chosen, one choice a line: a
-// choice can hold a comma. The answers to several questions stand each below
-// the first line of its question, so that a turn reads them whatever numbers
-// its questions carry.
+// choice can hold a comma. Then the files that came with it, each by its
+// name; where they are in the workspace is the runtime's to say. A question
+// that was answered with files of the whole answer alone says so. The answers
+// to several questions stand each below the first line of its question, so
+// that a turn reads them whatever numbers its questions carry.
 export const nativeGateReply = (read) => {
-  const parts = read.map(({ choices, text }) => [...choices, text].filter(Boolean).join('\n'));
+  const parts = read.map(
+    ({ choices, text, files = [] }) =>
+      [...choices, text, ...files.map((name) => `Attached file: ${name}`)]
+        .filter(Boolean)
+        .join('\n') || NATIVE_FILES_ALONE,
+  );
   return parts.length === 1
     ? parts[0]
     : parts.map((part, index) => `${read[index].question}\n${part}`).join('\n\n');
@@ -201,9 +230,10 @@ export const nativeGateReply = (read) => {
 // The answer as the gate keeps it: what was read of it and nothing else. The
 // loop reads the gate back through a durable step, whose result is bounded in
 // bytes, so the row holds no key the answer route did not check and no space
-// around a text. Null for an answer that does not fit the gate.
-export const storedNativeGateAnswer = (gate, answer) => {
-  const read = readNativeGateAnswer(gate, answer);
+// around a text. The files are not part of it: the gate keeps them beside the
+// answer. Null for an answer that does not fit the gate.
+export const storedNativeGateAnswer = (gate, answer, files) => {
+  const read = readNativeGateAnswer(gate, answer, files);
   return read
     ? {
         answers: read.map(({ selected, text }) => ({
@@ -215,9 +245,9 @@ export const storedNativeGateAnswer = (gate, answer) => {
 };
 
 // Why the answer route refuses an answer to the gate of a native intent, or
-// null when a turn can be given it.
-export const nativeGateAnswerIssue = (gate, answer) => {
-  const read = readNativeGateAnswer(gate, answer);
+// null when a turn can be given it. `files` are the files the answer names.
+export const nativeGateAnswerIssue = (gate, answer, files) => {
+  const read = readNativeGateAnswer(gate, answer, files);
   if (!read) {
     return {
       error:
