@@ -127,7 +127,7 @@ it('checks historical delivery read-only then admits exactly one repeated/concur
     request({ previewToken: preview.previewToken }),
     request({ previewToken: preview.previewToken }),
   ]);
-  expect(results.map((r) => r.statusCode).sort()).toEqual([202, 409]);
+  expect(results.map((r) => r.statusCode).toSorted()).toEqual([202, 409]);
   expect(launches()).toHaveLength(1);
   expect(
     (await request({}, { path: `/projects/${projectId}/intents/${meta.executionId}/rewind` }))
