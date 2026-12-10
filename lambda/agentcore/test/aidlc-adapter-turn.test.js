@@ -2460,8 +2460,28 @@ describe('the question of AI-DLC how its questions are to be answered', () => {
       message: EARLIER,
       found:
         'the run that answered for the platform how the questions of AI-DLC are answered failed, and the records of AI-DLC no longer hold that question open',
+      // The first run ended beside the workflow of the intent, and this end
+      // says so in its place.
+      begun: true,
     });
     // The reply is not given a second time, and no run follows it.
+    expect(given(host)).toEqual([
+      ['poc', 'continue', {}],
+      ['Guide me', 'continue', {}],
+    ]);
+  });
+
+  it('does not say that the work has begun for such an end when the first run was read from no state', async () => {
+    await withRecords('question');
+    await unlink(inProject(RECORD, 'aidlc-state.md'));
+    const host = hostWhoseRunFails(
+      'Guide me',
+      [],
+      hostThatTakesTheReply([asksTheMode, asksTheStage, asksTheStage]),
+    );
+    const end = await turnAidlc(turn({ kind: 'answer', reply: 'poc' }), host);
+    expect(end).toMatchObject({ result: 'needs-attention', message: EARLIER });
+    expect(end).not.toHaveProperty('begun');
     expect(given(host)).toEqual([
       ['poc', 'continue', {}],
       ['Guide me', 'continue', {}],

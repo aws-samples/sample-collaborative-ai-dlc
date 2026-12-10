@@ -659,6 +659,8 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
       message: 'I wrote three questions for intent capture.',
       found:
         'the run that answered for the platform how the questions of AI-DLC are answered failed, and the records of AI-DLC no longer hold that question open',
+      // The first run ended beside the workflow of the intent.
+      begun: true,
     });
     // The member lets it go on: AI-DLC carries on from its records, in the
     // same conversation, and asks the questions of the stage.
