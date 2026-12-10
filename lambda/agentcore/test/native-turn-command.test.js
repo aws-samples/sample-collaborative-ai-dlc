@@ -340,10 +340,11 @@ describe('nativeTurn', () => {
     });
     // What a turn is told of the three files of the row, by what the files of
     // the two answers came with.
+    // A file of an answer says which question of its gate it came for.
     const told = (first, second) => [
       reference('a1-contract.md', 'contract.md', 'intent'),
-      reference('b1-schema.md', 'schema.md', first),
-      reference('b2-load_test__final_.md', 'load test (final).md', second),
+      { ...reference('b1-schema.md', 'schema.md', first), question: 0 },
+      { ...reference('b2-load_test__final_.md', 'load test (final).md', second), question: null },
     ];
 
     it('are placed before the scope of the workspace is entered, and outside it', async () => {

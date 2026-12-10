@@ -1520,7 +1520,8 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
       expect(questionsOf(gate)[0]).toMatchObject({
         text:
           'Native execution is switched off for this platform, so the agent was not started again.\n\n' +
-          'Choose Continue once an administrator has switched it on.',
+          'Choose Continue once an administrator has switched it on.\n\n' +
+          'A reply or a file that is sent here is not passed on to the agent.',
         options: [expect.objectContaining({ label: 'Continue' })],
       });
       expect(await world.events()).toContainEqual({
@@ -2930,7 +2931,8 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
         expect(questionsOf(await world.gate(world.gates[0]))[0]).toMatchObject({
           text:
             'Native execution is switched off for this platform, so the agent was not started again.\n\n' +
-            'Choose Continue once an administrator has switched it on.',
+            'Choose Continue once an administrator has switched it on.\n\n' +
+            'A reply or a file that is sent here is not passed on to the agent.',
           options: [expect.objectContaining({ label: 'Continue' })],
         });
         expect(await world.newEvents()).toContainEqual({
@@ -3568,6 +3570,62 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
         ]);
         expect(row.answerAttachments).toEqual(gate.attachments);
         expect(row.pendingGateAttachments).toEqual([]);
+      });
+
+      // The row of a gate holds more than the loop reads: the message of the
+      // turn, the draft of an answer, and where each file is stored. The
+      // result of a durable step is bounded, so the step holds what is read.
+      it('keeps of the answered gate what it reads, in the step that reads it back', async () => {
+        const world = await nativeWorld(store, {
+          jobs: [PREPARED_FOR_FILES, asks([SCENE, EXTRAS, NAME]), done()],
+          answers: [
+            withFiles(
+              {
+                answers: [
+                  { selectedOptions: [1] },
+                  { selectedOptions: [0] },
+                  { selectedOptions: [], freeText: 'Skyline Flap' },
+                ],
+              },
+              [{ filename: 'extras.md', questionIndex: 1 }, { filename: 'brief.md' }],
+            ),
+          ],
+        });
+        const run = start(world);
+        await expect(run.result).resolves.toMatchObject({ ok: true, turns: 2 });
+        const row = await world.gate(world.gates[0]);
+        // The row keeps the file with where it is stored, and the message.
+        expect(row.attachments[0]).toMatchObject({
+          filename: 'extras.md',
+          s3Key: expect.any(String),
+        });
+        expect(row.message).toEqual(expect.any(String));
+        expect(run.ctx.results.get('gate-after-native-gate-0')).toStrictEqual({
+          status: 'answered',
+          humanTaskId: world.gates[0],
+          questions: row.questions,
+          answer: row.answer,
+          attachments: [
+            { filename: 'extras.md', questionIndex: 1 },
+            { filename: 'brief.md', questionIndex: null },
+          ],
+        });
+      });
+
+      it('keeps no list of files of an answered gate that holds none', async () => {
+        const world = await nativeWorld(store, {
+          jobs: [PREPARED_FOR_FILES, asks([NAME]), done()],
+          answers: [{ answers: [{ selectedOptions: [], freeText: 'Skyline Flap' }] }],
+        });
+        const run = start(world);
+        await expect(run.result).resolves.toMatchObject({ ok: true, turns: 2 });
+        const row = await world.gate(world.gates[0]);
+        expect(run.ctx.results.get('gate-after-native-gate-0')).toStrictEqual({
+          status: 'answered',
+          humanTaskId: world.gates[0],
+          questions: row.questions,
+          answer: row.answer,
+        });
       });
 
       it('names a file below the answer to the question it came for, among several questions', async () => {
