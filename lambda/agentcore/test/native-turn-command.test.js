@@ -1,24 +1,28 @@
 // The command of a native turn (commands/native-turn.js): what it refuses
 // before a CLI starts, what it hands the turn, and its job.
-import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { materializeAttachments } from '../attachments.js';
 import { commandDefinition } from '../command-registry.js';
 import { createNativePrepareStart } from '../commands/native-prepare.js';
 import { createNativeTurnStart, nativeTurn, TURN_KINDS } from '../commands/native-turn.js';
 import { createBusyTracker, dispatchInvocation } from '../http-server.js';
+import { mountTable } from '../sandbox/workspace-scope.js';
 
 const ids = { projectId: 'p1', intentId: 'i1', executionId: 'i1' };
 
 let root;
 let workspace;
 beforeEach(async () => {
-  root = await mkdtemp(join(tmpdir(), 'native-turn-command-'));
+  // As the system names it: a temporary directory can lie behind a link.
+  root = await realpath(await mkdtemp(join(tmpdir(), 'native-turn-command-')));
   workspace = join(root, 'spaces', 'p1', 'intents', 'i1');
   await mkdir(join(workspace, 'acme', 'app', '.git'), { recursive: true });
 });
 afterEach(async () => {
+  vi.restoreAllMocks();
   await rm(root, { recursive: true, force: true });
 });
 
@@ -40,9 +44,54 @@ const depsFor = (meta, over = {}) => ({
   storageAvailable: async () => true,
   enterScope: vi.fn((_ids, operation) => operation()),
   runTurn: vi.fn(async () => ({ ok: true, result: 'waiting', message: 'a question' })),
+  // The fetch of the files of the intent: native-references.test.js has the
+  // real one, with a stand-in for the bucket.
+  materializeAttachments: vi.fn(async () => ({})),
   ...over,
 });
 const start = { kind: 'start' };
+
+// A file as a row holds it: committed, with the version of its object.
+const file = (attachmentId, filename, over = {}) => ({
+  attachmentId,
+  filename,
+  mimeType: 'text/markdown',
+  s3Key: `intent-attachments/committed/i1/${attachmentId}.md`,
+  s3VersionId: `version-${attachmentId}`,
+  ...over,
+});
+const GATE_ONE = 'gate-1';
+const GATE_TWO = '12345678-1234-1234-1234-123456789abc';
+const GATE_OPEN = 'gate-3';
+// A row with an attachment of the intent, the files of two answers, each under
+// the gate that was answered, and a file and an upload for a question that is
+// still open: uploaded, and not sent with an answer.
+const withFiles = (over = {}) =>
+  nativeMeta({
+    attachments: [file('a1', 'contract.md')],
+    answerAttachments: [
+      file('b1', 'schema.md', { humanTaskId: GATE_ONE, questionIndex: 0 }),
+      file('b2', 'load test (final).md', { humanTaskId: GATE_TWO, questionIndex: null }),
+    ],
+    pendingGateAttachments: [file('c1', 'draft.md', { humanTaskId: GATE_OPEN, questionIndex: 0 })],
+    pendingAttachmentUploads: [
+      {
+        attachmentId: 'd1',
+        filename: 'upload.md',
+        mimeType: 'text/markdown',
+        s3Key: 'intent-attachments/staging/i1/d1.md',
+        humanTaskId: GATE_OPEN,
+        questionIndex: 0,
+      },
+    ],
+    ...over,
+  });
+const reference = (name, filename, source) => ({
+  path: `.aidlc/references/${name}`,
+  filename,
+  mimeType: 'text/markdown',
+  source,
+});
 
 describe('nativeTurn', () => {
   it('runs the turn in the scope of the intent, with what its row holds', async () => {
@@ -75,6 +124,8 @@ describe('nativeTurn', () => {
             path: '.aidlc/references/a1-contract.md',
             filename: 'contract.md',
             mimeType: 'text/markdown',
+            // An attachment of the intent, and no file of an answer.
+            source: 'intent',
           },
         ],
         turn: { kind: 'answer', reply: 'PostgreSQL' },
@@ -215,6 +266,364 @@ describe('nativeTurn', () => {
     ]) {
       await refused({ ...ids, turn }, depsFor(nativeMeta()), { reason: 'native_turn_invalid' });
     }
+  });
+
+  // An answer can name the gate that was answered: the files that came with
+  // the answer are on the row under it. The id selects among them.
+  describe('the gate an answer names', () => {
+    const answer = (gate) => ({ ...ids, turn: { kind: 'answer', reply: 'PostgreSQL', gate } });
+
+    it.each([
+      // `eg-<name of the gate>-<run of the loop>` (v2-orchestrator/section.js).
+      ['the id of a gate as the loop makes one', 'eg-native-gate-12-run-1765369200000-k3j9x0ab'],
+      ['the id of a gate as the store makes one', GATE_TWO],
+      ['one character', 'g'],
+      ['256 characters', 'g'.repeat(256)],
+      ['every kind of character an id may hold', 'Gate_1.b:c-9'],
+    ])('is taken, and is not handed on with the turn: %s', async (_name, gate) => {
+      const deps = depsFor(withFiles());
+      expect(await nativeTurn(answer(gate), deps)).toEqual({
+        ok: true,
+        result: 'waiting',
+        message: 'a question',
+      });
+      expect(deps.runTurn).toHaveBeenCalledOnce();
+      // The kind and the reply: the adapter of the methodology gets no id.
+      expect(deps.runTurn.mock.calls[0][0].turn).toStrictEqual({
+        kind: 'answer',
+        reply: 'PostgreSQL',
+      });
+    });
+
+    it.each([
+      ['a number', 7],
+      ['null', null],
+      ['true', true],
+      ['a list', [GATE_ONE]],
+      ['an object', { id: GATE_ONE }],
+      ['an empty string', ''],
+      ['257 characters', 'g'.repeat(257)],
+      ['a slash', 'gate/1'],
+      ['a space', 'gate 1'],
+      ['a path', '../i2'],
+      ['a line break at its end', `${GATE_ONE}\n`],
+    ])('is refused when it is %s, before any file is fetched', async (_name, gate) => {
+      const deps = depsFor(withFiles());
+      await refused(answer(gate), deps, { reason: 'native_turn_invalid' });
+      expect(deps.materializeAttachments).not.toHaveBeenCalled();
+      expect(deps.enterScope).not.toHaveBeenCalled();
+    });
+
+    it.each(['start', 'continue', 'resume'])(
+      'is refused on a turn that brings no answer: %s',
+      async (kind) => {
+        const deps = depsFor(withFiles());
+        await refused({ ...ids, turn: { kind, gate: GATE_ONE } }, deps, {
+          reason: 'native_turn_invalid',
+        });
+        expect(deps.materializeAttachments).not.toHaveBeenCalled();
+        // The same turn without it runs.
+        const plain = depsFor(withFiles());
+        expect(await nativeTurn({ ...ids, turn: { kind } }, plain)).toMatchObject({ ok: true });
+        expect(plain.runTurn.mock.calls[0][0].turn).toStrictEqual({ kind });
+      },
+    );
+  });
+
+  // The attachments of the intent and the files of its answers are put into
+  // the workspace before the CLI starts (native-references.js): the answer a
+  // turn is given may have added some.
+  describe('the files of the intent', () => {
+    const answerOf = (gate) => ({
+      ...ids,
+      turn: { kind: 'answer', reply: 'PostgreSQL', ...(gate ? { gate } : {}) },
+    });
+    // What a turn is told of the three files of the row, by what the files of
+    // the two answers came with.
+    const told = (first, second) => [
+      reference('a1-contract.md', 'contract.md', 'intent'),
+      reference('b1-schema.md', 'schema.md', first),
+      reference('b2-load_test__final_.md', 'load test (final).md', second),
+    ];
+
+    it('are placed before the scope of the workspace is entered, and outside it', async () => {
+      const order = [];
+      let inScope = false;
+      const meta = withFiles();
+      const deps = depsFor(meta, {
+        materializeAttachments: vi.fn(async () => {
+          order.push(inScope ? 'files placed inside the scope' : 'files placed');
+          return {};
+        }),
+        enterScope: vi.fn(async (_ids, operation) => {
+          order.push('scope entered');
+          inScope = true;
+          try {
+            return await operation();
+          } finally {
+            inScope = false;
+            order.push('scope left');
+          }
+        }),
+        runTurn: vi.fn(async () => {
+          order.push('turn run');
+          return { ok: true, result: 'waiting', message: 'a question' };
+        }),
+      });
+      expect(await nativeTurn(answerOf(GATE_TWO), deps)).toMatchObject({ ok: true });
+      expect(order).toEqual(['files placed', 'scope entered', 'turn run', 'scope left']);
+      // The attachments of the intent, then the files of its answers, in the
+      // workspace of the intent. What was uploaded and not sent is not among them.
+      expect(deps.materializeAttachments).toHaveBeenCalledExactlyOnceWith({
+        workspaceDir: workspace,
+        attachments: [...meta.attachments, ...meta.answerAttachments],
+      });
+    });
+
+    it.each(TURN_KINDS)('are placed for every kind of turn: %s', async (kind) => {
+      const meta = withFiles();
+      const deps = depsFor(meta);
+      const turn = kind === 'answer' ? { kind, reply: 'PostgreSQL' } : { kind };
+      expect(await nativeTurn({ ...ids, turn }, deps)).toMatchObject({ ok: true });
+      expect(deps.materializeAttachments).toHaveBeenCalledExactlyOnceWith({
+        workspaceDir: workspace,
+        attachments: [...meta.attachments, ...meta.answerAttachments],
+      });
+      // No answer is given, or none that names its gate: no file is the reply's.
+      expect(deps.runTurn.mock.calls[0][0].references).toEqual(told('answer', 'answer'));
+    });
+
+    it('are named to the turn with what each came with: the intent, the answer it is given, an earlier answer', async () => {
+      const deps = depsFor(withFiles());
+      await nativeTurn(answerOf(GATE_TWO), deps);
+      const [given] = deps.runTurn.mock.calls[0];
+      expect(given.references).toEqual(told('answer', 'reply'));
+      expect(given.turn).toStrictEqual({ kind: 'answer', reply: 'PostgreSQL' });
+
+      // The other answer of the row, and a gate that holds none of its files.
+      const other = depsFor(withFiles());
+      await nativeTurn(answerOf(GATE_ONE), other);
+      expect(other.runTurn.mock.calls[0][0].references).toEqual(told('reply', 'answer'));
+      for (const gate of [GATE_OPEN, 'gate-unknown']) {
+        const none = depsFor(withFiles());
+        await nativeTurn(answerOf(gate), none);
+        expect(none.runTurn.mock.calls[0][0].references).toEqual(told('answer', 'answer'));
+      }
+    });
+
+    it.each([
+      ['a row without any file', () => nativeMeta()],
+      ['a row whose lists are empty', () => nativeMeta({ attachments: [], answerAttachments: [] })],
+      [
+        'a row that holds only what was uploaded and not sent',
+        () => withFiles({ attachments: [], answerAttachments: undefined }),
+      ],
+    ])('are not fetched, and none is named, for %s', async (_name, meta) => {
+      const deps = depsFor(meta());
+      expect(await nativeTurn(answerOf(GATE_OPEN), deps)).toMatchObject({ ok: true });
+      expect(deps.materializeAttachments).not.toHaveBeenCalled();
+      expect(deps.runTurn.mock.calls[0][0].references).toEqual([]);
+    });
+
+    it('end the turn as a failed one when they cannot be fetched: no scope is entered and no CLI starts', async () => {
+      const deps = depsFor(withFiles(), {
+        materializeAttachments: vi.fn(async () => {
+          throw new Error('The specified version does not exist.');
+        }),
+      });
+      expect(await nativeTurn(answerOf(GATE_TWO), deps)).toEqual({
+        ok: false,
+        result: 'failed',
+        reason: 'attachment_materialization_failed',
+        detail: 'The specified version does not exist.',
+      });
+      expect(deps.enterScope).not.toHaveBeenCalled();
+      expect(deps.runTurn).not.toHaveBeenCalled();
+    });
+
+    // The runtime sees the whole storage. A link that an earlier turn left
+    // must not lead its writes into another workspace.
+    it.each([
+      ['.aidlc', (other) => symlink(other, join(workspace, '.aidlc'))],
+      [
+        '.aidlc/references',
+        async (other) => {
+          await mkdir(join(workspace, '.aidlc'));
+          await symlink(join(other, 'references'), join(workspace, '.aidlc', 'references'));
+        },
+      ],
+    ])(
+      'end the turn as a failed one when %s is a link, and nothing is fetched',
+      async (_name, plant) => {
+        const other = join(root, 'spaces', 'p2', 'intents', 'i9', '.aidlc');
+        await mkdir(join(other, 'references'), { recursive: true });
+        await writeFile(join(other, 'references', 'theirs.txt'), 'theirs');
+        await plant(other);
+        const deps = depsFor(withFiles());
+        expect(await nativeTurn(answerOf(GATE_TWO), deps)).toEqual({
+          ok: false,
+          result: 'failed',
+          reason: 'native_workspace_invalid',
+          detail: 'The place of the attachments is not a directory',
+        });
+        expect(deps.materializeAttachments).not.toHaveBeenCalled();
+        expect(deps.enterScope).not.toHaveBeenCalled();
+        expect(deps.runTurn).not.toHaveBeenCalled();
+        expect(await readdir(join(other, 'references'))).toEqual(['theirs.txt']);
+      },
+    );
+
+    it('make no directory where the workspace is not there, and end the turn as a failed one', async () => {
+      await rm(workspace, { recursive: true });
+      const deps = depsFor(withFiles());
+      expect(await nativeTurn(answerOf(GATE_TWO), deps)).toEqual({
+        ok: false,
+        result: 'failed',
+        reason: 'native_workspace_invalid',
+        detail: 'The native workspace is not a directory',
+      });
+      expect(deps.materializeAttachments).not.toHaveBeenCalled();
+      expect(deps.enterScope).not.toHaveBeenCalled();
+      expect(deps.runTurn).not.toHaveBeenCalled();
+      expect(await readdir(join(root, 'spaces', 'p1', 'intents'))).toEqual([]);
+    });
+
+    // The scope enters only a workspace that is a real directory of the
+    // storage, and refuses a link in its place (sandbox/workspace-scope.js).
+    // The files are placed before the scope is entered, by the runtime, which
+    // sees the whole storage: a link there must not lead its writes into
+    // another workspace either.
+    it('are not placed through a link in the place of the workspace', async () => {
+      const theirs = join(root, 'spaces', 'p1', 'intents', 'i9');
+      const theirFiles = join(theirs, '.aidlc', 'references');
+      await mkdir(theirFiles, { recursive: true });
+      await writeFile(join(theirFiles, 'theirs.txt'), 'theirs');
+      await rm(workspace, { recursive: true });
+      await symlink(theirs, workspace);
+      // The scope itself, on a directory that counts as the storage.
+      vi.spyOn(mountTable, 'read').mockReturnValue(
+        `521 579 0:51 / ${root} rw - nfs4 127.0.0.1:/ rw,vers=4.1,port=20362`,
+      );
+      const withRealScope = (meta, fetched) => {
+        const { enterScope: _, ...deps } = depsFor(meta, {
+          // The fetch itself, from a stand-in for the bucket.
+          materializeAttachments: (args) =>
+            materializeAttachments({
+              ...args,
+              bucket: 'artifacts',
+              env: {},
+              client: {
+                send: async ({ input }) => {
+                  fetched.push(input.Key);
+                  return { Body: { transformToByteArray: async () => Buffer.from('ours') } };
+                },
+              },
+            }),
+        });
+        return deps;
+      };
+      const refusedByTheScope = {
+        ok: false,
+        result: 'failed',
+        reason: 'native_workspace_invalid',
+        detail: 'The native workspace is not a directory',
+      };
+      try {
+        // A turn of a row without files is refused, and nothing is written.
+        expect(await nativeTurn(answerOf(GATE_TWO), withRealScope(nativeMeta(), []))).toEqual(
+          refusedByTheScope,
+        );
+        // And so is one of a row with files, before any of them is fetched.
+        const fetched = [];
+        const deps = withRealScope(withFiles(), fetched);
+        expect(await nativeTurn(answerOf(GATE_TWO), deps)).toEqual(refusedByTheScope);
+        expect(deps.runTurn).not.toHaveBeenCalled();
+        // The other workspace is as it was, and nothing was fetched for it.
+        expect(await readdir(theirFiles)).toEqual(['theirs.txt']);
+        expect(fetched).toEqual([]);
+      } finally {
+        await chmod(theirFiles, 0o755).catch(() => {});
+      }
+    });
+
+    // What a turn refuses, it refuses before it fetches anything.
+    it.each([
+      [
+        'a row of another intent',
+        () => withFiles({ intentId: 'i2' }),
+        {},
+        {},
+        'execution_not_found',
+      ],
+      [
+        'a row of another space',
+        () => withFiles({ projectId: 'p2' }),
+        {},
+        {},
+        'execution_not_found',
+      ],
+      [
+        'a platform execution',
+        () => withFiles({ engine: 'platform' }),
+        {},
+        {},
+        'native_execution_required',
+      ],
+      [
+        'a run that is no longer the one on the row',
+        () => withFiles({ orchestratorRunId: 'run-8' }),
+        { orchestratorRunId: 'run-7' },
+        {},
+        'retired',
+      ],
+      [
+        'a payload that names no turn that can run',
+        () => withFiles(),
+        { turn: { kind: 'finish' } },
+        {},
+        'native_turn_invalid',
+      ],
+      [
+        'a workspace that prepare has not checked out',
+        () => withFiles({ nativeWorkspace: undefined }),
+        {},
+        {},
+        'native_workspace_not_prepared',
+      ],
+      [
+        'a workspace without the install of its methodology',
+        () => withFiles({ nativeInstall: undefined }),
+        {},
+        {},
+        'native_workspace_not_prepared',
+      ],
+      [
+        'a row without a repository',
+        () => withFiles({ repos: [] }),
+        {},
+        {},
+        'native_repository_required',
+      ],
+      [
+        'a primary repository that is none of its own',
+        () => withFiles({ primaryRepo: 'acme/other' }),
+        {},
+        {},
+        'native_repository_required',
+      ],
+      [
+        'a runtime without the workspace storage',
+        () => withFiles(),
+        {},
+        { storageAvailable: async () => false },
+        'native_storage_unavailable',
+      ],
+    ])('are not fetched for %s', async (_name, meta, payload, over, reason) => {
+      const deps = depsFor(meta(), over);
+      await refused({ ...answerOf(GATE_TWO), ...payload }, deps, { reason });
+      expect(deps.materializeAttachments).not.toHaveBeenCalled();
+      expect(deps.enterScope).not.toHaveBeenCalled();
+    });
   });
 
   it('refuses a workspace that prepare has not finished', async () => {

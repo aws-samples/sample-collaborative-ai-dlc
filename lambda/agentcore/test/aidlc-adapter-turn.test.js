@@ -20,6 +20,14 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { turnAidlc } from '../aidlc-adapter.js';
 import { listWorkspaceDirectory, readWorkspaceFile } from '../native-workspace.js';
+import {
+  ANSWER_FILES,
+  ANSWER_FILES_READ,
+  INTENT_FILES,
+  INTENT_FILES_READ,
+  OFFICE_FILES,
+  REPLY_FILES,
+} from './helpers/native-file-wording.js';
 
 const records = fileURLToPath(new URL('./fixtures/aidlc-records', import.meta.url));
 const PROJECT = 'acme/app';
@@ -349,6 +357,282 @@ describe('what the CLI is given for a turn of AI-DLC', () => {
     await expect(turnAidlc(turn({ kind: 'resume' }), host)).rejects.toMatchObject({
       failedByAdapter: true,
     });
+  });
+});
+
+// The files of the intent are in the workspace (native-references.js), and a
+// turn is given where each is and what it came with: `intent` for an
+// attachment of the intent, `reply` for a file of the answer the turn is
+// given, `answer` for a file of an answer before it.
+describe('what a run of AI-DLC is told of the files of the intent', () => {
+  const reference = (name, filename, source) => ({
+    path: `.aidlc/references/${name}`,
+    filename,
+    mimeType: 'text/markdown',
+    ...(source ? { source } : {}),
+  });
+  const contract = reference('a1-contract.md', 'contract.md', 'intent');
+  const sketch = reference('a2-sketch.png', 'sketch.png', 'intent');
+  const schema = reference('b1-schema.md', 'schema.md', 'answer');
+  // The name of a file is the member's: it is given as it is.
+  const loadTest = reference('b2-load_test__final__v2.csv', 'load test (final) v2.csv', 'reply');
+  const notes = reference('b3-notes.md', 'notes.md', 'reply');
+  const lineOf = ({ path: file }) => `- ../../${file}`;
+  const namedLineOf = (file) => `${lineOf(file)} (${file.filename})`;
+  const attachmentsBlock = (...files) => [
+    '',
+    INTENT_FILES,
+    ...files.map(lineOf),
+    INTENT_FILES_READ,
+  ];
+  const answersBlock = (...files) => [
+    '',
+    ANSWER_FILES,
+    ...files.map(namedLineOf),
+    ANSWER_FILES_READ,
+  ];
+  const below = (reply, ...files) => [reply, '', REPLY_FILES, ...files.map(namedLineOf)].join('\n');
+
+  // The system prompt of a turn without any file: how a run reports its end.
+  let steering;
+  beforeEach(async () => {
+    const host = hostWith();
+    await turnAidlc(turn(), host);
+    [{ instructions: steering }] = host.runs;
+  });
+  const runsOf = async (over, answers) => {
+    const host = hostWith(answers);
+    await turnAidlc(turn(over), host);
+    return host.runs;
+  };
+  const told = (...blocks) => [steering, ...blocks.flat()].join('\n');
+
+  it('says how a run reports its end and nothing else for an intent without any file', () => {
+    expect(steering).toEqual(STEERED);
+    for (const sentence of [INTENT_FILES, ANSWER_FILES, REPLY_FILES, '.aidlc/references']) {
+      expect(steering).not.toContain(sentence);
+    }
+  });
+
+  it('tells of the attachments of the intent as it did before files came with answers', async () => {
+    const [{ instructions, input }] = await runsOf({ references: [contract, sketch] });
+    // The paths alone, without a name, and no word of an answer.
+    expect(instructions).toBe(told(attachmentsBlock(contract, sketch)));
+    expect(input).toBe(
+      '/aidlc Add a health endpoint\n\nAdd GET /health to the HTTP service, with a test.',
+    );
+  });
+
+  it('takes a file that does not say what it came with for an attachment of the intent', async () => {
+    const unsourced = [contract, sketch].map(({ source: _, ...file }) => file);
+    const [{ instructions }] = await runsOf({ references: unsourced });
+    expect(instructions).toBe(told(attachmentsBlock(contract, sketch)));
+    // Also below an answer: it is no file of the reply.
+    await withRecords('gate');
+    const [{ input }] = await runsOf({ kind: 'answer', reply: 'Approve', references: unsourced });
+    expect(input).toBe('Approve');
+  });
+
+  it('tells of the files of answers below the attachments, each with the name the member gave it', async () => {
+    const [{ instructions }] = await runsOf({ references: [contract, schema, loadTest] });
+    expect(instructions).toBe(told(attachmentsBlock(contract), answersBlock(schema, loadTest)));
+    // A name with spaces and brackets stands as the member wrote it.
+    expect(instructions).toContain(
+      '- ../../.aidlc/references/b2-load_test__final__v2.csv (load test (final) v2.csv)',
+    );
+  });
+
+  it('tells of the files of answers alone for an intent without an attachment', async () => {
+    const [{ instructions }] = await runsOf({ references: [schema, notes] });
+    expect(instructions).toBe(told(answersBlock(schema, notes)));
+    expect(instructions).not.toContain(INTENT_FILES);
+  });
+
+  it('keeps the attachments and the files of answers apart, whatever order they come in', async () => {
+    const [{ instructions }] = await runsOf({ references: [schema, contract, notes, sketch] });
+    expect(instructions).toBe(
+      told(attachmentsBlock(contract, sketch), answersBlock(schema, notes)),
+    );
+  });
+
+  it('names a file that has no name by its path alone', async () => {
+    const { filename: _, ...nameless } = notes;
+    await withRecords('gate');
+    const [{ instructions, input }] = await runsOf({
+      kind: 'answer',
+      reply: 'Approve',
+      references: [nameless],
+    });
+    expect(instructions).toBe(
+      told(['', ANSWER_FILES, '- ../../.aidlc/references/b3-notes.md', ANSWER_FILES_READ]),
+    );
+    expect(input).toBe(
+      ['Approve', '', REPLY_FILES, '- ../../.aidlc/references/b3-notes.md'].join('\n'),
+    );
+  });
+
+  it('gives an answer with the files that came with it below the words of the member', async () => {
+    await withRecords('gate');
+    const runs = await runsOf({
+      kind: 'answer',
+      reply: '1\n\nand keep it small',
+      references: [contract, schema, loadTest, notes],
+    });
+    expect(runs).toEqual([
+      {
+        directory: PROJECT,
+        // The files of this answer, and none of the intent or of an answer before.
+        input: below('1\n\nand keep it small', loadTest, notes),
+        instructions: told(attachmentsBlock(contract), answersBlock(schema, loadTest, notes)),
+        schema: REPORTED,
+        conversation: 'continue',
+        environment: {},
+      },
+    ]);
+    expect(runs[0].input).toBe(
+      [
+        '1',
+        '',
+        'and keep it small',
+        '',
+        REPLY_FILES,
+        '- ../../.aidlc/references/b2-load_test__final__v2.csv (load test (final) v2.csv)',
+        '- ../../.aidlc/references/b3-notes.md (notes.md)',
+      ].join('\n'),
+    );
+  });
+
+  // AI-DLC hands a PDF or a Word file to its own document tools, which take
+  // files of the project only; the files of an intent lie beside it. A run is
+  // told so, and how to read such a file, where one is listed, and only there.
+  describe('with a PDF, a Word or an Excel file among them', () => {
+    const spec = reference('a3-spec.pdf', 'spec.pdf', 'intent');
+    const budget = reference('b4-budget.XLSX', 'Budget 2026.XLSX', 'answer');
+    const review = reference('b5-review.docx', 'review.docx', 'reply');
+
+    it('says once in the system prompt how they are read, below every list', async () => {
+      await withRecords('gate');
+      const [{ instructions }] = await runsOf({
+        kind: 'continue',
+        references: [contract, spec, schema, budget],
+      });
+      expect(instructions).toBe(
+        told(attachmentsBlock(contract, spec), answersBlock(schema, budget), [OFFICE_FILES]),
+      );
+    });
+
+    it.each([
+      ['an attachment of the intent', [spec]],
+      ['the file of an answer', [budget]],
+    ])('says it in the system prompt for %s alone', async (_name, references) => {
+      await withRecords('gate');
+      const [{ instructions }] = await runsOf({ kind: 'continue', references });
+      expect(instructions.endsWith(`\n${OFFICE_FILES}`)).toBe(true);
+      expect(instructions.split(OFFICE_FILES)).toHaveLength(2);
+    });
+
+    it('says it below the files of an answer that holds one, and in its system prompt', async () => {
+      await withRecords('gate');
+      const [{ input, instructions }] = await runsOf({
+        kind: 'answer',
+        reply: 'Approve',
+        references: [contract, notes, review],
+      });
+      expect(input).toBe([below('Approve', notes, review), OFFICE_FILES].join('\n'));
+      expect(instructions).toBe(
+        told(attachmentsBlock(contract), answersBlock(notes, review), [OFFICE_FILES]),
+      );
+    });
+
+    it('does not say it below an answer whose own files are text, whatever the intent holds', async () => {
+      await withRecords('gate');
+      const [{ input, instructions }] = await runsOf({
+        kind: 'answer',
+        reply: 'Approve',
+        references: [spec, notes],
+      });
+      expect(input).toBe(below('Approve', notes));
+      expect(instructions).toBe(told(attachmentsBlock(spec), answersBlock(notes), [OFFICE_FILES]));
+    });
+
+    it('takes a file without a name by its path', async () => {
+      await withRecords('gate');
+      const [{ instructions }] = await runsOf({
+        kind: 'continue',
+        references: [{ path: '.aidlc/references/a4-plan.pdf' }],
+      });
+      expect(instructions.endsWith(`\n${OFFICE_FILES}`)).toBe(true);
+    });
+
+    it('says nothing of the kind for text, pictures and a name that only holds such an ending', async () => {
+      await withRecords('gate');
+      const [{ input, instructions }] = await runsOf({
+        kind: 'answer',
+        reply: 'Approve',
+        references: [
+          contract,
+          sketch,
+          schema,
+          loadTest,
+          reference('b6-pdf-notes.md', 'notes on the .pdf export.md', 'reply'),
+        ],
+      });
+      expect(instructions).not.toContain('markitdown');
+      expect(input).not.toContain('markitdown');
+    });
+  });
+
+  it('gives an answer that brought no file as the words of the member alone', async () => {
+    await withRecords('gate');
+    const [{ input, instructions }] = await runsOf({
+      kind: 'answer',
+      reply: 'Approve',
+      references: [contract, schema],
+    });
+    expect(input).toBe('Approve');
+    // The file of the answer before it is still said to be there.
+    expect(instructions).toBe(told(attachmentsBlock(contract), answersBlock(schema)));
+  });
+
+  it('gives the answer with its files again after the conversation that asked was lost', async () => {
+    await withRecords('gate');
+    const runs = await runsOf(
+      { kind: 'answer', reply: 'Approve', references: [schema, loadTest] },
+      [{ lost: true }, { message: 'the gate again' }, { message: 'approved' }],
+    );
+    expect(
+      runs.map(({ input, conversation, environment }) => [input, conversation, environment]),
+    ).toEqual([
+      [below('Approve', loadTest), 'continue', {}],
+      // What shows the question again is no answer, and brings no file.
+      ['/aidlc', 'new', UNATTENDED],
+      [below('Approve', loadTest), 'continue', {}],
+    ]);
+    for (const run of runs) expect(run.instructions).toBe(told(answersBlock(schema, loadTest)));
+  });
+
+  // Only an answer is the word of a member, and only its input says which
+  // files came with it. The other turns are told where the files are, in the
+  // system prompt, as every run is.
+  it.each([
+    [
+      'a first turn',
+      { kind: 'start' },
+      null,
+      '/aidlc Add a health endpoint\n\nAdd GET /health to the HTTP service, with a test.',
+    ],
+    ['a first turn that carries a workflow on', { kind: 'start' }, 'gate', '/aidlc'],
+    ['a continuation', { kind: 'continue' }, 'in-progress', '/aidlc'],
+    ['a resume', { kind: 'resume' }, 'in-progress', '/aidlc'],
+  ])('gives %s no line of a file in its input', async (_name, over, recorded, input) => {
+    if (recorded) await withRecords(recorded);
+    // Also not for a file that is said to be one of a reply.
+    const runs = await runsOf({ ...over, references: [contract, schema, loadTest] });
+    expect(runs).toHaveLength(1);
+    expect(runs[0].input).toBe(input);
+    expect(runs[0].instructions).toBe(
+      told(attachmentsBlock(contract), answersBlock(schema, loadTest)),
+    );
   });
 });
 
@@ -2196,6 +2480,32 @@ describe('the question of AI-DLC how its questions are to be answered', () => {
     // It is told what every run of the turn is told.
     expect(host.runs[1].instructions).toBe(host.runs[0].instructions);
     expect(host.runs[1].instructions).toContain('- ../../.aidlc/references/a1-contract.md');
+  });
+
+  it('gives its own reply without the files that came with the answer of the member', async () => {
+    await withRecords('question');
+    const host = hostThatTakesTheReply([asksTheMode, asksTheStage]);
+    const references = [
+      {
+        path: '.aidlc/references/b1-schema.md',
+        filename: 'schema.md',
+        mimeType: 'text/markdown',
+        source: 'reply',
+      },
+    ];
+    await turnAidlc(turn({ kind: 'answer', reply: 'poc', references }), host);
+    expect(given(host)).toEqual([
+      [
+        ['poc', '', REPLY_FILES, '- ../../.aidlc/references/b1-schema.md (schema.md)'].join('\n'),
+        'continue',
+        {},
+      ],
+      // The files came with what the member said, and not with this.
+      ['Guide me', 'continue', {}],
+    ]);
+    // Both runs are told where the file is.
+    expect(host.runs[0].instructions).toContain(ANSWER_FILES);
+    expect(host.runs[1].instructions).toBe(host.runs[0].instructions);
   });
 
   it.each([

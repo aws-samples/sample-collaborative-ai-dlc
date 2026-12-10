@@ -324,6 +324,7 @@ describe('nativePrepare', () => {
         reused: false,
 
         methodology: METHODOLOGY,
+        gateAttachments: true,
       });
       expect(seen).toEqual([{ root, workspace }]);
       expect(currentWorkspaceScope()).toBeNull();
@@ -684,6 +685,7 @@ describe('nativePrepare', () => {
         reused: true,
 
         methodology: METHODOLOGY,
+        gateAttachments: true,
       });
       expect(deps.checkoutRepos).not.toHaveBeenCalled();
       expect(deps.git).not.toHaveBeenCalled();
@@ -763,6 +765,178 @@ describe('nativePrepare', () => {
       await symlink(tmpdir(), path.join(workspace, '.aidlc'));
       expect((await nativePrepare(ids, prepared)).ok).toBe(true);
       expect(prepared.materializeAttachments).not.toHaveBeenCalled();
+    });
+
+    // The files of an answer (native-references.js). A member attaches them
+    // while the intent runs, so a first run has none. A run on a recorded
+    // workspace is a resume, in a session that may be a new one.
+    describe('with the files of answers on the row', () => {
+      const answered = [
+        {
+          attachmentId: 'b1',
+          filename: 'schema.md',
+          s3Key: 'k2',
+          s3VersionId: 'v2',
+          humanTaskId: 'gate-1',
+          questionIndex: 0,
+        },
+        {
+          attachmentId: 'b2',
+          filename: 'sketch.png',
+          s3Key: 'k3',
+          s3VersionId: 'v3',
+          humanTaskId: 'gate-2',
+          questionIndex: null,
+        },
+      ];
+      // Uploaded for a question that is still open, and not sent.
+      const notSent = {
+        pendingGateAttachments: [
+          {
+            attachmentId: 'c1',
+            filename: 'draft.md',
+            s3Key: 'k4',
+            s3VersionId: 'v4',
+            humanTaskId: 'gate-3',
+            questionIndex: 0,
+          },
+        ],
+        pendingAttachmentUploads: [
+          { attachmentId: 'd1', filename: 'upload.md', s3Key: 'staging/d1', humanTaskId: 'gate-3' },
+        ],
+      };
+      const recordedWith = async (over) => {
+        const repos = ['acme/api', 'acme/web'];
+        for (const repo of repos) {
+          await mkdir(path.join(workspace, repo, '.git'), { recursive: true });
+        }
+        return nativeMeta({
+          nativeWorkspace: {
+            repos: [
+              { repo: 'acme/api', startCommit: COMMIT_A },
+              { repo: 'acme/web', startCommit: COMMIT_B },
+            ],
+            preparedAt: '2026-12-01T10:00:00.000Z',
+          },
+          ...over,
+        });
+      };
+      const resumed = async (over, depsOver = {}) =>
+        depsFor(await recordedWith(over), {
+          enterScope: (_ids, operation) => operation(),
+          ...depsOver,
+        });
+
+      it('places them again on a resume, after the attachments of the intent, and none that was not sent', async () => {
+        const prepared = await resumed({ attachments, answerAttachments: answered, ...notSent });
+        expect(await nativePrepare(ids, prepared)).toMatchObject({ ok: true, reused: true });
+        expect(prepared.checkoutRepos).not.toHaveBeenCalled();
+        expect(prepared.materializeAttachments).toHaveBeenCalledExactlyOnceWith({
+          workspaceDir: workspace,
+          attachments: [...attachments, ...answered],
+        });
+      });
+
+      it('places them for an intent that has no attachment of its own', async () => {
+        const prepared = await resumed({ attachments: [], answerAttachments: answered });
+        expect(await nativePrepare(ids, prepared)).toMatchObject({ ok: true, reused: true });
+        expect(prepared.materializeAttachments).toHaveBeenCalledExactlyOnceWith({
+          workspaceDir: workspace,
+          attachments: answered,
+        });
+      });
+
+      it('calls nothing for an intent that holds only what was uploaded and not sent', async () => {
+        const prepared = await resumed({ attachments: [], answerAttachments: [], ...notSent });
+        expect(await nativePrepare(ids, prepared)).toMatchObject({ ok: true, reused: true });
+        expect(prepared.materializeAttachments).not.toHaveBeenCalled();
+      });
+
+      it('places them before the methodology is installed', async () => {
+        const order = [];
+        const prepared = await resumed(
+          { attachments: [], answerAttachments: answered },
+          {
+            materializeAttachments: vi.fn(async () => order.push('files')),
+            install: vi.fn(async () => {
+              order.push('install');
+              return { install: INSTALLED, reused: true };
+            }),
+          },
+        );
+        expect(await nativePrepare(ids, prepared)).toMatchObject({ ok: true });
+        expect(order).toEqual(['files', 'install']);
+      });
+
+      it('refuses a link in their place, fetches nothing and installs nothing', async () => {
+        const other = path.join(root, 'spaces', 'p2', 'intents', 'i9', '.aidlc');
+        await mkdir(path.join(other, 'references'), { recursive: true });
+        await writeFile(path.join(other, 'references', 'theirs.txt'), 'theirs');
+        const prepared = await resumed({ attachments: [], answerAttachments: answered });
+        await symlink(other, path.join(workspace, '.aidlc'));
+        expect(await nativePrepare(ids, prepared)).toEqual({
+          ok: false,
+          reason: 'native_workspace_invalid',
+          detail: 'The place of the attachments is not a directory',
+        });
+        expect(prepared.materializeAttachments).not.toHaveBeenCalled();
+        expect(prepared.install).not.toHaveBeenCalled();
+        expect(await readdir(path.join(other, 'references'))).toEqual(['theirs.txt']);
+      });
+
+      it('fails the run with a named reason when they cannot be fetched, and installs nothing', async () => {
+        const prepared = await resumed(
+          { attachments: [], answerAttachments: answered },
+          {
+            materializeAttachments: vi.fn(async () => {
+              throw new Error('The specified version does not exist.');
+            }),
+          },
+        );
+        expect(await nativePrepare(ids, prepared)).toEqual({
+          ok: false,
+          reason: 'attachment_materialization_failed',
+          detail: 'The specified version does not exist.',
+        });
+        expect(prepared.install).not.toHaveBeenCalled();
+      });
+    });
+
+    // The loop offers files to a member only for a run whose runtime says
+    // that it puts them into the workspace before the turn of their answer.
+    it.each([
+      ['a first run', () => nativeMeta(), false],
+      ['a first run of an intent with attachments', () => nativeMeta({ attachments }), false],
+      [
+        'a run on a recorded workspace',
+        () =>
+          nativeMeta({
+            nativeWorkspace: {
+              repos: [
+                { repo: 'acme/api', startCommit: COMMIT_A },
+                { repo: 'acme/web', startCommit: COMMIT_B },
+              ],
+            },
+          }),
+        true,
+      ],
+    ])('says that this runtime takes files with an answer: %s', async (_name, meta, reused) => {
+      for (const repo of reused ? ['acme/api', 'acme/web'] : []) {
+        await mkdir(path.join(workspace, repo, '.git'), { recursive: true });
+      }
+      const prepared = depsFor(meta(), { enterScope: (_ids, operation) => operation() });
+      const result = await nativePrepare(ids, prepared);
+      expect(result).toMatchObject({ ok: true, reused });
+      expect(result.gateAttachments).toBe(true);
+    });
+
+    it('does not say so for a run that failed', async () => {
+      const prepared = deps({
+        materializeAttachments: vi.fn(async () => {
+          throw new Error('The specified version does not exist.');
+        }),
+      });
+      expect(await nativePrepare(ids, prepared)).not.toHaveProperty('gateAttachments');
     });
 
     // The runtime sees the whole storage. A link that a turn left must not
@@ -1141,6 +1315,7 @@ describe.skipIf(!existsSync(gitHttpBackend))('nativePrepare with real Git', () =
       reused: false,
 
       methodology: METHODOLOGY,
+      gateAttachments: true,
     });
     expect(meta.nativeWorkspace.repos).toEqual(outcome.repos);
     expect((await readdir(workspace)).toSorted()).toEqual(['.aidlc', 'acme']);
@@ -1209,6 +1384,7 @@ describe.skipIf(!existsSync(gitHttpBackend))('nativePrepare with real Git', () =
       reused: true,
 
       methodology: METHODOLOGY,
+      gateAttachments: true,
     });
     expect(second.deps.checkoutRepos).not.toHaveBeenCalled();
     expect(remote.calls).toEqual([]);
