@@ -455,7 +455,7 @@ resource "aws_dynamodb_table_item" "stage_role_enforcement" {
   item = jsonencode({
     pk      = { S = "SETTINGS#STAGE_ROLES" }
     sk      = { S = "CURRENT" }
-    enabled = { BOOL = !contains(data.aws_dynamodb_tables.before_deployment.names, local.sessions_table_name) }
+    enabled = { BOOL = !contains(coalesce(data.aws_dynamodb_tables.before_deployment.names, []), local.sessions_table_name) }
   })
 
   # After initialization the platform admin owns the value.
