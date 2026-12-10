@@ -3,8 +3,10 @@
 // and every turn put them there, and what a turn is told of them. The fetch is
 // the real one (attachments.js) with a stand-in for the bucket; the workspace
 // is a temporary directory.
+import { execFileSync } from 'node:child_process';
 import {
   chmod,
+  lstat,
   mkdir,
   mkdtemp,
   readdir,
@@ -303,6 +305,93 @@ describe('placeNativeReferences', () => {
     },
   );
 
+  // A process of the intent runs as the user of the runtime, so the read-only
+  // directory does not hold it. What it leaves there must neither keep the
+  // runtime reading, nor stand in the way of the files, nor stand for one.
+  describe('with what a process of the intent left among the files', () => {
+    const meta = { attachments: [contract], answerAttachments: [schema] };
+    const settled = async (bucket) => {
+      expect(await place(structuredClone(meta), bucket)).toBeNull();
+      expect(await placed()).toEqual(['a1-contract.md', 'b1-schema.md', 'manifest.json']);
+      expect(await readFile(path.join(references, 'a1-contract.md'))).toEqual(BYTES.a1);
+      expect(await readFile(path.join(references, 'b1-schema.md'))).toEqual(BYTES.b1);
+      expect((await lstat(path.join(references, 'a1-contract.md'))).isFile()).toBe(true);
+      expect((await lstat(path.join(references, 'manifest.json'))).isFile()).toBe(true);
+      expect((await manifest()).attachments.map(({ id }) => id)).toEqual(['a1', 'b1']);
+      expect(await modeOf(references)).toBe(0o555);
+    };
+    const opened = async () => {
+      const bucket = bucketOf();
+      await place(structuredClone(meta), bucket);
+      await chmod(references, 0o755);
+      return bucket;
+    };
+
+    it('does not wait at a pipe in the place of the manifest, and builds the files anew', async () => {
+      const bucket = await opened();
+      await rm(path.join(references, 'manifest.json'));
+      execFileSync('mkfifo', [path.join(references, 'manifest.json')]);
+      await chmod(references, 0o555);
+      const asked = bucket.asked.length;
+      await settled(bucket);
+      expect(bucket.keys().slice(asked)).toEqual([contract.s3Key, schema.s3Key]);
+    });
+
+    it('replaces a link in the place of a file with the file, and leaves what the link led to', async () => {
+      const bucket = await opened();
+      const theirs = path.join(root, 'theirs.md');
+      await writeFile(theirs, 'theirs');
+      // Read-only, as a placed file is: it would pass for one.
+      await chmod(theirs, 0o444);
+      await rm(path.join(references, 'a1-contract.md'));
+      await symlink(theirs, path.join(references, 'a1-contract.md'));
+      await chmod(references, 0o555);
+      await settled(bucket);
+      expect(await readFile(theirs, 'utf8')).toBe('theirs');
+    });
+
+    it('removes a directory that was put among them without the right to write', async () => {
+      const bucket = await opened();
+      const kept = path.join(references, 'kept');
+      await mkdir(path.join(kept, 'deeper'), { recursive: true });
+      await writeFile(path.join(kept, 'deeper', 'notes.txt'), 'notes');
+      await chmod(path.join(kept, 'deeper'), 0o555);
+      await chmod(kept, 0o555);
+      await chmod(references, 0o555);
+      await settled(bucket);
+    });
+
+    it('builds the files anew over a manifest that is larger than any the runtime writes', async () => {
+      const bucket = await opened();
+      await chmod(path.join(references, 'manifest.json'), 0o644);
+      await writeFile(path.join(references, 'manifest.json'), Buffer.alloc(1024 * 1024 + 1, 0x20));
+      await chmod(path.join(references, 'manifest.json'), 0o444);
+      await chmod(references, 0o555);
+      const asked = bucket.asked.length;
+      await settled(bucket);
+      expect(bucket.asked.length).toBeGreaterThan(asked);
+    });
+
+    it('removes what a fetch left behind that ended with its session', async () => {
+      const bucket = await opened();
+      await chmod(references, 0o555);
+      const left = path.join(workspace, '.aidlc', 'references.tmp-0f8fad5b');
+      await mkdir(left);
+      await writeFile(path.join(left, 'a1-contract.md'), 'half');
+      await chmod(left, 0o555);
+      // Beside it, what is not the runtime's stays: the conversation store.
+      await mkdir(path.join(workspace, '.aidlc', 'claude'));
+      const asked = bucket.asked.length;
+      await settled(bucket);
+      // The files were whole: nothing was fetched for it.
+      expect(bucket.asked).toHaveLength(asked);
+      expect((await readdir(path.join(workspace, '.aidlc'))).toSorted()).toEqual([
+        'claude',
+        'references',
+      ]);
+    });
+  });
+
   // The runtime sees the whole storage. A link that a turn left in its
   // workspace must not lead these writes into another workspace.
   describe('with something else than a directory in the place of the files', () => {
@@ -476,12 +565,16 @@ describe('nativeReferences', () => {
       filename: 'schema.md',
       mimeType: 'text/markdown',
       source: first,
+      // The question of its gate that it came for, counted from zero.
+      question: 1,
     },
     {
       path: '.aidlc/references/b2-load_test__final_.png',
       filename: 'load test (final).png',
       mimeType: 'image/png',
       source: second,
+      // It came for the answer as a whole.
+      question: null,
     },
   ];
 
@@ -544,15 +637,30 @@ describe('nativeReferences', () => {
         filename: 'schema.md',
         mimeType: 'text/markdown',
         source: 'answer',
+        question: 1,
       },
       {
         path: '.aidlc/references/b9-schema.md',
         filename: 'schema.md',
         mimeType: 'text/markdown',
         source: 'reply',
+        question: 0,
       },
     ]);
     expect(new Set(both.map((file) => file.path)).size).toBe(2);
+  });
+
+  it('says for a file of an answer that names no question that it came for the whole answer', () => {
+    const { questionIndex: _, ...unsaid } = sketch;
+    expect(nativeReferences({ answerAttachments: [unsaid] })).toStrictEqual([
+      {
+        path: '.aidlc/references/b2-load_test__final_.png',
+        filename: 'load test (final).png',
+        mimeType: 'image/png',
+        source: 'answer',
+        question: null,
+      },
+    ]);
   });
 
   it('names no file for a row that has none, and none that was uploaded and not sent', () => {
