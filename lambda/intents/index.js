@@ -3505,6 +3505,20 @@ const handleGateDraft = async ({
   return response(200, mapHumanTask(saved));
 };
 
+// The files an answer names: committed uploads of its gate, for an execution
+// whose runtime takes them. `{ refusal }` for an answer that names any other.
+const answerFiles = ({ meta, humanTaskId, attachmentIds, response }) => {
+  let files;
+  try {
+    files = resolveGateAttachments(meta, humanTaskId, attachmentIds);
+  } catch (error) {
+    return { refusal: response(error.statusCode, { error: error.message }) };
+  }
+  return files.length && !supportsGateAttachments(meta)
+    ? { refusal: response(409, GATE_ATTACHMENTS_UNSUPPORTED) }
+    : { files };
+};
+
 // The gate of a native intent holds the questions a turn of the coding CLI
 // ended with, and its answer starts the next turn (shared/native-gate.js).
 // What the answer route refuses for it, once it has checked who answers and
@@ -3512,12 +3526,15 @@ const handleGateDraft = async ({
 // so none is taken while native execution is off. A note to the agent beside
 // an answer is a course correction for a stage, which a native intent does not
 // have. The answer has to be one a turn can be given, and the gate keeps what
-// was read of it and nothing else. `{ refusal }`, or `{ answer }` with the
-// answer to record: for every gate of a platform intent the one that was sent.
+// was read of it and nothing else. A file can be the answer to a question, so
+// the answer is read with the files it names. `{ refusal }`, or `{ answer }`
+// with the answer to record: for every gate of a platform intent the one that
+// was sent.
 const nativeGateAnswer = async ({
   meta,
   gate,
   answer,
+  attachmentIds,
   answerStatus,
   steeringMessage,
   response,
@@ -3540,10 +3557,12 @@ const nativeGateAnswer = async ({
       }),
     };
   }
-  const issue = nativeGateAnswerIssue(gate, answer);
+  const named = answerFiles({ meta, humanTaskId: gate.humanTaskId, attachmentIds, response });
+  if (named.refusal) return named;
+  const issue = nativeGateAnswerIssue(gate, answer, named.files);
   return issue
     ? { refusal: response(400, issue) }
-    : { answer: storedNativeGateAnswer(gate, answer) };
+    : { answer: storedNativeGateAnswer(gate, answer, named.files) };
 };
 
 // POST /projects/{projectId}/intents/{intentId}/gates/{humanTaskId}/answer
@@ -3695,6 +3714,7 @@ const handleGateAnswer = async ({
     meta,
     gate,
     answer: data.answer,
+    attachmentIds: data.attachmentIds,
     answerStatus,
     steeringMessage,
     response,
@@ -3719,15 +3739,9 @@ const handleGateAnswer = async ({
   // than one pending gate; answer the one addressed by the URL, never blindly
   // META.pendingHumanTaskId.
   const responder = getResponder(event);
-  let files;
-  try {
-    files = resolveGateAttachments(meta, humanTaskId, data.attachmentIds);
-  } catch (error) {
-    return response(error.statusCode, { error: error.message });
-  }
-  if (files.length && !supportsGateAttachments(meta)) {
-    return response(409, GATE_ATTACHMENTS_UNSUPPORTED);
-  }
+  const named = answerFiles({ meta, humanTaskId, attachmentIds: data.attachmentIds, response });
+  if (named.refusal) return named.refusal;
+  let { files } = named;
   let ifStageAttempt;
   if (files.length && gate.stageInstanceId) {
     const stage = await store.getStage(intentId, gate.stageInstanceId, { consistentRead: true });
