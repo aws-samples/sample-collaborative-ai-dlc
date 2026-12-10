@@ -367,10 +367,13 @@ difference:
   sensors against an output path and splits their scripts across sibling
   modules. The runner spawns each script on the flag its input schema declares
   and writes the script's pinned import closure beside it before spawning, so
-  the traceability, type-check, claim-sources and linter sensors analyse their
-  input instead of failing at import. A closure or import the release store
-  cannot read is a release-integrity failure: no script is launched and the
-  stage is held.
+  the type-check and linter sensors analyse the code instead of failing at
+  import. A closure or import the release store cannot read is a
+  release-integrity failure: no script is launched and the stage is held.
+  The claim-sources and traceability sensors match `aidlc-docs`, `intents` and
+  `traceability.json` files in the workspace, while the platform keeps stage
+  records in the knowledge graph. They analyse only such files a repository
+  already holds, and otherwise report not applicable at the gate.
 - **Code-sensor budgets.** 2.11 authors 1,200 seconds for the code sensors. The
   runner honours an authored budget up to its 600-second ceiling and within the
   stage deadline, and records which of the two bounded the run, so a sensor cut
@@ -418,6 +421,13 @@ Two sensor behaviours change upstream in 2.11.3 and are not reproduced:
   can dispatch over a set of paths. The platform runs a stage's declared
   sensors through its own runner, one matching file at a time, and maps their
   exit codes itself, so these dispatcher outcomes do not apply.
+
+One sensor behaviour that changed upstream in 2.11.2 is reproduced: the
+required-sections sensor no longer requires two `##` headings in a document
+that has no template. The runner reads this from the release's own sensor,
+whose output schema declares `message` from 2.11.2 on, so an intent pinned to
+2.11.3 or later requires no heading count, and one pinned to 2.11.1 or earlier
+keeps the two-heading floor it had.
 
 The 2.11.3 release is structurally valid and can be promoted after these
 limitations are reviewed. A workflow that requires any of the refused
@@ -703,6 +713,15 @@ is recorded with a receipt and timeline event.
 separate pass after reviewer repairs, against declared deliverables and their
 final bytes. Blocking findings hold the gate when one exists; otherwise the
 stage fails with a rewind-eligible reason.
+
+The upstream-coverage sensor checks only the inputs some stage actually wrote,
+as every release does: an input whose producer was skipped, in the plan or at
+runtime, is not demanded. When the release's sensor takes the stage
+deliverables (2.6.18 and later), the stage's deliverables are judged together,
+so a citation in any of them counts, and the questions and timestamp markers
+are left out. Without a release, and on 2.3.3, each produced artifact is judged
+alone. The platform does not yet reproduce the 2.11.1 rule that skips an
+optional input the stage does not mark as cited.
 
 ### Scope policy
 
