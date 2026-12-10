@@ -104,8 +104,14 @@ jobs:
       - name: Test Cognito token lifetimes
         run: terraform test -filter=tests/auth-token-validity.tftest.hcl
 
+      # The WAF module needs an aws.us_east_1 provider from its caller, and
+      # terraform validate cannot pass one to a run that plans the module on
+      # its own (hashicorp/terraform#28490), so its tests live in the module
+      # directory. The init reuses the providers installed from the lock file.
       - name: Test WAF origin verification and request size overrides
-        run: terraform test -filter=tests/waf.tftest.hcl
+        run: |
+          terraform -chdir=modules/security/waf init -backend=false -input=false -plugin-dir="$PWD/.terraform/providers"
+          terraform -chdir=modules/security/waf test
 
       - name: Test Neptune instance class defaults and changes
         run: terraform test -filter=tests/neptune-instance-class.tftest.hcl

@@ -197,7 +197,19 @@ A bare `terraform destroy` remains blocked by those protections.
 
 ## WAF origin verification
 
-Run the credential-free Terraform configuration tests with `terraform -chdir=terraform test -filter=tests/waf.tftest.hcl`. They check the API path scope, blocking rule, managed-rule preservation, disabled sampling, WAF-disabled configuration, and the building-block exemption (the counted body-content rules, the labelling and blocking rules, and which methods and paths the exemption matches). These tests inspect planned configuration; they do not execute the AWS WAF engine.
+Run the credential-free Terraform configuration tests from the module directory, after the root init, the same way CI does:
+
+```sh
+terraform -chdir=terraform init -backend=false -lockfile=readonly
+terraform -chdir=terraform/modules/security/waf init -backend=false -plugin-dir="$PWD/terraform/.terraform/providers"
+terraform -chdir=terraform/modules/security/waf test
+```
+
+The `-plugin-dir` path must be absolute. It reuses the providers the root init installed from `terraform/.terraform.lock.hcl`, so the module tests run against the same provider version and nothing is downloaded. After a change to the root lock file, add `-upgrade` to the module init.
+
+The tests live in `terraform/modules/security/waf/tests/` because the module needs an `aws.us_east_1` provider from its caller, and `terraform validate` cannot pass one to a test run that plans the module on its own ([hashicorp/terraform#28490](https://github.com/hashicorp/terraform/issues/28490)). A test for another module that declares `configuration_aliases` goes in that module's `tests/` directory too, with its own step in `.github/workflows/terraform.yml`. For the same reason, `terraform validate` inside the module directory fails; validate from `terraform/`.
+
+The tests check the API path scope, blocking rule, managed-rule preservation, disabled sampling, WAF-disabled configuration, and the building-block exemption (the counted body-content rules, the labelling and blocking rules, and which methods and paths the exemption matches). These tests inspect planned configuration; they do not execute the AWS WAF engine.
 
 For a deployed non-production environment, verify both `enable_waf` settings after Terraform apply and WAF propagation. Use a current Cognito JWT and an authenticated REST route such as `/api/projects`:
 

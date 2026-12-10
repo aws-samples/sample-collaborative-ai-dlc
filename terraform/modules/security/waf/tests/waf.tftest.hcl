@@ -16,9 +16,6 @@ run "preserve_application_request_sizes" {
     aws           = aws
     aws.us_east_1 = aws.us_east_1
   }
-  module {
-    source = "./modules/security/waf"
-  }
 
   assert {
     condition = toset(flatten([
@@ -88,9 +85,6 @@ run "api_origin_verification" {
     aws           = aws
     aws.us_east_1 = aws.us_east_1
   }
-  module {
-    source = "./modules/security/waf"
-  }
 
   assert {
     condition = alltrue([
@@ -155,9 +149,6 @@ run "waf_disabled" {
     aws           = aws
     aws.us_east_1 = aws.us_east_1
   }
-  module {
-    source = "./modules/security/waf"
-  }
   variables {
     enabled = false
   }
@@ -174,9 +165,6 @@ run "block_write_body_content_exemption" {
   providers = {
     aws           = aws
     aws.us_east_1 = aws.us_east_1
-  }
-  module {
-    source = "./modules/security/waf"
   }
 
   assert {

@@ -84,6 +84,52 @@ test('every Terraform test file has a step in the Terraform workflow', () => {
   );
 });
 
+// A module that needs a provider alias from its caller keeps its tests in its
+// own tests/ directory, because terraform validate in terraform/ cannot pass
+// the alias to a run that plans the module on its own (hashicorp/terraform#28490).
+test('every Terraform module test directory has a step in the Terraform workflow', () => {
+  const run = workflow('terraform.yml')
+    .jobs.validate.steps.map((step) => step.run ?? '')
+    .join('\n');
+  const listed = new Set(
+    [...run.matchAll(/^\s*terraform -chdir=(modules\/[\w./-]+) test$/gm)].map((m) => m[1]),
+  );
+  // The module init reuses the providers the root init installed from the
+  // lock file, so the module tests run on the locked provider version.
+  const inits = new Set(
+    [
+      ...run.matchAll(
+        /^\s*terraform -chdir=(modules\/[\w./-]+) init .*-plugin-dir="\$PWD\/\.terraform\/providers"/gm,
+      ),
+    ].map((m) => m[1]),
+  );
+  const files = filesUnder('terraform/modules', /\.tftest\.hcl$/);
+  assert.deepEqual(
+    files.filter((path) => !/^terraform\/modules\/.+\/tests\/[^/]+$/.test(path)),
+    [],
+    'module tests go in the tests/ directory of the module',
+  );
+  const modules = new Set(
+    files.map((path) => posix.dirname(posix.dirname(path)).replace(/^terraform\//, '')),
+  );
+  assert.ok(modules.size > 0);
+  assert.deepEqual(
+    [...modules].filter((dir) => !listed.has(dir)),
+    [],
+    'a module test directory without a step never runs in CI',
+  );
+  assert.deepEqual(
+    [...listed].filter((dir) => !modules.has(dir)),
+    [],
+    'a step points to a module without tests',
+  );
+  assert.deepEqual(
+    [...listed].filter((dir) => !inits.has(dir)),
+    [],
+    'a module test step must init from the root providers',
+  );
+});
+
 // Frontend tests that load backend modules (registry parity checks) run only
 // when the Frontend Build workflow does. Relative imports and require() calls
 // are listed; files read with readFileSync are not.
