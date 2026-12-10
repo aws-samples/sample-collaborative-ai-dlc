@@ -2119,6 +2119,15 @@ aws s3 rb s3://<bucket-name> --force
 
 Make sure the bootstrap script completed successfully and that `terraform/environments/dev.s3.tfbackend` contains the correct bucket name.
 
+**`terraform validate` fails with `Provider configuration not present` for `aws_wafv2_web_acl.cloudfront`**
+
+A plain `terraform validate` also validates the test files in `terraform/tests/`. `tests/waf.tftest.hcl` plans `modules/security/waf` on its own with a mock `aws.us_east_1` provider, and `validate` checks that module without the mock, so it reports the alias as missing. The message mentions state, but no state is involved, and the deployment configuration is not affected. Skip the test files when you validate, and run the tests with `terraform test`, as CI does in `.github/workflows/terraform.yml`:
+
+```sh
+terraform -chdir=terraform validate -no-tests
+terraform -chdir=terraform test -filter=tests/waf.tftest.hcl
+```
+
 **Yjs (ECS) tasks fail to start**
 
 Check CloudWatch Logs for the Yjs collaboration server's ECS service. Common issues: missing IAM permissions, ECR image not found, resource limits exceeded.
