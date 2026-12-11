@@ -1,37 +1,25 @@
 // The durable notification store: create a notification once per source event
-// and recipient, get it by its ID, list the notifications of a recipient, mark
-// one read, and record the outcome of a delivery attempt on a channel. It is a
-// library on the existing `notifications` table; nothing calls it yet, and it
-// writes no log line.
+// and recipient, get it by its ID, list the notifications of a recipient, count
+// the unread ones, mark one read, and record the outcome of a delivery attempt
+// on a channel. It is a library on the notification store table; nothing calls
+// it yet, and it writes no log line.
 //
-// A notification is two items written in one atomic write: the record, in the
-// partition of its recipient, and a lookup entry that holds its identity. The
-// lookup entry is what makes create idempotent: a second create of the same
-// event for the same recipient is refused by it and answered with the stored
-// record.
+// A notification is one item, keyed by its recipient and its ID. The ID is
+// derived from the recipient and the source event, so a second create of the
+// same event for the same recipient meets the stored item and is answered with
+// it. Two local secondary indexes serve the reads that are not by key: every
+// record of a recipient by creation time (the listing) and the unread records
+// only (the unread count).
 //
-// The two updates each write one part of the record under a condition, never a
-// whole record: a read update and a delivery update made at the same time are
-// both kept, and neither can create an item or change an ID, a key or an
-// expiry.
-//
-// Requests per call. Create, get and the updates use key reads and conditional
-// writes only; the listing is the one Query, on the partition of its
-// recipient. Nothing scans, and nothing deletes.
-//   create, new     1 retention read + 1 write
-//   create, replay  1 retention read + 1 write + 2 reads
-//   each taken record place or reported conflict adds 1 write
-//   get             1 retention read + at most 2 reads
-//   list            1 retention read + the queries needed to decide the page
-//   mark read       1 retention read + at most 2 reads + at most 1 write,
-//                   and 1 more read when the write was refused
-//   record delivery 1 retention read + at most 2 reads + at most 1 write
-import {
-  GetCommand,
-  QueryCommand,
-  TransactWriteCommand,
-  UpdateCommand,
-} from '@aws-sdk/lib-dynamodb';
+// Requests per call. Nothing scans, and nothing deletes.
+//   create, new      1 conditional write
+//   create, replay   1 refused write + 1 read
+//   get              1 read
+//   list             1 query; more only while expired records are passed over
+//   count unread     1 query on the unread index
+//   mark read        1 conditional write, and 1 read when it was refused
+//   record delivery  1 conditional write
+import { GetCommand, PutCommand, QueryCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import {
   decodeNotificationCursor,
   encodeNotificationCursor,
@@ -40,419 +28,241 @@ import {
   validatePageSize,
 } from './notification-store-inputs.js';
 import {
-  NOTIFICATION_SLOT_COUNT,
-  NotificationStoreError,
+  NOTIFICATION_CREATED_AT_INDEX,
+  NOTIFICATION_PARTITION_KEY,
+  NOTIFICATION_RETENTION_DEFAULT_DAYS,
+  NOTIFICATION_UNREAD_ATTRIBUTE,
+  NOTIFICATION_UNREAD_INDEX,
   buildNotificationItem,
-  buildNotificationLookupEntry,
-  buildNotificationRecord,
-  computeExpiresAt,
-  deriveNotificationId,
   isExpired,
   isNotificationId,
-  isSupportedLookupEntry,
-  isSupportedRecord,
-  isUsableCreatedAt,
+  isNotificationRetentionDays,
   isUsableRecipientKey,
-  notificationHomeSlot,
-  notificationLookupKey,
-  notificationRecordKey,
-  notificationSortValue,
   notificationStorageFailure,
+  notificationValidationError,
   toNotificationRecord,
   validateCreateRequest,
 } from './notification-store-record.js';
-import {
-  createNotificationRetention,
-  isNotificationRetentionDays,
-  requireNotificationStorage,
-} from './notification-store-retention.js';
 
-// How many atomic writes of one create call may be answered with a reported
-// conflict, or with a lookup entry that was gone again when it was read,
-// before the call gives up with a storage failure. A conflict is reported only
-// while another write on the same item is in progress, and that other write is
-// not the one refused, so one caller always completes and the others then find
-// its lookup entry. There is no wait between attempts. Moving to the next slot
-// is not counted here: it ends after NOTIFICATION_SLOT_COUNT slots.
-export const NOTIFICATION_CREATE_MAX_WRITE_ATTEMPTS = 10;
+// True for a stored record that is not expired, false for an expired one and
+// for a key that holds no item: a comparison with an absent attribute is
+// false. As a write condition it therefore also keeps an update from creating
+// an item.
+const IS_ACTIVE = '#expiresAt > :now';
 
-const WRITTEN = 'written';
-const REPLAY = 'replay';
-const SLOT_TAKEN = 'slotTaken';
-const CONFLICT = 'conflict';
-
-// Each item is written only if its key is free. `userId` is the partition key,
-// so the condition is true exactly when no item has this key.
-const IF_KEY_IS_FREE = {
-  ConditionExpression: 'attribute_not_exists(#userId)',
-  ExpressionAttributeNames: { '#userId': 'userId' },
-};
-const LOOKUP_POSITION = 0;
-const RECORD_POSITION = 1;
-
-// Why an atomic write was refused, from the reason DynamoDB gives per item
-// position. A refusal by the lookup entry comes first: the notification exists,
-// whatever else is reported. `null` means the write failed for another reason.
-const refusalOf = (error) => {
-  if (error?.name === 'TransactionConflictException') return CONFLICT;
-  if (error?.name !== 'TransactionCanceledException') return null;
-  const codes = (error.CancellationReasons ?? []).map((reason) => reason?.Code ?? 'None');
-  if (codes[LOOKUP_POSITION] === 'ConditionalCheckFailed') return REPLAY;
-  if (
-    codes.some((code) => !['None', 'ConditionalCheckFailed', 'TransactionConflict'].includes(code))
-  ) {
-    return null;
-  }
-  if (codes.includes('TransactionConflict')) return CONFLICT;
-  if (codes[RECORD_POSITION] === 'ConditionalCheckFailed') return SLOT_TAKEN;
-  return null;
-};
-
+// `retentionDays` is the period a new record is kept: a number of days, or a
+// function that returns one (it may be asynchronous), so that a platform
+// setting can supply it. The store keeps no setting. It asks for the period
+// when it creates a record and at no other time: a record carries its own
+// expiry from then on, so no read depends on the period.
 export const createNotificationStore = (options = {}) => {
-  const { ddb, table } = requireNotificationStorage(options);
   const {
+    ddb,
+    tableName = process.env.NOTIFICATION_STORE_TABLE,
+    retentionDays = NOTIFICATION_RETENTION_DEFAULT_DAYS,
     clock = () => Date.now(),
-    ids = deriveNotificationId,
-    retention = createNotificationRetention({ ddb, tableName: table }),
   } = options;
+  if (!ddb) throw notificationValidationError('ddb', 'required');
+  if (!tableName) throw notificationValidationError('tableName', 'required');
+  if (typeof retentionDays !== 'function' && !isNotificationRetentionDays(retentionDays)) {
+    throw notificationValidationError('retentionDays', 'out_of_range');
+  }
 
-  // The period is read once per call, before the clock, and never cached. A
-  // reader that fails or returns a period that cannot be used is a storage
-  // failure: assuming a period could show a record that has expired.
+  // A period that cannot be read or cannot be used fails the create: assuming
+  // one would store a record with an expiry that nobody chose.
   const readRetentionDays = async () => {
+    if (typeof retentionDays !== 'function') return retentionDays;
     let days;
     try {
-      days = await retention.readRetentionDays();
-    } catch (error) {
-      if (error instanceof NotificationStoreError) throw error;
-      throw notificationStorageFailure('readRetention', error);
+      days = await retentionDays();
+    } catch (cause) {
+      throw notificationStorageFailure('readRetention', cause);
     }
     if (!isNotificationRetentionDays(days)) {
       throw notificationStorageFailure(
         'readRetention',
-        new RangeError('The retention period that was read is not usable'),
+        new RangeError('The retention period is not usable'),
       );
     }
     return days;
   };
 
-  const readClock = (operation) => {
-    let now;
+  // Sends one request. Resolves to `undefined` when the condition of a write
+  // refused it; a refused write stores nothing.
+  const send = async (command, operation) => {
     try {
-      now = clock();
-    } catch (cause) {
-      throw notificationStorageFailure(operation, cause);
-    }
-    if (!isUsableCreatedAt(now)) {
-      throw notificationStorageFailure(
-        operation,
-        new RangeError('The clock reading is not a usable time in milliseconds'),
-      );
-    }
-    return now;
-  };
-
-  const notificationIdOf = ({ recipientKey, sourceEventId }) => {
-    let notificationId;
-    try {
-      notificationId = ids({ recipientKey, sourceEventId });
-    } catch (cause) {
-      throw notificationStorageFailure('create', cause);
-    }
-    if (!isNotificationId(notificationId)) {
-      throw notificationStorageFailure(
-        'create',
-        new TypeError('The derived notification ID is not usable'),
-      );
-    }
-    return notificationId;
-  };
-
-  const read = async (Key, operation) => {
-    try {
-      const result = await ddb.send(
-        new GetCommand({ TableName: table, Key, ConsistentRead: true }),
-      );
-      return result?.Item;
-    } catch (cause) {
-      throw notificationStorageFailure(operation, cause);
-    }
-  };
-
-  // The stored item of the active record of this ID for this recipient:
-  // `undefined` when there is no lookup entry, `null` when the notification
-  // cannot be returned (an item that is missing, not supported, of another
-  // notification, or expired).
-  const findActiveItem = async (
-    { recipientKey, notificationId },
-    { now, retentionDays },
-    operation,
-  ) => {
-    const lookup = await read(notificationLookupKey({ notificationId, recipientKey }), operation);
-    if (lookup === undefined) return undefined;
-    if (
-      !isSupportedLookupEntry(lookup) ||
-      lookup.notificationId !== notificationId ||
-      lookup.recipientKey !== recipientKey
-    ) {
-      return null;
-    }
-    const item = await read(notificationRecordKey(recipientKey, lookup.recordTimestamp), operation);
-    if (
-      !isSupportedRecord(item) ||
-      item.notificationId !== notificationId ||
-      item.recipientKey !== recipientKey ||
-      isExpired(item, { now, retentionDays })
-    ) {
-      return null;
-    }
-    return item;
-  };
-
-  // The same, as the record that is returned to a caller.
-  const findActive = async (target, at, operation) => {
-    const item = await findActiveItem(target, at, operation);
-    return item ? toNotificationRecord(item) : item;
-  };
-
-  // One conditional write of one part of a record. Resolves to the item as it
-  // is stored after the write, which the write itself reports, or to
-  // `undefined` when the condition refused the write. A refused write stores
-  // nothing, so an update can never create an item.
-  const update = async (input, operation) => {
-    let result;
-    try {
-      result = await ddb.send(
-        new UpdateCommand({ TableName: table, ...input, ReturnValues: 'ALL_NEW' }),
-      );
+      return await ddb.send(command);
     } catch (error) {
       if (error?.name === 'ConditionalCheckFailedException') return undefined;
       throw notificationStorageFailure(operation, error);
     }
-    if (!isSupportedRecord(result?.Attributes)) {
-      throw notificationStorageFailure(
-        operation,
-        new TypeError('The update did not report the stored record'),
-      );
-    }
-    return result.Attributes;
   };
 
-  // One atomic write of the lookup entry and the record. The item that refused
-  // the write is never asked for: the store reads what it needs by key.
-  const writeOnce = async (record, timestamp) => {
-    try {
-      await ddb.send(
-        new TransactWriteCommand({
-          TransactItems: [
-            {
-              Put: {
-                TableName: table,
-                Item: buildNotificationLookupEntry(record, timestamp),
-                ...IF_KEY_IS_FREE,
-              },
-            },
-            {
-              Put: {
-                TableName: table,
-                Item: buildNotificationItem(record, timestamp),
-                ...IF_KEY_IS_FREE,
-              },
-            },
-          ],
-        }),
-      );
-      return { outcome: WRITTEN };
-    } catch (error) {
-      const outcome = refusalOf(error);
-      if (!outcome) throw notificationStorageFailure('create', error);
-      return { outcome, error };
-    }
+  // The record of this ID for this recipient, or `null` when there is none:
+  // never issued, of another recipient, or expired.
+  const findActive = async ({ recipientKey, notificationId }, now, operation) => {
+    const { Item } = await send(
+      new GetCommand({
+        TableName: tableName,
+        Key: { recipientKey, notificationId },
+        ConsistentRead: true,
+      }),
+      operation,
+    );
+    return Item && !isExpired(Item, now) ? toNotificationRecord(Item) : null;
+  };
+
+  // One conditional write of one part of a record. Resolves to the record as
+  // it is stored after the write, or to `undefined` when the write was refused.
+  const update = async ({ recipientKey, notificationId }, input, operation) => {
+    const written = await send(
+      new UpdateCommand({
+        TableName: tableName,
+        Key: { recipientKey, notificationId },
+        ...input,
+        ReturnValues: 'ALL_NEW',
+      }),
+      operation,
+    );
+    return written && toNotificationRecord(written.Attributes);
   };
 
   // Resolves to `{ created: true, notification }` for a new notification and to
   // `{ created: false, notification }` for a replay, where `notification` is
-  // the stored record, or `null` when that record is expired or cannot be used.
-  // A replay never changes what is stored.
+  // the stored record, or `null` when that record has expired. A replay never
+  // changes what is stored.
   const createNotification = async (request) => {
     const valid = validateCreateRequest(request);
-    const notificationId = notificationIdOf(valid);
-    const retentionDays = await readRetentionDays();
-    const now = readClock('create');
-    const record = buildNotificationRecord({
-      request: valid,
-      notificationId,
-      createdAt: now,
-      retentionDays,
-    });
-    const homeSlot = notificationHomeSlot(notificationId);
-
-    let repeated = 0;
-    let refusal;
-    const repeat = () => {
-      repeated += 1;
-      if (repeated >= NOTIFICATION_CREATE_MAX_WRITE_ATTEMPTS) {
-        throw notificationStorageFailure('create', refusal);
-      }
-    };
-
-    for (let tried = 0; tried < NOTIFICATION_SLOT_COUNT;) {
-      const timestamp = notificationSortValue(now, (homeSlot + tried) % NOTIFICATION_SLOT_COUNT);
-      // In the last usable millisecond the highest slots are above 2^53 - 1.
-      if (!Number.isSafeInteger(timestamp)) {
-        tried += 1;
-        continue;
-      }
-      const { outcome, error } = await writeOnce(record, timestamp);
-      if (outcome === WRITTEN) return { created: true, notification: record };
-      refusal = error;
-      if (outcome === SLOT_TAKEN) {
-        // Another item holds this place. It is not read and not changed.
-        tried += 1;
-      } else if (outcome === CONFLICT) {
-        repeat();
-      } else {
-        const stored = await findActive(record, { now, retentionDays }, 'create');
-        if (stored !== undefined) return { created: false, notification: stored };
-        // The lookup entry that refused the write is gone again: write again.
-        repeat();
-      }
-    }
-    throw notificationStorageFailure('create', refusal);
+    const days = await readRetentionDays();
+    const now = clock();
+    const item = buildNotificationItem({ request: valid, createdAt: now, retentionDays: days });
+    const written = await send(
+      new PutCommand({
+        TableName: tableName,
+        Item: item,
+        ConditionExpression: 'attribute_not_exists(#recipientKey)',
+        ExpressionAttributeNames: { '#recipientKey': NOTIFICATION_PARTITION_KEY },
+      }),
+      'create',
+    );
+    if (written) return { created: true, notification: toNotificationRecord(item) };
+    return { created: false, notification: await findActive(item, now, 'create') };
   };
 
-  // Resolves to the record, or to `null` when there is none for this recipient:
-  // never issued, of another recipient, expired, or stored in a form this
-  // version does not support. A get never writes.
+  // Resolves to the record, or to `null` when there is none for this recipient.
   const getNotification = async (query) => {
     const { recipientKey, notificationId } = query ?? {};
     if (!isUsableRecipientKey(recipientKey) || !isNotificationId(notificationId)) return null;
-    const retentionDays = await readRetentionDays();
-    const now = readClock('get');
-    const stored = await findActive(
-      { recipientKey, notificationId },
-      { now, retentionDays },
-      'get',
-    );
-    return stored ?? null;
+    return findActive({ recipientKey, notificationId }, clock(), 'get');
   };
 
-  // The newest returnable items of one recipient below `position`, at most
-  // `wanted` of them. An item that is not a supported record, or that its
-  // stored expiry makes expired, is passed over. The walk ends at the first
-  // record that the retention period alone makes expired: every record after
-  // it is older, so it is expired as well.
-  const readNewest = async ({ recipientKey, position, wanted }, { now, retentionDays }) => {
-    const bounded = position !== undefined;
-    const found = [];
-    let ExclusiveStartKey;
-    do {
-      let result;
-      try {
-        result = await ddb.send(
-          new QueryCommand({
-            TableName: table,
-            KeyConditionExpression: bounded
-              ? '#userId = :recipientKey AND #timestamp < :position'
-              : '#userId = :recipientKey',
-            ExpressionAttributeNames: {
-              '#userId': 'userId',
-              ...(bounded && { '#timestamp': 'timestamp' }),
-            },
-            ExpressionAttributeValues: {
-              ':recipientKey': recipientKey,
-              ...(bounded && { ':position': position }),
-            },
-            ScanIndexForward: false,
-            ConsistentRead: true,
-            Limit: wanted - found.length,
-            ExclusiveStartKey,
-          }),
-        );
-      } catch (cause) {
-        throw notificationStorageFailure('list', cause);
-      }
-      for (const item of result?.Items ?? []) {
-        if (!isSupportedRecord(item)) continue;
-        if (computeExpiresAt(item.createdAt, retentionDays) <= now) return found;
-        if (isExpired(item, { now, retentionDays })) continue;
-        found.push(item);
-        if (found.length === wanted) return found;
-      }
-      ExclusiveStartKey = result?.LastEvaluatedKey;
-    } while (ExclusiveStartKey);
-    return found;
-  };
+  // One query on one index of the partition of a recipient. Expired records
+  // are left out by the query itself.
+  const query = (recipientKey, now, input, operation) =>
+    send(
+      new QueryCommand({
+        TableName: tableName,
+        KeyConditionExpression: '#recipientKey = :recipientKey',
+        FilterExpression: IS_ACTIVE,
+        ExpressionAttributeNames: {
+          '#recipientKey': NOTIFICATION_PARTITION_KEY,
+          '#expiresAt': 'expiresAt',
+        },
+        ExpressionAttributeValues: { ':recipientKey': recipientKey, ':now': now },
+        ConsistentRead: true,
+        ...input,
+      }),
+      operation,
+    );
 
   // Resolves to `{ notifications, cursor }`: at most `pageSize` records of the
   // recipient, newest first, as get returns them. `cursor` is present only when
   // a further record was found; passing it back gives the page that follows.
-  // A recipient key that cannot name a recipient gives an empty page. A listing
-  // never writes, and a failed one returns no part of a page.
-  const listNotifications = async (query) => {
-    const { recipientKey, cursor } = query ?? {};
-    const pageSize = validatePageSize(query?.pageSize);
+  // A recipient key that cannot name a recipient gives an empty page. A failed
+  // listing returns no part of a page.
+  const listNotifications = async (listing) => {
+    const { recipientKey, cursor } = listing ?? {};
+    const pageSize = validatePageSize(listing?.pageSize);
     const position =
-      cursor === undefined || cursor === null
-        ? undefined
-        : decodeNotificationCursor(cursor, recipientKey);
+      cursor === undefined || cursor === null ? undefined : decodeNotificationCursor(cursor);
     if (!isUsableRecipientKey(recipientKey)) return { notifications: [] };
-    const retentionDays = await readRetentionDays();
-    const now = readClock('list');
+    const now = clock();
 
-    // One more than the page: the further record decides whether a page follows.
-    const found = await readNewest(
-      { recipientKey, position, wanted: pageSize + 1 },
-      { now, retentionDays },
-    );
-    const items = found.slice(0, pageSize);
-    const page = { notifications: items.map(toNotificationRecord) };
-    if (found.length > pageSize) {
-      page.cursor = encodeNotificationCursor({ recipientKey, position: items.at(-1).timestamp });
-    }
+    // One more than the page: the further record decides whether a page
+    // follows. The limit of a query counts expired records as well, so the
+    // query is repeated from where it stopped until the page is decided.
+    const wanted = pageSize + 1;
+    const found = [];
+    let ExclusiveStartKey = position && { recipientKey, ...position };
+    do {
+      const result = await query(
+        recipientKey,
+        now,
+        {
+          IndexName: NOTIFICATION_CREATED_AT_INDEX,
+          ScanIndexForward: false,
+          Limit: wanted - found.length,
+          ExclusiveStartKey,
+        },
+        'list',
+      );
+      found.push(...result.Items);
+      ExclusiveStartKey = result.LastEvaluatedKey;
+    } while (ExclusiveStartKey && found.length < wanted);
+
+    const page = { notifications: found.slice(0, pageSize).map(toNotificationRecord) };
+    if (found.length > pageSize) page.cursor = encodeNotificationCursor(page.notifications.at(-1));
     return page;
+  };
+
+  // Resolves to the number of records the listing would return that are not
+  // read. It reads the unread index only, so its cost follows the number of
+  // unread records, not the number of records.
+  const countUnreadNotifications = async (counting) => {
+    const { recipientKey } = counting ?? {};
+    if (!isUsableRecipientKey(recipientKey)) return 0;
+    const now = clock();
+    let count = 0;
+    let ExclusiveStartKey;
+    do {
+      const result = await query(
+        recipientKey,
+        now,
+        { IndexName: NOTIFICATION_UNREAD_INDEX, Select: 'COUNT', ExclusiveStartKey },
+        'countUnread',
+      );
+      count += result.Count;
+      ExclusiveStartKey = result.LastEvaluatedKey;
+    } while (ExclusiveStartKey);
+    return count;
   };
 
   // Resolves to the record, read, or to `null` when there is none for this
   // recipient, as for get. The first call records the time of the call as the
-  // read time; a notification that is already read is returned as it is and
-  // nothing is written. Only the read time is written, so a delivery outcome
-  // recorded at the same time is kept. Safe to repeat.
-  const markNotificationRead = async (query) => {
-    const { recipientKey, notificationId } = query ?? {};
+  // read time and takes the record out of the unread index; a notification
+  // that is already read is returned as it is. Only the read state is written,
+  // so a delivery outcome recorded at the same time is kept. Safe to repeat.
+  const markNotificationRead = async (target) => {
+    const { recipientKey, notificationId } = target ?? {};
     if (!isUsableRecipientKey(recipientKey) || !isNotificationId(notificationId)) return null;
-    const retentionDays = await readRetentionDays();
-    const now = readClock('markRead');
-    const item = await findActiveItem(
-      { recipientKey, notificationId },
-      { now, retentionDays },
-      'markRead',
-    );
-    if (!item) return null;
-    if (item.readAt !== undefined) return toNotificationRecord(item);
-
-    const Key = notificationRecordKey(item.userId, item.timestamp);
+    const now = clock();
     const written = await update(
+      { recipientKey, notificationId },
       {
-        Key,
-        UpdateExpression: 'SET #readAt = :now',
-        ConditionExpression: '#notificationId = :notificationId AND attribute_not_exists(#readAt)',
-        ExpressionAttributeNames: { '#readAt': 'readAt', '#notificationId': 'notificationId' },
-        ExpressionAttributeValues: { ':now': now, ':notificationId': notificationId },
+        UpdateExpression: 'SET #readAt = :now REMOVE #unread',
+        ConditionExpression: `${IS_ACTIVE} AND attribute_not_exists(#readAt)`,
+        ExpressionAttributeNames: {
+          '#expiresAt': 'expiresAt',
+          '#readAt': 'readAt',
+          '#unread': NOTIFICATION_UNREAD_ATTRIBUTE,
+        },
+        ExpressionAttributeValues: { ':now': now },
       },
       'markRead',
     );
-    if (written) return toNotificationRecord(written);
-
-    // The write was refused. If another call marked the notification first,
-    // its read time is the answer; in every other case there is no record. A
-    // supported record at this key is a record of this recipient.
-    const current = await read(Key, 'markRead');
-    const markedByAnotherCall =
-      isSupportedRecord(current) &&
-      current.notificationId === notificationId &&
-      current.readAt !== undefined;
-    return markedByAnotherCall ? toNotificationRecord(current) : null;
+    // Refused: the record is already read, or there is none. The stored record
+    // tells which, and gives the first read time.
+    return written ?? findActive({ recipientKey, notificationId }, now, 'markRead');
   };
 
   // Records the outcome of a delivery attempt on one channel: `status` (`sent`
@@ -460,48 +270,37 @@ export const createNotificationStore = (options = {}) => {
   // outcome, or to `null` when there is none for this recipient, as for get.
   // The channel and the outcome are checked first, whatever the rest of the
   // call holds. Only the entry of this channel is written: the last outcome of
-  // a channel stays, and the read time and the other channels are kept. Safe to
-  // repeat.
+  // a channel stays, and the read state and the other channels are kept. Safe
+  // to repeat.
   const recordNotificationDelivery = async (change) => {
     const { recipientKey, notificationId } = change ?? {};
     const channel = validateDeliveryChannel(change?.channel);
     const status = validateDeliveryOutcome(change?.outcome);
     if (!isUsableRecipientKey(recipientKey) || !isNotificationId(notificationId)) return null;
-    const retentionDays = await readRetentionDays();
-    const now = readClock('recordDelivery');
-    const item = await findActiveItem(
-      { recipientKey, notificationId },
-      { now, retentionDays },
-      'recordDelivery',
-    );
-    if (!item) return null;
-
+    const now = clock();
     // The channel is passed as an attribute name, never as expression text.
     const written = await update(
+      { recipientKey, notificationId },
       {
-        Key: notificationRecordKey(item.userId, item.timestamp),
         UpdateExpression: 'SET #delivery.#channel = :entry',
-        ConditionExpression: '#notificationId = :notificationId',
+        ConditionExpression: IS_ACTIVE,
         ExpressionAttributeNames: {
+          '#expiresAt': 'expiresAt',
           '#delivery': 'delivery',
           '#channel': channel,
-          '#notificationId': 'notificationId',
         },
-        ExpressionAttributeValues: {
-          ':entry': { status, updatedAt: now },
-          ':notificationId': notificationId,
-        },
+        ExpressionAttributeValues: { ':entry': { status, updatedAt: now }, ':now': now },
       },
       'recordDelivery',
     );
-    // A refused write means the record is no longer this notification.
-    return written ? toNotificationRecord(written) : null;
+    return written ?? null;
   };
 
   return {
     createNotification,
     getNotification,
     listNotifications,
+    countUnreadNotifications,
     markNotificationRead,
     recordNotificationDelivery,
   };

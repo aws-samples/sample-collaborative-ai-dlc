@@ -104,6 +104,7 @@ PROTECTION_TARGETS=(
     -target=module.dynamodb.aws_dynamodb_table.audit
     -target=module.dynamodb.aws_dynamodb_table.sessions
     -target=module.dynamodb.aws_dynamodb_table.notifications
+    -target=module.dynamodb.aws_dynamodb_table.notification_store
     -target=module.dynamodb.aws_dynamodb_table.agent_questions
     -target=module.dynamodb.aws_dynamodb_table.agent_outputs
     -target=module.dynamodb.aws_dynamodb_table.blocks

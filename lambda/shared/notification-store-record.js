@@ -1,7 +1,6 @@
 // The record model of the durable notification store: what a notification
-// record is, how it is keyed on the existing `notifications` table, and when it
-// is expired. It is pure: it reads no table, no clock and no environment, so
-// the store and the retention setting share one definition of the record.
+// record is, how it is keyed on the notification store table, and when it is
+// expired. It is pure: it reads no table, no clock and no environment.
 //
 // This is the stored notification of a recipient. It is not the outbound event
 // feed of `notification-events.js`, and neither module depends on the other.
@@ -9,25 +8,31 @@ import { createHash } from 'node:crypto';
 
 export const NOTIFICATION_RECORD_VERSION = 1;
 
-// Partition values with this prefix belong to the store (lookup entries, the
-// retention setting). A recipient key can never start with it.
-export const NOTIFICATION_STORE_RESERVED_PREFIX = 'notification-store#';
-
-export const NOTIFICATION_DISPLAY_MAX_BYTES = 4096;
-
-// The attribute that holds the time-to-live value in epoch seconds. Table
-// time-to-live must be enabled on this exact attribute name.
+// The names the table definition must use: the key, the two local secondary
+// indexes and the time-to-live attribute. The table is
+// `aws_dynamodb_table.notification_store` in terraform/modules/data/dynamodb;
+// scripts/test/terraform-hardening.test.mjs compares both sides.
+export const NOTIFICATION_PARTITION_KEY = 'recipientKey';
+export const NOTIFICATION_SORT_KEY = 'notificationId';
+// Every record of a recipient by creation time: the listing.
+export const NOTIFICATION_CREATED_AT_INDEX = 'by-created-at';
+// The unread records of a recipient only: the unread count. A record is in
+// this index while it has NOTIFICATION_UNREAD_ATTRIBUTE, which holds its
+// creation time and is removed when the record is marked read.
+export const NOTIFICATION_UNREAD_INDEX = 'unread-by-created-at';
+export const NOTIFICATION_UNREAD_ATTRIBUTE = 'unreadCreatedAt';
+// Holds the expiry in epoch seconds.
 export const NOTIFICATION_TTL_ATTRIBUTE = 'ttl';
 
-// A retention day is elapsed time, not a calendar day.
+// The retention period is supplied by the caller of the store, in whole days.
+// A day is elapsed time, not a calendar day.
+export const NOTIFICATION_RETENTION_DEFAULT_DAYS = 30;
+export const NOTIFICATION_RETENTION_MIN_DAYS = 7;
+export const NOTIFICATION_RETENTION_MAX_DAYS = 90;
 export const NOTIFICATION_DAY_MS = 86_400_000;
 
-// Sort value = creation time in ms x 1000 + slot, so up to 1,000 records of
-// one recipient can share one millisecond and stay ordered by creation time.
-export const NOTIFICATION_SLOT_COUNT = 1000;
-
-// The largest creation time whose sort value is still an exact integer.
-export const NOTIFICATION_CREATED_AT_MAX_MS = 9_007_199_254_740;
+export const NOTIFICATION_DISPLAY_MAX_BYTES = 4096;
+export const NOTIFICATION_TARGET_MAX_BYTES = 1024;
 
 export const NOTIFICATION_STORE_VALIDATION_ERROR = 'NOTIFICATION_STORE_VALIDATION_ERROR';
 export const NOTIFICATION_STORE_STORAGE_FAILURE = 'NOTIFICATION_STORE_STORAGE_FAILURE';
@@ -35,8 +40,6 @@ export const NOTIFICATION_STORE_STORAGE_FAILURE = 'NOTIFICATION_STORE_STORAGE_FA
 const RECIPIENT_KEY_MAX_BYTES = 512;
 const PERSONAL_KEY_PREFIX = 'user#';
 const NOTIFICATION_ID_FORMAT = /^[A-Za-z0-9_-]{1,128}$/;
-const LOOKUP_PREFIX = `${NOTIFICATION_STORE_RESERVED_PREFIX}lookup#`;
-const RETENTION_PARTITION = `${NOTIFICATION_STORE_RESERVED_PREFIX}retention-setting`;
 
 const REQUIRED_TEXT_FIELDS = [
   ['recipientKey', RECIPIENT_KEY_MAX_BYTES],
@@ -46,13 +49,17 @@ const REQUIRED_TEXT_FIELDS = [
 const OPTIONAL_ID_FIELDS = [
   ['projectId', 256],
   ['intentId', 256],
-  ['targetId', 256],
 ];
-const REQUEST_FIELDS = new Set([
-  ...REQUIRED_TEXT_FIELDS.map(([field]) => field),
-  ...OPTIONAL_ID_FIELDS.map(([field]) => field),
-  'display',
-]);
+// Flat maps of text. `target` holds the IDs a client needs to open what the
+// notification is about (for a mention: the discussion and the message);
+// `display` holds the text that is shown.
+const OPTIONAL_MAP_FIELDS = [
+  ['target', NOTIFICATION_TARGET_MAX_BYTES],
+  ['display', NOTIFICATION_DISPLAY_MAX_BYTES],
+];
+const REQUEST_FIELDS = new Set(
+  [...REQUIRED_TEXT_FIELDS, ...OPTIONAL_ID_FIELDS, ...OPTIONAL_MAP_FIELDS].map(([field]) => field),
+);
 
 // Validation errors and storage failures are one error type; `code` tells them
 // apart. A message is fixed text plus a known field name and a reason token,
@@ -89,13 +96,11 @@ const utf8Bytes = (text) => Buffer.byteLength(text, 'utf8');
 // holds UTF-8), so it is not accepted as text.
 const isText = (value) => typeof value === 'string' && value.isWellFormed();
 
-const isMap = (value) => {
+export const isMap = (value) => {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
   const prototype = Object.getPrototypeOf(value);
   return prototype === Object.prototype || prototype === null;
 };
-
-const isCount = (value) => Number.isSafeInteger(value) && value >= 0;
 
 const checkedText = (value, field, maxBytes) => {
   if (value === undefined || value === null || value === '') {
@@ -106,32 +111,29 @@ const checkedText = (value, field, maxBytes) => {
   return value;
 };
 
-const checkedDisplay = (display) => {
-  if (!isMap(display)) throw notificationValidationError('display', 'invalid_type');
+const checkedTextMap = (map, field, maxBytes) => {
+  if (!isMap(map)) throw notificationValidationError(field, 'invalid_type');
   let bytes = 0;
-  for (const [name, value] of Object.entries(display)) {
+  for (const [name, value] of Object.entries(map)) {
     if (name === '' || !isText(name) || !isText(value)) {
-      throw notificationValidationError('display', 'invalid_type');
+      throw notificationValidationError(field, 'invalid_type');
     }
     bytes += utf8Bytes(name) + utf8Bytes(value);
   }
-  if (bytes > NOTIFICATION_DISPLAY_MAX_BYTES) {
-    throw notificationValidationError('display', 'too_long');
-  }
-  return { ...display };
+  if (bytes > maxBytes) throw notificationValidationError(field, 'too_long');
+  return { ...map };
 };
 
 export const isNotificationId = (value) =>
   typeof value === 'string' && NOTIFICATION_ID_FORMAT.test(value);
 
+// A recipient key is opaque text: the store never interprets it.
 export const isUsableRecipientKey = (value) =>
-  isText(value) &&
-  value !== '' &&
-  utf8Bytes(value) <= RECIPIENT_KEY_MAX_BYTES &&
-  !value.startsWith(NOTIFICATION_STORE_RESERVED_PREFIX);
+  isText(value) && value !== '' && utf8Bytes(value) <= RECIPIENT_KEY_MAX_BYTES;
 
 // The personal key of a user. The prefix is fixed and the user ID is appended
-// verbatim, so two different user IDs always give two different keys.
+// verbatim, so two different user IDs always give two different keys. Another
+// kind of recipient (a shared audience, for example) uses its own prefix.
 export const personalRecipientKey = (userId) => {
   if (userId === undefined || userId === null || userId === '') {
     throw notificationValidationError('userId', 'required');
@@ -144,16 +146,14 @@ export const personalRecipientKey = (userId) => {
   return recipientKey;
 };
 
-// The kind of a recipient key is the text before its first `#`; `user` marks a
-// personal key. A key without `#` has no kind. Keys stay opaque to the store.
-export const recipientKind = (recipientKey) => {
-  if (typeof recipientKey !== 'string') return null;
-  const separator = recipientKey.indexOf('#');
-  return separator === -1 ? null : recipientKey.slice(0, separator);
-};
+export const isNotificationRetentionDays = (value) =>
+  Number.isInteger(value) &&
+  value >= NOTIFICATION_RETENTION_MIN_DAYS &&
+  value <= NOTIFICATION_RETENTION_MAX_DAYS;
 
-// Returns the request with the supplied fields only, values verbatim. Throws a
-// validation error before anything is read or written.
+// Returns the request with the supplied fields only, values verbatim; an empty
+// map is left out. Throws a validation error before anything is read or
+// written.
 export const validateCreateRequest = (request) => {
   if (!isMap(request)) throw notificationValidationError('request', 'invalid_type');
   if (Object.keys(request).some((field) => !REQUEST_FIELDS.has(field))) {
@@ -164,17 +164,16 @@ export const validateCreateRequest = (request) => {
   for (const [field, maxBytes] of REQUIRED_TEXT_FIELDS) {
     valid[field] = checkedText(request[field], field, maxBytes);
   }
-  if (valid.recipientKey.startsWith(NOTIFICATION_STORE_RESERVED_PREFIX)) {
-    throw notificationValidationError('recipientKey', 'reserved');
-  }
   for (const [field, maxBytes] of OPTIONAL_ID_FIELDS) {
     if (request[field] !== undefined && request[field] !== null) {
       valid[field] = checkedText(request[field], field, maxBytes);
     }
   }
-  if (request.display !== undefined && request.display !== null) {
-    const display = checkedDisplay(request.display);
-    if (Object.keys(display).length > 0) valid.display = display;
+  for (const [field, maxBytes] of OPTIONAL_MAP_FIELDS) {
+    if (request[field] !== undefined && request[field] !== null) {
+      const map = checkedTextMap(request[field], field, maxBytes);
+      if (Object.keys(map).length > 0) valid[field] = map;
+    }
   }
   return valid;
 };
@@ -197,118 +196,36 @@ export const deriveNotificationId = ({ recipientKey, sourceEventId }) =>
     .update(lengthPrefixed(sourceEventId))
     .digest('base64url');
 
-// The slot a create tries first: the first 4 bytes of the SHA-256 of the
-// notification ID, read as an unsigned big-endian integer, modulo 1000. It
-// spreads the records of one millisecond over the slots.
-export const notificationHomeSlot = (notificationId) =>
-  createHash('sha256').update(notificationId, 'utf8').digest().readUInt32BE(0) %
-  NOTIFICATION_SLOT_COUNT;
-
-export const notificationSortValue = (createdAt, slot) =>
-  createdAt * NOTIFICATION_SLOT_COUNT + slot;
-
-export const isUsableCreatedAt = (value) =>
-  Number.isInteger(value) && value >= 0 && value <= NOTIFICATION_CREATED_AT_MAX_MS;
-
-export const notificationRecordKey = (recipientKey, timestamp) => ({
-  userId: recipientKey,
-  timestamp,
-});
-
-// The requested recipient key is part of the lookup key, so the ID of one
-// recipient finds nothing when it is read for another. A notification ID holds
-// no `#`, so the two parts cannot run into each other.
-export const notificationLookupKey = ({ notificationId, recipientKey }) => ({
-  userId: `${LOOKUP_PREFIX}${notificationId}#${recipientKey}`,
-  timestamp: 0,
-});
-
-export const notificationRetentionKey = () => ({ userId: RETENTION_PARTITION, timestamp: 0 });
-
 export const computeExpiresAt = (createdAt, retentionDays) =>
   createdAt + retentionDays * NOTIFICATION_DAY_MS;
 
 // Rounded up, so physical deletion can never come before the stored expiry.
 export const computeTtl = (expiresAt) => Math.ceil(expiresAt / 1000);
 
-// Expired from the earlier of the stored expiry and the creation time plus the
-// retention period in force now. Shortening the period hides records at once;
-// lengthening it never extends a record past its stored expiry.
-export const isExpired = (record, { now, retentionDays }) =>
-  now >= Math.min(record.expiresAt, computeExpiresAt(record.createdAt, retentionDays));
+// A record carries its own expiry, set when it was created. A later change of
+// the retention period applies to the records created after it.
+export const isExpired = (record, now) => now >= record.expiresAt;
 
-// `request` is the result of validateCreateRequest. The record is what a caller
-// receives: every stored attribute except the key attributes.
-export const buildNotificationRecord = ({ request, notificationId, createdAt, retentionDays }) => {
+// The item that is stored for a new notification. `request` is the result of
+// validateCreateRequest.
+export const buildNotificationItem = ({ request, createdAt, retentionDays }) => {
   const expiresAt = computeExpiresAt(createdAt, retentionDays);
-  const record = {
+  return {
+    ...request,
+    notificationId: deriveNotificationId(request),
     recordVersion: NOTIFICATION_RECORD_VERSION,
-    notificationId,
-    sourceEventId: request.sourceEventId,
-    recipientKey: request.recipientKey,
-    eventType: request.eventType,
+    createdAt,
+    [NOTIFICATION_UNREAD_ATTRIBUTE]: createdAt,
+    expiresAt,
+    [NOTIFICATION_TTL_ATTRIBUTE]: computeTtl(expiresAt),
+    delivery: {},
   };
-  for (const [field] of OPTIONAL_ID_FIELDS) {
-    if (request[field] !== undefined) record[field] = request[field];
-  }
-  record.createdAt = createdAt;
-  record.expiresAt = expiresAt;
-  record[NOTIFICATION_TTL_ATTRIBUTE] = computeTtl(expiresAt);
-  record.delivery = {};
-  if (request.display !== undefined) record.display = { ...request.display };
-  return record;
 };
 
-export const buildNotificationItem = (record, timestamp) => ({
-  ...notificationRecordKey(record.recipientKey, timestamp),
-  ...record,
-});
-
-// The identity of a notification, written together with its record. It holds
-// no content: only what is needed to find the record and to expire with it.
-export const buildNotificationLookupEntry = (record, recordTimestamp) => ({
-  ...notificationLookupKey(record),
-  recordVersion: NOTIFICATION_RECORD_VERSION,
-  notificationId: record.notificationId,
-  recipientKey: record.recipientKey,
-  recordTimestamp,
-  createdAt: record.createdAt,
-  expiresAt: record.expiresAt,
-  [NOTIFICATION_TTL_ATTRIBUTE]: record[NOTIFICATION_TTL_ATTRIBUTE],
-});
-
+// The record a caller receives: the stored item without the attribute that
+// only places it in the unread index. `readAt` tells whether it is read.
 export const toNotificationRecord = (item) => {
   const record = { ...item };
-  delete record.userId;
-  delete record.timestamp;
+  delete record[NOTIFICATION_UNREAD_ATTRIBUTE];
   return record;
 };
-
-const isNonEmptyText = (value) => typeof value === 'string' && value !== '';
-
-// An item that is not a supported record is ignored and left untouched by
-// every operation; it is never an error.
-export const isSupportedRecord = (item) =>
-  isMap(item) &&
-  item.recordVersion === NOTIFICATION_RECORD_VERSION &&
-  isNotificationId(item.notificationId) &&
-  isNonEmptyText(item.sourceEventId) &&
-  isNonEmptyText(item.recipientKey) &&
-  item.userId === item.recipientKey &&
-  isNonEmptyText(item.eventType) &&
-  isCount(item.createdAt) &&
-  isCount(item.timestamp) &&
-  Math.floor(item.timestamp / NOTIFICATION_SLOT_COUNT) === item.createdAt &&
-  isCount(item.expiresAt) &&
-  isCount(item[NOTIFICATION_TTL_ATTRIBUTE]) &&
-  isMap(item.delivery) &&
-  OPTIONAL_ID_FIELDS.every(([field]) => item[field] === undefined || isNonEmptyText(item[field])) &&
-  (item.readAt === undefined || isCount(item.readAt)) &&
-  (item.display === undefined || isMap(item.display));
-
-export const isSupportedLookupEntry = (item) =>
-  isMap(item) &&
-  item.recordVersion === NOTIFICATION_RECORD_VERSION &&
-  isNotificationId(item.notificationId) &&
-  isNonEmptyText(item.recipientKey) &&
-  isCount(item.recordTimestamp);

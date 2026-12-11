@@ -4,7 +4,14 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
-import { NOTIFICATION_TTL_ATTRIBUTE } from '../../lambda/shared/notification-store-record.js';
+import {
+  NOTIFICATION_CREATED_AT_INDEX,
+  NOTIFICATION_PARTITION_KEY,
+  NOTIFICATION_SORT_KEY,
+  NOTIFICATION_TTL_ATTRIBUTE,
+  NOTIFICATION_UNREAD_ATTRIBUTE,
+  NOTIFICATION_UNREAD_INDEX,
+} from '../../lambda/shared/notification-store-record.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const read = (path) => readFileSync(join(root, path), 'utf8');
@@ -108,10 +115,10 @@ const kmsAuthorizedRoles = (text) =>
 
 test('all DynamoDB tables support CMK encryption and durable tables are recoverable', () => {
   const applicationTables = read('terraform/modules/data/dynamodb/main.tf');
-  assert.equal(count(applicationTables, /resource "aws_dynamodb_table"/g), 12);
-  assert.equal(count(applicationTables, /server_side_encryption \{/g), 12);
-  assert.equal(count(applicationTables, /deletion_protection_enabled/g), 10);
-  assert.equal(count(applicationTables, /point_in_time_recovery/g), 10);
+  assert.equal(count(applicationTables, /resource "aws_dynamodb_table"/g), 13);
+  assert.equal(count(applicationTables, /server_side_encryption \{/g), 13);
+  assert.equal(count(applicationTables, /deletion_protection_enabled/g), 11);
+  assert.equal(count(applicationTables, /point_in_time_recovery/g), 11);
 
   const integrationTables = read('terraform/modules/git/main.tf');
   assert.equal(count(integrationTables, /resource "aws_dynamodb_table"/g), 4);
@@ -126,67 +133,44 @@ test('all DynamoDB tables support CMK encryption and durable tables are recovera
   );
 });
 
-const assertNotificationsTimeToLive = (applicationTables, exported) => {
-  const notifications = resourceBlocks(applicationTables, 'aws_dynamodb_table').find(
-    ({ name }) => name === 'notifications',
-  );
-  const settings = [...notifications.body.matchAll(/^\s*ttl\s*\{([^}]*)\}/gm)];
-  assert.equal(
-    settings.length,
-    1,
-    `expected exactly one ttl block on the notifications table, found ${settings.length}`,
-  );
-  const [[, setting]] = settings;
-  assert.match(
-    setting,
-    /^\s*enabled\s*=\s*true\s*$/m,
-    'time to live on the notifications table is not enabled',
-  );
-  const inTable = setting.match(/^\s*attribute_name\s*=\s*"([^"]*)"\s*$/m)?.[1];
-  assert.equal(
-    inTable,
-    exported,
-    `time-to-live attribute is "${inTable}" in the table definition, the record model exports "${exported}"`,
-  );
-};
-
-test('notifications time to live is enabled on the attribute the record model exports', () => {
-  assertNotificationsTimeToLive(
+test('the notification store table has the key, indexes, time to live and stream the store uses', () => {
+  const table = resourceBlocks(
     read('terraform/modules/data/dynamodb/main.tf'),
-    NOTIFICATION_TTL_ATTRIBUTE,
-  );
-});
+    'aws_dynamodb_table',
+  ).find(({ name }) => name === 'notification_store');
+  assert.ok(table, 'missing the notification store table');
 
-test('notifications time to live check reports each failure with its own message', () => {
-  const applicationTables = read('terraform/modules/data/dynamodb/main.tf');
-  const setting = `  ttl {\n    attribute_name = "${NOTIFICATION_TTL_ATTRIBUTE}"\n    enabled        = true\n  }\n`;
-  const withSetting = (replacement) => applicationTables.replace(setting, replacement);
-  const failure = (variant) => {
-    try {
-      assertNotificationsTimeToLive(variant, NOTIFICATION_TTL_ATTRIBUTE);
-    } catch (error) {
-      // Newer Node versions append the compared values after the message.
-      return error.message.split('\n')[0];
-    }
-    return 'no failure';
-  };
+  // Arguments of the table itself are indented by two spaces, those of its
+  // blocks by four.
+  const argument = (name) => table.body.match(new RegExp(`^  ${name}\\s*=\\s*(.+)$`, 'm'))?.[1];
+  const blocks = (type) =>
+    [...table.body.matchAll(new RegExp(`^  ${type} \\{([^}]*)\\}`, 'gm'))].map(([, body]) =>
+      Object.fromEntries(
+        [...body.matchAll(/^\s*(\w+)\s*=\s*(.+)$/gm)].map(([, name, value]) => [name, value]),
+      ),
+    );
 
-  assert.equal(
-    failure(withSetting('')),
-    'expected exactly one ttl block on the notifications table, found 0',
-  );
-  assert.equal(
-    failure(withSetting(`${setting}\n${setting}`)),
-    'expected exactly one ttl block on the notifications table, found 2',
-  );
-  assert.equal(
-    failure(withSetting(setting.replace('= true', '= false'))),
-    'time to live on the notifications table is not enabled',
-  );
-  assert.equal(
-    failure(withSetting(setting.replace(`"${NOTIFICATION_TTL_ATTRIBUTE}"`, '"expiresAt"'))),
-    `time-to-live attribute is "expiresAt" in the table definition, the record model exports "${NOTIFICATION_TTL_ATTRIBUTE}"`,
-  );
+  assert.equal(argument('hash_key'), `"${NOTIFICATION_PARTITION_KEY}"`);
+  assert.equal(argument('range_key'), `"${NOTIFICATION_SORT_KEY}"`);
+  assert.deepEqual(blocks('local_secondary_index'), [
+    {
+      name: `"${NOTIFICATION_CREATED_AT_INDEX}"`,
+      range_key: '"createdAt"',
+      projection_type: '"ALL"',
+    },
+    {
+      name: `"${NOTIFICATION_UNREAD_INDEX}"`,
+      range_key: `"${NOTIFICATION_UNREAD_ATTRIBUTE}"`,
+      projection_type: '"INCLUDE"',
+      non_key_attributes: '["expiresAt"]',
+    },
+  ]);
+  assert.deepEqual(blocks('ttl'), [
+    { attribute_name: `"${NOTIFICATION_TTL_ATTRIBUTE}"`, enabled: 'true' },
+  ]);
+  // The delivery of new notifications reads the new content of a record.
+  assert.equal(argument('stream_enabled'), 'true');
+  assert.equal(argument('stream_view_type'), '"NEW_IMAGE"');
 });
 
 test('Neptune and production S3 resources resist accidental deletion', () => {

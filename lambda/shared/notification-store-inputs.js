@@ -1,17 +1,9 @@
 // Input checks of the notification listing and of the notification updates,
 // and the cursor of the listing. Pure: no table and no clock. See "DynamoDB
 // notification store" in docs/concepts/data-model.md.
-import { createHash } from 'node:crypto';
-import { isUsableRecipientKey, notificationValidationError } from './notification-store-record.js';
+import { isMap, notificationValidationError } from './notification-store-record.js';
 
 export const NOTIFICATION_PAGE_SIZE_MAX = 100;
-export const NOTIFICATION_CURSOR_MAX_LENGTH = 256;
-
-const CURSOR_VERSION = 1;
-const CURSOR_POSITION_OFFSET = 1;
-const CURSOR_BINDING_OFFSET = 9;
-const CURSOR_BYTES = 41;
-const CURSOR_ALPHABET = /^[A-Za-z0-9_-]+$/;
 
 export const validatePageSize = (pageSize) => {
   if (pageSize === undefined || pageSize === null) {
@@ -25,41 +17,20 @@ export const validatePageSize = (pageSize) => {
   return pageSize;
 };
 
-// One version byte, the position as eight bytes, then a SHA-256 digest of the
-// recipient key. The digest binds the cursor to one recipient without holding
-// the key in clear. It is not a signature: the listing reads only the partition
-// of the recipient key of the call, whatever the cursor holds.
-export const encodeNotificationCursor = ({ recipientKey, position }) => {
-  const bytes = Buffer.alloc(CURSOR_BYTES);
-  bytes.writeUInt8(CURSOR_VERSION, 0);
-  bytes.writeBigUInt64BE(BigInt(position), CURSOR_POSITION_OFFSET);
-  createHash('sha256').update(recipientKey, 'utf8').digest().copy(bytes, CURSOR_BINDING_OFFSET);
-  return bytes.toString('base64url');
-};
+// A cursor is the place of the last record of a page: its creation time and
+// its ID. It names no recipient: the listing reads the records of the
+// recipient of the call only, whatever the cursor holds.
+const CURSOR_FORM = /^(\d{1,16})\.([A-Za-z0-9_-]{1,128})$/;
 
-const cursorPosition = (cursor) => {
-  if (cursor.length === 0 || cursor.length > NOTIFICATION_CURSOR_MAX_LENGTH) return undefined;
-  if (!CURSOR_ALPHABET.test(cursor)) return undefined;
-  const bytes = Buffer.from(cursor, 'base64url');
-  if (bytes.length !== CURSOR_BYTES || bytes.readUInt8(0) !== CURSOR_VERSION) return undefined;
-  const position = bytes.readBigUInt64BE(CURSOR_POSITION_OFFSET);
-  return position <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(position) : undefined;
-};
+export const encodeNotificationCursor = ({ createdAt, notificationId }) =>
+  `${createdAt}.${notificationId}`;
 
-// Returns the position of a cursor the store could have issued for this
-// recipient key. Encoding the position again checks the binding and that the
-// text is exactly the one the store writes.
-export const decodeNotificationCursor = (cursor, recipientKey) => {
+export const decodeNotificationCursor = (cursor) => {
   if (typeof cursor !== 'string') throw notificationValidationError('cursor', 'invalid_type');
-  const position = cursorPosition(cursor);
-  if (
-    position === undefined ||
-    !isUsableRecipientKey(recipientKey) ||
-    encodeNotificationCursor({ recipientKey, position }) !== cursor
-  ) {
-    throw notificationValidationError('cursor', 'not_issued');
-  }
-  return position;
+  const [, time, notificationId] = CURSOR_FORM.exec(cursor) ?? [];
+  const createdAt = Number(time);
+  if (!Number.isSafeInteger(createdAt)) throw notificationValidationError('cursor', 'invalid');
+  return { createdAt, notificationId };
 };
 
 // The store keeps no list of channels: any name of this form is a channel. The
@@ -79,12 +50,6 @@ export const validateDeliveryChannel = (channel) => {
   }
   if (!CHANNEL_FORM.test(channel)) throw notificationValidationError('channel', 'not_allowed');
   return channel;
-};
-
-const isMap = (value) => {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
 };
 
 // Returns the status of an outcome. An outcome holds a status and nothing
