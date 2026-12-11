@@ -40,6 +40,7 @@ import { DEFAULT_CODEX_HOME_ROOT } from './cli/codex-store.js';
 import { codexUntrustedProjectsToml, exclusiveOpenCodeConfig } from './cli/exclusive-mcp.js';
 import { gatewayOnlyMcp } from '../shared/runtime-mcp-policy.js';
 import { renderConversationLanguageBlock } from '../shared/conversation-language.js';
+import { DEPTHS } from '../shared/blocks.js';
 
 // The capability-registry handler ids (aidlc-capabilities.js RUNTIME_HANDLERS)
 // this module implements. Checked against the registry by a test, so a
@@ -61,6 +62,14 @@ const annexPath = path.join(
   'mcp-execution-annex.md',
 );
 export const MCP_EXECUTION_ANNEX = readFileSync(annexPath, 'utf8').trimEnd();
+
+// The release's stage-protocol rules for artifact content. No prompt carries the
+// protocol file, so every session that writes artifacts (the stage session and
+// the author persona sessions) gets this block.
+export const ARTIFACT_CONTENT_RULES = readFileSync(
+  path.join(path.dirname(annexPath), 'artifact-content-rules.md'),
+  'utf8',
+).trimEnd();
 
 // `learnings: off` withdraws the two learning writers from the MCP session, so
 // the annex row that tells the agent to call them is swapped for one that says
@@ -395,13 +404,39 @@ export const renderUnitScope = (unit) => {
   ].join('\n');
 };
 
-// Render the resolved per-scope execution policy. PURE,
-// and '' unless the plan actually resolved a policy — so a legacy plan's prompt
-// is unchanged. Only the rituals the AGENT can honour are stated; the platform
-// enforces the rest (sensor selection, reviewer class) before the prompt exists.
-export const renderScopePolicy = (policy) => {
-  if (!policy) return '';
+// The scope's depth and test strategy. Stage instructions call them the
+// "active" depth and test strategy and point at upstream's state file or
+// run-stage directive, neither of which exists here, so the prompt says where
+// they are. What each level means lives once, in the execution annex.
+const renderScopeLevels = (levels) => {
   const lines = [];
+  if (DEPTHS.includes(levels?.depth)) {
+    lines.push(
+      `- **Depth: ${levels.depth.toUpperCase()}.** How much detail each artifact carries.`,
+    );
+  }
+  if (DEPTHS.includes(levels?.testStrategy)) {
+    lines.push(
+      `- **Test strategy: ${levels.testStrategy.toUpperCase()}.** How many tests to write.`,
+    );
+  }
+  if (lines.length > 0) {
+    lines.push(
+      '- These are the active levels the stage instructions refer to. Use them wherever',
+      '  a stage says to read them from `aidlc-state.md` or the run-stage.',
+      '- What each level means: "Depth and tests" in the execution environment above.',
+    );
+  }
+  return lines;
+};
+
+// Render the resolved per-scope execution policy and the scope's levels. PURE,
+// and '' unless the plan actually resolved a policy — so a legacy plan's prompt
+// is unchanged. Only what the AGENT can honour is stated; the platform enforces
+// the rest (sensor selection, reviewer class) before the prompt exists.
+export const renderScopePolicy = (policy, levels = null) => {
+  if (!policy) return '';
+  const lines = renderScopeLevels(levels);
   if (policy.summaryConfirmation === 'required') {
     lines.push(
       '- **Summary confirmation is REQUIRED.** Before you record ANY stage output,',
@@ -515,7 +550,7 @@ export const buildStagePrompt = ({
   ];
   // The harness binding goes FIRST — it must be read before the filesystem-laden
   // stage prose so the agent translates rather than obeys it literally.
-  sections.push('', annexFor(stage.policy));
+  sections.push('', annexFor(stage.policy), '', ARTIFACT_CONTENT_RULES);
   // The intent — what the human actually asked for. Right after the harness
   // binding so every stage knows the run's north star without interviewing the
   // human for it.
@@ -545,7 +580,7 @@ export const buildStagePrompt = ({
   const workspaceDetectionContract = renderWorkspaceDetectionContract(stage.stageId, stage.policy);
   if (workspaceDetectionContract) sections.push('', workspaceDetectionContract);
   if (describeChanges) sections.push('', CHANGE_DESCRIPTION_CONTRACT);
-  const scopePolicy = renderScopePolicy(stage.policy);
+  const scopePolicy = renderScopePolicy(stage.policy, stage.scopeLevels);
   if (scopePolicy) sections.push('', scopePolicy);
   sections.push(
     '',
