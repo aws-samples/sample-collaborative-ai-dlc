@@ -505,6 +505,8 @@ const publishTrackerDelivery = (store, meta, pullRequests) =>
 // Long enough for several repositories' provider calls; a run whose cleanup
 // stopped is free to relaunch once it expires.
 const BRANCH_CLEANUP_LEASE_MS = 10 * 60_000;
+// One unit branch in each repository of the space.
+const UNIT_BRANCH_CLEANUP_LEASE_MS = 5 * 60_000;
 const cleanUpEndedRun = async ({
   store,
   broadcast,
@@ -1657,19 +1659,37 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
       deriveEnrichment,
       prStrategy: meta.prStrategy ?? 'intent-pr',
       unitPrProvider,
+      // Runs under a lease that keeps a rewind, relaunch or repair from
+      // starting a run (whose init-lane could re-create the branch) until it is
+      // released; nothing is deleted once the lease is nearly over. null when
+      // this run no longer owns the execution: nothing is deleted or recorded.
       deleteUnitBranch:
         meta.integratedUnitBranchCleanup && typeof deleteIntegratedBranches === 'function'
-          ? ({ branch, expectedHeads }) =>
-              deleteIntegratedBranches({
-                projectId,
+          ? async ({ branch, expectedHeads }) => {
+              const leaseUntil = await store.claimUnitBranchCleanup({
                 executionId,
-                repos: meta.repos ?? [],
-                gitProvider,
-                repoProviders: meta.repoProviders ?? null,
-                branch,
-                intentBranch: meta.branch,
-                expectedHeads,
-              })
+                runId,
+                leaseMs: UNIT_BRANCH_CLEANUP_LEASE_MS,
+              });
+              if (!leaseUntil) return null;
+              try {
+                return await deleteIntegratedBranches({
+                  projectId,
+                  executionId,
+                  repos: meta.repos ?? [],
+                  gitProvider,
+                  repoProviders: meta.repoProviders ?? null,
+                  branch,
+                  intentBranch: meta.branch,
+                  expectedHeads,
+                  until: Date.parse(leaseUntil),
+                });
+              } finally {
+                await store
+                  .releaseUnitBranchCleanup({ executionId, runId, leaseUntil })
+                  .catch((error) => logger.error('unit branch cleanup release failed', error));
+              }
+            }
           : null,
       applicationUrl,
       stageInstanceIdFor: (stageId, slug, sectionIndex = null) =>

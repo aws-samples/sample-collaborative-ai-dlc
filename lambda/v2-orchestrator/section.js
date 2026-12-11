@@ -1021,36 +1021,46 @@ export const runParallelSection = async (segment, toolkit) => {
   // A unit in `heldBranchCleanup` (the walking skeleton while its gate is
   // open) keeps its branch for the reviewer; the gate deletes it on approval.
   const heldBranchCleanup = new Set();
+  const withBranchCleanupLock = makeMergeLock();
   const cleanUpUnitBranch = async (laneCtx, slug, unitBranch, rTag, expectedHeads = {}) => {
     if (typeof deleteUnitBranch !== 'function' || heldBranchCleanup.has(slug)) return;
-    const deletedFrom = await laneCtx.step(`unit-branch-cleanup-${sk}-${slug}${rTag}`, async () => {
-      let repos = [];
-      try {
-        const results = await deleteUnitBranch({
-          branch: unitBranch,
-          expectedHeads:
-            typeof expectedHeads === 'function' ? await expectedHeads() : expectedHeads,
-        });
-        repos = results.filter((r) => r.deleted.length).map((r) => r.repoId);
-      } catch (error) {
-        ctx.logger?.error?.('unit branch cleanup failed', { slug, error: error?.message });
-      }
-      // Written on every cleanup, even when nothing was deleted: a revision
-      // re-creates the branch, so an earlier round's list would be stale.
-      try {
-        await store.updateUnitState({
-          executionId,
-          sectionIndex: segment.index,
-          slug,
-          state: 'MERGED',
-          fromStates: ['MERGED'],
-          fields: { branchDeletedFrom: repos },
-        });
-      } catch (error) {
-        ctx.logger?.error?.('unit branch cleanup record failed', { slug, error: error?.message });
-      }
-      return repos;
-    });
+    const deletedFrom = await laneCtx.step(`unit-branch-cleanup-${sk}-${slug}${rTag}`, () =>
+      // One cleanup at a time: they share the run's cleanup lease.
+      withBranchCleanupLock(async () => {
+        let results;
+        try {
+          results = await deleteUnitBranch({
+            branch: unitBranch,
+            expectedHeads:
+              typeof expectedHeads === 'function' ? await expectedHeads() : expectedHeads,
+          });
+        } catch (error) {
+          ctx.logger?.error?.('unit branch cleanup failed', { slug, error: error?.message });
+          return [];
+        }
+        // null: the run lost the execution, so nothing was deleted and the
+        // new run's records are not touched.
+        if (!results) return [];
+        // A branch already gone counts as deleted, so a retried step (after
+        // its first attempt deleted the branch) still records it. A revision
+        // clears the list when its lane starts (unit-run).
+        const repos = results.filter((r) => r.absent).map((r) => r.repoId);
+        try {
+          await store.updateUnitState({
+            executionId,
+            sectionIndex: segment.index,
+            slug,
+            state: 'MERGED',
+            fromStates: ['MERGED'],
+            ...(runId ? { ifOrchestratorRunId: runId } : {}),
+            fields: { branchDeletedFrom: repos },
+          });
+        } catch (error) {
+          ctx.logger?.error?.('unit branch cleanup record failed', { slug, error: error?.message });
+        }
+        return results.filter((r) => r.deleted.length).map((r) => r.repoId);
+      }),
+    );
     if (deletedFrom.length)
       await emitEvent(
         laneCtx,
@@ -2063,7 +2073,13 @@ export const runParallelSection = async (segment, toolkit) => {
                 : revive
                   ? ['MERGED', 'FAILED', 'BLOCKED', 'PENDING', 'READY']
                   : ['PENDING', 'READY'],
-            fields: { branch: unitBranch, sessionId: laneSession, startedAt: true },
+            fields: {
+              branch: unitBranch,
+              sessionId: laneSession,
+              startedAt: true,
+              // A revision re-creates the branch an earlier cleanup deleted.
+              ...(revive ? { branchDeletedFrom: [] } : {}),
+            },
           });
         } catch {
           /* lost CAS tolerated: STAGE rows are the execution truth */

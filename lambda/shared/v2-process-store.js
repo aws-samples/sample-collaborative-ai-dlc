@@ -1080,6 +1080,58 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
       throw error;
     }
   };
+  // Hold a running execution while one of its lanes deletes an integrated unit
+  // branch (section.js cleanUpUnitBranch). Until release, no write can hand
+  // the execution to a new run (relaunch, rewind, repair), whose init-lane
+  // could re-create the branch being deleted. Unlike claimBranchCleanup, the
+  // run's own status writes are not fenced. Returns the lease's end, or null
+  // when the run no longer owns the execution or another run holds it.
+  const claimUnitBranchCleanup = async ({ executionId, runId, leaseMs }) => {
+    const ts = now();
+    const leaseUntil = new Date(Date.parse(ts) + leaseMs).toISOString();
+    try {
+      await ddb.send(
+        new UpdateCommand({
+          TableName: table(),
+          Key: executionMetaKey(executionId),
+          UpdateExpression:
+            'SET unitBranchCleanupLeaseUntil = :until, unitBranchCleanupRunId = :run',
+          ConditionExpression:
+            'orchestratorRunId = :run AND #status IN (:running, :waiting) AND (attribute_not_exists(unitBranchCleanupLeaseUntil) OR unitBranchCleanupLeaseUntil <= :now OR unitBranchCleanupRunId = :run)',
+          ExpressionAttributeNames: { '#status': 'status' },
+          ExpressionAttributeValues: {
+            ':run': runId,
+            ':until': leaseUntil,
+            ':now': ts,
+            ':running': 'RUNNING',
+            ':waiting': 'WAITING',
+          },
+        }),
+      );
+      return leaseUntil;
+    } catch (error) {
+      if (error?.name === 'ConditionalCheckFailedException') return null;
+      throw error;
+    }
+  };
+  const releaseUnitBranchCleanup = async ({ executionId, runId, leaseUntil }) => {
+    try {
+      await ddb.send(
+        new UpdateCommand({
+          TableName: table(),
+          Key: executionMetaKey(executionId),
+          UpdateExpression: 'REMOVE unitBranchCleanupLeaseUntil, unitBranchCleanupRunId',
+          ConditionExpression:
+            'unitBranchCleanupRunId = :run AND unitBranchCleanupLeaseUntil = :until',
+          ExpressionAttributeValues: { ':run': runId, ':until': leaseUntil },
+        }),
+      );
+      return true;
+    } catch (error) {
+      if (error?.name === 'ConditionalCheckFailedException') return false;
+      throw error;
+    }
+  };
   const releaseBranchCleanup = async ({ executionId, runId, leaseUntil }) => {
     try {
       await ddb.send(
@@ -1262,6 +1314,16 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
         '(attribute_not_exists(branchCleanupLeaseUntil) OR branchCleanupLeaseUntil <= :deliveryNow)',
       );
       values[':deliveryNow'] = values[':ts'];
+    }
+    if (orchestratorRunId !== undefined) {
+      // A lane deleting an integrated unit branch holds the run: no other run
+      // may take the execution until it releases (claimUnitBranchCleanup). The
+      // holding run re-stamping its own token is not fenced.
+      conditions.push(
+        '(attribute_not_exists(unitBranchCleanupLeaseUntil) OR unitBranchCleanupLeaseUntil <= :unitCleanupNow OR unitBranchCleanupRunId = :unitCleanupRun)',
+      );
+      values[':unitCleanupNow'] = values[':ts'];
+      values[':unitCleanupRun'] = orchestratorRunId ?? '';
     }
     if (fromStatus) {
       conditions.push('#status = :fromStatus');
@@ -4834,6 +4896,8 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     claimDelivery,
     claimBranchCleanup,
     releaseBranchCleanup,
+    claimUnitBranchCleanup,
+    releaseUnitBranchCleanup,
     saveDelivery,
     putWorkflowCheckpoint,
     getWorkflowCheckpoint,

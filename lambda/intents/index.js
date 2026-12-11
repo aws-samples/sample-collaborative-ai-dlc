@@ -9402,6 +9402,15 @@ export const handler = async (event, context) => {
           code: 'branch_cleanup_in_progress',
         });
       }
+      // A lane is deleting an integrated unit branch (store
+      // claimUnitBranchCleanup): a new run could re-create it meanwhile.
+      // Cancelling ends the run without starting one, so it isn't refused.
+      if (!path?.endsWith('/cancel') && held(current?.unitBranchCleanupLeaseUntil)) {
+        return response(409, {
+          error: 'A unit branch is being cleaned up. Try again in a moment.',
+          code: 'branch_cleanup_in_progress',
+        });
+      }
     }
 
     // Await each route so failures reach catch and finally closes the graph

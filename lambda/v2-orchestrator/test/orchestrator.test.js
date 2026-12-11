@@ -194,6 +194,8 @@ beforeEach(() => {
       listUnits: vi.fn(async () => []),
       updateUnitPlanDecisions: vi.fn(async () => ({})),
       getUnit: vi.fn(async () => null),
+      claimUnitBranchCleanup: vi.fn(async () => '2026-01-01T00:05:00.000Z'),
+      releaseUnitBranchCleanup: vi.fn(async () => true),
     },
     loadPlan: vi.fn(async () => ({
       valid: true,
@@ -2329,9 +2331,19 @@ describe('WP5 — parallel sections: lanes, skeleton, ladder, halt-and-ask', () 
 
   it('deletes each unit branch once the engine has merged it, after releasing the lane', async () => {
     deps.deleteIntegratedBranches = vi.fn(async ({ branch }) => [
-      { repoId: 'owner/repo', deleted: [branch], kept: [] },
+      { repoId: 'owner/repo', deleted: [branch], kept: [], absent: true },
     ]);
     expect((await start()).ok).toBe(true);
+    // Each cleanup runs inside the run's lease, which it releases.
+    expect(deps.store.claimUnitBranchCleanup).toHaveBeenCalledTimes(2);
+    expect(deps.store.releaseUnitBranchCleanup).toHaveBeenCalledTimes(2);
+    expect(deps.store.claimUnitBranchCleanup.mock.calls[0][0]).toMatchObject({
+      executionId: 'i1',
+      runId: expect.any(String),
+    });
+    expect(deps.store.releaseUnitBranchCleanup.mock.calls[0][0]).toMatchObject({
+      leaseUntil: '2026-01-01T00:05:00.000Z',
+    });
     expect(deps.deleteIntegratedBranches.mock.calls.map(([args]) => args)).toEqual(
       ['auth', 'billing'].map((slug) => ({
         projectId: 'p1',
@@ -2342,6 +2354,7 @@ describe('WP5 — parallel sections: lanes, skeleton, ladder, halt-and-ask', () 
         branch: `aidlc/i1--s1-unit-${slug}`,
         intentBranch: 'aidlc/i1',
         expectedHeads: {},
+        until: Date.parse('2026-01-01T00:05:00.000Z'),
       })),
     );
     const authRelease = deps.stopSession.mock.calls.findIndex(
@@ -2356,6 +2369,7 @@ describe('WP5 — parallel sections: lanes, skeleton, ladder, halt-and-ask', () 
       slug: 'auth',
       state: 'MERGED',
       fromStates: ['MERGED'],
+      ifOrchestratorRunId: expect.any(String),
       fields: { branchDeletedFrom: ['owner/repo'] },
     });
     expect(deps.store.appendEvent).toHaveBeenCalledWith(
@@ -2390,6 +2404,7 @@ describe('WP5 — parallel sections: lanes, skeleton, ladder, halt-and-ask', () 
         repoId: 'owner/repo',
         deleted: [],
         kept: [{ branch, reason: 'delete_failed', status: 403 }],
+        absent: false,
       },
     ]);
     expect((await start()).ok).toBe(true);
@@ -2403,11 +2418,41 @@ describe('WP5 — parallel sections: lanes, skeleton, ladder, halt-and-ask', () 
       slug: 'auth',
       state: 'MERGED',
       fromStates: ['MERGED'],
+      ifOrchestratorRunId: expect.any(String),
       fields: { branchDeletedFrom: [] },
     });
     expect(deps.store.appendEvent.mock.calls.map(([e]) => e.type)).not.toContain(
       'v2.unit.branch_deleted',
     );
+  });
+
+  it('keeps a branch deleted by an earlier attempt recorded when the cleanup step runs again', async () => {
+    // The first attempt deleted the branch but stopped before its step was
+    // recorded; the retry finds it already gone.
+    deps.deleteIntegratedBranches = vi.fn(async () => [
+      { repoId: 'owner/repo', deleted: [], kept: [], absent: true },
+    ]);
+    expect((await start()).ok).toBe(true);
+    expect(unitStates).toContainEqual(
+      expect.objectContaining({
+        slug: 'auth',
+        state: 'MERGED',
+        fields: { branchDeletedFrom: ['owner/repo'] },
+      }),
+    );
+    expect(unitStates.filter((row) => row.fields?.branchDeletedFrom?.length === 0)).toEqual([]);
+  });
+
+  it("neither deletes nor records anything once the run can't hold its cleanup lease", async () => {
+    // A rewind, relaunch or repair took the execution: the new run's branch
+    // and records are left alone.
+    deps.store.claimUnitBranchCleanup.mockResolvedValue(null);
+    deps.deleteIntegratedBranches = vi.fn(async () => []);
+    expect((await start()).ok).toBe(true);
+    expect(deps.store.claimUnitBranchCleanup).toHaveBeenCalledTimes(2);
+    expect(deps.deleteIntegratedBranches).not.toHaveBeenCalled();
+    expect(deps.store.releaseUnitBranchCleanup).not.toHaveBeenCalled();
+    expect(unitStates.some((row) => row.fields?.branchDeletedFrom)).toBe(false);
   });
 
   it('keeps a merged lane merged when its branch cleanup fails', async () => {
@@ -3127,7 +3172,7 @@ describe('PR per unit delivery', () => {
       ancestorSha.startsWith('squash-'),
     );
     deps.deleteIntegratedBranches = vi.fn(async ({ repos, branch }) =>
-      repos.map((repoId) => ({ repoId, deleted: [branch], kept: [] })),
+      repos.map((repoId) => ({ repoId, deleted: [branch], kept: [], absent: true })),
     );
     expect((await start()).ok).toBe(true);
     expect(deps.deleteIntegratedBranches).toHaveBeenCalledOnce();
@@ -4538,6 +4583,13 @@ describe('WP5 — engine-gate decisions', () => {
         .filter((p) => p.command === 'init-lane' && p.unitSlug === 'auth')
         .map((p) => p.restartFromIntent),
     ).toEqual([undefined, true]);
+    // The revision re-creates the branch an earlier cleanup deleted, so its
+    // lane start clears the deleted list; the first start doesn't.
+    expect(
+      unitStates
+        .filter((u) => u.slug === 'auth' && u.state === 'RUNNING' && u.fields?.branch)
+        .map((u) => u.fields.branchDeletedFrom),
+    ).toEqual([undefined, []]);
     // Revision stages resumed from the answered skeleton gate (feedback in).
     const revisionRuns = stageStarts().filter(
       (p) => p.unitSlug === 'auth' && String(p.resumeFrom ?? '').startsWith('eg-skeleton-s1'),

@@ -407,6 +407,7 @@ const callProvider = async (provider, operation, ctx, repo, args = {}) => {
         branch: args.branch,
         intentBranch: args.intentBranch,
         expectedHeadSha: args.expectedHeadSha ?? null,
+        deadline: args.deadline ?? null,
       });
     default:
       throw Object.assign(new Error('Unsupported source-control operation'), {
