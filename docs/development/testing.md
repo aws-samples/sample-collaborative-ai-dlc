@@ -576,6 +576,17 @@ the starter configuration. The fixture also checks:
   the checkout afterwards, and its push does not arrive at the Git server. The
   conversation is kept in the workspace, and the MCP configuration of the run lay
   outside it and is removed;
+- a start over of that intent, under the same two policies. A process of the
+  intent, started in the sandbox as every native process is, leaves what such a
+  process can leave: links to another workspace, to the cache of the space and
+  out of the storage, a link in the place of the directory of a checkout,
+  directories and a file without rights, a pipe, a socket, and names with a
+  newline, a leading dash and bytes that are no text. The records of the
+  workspace are then taken off the row, as Start does for a start over, and the
+  real prepare runs: the workspace is empty when the clone begins, the checkouts
+  are fresh and on the intent branch, the conversation store is gone, the
+  install ran again and is recorded, and everything the links led to is as it
+  was;
 - that a scope is refused for an unsafe id and for a workspace path that is a link.
 
 The install of AI-DLC itself needs Bun and two hosts outside the container, so it

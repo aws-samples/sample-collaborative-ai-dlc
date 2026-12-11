@@ -13,6 +13,7 @@ import {
   mkdtemp,
   readdir,
   readFile,
+  readlink,
   realpath,
   rm,
   symlink,
@@ -46,6 +47,7 @@ const { materializeAttachments } = await import('../attachments.js');
 const { createBusyTracker, dispatchInvocation } = await import('../http-server.js');
 const { createNativePrepareStart, nativePrepare } = await import('../commands/native-prepare.js');
 const { runGitCommand } = await import('../git-runner.js');
+const { emptyNativeWorkspace } = await import('../native-workspace.js');
 const { currentSandbox, DEFAULT_SANDBOX_CONFIG } = await import('../sandbox/launcher.js');
 const { currentWorkspaceScope, mountTable } = await import('../sandbox/workspace-scope.js');
 const { checkoutRepos } = await import('../workspace.js');
@@ -163,6 +165,59 @@ describe('nativePrepare', () => {
     vi
       .spyOn(mountTable, 'read')
       .mockReturnValue(`521 579 0:51 / ${root} rw - nfs4 127.0.0.1:/ rw,vers=4.1,port=20362`);
+  const unscoped = (_ids, operation) => operation();
+  // Every entry below a directory, by its path from there. No link is followed.
+  const holds = async (directory) => (await readdir(directory, { recursive: true })).toSorted();
+  // The emptying of the runtime, with its calls counted.
+  const emptying = () =>
+    vi.fn(() => emptyNativeWorkspace({ projectId: 'p1', intentId: 'i1', root }));
+
+  // The files of an intent as the runtime places them: read-only, with their
+  // directory (attachments.js). The bucket is a stand-in.
+  const NOTES = [{ attachmentId: 'a1', filename: 'notes.md', s3Key: 'k1', s3VersionId: 'v1' }];
+  const REFERENCES = ['a1-notes.md', 'manifest.json'].map((name) =>
+    path.join('.aidlc', 'references', name),
+  );
+  const placed = (args) =>
+    materializeAttachments({
+      ...args,
+      bucket: 'artifacts',
+      env: {},
+      client: {
+        send: async () => ({ Body: { transformToByteArray: async () => Buffer.from('notes') } }),
+      },
+    });
+  // The checkouts as the stand-in for Git leaves them, and nothing else.
+  const FRESH = ['acme', 'acme/api', 'acme/api/.git', 'acme/web', 'acme/web/.git'];
+
+  // A workspace as a run leaves it that prepared it and worked in it: the
+  // checkouts with a setting of a turn, work that was not delivered and a
+  // tree of packages, the conversation store, the files of the intent, and
+  // beside the repositories a file and a link. Answers where the link leads:
+  // the workspace of another intent of the space.
+  const workedIn = async () => {
+    const neighbour = path.join(root, 'spaces', 'p1', 'intents', 'i2');
+    await mkdir(path.join(neighbour, 'acme', 'api', '.git'), { recursive: true });
+    await writeFile(path.join(neighbour, 'acme', 'api', 'work.txt'), 'of another intent');
+    for (const repo of ['acme/api', 'acme/web']) {
+      await mkdir(path.join(workspace, repo, '.git'), { recursive: true });
+      await writeFile(path.join(workspace, repo, '.git', 'config'), '[user]\n\tname = a turn\n');
+      await writeFile(path.join(workspace, repo, 'not-delivered.txt'), 'work of a turn');
+    }
+    const packages = path.join(workspace, 'acme', 'api', 'node_modules');
+    for (const name of ['left-pad', path.join('@scope', 'tool')]) {
+      await mkdir(path.join(packages, name, 'lib'), { recursive: true });
+      await writeFile(path.join(packages, name, 'lib', 'index.js'), 'module.exports = 1;\n');
+    }
+    await mkdir(path.join(packages, '.bin'));
+    await symlink('../left-pad/lib/index.js', path.join(packages, '.bin', 'left-pad'));
+    await mkdir(path.join(workspace, '.aidlc', 'claude', 'projects'), { recursive: true });
+    await writeFile(path.join(workspace, '.aidlc', 'claude', 'projects', 'session.jsonl'), '{}\n');
+    await placed({ workspaceDir: workspace, attachments: NOTES });
+    await writeFile(path.join(workspace, 'beside.txt'), 'left by a process');
+    await symlink(neighbour, path.join(workspace, 'neighbour'));
+    return neighbour;
+  };
 
   describe('what it refuses before it touches the storage', () => {
     const untouched = async (deps) => {
@@ -654,6 +709,378 @@ describe('nativePrepare', () => {
     });
   });
 
+  // No record of the checkouts on the row: the workspace is set up from
+  // nothing. That is a first start, a run that did not finish, and an intent
+  // that a member starts over, whose records Start took off the row. Turns
+  // have run in the workspace of such an intent, and Git is about to run
+  // there without the sandbox.
+  describe('a run without a record on a workspace that an earlier run worked in', () => {
+    const REPOS = [
+      { repo: 'acme/api', startCommit: COMMIT_A },
+      { repo: 'acme/web', startCommit: COMMIT_B },
+    ];
+
+    it('empties the workspace before the first Git command, and sets it up again', async () => {
+      const neighbour = await workedIn();
+      const references = path.join(workspace, '.aidlc', 'references');
+      expect((await lstat(references)).mode & 0o777).toBe(0o555);
+      const theirs = await holds(neighbour);
+      const seen = {};
+      const clone = fakeCheckoutRepos();
+      const answer = fakeGit();
+      const meta = nativeMeta({ attachments: NOTES, orchestratorRunId: 'run-2' });
+      const deps = depsFor(meta, {
+        enterScope: unscoped,
+        checkoutRepos: vi.fn(async (args) => {
+          seen.atTheClone ??= await holds(workspace);
+          return clone(args);
+        }),
+        git: vi.fn(async (...args) => {
+          seen.atGit ??= await holds(workspace);
+          return answer(...args);
+        }),
+        materializeAttachments: vi.fn(placed),
+      });
+
+      const result = await nativePrepare({ ...ids, orchestratorRunId: 'run-2' }, deps);
+
+      // Nothing that a process of the intent wrote is there when the clone
+      // begins, and Git that reads a checkout finds the fresh ones alone.
+      expect(seen).toEqual({ atTheClone: [], atGit: FRESH });
+      expect(result).toEqual({
+        ok: true,
+        intentId: 'i1',
+        executionId: 'i1',
+        repos: REPOS,
+        reused: false,
+        methodology: METHODOLOGY,
+        gateAttachments: true,
+      });
+      // The fresh checkouts are recorded, the files of the intent placed
+      // again and the methodology installed again.
+      expect(deps.store.recordNativeWorkspace).toHaveBeenCalledExactlyOnceWith({
+        executionId: 'i1',
+        repos: REPOS,
+      });
+      expect(deps.materializeAttachments).toHaveBeenCalledExactlyOnceWith({
+        workspaceDir: workspace,
+        attachments: NOTES,
+      });
+      expect(deps.install).toHaveBeenCalledExactlyOnceWith({
+        meta,
+        projectId: 'p1',
+        executionId: 'i1',
+        workspace,
+        project: path.join(workspace, 'acme', 'api'),
+      });
+      expect(await holds(workspace)).toEqual([
+        '.aidlc',
+        '.aidlc/references',
+        ...REFERENCES,
+        ...FRESH,
+      ]);
+      expect(await readFile(path.join(references, 'a1-notes.md'), 'utf8')).toBe('notes');
+      // Where the link beside the repositories led, all is as it was.
+      expect(await holds(neighbour)).toEqual(theirs);
+      expect(await readFile(path.join(neighbour, 'acme', 'api', 'work.txt'), 'utf8')).toBe(
+        'of another intent',
+      );
+    });
+
+    // The runtime empties in its own process, which sees the whole storage,
+    // and enters the scope of the intent for the clone only then. Git of the
+    // clone runs behind the cover and not in the sandbox, which holds because
+    // the workspace is empty by then.
+    it('empties before it enters the scope of the intent, and clones behind the cover', async () => {
+      mounted();
+      await workedIn();
+      const steps = [];
+      const spawned = [];
+      const spawnFn = (...launch) => {
+        spawned.push(launch);
+        const child = new EventEmitter();
+        setImmediate(() => child.emit('close', 0));
+        return child;
+      };
+      const emptyWorkspace = vi.fn(async () => {
+        steps.push({
+          step: 'empty',
+          scope: currentWorkspaceScope(),
+          holds: await holds(workspace),
+        });
+        return emptyNativeWorkspace({ projectId: 'p1', intentId: 'i1', root });
+      });
+      const { enterScope: _, ...deps } = depsFor(nativeMeta(), {
+        emptyWorkspace,
+        checkoutRepos: vi.fn(async (args) => {
+          steps.push({
+            step: 'clone',
+            scope: currentWorkspaceScope(),
+            holds: await holds(workspace),
+          });
+          await runGitCommand('git', ['checkout', '-b', args.branch], {
+            cwd: args.workspaceDir,
+            spawnFn,
+          });
+          return fakeCheckoutRepos()(args);
+        }),
+      });
+
+      expect(await nativePrepare(ids, deps)).toMatchObject({ ok: true, reused: false });
+
+      expect(steps).toEqual([
+        { step: 'empty', scope: null, holds: expect.arrayContaining(['beside.txt', 'neighbour']) },
+        { step: 'clone', scope: { root, workspace }, holds: [] },
+      ]);
+      expect(emptyWorkspace).toHaveBeenCalledOnce();
+      const [[command, gitArgs, options]] = spawned;
+      expect(command).toBe('/usr/bin/bwrap');
+      expect(gitArgs).toEqual(expect.arrayContaining(['--bind', workspace, workspace]));
+      expect(options.stdio).not.toContain('ipc');
+    });
+
+    it('empties on a first start as well, where there is nothing to remove', async () => {
+      const emptyWorkspace = emptying();
+      const deps = depsFor(nativeMeta(), { enterScope: unscoped, emptyWorkspace });
+      expect(await nativePrepare(ids, deps)).toEqual({
+        ok: true,
+        intentId: 'i1',
+        executionId: 'i1',
+        repos: REPOS,
+        reused: false,
+        methodology: METHODOLOGY,
+        gateAttachments: true,
+      });
+      expect(emptyWorkspace).toHaveBeenCalledOnce();
+      await expect(emptyWorkspace.mock.results[0].value).resolves.toEqual({ removed: 0 });
+      expect(emptyWorkspace.mock.invocationCallOrder[0]).toBeLessThan(
+        deps.checkoutRepos.mock.invocationCallOrder[0],
+      );
+      expect(await holds(workspace)).toEqual(FRESH);
+    });
+
+    // The runtime sees the whole storage. A link that a turn left in the
+    // place of the files of the intent is removed as a link with the rest,
+    // and the files are placed in a directory of the workspace. What the link
+    // led to is not written and not removed.
+    it.each([
+      ['.aidlc', (other) => symlink(other, path.join(workspace, '.aidlc'))],
+      [
+        '.aidlc/references',
+        async (other) => {
+          await mkdir(path.join(workspace, '.aidlc'));
+          await symlink(
+            path.join(other, 'references'),
+            path.join(workspace, '.aidlc', 'references'),
+          );
+        },
+      ],
+      [
+        '.aidlc as a file',
+        async () => {
+          await writeFile(path.join(workspace, '.aidlc'), '');
+        },
+      ],
+    ])(
+      'removes a link in the place of %s and places the files in the workspace',
+      async (_name, plant) => {
+        const other = path.join(root, 'spaces', 'p2', 'intents', 'i9', '.aidlc');
+        await mkdir(path.join(other, 'references'), { recursive: true });
+        await writeFile(path.join(other, 'references', 'theirs.txt'), 'theirs');
+        await mkdir(workspace, { recursive: true });
+        await plant(other);
+        const prepared = depsFor(nativeMeta({ attachments: NOTES }), {
+          enterScope: unscoped,
+          materializeAttachments: vi.fn(placed),
+        });
+        expect(await nativePrepare(ids, prepared)).toMatchObject({ ok: true, reused: false });
+        expect(await holds(workspace)).toEqual([
+          '.aidlc',
+          '.aidlc/references',
+          ...REFERENCES,
+          ...FRESH,
+        ]);
+        expect((await lstat(path.join(workspace, '.aidlc'))).isDirectory()).toBe(true);
+        expect((await lstat(path.join(workspace, '.aidlc', 'references'))).isDirectory()).toBe(
+          true,
+        );
+        expect(await holds(path.dirname(other))).toEqual([
+          '.aidlc',
+          '.aidlc/references',
+          '.aidlc/references/theirs.txt',
+        ]);
+        expect(await readFile(path.join(other, 'references', 'theirs.txt'), 'utf8')).toBe('theirs');
+      },
+    );
+
+    describe('that cannot be emptied', () => {
+      const nothingDone = (deps) => {
+        expect(deps.checkoutRepos).not.toHaveBeenCalled();
+        expect(deps.git).not.toHaveBeenCalled();
+        expect(deps.store.recordNativeWorkspace).not.toHaveBeenCalled();
+        expect(deps.materializeAttachments).not.toHaveBeenCalled();
+        expect(deps.install).not.toHaveBeenCalled();
+      };
+
+      it.each([
+        [
+          'an entry that the file system does not remove',
+          Object.assign(new Error('EBUSY: resource busy or locked, unlink'), { code: 'EBUSY' }),
+          { reason: 'native_workspace_not_emptied', detail: 'EBUSY' },
+        ],
+        [
+          'a failure that has no code',
+          new Error('the storage went away'),
+          { reason: 'native_workspace_not_emptied', detail: 'the storage went away' },
+        ],
+        [
+          'a workspace that is no real directory any more',
+          Object.assign(new Error('The native workspace is not a directory'), {
+            code: 'native_workspace_invalid',
+          }),
+          // The words of the refusal, as where the workspace is made.
+          { reason: 'native_workspace_invalid', detail: 'The native workspace is not a directory' },
+        ],
+      ])(
+        'answers a named reason for %s, and clones, records and installs nothing',
+        async (_name, error, expected) => {
+          await workedIn();
+          const before = await holds(workspace);
+          const enterScope = vi.fn(unscoped);
+          const deps = depsFor(nativeMeta({ attachments: NOTES }), {
+            enterScope,
+            emptyWorkspace: vi.fn(async () => {
+              throw error;
+            }),
+          });
+          expect(await nativePrepare(ids, deps)).toEqual({ ok: false, ...expected });
+          nothingDone(deps);
+          // The scope of the intent is not entered for a clone that does not run.
+          expect(enterScope).not.toHaveBeenCalled();
+          expect(await holds(workspace)).toEqual(before);
+        },
+      );
+
+      // Nothing stands in for the emptying here. A tree that is nested deeper
+      // than the longest path of the system cannot be removed by its paths.
+      it('answers native_workspace_not_emptied for a tree that is nested too deep, and Git does not run', async () => {
+        const top = 'd'.repeat(200);
+        await workedIn();
+        execFileSync(
+          process.execPath,
+          [
+            '-e',
+            `const fs = require('node:fs');
+             for (let level = 0; level < 25; level += 1) {
+               fs.mkdirSync(process.argv[1]);
+               process.chdir(process.argv[1]);
+             }`,
+            top,
+          ],
+          { cwd: workspace },
+        );
+        const deps = depsFor(nativeMeta({ attachments: NOTES }), { enterScope: unscoped });
+        try {
+          expect(await nativePrepare(ids, deps)).toEqual({
+            ok: false,
+            reason: 'native_workspace_not_emptied',
+            detail: 'ENAMETOOLONG',
+          });
+          nothingDone(deps);
+        } finally {
+          // `rm` of the system does not name an entry by its whole path.
+          execFileSync('rm', ['-rf', '--', path.join(workspace, top)]);
+        }
+      });
+    });
+  });
+
+  // Each of these is asked before the workspace is touched: the workspace of
+  // an earlier run stays as it is, with what was not delivered.
+  describe('what it refuses before it empties a workspace', () => {
+    const run7 = { ...ids, orchestratorRunId: 'run-7' };
+    it.each([
+      // Cancel takes the run id off the row, and a start over puts a new one.
+      [
+        'a run that is no longer the one on the row',
+        'retired',
+        () => ({ meta: nativeMeta({ orchestratorRunId: 'run-8' }), payload: run7 }),
+      ],
+      [
+        'a row without a run, as Cancel leaves it',
+        'retired',
+        () => ({ meta: nativeMeta({ orchestratorRunId: null }), payload: run7 }),
+      ],
+      [
+        'a platform execution',
+        'native_execution_required',
+        () => {
+          const meta = nativeMeta();
+          delete meta.engine;
+          return { meta };
+        },
+      ],
+      [
+        'a row of another space',
+        'execution_not_found',
+        () => ({ meta: nativeMeta({ projectId: 'p2' }) }),
+      ],
+      [
+        'a row of another intent',
+        'execution_not_found',
+        () => ({ meta: nativeMeta({ intentId: 'i2' }) }),
+      ],
+      [
+        'a row it may not read',
+        'execution_unavailable',
+        () => ({
+          meta: nativeMeta(),
+          over: {
+            store: {
+              getExecution: vi.fn(async () => {
+                throw Object.assign(new Error('No engine data grant for this invocation'), {
+                  code: 'ENGINE_DATA_GRANT_MISSING',
+                });
+              }),
+              recordNativeWorkspace: vi.fn(),
+            },
+          },
+        }),
+      ],
+      [
+        'an execution without a repository',
+        'native_repository_required',
+        () => ({ meta: nativeMeta({ repos: [] }) }),
+      ],
+      [
+        'an execution without a branch',
+        'branch_setup_failed',
+        () => ({ meta: nativeMeta({ branch: null }) }),
+      ],
+      [
+        'a runtime without the storage',
+        'native_storage_unavailable',
+        () => ({ meta: nativeMeta(), over: { storageAvailable: async () => false } }),
+      ],
+      [
+        'two repositories in one directory',
+        'checkout_failed',
+        () => ({ meta: nativeMeta({ repos: ['acme/api', 'acme/api/sub'] }) }),
+      ],
+    ])('%s: %s', async (_name, reason, build) => {
+      const { meta, payload = ids, over = {} } = build();
+      await workedIn();
+      const before = await holds(workspace);
+      const emptyWorkspace = emptying();
+      const deps = depsFor(meta, { enterScope: unscoped, emptyWorkspace, ...over });
+      expect(await nativePrepare(payload, deps)).toMatchObject({ ok: false, reason });
+      expect(emptyWorkspace).not.toHaveBeenCalled();
+      expect(deps.checkoutRepos).not.toHaveBeenCalled();
+      expect(deps.store.recordNativeWorkspace).not.toHaveBeenCalled();
+      expect(await holds(workspace)).toEqual(before);
+    });
+  });
+
   describe('a run on a workspace that is recorded', () => {
     const recorded = () =>
       nativeMeta({
@@ -714,18 +1141,95 @@ describe('nativePrepare', () => {
     ])('reports a checkout that %s and clones nothing again', async (_name, damage) => {
       await checkouts();
       await damage(path.join(workspace, 'acme', 'web'));
-      const deps = depsFor(recorded(), { enterScope: (_ids, operation) => operation() });
+      const emptyWorkspace = emptying();
+      const deps = depsFor(recorded(), { enterScope: unscoped, emptyWorkspace });
       expect(await nativePrepare(ids, deps)).toEqual({
         ok: false,
         reason: 'native_checkout_missing',
         detail: 'the workspace has no checkout of acme/web',
       });
+      // Nor is the workspace emptied for it: a member starts the intent over.
+      expect(emptyWorkspace).not.toHaveBeenCalled();
       expect(deps.checkoutRepos).not.toHaveBeenCalled();
       expect(deps.git).not.toHaveBeenCalled();
       expect(await readFile(path.join(workspace, 'acme', 'api', 'local-work.txt'), 'utf8')).toBe(
         'not committed',
       );
     });
+
+    // The record says that the workspace is the intent's: what its turns
+    // wrote, in the checkouts and beside them, is what the next turn needs.
+    it('empties nothing: the work of the turns and their conversations stay', async () => {
+      const neighbour = await workedIn();
+      const before = await holds(workspace);
+      const emptyWorkspace = emptying();
+      const deps = depsFor(
+        { ...recorded(), attachments: NOTES },
+        {
+          enterScope: unscoped,
+          emptyWorkspace,
+          materializeAttachments: vi.fn(placed),
+        },
+      );
+      expect(await nativePrepare(ids, deps)).toMatchObject({ ok: true, reused: true });
+      expect(emptyWorkspace).not.toHaveBeenCalled();
+      expect(deps.checkoutRepos).not.toHaveBeenCalled();
+      expect(await holds(workspace)).toEqual(before);
+      expect(await readFile(path.join(workspace, 'acme', 'api', 'not-delivered.txt'), 'utf8')).toBe(
+        'work of a turn',
+      );
+      expect(
+        await readFile(
+          path.join(workspace, '.aidlc', 'claude', 'projects', 'session.jsonl'),
+          'utf8',
+        ),
+      ).toBe('{}\n');
+      expect(await readFile(path.join(workspace, 'beside.txt'), 'utf8')).toBe('left by a process');
+      expect(await readlink(path.join(workspace, 'neighbour'))).toBe(neighbour);
+    });
+
+    // The runtime sees the whole storage. On a workspace that is recorded
+    // nothing is removed, so a link that a turn left in the place of the
+    // files of the intent is still there, and must not lead the writes of
+    // the runtime into another workspace.
+    it.each([
+      ['.aidlc', (other) => symlink(other, path.join(workspace, '.aidlc'))],
+      [
+        '.aidlc/references',
+        async (other) => {
+          await mkdir(path.join(workspace, '.aidlc'));
+          await symlink(
+            path.join(other, 'references'),
+            path.join(workspace, '.aidlc', 'references'),
+          );
+        },
+      ],
+      [
+        '.aidlc as a file',
+        async () => {
+          await writeFile(path.join(workspace, '.aidlc'), '');
+        },
+      ],
+    ])(
+      'refuses to write through a link in the place of %s, and leaves it there',
+      async (_name, plant) => {
+        const other = path.join(root, 'spaces', 'p2', 'intents', 'i9', '.aidlc');
+        await mkdir(path.join(other, 'references'), { recursive: true });
+        await writeFile(path.join(other, 'references', 'theirs.txt'), 'theirs');
+        await checkouts();
+        await plant(other);
+        const before = await holds(workspace);
+        const prepared = depsFor({ ...recorded(), attachments: NOTES }, { enterScope: unscoped });
+        expect(await nativePrepare(ids, prepared)).toMatchObject({
+          ok: false,
+          reason: 'native_workspace_invalid',
+        });
+        expect(prepared.materializeAttachments).not.toHaveBeenCalled();
+        expect(prepared.install).not.toHaveBeenCalled();
+        expect(await readdir(path.join(other, 'references'))).toEqual(['theirs.txt']);
+        expect(await holds(workspace)).toEqual(before);
+      },
+    );
   });
 
   describe('attachments', () => {
@@ -759,12 +1263,31 @@ describe('nativePrepare', () => {
       });
     });
 
+    // On a workspace that is recorded, where nothing is removed: a link in
+    // the place of the files is of no account to an intent that has none.
     it('are not looked at when the intent has none', async () => {
-      const prepared = depsFor(nativeMeta(), { enterScope: (_ids, operation) => operation() });
-      await mkdir(workspace, { recursive: true });
-      await symlink(tmpdir(), path.join(workspace, '.aidlc'));
-      expect((await nativePrepare(ids, prepared)).ok).toBe(true);
+      const elsewhere = path.join(root, 'elsewhere');
+      await mkdir(elsewhere);
+      await writeFile(path.join(elsewhere, 'theirs.txt'), 'theirs');
+      for (const repo of ['acme/api', 'acme/web']) {
+        await mkdir(path.join(workspace, repo, '.git'), { recursive: true });
+      }
+      await symlink(elsewhere, path.join(workspace, '.aidlc'));
+      const prepared = depsFor(
+        nativeMeta({
+          nativeWorkspace: {
+            repos: [
+              { repo: 'acme/api', startCommit: COMMIT_A },
+              { repo: 'acme/web', startCommit: COMMIT_B },
+            ],
+          },
+        }),
+        { enterScope: unscoped },
+      );
+      expect(await nativePrepare(ids, prepared)).toMatchObject({ ok: true, reused: true });
       expect(prepared.materializeAttachments).not.toHaveBeenCalled();
+      expect(await readlink(path.join(workspace, '.aidlc'))).toBe(elsewhere);
+      expect(await readdir(elsewhere)).toEqual(['theirs.txt']);
     });
 
     // The files of an answer (native-references.js). A member attaches them
@@ -937,38 +1460,6 @@ describe('nativePrepare', () => {
         }),
       });
       expect(await nativePrepare(ids, prepared)).not.toHaveProperty('gateAttachments');
-    });
-
-    // The runtime sees the whole storage. A link that a turn left must not
-    // lead its writes into another workspace.
-    it.each([
-      ['.aidlc', (other) => symlink(other, path.join(workspace, '.aidlc'))],
-      [
-        '.aidlc/references',
-        async (other) => {
-          await mkdir(path.join(workspace, '.aidlc'));
-          await symlink(other, path.join(workspace, '.aidlc', 'references'));
-        },
-      ],
-      [
-        '.aidlc as a file',
-        async () => {
-          await writeFile(path.join(workspace, '.aidlc'), '');
-        },
-      ],
-    ])('refuses to write through a link in the place of %s', async (_name, plant) => {
-      const other = path.join(root, 'spaces', 'p2', 'intents', 'i9', '.aidlc');
-      await mkdir(path.join(other, 'references'), { recursive: true });
-      await writeFile(path.join(other, 'references', 'theirs.txt'), 'theirs');
-      await mkdir(workspace, { recursive: true });
-      await plant(other);
-      const prepared = deps();
-      expect(await nativePrepare(ids, prepared)).toMatchObject({
-        ok: false,
-        reason: 'native_workspace_invalid',
-      });
-      expect(prepared.materializeAttachments).not.toHaveBeenCalled();
-      expect(await readdir(path.join(other, 'references'))).toEqual(['theirs.txt']);
     });
 
     it('fail the run with a named reason when they cannot be placed', async () => {
@@ -1393,6 +1884,84 @@ describe.skipIf(!existsSync(gitHttpBackend))('nativePrepare with real Git', () =
     expect(git(['symbolic-ref', '--short', 'HEAD'], api)).toBe('aidlc/add-search');
     expect(await readFile(path.join(api, 'not-committed.txt'), 'utf8')).toBe('work in progress');
     expect(existsSync(path.join(api, 'upstream.txt'))).toBe(false);
+  });
+
+  // An intent that a member starts over. Start has taken the record of the
+  // checkouts off the row, and the runs before have worked in the workspace.
+  it('sets up again a workspace that an earlier run worked in: fresh clones on the intent branch, and a new record', async () => {
+    await serve();
+    const meta = nativeMeta({
+      attachments: [{ attachmentId: 'a1', filename: 'notes.md', s3Key: 'k', s3VersionId: 'v' }],
+    });
+    const first = await run(meta).result;
+    expect(first).toMatchObject({ ok: true, reused: false });
+    // What the turns left: a commit that was not delivered, a file that was
+    // not committed, a setting in the checkout, the conversation store, and
+    // a file and a link beside the repositories.
+    const api = path.join(workspace, 'acme', 'api');
+    await writeFile(path.join(api, 'feature.js'), 'export const feature = 1;\n');
+    git(['add', '-A'], api);
+    git([...commitAs, 'a commit of a turn'], api);
+    const local = git(['rev-parse', 'HEAD'], api);
+    await writeFile(path.join(api, 'not-committed.txt'), 'work in progress');
+    git(['config', '--local', 'user.name', 'a turn'], api);
+    await mkdir(path.join(workspace, '.aidlc', 'claude'));
+    await writeFile(path.join(workspace, '.aidlc', 'claude', 'session.jsonl'), '{}\n');
+    await writeFile(path.join(workspace, 'beside.txt'), 'left by a process');
+    await symlink(served, path.join(workspace, 'to-the-remote'));
+    // The base has moved on at the remote since.
+    const peer = path.join(root, 'peer');
+    git(['clone', '-q', path.join(served, 'acme', 'api.git'), peer]);
+    git(['checkout', '-q', 'develop'], peer);
+    await writeFile(path.join(peer, 'upstream.txt'), 'upstream');
+    git(['add', '-A'], peer);
+    git([...commitAs, 'upstream'], peer);
+    git(['push', '-q', 'origin', 'develop'], peer);
+    const upstream = git(['rev-parse', 'HEAD'], peer);
+    const remoteRefs = () =>
+      ['acme/api', 'acme/web'].map((repo) =>
+        git(['for-each-ref'], path.join(served, `${repo}.git`)),
+      );
+    const atTheRemote = remoteRefs();
+    delete meta.nativeWorkspace;
+    remote.calls.length = 0;
+
+    const again = run(meta);
+    const repos = [
+      { repo: 'acme/api', startCommit: upstream },
+      { repo: 'acme/web', startCommit: bases['acme/web@main'] },
+    ];
+    expect(await again.result).toEqual({ ...first, repos });
+    // Cloned again, recorded again, and the methodology installed again.
+    expect(remote.calls.map(({ repository }) => repository)).toEqual(['acme/api', 'acme/web']);
+    expect(meta.nativeWorkspace.repos).toEqual(repos);
+    expect(again.deps.store.recordNativeWorkspace).toHaveBeenCalledOnce();
+    expect(again.deps.install).toHaveBeenCalledOnce();
+
+    // The workspace holds the fresh checkouts and the files of the intent,
+    // and nothing of the runs before.
+    expect((await readdir(workspace)).toSorted()).toEqual(['.aidlc', 'acme']);
+    expect(await readdir(path.join(workspace, '.aidlc'))).toEqual(['references']);
+    expect(
+      await readFile(path.join(workspace, '.aidlc', 'references', 'a1-notes.md'), 'utf8'),
+    ).toBe('notes');
+    expect((await readdir(path.join(workspace, 'acme'))).toSorted()).toEqual(['api', 'web']);
+    for (const repo of ['acme/api', 'acme/web']) {
+      const checkout = path.join(workspace, repo);
+      expect(git(['symbolic-ref', '--short', 'HEAD'], checkout)).toBe('aidlc/add-search');
+      expect(git(['status', '--porcelain'], checkout)).toBe('');
+    }
+    // The checkout is the remote's of now, without the commit of the turn...
+    expect(git(['rev-parse', 'HEAD'], api)).toBe(upstream);
+    expect(upstream).not.toBe(local);
+    expect((await readdir(api)).toSorted()).toEqual(['.git', 'README.md', 'upstream.txt']);
+    expect(() => git(['cat-file', '-e', `${local}^{commit}`], api)).toThrow();
+    // ...and its configuration is the engine's own, without the turn's.
+    const settings = git(['config', '--local', '--name-only', '--list'], api).split('\n');
+    expect(settings).toContain('checkout.workers');
+    expect(settings).not.toContain('user.name');
+    // Where the link led, nothing is gone, and nothing was pushed.
+    expect(remoteRefs()).toEqual(atTheRemote);
   });
 
   it('fails for a repository that cannot be reached and leaves no checkout of it', async () => {
