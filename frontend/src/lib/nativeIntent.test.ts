@@ -7,7 +7,7 @@ vi.mock('@/services/api', async (importOriginal) => ({
   api: { get: api.get },
 }));
 
-import { isNativeIntent, nativeChoiceText } from './nativeIntent';
+import { isAgentRunning, isNativeIntent, nativeChoiceText } from './nativeIntent';
 import { reshapeDisabledReason } from './intentActions';
 import { intentCompiledQuery } from './intentEntry';
 import { qk } from './queryKeys';
@@ -46,6 +46,22 @@ describe('nativeChoiceText', () => {
   it('says nothing for a choice without a label', () => {
     expect(nativeChoiceText({})).toBeUndefined();
     expect(nativeChoiceText({ description: 'Night skyline' })).toBeUndefined();
+  });
+});
+
+describe('isAgentRunning', () => {
+  it('follows the stage rows of a workflow intent', () => {
+    expect(
+      isAgentRunning([{ state: 'SUCCEEDED' }, { state: 'RUNNING' }], { status: 'RUNNING' }),
+    ).toBe(true);
+    // A workflow intent goes by its stage rows, not by its own status.
+    expect(isAgentRunning([{ state: 'SUCCEEDED' }], { status: 'RUNNING' })).toBe(false);
+  });
+
+  it('follows the status of a native intent, which has no stage rows', () => {
+    expect(isAgentRunning([], { engine: 'native', status: 'RUNNING' })).toBe(true);
+    expect(isAgentRunning([], { engine: 'native', status: 'WAITING' })).toBe(false);
+    expect(isAgentRunning([], null)).toBe(false);
   });
 });
 

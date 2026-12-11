@@ -36,7 +36,8 @@ interface ToolCallEntry {
 
 interface ActivityPanelProps {
   sprintId?: string;
-  onClose: () => void;
+  /** Omitted where the shell's edge handle closes the docked panel: no button then. */
+  onClose?: () => void;
 }
 
 // ---------------------------------------------------------------------------
@@ -264,15 +265,17 @@ export function ActivityPanel({ sprintId, onClose }: ActivityPanelProps) {
             )}
           </TabsTrigger>
         </TabsList>
-        <Button
-          variant="ghost"
-          size="icon"
-          className="h-6 w-6"
-          onClick={onClose}
-          aria-label="Close activity panel"
-        >
-          <X aria-hidden="true" className="h-3 w-3" />
-        </Button>
+        {onClose && (
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-6 w-6"
+            onClick={onClose}
+            aria-label="Close activity panel"
+          >
+            <X aria-hidden="true" className="h-3 w-3" />
+          </Button>
+        )}
       </div>
 
       {/* Content. The Discuss tab swaps between the thread list and the open

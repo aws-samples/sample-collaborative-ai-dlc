@@ -343,4 +343,12 @@ describe('IntentActivityPanel header accessibility', () => {
     await user.click(screen.getByRole('button', { name: 'Close activity panel' }));
     expect(onClose).toHaveBeenCalledOnce();
   });
+
+  // Docked, the panel closes from the grip on its edge (AppShell): the shell
+  // passes no onClose and the header keeps only the tabs.
+  it('offers no close button when the shell passes no onClose', () => {
+    render(<IntentActivityPanel />);
+    expect(screen.queryByRole('button', { name: 'Close activity panel' })).toBeNull();
+    expect(screen.getByRole('tab', { name: /^Timeline/ })).toBeInTheDocument();
+  });
 });
