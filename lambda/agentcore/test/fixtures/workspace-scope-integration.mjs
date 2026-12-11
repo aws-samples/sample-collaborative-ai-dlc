@@ -761,9 +761,14 @@ const prepareCase = async ({ intentId, policy = 'off' }) => {
     await rm(served, { recursive: true, force: true });
     await rm(cached, { recursive: true, force: true });
     // The files of the intent are read-only, and a case that failed can have
-    // left directories without rights.
+    // left directories without rights, and a tree deeper than a path can be
+    // long. Node names every entry by its whole path; the tools of the system
+    // go down directory by directory.
     await giveBack(workspace).catch(() => {});
-    await rm(workspace, { recursive: true, force: true });
+    await rm(workspace, { recursive: true, force: true }).catch(() => {
+      spawnSync('chmod', ['-R', 'u+rwx', '--', workspace]);
+      spawnSync('rm', ['-rf', '--', workspace]);
+    });
   }
 };
 
@@ -792,11 +797,16 @@ const contents = async (directory) => {
 
 // What a process of an intent can leave in its workspace that would lead the
 // runtime out of it, or stand in the way of a removal: links, directories
-// whose rights it took away, entries that are neither file nor directory, and
-// names that are no plain text. This script is started for it as every
-// process of a native intent is, so it is the sandbox that lets them be made.
-// It answers what it could make.
+// whose rights it took away, entries that are neither file nor directory,
+// names that are no plain text, and a tree that lies deeper than a path can
+// be long. This script is started for it as every process of a native intent
+// is, so it is the sandbox that lets them be made. It answers what it could
+// make.
 const LEFT = 'left-by-a-process';
+// The tree that lies too deep: 35 directories below each other, each under a
+// name of 200 bytes, which is 7,000 bytes of path where the system takes
+// 4,096.
+const DEEP = Object.freeze({ top: 'deeper-than-a-path', name: 'd'.repeat(200), levels: 35 });
 let startOvers = 0;
 const leaveBehind = async ([neighbour, cache, outside]) => {
   const made = {};
@@ -855,6 +865,29 @@ const leaveBehind = async ([neighbour, cache, outside]) => {
   await make('a name that begins with a dash', () => writeFile('-rf', ''));
   await make('a name that is not UTF-8', () =>
     writeFile(Buffer.concat([Buffer.from(`${LEFT}/caf`), Buffer.from([0xe9])]), ''),
+  );
+  // No path names the lower levels of such a tree, so the process goes down
+  // level by level, each from inside the one above. At the bottom it leaves
+  // a file and two links that lead out of the workspace.
+  await make(
+    'a tree deeper than a path can be long, with a file and links out at its bottom',
+    async () => {
+      const start = process.cwd();
+      try {
+        await mkdir(join(LEFT, DEEP.top));
+        process.chdir(join(LEFT, DEEP.top));
+        for (let level = 0; level < DEEP.levels; level += 1) {
+          await mkdir(DEEP.name);
+          process.chdir(DEEP.name);
+          await writeFile('file.txt', 'file');
+        }
+        await writeFile('bottom.txt', 'bottom');
+        await symlink(neighbour, 'to-another-workspace');
+        await symlink(outside, 'to-outside');
+      } finally {
+        process.chdir(start);
+      }
+    },
   );
   // Last, since it moves the checkouts: the directory of the owner becomes a
   // link, with a checkout of another intent behind it.
@@ -928,6 +961,13 @@ const startOverCase = async ({
       'to-another-workspace',
     ]);
     assert.ok((await lstat(join(workspace, 'acme'))).isSymbolicLink());
+    // The tree that lies too deep is there, and no path reaches its bottom.
+    const deep = join(workspace, LEFT, DEEP.top);
+    assert.deepEqual((await readdir(join(deep, DEEP.name))).toSorted(), [DEEP.name, 'file.txt']);
+    await assert.rejects(
+      lstat(join(deep, ...Array.from({ length: DEEP.levels }, () => DEEP.name), 'bottom.txt')),
+      { code: 'ENAMETOOLONG' },
+    );
     assert.equal(
       await readFile(join(workspace, 'acme', 'api', 'work.txt'), 'utf8'),
       'not delivered',
@@ -945,7 +985,11 @@ const startOverCase = async ({
     }
     const again = await prepare();
     const clone = clones.at(-1);
-    assert.equal(clones.length, 2, 'prepare did not clone for the start over');
+    assert.equal(
+      clones.length,
+      2,
+      `prepare did not clone for the start over: ${JSON.stringify(again)}`,
+    );
     assert.deepEqual(
       clone.holds,
       [],
