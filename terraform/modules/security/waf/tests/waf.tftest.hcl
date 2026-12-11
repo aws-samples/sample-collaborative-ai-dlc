@@ -16,9 +16,6 @@ run "preserve_application_request_sizes" {
     aws           = aws
     aws.us_east_1 = aws.us_east_1
   }
-  module {
-    source = "./modules/security/waf"
-  }
 
   assert {
     condition = toset(flatten([
@@ -88,9 +85,6 @@ run "api_origin_verification" {
     aws           = aws
     aws.us_east_1 = aws.us_east_1
   }
-  module {
-    source = "./modules/security/waf"
-  }
 
   assert {
     condition = alltrue([
@@ -155,9 +149,6 @@ run "waf_disabled" {
     aws           = aws
     aws.us_east_1 = aws.us_east_1
   }
-  module {
-    source = "./modules/security/waf"
-  }
   variables {
     enabled = false
   }
@@ -174,9 +165,6 @@ run "block_write_body_content_exemption" {
   providers = {
     aws           = aws
     aws.us_east_1 = aws.us_east_1
-  }
-  module {
-    source = "./modules/security/waf"
   }
 
   assert {
@@ -316,9 +304,6 @@ run "no_allowlist_by_default" {
     aws           = aws
     aws.us_east_1 = aws.us_east_1
   }
-  module {
-    source = "./modules/security/waf"
-  }
 
   assert {
     condition     = length(aws_wafv2_ip_set.cloudfront_allowlist) == 0 && !contains([for rule in aws_wafv2_web_acl.cloudfront[0].rule : rule.name], "RequireAllowedSourceIp")
@@ -331,9 +316,6 @@ run "allowlist_blocks_other_sources_first" {
   providers = {
     aws           = aws
     aws.us_east_1 = aws.us_east_1
-  }
-  module {
-    source = "./modules/security/waf"
   }
   variables {
     allowed_ipv4_cidrs = ["203.0.113.10/32", "198.51.100.0/24"]
