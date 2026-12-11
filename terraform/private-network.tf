@@ -21,6 +21,7 @@ resource "terraform_data" "private_profile_preconditions" {
           - file uploads and downloads (pre-signed links to the public S3 address),
           - Git access (hosted providers, on-premises servers) and the methodology seed, which downloads from GitHub,
           - environment and tool builds (CodeBuild runs outside the VPC).
+          - the model price table (the AWS Price List API is only served from us-east-1 and ap-south-1).
         Set private_profile_acknowledge_gaps = true to plan it anyway.
       EOT
     }

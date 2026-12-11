@@ -699,7 +699,7 @@ variable "network_profile" {
 }
 
 variable "private_profile_acknowledge_gaps" {
-  description = "Confirm that the private profile is incomplete: its entry point, sign-in, live updates, file transfers, Git access and builds are not private yet. Required with network_profile = \"private\""
+  description = "Confirm that the private profile is incomplete: its entry point, sign-in, live updates, file transfers, Git access, builds and the model price table are not private yet. Required with network_profile = \"private\""
   type        = bool
   default     = false
 }

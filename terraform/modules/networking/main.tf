@@ -30,6 +30,16 @@ locals {
   vpc_cidr_block     = local.create_vpc ? aws_vpc.main[0].cidr_block : data.aws_vpc.existing[0].cidr_block
   private_subnet_ids = local.create_vpc ? aws_subnet.private[*].id : var.existing_private_subnet_ids
 
+  # One private subnet per Availability Zone, for the resources that accept at
+  # most one subnet per zone (interface endpoints, transit gateway
+  # attachments). existing_private_subnet_ids may list several in one zone;
+  # the first one listed for each zone is used.
+  zone_subnet_ids = local.create_vpc ? aws_subnet.private[*].id : [
+    for zone, ids in {
+      for id in var.existing_private_subnet_ids : data.aws_subnet.existing_private[id].availability_zone_id => id...
+    } : ids[0]
+  ]
+
   # An existing VPC's subnets may sit in any of its associated CIDRs.
   vpc_cidr_blocks = local.create_vpc ? [local.vpc_cidr_block] : sort(distinct([
     for association in data.aws_vpc.existing[0].cidr_block_associations :

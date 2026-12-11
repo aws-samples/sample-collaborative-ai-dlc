@@ -47,7 +47,7 @@ resource "aws_ec2_transit_gateway_vpc_attachment" "onprem" {
 
   transit_gateway_id = var.transit_gateway_id
   vpc_id             = local.vpc_id
-  subnet_ids         = local.private_subnet_ids
+  subnet_ids         = local.zone_subnet_ids
 
   tags = {
     Name        = "${var.project_name}-${var.environment}-tgw-attachment"
@@ -108,7 +108,7 @@ resource "aws_route53_resolver_endpoint" "inbound" {
   security_group_ids = [aws_security_group.resolver_inbound[0].id]
 
   dynamic "ip_address" {
-    for_each = local.private_subnet_ids
+    for_each = local.zone_subnet_ids
     content {
       subnet_id = ip_address.value
     }

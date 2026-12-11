@@ -147,6 +147,54 @@ run "private_profile_through_transit_gateway" {
   }
 }
 
+# An existing VPC may list several private subnets in one Availability Zone.
+# A transit gateway attachment accepts one subnet per zone, as do interface
+# endpoints, so the module hands out the first subnet of each zone.
+run "private_profile_existing_vpc_uses_one_subnet_per_zone" {
+  command   = apply
+  state_key = "private_existing_vpc"
+  module {
+    source = "./modules/networking"
+  }
+  variables {
+    network_profile             = "private"
+    onprem_cidrs                = ["192.168.0.0/16"]
+    transit_gateway_id          = "tgw-0123456789abcdef0"
+    existing_vpc_id             = "vpc-0e0e0e0e0e0e0e0e0"
+    existing_private_subnet_ids = ["subnet-0a0a0a0a0a0a0a0a0", "subnet-0b0b0b0b0b0b0b0b0", "subnet-0c0c0c0c0c0c0c0c0"]
+  }
+
+  override_data {
+    target = data.aws_vpc.existing
+    values = { cidr_block = "10.20.0.0/22", cidr_block_associations = [{ cidr_block = "10.20.0.0/22", state = "associated" }] }
+  }
+  override_data {
+    target = data.aws_subnet.existing_private["subnet-0a0a0a0a0a0a0a0a0"]
+    values = { vpc_id = "vpc-0e0e0e0e0e0e0e0e0", availability_zone_id = "euw1-az1" }
+  }
+  override_data {
+    target = data.aws_subnet.existing_private["subnet-0b0b0b0b0b0b0b0b0"]
+    values = { vpc_id = "vpc-0e0e0e0e0e0e0e0e0", availability_zone_id = "euw1-az2" }
+  }
+  override_data {
+    target = data.aws_subnet.existing_private["subnet-0c0c0c0c0c0c0c0c0"]
+    values = { vpc_id = "vpc-0e0e0e0e0e0e0e0e0", availability_zone_id = "euw1-az1" }
+  }
+
+  assert {
+    condition     = jsonencode(output.zone_subnet_ids) == jsonencode(["subnet-0a0a0a0a0a0a0a0a0", "subnet-0b0b0b0b0b0b0b0b0"])
+    error_message = "zone_subnet_ids must hold the first listed subnet of each Availability Zone."
+  }
+  assert {
+    condition     = toset(aws_ec2_transit_gateway_vpc_attachment.onprem[0].subnet_ids) == toset(["subnet-0a0a0a0a0a0a0a0a0", "subnet-0b0b0b0b0b0b0b0b0"])
+    error_message = "The transit gateway attachment must use one subnet per Availability Zone."
+  }
+  assert {
+    condition     = length(aws_route53_resolver_endpoint.inbound[0].ip_address) == 2
+    error_message = "The Resolver inbound endpoint must take one address per Availability Zone."
+  }
+}
+
 run "private_profile_rejects_default_route_cidr" {
   command = plan
   module {

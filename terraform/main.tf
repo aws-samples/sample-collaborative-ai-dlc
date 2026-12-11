@@ -558,7 +558,7 @@ module "vpc_endpoints" {
   route_table_ids = module.networking.private_route_table_ids
 
   interface_services = local.interface_endpoint_services
-  subnet_ids         = module.networking.private_subnet_ids
+  subnet_ids         = module.networking.zone_subnet_ids
   vpc_cidr_blocks    = module.networking.vpc_cidr_blocks
 
   tags = {

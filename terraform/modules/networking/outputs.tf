@@ -71,3 +71,8 @@ output "resolver_inbound_ips" {
   description = "IP addresses of the Resolver inbound endpoint; forward the application zone to them from on-premises resolvers"
   value       = flatten([for endpoint in aws_route53_resolver_endpoint.inbound : [for ip in endpoint.ip_address : ip.ip]])
 }
+
+output "zone_subnet_ids" {
+  description = "One private subnet per Availability Zone, for interface endpoints and other resources that accept at most one subnet per zone"
+  value       = local.zone_subnet_ids
+}
