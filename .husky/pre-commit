@@ -51,12 +51,16 @@ if [ -n "$staged_frontend_ts" ] && [ -d frontend/node_modules ]; then
   npm run typecheck:frontend
 fi
 
-# Terraform: only if .tf is staged AND the binaries are present.
-staged_tf=$(git diff --cached --name-only --diff-filter=ACMR | grep -E '^terraform/.*\.tf$' || true)
-if [ -n "$staged_tf" ]; then
-  if command -v terraform >/dev/null 2>&1; then
-    terraform -chdir=terraform fmt -check -recursive
-  fi
+# Terraform: only if a file that terraform fmt checks is staged AND the
+# binaries are present. CI's terraform fmt also checks test, mock and query files.
+staged_tf_config=$(git diff --cached --name-only --diff-filter=ACMR | grep -E '^terraform/.*\.(tf|tfvars)$' || true)
+staged_tf_tests=$(git diff --cached --name-only --diff-filter=ACMR | grep -E '^terraform/.*\.(tftest|tfmock|tfquery)\.hcl$' || true)
+# Deleted test files count for test selection: a CI step can still name one.
+changed_tf_tests=$(git diff --cached --name-only --diff-filter=ACMRD | grep -E '^terraform/.*\.(tftest|tfmock|tfquery)\.hcl$' || true)
+if [ -n "$staged_tf_config$staged_tf_tests" ] && command -v terraform >/dev/null 2>&1; then
+  terraform -chdir=terraform fmt -check -recursive
+fi
+if [ -n "$staged_tf_config" ]; then
   if command -v tflint >/dev/null 2>&1; then
     # `tflint --init` is idempotent: ~50ms no-op when plugins are present, a
     # one-time download otherwise. If init fails (offline, plugin source
@@ -69,7 +73,16 @@ if [ -n "$staged_tf" ]; then
   # shellcheck disable=SC2046 # one test path per word
   run_tests npx vitest run --passWithNoTests $(git grep -l 'terraform/' -- 'lambda/*/test/*.test.js')
   # shellcheck disable=SC2046 # one test path per word
-  run_tests node --test $(git grep -l 'terraform/' -- 'scripts/test/*.test.mjs')
+  run_tests node --test $(git grep -lE 'terraform/|tftest|tfmock' -- 'scripts/test/*.test.mjs')
+elif [ -n "$changed_tf_tests" ]; then
+  # Test and mock files change no deployed configuration, and tflint does not
+  # read them, so only the tests that mention them run. The full text-reading
+  # set above takes minutes. An empty list would make node run every test.
+  tf_test_readers=$(git grep -lE 'tftest|tfmock' -- 'scripts/test/*.test.mjs' || true)
+  if [ -n "$tf_test_readers" ]; then
+    # shellcheck disable=SC2086 # one test path per word
+    run_tests node --test $tf_test_readers
+  fi
 fi
 
 # Optional inner-loop SAST preview. CodeQL in CI is the enforcement layer;
