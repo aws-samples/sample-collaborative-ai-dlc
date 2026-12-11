@@ -46,6 +46,9 @@ coverage/
 *.png
 # Curated public README screenshots
 !docs/assets/readme/*.png
+# Icons of the installed web app
+!frontend/public/apple-touch-icon.png
+!frontend/public/icons/*.png
 
 # Full-length README media is published externally, never committed.
 docs/assets/readme/*.mp4

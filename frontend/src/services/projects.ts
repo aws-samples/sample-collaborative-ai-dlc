@@ -120,6 +120,9 @@ export interface Project {
   // Owners, for people who are not members so they can ask to join.
   description?: string;
   discoverable?: boolean;
+  // How many requests to join are waiting. Only the space list reports it, and
+  // only to an Owner of a discoverable space; absent everywhere else.
+  pendingAccessRequests?: number;
 }
 
 // A methodology and its settings. `settings` belongs to the methodology that

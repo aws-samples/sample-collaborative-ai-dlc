@@ -69,7 +69,7 @@ export default function PlatformAdmin() {
   const { providers, loading: providersLoading, refresh: refreshProviders } = useTrackerProviders();
 
   return (
-    <div className="h-full overflow-y-auto">
+    <div className="relative h-full overflow-y-auto">
       <div className="space-y-6">
         <div>
           <h1 className="text-xl font-bold tracking-tight">Platform Admin</h1>

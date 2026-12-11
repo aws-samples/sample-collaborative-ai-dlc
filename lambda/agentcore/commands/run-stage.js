@@ -314,6 +314,26 @@ const resolveStage = ({
   return { plan, stage };
 };
 
+// The shared references for the formats the upstream engine writes: its audit
+// taxonomy, worktree info schema, and state, memory and knowledge README
+// templates. Here the runtime owns that bookkeeping and the execution annex tells
+// the agent to ignore it (prompts/mcp-execution-annex.md), so rendering these
+// ~150 KB into every prompt only adds cache writes and contradicts the annex.
+// AI-DLC itself leaves the same files out of every knowledge roster
+// (`SHIPPED_FORMAT_DOCS` in its core/tools/aidlc-inline-context.ts).
+const RUNTIME_OWNED_FORMAT_DOCS = new Set([
+  'shared-audit-format',
+  'shared-knowledge-readme-template',
+  'shared-memory-template',
+  'shared-state-template',
+  'shared-worktree-info-schema',
+]);
+
+const isPromptKnowledgeFor = (agentRef) => (block) => {
+  if (RUNTIME_OWNED_FORMAT_DOCS.has(block.id ?? block.blockId)) return false;
+  return block.agentRef === agentRef || block.agentRef === 'shared';
+};
+
 // Concatenate the methodology knowledge bodies for an agent. Release mode does
 // NOT swallow a body failure: a missing or digest-mismatched KNOWLEDGE body is
 // tampered or absent methodology, and degrading it to '' would run the agent on
@@ -326,7 +346,7 @@ const loadMethodologyKnowledge = async ({
   methodologyRelease = null,
 }) => {
   const knowledgeBlocks = Object.values(library.knowledgeById ?? {}).filter(
-    (k) => k.agentRef === agentRef || k.agentRef === 'shared',
+    isPromptKnowledgeFor(agentRef),
   );
   const readBody = methodologyRelease
     ? (block) => loadBlockBody(block)
@@ -5989,6 +6009,7 @@ export const __test = {
   mergeLearningRules,
   composeKnowledge,
   renderTeamKnowledge,
+  RUNTIME_OWNED_FORMAT_DOCS,
   formatResumeAnswer,
   stripTerminalControls,
   createCliOutputSink,

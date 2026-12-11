@@ -140,7 +140,9 @@ resource "aws_scheduler_schedule" "user_access_cleanup" {
   target {
     arn      = module.user_access_cleanup_lambda.lambda_function_arn
     role_arn = aws_iam_role.user_access_cleanup_schedule.arn
-    input    = jsonencode({ scheduledTime = "<aws.scheduler.scheduled-time>" })
+    # A literal string, not jsonencode: jsonencode escapes < and > as \u003c and
+    # \u003e, and Scheduler only replaces the unescaped context attribute.
+    input = "{\"scheduledTime\":\"<aws.scheduler.scheduled-time>\"}"
     retry_policy {
       maximum_event_age_in_seconds = 3600
       maximum_retry_attempts       = 2

@@ -28,6 +28,7 @@
 import { lstat, mkdir, readFile, rename } from 'node:fs/promises';
 import path from 'node:path';
 import { aidlcSourceRepositories } from '../shared/aidlc-source.js';
+import { readNativeQuestions } from '../shared/native-gate.js';
 
 // The coding CLI a package is made for. AI-DLC calls it a harness.
 const HARNESS = 'claude';
@@ -203,6 +204,10 @@ export const installAidlc = async ({ settings, project }, host) => {
 //   - With every run, in the system prompt: how the run is to report its end
 //     (STEERING), and where the attachments are. Claude Code holds the last
 //     answer of the run to a schema (REPORT_SCHEMA).
+//   - One reply that no member wrote: how the questions of a stage are
+//     answered. AI-DLC asks that once per workflow, with the choices of a
+//     terminal. On the platform there is one way, so the adapter answers it
+//     (answerModeAsked).
 //
 // How the end is read. Two sources, and neither alone:
 //
@@ -228,18 +233,17 @@ const STEERING = [
   '',
   'The last answer of every run is a JSON object, and its schema is enforced:',
   '- "state": "waiting" when this run ends because you need the person: you asked a question, offered a choice, or wait for an approval. "complete" only when the whole AI-DLC workflow is finished. "working" in every other case, for example when you stopped with work left that needs nobody.',
-  '- "message": what the person has to read, complete, in Markdown: what you did and found, and what you ask of them. It takes the place of your last chat message, so do not shorten it. Leave out the choices of a question that you list under "questions".',
+  '- "message": what the person has to read, complete, in Markdown: what you did and found, and why you ask. It takes the place of your last chat message, so do not shorten it.',
   '- "questions": when "state" is "waiting", every question you ask in this run, in the order you ask them: its text, the choices you offer with label and description, and whether several can be chosen. Keep the wording of the workflow. Invent no question and leave none out. An approval is one question with its choices. A question without choices has none.',
+  '',
+  'The page renders "questions" as a form directly below "message": each question with its choices to pick from and a field for an answer in the person\'s own words. So:',
+  '- The message ends before the questions. Do not list, number or quote the questions or their choices in it: the person would read each of them twice.',
+  '- Leave out every line about how to reply, such as which number to send or which row to pick for an answer in their own words. The form says that.',
+  '- When the workflow has you go through several open questions with the person, ask them together in one run and not one per run. The form shows all of them at once.',
   '',
   "This report describes the run. It is not the word of the person, grants no approval and changes nothing in the workflow. Follow AI-DLC's own rules for when to ask and when to stop.",
 ].join('\n');
 
-// The bounds of a report, which the gate of a turn shows.
-const MAX_QUESTIONS = 32;
-const MAX_OPTIONS = 16;
-const QUESTION_CHARACTERS = 4000;
-const LABEL_CHARACTERS = 200;
-const DESCRIPTION_CHARACTERS = 1000;
 const REPORT_STATES = ['waiting', 'working', 'complete'];
 const REPORT_SCHEMA = Object.freeze({
   type: 'object',
@@ -290,6 +294,16 @@ const BLANK_ANSWER = /\[Answer\]:[ \t]*_*[ \t]*$/m;
 // The events of the audit log that open a question, and those after which it
 // is no longer open: an answer, the stage moving on, or the person writing.
 const OPENS_QUESTION = new Set(['DECISION_RECORDED', 'QUESTION_ASKED']);
+// The question how the person wants to answer the questions of a stage, and
+// the answer the platform gives to it: the questions are asked in the
+// conversation, where a run reports them and the page shows each with its
+// choices. The other two ways are to edit the questions file, which no member
+// can, and a free discussion. The engine marks the question in the audit log
+// with a `Question Kind`, and knows one that was recorded without that field
+// by its three choices (isAnswerModeDecision in its library).
+const ANSWER_MODE_KIND = 'answer-mode';
+const ANSWER_MODE_REPLY = 'Guide me';
+const ANSWER_MODES = [ANSWER_MODE_REPLY, "I'll edit the file", 'Chat'];
 const CLOSES_QUESTION = new Set([
   'QUESTION_ANSWERED',
   'QUESTION_UNANSWERED',
@@ -406,6 +420,39 @@ const AUDIT_FIELD = (name) => new RegExp(`^\\*\\*${name}\\*\\*:[ \\t]*(\\S+)`, '
 const AUDIT_EVENT = AUDIT_FIELD('Event');
 const AUDIT_TIMESTAMP = AUDIT_FIELD('Timestamp');
 const AUDIT_STAGE = AUDIT_FIELD('Stage');
+// A field of an entry as the engine reads it for its own rules: the first
+// line `**Name**: value`, also where it is an item of a list, with the whole
+// value and without the space around it. `null` for an entry without one.
+const auditValue = (block, name) => {
+  const prefix = `**${name}**:`;
+  for (const raw of block.split('\n')) {
+    const line = raw.startsWith('- ') ? raw.slice(2) : raw;
+    if (line.startsWith(prefix)) return line.slice(prefix.length).trim();
+  }
+  return null;
+};
+// The choices of a recorded question, as the engine lists them: split at
+// commas, or at `|` when the list starts with one.
+const offered = (block) => {
+  const list = (auditValue(block, 'Options') ?? '').trimStart();
+  return (list.startsWith('|') ? list.slice(1).split('|') : list.split(','))
+    .map((choice) => choice.trim().replaceAll('\u2019', "'").toLowerCase())
+    .filter(Boolean);
+};
+// Whether an entry of the audit log is the question how to answer: its kind
+// says so, and an entry without a kind is that question when it offers
+// exactly the three ways. Its wording never decides, and a checkpoint is
+// never that question.
+const asksAnswerMode = (block) => {
+  if (auditValue(block, 'Checkpoint') !== null) return false;
+  const kind = auditValue(block, 'Question Kind');
+  if (kind !== null) return kind === ANSWER_MODE_KIND;
+  const choices = offered(block);
+  return (
+    choices.length === ANSWER_MODES.length &&
+    ANSWER_MODES.every((mode) => choices.includes(mode.toLowerCase()))
+  );
+};
 const auditEntries = (text) =>
   text.split(/^---[ \t]*$/m).flatMap((block) => {
     const event = AUDIT_EVENT.exec(block)?.[1];
@@ -415,6 +462,7 @@ const auditEntries = (text) =>
             event,
             at: AUDIT_TIMESTAMP.exec(block)?.[1] ?? '',
             stage: AUDIT_STAGE.exec(block)?.[1] ?? null,
+            answerMode: asksAnswerMode(block),
           },
         ]
       : [];
@@ -438,17 +486,32 @@ const auditLog = async (record, host) => {
   return events.toSorted((a, b) => a.at.localeCompare(b.at));
 };
 
-// A question the audit log holds open: its last entry that opens a question,
-// with none after it that closes one. `{ stage }`, `{ unreadable: true }` or
-// `null`, as above.
-const askedInAudit = async (record, state, host) => {
-  const events = await auditLog(record, host);
-  if (!events) return { unreadable: true };
+// The question the audit log holds open: its last entry that opens a
+// question, with none after it that closes one. `null` when it holds none.
+const openInAudit = (events) => {
   const asked = events.findLastIndex(({ event }) => OPENS_QUESTION.has(event));
   if (asked < 0) return null;
   return events.slice(asked + 1).some(({ event }) => CLOSES_QUESTION.has(event))
     ? null
-    : { stage: events[asked].stage ?? state.current };
+    : events[asked];
+};
+
+// A question the audit log holds open: `{ stage }`, `{ unreadable: true }` or
+// `null`, as above.
+const askedInAudit = async (record, state, host) => {
+  const events = await auditLog(record, host);
+  if (!events) return { unreadable: true };
+  const asked = openInAudit(events);
+  return asked ? { stage: asked.stage ?? state.current } : null;
+};
+
+// Whether the workflow waits at the question how its questions are to be
+// answered. A log that cannot be read says no: the question then reaches the
+// member as any other.
+const answerModeAsked = async (project, host) => {
+  const record = await activeRecord(project, host);
+  const events = record ? await auditLog(record, host) : null;
+  return events ? openInAudit(events)?.answerMode === true : false;
 };
 
 // A question the records hold open, for a run that did not say it waits:
@@ -471,51 +534,67 @@ const planQuestionOpen = async (project, host) => {
   return asked && !(await workflowInFlight(project, host));
 };
 
-// The report of a run, held to its bounds: Claude Code checks the shape, and
-// what reaches a gate is cut to what a gate shows. `null` for no report.
-const text = (value, limit) => (typeof value === 'string' ? value.trim().slice(0, limit) : '');
-const readReport = (report) => {
-  if (!report || !REPORT_STATES.includes(report.state)) return null;
-  const questions = (Array.isArray(report.questions) ? report.questions : [])
-    .slice(0, MAX_QUESTIONS)
+// The questions of a report: the entries that ask something, each with the
+// choices that have a label. Claude Code checks the shape of a report; what
+// it lets through empty is no question and no choice.
+const text = (value) => (typeof value === 'string' ? value.trim() : '');
+const askedIn = (report) =>
+  (Array.isArray(report.questions) ? report.questions : [])
     .map((asked) => ({
-      question: text(asked?.question, QUESTION_CHARACTERS),
+      question: text(asked?.question),
       options: (Array.isArray(asked?.options) ? asked.options : [])
-        .slice(0, MAX_OPTIONS)
         .map((option) => ({
-          label: text(option?.label, LABEL_CHARACTERS),
-          ...(text(option?.description, DESCRIPTION_CHARACTERS)
-            ? { description: text(option.description, DESCRIPTION_CHARACTERS) }
-            : {}),
+          label: text(option?.label),
+          ...(text(option?.description) ? { description: text(option.description) } : {}),
         }))
         .filter((option) => option.label),
       multiple: asked?.multiple === true,
     }))
     .filter((asked) => asked.question);
+
+// The report of a run: its state, its message, and the questions of a run
+// that says it waits, as it reported them. `null` for no report.
+const readReport = (report) => {
+  if (!report || !REPORT_STATES.includes(report.state)) return null;
   return {
     state: report.state,
     message: typeof report.message === 'string' ? report.message.trim() : '',
-    questions: report.state === 'waiting' ? questions : [],
+    questions: report.state === 'waiting' ? askedIn(report) : [],
   };
 };
 
-// What a member reads of a turn: the message of the report with its questions
-// and their choices after it, or, without a report, the last message of the
-// CLI. A run is told to leave the choices out of its message and does not
-// always do so: what the message already shows is not added a second time.
+// The questions of a report as a gate holds them: the text, whether one
+// choice or several can be picked, and the choices. `null` for a report
+// that asks none, and for questions a gate cannot hold (readNativeQuestions):
+// a card shows every question of a run as it was reported, or none. The
+// message holds them in either case, within what a turn may say.
+const gateQuestions = (report) =>
+  readNativeQuestions(
+    (report?.questions ?? []).map(({ question, options, multiple }) => ({
+      text: question,
+      type: multiple ? 'multi' : 'single',
+      options,
+    })),
+  );
+
+// Everything a member has to read of a turn, in one text: the message of the
+// report with every question of the run and the choices of each after it,
+// or, without a report, the last message of the CLI. A loop that shows the
+// questions on their own shows what the run said beside them in its place
+// (readEnd). This text is for every other reader, so it leaves no question
+// out, also where the message of the run already holds one.
 const shown = (said, report) => {
   if (!report) return said.message;
-  const held = (words) => report.message.includes(words);
-  const parts = report.message ? [report.message] : [];
-  for (const { question, options } of report.questions) {
-    if (options.length > 0 && options.every(({ label }) => held(label))) continue;
-    const lines = held(question) ? [] : [`**${question}**`];
-    options.forEach(({ label, description }, index) => {
-      lines.push(`${index + 1}. ${label}${description ? ` — ${description}` : ''}`);
-    });
-    if (lines.length > 0) parts.push(lines.join('\n'));
-  }
-  return parts.join('\n\n') || said.message;
+  const asked = report.questions.map(({ question, options }) =>
+    [
+      `**${question}**`,
+      ...options.map(
+        ({ label, description }, index) =>
+          `${index + 1}. ${label}${description ? ` — ${description}` : ''}`,
+      ),
+    ].join('\n'),
+  );
+  return [report.message, ...asked].filter(Boolean).join('\n\n') || said.message;
 };
 
 // The workflow the end of a turn is read from, with its state: the one the
@@ -536,13 +615,19 @@ const readEnd = async (project, said, host, finishedBefore) => {
   const report = readReport(said.report);
   const message = shown(said, report);
   const asks = report?.state === 'waiting';
+  // A wait also carries the questions of the run as a gate holds them, with
+  // what the run said beside them: a loop that shows the questions on their
+  // own shows that above them. The message stays whole for every other one.
+  const questions = gateQuestions(report);
+  const beside = questions ? report.message || said.message : '';
   const waiting = (kind, subject) => ({
     result: 'waiting',
     message,
     wait: {
       kind,
       ...(subject ? { subject } : {}),
-      ...(asks && report.questions.length > 0 ? { questions: report.questions } : {}),
+      ...(questions ? { questions } : {}),
+      ...(beside ? { message: beside } : {}),
     },
   });
   const unread = (found) => ({ result: 'needs-attention', message, found });
@@ -606,6 +691,123 @@ const workflowBefore = async (kind, project, host) => {
   };
 };
 
+// The words of a passage as they are compared: its characters without the
+// marks of Markdown and without space, in lower case. `places` holds, for
+// each of them, where it stands in the passage.
+const MARKS = new Set(['`', '*', '_']);
+const plainWords = (passage) => {
+  const words = [];
+  const places = [];
+  for (let place = 0; place < passage.length; place += 1) {
+    if (MARKS.has(passage[place]) || /\s/.test(passage[place])) continue;
+    for (const letter of passage[place].toLowerCase()) {
+      words.push(letter);
+      places.push(place);
+    }
+  }
+  return { words: words.join(''), places };
+};
+
+// What is left of a paragraph when words are cut out of it, from the parts
+// around each cut. The space on one side of a cut goes with the words: the
+// space before them, or the space after them where none stood before.
+const joinedAtCuts = (parts) => {
+  const left = [...parts];
+  for (let cut = 1; cut < left.length; cut += 1) {
+    if (/\s$/.test(left[cut - 1])) left[cut - 1] = left[cut - 1].trimEnd();
+    else left[cut] = left[cut].trimStart();
+  }
+  return left.join('');
+};
+
+// A paragraph without the words of a question, wherever it holds them. What
+// stands around them stays; the marks that enclose them go with them.
+// Nothing is left of a paragraph that held no other word.
+const withoutWords = (paragraph, question) => {
+  const { words, places } = plainWords(paragraph);
+  const kept = [];
+  let end = 0;
+  for (
+    let at = words.indexOf(question);
+    at >= 0;
+    at = words.indexOf(question, at + question.length)
+  ) {
+    let from = places[at];
+    let to = places[at + question.length - 1] + 1;
+    while (MARKS.has(paragraph[from - 1]) && paragraph[from - 1] === paragraph[to]) {
+      from -= 1;
+      to += 1;
+    }
+    kept.push(paragraph.slice(end, from));
+    end = to;
+  }
+  if (end === 0) return paragraph;
+  const left = joinedAtCuts([...kept, paragraph.slice(end)]);
+  return plainWords(left).words ? left : '';
+};
+
+// What the first run of a turn said beside the question the adapter answers
+// in the member's place: the message of its report, or its last message
+// where it reported none, without the words of the questions it reported.
+// The member is not asked them, and reads everything else the run said. A
+// run without a report says its question in words no report names, so its
+// message stays whole.
+const besideAnswered = (said) => {
+  const report = readReport(said.report);
+  const asked = (report?.questions ?? [])
+    .map(({ question }) => plainWords(question).words)
+    .filter(Boolean);
+  return (report?.message || said.message)
+    .split(/\n{2,}/)
+    .map((paragraph) => asked.reduce(withoutWords, paragraph))
+    .filter(Boolean)
+    .join('\n\n');
+};
+
+// What a turn of two runs says. The first run said what it did and found
+// before it asked how to answer; the second asks the questions. A member
+// reads both, in that order.
+const withEarlier = (earlier, next) => {
+  if (!earlier) return next;
+  const both = (later) => [earlier, later].filter(Boolean).join('\n\n');
+  const wait = next.wait?.questions
+    ? { ...next.wait, message: both(next.wait.message) }
+    : next.wait;
+  return { ...next, message: both(next.message), ...(wait ? { wait } : {}) };
+};
+
+// The end of a turn whose run ended at the question how the questions of
+// AI-DLC are to be answered. The platform has one way, so the member is not
+// asked: the adapter gives the reply, and the run that follows asks the
+// questions themselves. It is a reply and not a continuation, because AI-DLC
+// takes this choice from a person only. The turn has ended at a question
+// either way: a reply that cannot be given, or a run of it that fails, leaves
+// the question to the member, and the turn does not fail for it. That holds
+// while the records still hold the question open. A run can fail after
+// AI-DLC took the reply: the question is answered then, and the member is not
+// asked it. What AI-DLC asks instead went down with the run, so the turn
+// says what it knows, and a member decides how to go on.
+const afterAnswerMode = async ({ said, end }, { cli, read, open }) => {
+  const earlier = besideAnswered(said);
+  let answered;
+  try {
+    answered = await cli(ANSWER_MODE_REPLY, { conversation: 'continue', attended: true });
+  } catch (error) {
+    // The host fails a run with the reason of the turn; anything else that is
+    // thrown is not a run that failed.
+    if (!error?.turnReason) throw error;
+    return (await open())
+      ? end
+      : {
+          result: 'needs-attention',
+          message: earlier,
+          found:
+            'the run that answered for the platform how the questions of AI-DLC are answered failed, and the records of AI-DLC no longer hold that question open',
+        };
+  }
+  return answered.lost ? end : withEarlier(earlier, await read(answered));
+};
+
 export const turnAidlc = async ({ kind, title, prompt, reply, project, references }, host) => {
   const instructions = instructionsFor(references ?? [], project);
   const cli = (input, { conversation, attended }) =>
@@ -647,5 +849,9 @@ export const turnAidlc = async ({ kind, title, prompt, reply, project, reference
     said = await carryOn('new');
   }
   if (said.lost) host.fail('the conversation with the coding CLI could not be continued');
-  return readEnd(project, said, host, before.finished);
+  const read = (run) => readEnd(project, run, host, before.finished);
+  const end = await read(said);
+  const open = () => answerModeAsked(project, host);
+  const asked = end.result === 'waiting' && (await open());
+  return asked ? afterAnswerMode({ said, end }, { cli, read, open }) : end;
 };

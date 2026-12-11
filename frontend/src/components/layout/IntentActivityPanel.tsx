@@ -44,7 +44,7 @@ import {
 import { DiscussionsTab } from '@/components/discussion/DiscussionsTab';
 import { DiscussionPanel, useDiscussions } from '@/components/discussion';
 import { INTENT_OUTPUT_KEY, useIntent, type OutputPaneStatus } from '@/contexts/IntentContext';
-import { isNativeIntent } from '@/lib/nativeIntent';
+import { isAgentRunning, isNativeIntent, nativeChoiceText } from '@/lib/nativeIntent';
 import { artifactAccent } from '@/components/intent/artifactAccent';
 import { crossUnitReportForEvent } from '@/components/intent/CrossUnitFindings';
 import { ArtifactEditControls, ArtifactStaleBadge } from '@/components/intent/ArtifactEditControls';
@@ -73,7 +73,12 @@ import type {
 // progress; picking a stage pins it until the user returns to Follow run.
 const FOLLOW_KEY = 'auto';
 
-export function IntentActivityPanel({ onClose }: { onClose: () => void }) {
+export function IntentActivityPanel({
+  onClose,
+}: {
+  /** Omitted where the shell's edge handle closes the docked panel: no button then. */
+  onClose?: () => void;
+}) {
   const { detail, loading, stageRows, agentFocus, previewSeq, activityTabRequest, projectId } =
     useIntent();
   const [activeTab, setActiveTab] = useState('timeline');
@@ -113,10 +118,7 @@ export function IntentActivityPanel({ onClose }: { onClose: () => void }) {
     setSelectedKey(FOLLOW_KEY);
   }, [intentKey]);
 
-  // A native intent has no stage rows: its agent runs while the intent does.
-  const running =
-    stageRows.some((s) => s.state === 'RUNNING') ||
-    (isNativeIntent(detail?.intent) && detail?.intent.status === 'RUNNING');
+  const running = isAgentRunning(stageRows, detail?.intent);
   const events = detail?.events ?? [];
 
   // A missing or unloadable intent has no run to report on: the panel must not
@@ -125,15 +127,17 @@ export function IntentActivityPanel({ onClose }: { onClose: () => void }) {
     return (
       <div className="flex h-full w-full flex-col border-l border-border bg-sidebar">
         <div className="flex h-10 shrink-0 items-center justify-end border-b border-border bg-background/60 px-3">
-          <Button
-            variant="ghost"
-            size="icon"
-            className="h-6 w-6 shrink-0"
-            onClick={onClose}
-            aria-label="Close activity panel"
-          >
-            <X className="h-3 w-3" />
-          </Button>
+          {onClose && (
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-6 w-6 shrink-0"
+              onClick={onClose}
+              aria-label="Close activity panel"
+            >
+              <X className="h-3 w-3" />
+            </Button>
+          )}
         </div>
         <p className="px-3 py-12 text-center text-sm text-muted-foreground">
           Nothing to show for this intent.
@@ -181,15 +185,17 @@ export function IntentActivityPanel({ onClose }: { onClose: () => void }) {
             </TabsTrigger>
           </TabsList>
         </div>
-        <Button
-          variant="ghost"
-          size="icon"
-          className="h-6 w-6 shrink-0"
-          onClick={onClose}
-          aria-label="Close activity panel"
-        >
-          <X className="h-3 w-3" />
-        </Button>
+        {onClose && (
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-6 w-6 shrink-0"
+            onClick={onClose}
+            aria-label="Close activity panel"
+          >
+            <X className="h-3 w-3" />
+          </Button>
+        )}
       </div>
 
       {/* Content. The Discuss tab swaps between the thread list and the open
@@ -500,7 +506,8 @@ function TimelineTab({
   /** The intent detail has not answered yet: nothing is known about its events. */
   pending?: boolean;
 }) {
-  const { stageNameOf, stageRows } = useIntent();
+  const { detail, stageNameOf, stageRows } = useIntent();
+  const native = isNativeIntent(detail?.intent);
   const { user } = useAuth();
   const members = useDiscussions()?.members ?? NO_MEMBERS;
   const [filter, setFilter] = useState<TimelineFilter>('all');
@@ -532,8 +539,15 @@ function TimelineTab({
   }, [events]);
 
   const groups = useMemo(
-    () => buildTimeline(rendered, { stageNameOf, stages: stageRows, currentUser: user, members }),
-    [rendered, stageNameOf, stageRows, user, members],
+    () =>
+      buildTimeline(rendered, {
+        stageNameOf,
+        stages: stageRows,
+        currentUser: user,
+        members,
+        native,
+      }),
+    [rendered, stageNameOf, stageRows, user, members, native],
   );
   const totals = useMemo(() => countTimeline(groups), [groups]);
   const visible = useMemo(() => filterTimeline(groups, filter), [groups, filter]);
@@ -739,9 +753,9 @@ function TimelineStageGroup({
   );
 }
 
-function parseQuestions(
-  raw: string | null | undefined,
-): { text?: string; options?: { label?: string }[] }[] {
+type AnsweredQuestion = { text?: string; options?: { label?: string; description?: string }[] };
+
+function parseQuestions(raw: string | null | undefined): AnsweredQuestion[] {
   try {
     const parsed = JSON.parse(raw ?? '[]');
     return Array.isArray(parsed) ? parsed : [];
@@ -750,10 +764,10 @@ function parseQuestions(
   }
 }
 
-function answerSummary(
-  answer: unknown,
-  questions: { text?: string; options?: { label?: string }[] }[],
-): string {
+// `native`: the choices are those a run of a methodology reported. A picked
+// one reads with its description (nativeChoiceText), which can hold a comma,
+// so a semicolon stands between two of them.
+function answerSummary(answer: unknown, questions: AnsweredQuestion[], native = false): string {
   if (answer == null) return '';
   if (typeof answer === 'string') return answer;
   if (typeof answer !== 'object') return String(answer);
@@ -765,11 +779,12 @@ function answerSummary(
           ? a.selectedOptions
               .map((opt) => {
                 const optionIndex = typeof opt === 'number' ? opt : Number(opt);
-                return Number.isInteger(optionIndex)
-                  ? (questions[idx]?.options?.[optionIndex]?.label ?? String(opt))
-                  : String(opt);
+                const option = Number.isInteger(optionIndex)
+                  ? questions[idx]?.options?.[optionIndex]
+                  : undefined;
+                return (native && option ? nativeChoiceText(option) : option?.label) ?? String(opt);
               })
-              .join(', ')
+              .join(native ? '; ' : ', ')
           : '';
         const free = a.freeText?.trim() ?? '';
         return [selected, free].filter(Boolean).join(' · ') || `Answer ${idx + 1}`;
@@ -816,7 +831,9 @@ function IntentTimelineItem({
   const isAnswer = !entry.grouped && event.type === 'v2.question.answered';
   const questions = isAnswer ? parseQuestions(event.questions) : [];
   const questionTexts = questions.map((q) => String(q.text ?? '')).filter(Boolean);
-  const answer = isAnswer ? answerSummary(event.answer, questions) : '';
+  const answer = isAnswer
+    ? answerSummary(event.answer, questions, isNativeIntent(detail?.intent))
+    : '';
   const time =
     dayKey(entry.timestamp) === dayKey(groupTimestamp)
       ? formatEntryTime(entry.timestamp)

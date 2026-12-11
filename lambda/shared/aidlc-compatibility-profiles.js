@@ -185,6 +185,25 @@ const AIDLC_COMPATIBILITY_PROFILES = Object.freeze({
     trustTier: 'T1',
     currentPlatformBaseline: false,
   }),
+  // 2.12.0 keeps 2.11.5's frontmatter dialect, engine commands and sensor
+  // commands, including the requirements-analysis outputs value that needs
+  // quoting; its Units Generation may give each Unit its likely repos in the
+  // edge block.
+  'v2.12.0': Object.freeze({
+    id: 'v2.12.0',
+    releaseId: 'aidlc:a278ff752ef08068e491adaebd191767e4e203d9',
+    fixtureDigest: 'bb4d6e5306253276384d0f78fe66787a7b607609dbbd5ce7c5644cd34987ad94',
+    label: 'AI-DLC 2.12.0',
+    upstreamVersion: '2.12.0',
+    upstreamRef: 'a278ff752ef08068e491adaebd191767e4e203d9',
+    runtimeReleaseTag: 'v2.12.0',
+    runtimeSha256: '8d860e5e4bc367d13590442e9a615a2e42016a21eff68d25e5f759c5e34ff2cc',
+    upstreamChannel: 'stable',
+    compatibilityStatus: 'candidate',
+    frontmatterDialect: 'invoke-template-v1',
+    trustTier: 'T1',
+    currentPlatformBaseline: false,
+  }),
 });
 
 const profileFor = (profileIdOrRef) => {

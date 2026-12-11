@@ -29,6 +29,7 @@ import {
 import { SettingsCard } from '@/components/settings/SettingsCard';
 import { StageRoleEnforcementSwitch } from './StageRoleEnforcementSwitch';
 import { businessRoleIcon } from '@/components/project-settings/businessRoleIcons';
+import { isImeComposing } from '@/lib/ime';
 
 const BusinessRoleIcon = ({ id }: { id: string }) => {
   const Icon = businessRoleIcon(id);
@@ -320,7 +321,7 @@ export function BusinessRolesCard() {
                 disabled={saving}
                 onChange={(e) => setNewValue(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
+                  if (e.key === 'Enter' && !isImeComposing(e)) {
                     e.preventDefault();
                     addValue();
                   }

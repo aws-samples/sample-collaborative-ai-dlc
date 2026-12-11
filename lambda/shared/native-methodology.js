@@ -22,6 +22,15 @@ export const AIDLC_METHODOLOGY = 'aidlc';
 // The methodology of a space that named none.
 export const DEFAULT_NATIVE_METHODOLOGY = AIDLC_METHODOLOGY;
 
+// The name a member reads for a methodology, for the host's own texts: the
+// host knows an id and no methodology (D83). An id without a name reads as it
+// is.
+const METHODOLOGY_NAMES = Object.freeze({ [AIDLC_METHODOLOGY]: 'AI-DLC' });
+export const nativeMethodologyName = (id) =>
+  typeof id === 'string' && Object.hasOwn(METHODOLOGY_NAMES, id)
+    ? METHODOLOGY_NAMES[id]
+    : `${id ?? ''}`;
+
 const SETTING_KEYS = ['id', 'settings'];
 
 const isPlainObject = (value) =>

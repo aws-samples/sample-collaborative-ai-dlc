@@ -7,7 +7,7 @@ vi.mock('@/services/api', async (importOriginal) => ({
   api: { get: api.get },
 }));
 
-import { isNativeIntent } from './nativeIntent';
+import { isAgentRunning, isNativeIntent, nativeChoiceText } from './nativeIntent';
 import { reshapeDisabledReason } from './intentActions';
 import { intentCompiledQuery } from './intentEntry';
 import { qk } from './queryKeys';
@@ -21,6 +21,47 @@ describe('isNativeIntent', () => {
     expect(isNativeIntent({})).toBe(false);
     expect(isNativeIntent(null)).toBe(false);
     expect(isNativeIntent(undefined)).toBe(false);
+  });
+});
+
+describe('nativeChoiceText', () => {
+  it('says a choice with its label and what it means', () => {
+    expect(nativeChoiceText({ label: 'B', description: 'Night skyline' })).toBe(
+      'B — Night skyline',
+    );
+    expect(nativeChoiceText({ label: 'B', description: '  Night skyline\n' })).toBe(
+      'B — Night skyline',
+    );
+  });
+
+  it.each([
+    ['has none', {}],
+    ['is empty', { description: '' }],
+    ['is space alone', { description: ' \n' }],
+    ['is no text', { description: 7 }],
+  ])('says the label alone when the description %s', (_name, over) => {
+    expect(nativeChoiceText({ label: 'Night skyline', ...over })).toBe('Night skyline');
+  });
+
+  it('says nothing for a choice without a label', () => {
+    expect(nativeChoiceText({})).toBeUndefined();
+    expect(nativeChoiceText({ description: 'Night skyline' })).toBeUndefined();
+  });
+});
+
+describe('isAgentRunning', () => {
+  it('follows the stage rows of a workflow intent', () => {
+    expect(
+      isAgentRunning([{ state: 'SUCCEEDED' }, { state: 'RUNNING' }], { status: 'RUNNING' }),
+    ).toBe(true);
+    // A workflow intent goes by its stage rows, not by its own status.
+    expect(isAgentRunning([{ state: 'SUCCEEDED' }], { status: 'RUNNING' })).toBe(false);
+  });
+
+  it('follows the status of a native intent, which has no stage rows', () => {
+    expect(isAgentRunning([], { engine: 'native', status: 'RUNNING' })).toBe(true);
+    expect(isAgentRunning([], { engine: 'native', status: 'WAITING' })).toBe(false);
+    expect(isAgentRunning([], null)).toBe(false);
   });
 });
 

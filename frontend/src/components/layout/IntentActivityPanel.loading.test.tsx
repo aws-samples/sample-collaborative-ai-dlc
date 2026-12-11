@@ -92,6 +92,14 @@ describe('IntentActivityPanel Timeline tab while the intent loads', () => {
     expect(screen.queryByRole('tab')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Close activity panel' })).toBeInTheDocument();
   });
+
+  it('says the same without a close button when the shell passes no onClose', () => {
+    intentState.detail = null;
+    intentState.loading = false;
+    render(<IntentActivityPanel />);
+    expect(screen.getByText('Nothing to show for this intent.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Close activity panel' })).toBeNull();
+  });
 });
 
 describe('IntentActivityPanel Timeline stage group', () => {

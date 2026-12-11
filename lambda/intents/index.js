@@ -129,12 +129,22 @@ import {
   stageSkipBlockReason,
 } from '../shared/stage-skip.js';
 import {
+  NATIVE_AGENT_CLIS,
   NATIVE_ENGINE,
   isNativeExecution,
   nativeUnsupportedInputError,
   normalizeEngine,
   readNativeExecution,
 } from '../shared/native-execution.js';
+import { nativeGateAnswerIssue, storedNativeGateAnswer } from '../shared/native-gate.js';
+import {
+  DEFAULT_NATIVE_METHODOLOGY,
+  parseStoredNativeMethodology,
+} from '../shared/native-methodology.js';
+import {
+  connectedRepositoryFields,
+  methodologyConnectionIssues,
+} from '../shared/methodology-connections.js';
 import {
   describeAidlcSettingsChange,
   normalizeAidlcSettings,
@@ -3495,6 +3505,47 @@ const handleGateDraft = async ({
   return response(200, mapHumanTask(saved));
 };
 
+// The gate of a native intent holds the questions a turn of the coding CLI
+// ended with, and its answer starts the next turn (shared/native-gate.js).
+// What the answer route refuses for it, once it has checked who answers and
+// before it records anything: the gate stays pending. An answer is a new turn,
+// so none is taken while native execution is off. A note to the agent beside
+// an answer is a course correction for a stage, which a native intent does not
+// have. The answer has to be one a turn can be given, and the gate keeps what
+// was read of it and nothing else. `{ refusal }`, or `{ answer }` with the
+// answer to record: for every gate of a platform intent the one that was sent.
+const nativeGateAnswer = async ({
+  meta,
+  gate,
+  answer,
+  answerStatus,
+  steeringMessage,
+  response,
+}) => {
+  if (!isNativeExecution(meta)) return { answer };
+  if (!(await nativeExecutionEnabled())) return { refusal: nativeExecutionDisabled(response) };
+  if (steeringMessage) {
+    return {
+      refusal: response(409, {
+        error: 'A note to the agent is not supported for a native intent',
+        code: 'not_supported_for_native',
+      }),
+    };
+  }
+  if (answerStatus !== 'answered') {
+    return {
+      refusal: response(400, {
+        error: 'status must be answered for the question of a native intent',
+        code: 'invalid_gate_status',
+      }),
+    };
+  }
+  const issue = nativeGateAnswerIssue(gate, answer);
+  return issue
+    ? { refusal: response(400, issue) }
+    : { answer: storedNativeGateAnswer(gate, answer) };
+};
+
 // POST /projects/{projectId}/intents/{intentId}/gates/{humanTaskId}/answer
 const handleGateAnswer = async ({
   event,
@@ -3640,6 +3691,16 @@ const handleGateAnswer = async ({
     )
       throw stageForbidden();
   }
+  const native = await nativeGateAnswer({
+    meta,
+    gate,
+    answer: data.answer,
+    answerStatus,
+    steeringMessage,
+    response,
+  });
+  if (native.refusal) return native.refusal;
+  data.answer = native.answer;
   // A live Quorum edit is mutating this intent's artifacts; answering the
   // gate would resume the parked stage RIGHT INTO those writes. The run is
   // already parked — waiting for the edit to finish costs nothing (mirror
@@ -4048,6 +4109,16 @@ const validationIntentDenied = (event, meta, response) => {
 // A human Abort fails the run on purpose; undoing it is a decision, not recovery.
 const explicitlyAborted = (meta) => meta?.failure?.code === 'section_aborted';
 
+// What a draft is refused for before it starts, whatever runs the intent.
+const START_UPLOADS_PENDING = {
+  error: 'Attachment uploads are still being processed — retry when they appear in the list',
+};
+const START_PROMPT_MISSING = { error: 'Intent has no prompt; define it before starting' };
+const START_AGENT_CLI_REQUIRED = {
+  error: 'Select an agent CLI before starting the intent',
+  code: 'agent_cli_required',
+};
+
 const handleStartIntent = async ({ event, body, projectId, intentId, sub, g, response, role }) => {
   const meta = await store.getExecution(intentId, { consistentRead: true });
   if (!meta || meta.projectId !== projectId) {
@@ -4061,14 +4132,10 @@ const handleStartIntent = async ({ event, body, projectId, intentId, sub, g, res
   }
   const validationDenied = validationIntentDenied(event, meta, response);
   if (validationDenied) return validationDenied;
-  // A native intent has no run loop yet, and the launch below would hand it to
-  // the platform's stage engine. Refused whatever the flag says, until the
-  // native orchestrator loop exists (docs/development/native-execution-plan.md).
+  // A native intent has no workflow and no stage plan: what it needs before
+  // it starts, and what its start captures, is its own (below).
   if (isNativeExecution(meta)) {
-    return response(409, {
-      error: 'Starting a native intent is not available yet',
-      code: 'native_start_unavailable',
-    });
+    return handleStartNativeIntent({ event, body, meta, projectId, intentId, sub, g, response });
   }
   // Startable states: a fresh DRAFT, a FAILED run the user wants to retry, or
   // a CREATED run whose hand-off never reached a live orchestrator (stranded —
@@ -4079,9 +4146,7 @@ const handleStartIntent = async ({ event, body, projectId, intentId, sub, g, res
     return response(409, { error: `Intent is ${meta.status}, cannot start` });
   }
   if (meta.status === 'DRAFT' && activePendingAttachments(meta).length > 0) {
-    return response(409, {
-      error: 'Attachment uploads are still being processed — retry when they appear in the list',
-    });
+    return response(409, START_UPLOADS_PENDING);
   }
   // A live Quorum artifact edit is mutating this intent's artifacts —
   // starting a run underneath it would race the apply step.
@@ -4093,7 +4158,7 @@ const handleStartIntent = async ({ event, body, projectId, intentId, sub, g, res
     });
   }
   if (!meta.prompt) {
-    return response(400, { error: 'Intent has no prompt; define it before starting' });
+    return response(400, START_PROMPT_MISSING);
   }
   // Skip-overlay / composed-grid override at launch (DRAFT only — a restart
   // re-enters the prior run's pinned plan). `skipStageIds: []` explicitly
@@ -4108,10 +4173,7 @@ const handleStartIntent = async ({ event, body, projectId, intentId, sub, g, res
   if (meta.status === 'DRAFT') {
     selectedAgentCli = typeof startData.agentCli === 'string' ? startData.agentCli.trim() : '';
     if (!selectedAgentCli) {
-      return response(400, {
-        error: 'Select an agent CLI before starting the intent',
-        code: 'agent_cli_required',
-      });
+      return response(400, START_AGENT_CLI_REQUIRED);
     }
     const resolved = await resolveSelectedAgentCredential(
       {
@@ -4201,25 +4263,50 @@ const handleStartIntent = async ({ event, body, projectId, intentId, sub, g, res
           await readSandboxSettings({ ddb, tableName: process.env.V2_PROCESS_TABLE }),
         )
       : meta.agentSandbox;
-  if (agentSandbox?.enabled) {
-    try {
-      await qualifyAgentAuthRuntime(meta.environment, {
-        requireSandbox: true,
-        sandbox: agentSandbox,
-      });
-    } catch (error) {
-      return response(409, { error: error.message, code: error.code });
-    }
-  }
+  const sandboxRefused = await sandboxRuntimeRefusal(meta, agentSandbox, response);
+  if (sandboxRefused) return sandboxRefused;
   // A FAILED run may have ended on a grant it could not retire (recorded on
   // META before it reported FAILED). The relaunch writes no execution-level
   // retirement, so those jtis are retired first, or the start is refused.
   const pendingRetirementRefused = await retirePendingGrantsOrRefuse(meta, response);
   if (pendingRetirementRefused) return pendingRetirementRefused;
-  // Flip <current> → CREATED (CAS on the observed status) so a double-start
-  // can't launch two runs, then hand off to the orchestrator (init-ws + run the
-  // plan). If the hand-off throws, roll back to the prior status — otherwise the
-  // intent strands in CREATED (the orchestrator never ran) and never retries.
+  const firstStart = meta.status === 'DRAFT';
+  return launchIntent({
+    event,
+    meta,
+    intentId,
+    projectId,
+    response,
+    captured: {
+      ...mcpLaunch.update,
+      ...(firstStart
+        ? {
+            agentCli: selectedAgentCli,
+            credentialBinding: selectedCredentialBinding,
+            agentSandbox,
+          }
+        : {}),
+      // Launch-time skip override (validated above; undefined = untouched).
+      ...(skipOverride !== undefined ? { skipStageIds: skipOverride } : {}),
+      ...(gridOverride !== undefined ? { composedGrid: gridOverride } : {}),
+    },
+    restored: firstStart
+      ? {
+          agentCli: meta.agentCli ?? null,
+          credentialBinding: meta.credentialBinding ?? null,
+          agentSandbox: meta.agentSandbox ?? null,
+        }
+      : {},
+  });
+};
+
+// The launch of a start, whatever runs the intent. Flip <current> → CREATED
+// (CAS on the observed status) so a double-start can't launch two runs, then
+// hand off to the orchestrator. If the hand-off throws, roll back to the prior
+// status — otherwise the intent strands in CREATED (the orchestrator never
+// ran) and never retries. `captured` is what this start writes beside the
+// status, and `restored` is what the rollback puts back in its place.
+const launchIntent = async ({ event, meta, intentId, projectId, response, captured, restored }) => {
   const priorStatus = meta.status;
   const starter = getResponder(event);
   const durableExecutionName = durableExecutionNameForIntent(intentId);
@@ -4248,17 +4335,7 @@ const handleStartIntent = async ({ event, body, projectId, intentId, sub, g, res
           startedBy: starter.sub,
           starterName: starter.displayName,
           starterEmail: starter.email,
-          ...mcpLaunch.update,
-          ...(priorStatus === 'DRAFT'
-            ? {
-                agentCli: selectedAgentCli,
-                credentialBinding: selectedCredentialBinding,
-                agentSandbox,
-              }
-            : {}),
-          // Launch-time skip override (validated above; undefined = untouched).
-          ...(skipOverride !== undefined ? { skipStageIds: skipOverride } : {}),
-          ...(gridOverride !== undefined ? { composedGrid: gridOverride } : {}),
+          ...captured,
         }),
       response,
     );
@@ -4293,17 +4370,250 @@ const handleStartIntent = async ({ event, body, projectId, intentId, sub, g, res
       startedBy: meta.startedBy ?? null,
       starterName: meta.starterName ?? null,
       starterEmail: meta.starterEmail ?? null,
-      ...(priorStatus === 'DRAFT'
-        ? {
-            agentCli: meta.agentCli ?? null,
-            credentialBinding: meta.credentialBinding ?? null,
-            agentSandbox: meta.agentSandbox ?? null,
-          }
-        : {}),
+      ...restored,
     });
     throw err;
   }
   return response(202, mapIntent(updated));
+};
+
+// The runtime of the intent has to enforce a sandbox policy that is switched
+// on: the response that refuses a start otherwise, or null.
+const sandboxRuntimeRefusal = async (meta, agentSandbox, response) => {
+  if (!agentSandbox?.enabled) return null;
+  try {
+    await qualifyAgentAuthRuntime(meta.environment, {
+      requireSandbox: true,
+      sandbox: agentSandbox,
+    });
+    return null;
+  } catch (error) {
+    return response(409, { error: error.message, code: error.code });
+  }
+};
+
+// ── Start of a native intent (docs/development/native-execution-plan.md) ──
+// A native draft starts once: the orchestrator loop prepares its workspace and
+// runs turns of the coding CLI. Every check below reads and refuses; nothing
+// is written and nothing is handed off before the last one has passed.
+
+// The platform flag, read for every request that starts native work: a create,
+// a start, and an answer that starts the next turn. Never cached here, so a
+// switch of the flag holds for the next request.
+const nativeExecutionEnabled = async () =>
+  (await readNativeExecution(ssm, AGENT_SETTINGS_SSM_PREFIX(), {
+    onError: (error) =>
+      logger.warn('native-execution flag could not be read; treating it as disabled', {
+        error: error?.name,
+      }),
+  })) === 'enabled';
+
+const nativeExecutionDisabled = (response) =>
+  response(409, {
+    error: 'Native execution is disabled',
+    code: 'native_execution_disabled',
+  });
+
+// What stands against the start of a native intent before the request is
+// looked at: it is no draft, native execution is off, or the draft is not
+// complete, as for a platform draft. Starting a failed or stranded native
+// intent again is Resume, which is a later step of the plan.
+const nativeDraftRefusal = async (meta, response) => {
+  if (meta.status !== 'DRAFT') {
+    return response(409, {
+      error: `Intent is ${meta.status}, cannot start`,
+      code: 'native_restart_unavailable',
+    });
+  }
+  if (!(await nativeExecutionEnabled())) return nativeExecutionDisabled(response);
+  if (activePendingAttachments(meta).length > 0) return response(409, START_UPLOADS_PENDING);
+  if (!meta.prompt) return response(400, START_PROMPT_MISSING);
+  return null;
+};
+
+// The coding CLI of a native start and the credential it runs with:
+// `{ agentCli, credentialBinding }`, or `{ refused }`. A native start takes no
+// input that shapes a stage plan, and runs only the CLIs a native turn runs.
+// A CLI the Admin disabled and a missing credential are refused where a
+// platform start refuses them.
+const resolveNativeStartAgent = async ({ startData, meta, projectId, sub, response }) => {
+  const unsupported = nativeUnsupportedInputError(startData);
+  if (unsupported) return { refused: response(400, unsupported) };
+  const agentCli = typeof startData?.agentCli === 'string' ? startData.agentCli.trim() : '';
+  if (!agentCli) return { refused: response(400, START_AGENT_CLI_REQUIRED) };
+  if (!NATIVE_AGENT_CLIS.includes(agentCli)) {
+    return {
+      refused: response(400, {
+        error: `A native intent does not run the CLI "${agentCli}"`,
+        code: 'native_cli_unsupported',
+      }),
+    };
+  }
+  const resolved = await resolveSelectedAgentCredential(
+    { projectId, userId: sub, agentCli, runtimeCapabilities: meta.environment },
+    { ssm },
+  );
+  if (resolved.error) {
+    return { refused: response(resolved.error.statusCode, resolved.error.body) };
+  }
+  return { agentCli, credentialBinding: resolved.credentialBinding };
+};
+
+// The methodology a native intent is started with: the setting of its space
+// as it is now, in the form the execution row holds it (`{ id, settings }`,
+// with `settings: null` for the default of the methodology). A draft follows
+// its space until it starts. Returns `{ captured }`, or `{ refused }` for a
+// stored setting that no longer passes the rules: the space asked for
+// something, so its intent does not start on the default instead.
+const captureNativeMethodology = async (g, projectId, response) => {
+  const project = await g.V().has('Project', 'id', projectId).valueMap('native_methodology').next();
+  if (project.done) throw new Error('Project not found');
+  const { value, invalid } = parseStoredNativeMethodology(
+    getVal(project.value, 'native_methodology'),
+  );
+  if (invalid) {
+    return {
+      refused: response(409, {
+        error:
+          'The methodology setting of this space is not valid. An Owner has to save it again in the space settings.',
+        code: 'native_methodology_setting_invalid',
+      }),
+    };
+  }
+  return {
+    captured: {
+      id: value?.id ?? DEFAULT_NATIVE_METHODOLOGY,
+      settings: value?.settings ?? null,
+    },
+  };
+};
+
+// The connections of the methodology that are not valid, as the failures
+// methodologyConnectionIssues takes: the reason a connection reports is its
+// code.
+const invalidMethodologyConnections = (connections) =>
+  connections
+    .filter((connection) => connection?.status !== 'active')
+    .map((connection) => ({
+      provider: connection?.provider,
+      repository: connection?.repository,
+      code: connection?.invalidReason || 'credential_invalid',
+    }));
+
+// Every repository that the methodology names with a provider is fetched with
+// a connection of the space when the intent is prepared. A start is refused
+// while one of them has none or one that is no longer valid, as it is for a
+// repository of the space that is not ready. The source-control service reads
+// the connections; a setting without such a repository asks nothing. Returns
+// the response that refuses, or null.
+const methodologyConnectionRefusal = async (projectId, captured, response) => {
+  const fields = connectedRepositoryFields(captured);
+  if (fields.length === 0) return null;
+  let result = null;
+  try {
+    result = await invokeSourceControl({
+      action: 'methodology-status',
+      projectId,
+      setting: captured,
+    });
+  } catch (error) {
+    logger.error('methodology connection status could not be read', error);
+  }
+  const connections =
+    result?.ok === true && Array.isArray(result.connections) ? result.connections : null;
+  // One entry per repository, or the answer is no verdict on any of them.
+  if (connections?.length !== fields.length) {
+    if (result) {
+      logger.error('methodology connection status answered without a result', {
+        projectId,
+        code: typeof result.code === 'string' ? result.code : null,
+      });
+    }
+    return response(503, {
+      error: 'The connections of the methodology could not be checked',
+      code: 'native_methodology_connection_unavailable',
+    });
+  }
+  const failures = invalidMethodologyConnections(connections);
+  if (failures.length === 0) return null;
+  logger.warn('native start refused: a repository of the methodology is not connected', {
+    projectId,
+    reasonCodes: [...new Set(failures.map((failure) => failure.code))].join(','),
+  });
+  return response(409, {
+    error:
+      'A repository of the methodology has no valid connection. An Owner has to save the methodology setting of the space again.',
+    code: 'native_methodology_source_not_connected',
+    issues: methodologyConnectionIssues(captured, failures),
+  });
+};
+
+const handleStartNativeIntent = async ({
+  event,
+  body,
+  meta,
+  projectId,
+  intentId,
+  sub,
+  g,
+  response,
+}) => {
+  const draftRefused = await nativeDraftRefusal(meta, response);
+  if (draftRefused) return draftRefused;
+  const agent = await resolveNativeStartAgent({
+    startData: body ? JSON.parse(body) : {},
+    meta,
+    projectId,
+    sub,
+    response,
+  });
+  if (agent.refused) return agent.refused;
+  const methodology = await captureNativeMethodology(g, projectId, response);
+  if (methodology.refused) return methodology.refused;
+  const sourceControlBlocked = await sourceControlLaunchGuard(meta, response);
+  if (sourceControlBlocked) return sourceControlBlocked;
+  const connectionRefused = await methodologyConnectionRefusal(
+    projectId,
+    methodology.captured,
+    response,
+  );
+  if (connectionRefused) return connectionRefused;
+  const mcpLaunch = await prepareMcpLaunch(g, meta);
+  if (mcpLaunch.error) return response(mcpLaunch.statusCode, mcpLaunch.error);
+  const agentSandbox = captureSandboxSettings(
+    await readSandboxSettings({ ddb, tableName: process.env.V2_PROCESS_TABLE }),
+  );
+  const sandboxRefused = await sandboxRuntimeRefusal(meta, agentSandbox, response);
+  if (sandboxRefused) return sandboxRefused;
+  const pendingRetirementRefused = await retirePendingGrantsOrRefuse(meta, response);
+  if (pendingRetirementRefused) return pendingRetirementRefused;
+  // The credential broker gives a Git credential only for an execution that
+  // is CREATED or RUNNING, so the status is set before the loop prepares the
+  // workspace. The rollback leaves a draft that follows its space again. It
+  // also takes the run id off the row: a hand-off can throw although the
+  // orchestrator took it, and a loop that began would otherwise fail the
+  // draft it finds, which nothing starts again yet.
+  return launchIntent({
+    event,
+    meta,
+    intentId,
+    projectId,
+    response,
+    captured: {
+      ...mcpLaunch.update,
+      agentCli: agent.agentCli,
+      credentialBinding: agent.credentialBinding,
+      agentSandbox,
+      nativeMethodology: methodology.captured,
+    },
+    restored: {
+      agentCli: meta.agentCli ?? null,
+      credentialBinding: meta.credentialBinding ?? null,
+      agentSandbox: meta.agentSandbox ?? null,
+      nativeMethodology: null,
+      orchestratorRunId: null,
+    },
+  });
 };
 
 // POST /projects/{projectId}/intents/{intentId}/cancel
@@ -4313,13 +4623,65 @@ const handleStartIntent = async ({ event, body, projectId, intentId, sub, g, res
 // pending gate, wakes the suspended orchestrator with a cancel sentinel
 // (it sees the superseded gate and exits without touching META), then
 // flips META → CANCELLED.
+//
+// A native intent is cancelled while it is RUNNING as well: a turn of its
+// coding CLI is in flight then, and stopping the runtime session below is what
+// stops the CLI. Its orchestrator loop can be awake at that moment, which a
+// platform run never is when it is cancelled. Every write of the loop is
+// conditional on its run id, so the CANCELLED write clears the id on the row:
+// the loop then writes nothing more. That write comes before the session is
+// stopped. Stopping takes seconds, and what dies with the session still
+// reports: the CLI that was ended, or a turn that was dispatched meanwhile and
+// found no workspace. The loop would record that as the failure of the run.
+const CANCELLABLE = new Set(['WAITING', 'CREATED', 'FAILED']);
+const mayBeCancelled = (meta) =>
+  CANCELLABLE.has(meta.status) || (isNativeExecution(meta) && meta.status === 'RUNNING');
+// What the CANCELLED write of a native intent adds: a row without a run id.
+const cancelledRunFence = (meta) => (isNativeExecution(meta) ? { orchestratorRunId: null } : {});
+// The CANCELLED write of a cancel lost against another write of the row.
+// Returns `{ updated }` when the cancel could be finished all the same, and
+// `{ refused }` with the response otherwise.
+// Waking the parked orchestrator ends its durable execution, so the watchdog
+// can repair the same run to FAILED between the read and the write. FAILED is
+// itself cancellable; any other change (a relaunch, a resume) is a conflict.
+// The loop of a native intent is awake, so the same run can also have moved
+// between waiting and running meanwhile: an answer started a turn, or a turn
+// ended at a question. Its grants are retired by now, so the cancel is
+// finished from the status the run has reached, and its session is stopped
+// after that.
+const cancelAfterConflict = async ({ meta, intentId, responder, cancelFrom, response }) => {
+  const current = await store.getExecution(intentId, { consistentRead: true });
+  const cancellableNow =
+    current?.status === 'FAILED' || (isNativeExecution(current) && mayBeCancelled(current));
+  if (
+    !cancellableNow ||
+    current.status === meta.status ||
+    (current.orchestratorRunId ?? null) !== (meta.orchestratorRunId ?? null)
+  ) {
+    return { refused: response(409, { error: `Intent is ${current?.status}, cannot cancel` }) };
+  }
+  try {
+    // A gate the loop opened in between is retired as the first ones were.
+    if (current.status === 'WAITING') {
+      await retireParkedRun(intentId, `cancelled by ${responder.displayName || responder.sub}`);
+    }
+    const updated = await cancelFrom(
+      current.status,
+      meta.orchestratorRunId ? { ifOrchestratorRunId: meta.orchestratorRunId } : {},
+    );
+    return { updated };
+  } catch (retryErr) {
+    if (retryErr?.name !== 'ConditionalCheckFailedException') throw retryErr;
+    return { refused: response(409, { error: 'Intent changed while cancelling; retry' }) };
+  }
+};
+
 const handleCancelIntent = async ({ event, projectId, intentId, response, role }) => {
   const meta = await store.getExecution(intentId);
   if (!meta || meta.projectId !== projectId) {
     return response(404, { error: 'Intent not found' });
   }
-  const CANCELLABLE = new Set(['WAITING', 'CREATED', 'FAILED']);
-  if (!CANCELLABLE.has(meta.status)) {
+  if (!mayBeCancelled(meta)) {
     return response(409, { error: `Intent is ${meta.status}, cannot cancel` });
   }
   // An open Quorum edit belongs to the member who asked for it. Others wait
@@ -4361,7 +4723,9 @@ const handleCancelIntent = async ({ event, projectId, intentId, response, role }
   await retireParkedRun(intentId, `cancelled by ${responder.displayName || responder.sub}`);
   // The run is over — free the warm microVM now instead of waiting for the
   // idle reap (the persistent mount survives for a later rewind relaunch).
-  await stopRuntimeSessions(intentId, meta);
+  // The session of a native intent is stopped once its row is cancelled.
+  const native = isNativeExecution(meta);
+  if (!native) await stopRuntimeSessions(intentId, meta);
   // Cancelling withdraws a construction autonomy grant, so a later rewind
   // relaunches the intent gated. The grant's provenance keeps who gave it and
   // gains who withdrew it. An intent without a grant writes nothing extra.
@@ -4379,6 +4743,7 @@ const handleCancelIntent = async ({ event, projectId, intentId, response, role }
       // A recorded answer whose callback failed is moot once the run ends.
       resumeRequired: null,
       completedAt: new Date().toISOString(),
+      ...cancelledRunFence(meta),
       ...(revokesAutonomy
         ? {
             constructionGateAutonomy: null,
@@ -4397,25 +4762,9 @@ const handleCancelIntent = async ({ event, projectId, intentId, response, role }
     updated = await cancelFrom(meta.status);
   } catch (err) {
     if (err?.name !== 'ConditionalCheckFailedException') throw err;
-    // Waking the parked orchestrator ends its durable execution, so the watchdog
-    // can repair the same run to FAILED between our read and this write. FAILED
-    // is itself cancellable; any other change (a relaunch, a resume) is a conflict.
-    const current = await store.getExecution(intentId, { consistentRead: true });
-    if (
-      current?.status !== 'FAILED' ||
-      current.status === meta.status ||
-      (current.orchestratorRunId ?? null) !== (meta.orchestratorRunId ?? null)
-    )
-      return response(409, { error: `Intent is ${current?.status}, cannot cancel` });
-    try {
-      updated = await cancelFrom(
-        'FAILED',
-        meta.orchestratorRunId ? { ifOrchestratorRunId: meta.orchestratorRunId } : {},
-      );
-    } catch (retryErr) {
-      if (retryErr?.name !== 'ConditionalCheckFailedException') throw retryErr;
-      return response(409, { error: 'Intent changed while cancelling; retry' });
-    }
+    const retried = await cancelAfterConflict({ meta, intentId, responder, cancelFrom, response });
+    if (retried.refused) return retried.refused;
+    updated = retried.updated;
   }
   await store
     .appendEvent({
@@ -4425,6 +4774,7 @@ const handleCancelIntent = async ({ event, projectId, intentId, response, role }
       summary: `Run cancelled by ${responder.displayName || 'a project member'}`,
     })
     .catch((err) => logger.error('Cancel event append failed', err));
+  if (native) await stopRuntimeSessions(intentId, meta);
   await cleanUpUnusedIntentBranches({ ...meta, ...updated, executionId: intentId });
   return response(200, mapIntent(updated));
 };
@@ -4432,8 +4782,10 @@ const handleCancelIntent = async ({ event, projectId, intentId, response, role }
 // deletes its branches from repositories it never changed. The orchestrator
 // does it, as for runs it ends itself, in its own invocation so a cancel or a
 // repair never waits for provider calls. Never throws.
+// Not for a native intent: preparing its workspace pushes no branch, and the
+// orchestrator's cleanup reads the records of a platform run.
 const cleanUpUnusedIntentBranches = async (meta) => {
-  if (!meta?.executionId) return;
+  if (!meta?.executionId || isNativeExecution(meta)) return;
   try {
     await invokeOrchestrator(
       {
@@ -7700,6 +8052,44 @@ const decodeIntentListToken = (token) => {
 const handleListIntents = async ({ event, projectId, response }) => {
   // GET list — META rows for the project, in GSI1 order (grouped by status).
   const query = event.queryStringParameters ?? {};
+  const sourceFields = ['sourceBindingId', 'sourceResourceType', 'sourceResourceId'];
+  if (sourceFields.some((field) => query[field] !== undefined)) {
+    if (sourceFields.some((field) => typeof query[field] !== 'string' || !query[field].trim())) {
+      return response(400, { error: 'Source binding, resource type and resource ID are required' });
+    }
+    const { items, complete } = await store.listRecentProjectExecutionSummaries({
+      projectId,
+      limit: 200,
+    });
+    if (!complete) logger.warn('Issue duplicate lookup returned partial results', { projectId });
+    const matches = items.filter(
+      (meta) =>
+        meta.status !== 'CANCELLED' &&
+        meta.status !== 'FAILED' &&
+        meta.source?.bindingId === query.sourceBindingId &&
+        meta.source.resourceType === query.sourceResourceType &&
+        meta.source.resourceId === query.sourceResourceId,
+    );
+    const summaryFields = [
+      'id',
+      'title',
+      'status',
+      'createdAt',
+      'updatedAt',
+      'completedAt',
+      'currentStage',
+      'pendingHumanTaskId',
+      'resumeRequired',
+    ];
+    return response(200, {
+      items: matches.map((meta) => {
+        // Reuse the DTO mapper, including its removal of resume callback IDs.
+        const intent = mapIntent(meta);
+        return Object.fromEntries(summaryFields.map((field) => [field, intent[field]]));
+      }),
+      complete,
+    });
+  }
   const status = query.status || null;
   // Without paged=1 the response stays the first 100 rows as a bare array,
   // for clients deployed before the paged contract.
@@ -8106,18 +8496,7 @@ const handleCreateNativeIntent = async ({
   // The flag is checked before the request is looked at any further, so a
   // deployment with native execution off answers every native create the same
   // way and writes nothing.
-  const nativeExecution = await readNativeExecution(ssm, AGENT_SETTINGS_SSM_PREFIX(), {
-    onError: (error) =>
-      logger.warn('native-execution flag could not be read; treating it as disabled', {
-        error: error?.name,
-      }),
-  });
-  if (nativeExecution !== 'enabled') {
-    return response(409, {
-      error: 'Native execution is disabled',
-      code: 'native_execution_disabled',
-    });
-  }
+  if (!(await nativeExecutionEnabled())) return nativeExecutionDisabled(response);
   const unsupported = nativeUnsupportedInputError(data);
   if (unsupported) return response(400, unsupported);
   if (!data.title && !data.prompt) {
@@ -10258,6 +10637,9 @@ const mapHumanTask = (h) => ({
   questions: h.questions ?? null,
   // The shared, unsubmitted answer (and note), only while it can still be used.
   draftAnswer: h.status === 'pending' ? (h.draftAnswer ?? null) : null,
+  // What the agent said when it asked, on a gate whose questions hold the
+  // questions alone (the gate of a native intent). Absent on every other gate.
+  ...('message' in h ? { message: h.message ?? null } : {}),
   answer: h.answer ?? null,
   attachments: h.attachments ?? [],
   answeredBy: h.answeredBy ?? null,

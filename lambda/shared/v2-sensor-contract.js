@@ -630,6 +630,8 @@ const parseUnitsBlock = (block) => {
 
   const edges = [];
   let current = null;
+  // The list a bare `- item` line belongs to: depends_on, or repos after `repos:`.
+  let list = 'depends_on';
   for (; i < lines.length; i++) {
     const line = lines[i];
     if (line.trim() === '') continue;
@@ -638,12 +640,23 @@ const parseUnitsBlock = (block) => {
     if (nameMatch) {
       if (current) edges.push(current);
       current = { name: unquoteScalar(nameMatch[1]), depends_on: [], kind: null };
+      list = 'depends_on';
       continue;
     }
     const depMatch = line.match(/^\s*depends_on\s*:\s*(.*)$/);
     if (depMatch) {
       if (!current) throw new Error('depends_on: before any - name: entry');
       current.depends_on = parseInlineDepsList(depMatch[1]);
+      list = 'depends_on';
+      continue;
+    }
+    // Optional likely repos (upstream 2.12.0): a repo name, or a folder inside
+    // one. Advisory for whoever builds the Unit; nothing schedules on it.
+    const reposMatch = line.match(/^\s*repos\s*:\s*(.*)$/);
+    if (reposMatch) {
+      if (!current) throw new Error('repos: before any - name: entry');
+      current.repos = parseInlineDepsList(reposMatch[1]);
+      list = 'repos';
       continue;
     }
     // Optional per-unit kind (V2 ≥2.2.18): drives produces_kinds pruning.
@@ -657,7 +670,8 @@ const parseUnitsBlock = (block) => {
     }
     const itemMatch = line.match(/^\s*-\s+(.+?)\s*$/);
     if (itemMatch && current) {
-      current.depends_on.push(unquoteScalar(itemMatch[1]));
+      if (list === 'repos') current.repos.push(unquoteScalar(itemMatch[1]));
+      else current.depends_on.push(unquoteScalar(itemMatch[1]));
       continue;
     }
     throw new Error(`unrecognised line in units block: ${line.trim()}`);

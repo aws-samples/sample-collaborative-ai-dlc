@@ -4663,6 +4663,43 @@ describe('WP6 — PR opened on SUCCEEDED (intent-pr)', () => {
     await start();
     expect(deps.openPr.mock.calls[0][0].title).toBe(title);
   });
+  it.each([
+    [true, 'feat(api): add the export endpoint [ABC-12]'],
+    [false, 'feat(api): add the export endpoint'],
+  ])(
+    'with a described commit and prTitleTrackerKey %s, titles the PR %s',
+    async (prTitleTrackerKey, title) => {
+      deps.store.getExecution = vi.fn(async () => ({
+        ...META,
+        title: 'Bookstore API',
+        prStrategy: 'intent-pr',
+        repos: ['o/r'],
+        source: {
+          bindingId: 'b1',
+          provider: 'jira-cloud',
+          resourceType: 'issue',
+          resourceId: 'ABC-12',
+        },
+      }));
+      deps.store.listStages = vi.fn(async () => [
+        {
+          sk: 'STAGE#si-code',
+          commitDescription: {
+            descriptionId: 'd1',
+            type: 'feat',
+            scope: 'api',
+            summary: 'add the export endpoint',
+            breaking: false,
+            committedRepos: ['o/r'],
+          },
+        },
+      ]);
+      deps.prTitleTrackerKey = prTitleTrackerKey;
+      deps.openPr = vi.fn(async () => ({ prUrl: 'https://example.test/pr/1', prNumber: 1 }));
+      await start();
+      expect(deps.openPr.mock.calls[0][0].title).toBe(title);
+    },
+  );
 
   it('a relaunch of the same intent is a new PR creation attempt', async () => {
     // Rewind/repair relaunch the SAME execution id under a new run id. The PR

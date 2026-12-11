@@ -807,7 +807,7 @@ describe('reading capability evidence out of a published closure', () => {
     expect(await readGaps('core/aidlc-common/conductor.md')).toEqual(answered);
     expect(await readGaps('core/agents/aidlc-composer-agent.md')).toEqual(answered);
     expect(await readGaps('core/agents/aidlc-architect-agent.md')).toEqual(answered);
-    expect(await readGaps('core/knowledge/aidlc-shared/state-template.md')).toEqual(answered);
+    expect(await readGaps('core/knowledge/aidlc-shared/brownfield.md')).toEqual(answered);
     expect(await readGaps('core/memory/org.md')).toEqual(unanswered);
     expect(await readGaps('core/scopes/aidlc-feature.md')).toEqual(unanswered);
   });

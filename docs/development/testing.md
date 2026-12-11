@@ -859,6 +859,35 @@ when diagnosing deployed infrastructure or routing behavior.
 The credentialed E2E is intentionally local and manual; it is not a GitHub
 Actions workflow.
 
+## Native intent loop
+
+A native intent (`engine: "native"`) is run by its own loop in the orchestrator
+(`lambda/v2-orchestrator/native.js`): it prepares the workspace, runs turns of
+the coding CLI, and opens a gate when a turn waits for a member. Two suites
+drive it, both with the production process store on DynamoDB Local
+(`test/fixtures/native-world.js`), the runtime and the member scripted:
+
+- `test/native-loop.test.js` runs the control flow with a durable context that
+  never replays, and scripted results of every kind: a wait, work left,
+  completion, a failure, and an end that could not be read. It also covers the
+  flag switched off, a cancel at a gate and during a turn, the mark of a long
+  turn, and the grants of a job.
+- `test/native-loop-replay.test.js` runs the same handler on the local durable
+  runner, where each job reports after the execution has suspended, so every
+  step forward is a new invocation that replays the earlier ones.
+
+```bash
+npx vitest run --project=v2-orchestrator test/native-loop.test.js test/native-loop-replay.test.js
+```
+
+On the local runner, complete a callback either before the handler starts to
+wait or once the execution has suspended. A callback that is raced against a
+timer and completed in the moment of the suspension is not picked up before
+the timer fires; the replay suite says how it stays clear of that moment.
+
+The first run of a real native intent in a deployment, with a model, is the dev
+journey of PR 11 in `docs/development/native-execution-plan.md`.
+
 ## Question and gate attachments
 
 The deterministic suites cover upload validation and promotion, answer/file

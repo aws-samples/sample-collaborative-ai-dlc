@@ -17,7 +17,7 @@ export default function AccountSettings() {
   // provider; only local Cognito accounts can change theirs here.
   const localAccount = user?.identitySource === 'cognito';
   return (
-    <div className="h-full overflow-y-auto">
+    <div className="relative h-full overflow-y-auto">
       <div className="space-y-6">
         <div className="space-y-2">
           <PageHeader

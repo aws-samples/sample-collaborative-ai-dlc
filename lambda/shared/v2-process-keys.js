@@ -227,6 +227,22 @@ const trackerSyncIndex = ({ executionId, scheduledAt }) => ({
 // (shared/native-execution.js, which adds the flag and the request rules).
 const NATIVE_ENGINE = 'native';
 const isNativeExecution = (meta) => meta?.engine === NATIVE_ENGINE;
+// Whether the run a job of a native intent was dispatched for is no longer the
+// one on its row. The loop of the orchestrator names its run in the payload of
+// every job (`orchestratorRunId`, as a stage command does), and the runtime
+// starts none whose run has gone. Cancel takes the run id off the row before
+// it stops the session, and a job that is dispatched in that moment arrives
+// after the stop, in a new session that nothing stops. So a row without a run
+// has retired the job as well, which a stage command does not ask. A payload
+// without a run comes from a loop that started before this rule: a durable
+// execution keeps the version it started with, and its jobs run as they did.
+const nativeRunRetired = (meta, orchestratorRunId) =>
+  orchestratorRunId !== undefined &&
+  orchestratorRunId !== null &&
+  meta?.orchestratorRunId !== orchestratorRunId;
+// The coding CLIs a turn of a native intent runs. Claude Code is the first
+// (D8). Start refuses any other, and the runtime refuses a row that pinned one.
+const NATIVE_AGENT_CLIS = Object.freeze(['claude']);
 
 // Execution-level status (the run as a whole). DRAFT is the pre-Start state:
 // the intent's META row exists (config captured) but init-ws/run-stage have not
@@ -926,6 +942,11 @@ const buildHumanTaskRow = ({
   // An engine gate owned by one unit lane, which leaves META running for the
   // sibling lanes. Written only when set, so every other gate row is unchanged.
   laneGate = undefined,
+  // What the agent said when it asked, as Markdown, for a gate whose
+  // `questions` hold the questions alone (the gate of a native intent, see
+  // native-gate.js). The page shows it above them. Written only when supplied,
+  // so every other gate row is unchanged.
+  message = undefined,
   status = 'pending',
   now,
 }) => ({
@@ -952,6 +973,7 @@ const buildHumanTaskRow = ({
   ...(loopBackStatus === undefined ? {} : { loopBackStatus }),
   ...(loopBackNote === undefined ? {} : { loopBackNote }),
   ...(laneGate === undefined ? {} : { laneGate }),
+  ...(message === undefined ? {} : { message }),
   // The v1-shaped structured-questions payload (JSON) when kind==='question'.
   questions,
   answer: null,
@@ -1501,7 +1523,9 @@ const buildTrackerSyncRow = ({
 export {
   META,
   NATIVE_ENGINE,
+  NATIVE_AGENT_CLIS,
   isNativeExecution,
+  nativeRunRetired,
   eventTypeOf,
   WORKFLOW_CHECKPOINT,
   executionPk,

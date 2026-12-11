@@ -204,6 +204,19 @@ export interface Intent {
   orchestratorStartedAt?: string | null;
 }
 
+export type IntentSourceMatch = Pick<
+  Intent,
+  | 'id'
+  | 'title'
+  | 'status'
+  | 'createdAt'
+  | 'updatedAt'
+  | 'completedAt'
+  | 'currentStage'
+  | 'pendingHumanTaskId'
+  | 'resumeRequired'
+>;
+
 export interface IntentAttachment {
   attachmentId: string;
   humanTaskId?: string;
@@ -449,6 +462,10 @@ export interface IntentGate {
   questions: string | null;
   // The shared, unsubmitted answer to a pending question. Null once answered.
   draftAnswer?: DraftAnswer | null;
+  // What the agent said when it asked, as Markdown, where its questions were
+  // reported apart from it. The card shows it above the questions. Absent on
+  // every gate whose question text holds the whole message.
+  message?: string | null;
   answer: unknown;
   answeredBy: string | null;
   answeredByName?: string | null;
@@ -1279,6 +1296,24 @@ const listWrite = <T>(projectId: string, request: Promise<T>): Promise<T> =>
   });
 
 export const intentsService = {
+  // The API searches the space's latest 200 intents and returns only matching
+  // summaries, retaining known matches if part of the advisory read fails.
+  findBySource: async (
+    projectId: string,
+    source: Pick<IntentSource, 'bindingId' | 'resourceType' | 'resourceId'>,
+    options: ApiGetOptions & { excludeIntentId?: string } = {},
+  ): Promise<IntentSourceMatch[]> => {
+    const query = new URLSearchParams({
+      sourceBindingId: source.bindingId,
+      sourceResourceType: source.resourceType,
+      sourceResourceId: source.resourceId,
+    });
+    const result = await api.get<{ items: IntentSourceMatch[]; complete: boolean }>(
+      `/projects/${projectId}/intents?${query}`,
+      { signal: options.signal },
+    );
+    return result.items.filter((intent) => intent.id !== options.excludeIntentId);
+  },
   // `options.signal` lets the query cache cancel the read;
   // omitted, the request is exactly the plain GET.
   list: (projectId: string, status?: IntentStatus, options?: ApiGetOptions) =>

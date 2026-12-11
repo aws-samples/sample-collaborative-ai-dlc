@@ -103,6 +103,15 @@ const items = [
   { id: 'dec-node', slug: 'dec-session-tokens', label: 'Use short-lived session tokens' },
 ];
 
+// What an agent says when it asks, apart from its questions.
+const AGENT_MESSAGE = [
+  '## Sessions are reviewed',
+  '',
+  '| Requirement | State |',
+  '| --- | --- |',
+  '| FR2.4 | Open |',
+].join('\n');
+
 function ActiveDiscussion() {
   return <output>{useDiscussions()?.activeDiscussion?.id}</output>;
 }
@@ -569,6 +578,81 @@ describe('QuestionEditor progress and submit', () => {
     expect(screen.getByRole('button', { name: 'Submit all answers' })).toBeEnabled();
   });
 
+  it('shows what the agent said above the questions, as Markdown with its references linked', () => {
+    const references: QuestionReferences = {
+      artifacts: [],
+      derivedItems: items,
+      onOpenArtifact: vi.fn(),
+      onOpenItem: vi.fn(),
+    };
+    const { container } = render(
+      <QuestionEditor
+        question={multiQuestion}
+        message={AGENT_MESSAGE}
+        references={references}
+        scope={{ kind: 'intent', id: 'i', projectId: 'p' }}
+        userName="u"
+        onAnswer={vi.fn()}
+      />,
+    );
+
+    const editor = container.querySelector('[data-slot="question-editor"]')!;
+    const messages = editor.querySelectorAll<HTMLElement>('[data-slot="gate-message"]');
+    expect(messages).toHaveLength(1);
+    const message = within(messages[0]);
+    expect(message.getByRole('heading', { name: 'Sessions are reviewed' })).toBeInTheDocument();
+    expect(message.getByRole('columnheader', { name: 'State' })).toBeInTheDocument();
+    fireEvent.click(message.getByRole('link', { name: 'FR2.4' }));
+    expect(references.onOpenItem).toHaveBeenCalledWith('fr-node');
+
+    // One card: the message is its first part, the questions follow.
+    expect(editor.firstElementChild).toBe(messages[0]);
+    const blocks = editor.querySelectorAll('[data-slot="structured-question"]');
+    expect(blocks).toHaveLength(3);
+    expect(
+      messages[0].compareDocumentPosition(blocks[0]) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it('renders the table of a message without references as well', () => {
+    const { container } = render(
+      <QuestionEditor
+        question={question}
+        message={AGENT_MESSAGE}
+        scope={{ kind: 'intent', id: 'i', projectId: 'p' }}
+        userName="u"
+        onAnswer={vi.fn()}
+      />,
+    );
+
+    const message = within(container.querySelector<HTMLElement>('[data-slot="gate-message"]')!);
+    expect(message.getByRole('cell', { name: 'FR2.4' })).toBeInTheDocument();
+    expect(message.queryByRole('link')).not.toBeInTheDocument();
+  });
+
+  it.each([undefined, null, '', ' \n '])(
+    'adds nothing to the card for the message %j',
+    (message) => {
+      const { container } = render(
+        <QuestionEditor
+          question={multiQuestion}
+          message={message}
+          scope={{ kind: 'intent', id: 'i', projectId: 'p' }}
+          userName="u"
+          onAnswer={vi.fn()}
+        />,
+      );
+
+      const editor = container.querySelector('[data-slot="question-editor"]')!;
+      expect(editor.querySelector('[data-slot="gate-message"]')).toBeNull();
+      // The questions and the bar that submits them, and nothing else.
+      expect(editor.children).toHaveLength(2);
+      expect(
+        editor.firstElementChild!.querySelectorAll('[data-slot="structured-question"]'),
+      ).toHaveLength(3);
+    },
+  );
+
   it('paints the sticky submit bar opaque, flush with the page scroller, as the last child', () => {
     const { container } = render(
       <QuestionEditor
@@ -619,6 +703,27 @@ describe('QuestionEditor when live collaboration is unavailable', () => {
     // One message: the alert. The submit bar does not repeat the lock reason.
     expect(screen.queryByText(/Options are locked/)).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Submit answer' })).toBeDisabled();
+  });
+
+  it('keeps the notice above what the agent said', () => {
+    const { container } = render(
+      <QuestionEditor
+        question={question}
+        message={AGENT_MESSAGE}
+        scope={{ kind: 'intent', id: 'i', projectId: 'p' }}
+        userName="u"
+        onAnswer={vi.fn()}
+      />,
+    );
+
+    const message = container.querySelector('[data-slot="gate-message"]')!;
+    expect(
+      screen.getByRole('alert').compareDocumentPosition(message) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      message.compareDocumentPosition(screen.getByRole('radio', { name: /Use server sessions/ })) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
   });
 
   it('does not lock options while synced', () => {
