@@ -57,6 +57,11 @@ resource "aws_dynamodb_table" "notifications" {
     type = "N"
   }
 
+  ttl {
+    attribute_name = "ttl"
+    enabled        = true
+  }
+
   server_side_encryption {
     enabled     = var.kms_key_arn != ""
     kms_key_arn = var.kms_key_arn != "" ? var.kms_key_arn : null

@@ -4,6 +4,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
+import { NOTIFICATION_TTL_ATTRIBUTE } from '../../lambda/shared/notification-store-record.js';
+
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const read = (path) => readFileSync(join(root, path), 'utf8');
 const count = (text, pattern) => text.match(pattern)?.length ?? 0;
@@ -121,6 +123,69 @@ test('all DynamoDB tables support CMK encryption and durable tables are recovera
   assert.match(
     agentcore,
     /resource "aws_dynamodb_table" "v2_executions"[\s\S]*?deletion_protection_enabled = var\.deletion_protection[\s\S]*?server_side_encryption \{[\s\S]*?point_in_time_recovery/,
+  );
+});
+
+const assertNotificationsTimeToLive = (applicationTables, exported) => {
+  const notifications = resourceBlocks(applicationTables, 'aws_dynamodb_table').find(
+    ({ name }) => name === 'notifications',
+  );
+  const settings = [...notifications.body.matchAll(/^\s*ttl\s*\{([^}]*)\}/gm)];
+  assert.equal(
+    settings.length,
+    1,
+    `expected exactly one ttl block on the notifications table, found ${settings.length}`,
+  );
+  const [[, setting]] = settings;
+  assert.match(
+    setting,
+    /^\s*enabled\s*=\s*true\s*$/m,
+    'time to live on the notifications table is not enabled',
+  );
+  const inTable = setting.match(/^\s*attribute_name\s*=\s*"([^"]*)"\s*$/m)?.[1];
+  assert.equal(
+    inTable,
+    exported,
+    `time-to-live attribute is "${inTable}" in the table definition, the record model exports "${exported}"`,
+  );
+};
+
+test('notifications time to live is enabled on the attribute the record model exports', () => {
+  assertNotificationsTimeToLive(
+    read('terraform/modules/data/dynamodb/main.tf'),
+    NOTIFICATION_TTL_ATTRIBUTE,
+  );
+});
+
+test('notifications time to live check reports each failure with its own message', () => {
+  const applicationTables = read('terraform/modules/data/dynamodb/main.tf');
+  const setting = `  ttl {\n    attribute_name = "${NOTIFICATION_TTL_ATTRIBUTE}"\n    enabled        = true\n  }\n`;
+  const withSetting = (replacement) => applicationTables.replace(setting, replacement);
+  const failure = (variant) => {
+    try {
+      assertNotificationsTimeToLive(variant, NOTIFICATION_TTL_ATTRIBUTE);
+    } catch (error) {
+      // Newer Node versions append the compared values after the message.
+      return error.message.split('\n')[0];
+    }
+    return 'no failure';
+  };
+
+  assert.equal(
+    failure(withSetting('')),
+    'expected exactly one ttl block on the notifications table, found 0',
+  );
+  assert.equal(
+    failure(withSetting(`${setting}\n${setting}`)),
+    'expected exactly one ttl block on the notifications table, found 2',
+  );
+  assert.equal(
+    failure(withSetting(setting.replace('= true', '= false'))),
+    'time to live on the notifications table is not enabled',
+  );
+  assert.equal(
+    failure(withSetting(setting.replace(`"${NOTIFICATION_TTL_ATTRIBUTE}"`, '"expiresAt"'))),
+    `time-to-live attribute is "expiresAt" in the table definition, the record model exports "${NOTIFICATION_TTL_ATTRIBUTE}"`,
   );
 });
 
