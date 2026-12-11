@@ -296,7 +296,7 @@ variable "lane_sync_policy" {
   }
 }
 variable "pr_title_tracker_key" {
-  description = "Prefix the title of each intent's pull request with the Jira issue key of the tracker issue the intent was started from, for example \"[ABC-12] Fix invoice rounding\". Intents started without a Jira issue keep their title."
+  description = "Add the Jira issue key of the tracker issue the intent was started from to each intent pull request title: at the end of a Conventional Commits title, as engine commit headers do (\"fix(billing): round invoice totals [ABC-12]\"), and at the start of a title without one (\"[ABC-12] Fix invoice rounding\"). Intents started without a Jira issue have no key."
   type        = bool
   default     = false
 }

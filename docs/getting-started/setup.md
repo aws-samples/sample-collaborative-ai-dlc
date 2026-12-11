@@ -147,7 +147,7 @@ For managed installations, set the deployment name, AWS Region, application doma
 | [`os_packages_epoch`](#os_packages_epoch)                                                     | Refresh OS packages in locally built AgentCore and Yjs images.                             |
 | [`powertools_log_event`](#powertools_log_event)                                               | Enable sanitized incoming API-event logging.                                               |
 | [`powertools_log_level`](#powertools_log_level)                                               | Minimum severity for Powertools structured logs.                                           |
-| [`pr_title_tracker_key`](#pr_title_tracker_key)                                               | Prefix intent PR titles with their source Jira issue key.                                  |
+| [`pr_title_tracker_key`](#pr_title_tracker_key)                                               | Add their source Jira issue key to intent PR titles.                                       |
 | [`project_name`](#project_name)                                                               | Resource-name prefix and Project tag for the deployment.                                   |
 | [`route53_zone_id`](#route53_zone_id)                                                         | Hosted zone for application DNS and optional certificate validation.                       |
 | [`runtime_mcp_credentials`](#runtime_mcp_credentials)                                         | Allow direct custom MCP servers or require Gateway targets.                                |
@@ -1338,7 +1338,7 @@ Example: `lane_sync_policy = "before-stage"` to start new installations with tha
 
 **Type:** bool. **Default:** `false`.
 
-`false` leaves intent pull-request titles unchanged. `true` prefixes the Jira issue key when the intent originated from Jira: for example, `Fix invoice rounding` becomes `[ABC-12] Fix invoice rounding`. Intents without a Jira source issue keep their title.
+`false` leaves the Jira issue key out of intent pull-request titles. `true` adds it when the intent originated from Jira: at the end of a Conventional Commits title, as engine commit headers do (`fix(billing): round invoice totals [ABC-12]`), and at the start of a title without one (`[ABC-12] Fix invoice rounding`). Intent pull-request titles are Conventional Commits headers when the agents described the work committed to the intent branch (see [Engine-owned git](../concepts/execution.md#engine-owned-git)). Intents without a Jira source issue have no key.
 
 Example: `pr_title_tracker_key = true` when your review process expects the Jira key in PR titles.
 
