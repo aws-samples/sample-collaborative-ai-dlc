@@ -5,6 +5,7 @@ import {
   Loader2,
   Milestone,
   MoreHorizontal,
+  RotateCcw,
   ScrollText,
   Settings2,
   Trash2,
@@ -28,8 +29,9 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { nativeStartOverAvailable, startOverConfirmationCopy } from '@/lib/intentActions';
 import { isNativeIntent } from '@/lib/nativeIntent';
-import type { Intent } from '@/services/intents';
+import type { Intent, IntentDetail } from '@/services/intents';
 import { cn } from '@/lib/utils';
 
 /** Mirrors lambda/intents/index.js handleCancelIntent: anything else is a 409. */
@@ -156,6 +158,13 @@ function ReasonedItem({
 
 export interface IntentRunActionItemsProps {
   intent: CancelSubject;
+  /**
+   * "Start over" of a native intent that failed or was cancelled; it is left
+   * out for every other intent. Omit to leave it out of this menu.
+   */
+  onStartOver?: (event: Event) => void;
+  /** When set, "Start over" is shown disabled with this reason. */
+  startOverDisabledReason?: string;
   /** Omit to leave Cancel out of this menu. */
   onCancel?: (event: Event) => void;
   /** Owner-only — the caller resolves the role and omits it otherwise. */
@@ -171,24 +180,44 @@ export interface IntentRunActionItemsProps {
   variant: 'page' | 'row';
 }
 
-function runActionItems({ intent, onCancel, onDelete, variant }: IntentRunActionItemsProps) {
+function runActionItems({
+  intent,
+  onStartOver,
+  startOverDisabledReason,
+  onCancel,
+  onDelete,
+  variant,
+}: IntentRunActionItemsProps) {
   const cancel = onCancel ? intentCancelAction(intent) : null;
   const remove = onDelete ? intentDeleteAction(intent.status, { canDelete: true }) : null;
   const page = variant === 'page';
   return {
+    startOver:
+      onStartOver && nativeStartOverAvailable(intent)
+        ? { label: 'Start over', disabledReason: startOverDisabledReason ?? null }
+        : null,
     cancel: cancel && !(page && (cancel.finished || intent.status === 'DRAFT')) ? cancel : null,
     remove: remove?.allowed && !(page && remove.disabledReason !== null) ? remove : null,
   };
 }
 
 /**
- * The destructive items (Cancel / Close failed run, Delete intent) with one
- * label and one eligibility rule for every menu that offers them.
+ * The items that end or discard something (Start over, Cancel / Close failed
+ * run, Delete intent) with one label and one eligibility rule for every menu
+ * that offers them.
  */
 export function IntentRunActionItems(props: IntentRunActionItemsProps) {
-  const { cancel, remove } = runActionItems(props);
+  const { startOver, cancel, remove } = runActionItems(props);
   return (
     <>
+      {startOver && props.onStartOver ? (
+        <ReasonedItem
+          icon={<RotateCcw aria-hidden="true" />}
+          label={startOver.label}
+          disabledReason={startOver.disabledReason}
+          onSelect={props.onStartOver}
+        />
+      ) : null}
       {cancel && props.onCancel ? (
         <ReasonedItem
           icon={<XCircle aria-hidden="true" />}
@@ -212,8 +241,8 @@ export function IntentRunActionItems(props: IntentRunActionItemsProps) {
 
 /** Whether `IntentRunActionItems` renders anything for these props. */
 export function hasIntentRunActions(props: IntentRunActionItemsProps): boolean {
-  const { cancel, remove } = runActionItems(props);
-  return cancel !== null || remove !== null;
+  const { startOver, cancel, remove } = runActionItems(props);
+  return startOver !== null || cancel !== null || remove !== null;
 }
 
 export interface IntentActionsMenuProps {
@@ -236,13 +265,40 @@ export interface IntentActionsMenuProps {
   onCancel?: () => void | Promise<void>;
   /** Rendered unless RUNNING; confirmed in a destructive AlertDialog. Callers gate on ownership. */
   onDelete?: () => void | Promise<void>;
+  /**
+   * Starts a native intent over. The item is rendered for a native intent that
+   * failed or was cancelled, and for no other; it is confirmed in a destructive
+   * AlertDialog that says what is lost.
+   */
+  onStartOver?: () => void | Promise<void>;
+  /** When set, "Start over" is shown disabled with this reason. */
+  startOverDisabledReason?: string;
+  /** Every attempt's metrics: the confirmation of a start over says what the intent has cost. */
+  metrics?: IntentDetail['metrics'];
   /** Consumer-specific `IntentActionsMenu.Item`s placed before the destructive group. */
   extraItems?: React.ReactNode;
   align?: 'start' | 'end';
   className?: string;
 }
 
-type Confirmation = 'cancel' | 'delete';
+type Confirmation = 'cancel' | 'delete' | 'startOver';
+
+/** The AlertDialog copy of the confirmation that is open. */
+function confirmationCopy(
+  confirming: Confirmation,
+  intent: IntentActionsMenuProps['intent'],
+  metrics: IntentDetail['metrics'] | undefined,
+): CancelConfirmationCopy {
+  if (confirming === 'cancel') return cancelConfirmationCopy(intent);
+  if (confirming === 'startOver') return startOverConfirmationCopy(metrics);
+  const title = intent.title?.trim() || 'this intent';
+  return {
+    title: 'Delete this intent?',
+    description: `"${title}" and all of its documents, questions, discussions and run history will be permanently removed. This cannot be undone.`,
+    keep: 'Keep intent',
+    confirm: 'Delete intent',
+  };
+}
 
 export function IntentActionsMenu({
   intent,
@@ -255,6 +311,9 @@ export function IntentActionsMenu({
   onNewVersion,
   onCancel,
   onDelete,
+  onStartOver,
+  startOverDisabledReason,
+  metrics,
   extraItems,
   align = 'end',
   className,
@@ -288,6 +347,8 @@ export function IntentActionsMenu({
   );
   const runActions: IntentRunActionItemsProps = {
     intent,
+    onStartOver: onStartOver ? afterClose(() => setConfirming('startOver')) : undefined,
+    startOverDisabledReason,
     onCancel: onCancel ? afterClose(() => setConfirming('cancel')) : undefined,
     onDelete: onDelete ? afterClose(() => setConfirming('delete')) : undefined,
     variant: 'page',
@@ -295,10 +356,9 @@ export function IntentActionsMenu({
   const hasDestructive = hasIntentRunActions(runActions);
   if (!hasPrimary && !hasDestructive) return null;
 
-  const title = intent.title?.trim() || 'this intent';
-
+  const confirmed = { cancel: onCancel, delete: onDelete, startOver: onStartOver };
   const runConfirmed = async () => {
-    const action = confirming === 'cancel' ? onCancel : onDelete;
+    const action = confirming ? confirmed[confirming] : undefined;
     if (!action) return;
     setBusy(true);
     try {
@@ -311,17 +371,7 @@ export function IntentActionsMenu({
     }
   };
 
-  const confirmation: CancelConfirmationCopy | null =
-    confirming === 'cancel'
-      ? cancelConfirmationCopy(intent)
-      : confirming === 'delete'
-        ? {
-            title: 'Delete this intent?',
-            description: `"${title}" and all of its documents, questions, discussions and run history will be permanently removed. This cannot be undone.`,
-            keep: 'Keep intent',
-            confirm: 'Delete intent',
-          }
-        : null;
+  const confirmation = confirming ? confirmationCopy(confirming, intent, metrics) : null;
 
   return (
     <>
