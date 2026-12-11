@@ -54,6 +54,7 @@ nav = [
     "development/membership-migration.md",
     "development/pr-quality.md",
     "development/yjs-operations.md",
+    "development/iam-least-privilege.md",
   ] },
 ]
 
