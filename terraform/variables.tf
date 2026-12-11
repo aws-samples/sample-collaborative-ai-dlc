@@ -342,6 +342,26 @@ variable "enable_waf" {
   default     = false
 }
 
+variable "waf_allowed_ipv4_cidrs" {
+  description = <<-EOT
+    IPv4 CIDRs allowed to reach the CloudFront distribution (the app and its API).
+    Empty (the default) allows every source. When set, the CloudFront web ACL
+    blocks every other source before any other rule, so confirm every user's
+    stable egress address first (for example a VPN's). Requires enable_waf.
+    IPv6 sources are blocked while it is set.
+  EOT
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition = alltrue([
+      for cidr in var.waf_allowed_ipv4_cidrs :
+      can(cidrhost(cidr, 0)) && !strcontains(cidr, ":")
+    ])
+    error_message = "Every waf_allowed_ipv4_cidrs entry must be an IPv4 CIDR, such as 203.0.113.10/32."
+  }
+}
+
 # ---------------------------------------------------------------------------
 # Authentication and enterprise federation
 # ---------------------------------------------------------------------------
