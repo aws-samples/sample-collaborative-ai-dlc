@@ -184,6 +184,21 @@ output "notifications_table_arn" {
   value       = module.dynamodb.notifications_table_arn
 }
 
+output "notification_store_table_name" {
+  description = "Name of the notification store table"
+  value       = module.dynamodb.notification_store_table_name
+}
+
+output "notification_store_table_arn" {
+  description = "ARN of the notification store table"
+  value       = module.dynamodb.notification_store_table_arn
+}
+
+output "notification_store_stream_arn" {
+  description = "ARN of the stream of the notification store table"
+  value       = module.dynamodb.notification_store_stream_arn
+}
+
 output "agent_questions_table_name" {
   description = "Name of the agent questions table"
   value       = module.dynamodb.agent_questions_table_name
