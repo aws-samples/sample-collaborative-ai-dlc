@@ -173,6 +173,7 @@ module "membership_migration_lambda" {
       "cd ../.. && npm run build -w migrate-memberships",
       ":zip lambda/migrate-memberships/.build",
     ]
+    patterns = ["!\\.build/.*"]
   }]
   hash_extra                        = local.shared_sources_hash
   create_role                       = false

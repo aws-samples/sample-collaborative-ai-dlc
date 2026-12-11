@@ -60,6 +60,7 @@ mise.toml
 
 lambda/dist
 lambda/*/.build/
+terraform/tests/fixtures/lambda-packaging/src/*/.build/
 test/fixtures/oidc-idp/.role-claim.zip
 
 # Documentation build output

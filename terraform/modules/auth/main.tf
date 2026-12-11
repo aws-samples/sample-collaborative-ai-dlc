@@ -82,6 +82,7 @@ module "sso_token_lambda" {
         "cd ../.. && npm run build -w sso-token-lambda",
         ":zip lambda/sso-token/.build",
       ]
+      patterns = ["!\\.build/.*"]
     }
   ]
 

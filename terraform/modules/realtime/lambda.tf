@@ -106,6 +106,7 @@ module "connection_lambda" {
         "cd ../.. && npm run build -w ws-connection",
         ":zip lambda/ws-connection/.build",
       ]
+      patterns = ["!\\.build/.*"]
     }
   ]
   # Force a rebuild when bundled lambda/shared/** changes (see local above).
@@ -150,6 +151,7 @@ module "message_lambda" {
         "cd ../.. && npm run build -w ws-message",
         ":zip lambda/ws-message/.build",
       ]
+      patterns = ["!\\.build/.*"]
     }
   ]
   hash_extra = local.root_lockfile_hash
@@ -191,6 +193,7 @@ module "authorizer_lambda" {
         "cd ../.. && npm run build -w ws-authorizer",
         ":zip lambda/ws-authorizer/.build",
       ]
+      patterns = ["!\\.build/.*"]
     }
   ]
   hash_extra = local.root_lockfile_hash
