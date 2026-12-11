@@ -395,6 +395,17 @@ const installDdbFakes = () => {
     ) {
       casFail();
     }
+    // The rollback of a start over puts the records of the workspace back
+    // only on a row that holds none of them, and both writes of a start over
+    // are for a native intent.
+    for (const record of ['nativeWorkspace', 'nativeConversation', 'nativeBegun']) {
+      if (cond.includes(`attribute_not_exists(${record})`) && existing?.[record] !== undefined) {
+        casFail();
+      }
+    }
+    if (cond.includes('#engine = :nativeEngine') && existing?.engine !== values[':nativeEngine']) {
+      casFail();
+    }
     if (cond.includes('#state = :ready') && (!existing || existing.state !== values[':ready'])) {
       casFail();
     }
@@ -21471,7 +21482,9 @@ describe('native engine', () => {
               'the resume of a failed native intent',
               () => seedFailed(),
               {},
-              () => ({ ofLaunch: null, unclaimed: false }),
+              // The launch that the request read: an intent that was started
+              // again and has failed again meanwhile is another launch.
+              (read) => ({ ofLaunch: read.durableExecutionName, unclaimed: false }),
               (handedOff) => handedOff.durableExecutionName,
             ],
             [
@@ -22310,6 +22323,1307 @@ describe('native engine', () => {
             expect(metaOf(id).pendingGrantRetirements).toBeUndefined();
             expect(metaOf(id).status).toBe('CREATED');
             expect(orchestratorInvokes()).toHaveLength(1);
+          });
+        });
+
+        // Start over: a member gives up what a native intent did so far. The
+        // request says `startOver`, and only an intent that failed or was
+        // cancelled takes it. The launch takes the records of the workspace
+        // and the files of the answers off the row and captures the
+        // methodology of the space anew, so that the runtime sets the
+        // workspace up again, and it tells the loop. Everything else of the
+        // start is that of a resume.
+        describe('that is started over', () => {
+          const OVER = { startOver: true };
+          // A body that does not say the word: such a start is a plain one.
+          const NOT_THE_WORD = [
+            ['no word of a start over', {}],
+            ['the word as a text', { startOver: 'true' }],
+            ['the word as a number', { startOver: 1 }],
+            ['the word switched off', { startOver: false }],
+            ['null for the word', { startOver: null }],
+            ['the word in a list', { startOver: [true] }],
+          ];
+          // What the space names by the time the intent is started over.
+          const NEXT_FORK = { provider: 'github', repository: 'acme/aidlc-fork-next' };
+          const NEXT = { id: 'aidlc', settings: { ...NEXT_FORK, ref: 'v4', plugins: [] } };
+          const FIRST_ARN =
+            'arn:aws:lambda:eu-west-1:123:function:orchestrator-test:1/durable-execution/first';
+          const RECORD_FIELDS = Object.keys(RECORDS);
+          // What a start over writes of the row beside the launch.
+          const STARTED_OVER = [
+            ...RECORD_FIELDS,
+            'answerAttachments',
+            'attachmentRevision',
+            'nativeMethodology',
+          ];
+          const CHANGED = { error: 'Intent changed while starting — refresh and retry' };
+          const FAILED_HAND_OFF = { error: 'Internal server error' };
+          const REPLY = { answers: [{ selectedOptions: [], freeText: 'Take the small plan.' }] };
+          const file = (intentId, attachmentId, more = {}) => ({
+            attachmentId,
+            filename: `${attachmentId}.pdf`,
+            mimeType: 'application/pdf',
+            size: 42,
+            s3Key: `intent-attachments/committed/${intentId}/${attachmentId}.pdf`,
+            s3VersionId: `version-of-${attachmentId}`,
+            uploadedBy: 'u-uploader',
+            uploadedByName: 'Uma Uploader',
+            uploadedAt: '2026-12-08T09:05:00.000Z',
+            ...more,
+          });
+          // A file the intent was created with, and the files of an answer.
+          const filesOn = (intentId) => ({
+            attachments: [file(intentId, 'brief')],
+            answerAttachments: [
+              file(intentId, 'sketch', { humanTaskId: 'answered-before', questionIndex: 0 }),
+              file(intentId, 'notes', { humanTaskId: 'answered-before', questionIndex: null }),
+            ],
+            attachmentRevision: 3,
+          });
+          // The first start captures SETTING, which the space names then.
+          const withFork = async ({ projectId }) => {
+            await saveMethodology(projectId, JSON.stringify(SETTING));
+            connectionsAre(connection());
+          };
+          // The space saves another setting afterwards. Returns what is asked
+          // of the connections from then on.
+          const spaceNamesNext = async (projectId) => {
+            await saveMethodology(projectId, JSON.stringify(NEXT));
+            return connectionsAre(connection(NEXT_FORK));
+          };
+          // A failed intent with everything a start over takes off the row or
+          // captures anew, and with what it keeps: the four records, the
+          // methodology of its first start, the files of an answer, a file it
+          // was created with, and the launch it was in.
+          const seedFailedWithAll = async () => {
+            const seeded = await seedFailed({ arrange: withFork });
+            setStatus(seeded.id, { ...filesOn(seeded.id), durableExecutionArn: FIRST_ARN });
+            return seeded;
+          };
+          // The same intent, cancelled by a member while its run was at work.
+          // The cancel is the one of the route, so the row is what it leaves:
+          // without a run id.
+          const seedCancelled = async () => {
+            const seeded = await seedStarted({ arrange: withFork });
+            setStatus(seeded.id, {
+              status: 'RUNNING',
+              orchestratorRunId: 'run-cancelled',
+              orchestratorStartedAt: '2026-12-08T09:00:01.000Z',
+              orchestratorExpiresAt: '2027-12-09T09:00:01.000Z',
+              durableExecutionArn: FIRST_ARN,
+              ...RECORDS,
+              ...filesOn(seeded.id),
+            });
+            const cancelled = await request(
+              seeded.sub,
+              seeded.projectId,
+              seeded.id,
+              'POST',
+              '/cancel',
+            );
+            expect(cancelled.statusCode, cancelled.body).toBe(200);
+            expect(metaOf(seeded.id)).toMatchObject({ status: 'CANCELLED', ...RECORDS });
+            expect(metaOf(seeded.id).orchestratorRunId).toBeNull();
+            lambdaMock.resetHistory();
+            agentcoreMock.resetHistory();
+            return seeded;
+          };
+          const ENDED = [
+            ['a failed intent', seedFailedWithAll, 'FAILED'],
+            ['a cancelled intent', seedCancelled, 'CANCELLED'],
+          ];
+          const unavailable = (status) => ({
+            error: `Intent is ${status}, cannot start over`,
+            code: 'native_start_over_unavailable',
+          });
+          const expectRecordsGone = (row) => {
+            for (const field of RECORD_FIELDS) expect(row, field).not.toHaveProperty(field);
+          };
+          const gateRow = (id, humanTaskId) =>
+            procStore.get(keyOf(`EXEC#${id}`, `HUMAN#${humanTaskId}`));
+          // A question that a run asked and nobody answered.
+          const leftPending = (id, humanTaskId, runId, callbackId = null) => {
+            seedGate(id, humanTaskId, { stageInstanceId: null, callbackId });
+            Object.assign(gateRow(id, humanTaskId), {
+              orchestratorRunId: runId,
+              questions: JSON.stringify([
+                { text: 'Which plan do you want?', type: 'single', options: [] },
+              ]),
+            });
+          };
+          // The callbacks that were told something, and what.
+          const told = () =>
+            lambdaMock.commandCalls(SendDurableExecutionCallbackSuccessCommand).map((call) => ({
+              CallbackId: call.args[0].input.CallbackId,
+              Result: JSON.parse(Buffer.from(call.args[0].input.Result).toString()),
+            }));
+          const eventsOf = (intentId) =>
+            [...procStore.values()].filter(
+              (row) => row.pk === `EXEC#${intentId}` && String(row.sk).startsWith('EVENT#'),
+            );
+          // The process store on the table of this suite, as the orchestrator
+          // and the runtime write to it.
+          const withStore = async (act) => {
+            const { DynamoDBClient } = await import('@aws-sdk/client-dynamodb');
+            const doc = DynamoDBDocumentClient.from(new DynamoDBClient({}));
+            try {
+              return await act(createProcessStore({ ddb: doc, tableName: 'v2-proc-test' }));
+            } finally {
+              doc.destroy();
+            }
+          };
+
+          it('starts a failed intent over for the member who asks: the records and the files of its answers go, the methodology is the one the space names now, and the loop is told', async () => {
+            const { sub, projectId, id } = await seedFailedWithAll();
+            const starter = await member(projectId);
+            const asked = await spaceNamesNext(projectId);
+            const before = structuredClone(metaOf(id));
+            expect(before).toMatchObject({
+              status: 'FAILED',
+              ...FAILURE,
+              startedBy: sub,
+              orchestratorRunId: 'run-failed',
+              agentCli: 'claude',
+              credentialBinding: { provider: 'bedrock', source: 'platform' },
+              agentSandbox: { enabled: false, version: null },
+              nativeMethodology: SETTING,
+              ...RECORDS,
+              ...filesOn(id),
+            });
+
+            const res = await start(starter, projectId, id, OVER);
+
+            expect(res.statusCode, res.body).toBe(202);
+            expect(JSON.parse(res.body)).toMatchObject({
+              id,
+              engine: 'native',
+              status: 'CREATED',
+              agentCli: 'claude',
+              credentialSource: 'platform',
+            });
+            const meta = metaOf(id);
+            expect(meta).toMatchObject({
+              status: 'CREATED',
+              failureReason: null,
+              failure: null,
+              startedBy: starter,
+              starterName: `${starter}@x`,
+              starterEmail: `${starter}@x`,
+              durableExecutionArn: null,
+              orchestratorStartedAt: null,
+              orchestratorExpiresAt: null,
+            });
+            expectRecordsGone(meta);
+            // The files of the answers are no inputs any more; the file the
+            // intent was created with stays one.
+            expect(meta.answerAttachments).toEqual([]);
+            expect(meta.attachments).toEqual(filesOn(id).attachments);
+            expect(meta.attachmentRevision).toBe(before.attachmentRevision + 1);
+            // The row recorded an install, with which a resume keeps the
+            // methodology of the intent. A start over installs again, so it
+            // follows the space: one question, for the setting of this moment.
+            expect(meta.nativeMethodology).toEqual(NEXT);
+            expect(asked).toEqual([{ action: 'methodology-status', projectId, setting: NEXT }]);
+            for (const field of [
+              'agentCli',
+              'credentialBinding',
+              'agentSandbox',
+              'mcpServersByTier',
+              'attachments',
+              'orchestratorRunId',
+            ]) {
+              expect(before[field], field).toBeDefined();
+              expect(meta[field], field).toEqual(before[field]);
+            }
+            expect(meta.durableExecutionName).toMatch(new RegExp(`^intent-${id}-[0-9a-f]{16}$`));
+            expect(meta.durableExecutionName).not.toBe(before.durableExecutionName);
+            // The launch, the failure, the member, and what a start over
+            // takes off or captures: nothing else is written.
+            expect(changedFields(before, meta)).toEqual(
+              [
+                ...LAUNCHED,
+                'durableExecutionArn',
+                'failure',
+                'failureReason',
+                'startedBy',
+                'starterEmail',
+                'starterName',
+                ...STARTED_OVER,
+              ].toSorted(),
+            );
+            // One hand-off, which names the launch and says what it is.
+            expect(invoked()).toEqual([
+              expect.objectContaining({
+                Payload: {
+                  action: 'start',
+                  intentId: id,
+                  executionId: id,
+                  durableExecutionName: meta.durableExecutionName,
+                  startOver: true,
+                },
+                InvocationType: 'Event',
+                DurableExecutionName: meta.durableExecutionName,
+              }),
+            ]);
+            expect(runtimeCalls()).toEqual([]);
+          });
+
+          it('starts a cancelled intent over, whose row names no run, and takes nothing else from the request', async () => {
+            const { sub, projectId, id } = await seedCancelled();
+            const asked = await spaceNamesNext(projectId);
+            // A question of a run that is not the one of the row.
+            leftPending(id, 'asked-by-another-run', 'run-other', 'cb-another-run');
+            const before = structuredClone(metaOf(id));
+            const gate = structuredClone(gateRow(id, 'asked-by-another-run'));
+
+            const res = await start(sub, projectId, id, { ...OVER, agentCli: 'kiro' });
+
+            expect(res.statusCode, res.body).toBe(202);
+            expect(JSON.parse(res.body)).toMatchObject({
+              id,
+              status: 'CREATED',
+              agentCli: 'claude',
+            });
+            const meta = metaOf(id);
+            expect(meta).toMatchObject({
+              status: 'CREATED',
+              startedBy: sub,
+              agentCli: 'claude',
+              credentialBinding: { provider: 'bedrock', source: 'platform' },
+              agentSandbox: { enabled: false, version: null },
+              nativeMethodology: NEXT,
+              answerAttachments: [],
+              attachments: filesOn(id).attachments,
+              durableExecutionArn: null,
+              orchestratorStartedAt: null,
+            });
+            expect(meta.orchestratorRunId).toBeNull();
+            expectRecordsGone(meta);
+            expect(asked).toEqual([{ action: 'methodology-status', projectId, setting: NEXT }]);
+            expect(meta.durableExecutionName).not.toBe(before.durableExecutionName);
+            expect(changedFields(before, meta)).toEqual(
+              [...LAUNCHED, 'durableExecutionArn', ...STARTED_OVER].toSorted(),
+            );
+            expect(invoked().map((call) => call.Payload)).toStrictEqual([
+              {
+                action: 'start',
+                intentId: id,
+                executionId: id,
+                durableExecutionName: meta.durableExecutionName,
+                startOver: true,
+              },
+            ]);
+            // The cancel closed the gates of its run, and the row names no
+            // run whose gates this start could close.
+            expect(gateRow(id, 'asked-by-another-run')).toEqual(gate);
+            expect(told()).toEqual([]);
+          });
+
+          it.each(NOT_THE_WORD)(
+            'resumes a failed intent with %s: the records and the files stay, and the loop is told of no start over',
+            async (_label, body) => {
+              const { sub, projectId, id } = await seedFailedWithAll();
+              const asked = await spaceNamesNext(projectId);
+              const before = structuredClone(metaOf(id));
+
+              const res = await start(sub, projectId, id, body);
+
+              expect(res.statusCode, res.body).toBe(202);
+              const meta = metaOf(id);
+              for (const field of [
+                ...KEPT,
+                'answerAttachments',
+                'attachments',
+                'attachmentRevision',
+              ]) {
+                expect(before[field], field).toBeDefined();
+                expect(meta[field], field).toEqual(before[field]);
+              }
+              expect(changedFields(before, meta)).toEqual(
+                [...LAUNCHED, 'durableExecutionArn', 'failure', 'failureReason'].toSorted(),
+              );
+              // The install is recorded: the setting of the space is not read.
+              expect(asked).toEqual([]);
+              expect(invoked().map((call) => call.Payload)).toStrictEqual([
+                {
+                  action: 'start',
+                  intentId: id,
+                  executionId: id,
+                  durableExecutionName: meta.durableExecutionName,
+                },
+              ]);
+            },
+          );
+
+          it.each(NOT_THE_WORD)(
+            'still refuses a cancelled intent with %s, before it reads the flag',
+            async (_label, body) => {
+              const { sub, projectId, id } = await seedCancelled();
+              const before = rowsOf(id);
+              const reads = flagReads().length;
+
+              const res = await start(sub, projectId, id, body);
+
+              expectRefused(res, 409, 'native_restart_unavailable');
+              expect(JSON.parse(res.body).error).toBe('Intent is CANCELLED, cannot start');
+              expect(rowsOf(id)).toEqual(before);
+              expect(flagReads()).toHaveLength(reads);
+            },
+          );
+
+          describe('refusals', () => {
+            // An intent that cannot be started over: every status but failed
+            // and cancelled. `body` is what else such a start would need.
+            const NOT_ENDED = [
+              ['a draft', 'DRAFT', () => seedDraft(), { agentCli: 'claude' }],
+              ['an intent that was started a moment ago', 'CREATED', () => seedStarted(), {}],
+              [
+                'an intent whose launch a run has claimed',
+                'CREATED',
+                async () => {
+                  const seeded = await seedStarted();
+                  setStatus(seeded.id, {
+                    orchestratorRunId: 'run-live',
+                    orchestratorStartedAt: ago(1000),
+                    updatedAt: ago(1000),
+                  });
+                  return seeded;
+                },
+                {},
+              ],
+              [
+                'an intent that was started and never picked up',
+                'CREATED',
+                async () => {
+                  const seeded = await seedStarted();
+                  setStatus(seeded.id, { updatedAt: ago(5 * MINUTE) });
+                  return seeded;
+                },
+                {},
+              ],
+              ...['RUNNING', 'WAITING', 'SUCCEEDED'].map((status) => [
+                `an intent that is ${status}`,
+                status,
+                async () => {
+                  const seeded = await seedStarted();
+                  setStatus(seeded.id, {
+                    status,
+                    orchestratorRunId: 'run-live',
+                    orchestratorStartedAt: ago(MINUTE),
+                    ...RECORDS,
+                  });
+                  return seeded;
+                },
+                {},
+              ]),
+            ];
+
+            it.each(NOT_ENDED)(
+              'refuses %s, before it reads the flag',
+              async (_label, status, seed, body) => {
+                const { sub, projectId, id } = await seed();
+                expect(metaOf(id).status).toBe(status);
+                const before = rowsOf(id);
+                const reads = flagReads().length;
+
+                const res = await start(sub, projectId, id, { ...body, ...OVER });
+
+                expectRefused(res, 409, 'native_start_over_unavailable');
+                expect(JSON.parse(res.body)).toEqual(unavailable(status));
+                expect(rowsOf(id)).toEqual(before);
+                expect(flagReads()).toHaveLength(reads);
+                expect(agentcoreMock.calls()).toHaveLength(0);
+              },
+            );
+
+            // What is refused is the word: without it the same intent starts,
+            // where a plain start takes it.
+            it.each([NOT_ENDED[0], NOT_ENDED[3]])(
+              'takes the plain start of %s after it refused to start it over',
+              async (_label, _status, seed, body) => {
+                const { sub, projectId, id } = await seed();
+                expectRefused(
+                  await start(sub, projectId, id, { ...body, ...OVER }),
+                  409,
+                  'native_start_over_unavailable',
+                );
+
+                const res = await start(sub, projectId, id, body);
+
+                expect(res.statusCode, res.body).toBe(202);
+                expect(invoked().map((call) => call.Payload)).toStrictEqual([
+                  {
+                    action: 'start',
+                    intentId: id,
+                    executionId: id,
+                    durableExecutionName: metaOf(id).durableExecutionName,
+                  },
+                ]);
+              },
+            );
+
+            it.each(ENDED)(
+              'refuses %s while native execution is switched off, which it reads after the status',
+              async (_label, seed) => {
+                const { sub, projectId, id } = await seed();
+                setNativeFlag('disabled');
+                const before = rowsOf(id);
+
+                const res = await start(sub, projectId, id, OVER);
+
+                expectRefused(res, 409, 'native_execution_disabled');
+                expect(JSON.parse(res.body).error).toBe('Native execution is disabled');
+                expect(rowsOf(id)).toEqual(before);
+                expect(agentcoreMock.calls()).toHaveLength(0);
+
+                // With the flag off as well, an intent that is running is
+                // told that it cannot be started over, and the flag is not read.
+                setStatus(id, { status: 'RUNNING' });
+                const reads = flagReads().length;
+                const running = await start(sub, projectId, id, OVER);
+                expectRefused(running, 409, 'native_start_over_unavailable');
+                expect(JSON.parse(running.body)).toEqual(unavailable('RUNNING'));
+                expect(flagReads()).toHaveLength(reads);
+              },
+            );
+
+            it.each(ENDED)(
+              'refuses a Viewer and whoever is no member of the space to start %s over, as for a first start',
+              async (_label, seed) => {
+                const { sub, projectId, id } = await seed();
+                const draft = JSON.parse((await createNative(sub, projectId)).body);
+                const viewer = await member(projectId, 'viewer');
+                const stranger = `u-${randomUUID()}`;
+                const neighbour = `u-${randomUUID()}`;
+                const elsewhere = await seedV2Project(neighbour);
+                const before = rowsOf(id);
+
+                const answers = [];
+                for (const [who, space] of [
+                  [viewer, projectId],
+                  [stranger, projectId],
+                  // A member of another space: through the space of the
+                  // intent, and through their own.
+                  [neighbour, projectId],
+                  [neighbour, elsewhere],
+                ]) {
+                  const refused = await start(who, space, id, OVER);
+                  const first = await start(who, space, draft.id);
+                  expect(refused.statusCode).toBe(first.statusCode);
+                  expect(refused.body).toBe(first.body);
+                  answers.push(refused.statusCode);
+                }
+
+                expect(answers).toEqual([403, 403, 403, 404]);
+                expect(rowsOf(id)).toEqual(before);
+                expect(metaOf(draft.id).status).toBe('DRAFT');
+                expect(orchestratorInvokes()).toHaveLength(0);
+              },
+            );
+
+            it.each([
+              ['skipStageIds', ['build']],
+              ['skipStageIds', []],
+              ['composedGrid', { build: 'EXECUTE' }],
+              ['composedGrid', null],
+              ['aidlcSettings', { depth: 'standard' }],
+            ])('refuses the plan input %s beside the word', async (field, value) => {
+              const { sub, projectId, id } = await seedFailedWithAll();
+              const before = rowsOf(id);
+
+              const res = await start(sub, projectId, id, { ...OVER, [field]: value });
+
+              expectRefused(res, 400, 'native_input_not_supported');
+              expect(JSON.parse(res.body).fields).toEqual([field]);
+              expect(rowsOf(id)).toEqual(before);
+            });
+
+            // The row records an install, with which a resume reads neither
+            // the setting of the space nor a connection. A start over
+            // installs again, and reads both.
+            it.each([
+              ['is no JSON', '{"id":"aidlc","settings":{"repository":"acme/secret-fork"'],
+              ['names a methodology the platform does not know', JSON.stringify({ id: 'other' })],
+              [
+                'no longer passes the rules',
+                JSON.stringify({
+                  id: 'aidlc',
+                  settings: { repository: 'http://example.com/acme/x' },
+                }),
+              ],
+            ])(
+              'refuses a space whose stored setting %s, although the row records an install',
+              async (_label, stored) => {
+                const { sub, projectId, id } = await seedFailedWithAll();
+                await saveMethodology(projectId, stored);
+                const asked = connectionsAre(connection());
+                const before = rowsOf(id);
+
+                const res = await start(sub, projectId, id, OVER);
+
+                expectRefused(res, 409, 'native_methodology_setting_invalid');
+                expect(JSON.parse(res.body).error).toBe(
+                  'The methodology setting of this space is not valid. An Owner has to save it again in the space settings.',
+                );
+                // Nothing of the stored value comes back.
+                expect(res.body).not.toMatch(/acme|example\.com|other/);
+                expect(asked).toEqual([]);
+                expect(rowsOf(id)).toEqual(before);
+
+                // A resume of the same intent keeps what it was installed with.
+                expect((await start(sub, projectId, id, {})).statusCode).toBe(202);
+                expect(metaOf(id)).toMatchObject({ nativeMethodology: SETTING, ...RECORDS });
+              },
+            );
+
+            it('refuses while a repository of the space is not ready', async () => {
+              const { sub, projectId, id } = await seedFailedWithAll();
+              await spaceNamesNext(projectId);
+              repositoriesNotReady();
+              const before = rowsOf(id);
+
+              const res = await start(sub, projectId, id, OVER);
+
+              expectRefused(res, 409, 'SOURCE_CONTROL_NOT_READY');
+              expect(JSON.parse(res.body).repositories).toEqual([
+                expect.objectContaining({ repo: 'owner/repo', code: 'UNBOUND' }),
+              ]);
+              expect(rowsOf(id)).toEqual(before);
+            });
+
+            it.each([
+              [
+                'has no valid connection',
+                () => notConnected(NEXT_FORK),
+                409,
+                'native_methodology_source_not_connected',
+              ],
+              ['cannot be checked', unreachable, 503, 'native_methodology_connection_unavailable'],
+            ])(
+              'refuses while a repository of the setting of the space %s, although the row records an install',
+              async (_label, arrange, statusCode, code) => {
+                const { sub, projectId, id } = await seedFailedWithAll();
+                await saveMethodology(projectId, JSON.stringify(NEXT));
+                const asked = arrange();
+                const before = rowsOf(id);
+
+                const res = await start(sub, projectId, id, OVER);
+
+                expectRefused(res, statusCode, code);
+                // The setting of the space is asked about, not the one the
+                // intent was installed with.
+                expect(asked).toEqual([{ action: 'methodology-status', projectId, setting: NEXT }]);
+                expect(res.body).not.toMatch(/acme|fork/i);
+                expect(rowsOf(id)).toEqual(before);
+                expect(agentcoreMock.calls()).toHaveLength(0);
+              },
+            );
+
+            it('answers 503 while a grant of the run before cannot be retired', async () => {
+              const { sub, projectId, id } = await seedFailedWithAll();
+              await spaceNamesNext(projectId);
+              metaOf(id).pendingGrantRetirements = new Set(['jti-unretired']);
+              grantRecorder = recordGrantRetirement({ failGrantsWith: new Error('down') });
+              const before = rowsOf(id);
+
+              const res = await start(sub, projectId, id, OVER);
+
+              expectRefused(res, 503, 'grant_retirement_unavailable');
+              expect(rowsOf(id)).toEqual(before);
+
+              // Once it can be retired the same request starts the intent over.
+              grantRecorder.restore();
+              grantRecorder = recordGrantRetirement();
+              expect((await start(sub, projectId, id, OVER)).statusCode).toBe(202);
+              expect(grantRecorder.grantRetirements.map((retired) => retired.pk)).toEqual([
+                'GRANT#jti-unretired',
+              ]);
+              expect(metaOf(id).pendingGrantRetirements).toBeUndefined();
+              expectRecordsGone(metaOf(id));
+            });
+
+            // One request after another, each with one obstacle less: what a
+            // start over refuses for shows the order in which it looks. The
+            // flag comes first, and the stored setting of the space before
+            // the repositories of the space, also on a row with an install.
+            it('looks at what stands against a start over in one order, and writes nothing and closes no gate until all of it is cleared', async () => {
+              const seeded = await seedFailedWithAll();
+              const { sub, projectId, id } = seeded;
+              leftPending(id, 'left-pending', 'run-failed', 'cb-left');
+              const IN_THE_WAY = [
+                {
+                  name: 'native execution switched off',
+                  refusal: [409, 'native_execution_disabled'],
+                  arrange: () => {
+                    setNativeFlag('disabled');
+                  },
+                  clear: () => {
+                    setNativeFlag('enabled');
+                  },
+                },
+                OBSTACLES[0],
+                {
+                  name: 'a stored setting of the space that is not valid',
+                  refusal: [409, 'native_methodology_setting_invalid'],
+                  // Saved below, after the obstacle that saves a setting.
+                  arrange: () => {},
+                  clear: async () => {
+                    await saveMethodology(projectId, JSON.stringify(SETTING));
+                  },
+                },
+                ...OBSTACLES.slice(1),
+              ];
+              let sent = { ...OVER };
+              for (const obstacle of IN_THE_WAY) {
+                sent = { ...sent, ...(await obstacle.arrange(seeded)) };
+              }
+              await saveMethodology(projectId, '{not json');
+              const before = rowsOf(id);
+
+              const refusals = [];
+              for (const obstacle of IN_THE_WAY) {
+                const res = await start(sub, projectId, id, sent);
+                refusals.push([res.statusCode, JSON.parse(res.body).code]);
+                expect(rowsOf(id), obstacle.name).toEqual(before);
+                expect(orchestratorInvokes(), obstacle.name).toHaveLength(0);
+                expect(told(), obstacle.name).toEqual([]);
+                sent = { ...sent, ...(await obstacle.clear(seeded)) };
+              }
+
+              expect(refusals).toEqual(IN_THE_WAY.map((obstacle) => obstacle.refusal));
+              // Nothing is left in the way.
+              const res = await start(sub, projectId, id, sent);
+              expect(res.statusCode, res.body).toBe(202);
+              expect(metaOf(id)).toMatchObject({ status: 'CREATED', answerAttachments: [] });
+              expectRecordsGone(metaOf(id));
+              expect(gateRow(id, 'left-pending').status).toBe('superseded');
+              expect(orchestratorInvokes()).toHaveLength(1);
+            });
+          });
+
+          // The run before can have ended while it waited at a question. A
+          // start over closes its gates as a resume does, and says what it was.
+          it('closes the gates that the run before left pending, before the launch is written, and leaves the gate of another run and an answered gate with its files alone', async () => {
+            const { projectId, id } = await seedFailedWithAll();
+            const starter = await member(projectId);
+            await spaceNamesNext(projectId);
+            leftPending(id, 'left-pending', 'run-failed', 'cb-left');
+            leftPending(id, 'left-unbound', 'run-failed');
+            leftPending(id, 'asked-by-another-run', 'run-other', 'cb-another-run');
+            seedGate(id, 'answered-before', {
+              stageInstanceId: null,
+              status: 'answered',
+              callbackId: 'cb-answered',
+            });
+            Object.assign(gateRow(id, 'answered-before'), {
+              orchestratorRunId: 'run-failed',
+              answer: REPLY,
+              answeredBy: 'u-earlier',
+              attachments: filesOn(id).answerAttachments,
+            });
+            const kept = structuredClone({
+              another: gateRow(id, 'asked-by-another-run'),
+              answered: gateRow(id, 'answered-before'),
+            });
+            // What the gates are by the time the launch is written.
+            let atLaunch = null;
+            beforeMetaUpdate = (input) => {
+              if (input.ExpressionAttributeValues?.[':status'] !== 'CREATED') return;
+              atLaunch ??= {
+                gates: ['left-pending', 'left-unbound'].map((gate) => gateRow(id, gate).status),
+                intent: metaOf(id).status,
+                told: told().length,
+              };
+            };
+
+            const res = await start(starter, projectId, id, OVER);
+
+            expect(res.statusCode, res.body).toBe(202);
+            const reason = `started over by ${starter}@x`;
+            for (const gate of ['left-pending', 'left-unbound']) {
+              expect(gateRow(id, gate), gate).toMatchObject({
+                status: 'superseded',
+                supersededBy: reason,
+                answer: null,
+              });
+            }
+            expect(atLaunch).toEqual({
+              gates: ['superseded', 'superseded'],
+              intent: 'FAILED',
+              told: 1,
+            });
+            expect(gateRow(id, 'asked-by-another-run')).toEqual(kept.another);
+            expect(kept.another).toMatchObject({ status: 'pending', answer: null });
+            // The answered gate keeps its answer and its files: the history.
+            expect(gateRow(id, 'answered-before')).toEqual(kept.answered);
+            expect(told()).toEqual([
+              { CallbackId: 'cb-left', Result: { cancelled: true, reason } },
+            ]);
+            expect(metaOf(id)).toMatchObject({ status: 'CREATED', startedBy: starter });
+            expect(orchestratorInvokes()).toHaveLength(1);
+          });
+
+          describe('whose hand-off fails', () => {
+            // The hand-off of the next start fails. `meanwhile` is what
+            // becomes of the intent before the caller learns of it, given
+            // the event that was handed off. Returns what was seen then.
+            const failHandOff = (id, meanwhile = async () => {}) => {
+              const seen = {};
+              lambdaMock
+                .on(InvokeCommand, { FunctionName: 'orchestrator-test' })
+                .callsFakeOnce(async (input) => {
+                  seen.event = JSON.parse(Buffer.from(input.Payload).toString());
+                  seen.handedOff = structuredClone(metaOf(id));
+                  await meanwhile(seen.event);
+                  seen.left = rowsOf(id);
+                  throw new Error('invoke failed');
+                });
+              return seen;
+            };
+            const expectFailed = (res) => {
+              expect(res.statusCode).toBe(500);
+              expect(JSON.parse(res.body)).toEqual(FAILED_HAND_OFF);
+            };
+            // What the loop of a launch writes first.
+            const claim = (id, event) =>
+              withStore((processStore) =>
+                processStore.updateExecution({
+                  executionId: id,
+                  orchestratorRunId: 'run-early',
+                  orchestratorStartedAt: new Date().toISOString(),
+                  fromStatus: 'CREATED',
+                  ifDurableExecutionName: event.durableExecutionName,
+                  ifOrchestratorUnclaimed: true,
+                }),
+              );
+
+            it.each(ENDED)(
+              'puts %s back exactly as the member read it, and takes a second start over',
+              async (_label, seed, status) => {
+                const { sub, projectId, id } = await seed();
+                const starter = await member(projectId);
+                await spaceNamesNext(projectId);
+                const before = structuredClone(metaOf(id));
+                const seen = failHandOff(id);
+
+                const res = await start(starter, projectId, id, OVER);
+
+                expectFailed(res);
+                // The launch that was handed off had taken all of it off.
+                expect(seen.handedOff).toMatchObject({
+                  status: 'CREATED',
+                  startedBy: starter,
+                  nativeMethodology: NEXT,
+                  answerAttachments: [],
+                  attachmentRevision: before.attachmentRevision + 1,
+                  failure: null,
+                  durableExecutionArn: null,
+                  orchestratorStartedAt: null,
+                });
+                expectRecordsGone(seen.handedOff);
+                expect(seen.event).toStrictEqual({
+                  action: 'start',
+                  intentId: id,
+                  executionId: id,
+                  durableExecutionName: seen.handedOff.durableExecutionName,
+                  startOver: true,
+                });
+                expect(seen.handedOff.durableExecutionName).not.toBe(before.durableExecutionName);
+
+                const meta = structuredClone(metaOf(id));
+                // The whole row is the one of before, but for the time of the
+                // write and the revision of the attachments, which the launch
+                // and its rollback each moved on.
+                expect(changedFields(before, meta)).toEqual(['attachmentRevision', 'updatedAt']);
+                expect(meta.attachmentRevision).toBe(before.attachmentRevision + 2);
+                expect(meta).toMatchObject({
+                  status,
+                  startedBy: sub,
+                  nativeMethodology: SETTING,
+                  ...RECORDS,
+                  ...filesOn(id),
+                  attachmentRevision: meta.attachmentRevision,
+                  durableExecutionArn: FIRST_ARN,
+                });
+                for (const field of [
+                  'failure',
+                  'failureReason',
+                  'orchestratorRunId',
+                  'durableExecutionName',
+                  'orchestratorStartedAt',
+                  'orchestratorExpiresAt',
+                ]) {
+                  expect(meta[field], field).toEqual(before[field]);
+                }
+                expect(Date.parse(meta.orchestratorStartedAt)).not.toBeNaN();
+
+                // The next start over is taken, in a launch of its own.
+                const again = await start(starter, projectId, id, OVER);
+                expect(again.statusCode, again.body).toBe(202);
+                expect(metaOf(id)).toMatchObject({
+                  status: 'CREATED',
+                  startedBy: starter,
+                  nativeMethodology: NEXT,
+                  answerAttachments: [],
+                });
+                expectRecordsGone(metaOf(id));
+                const names = invoked().map((call) => call.Payload.durableExecutionName);
+                expect(names).toEqual([
+                  seen.handedOff.durableExecutionName,
+                  metaOf(id).durableExecutionName,
+                ]);
+                expect(new Set([before.durableExecutionName, ...names]).size).toBe(3);
+                expect(invoked().map((call) => call.Payload.startOver)).toEqual([true, true]);
+              },
+            );
+
+            it('leaves a failed intent that a resume takes, with the records, the files and the methodology of before', async () => {
+              const { sub, projectId, id } = await seedFailedWithAll();
+              await spaceNamesNext(projectId);
+              const before = structuredClone(metaOf(id));
+              failHandOff(id);
+              expectFailed(await start(sub, projectId, id, OVER));
+
+              const res = await start(sub, projectId, id, {});
+
+              expect(res.statusCode, res.body).toBe(202);
+              const meta = metaOf(id);
+              for (const field of [...KEPT, 'answerAttachments', 'attachments']) {
+                expect(before[field], field).toBeDefined();
+                expect(meta[field], field).toEqual(before[field]);
+              }
+              expect(meta).toMatchObject({ status: 'CREATED', nativeMethodology: SETTING });
+              expect(invoked().at(-1).Payload).toStrictEqual({
+                action: 'start',
+                intentId: id,
+                executionId: id,
+                durableExecutionName: meta.durableExecutionName,
+              });
+            });
+
+            // A run that failed while it prepared the workspace recorded
+            // nothing: there is nothing to put back but the rest of the row.
+            it('puts back an intent whose run had recorded nothing, with no record on the row, and takes the next start over', async () => {
+              const { sub, projectId, id } = await seedFailed({ without: RECORD_FIELDS });
+              const before = structuredClone(metaOf(id));
+              expectRecordsGone(before);
+              const seen = failHandOff(id);
+
+              expectFailed(await start(sub, projectId, id, OVER));
+
+              // An intent without files of answers keeps its list and the
+              // revision of its attachments as they are, through the launch
+              // and through the rollback.
+              expect(before.answerAttachments ?? []).toEqual([]);
+              expect(seen.handedOff.status).toBe('CREATED');
+              for (const row of [seen.handedOff, metaOf(id)]) {
+                expect(row.answerAttachments).toEqual(before.answerAttachments);
+                expect(row.attachmentRevision).toEqual(before.attachmentRevision);
+              }
+              const meta = metaOf(id);
+              expect(meta).toMatchObject({
+                status: 'FAILED',
+                ...FAILURE,
+                startedBy: sub,
+                orchestratorRunId: 'run-failed',
+                durableExecutionName: before.durableExecutionName,
+                nativeMethodology: before.nativeMethodology,
+              });
+              expectRecordsGone(meta);
+
+              expect((await start(sub, projectId, id, OVER)).statusCode).toBe(202);
+              expect(metaOf(id)).toMatchObject({ status: 'CREATED', failure: null });
+              expect(invoked().map((call) => call.Payload.startOver)).toEqual([true, true]);
+            });
+
+            it('leaves a cancelled intent cancelled: a plain start is refused as before', async () => {
+              const { sub, projectId, id } = await seedCancelled();
+              await spaceNamesNext(projectId);
+              failHandOff(id);
+              expectFailed(await start(sub, projectId, id, OVER));
+              const back = rowsOf(id);
+
+              const res = await start(sub, projectId, id, {});
+
+              expect(res.statusCode).toBe(409);
+              expect(JSON.parse(res.body)).toEqual({
+                error: 'Intent is CANCELLED, cannot start',
+                code: 'native_restart_unavailable',
+              });
+              expect(rowsOf(id)).toEqual(back);
+              expect(orchestratorInvokes()).toHaveLength(1);
+            });
+
+            // A hand-off can throw although the orchestrator took it. A loop
+            // that claimed the launch has its session stopped and its
+            // workspace emptied, or is about to: records that were put back
+            // would name checkouts that are gone. The row is left to it.
+            it.each(ENDED)(
+              'puts nothing back for %s once a loop has claimed the launch: the row is left to that loop',
+              async (_label, seed) => {
+                const { sub, projectId, id } = await seed();
+                await spaceNamesNext(projectId);
+                const seen = failHandOff(id, (event) => claim(id, event));
+
+                const res = await start(sub, projectId, id, OVER);
+
+                expectFailed(res);
+                expect(rowsOf(id)).toEqual(seen.left);
+                const meta = metaOf(id);
+                expect(meta).toMatchObject({
+                  status: 'CREATED',
+                  orchestratorRunId: 'run-early',
+                  durableExecutionName: seen.event.durableExecutionName,
+                  nativeMethodology: NEXT,
+                  answerAttachments: [],
+                  failure: null,
+                });
+                expect(meta.orchestratorStartedAt).toEqual(expect.any(String));
+                expectRecordsGone(meta);
+                expect(orchestratorInvokes()).toHaveLength(1);
+              },
+            );
+
+            // The rollback puts the files of the answers back on the revision
+            // of the attachments that its launch left. A page that lists the
+            // files meanwhile clears the uploads of the gate this start
+            // closed, which moves the revision on: nothing is put back, and
+            // no loop comes for the launch.
+            it('leaves an intent that a plain start takes a minute later when its files changed while the hand-off was in doubt', async () => {
+              const { sub, projectId, id } = await seedFailedWithAll();
+              await spaceNamesNext(projectId);
+              leftPending(id, 'left-pending', 'run-failed', 'cb-left');
+              setStatus(id, {
+                pendingGateAttachments: [
+                  file(id, 'waiting', {
+                    humanTaskId: 'left-pending',
+                    questionIndex: null,
+                    uploadedAt: new Date().toISOString(),
+                  }),
+                ],
+              });
+              const seen = failHandOff(id, async () => {
+                seen.listed = await request(sub, projectId, id, 'GET', '/attachments');
+              });
+
+              expectFailed(await start(sub, projectId, id, OVER));
+
+              expect(seen.listed.statusCode).toBe(200);
+              expect(seen.handedOff.pendingGateAttachments).toHaveLength(1);
+              expect(rowsOf(id)).toEqual(seen.left);
+              const left = structuredClone(metaOf(id));
+              expect(left).toMatchObject({
+                status: 'CREATED',
+                orchestratorStartedAt: null,
+                answerAttachments: [],
+                pendingGateAttachments: [],
+              });
+              expectRecordsGone(left);
+
+              // It is being started: no start over, and no plain start yet.
+              const early = await start(sub, projectId, id, OVER);
+              expect(early.statusCode).toBe(409);
+              expect(JSON.parse(early.body)).toEqual(unavailable('CREATED'));
+              const clock = vi.spyOn(Date, 'now');
+              try {
+                clock.mockReturnValue(Date.parse(left.updatedAt) + MINUTE);
+                const soon = await start(sub, projectId, id, {});
+                expect(soon.statusCode).toBe(409);
+                expect(JSON.parse(soon.body).code).toBe('native_restart_unavailable');
+                expect(metaOf(id)).toEqual(left);
+
+                clock.mockReturnValue(Date.parse(left.updatedAt) + MINUTE + 1);
+                const res = await start(sub, projectId, id, {});
+                expect(res.statusCode, res.body).toBe(202);
+              } finally {
+                clock.mockRestore();
+              }
+              // The loop of that start finds a row without the records, for
+              // which the runtime sets the workspace up anew.
+              const meta = metaOf(id);
+              expect(meta).toMatchObject({ status: 'CREATED', nativeMethodology: NEXT });
+              expectRecordsGone(meta);
+              expect(invoked().map((call) => call.Payload)).toStrictEqual([
+                seen.event,
+                {
+                  action: 'start',
+                  intentId: id,
+                  executionId: id,
+                  durableExecutionName: meta.durableExecutionName,
+                },
+              ]);
+            });
+
+            // What else can become of the row while a hand-off is in doubt.
+            it.each([
+              [
+                'names the launch of another start',
+                (id) => () =>
+                  setStatus(id, {
+                    durableExecutionName: otherLaunch(id),
+                    startedBy: 'u-other',
+                    updatedAt: ago(0),
+                  }),
+              ],
+              [
+                'holds checkouts that a job recorded meanwhile',
+                (id) => () =>
+                  withStore((processStore) =>
+                    processStore.recordNativeWorkspace({
+                      executionId: id,
+                      repos: [{ repo: 'owner/repo', startCommit: 'c'.repeat(40) }],
+                    }),
+                  ),
+              ],
+              [
+                'is the one of a loop that claimed it, ran and failed',
+                () => (event) => runLoop(event),
+              ],
+              [
+                'is running in the loop that began all the same',
+                (id) => async (event) => {
+                  await claim(id, event);
+                  setStatus(id, { status: 'RUNNING', updatedAt: ago(0) });
+                },
+              ],
+            ])(
+              'takes nothing back when the row %s by then, and answers with the failure of the hand-off',
+              async (_label, meanwhile) => {
+                const { sub, projectId, id } = await seedFailedWithAll();
+                await spaceNamesNext(projectId);
+                const seen = failHandOff(id, meanwhile(id));
+
+                const res = await start(sub, projectId, id, OVER);
+
+                expectFailed(res);
+                expect(rowsOf(id)).toEqual(seen.left);
+                // Not the row of before: the records are not the ones the
+                // request read, and the files of the answers stay out.
+                expect(metaOf(id).nativeInstall).toBeUndefined();
+                expect(metaOf(id).nativeBegun).toBeUndefined();
+                expect(metaOf(id).answerAttachments).toEqual([]);
+                expect(orchestratorInvokes()).toHaveLength(1);
+              },
+            );
+          });
+
+          // Two requests read the failed intent, and the launch of one lands
+          // first. The other finds a row that is being started.
+          it.each([
+            ['two start overs', OVER, OVER],
+            ['a start over and the resume that landed first', OVER, {}],
+            ['a resume and the start over that landed first', {}, OVER],
+          ])(
+            'lets one of %s that cross win: the other is refused and writes nothing',
+            async (_label, late, first) => {
+              const { sub, projectId, id } = await seedFailedWithAll();
+              const other = await member(projectId);
+              await spaceNamesNext(projectId);
+              leftPending(id, 'left-pending', 'run-failed', 'cb-left');
+              const landed = {};
+              afterTheRead(async () => {
+                landed.answer = await start(other, projectId, id, first);
+                landed.rows = rowsOf(id);
+                landed.told = told();
+              });
+
+              const res = await start(sub, projectId, id, late);
+
+              expect(landed.answer.statusCode, landed.answer.body).toBe(202);
+              expect(res.statusCode).toBe(409);
+              expect(JSON.parse(res.body)).toEqual(CHANGED);
+              expect(rowsOf(id)).toEqual(landed.rows);
+              expect(told()).toEqual(landed.told);
+              // One launch, which is the one that landed.
+              expect(invoked()).toHaveLength(1);
+              const launch = invoked()[0].Payload;
+              expect(launch.startOver).toBe(first.startOver);
+              expect(metaOf(id)).toMatchObject({
+                status: 'CREATED',
+                startedBy: other,
+                durableExecutionName: launch.durableExecutionName,
+              });
+              // The row is the one of that launch: with the records for a
+              // resume, and without them for a start over.
+              expect(RECORD_FIELDS.filter((field) => field in metaOf(id))).toEqual(
+                first.startOver ? [] : RECORD_FIELDS,
+              );
+            },
+          );
+
+          // The other request did more than land first: its run was claimed,
+          // ran and failed again before this one wrote. The row reads as it
+          // did, a failed intent, and it is in another launch: what this
+          // request read of it, the records and the run among it, is what an
+          // earlier run left.
+          it.each([
+            ['a start over', OVER],
+            ['a resume', {}],
+          ])(
+            'refuses %s of an intent that was started again and has failed again since the request read it, and writes nothing',
+            async (_label, late) => {
+              const { sub, projectId, id } = await seedFailedWithAll();
+              const other = await member(projectId);
+              await spaceNamesNext(projectId);
+              const read = structuredClone(metaOf(id));
+              const landed = {};
+              afterTheRead(async () => {
+                landed.answer = await start(other, projectId, id, {});
+                await runLoop(invoked().at(-1).Payload);
+                landed.rows = rowsOf(id);
+                landed.told = told();
+              });
+
+              const res = await start(sub, projectId, id, late);
+
+              expect(landed.answer.statusCode, landed.answer.body).toBe(202);
+              // Failed again, under another run and another launch.
+              expect(metaOf(id).status).toBe(read.status);
+              expect(metaOf(id).orchestratorRunId).not.toBe(read.orchestratorRunId);
+              expect(metaOf(id).durableExecutionName).not.toBe(read.durableExecutionName);
+              expect(res.statusCode).toBe(409);
+              expect(JSON.parse(res.body)).toEqual(CHANGED);
+              expect(rowsOf(id)).toEqual(landed.rows);
+              expect(told()).toEqual(landed.told);
+              expect(invoked()).toHaveLength(1);
+            },
+          );
+
+          // The event of a start over, given to the orchestrator as Start
+          // sent it.
+          describe('the loop that the launch invokes', () => {
+            const REFUSED = { ok: false, reason: 'native_storage_unavailable', detail: null };
+            const typesOf = (intentId) => eventsOf(intentId).map((event) => event.eventType);
+
+            it.each(ENDED)(
+              'enters the loop of %s as a start over: it says so on the timeline and stops the session before it prepares',
+              async (_label, seed) => {
+                const { projectId, id } = await seed();
+                const starter = await member(projectId);
+                await spaceNamesNext(projectId);
+                expect((await start(starter, projectId, id, OVER)).statusCode).toBe(202);
+                const { Payload } = invoked().at(-1);
+                expect(Payload.startOver).toBe(true);
+
+                const loop = await runLoop(Payload);
+
+                expect(loop.result).toEqual(REFUSED);
+                expect(loop.steps.slice(0, 3)).toEqual([
+                  'load-meta',
+                  'native-claim',
+                  'native-started-over-event',
+                ]);
+                expect(loop.steps).toContain('native-start-over-stop');
+                expect(loop.steps.filter((step) => /resume/.test(step))).toEqual([]);
+                expect(loop.stopSession).toHaveBeenCalledOnce();
+                expect(loop.runtime).toHaveBeenCalledOnce();
+                expect(eventsOf(id)).toEqual(
+                  expect.arrayContaining([
+                    expect.objectContaining({
+                      eventType: 'v2.native.startedOver',
+                      summary: `Run started over by ${starter}@x`,
+                    }),
+                  ]),
+                );
+                expect(typesOf(id)).not.toContain('v2.native.resumed');
+                // The loop claimed the launch that Start named.
+                expect(metaOf(id)).toMatchObject({
+                  status: 'FAILED',
+                  failure: { code: 'native_storage_unavailable' },
+                  durableExecutionName: Payload.durableExecutionName,
+                });
+                expect(metaOf(id).orchestratorRunId).toMatch(/^run-/);
+              },
+            );
+
+            it('enters the loop of a resume as before: as a resume', async () => {
+              const { sub, projectId, id } = await seedFailedWithAll();
+              expect((await start(sub, projectId, id, {})).statusCode).toBe(202);
+
+              const loop = await runLoop(invoked().at(-1).Payload);
+
+              expect(loop.result).toEqual(REFUSED);
+              expect(loop.steps.slice(0, 3)).toEqual([
+                'load-meta',
+                'native-claim',
+                'native-resumed-event',
+              ]);
+              expect(loop.steps).toContain('native-resume-stop');
+              expect(loop.steps.filter((step) => /start-over|started-over/.test(step))).toEqual([]);
+              expect(typesOf(id)).toContain('v2.native.resumed');
+              expect(typesOf(id)).not.toContain('v2.native.startedOver');
+            });
+
+            // The row of a cancelled intent names no run: only the word of
+            // Start tells its start over from a first start.
+            it.each([
+              ['without the word', undefined],
+              ['with the word as a text', 'true'],
+            ])(
+              'takes the event of a cancelled intent %s for no start over',
+              async (_label, startOver) => {
+                const { sub, projectId, id } = await seedCancelled();
+                expect((await start(sub, projectId, id, OVER)).statusCode).toBe(202);
+                const { Payload } = invoked().at(-1);
+
+                const loop = await runLoop({ ...Payload, startOver });
+
+                expect(loop.result).toEqual(REFUSED);
+                expect(loop.steps.slice(0, 2)).toEqual(['load-meta', 'native-claim']);
+                expect(
+                  loop.steps.filter((step) => /resume|start-over|started-over/.test(step)),
+                ).toEqual([]);
+                expect(loop.stopSession).not.toHaveBeenCalled();
+                expect(typesOf(id)).not.toContain('v2.native.startedOver');
+              },
+            );
+          });
+
+          // A platform intent takes no start over: the word in the body of
+          // its start is not read.
+          it('restarts a failed platform intent as before when the body says the word', async () => {
+            const restart = async (body) => {
+              const { sub, projectId, id } = await seedFailedPlatform();
+              setStatus(id, { ...filesOn(id), ...RECORDS });
+              const before = structuredClone(metaOf(id));
+              const res = await start(sub, projectId, id, body);
+              return {
+                id,
+                res,
+                before,
+                after: structuredClone(metaOf(id)),
+                payloads: invoked().map((call) => call.Payload),
+              };
+            };
+            const reads = flagReads().length;
+
+            const plain = await restart({});
+            const over = await restart(OVER);
+
+            expect(plain.res.statusCode, plain.res.body).toBe(202);
+            expect(over.res.statusCode, over.res.body).toBe(202);
+            // The same fields change, and none of them is one of a start over.
+            expect(changedFields(over.before, over.after)).toEqual(
+              changedFields(plain.before, plain.after),
+            );
+            expect(
+              changedFields(over.before, over.after).filter((field) =>
+                STARTED_OVER.includes(field),
+              ),
+            ).toEqual([]);
+            expect(over.after).toMatchObject({
+              status: 'CREATED',
+              orchestratorRunId: 'run-failed',
+              ...RECORDS,
+              ...filesOn(over.id),
+            });
+            expect(over.after).not.toHaveProperty('nativeMethodology');
+            // The payload it had: no launch is named, and no start over.
+            expect(over.payloads).toStrictEqual([
+              { action: 'start', intentId: over.id, executionId: over.id },
+            ]);
+            expect(flagReads()).toHaveLength(reads);
           });
         });
 
@@ -23758,6 +25072,110 @@ describe('native engine', () => {
         expect(procStore.get(nextKey).attachments).toEqual([fresh]);
         expect(callbacks().map((input) => input.CallbackId)).toEqual(['cb-native', 'cb-resumed']);
       });
+
+      // A start over gives up the conversation that the answers so far were
+      // part of, so their files are no inputs of the intent any more. They
+      // stay with their answers, where the history offers them, and the room
+      // they took in the limits is free again. The run ends at a question, a
+      // member starts the intent over through the route, and the test writes
+      // what the loop of that start leaves when its first turn asks.
+      it.each([
+        [
+          'the byte that would have taken the intent over 25 MB',
+          [5 * MIB, 5 * MIB, 5 * MIB, 5 * MIB, 5 * MIB - 42],
+          'Attachments cannot exceed 25 MB in total',
+        ],
+        [
+          'the file that would have been its 51st',
+          Array.from({ length: 49 }, () => 1),
+          'Maximum 50 attachments per intent',
+        ],
+      ])(
+        'takes the files of earlier answers out of the inputs of an intent that is started over, keeps them with their answers, and then takes %s',
+        async (_label, sizes, full) => {
+          const { owner, projectId, id, gateKey } = await waitingForFiles();
+          const viewer = `u-${randomUUID()}`;
+          await seedMembership(projectId, viewer, 'viewer');
+          // With the file the intent was created with, the files of the
+          // answer fill the intent to its limit.
+          const brief = created(id, 'brief');
+          const files = sizes.map((size, index) => committed(id, `earlier-${index}`, { size }));
+          setStatus(id, { attachments: [brief], pendingGateAttachments: files });
+          const answered = await answerGate(owner, projectId, id, GATE, {
+            answer: REPLY,
+            attachmentIds: files.map((entry) => entry.attachmentId),
+          });
+          expect(answered.statusCode, answered.body).toBe(200);
+          expect(metaOf(id).answerAttachments).toEqual(files);
+          // A turn asks, under the run it names.
+          const asks = (humanTaskId, runId) => {
+            setStatus(id, {
+              status: 'WAITING',
+              orchestratorRunId: runId,
+              gateAttachmentsRunId: runId,
+              pendingHumanTaskId: humanTaskId,
+            });
+            seedGate(id, humanTaskId, { stageInstanceId: null, callbackId: `cb-${humanTaskId}` });
+            Object.assign(procStore.get(keyOf(`EXEC#${id}`, `HUMAN#${humanTaskId}`)), {
+              orchestratorRunId: runId,
+              questions: JSON.stringify([{ text: 'And now?', type: 'single', options: [] }]),
+            });
+          };
+          const oneMore = (humanTaskId) =>
+            upload(owner, projectId, id, { humanTaskId, attachments: [{ ...PDF, size: 1 }] });
+          asks('native-second-question', RUN);
+          const refused = await oneMore('native-second-question');
+          expect(refused.statusCode).toBe(400);
+          expect(JSON.parse(refused.body).error).toBe(full);
+
+          // The run fails at that question, and a member starts the intent over.
+          setStatus(id, {
+            status: 'FAILED',
+            failureReason: 'cli_nonzero_exit: exit code 1',
+            failure: { code: 'cli_nonzero_exit', message: 'exit code 1' },
+          });
+          const over = await request(owner, projectId, id, 'POST', '/start', {
+            body: JSON.stringify({ startOver: true }),
+          });
+          expect(over.statusCode, over.body).toBe(202);
+          expect(metaOf(id)).toMatchObject({
+            status: 'CREATED',
+            attachments: [brief],
+            answerAttachments: [],
+          });
+
+          // The inputs of the intent are the files it was created with.
+          const detail = JSON.parse((await request(viewer, projectId, id, 'GET')).body);
+          expect(detail.intent.attachments).toEqual([brief]);
+          const inputs = await filesOf(owner, projectId, id);
+          expect(JSON.parse(inputs.body).attachments).toEqual([brief]);
+          // The answer keeps its files, and the history offers each of them.
+          expect(procStore.get(gateKey)).toMatchObject({ status: 'answered', attachments: files });
+          expect(detail.gates.find((gate) => gate.humanTaskId === GATE)).toMatchObject({
+            status: 'answered',
+            answer: REPLY,
+            attachments: files,
+          });
+          for (const entry of [files[0], files.at(-1), brief]) {
+            const download = await filesOf(viewer, projectId, id, {
+              download: entry.attachmentId,
+            });
+            expect(download.statusCode, entry.attachmentId).toBe(200);
+            const url = new URL(JSON.parse(download.body).url);
+            expect(decodeURIComponent(url.pathname)).toContain(entry.s3Key);
+            expect(url.searchParams.get('versionId')).toBe(entry.s3VersionId);
+          }
+
+          // The first turn of the new attempt asks, under a run of its own:
+          // the same upload is taken now, and the files of the answer do not
+          // come back with it.
+          asks('native-question-after-the-start-over', 'run-9');
+          const taken = await oneMore('native-question-after-the-start-over');
+          expect(taken.statusCode, taken.body).toBe(200);
+          expect(metaOf(id).pendingAttachmentUploads).toHaveLength(1);
+          expect(metaOf(id).answerAttachments).toEqual([]);
+        },
+      );
 
       it('shows an answered gate with its files on the page of the intent, and lets a viewer download one', async () => {
         const { owner, projectId, id } = await waitingForFiles();
