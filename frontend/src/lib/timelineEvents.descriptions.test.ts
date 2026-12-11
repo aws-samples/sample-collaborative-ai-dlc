@@ -368,7 +368,7 @@ describe('timeline events with incomplete historical metadata', () => {
 });
 
 // What a native run records: the events it shares with a platform run, and
-// three of its own. The summaries are the backend's.
+// four of its own. The summaries are the backend's.
 describe('timeline events of a native run', () => {
   const INSTALLED = 'AI-DLC 2.11.5 installed from awslabs/aidlc-workflows at 30d674ed';
   const orchestrator = { actor: 'orchestrator' };
@@ -454,10 +454,81 @@ describe('timeline events of a native run', () => {
     ]);
   });
 
+  it('shows who started a run over as the line itself, as work that goes on', () => {
+    const startedOver = describeTimelineEvent(
+      event('v2.native.startedOver', 'Run started over by Ada Lovelace', orchestrator),
+      ctx,
+    );
+    expect(startedOver).toMatchObject({
+      label: 'Run started over by Ada Lovelace',
+      // The summary is the line: it is not said a second time below it.
+      excerpt: null,
+      tone: 'running',
+      category: 'run',
+      runLevel: true,
+      groupKey: null,
+    });
+    // As a resumed run, in everything but its words.
+    const resumed = describeTimelineEvent(
+      event('v2.native.resumed', 'Run resumed by Ada Lovelace', orchestrator),
+      ctx,
+    );
+    for (const key of ['excerpt', 'tone', 'category', 'runLevel', 'groupKey'] as const) {
+      expect(startedOver[key], key).toEqual(resumed[key]);
+    }
+    // A start over that names nobody.
+    expect(
+      describeTimelineEvent(event('v2.native.startedOver', 'Run started over', orchestrator), ctx),
+    ).toMatchObject({ label: 'Run started over', excerpt: null, category: 'run', runLevel: true });
+  });
+
+  it('does not make an identifier the line of a run that was started over', () => {
+    const byId = event(
+      'v2.native.startedOver',
+      'Run started over by 3f2a9c1e-5b7d-4e8a-9c0f-1a2b3c4d5e6f',
+      orchestrator,
+    );
+    expect(describeTimelineEvent(byId, ctx)).toMatchObject({
+      label: 'Run started over',
+      excerpt: null,
+      tone: 'running',
+      category: 'run',
+      runLevel: true,
+    });
+  });
+
+  it('keeps the start over in the entries of the run, between the failure and the work that follows', () => {
+    const [group, ...others] = buildTimeline(
+      [
+        event('v2.execution.failed', 'native_checkout_missing', orchestrator),
+        event('v2.native.startedOver', 'Run started over by Ada Lovelace', orchestrator),
+        event(
+          'v2.workspace.initializing',
+          'Preparing the workspace (2 repositories)…',
+          orchestrator,
+        ),
+        event('v2.workspace.initialized', 'Workspace prepared', orchestrator),
+        event('v2.native.installed', INSTALLED, orchestrator),
+        event('v2.execution.succeeded', 'Completed after 1 run of the agent', orchestrator),
+      ],
+      { ...ctx, native: true },
+    );
+    expect(others).toEqual([]);
+    expect(group.kind).toBe('run');
+    expect(group.entries.map((entry) => entry.label)).toEqual([
+      'Run completed',
+      'Methodology installed',
+      'Workspace ready',
+      'Run started over by Ada Lovelace',
+      'Run failed',
+    ]);
+  });
+
   it.each([
     ['v2.native.installed', 'Methodology installed'],
     ['v2.native.attention', 'The run needs attention'],
     ['v2.native.resumed', 'Run resumed'],
+    ['v2.native.startedOver', 'Run started over'],
   ])('%s remains readable without a summary', (type, label) => {
     expect(describeTimelineEvent(event(type, null), ctx)).toMatchObject({ label, excerpt: null });
   });

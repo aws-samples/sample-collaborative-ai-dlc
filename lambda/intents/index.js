@@ -4320,7 +4320,8 @@ const handleStartIntent = async ({ event, body, projectId, intentId, sub, g, res
 // status — otherwise the intent strands in CREATED (the orchestrator never
 // ran) and never retries. `captured` is what this start writes beside the
 // status, and `restored` is what the rollback puts back in its place. `guard`
-// holds further conditions of the launch write.
+// holds further conditions of the launch write, and `restoredIf` those of the
+// rollback of a native intent. `action` is what the orchestrator is asked for.
 const launchIntent = async ({
   event,
   meta,
@@ -4330,6 +4331,8 @@ const launchIntent = async ({
   captured,
   restored,
   guard = {},
+  restoredIf = {},
+  action = 'start',
 }) => {
   const priorStatus = meta.status;
   const starter = getResponder(event);
@@ -4378,7 +4381,7 @@ const launchIntent = async ({
     // still on its way.
     const invoked = await invokeOrchestrator(
       {
-        action: 'start',
+        action,
         intentId,
         executionId: intentId,
         ...(isNativeExecution(meta) ? { durableExecutionName } : {}),
@@ -4414,7 +4417,11 @@ const launchIntent = async ({
       // Only the launch of this request is taken back: once the row names
       // another one, or has moved on, it is left as it is.
       await store
-        .updateExecution({ ...rollback, ifDurableExecutionName: durableExecutionName })
+        .updateExecution({
+          ...rollback,
+          ifDurableExecutionName: durableExecutionName,
+          ...restoredIf,
+        })
         .catch((rollbackError) => {
           if (rollbackError?.name !== 'ConditionalCheckFailedException') throw rollbackError;
         });
@@ -4445,8 +4452,13 @@ const sandboxRuntimeRefusal = async (meta, agentSandbox, response) => {
 // A native draft starts once: the orchestrator loop prepares its workspace and
 // runs turns of the coding CLI. An intent that failed is started again by the
 // same route, which is its resume: a new loop finds the workspace and goes on
-// from what the methodology recorded. Every check below reads and refuses;
-// nothing is written and nothing is handed off before the last one has passed.
+// from what the methodology recorded. A request that says `startOver` starts
+// an intent over that failed or was cancelled: its workspace is set up anew,
+// and the first turn runs again with the request of the intent. The row is
+// marked for it until a loop has claimed the launch, so a start over that no
+// loop picked up and that is started again is still one. Every check
+// below reads and refuses; nothing is written and nothing is handed off before
+// the last one has passed.
 
 // The platform flag, read for every request that starts native work: a create,
 // a start, and an answer that starts the next turn. Never cached here, so a
@@ -4476,26 +4488,52 @@ const nativeNeverPickedUp = (meta) =>
   Date.now() - Date.parse(meta.updatedAt ?? '') > NATIVE_NEVER_PICKED_UP_MS;
 
 // What a start of a native intent is: the first start of a draft, the resume
-// of an intent that failed, or the resume of one that was started and never
-// picked up. `null` for an intent that cannot be started: one that is running,
-// waiting, being prepared, done or cancelled.
+// of an intent that failed, the resume of one that was started and never
+// picked up, or the start over of one that failed or was cancelled. `null` for
+// an intent that cannot be started that way: one that is running, waiting,
+// being prepared or done, and for a start that names no start over a cancelled
+// one as well.
 const NATIVE_FIRST_START = 'first';
 const NATIVE_RESUME = 'resume';
-const nativeStartKind = (meta) => {
+const NATIVE_START_OVER = 'start-over';
+// No run of these is alive, and a member has seen that it ended. An intent
+// that was never picked up is resumed, which sets up what is missing.
+const NATIVE_STARTED_OVER_FROM = new Set(['FAILED', 'CANCELLED']);
+const nativeStartKind = (meta, startOver) => {
+  if (startOver) return NATIVE_STARTED_OVER_FROM.has(meta.status) ? NATIVE_START_OVER : null;
   if (meta.status === 'DRAFT') return NATIVE_FIRST_START;
   if (meta.status === 'FAILED' || nativeNeverPickedUp(meta)) return NATIVE_RESUME;
   return null;
 };
 
+// Whether a start asks to start the intent over. The body is read here for
+// this one word, before the status and the flag are looked at; a body that
+// cannot be read says nothing here, and fails where the request is read.
+const asksToStartOver = (body) => {
+  try {
+    return (body ? JSON.parse(body) : {})?.startOver === true;
+  } catch {
+    return false;
+  }
+};
+
 // What stands against the start of a native intent before the request is
 // looked at: its status, native execution switched off, or a draft that is
 // not complete, as for a platform draft.
-const nativeStartRefusal = async (meta, kind, response) => {
+const nativeStartRefusal = async (meta, kind, startOver, response) => {
   if (!kind) {
-    return response(409, {
-      error: `Intent is ${meta.status}, cannot start`,
-      code: 'native_restart_unavailable',
-    });
+    return response(
+      409,
+      startOver
+        ? {
+            error: `Intent is ${meta.status}, cannot start over`,
+            code: 'native_start_over_unavailable',
+          }
+        : {
+            error: `Intent is ${meta.status}, cannot start`,
+            code: 'native_restart_unavailable',
+          },
+    );
   }
   if (!(await nativeExecutionEnabled())) return nativeExecutionDisabled(response);
   if (kind !== NATIVE_FIRST_START) return null;
@@ -4626,48 +4664,125 @@ const methodologyConnectionRefusal = async (projectId, captured, response) => {
 // that follows asks again, so a resume closes the gate as Cancel closes one.
 // Only the gates of the run this request read on the row: a loop that came
 // after all meanwhile may have opened one of its own.
-const closeGatesOfRunBefore = async (event, meta, intentId) => {
+const closeGatesOfRunBefore = async (event, meta, intentId, how = 'resumed') => {
   if (!meta.orchestratorRunId) return;
-  const resumer = getResponder(event);
-  await retireParkedRun(intentId, `resumed by ${resumer.displayName || resumer.sub}`, {
+  const starter = getResponder(event);
+  await retireParkedRun(intentId, `${how} by ${starter.displayName || starter.sub}`, {
     ofRun: meta.orchestratorRunId,
   });
 };
 
-// What the launch write of a resume is conditional on, beside the status.
-// One loop for an intent: an intent that was never picked up is started again
-// only while no loop has claimed it meanwhile, and only in the launch this
-// request read, so that two such starts do not take the intent from each
-// other. A failed intent has no loop, and its status says so.
-const resumeLaunchGuard = (meta) => {
-  if (meta.status !== 'CREATED') return {};
+// What the launch write of a native intent that is started again is
+// conditional on, beside the status. The row still names the launch this
+// request read: every launch names a new durable execution, so an intent that
+// was started again meanwhile is not launched from what this request read of
+// it, also when it has ended again by then, in the status that was read. Two
+// starts of one intent so do not take it from each other, and a hand-off that
+// fails puts back what the row held and not what an earlier run left. One loop
+// for an intent: an intent that was never picked up is started again only
+// while no loop has claimed it meanwhile.
+const relaunchGuard = (meta) => ({
+  ...(meta.status === 'CREATED' ? { ifOrchestratorUnclaimed: true } : {}),
+  ...(meta.durableExecutionName ? { ifDurableExecutionName: meta.durableExecutionName } : {}),
+});
+
+// What a start over adds to the launch of a native intent that is started
+// again. The launch write takes the records of the workspace off the row, so
+// that the runtime sets it up anew (native-prepare.js), and marks the row, so
+// that the loop knows the launch for a start over until it has claimed it
+// (shared/v2-process-store.js). It takes the files of the answers so far out
+// of the inputs of the intent: the attempt that follows begins with the
+// request and the attachments of the intent, and the files stay with their
+// answers in the history. A hand-off that fails puts all of it back, while no
+// loop has claimed the launch: a loop that began all the same has the
+// workspace emptied by then, and goes on. An intent without such files keeps
+// its list and the revision of its attachments as they are.
+const startOverLaunch = (meta) => {
+  const filesOfAnswers = meta.answerAttachments ?? [];
+  // The launch moves the revision of the attachments on by one when it writes
+  // the list, and the rollback writes on the revision the launch left.
+  const files =
+    filesOfAnswers.length > 0
+      ? {
+          emptied: { answerAttachments: [] },
+          restored: { answerAttachments: filesOfAnswers },
+          restoredIf: { ifAttachmentRevision: Number(meta.attachmentRevision ?? 0) + 1 },
+        }
+      : {};
   return {
-    ifOrchestratorUnclaimed: true,
-    ...(meta.durableExecutionName ? { ifDurableExecutionName: meta.durableExecutionName } : {}),
+    captured: { nativeRecords: null, ...files.emptied },
+    restored: {
+      nativeRecords: {
+        nativeWorkspace: meta.nativeWorkspace ?? null,
+        nativeInstall: meta.nativeInstall ?? null,
+        nativeConversation: meta.nativeConversation ?? null,
+        nativeBegun: meta.nativeBegun ?? null,
+        // A start over of before that no loop began is still to be begun.
+        nativeStartOver: meta.nativeStartOver ?? null,
+      },
+      ...files.restored,
+    },
+    restoredIf: { ifOrchestratorUnclaimed: true, ...files.restoredIf },
   };
 };
 
-// Resume of a native intent: the start of one that failed, or that was started
-// and never picked up. The intent keeps what its first start captured: the
-// CLI with its credential and the sandbox policy, and from its install on the
-// methodology. Its MCP servers are kept as well, unless they are no longer
-// valid, as for a platform intent that is started again. The request brings
-// nothing, so the checks that are left are those of the moment: the
-// repositories of the space, the methodology while its install is still due,
-// and the runtime for a sandbox policy that is on. The loop that follows
-// prepares the workspace, which finds what is there, and runs a turn.
-const resumeNativeIntent = async ({ event, body, meta, projectId, intentId, g, response }) => {
+// What the rollback of a launch is conditional on, beside the launch itself.
+// A launch of a marked row is a start over, whoever asked for it: once a loop
+// has claimed it, the mark is off the row, the session is stopped and the
+// workspace may be emptied. A rollback that landed then would take that loop
+// off the intent and leave a row that says nothing of it: without the mark,
+// and for a cancelled intent without a run, so that the next start would run
+// as a first start. The row is left to the loop that claimed.
+const relaunchRollbackGuard = (meta, startOver) => ({
+  ...(meta.nativeStartOver === true ? { ifOrchestratorUnclaimed: true } : {}),
+  ...startOver?.restoredIf,
+});
+
+// What the orchestrator is asked for when a native intent is started again.
+// A launch of a row that is marked for a start over, by this request or by one
+// before it that no loop began, is handed over as a start over. The loop reads
+// the mark from the row; the word is for an orchestrator from before this
+// change, which does not know it and leaves the launch alone, where it would
+// run it as a resume or as a first start. The intent then reads as never
+// picked up, and is started again once the orchestrator knows the word.
+const relaunchAction = (meta, startOver) =>
+  startOver || meta.nativeStartOver === true ? 'start-over' : 'start';
+
+// A native intent that is started again: the resume of one that failed or was
+// started and never picked up, or the start over of one that failed or was
+// cancelled. The intent keeps what its first start captured: the CLI with its
+// credential and the sandbox policy. Its MCP servers are kept as well, unless
+// they are no longer valid, as for a platform intent that is started again.
+// The request brings nothing but the word that starts the intent over, so the
+// checks that are left are those of the moment: the repositories of the space,
+// the methodology while its install is due, and the runtime for a sandbox
+// policy that is on. The loop that follows prepares the workspace and runs a
+// turn. A resume finds the workspace as it is; a start over finds a row
+// without its records, sets the workspace up anew, and runs the first turn.
+const startNativeIntentAgain = async ({
+  event,
+  body,
+  meta,
+  kind,
+  projectId,
+  intentId,
+  g,
+  response,
+}) => {
   const unsupported = nativeUnsupportedInputError(body ? JSON.parse(body) : {});
   if (unsupported) return response(400, unsupported);
+  const startOver = kind === NATIVE_START_OVER ? startOverLaunch(meta) : null;
   // An intent follows its space until its methodology is installed: while the
-  // install is still due, the setting of the space as it is now is captured
-  // and the connections of its sources are checked, in the order of a first
-  // start. So a setting that made the install fail can be put right and the
-  // intent resumed. An install that is recorded fetches nothing again, and
-  // its methodology stays the one of the intent.
-  const methodology = meta.nativeInstall
-    ? null
-    : await captureNativeMethodology(g, projectId, response);
+  // install is due, the setting of the space as it is now is captured and the
+  // connections of its sources are checked, in the order of a first start. So
+  // a setting that made the install fail can be put right and the intent
+  // resumed. An install that is recorded fetches nothing again, and its
+  // methodology stays the one of the intent. A start over installs again, so
+  // its install is due whatever the row records.
+  const methodology =
+    meta.nativeInstall && !startOver
+      ? null
+      : await captureNativeMethodology(g, projectId, response);
   if (methodology?.refused) return methodology.refused;
   const sourceControlBlocked = await sourceControlLaunchGuard(meta, response);
   if (sourceControlBlocked) return sourceControlBlocked;
@@ -4681,11 +4796,11 @@ const resumeNativeIntent = async ({ event, body, meta, projectId, intentId, g, r
   if (sandboxRefused) return sandboxRefused;
   const pendingRetirementRefused = await retirePendingGrantsOrRefuse(meta, response);
   if (pendingRetirementRefused) return pendingRetirementRefused;
-  await closeGatesOfRunBefore(event, meta, intentId);
-  // The run that failed stays named on the row: the loop reads from it that
-  // this start is a resume, and a hand-off that fails puts the row back as it
-  // was, with the failure a member read and the launch it was in. A loop that
-  // began all the same finds a run and a launch that are not its own.
+  await closeGatesOfRunBefore(event, meta, intentId, startOver ? 'started over' : 'resumed');
+  // The run that ended stays named on the row: the loop of a resume reads from
+  // it that a run came before, and a hand-off that fails puts the row back as
+  // it was, with the failure a member read and the launch it was in. A loop
+  // that began all the same finds a run and a launch that are not its own.
   return launchIntent({
     event,
     meta,
@@ -4695,6 +4810,7 @@ const resumeNativeIntent = async ({ event, body, meta, projectId, intentId, g, r
     captured: {
       ...mcpLaunch.update,
       ...(methodology ? { nativeMethodology: methodology.captured } : {}),
+      ...startOver?.captured,
     },
     restored: {
       failureReason: meta.failureReason ?? null,
@@ -4705,8 +4821,11 @@ const resumeNativeIntent = async ({ event, body, meta, projectId, intentId, g, r
       orchestratorStartedAt: meta.orchestratorStartedAt ?? null,
       orchestratorExpiresAt: meta.orchestratorExpiresAt ?? null,
       ...(methodology ? { nativeMethodology: meta.nativeMethodology ?? null } : {}),
+      ...startOver?.restored,
     },
-    guard: resumeLaunchGuard(meta),
+    guard: relaunchGuard(meta),
+    restoredIf: relaunchRollbackGuard(meta, startOver),
+    action: relaunchAction(meta, startOver),
   });
 };
 
@@ -4720,11 +4839,12 @@ const handleStartNativeIntent = async ({
   g,
   response,
 }) => {
-  const kind = nativeStartKind(meta);
-  const refused = await nativeStartRefusal(meta, kind, response);
+  const startOver = asksToStartOver(body);
+  const kind = nativeStartKind(meta, startOver);
+  const refused = await nativeStartRefusal(meta, kind, startOver, response);
   if (refused) return refused;
-  if (kind === NATIVE_RESUME) {
-    return resumeNativeIntent({ event, body, meta, projectId, intentId, g, response });
+  if (kind !== NATIVE_FIRST_START) {
+    return startNativeIntentAgain({ event, body, meta, kind, projectId, intentId, g, response });
   }
   const agent = await resolveNativeStartAgent({
     startData: body ? JSON.parse(body) : {},

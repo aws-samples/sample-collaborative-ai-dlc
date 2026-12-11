@@ -22,6 +22,15 @@
 // then not reached a workflow yet. The row says which: the loop marks it when a
 // turn reports that the work has begun.
 //
+// START OVER — an intent that failed or was cancelled is started over by a
+// member, in a new durable execution of this loop as well. Start has taken the
+// records of the workspace off the row, so prepare sets it up anew, and the
+// first turn runs with the request of the intent. Start marks the row for it,
+// since a cancelled intent has no run on its row to tell a start over from a
+// first start. The loop takes the mark off with its claim; until then the
+// intent is one to start over, also when it is launched again because no loop
+// came.
+//
 // This module knows no methodology: no file, state, command or message format
 // of one. It works with what a turn reports (D83).
 //
@@ -537,6 +546,7 @@ const claimRun = (run) =>
         orchestratorExpiresAt: expiresAt,
         fromStatus: 'CREATED',
         ...ofLaunch(run),
+        ...claimed(run),
       });
       return updated?.orchestratorRunId ?? token;
     } catch (error) {
@@ -545,30 +555,81 @@ const claimRun = (run) =>
     }
   });
 
-// ── RESUME ───────────────────────────────────────────────────────────────────
+// ── RESUME AND START OVER ────────────────────────────────────────────────────
 // What a loop does first when an earlier run of the intent has ended. These
-// operations exist only in the execution of a resume, so the first start of an
-// intent replays as it did.
+// operations exist only in the execution of a resume or of a start over, so
+// the first start of an intent replays as it did.
 
-// Who resumed the run, on the timeline: the member Start recorded.
-const announceResume = (run) =>
+// What the launch of this loop follows: nothing, for the first start of an
+// intent; a run that failed and is resumed; or an attempt that a member gave
+// up to start the intent over. Each names its operations after itself.
+const RESUMED = Object.freeze({
+  step: 'native-resumed-event',
+  type: 'v2.native.resumed',
+  summary: 'Run resumed',
+  stop: 'native-resume-stop',
+  grants: 'native-resume-grants',
+  since: ' since it was resumed',
+});
+const STARTED_OVER = Object.freeze({
+  step: 'native-started-over-event',
+  type: 'v2.native.startedOver',
+  summary: 'Run started over',
+  stop: 'native-start-over-stop',
+  grants: 'native-start-over-grants',
+  since: ' since it was started over',
+});
+// Start marks the row of a start over. A run that failed left its id on the
+// row, and a first start finds neither.
+const launchFollows = (meta) => {
+  if (meta.nativeStartOver === true) return STARTED_OVER;
+  return meta.orchestratorRunId ? RESUMED : null;
+};
+
+// What the claim of a run writes beside the run: the mark of a start over
+// goes off the row with the claim of the loop that begins it. From then on
+// the row names a run, and a launch that follows is a resume.
+const claimed = (run) => (run.again === STARTED_OVER ? { nativeStartOver: null } : {});
+
+// The command that prepares the workspace. A launch that follows a run can
+// find a workspace in which runs of the coding CLI have written, without a
+// record of its checkouts: prepare then has to empty it before it clones
+// (commands/native-prepare.js in the runtime). The loop asks for that under a
+// name that only a runtime that empties knows. An image from before answers
+// that it does not know the command, and nothing is removed or cloned there:
+// it would remove the checkouts alone, through whatever a run left in the
+// place of their directories. A first start finds a workspace that no run has
+// written in, and a workspace with its record is left as it is, so both keep
+// the name every image knows.
+const PREPARE = 'native-prepare-start';
+const PREPARE_ANEW = 'native-prepare-anew-start';
+const prepareCommand = (run) => (run.again && !run.meta.nativeWorkspace ? PREPARE_ANEW : PREPARE);
+
+// Who started the intent again, on the timeline: the member Start recorded.
+const announceAgain = (run) =>
   emit(
     run,
-    'native-resumed-event',
-    'v2.native.resumed',
-    run.meta.starterName ? `Run resumed by ${run.meta.starterName}` : 'Run resumed',
-    note('v2.native.resumed'),
+    run.again.step,
+    run.again.type,
+    run.meta.starterName ? `${run.again.summary} by ${run.meta.starterName}` : run.again.summary,
+    note(run.again.type),
   );
 
-// A session of its own for the resumed run. The session of the run that ended
-// can still hold a job of it: one whose dispatch was not answered, or one of a
-// loop that died. Nothing waits for that job, and it holds the workspace. A
-// session also keeps the image it started with, so a fix that was deployed
-// since would not reach the run. The workspace and the conversation are on the
-// storage and outlive the session. Then the clock of the grants, as the stage
-// engine waits for it after a relaunch: the run that ended may have had its
-// grants retired up to this second, and a grant of this run must not be born
-// retired. A read that fails only risks a refused grant.
+// A session of its own for the run that starts again. The session of the run
+// that ended can still hold a job of it: one whose dispatch was not answered,
+// or one of a loop that died. Nothing waits for that job, and it holds the
+// workspace. A session also keeps the image it started with, so a fix that was
+// deployed since would not reach the run. The workspace and the conversation
+// are on the storage and outlive the session. A start over needs the same:
+// its prepare empties the workspace, and a job of the attempt before must not
+// work in it meanwhile. What holds that is the runtime: prepare and a turn of
+// one execution share a reservation, and a process of the intent ends with
+// the job that launched it. So where no stop lands, a job that is left
+// refuses the prepare of this run, and nothing is emptied beside it. Then the
+// clock of the grants, as the stage engine waits for it after a relaunch: the
+// run that ended may have had its grants retired up to this second, and a
+// grant of this run must not be born retired. A read that fails only risks a
+// refused grant.
 const freshSession = async (run) => {
   // The stop is the one of a job that failed (stopSessionOf): only the run
   // that owns the intent stops its session, since a loop that a cancel or a
@@ -576,9 +637,9 @@ const freshSession = async (run) => {
   // is tried again until it lands. A session that no attempt could stop does
   // not keep the intent failed: a job that is left in it refuses the one of
   // this run, which says so.
-  if ((await stopSessionOf(run, 'native-resume-stop')) === RETIRED) return RETIRED;
+  if ((await stopSessionOf(run, run.again.stop)) === RETIRED) return RETIRED;
   if (!run.grantRetirement || typeof run.deps.awaitGrantIssuance !== 'function') return null;
-  await run.ctx.step('native-resume-grants', async () => {
+  await run.ctx.step(run.again.grants, async () => {
     try {
       const { waitedMs } = await run.deps.awaitGrantIssuance(run.executionId);
       return { waitedMs };
@@ -606,13 +667,13 @@ const prepare = async (run) => {
     `Preparing the workspace (${plural(repositories, 'repository', 'repositories')})…`,
     { action: 'agent.workspace', state: 'INITIALIZING' },
   );
-  if (run.resumed && (await freshSession(run)) === RETIRED) return retired(run);
+  if (run.again && (await freshSession(run)) === RETIRED) return retired(run);
   const prepared = await runJob(run, {
     key: 'prepare',
     failure: 'native_prepare',
     timeout: PREPARE_CALLBACK_TIMEOUT,
     payload: {
-      command: 'native-prepare-start',
+      command: prepareCommand(run),
       projectId,
       intentId,
       executionId,
@@ -721,8 +782,8 @@ const finish = async (run, turns) => {
     run,
     'native-finish-event',
     'v2.execution.succeeded',
-    // The loop of a resume counts its own turns.
-    `Completed after ${plural(turns, 'run', 'runs')} of the agent${run.resumed ? ' since it was resumed' : ''}`,
+    // The loop of a resume and of a start over counts its own turns.
+    `Completed after ${plural(turns, 'run', 'runs')} of the agent${run.again?.since ?? ''}`,
     { action: 'agent.execution', status: 'SUCCEEDED' },
   );
   return { ok: true, intentId: run.intentId, turns };
@@ -850,8 +911,9 @@ export const runNativeExecution = async ({
   // { retireGatewayGrant, store, executionId }, or null where no grant is retired.
   grantRetirement,
 }) => {
-  // Start hands over a row it has just set to CREATED: a draft that starts, or
-  // an intent that failed and is resumed. Anything else is a stray invocation:
+  // Start hands over a row it has just set to CREATED: a draft that starts, an
+  // intent that failed and is resumed, or one that is started over. Anything
+  // else is a stray invocation:
   // nothing is written, so it cannot turn a draft into a failed intent or run
   // beside the loop that owns a started one.
   if (meta.status !== 'CREATED') {
@@ -875,9 +937,8 @@ export const runNativeExecution = async ({
     sessionId: intentSessionIdFor(intentId),
     aliveSeconds: deps.nativeAliveSeconds ?? ALIVE_SECONDS,
     launch,
-    // A run owned this execution before: Start resumes an intent that failed.
-    // The run that failed left its id on the row, and a first start finds none.
-    resumed: Boolean(meta.orchestratorRunId),
+    // What this launch follows, or null for the first start of the intent.
+    again: launchFollows(meta),
     // Set by the claim; every later write is conditional on it.
     runId: null,
     // Numbers for the names of gates and of the checks before a turn.
@@ -887,7 +948,7 @@ export const runNativeExecution = async ({
   try {
     run.runId = await claimRun(run);
     if (!run.runId) return retired(run);
-    if (run.resumed) await announceResume(run);
+    if (run.again) await announceAgain(run);
     return (await prepare(run)) ?? (await runTurns(run));
   } catch (error) {
     // Any unexpected throw: record it, so the intent shows as failed with the

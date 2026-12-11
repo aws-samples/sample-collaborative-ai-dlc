@@ -561,6 +561,12 @@ const cleanUpEndedRun = async ({
 const launchOf = (event) =>
   typeof event.durableExecutionName === 'string' ? event.durableExecutionName : null;
 
+// What an invocation asks for when it starts an execution. Start asks with
+// `start-over` for a native intent whose row is marked for a start over
+// (native.js), so that an orchestrator from before that word leaves the launch
+// alone: it would run it without what a start over needs.
+const STARTS = new Set(['start', 'start-over']);
+
 const handler = async (event, ctx, deps = defaultDeps()) => {
   const {
     store,
@@ -657,7 +663,7 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
     });
     return { ok: true };
   }
-  if (event.action !== 'start') {
+  if (!STARTS.has(event.action)) {
     // Resume is handled out-of-band via SendDurableExecutionCallbackSuccess
     // against the suspended callback — there is no separate resume invocation.
     logger.info('ignoring non-start invocation', { action: event.action });

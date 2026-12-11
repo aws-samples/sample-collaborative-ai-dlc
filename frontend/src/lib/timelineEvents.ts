@@ -360,11 +360,20 @@ function humanizeType(type: string): string {
 
 // The events only a native run records. The install of its methodology is the
 // last part of preparing its workspace, a run that stopped for a member waits
-// as a question does, and a resumed run works again as a resumed stage does.
+// as a question does, and a run that was resumed or started over works again
+// as a resumed stage does.
 const NATIVE_EVENT_TONES: Record<string, TimelineTone> = {
   'v2.native.installed': 'workspace',
   'v2.native.attention': 'waiting',
   'v2.native.resumed': 'running',
+  'v2.native.startedOver': 'running',
+};
+
+// A run that a member started again, and the line of its entry when the
+// summary cannot be the line.
+const NATIVE_RUN_AGAIN_LABELS: Record<string, string> = {
+  'v2.native.resumed': 'Run resumed',
+  'v2.native.startedOver': 'Run started over',
 };
 
 function releaseTone(type: string): TimelineTone | null {
@@ -1036,8 +1045,8 @@ function describeWorkspaceEvent(event: IntentActivityEvent): TimelineContent | n
 
 // What a native run records beside the events it shares with a platform run.
 // The summaries are the backend's: which methodology was installed, at which
-// version and commit, why the run needs a member, and who resumed it. They are
-// shown as they are, so this names no methodology.
+// version and commit, why the run needs a member, and who resumed it or
+// started it over. They are shown as they are, so this names no methodology.
 function describeNativeEvent(event: IntentActivityEvent): TimelineContent | null {
   const excerpt = boundedExcerpt(event.summary) || null;
   switch (event.type) {
@@ -1045,12 +1054,14 @@ function describeNativeEvent(event: IntentActivityEvent): TimelineContent | null
       return { label: 'Methodology installed', excerpt, category: 'workspace', runLevel: true };
     case 'v2.native.attention':
       return { label: 'The run needs attention', excerpt, category: 'question', runLevel: true };
-    case 'v2.native.resumed': {
-      // The summary is the whole line ("Run resumed by Ada Lovelace"), as it
-      // is for a cancelled run: nothing is left to say below it.
+    case 'v2.native.resumed':
+    case 'v2.native.startedOver': {
+      // The summary is the whole line ("Run resumed by Ada Lovelace", "Run
+      // started over by Ada Lovelace"), as it is for a cancelled run: nothing
+      // is left to say below it.
       const summary = event.summary ?? '';
       return {
-        label: isCleanSummary(summary) ? summary : 'Run resumed',
+        label: isCleanSummary(summary) ? summary : NATIVE_RUN_AGAIN_LABELS[event.type],
         category: 'run',
         runLevel: true,
       };

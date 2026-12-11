@@ -2746,6 +2746,574 @@ describe('Resume of a native intent', () => {
   );
 });
 
+// ---------------------------------------------------------------------------
+// Start over. A native intent that failed or was cancelled is started over by
+// the same route, with one word more: its workspace is emptied and set up
+// again, and the agent starts with the request of the intent. The action is in
+// the menu of the intent, and on the failure line where a resume cannot work.
+// ---------------------------------------------------------------------------
+
+describe('Start over of a native intent', () => {
+  const PAGES = ['Work', 'Overview'] as const;
+  const START_OVER_TITLE = 'Start this intent over?';
+  const START_OVER_DESCRIPTION =
+    'The workspace is emptied and set up again, and the agent starts from the request of this intent. What the agent wrote and was not delivered is lost, the answers given so far are not passed on, and the agent spends again.';
+  const RESUME_DESCRIPTION =
+    'The agent starts again in the same workspace and carries on from what it has recorded. It spends again.';
+  const WHY_IT_FAILED = 'Failed — The agent did not finish its work within the time allowed.';
+  const CHECKOUT_MISSING =
+    'Failed — A repository checkout is missing from the workspace of this intent, so the run cannot be resumed.';
+  const VIEW_ONLY = 'You have view-only access to this space.';
+  const REFUSED = 'Intent is RUNNING, cannot start over';
+  const FALLBACK = 'Failed to start the intent over';
+  // The route gets the intent and the one word that tells a start over from a resume.
+  const STARTS_OVER = ['p1', 'i1', { startOver: true }];
+  // An error of the kind a caller cannot read a message from.
+  const WITHOUT_MESSAGE = { status: 500 };
+
+  // A run of the agent that was priced, so the confirmation can say what was spent.
+  const spent = {
+    metricId: 'm-1',
+    stageInstanceId: null,
+    metrics: { tokensInput: 1000, tokensOutput: 200 },
+    timestamp: ago(2 * MINUTE),
+    cost: {
+      model: null,
+      inputCost: 0.3,
+      outputCost: 0.12,
+      totalCost: 0.42,
+      currency: 'USD',
+      priced: true,
+      estimated: false,
+    },
+  };
+  const checkoutMissing = (detailOver: Record<string, unknown> = {}) =>
+    failedWith(nativeDetail('FAILED', detailOver), 'native_checkout_missing');
+  // What the route leaves behind: the intent starts, and no run has claimed it.
+  const startedOver = () => {
+    const detail = nativeDetail('CREATED', { events: [] });
+    return {
+      ...detail,
+      intent: { ...detail.intent, updatedAt: ago(MINUTE / 6), orchestratorStartedAt: null },
+    };
+  };
+  // A request that stays open until the test lets it answer.
+  const heldStart = () => {
+    let answer!: () => void;
+    start.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          answer = () => {
+            get.mockResolvedValue(startedOver());
+            resolve({});
+          };
+        }),
+    );
+    return () => answer();
+  };
+
+  const openMenu = async () => {
+    await screen.findByRole('heading', { name: 'Health endpoint' });
+    await userEvent.click(screen.getByRole('button', { name: 'Intent actions' }));
+    await screen.findByRole('menuitem', { name: 'Intent configuration' });
+  };
+  const menuItems = () => screen.getAllByRole('menuitem').map((item) => item.textContent?.trim());
+  const startOverItem = () => screen.queryByRole('menuitem', { name: /^Start over/ });
+  // The item of the menu, and the question it asks before anything is sent.
+  const pressItem = async () => {
+    await openMenu();
+    await userEvent.click(screen.getByRole('menuitem', { name: /^Start over/ }));
+    return within(await screen.findByRole('alertdialog', { name: START_OVER_TITLE }));
+  };
+  // The line that says where the run stands, with its one action.
+  const failureLine = () => document.querySelector<HTMLElement>('[data-slot="intent-outcome"]');
+  const lineActions = () => {
+    const line = within(failureLine() as HTMLElement);
+    return [...line.queryAllByRole('button'), ...line.queryAllByRole('link')].map((action) =>
+      action.textContent?.trim(),
+    );
+  };
+  const lineButton = () => within(failureLine() as HTMLElement).getByRole('button');
+  // The button of the failure line, and the same question.
+  const pressLine = async () => {
+    await screen.findByText(CHECKOUT_MISSING);
+    await userEvent.click(lineButton());
+    return within(await screen.findByRole('alertdialog', { name: START_OVER_TITLE }));
+  };
+  const expectNothingSent = () => expect(start).not.toHaveBeenCalled();
+
+  describe('in the menu of the intent', () => {
+    it.each(PAGES)(
+      'stands on %s before the items that close and delete a failed intent',
+      async (section) => {
+        get.mockResolvedValue(nativeDetail('FAILED'));
+        renderSection(section);
+
+        await openMenu();
+        expect(menuItems().slice(-3)).toEqual(['Start over', 'Close failed run', 'Delete intent']);
+        expect(startOverItem()).not.toHaveAttribute('aria-disabled');
+        expectNothingSent();
+      },
+    );
+
+    it.each(PAGES)(
+      'is offered on %s for a cancelled intent, and the page shows what it showed before',
+      async (section) => {
+        get.mockResolvedValue(nativeDetail('CANCELLED'));
+        renderSection(section);
+
+        await openMenu();
+        // Nothing is left to cancel, so the start over stands before Delete alone.
+        expect(menuItems().slice(-2)).toEqual(['Start over', 'Delete intent']);
+        expect(screen.queryByRole('menuitem', { name: /Cancel run|Close failed run/ })).toBeNull();
+        expect(startOverItem()).not.toHaveAttribute('aria-disabled');
+        await userEvent.keyboard('{Escape}');
+
+        // No button beside the menu: a cancelled intent has no line that offers one.
+        expect(screen.queryByRole('button', { name: 'Start over' })).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Resume' })).toBeNull();
+        if (section === 'Overview') {
+          expect(screen.getByText(/^Cancelled .* · nothing was delivered$/)).toBeInTheDocument();
+          expect(lineActions()).toEqual([]);
+        } else {
+          expect(failureLine()).toBeNull();
+        }
+        expectNothingSent();
+      },
+    );
+
+    const NOT_OFFERED = [
+      ['is being prepared', () => nativeDetail('CREATED')],
+      ['was started a moment ago', startedOver],
+      ['was started and never picked up', () => neverPickedUp(nativeDetail('CREATED'))],
+      ['runs', () => nativeDetail('RUNNING')],
+      ['waits for an answer', () => waiting()],
+      ['is completed', () => nativeDetail('SUCCEEDED')],
+    ] as const;
+
+    it.each(
+      NOT_OFFERED.flatMap(([state, detail]) => PAGES.map((page) => [state, page, detail] as const)),
+    )('is not offered for an intent that %s, on %s', async (_state, section, detail) => {
+      get.mockResolvedValue(detail());
+      renderSection(section);
+
+      await openMenu();
+      expect(startOverItem()).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Start over' })).toBeNull();
+      expectNothingSent();
+    });
+
+    it('is not offered for a draft, which has nothing to start over', async () => {
+      get.mockResolvedValue(nativeDetail('DRAFT'));
+      renderSection('Overview');
+      await screen.findByText('Draft — not started yet');
+
+      await openMenu();
+      expect(startOverItem()).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Start over' })).toBeNull();
+    });
+
+    const PLATFORM = ['CREATED', 'RUNNING', 'WAITING', 'SUCCEEDED', 'FAILED', 'CANCELLED'] as const;
+
+    it.each(PLATFORM.flatMap((status) => PAGES.map((page) => [status, page] as const)))(
+      'is not offered for a %s platform intent on %s, whatever reason its row holds',
+      async (status, section) => {
+        // The reason for which a native intent is offered a start over on its line.
+        get.mockResolvedValue(failedWith(platformDetail(status), 'native_checkout_missing'));
+        renderSection(section);
+
+        await openMenu();
+        expect(startOverItem()).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Start over' })).toBeNull();
+        expectNothingSent();
+      },
+    );
+
+    it('is not offered for a platform draft', async () => {
+      get.mockResolvedValue(platformDetail('DRAFT'));
+      renderSection('Overview');
+      await screen.findByText('Draft — not started yet');
+
+      await openMenu();
+      expect(startOverItem()).toBeNull();
+    });
+
+    it.each(PAGES)(
+      'asks on %s before anything is sent, and "Keep workspace" leaves everything as it is',
+      async (section) => {
+        get.mockResolvedValue(nativeDetail('FAILED', { metrics: [spent] }));
+        renderSection(section);
+        await screen.findByText(WHY_IT_FAILED);
+
+        const dialog = await pressItem();
+        // What is lost is said before it is lost, and what was spent closes it.
+        expect(
+          dialog.getByText(`${START_OVER_DESCRIPTION} So far this intent has cost $0.42.`),
+        ).toBeInTheDocument();
+        expect(screen.getByRole('alertdialog')).toHaveTextContent(
+          'What the agent wrote and was not delivered is lost',
+        );
+        // It names nothing a native intent does not have.
+        expect(screen.getByRole('alertdialog')).not.toHaveTextContent(/stage|workflow/i);
+        const keep = dialog.getByRole('button', { name: 'Keep workspace' });
+        await waitFor(() => expect(keep).toHaveFocus());
+        expect(dialog.getByRole('button', { name: 'Start over' })).toHaveClass('bg-destructive');
+        expectNothingSent();
+
+        await userEvent.click(keep);
+
+        await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+        expectNothingSent();
+        expect(screen.getByText(WHY_IT_FAILED)).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Resume' })).toBeEnabled();
+        await openMenu();
+        expect(startOverItem()).not.toHaveAttribute('aria-disabled');
+      },
+    );
+
+    it.each(PAGES)('says on %s nothing of a cost when nothing was priced', async (section) => {
+      get.mockResolvedValue(nativeDetail('FAILED'));
+      renderSection(section);
+
+      const dialog = await pressItem();
+      expect(dialog.getByText(START_OVER_DESCRIPTION)).toBeInTheDocument();
+    });
+
+    it.each(
+      (['FAILED', 'CANCELLED'] as const).flatMap((status) =>
+        PAGES.map((page) => [status, page] as const),
+      ),
+    )(
+      'starts a %s intent over from %s for a member who confirms, and reads it again',
+      async (status, section) => {
+        space.role = 'member';
+        get.mockResolvedValue(nativeDetail(status));
+        const answer = heldStart();
+        renderSection(section);
+        await screen.findByRole('heading', { name: 'Health endpoint' });
+        const reads = get.mock.calls.length;
+
+        const dialog = await pressItem();
+        await userEvent.click(dialog.getByRole('button', { name: 'Start over' }));
+
+        await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+        expect(start.mock.calls[0]).toEqual(STARTS_OVER);
+        // While the request is open the dialog stays, and takes no second press.
+        expect(dialog.getByRole('button', { name: 'Start over' })).toHaveAttribute(
+          'aria-busy',
+          'true',
+        );
+        expect(dialog.getByRole('button', { name: 'Start over' })).toBeDisabled();
+        expect(dialog.getByRole('button', { name: 'Keep workspace' })).toBeDisabled();
+
+        answer();
+
+        await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+        await waitFor(() => expect(get.mock.calls.length).toBeGreaterThan(reads));
+        // The page shows what it read: the intent starts, and nothing is left to start over.
+        await waitFor(() => expect(screen.getAllByText(/^Starting/).length).toBeGreaterThan(0));
+        expect(screen.queryByText(/^Failed — /)).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Resume' })).toBeNull();
+        await openMenu();
+        expect(startOverItem()).toBeNull();
+        expect(start).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it.each(PAGES)(
+      'holds the Resume of the line on %s while the start over runs, and does not show it as running',
+      async (section) => {
+        get.mockResolvedValue(nativeDetail('FAILED'));
+        const answer = heldStart();
+        renderSection(section);
+        await screen.findByText(WHY_IT_FAILED);
+
+        const dialog = await pressItem();
+        await userEvent.click(dialog.getByRole('button', { name: 'Start over' }));
+        await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+
+        // The page is behind the dialog, so it is read with what is hidden.
+        const resume = screen.getByRole('button', { name: 'Resume', hidden: true });
+        expect(resume).toBeDisabled();
+        expect(resume).not.toHaveAttribute('aria-busy', 'true');
+
+        answer();
+        await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+      },
+    );
+
+    it.each(PAGES)(
+      'shows on %s what the server answers to a start over it refuses, and can be pressed again',
+      async (section) => {
+        get.mockResolvedValue(nativeDetail('FAILED'));
+        start.mockRejectedValueOnce(new ApiError(409, REFUSED));
+        renderSection(section);
+
+        await userEvent.click((await pressItem()).getByRole('button', { name: 'Start over' }));
+
+        expect(await screen.findByText(REFUSED)).toBeInTheDocument();
+        expect(screen.queryByText(FALLBACK)).toBeNull();
+        await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+        // The failure stays on the page, and so do both ways out of it.
+        expect(screen.getByText(WHY_IT_FAILED)).toBeInTheDocument();
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Resume' })).toBeEnabled());
+
+        start.mockResolvedValue({});
+        await userEvent.click((await pressItem()).getByRole('button', { name: 'Start over' }));
+        await waitFor(() => expect(start).toHaveBeenCalledTimes(2));
+        expect(start.mock.calls[1]).toEqual(STARTS_OVER);
+        await waitFor(() => expect(screen.queryByText(REFUSED)).toBeNull());
+      },
+    );
+
+    it.each(PAGES)(
+      'says on %s that the start over failed when the refusal carries no message',
+      async (section) => {
+        get.mockResolvedValue(nativeDetail('CANCELLED'));
+        start.mockRejectedValue(WITHOUT_MESSAGE);
+        renderSection(section);
+
+        await userEvent.click((await pressItem()).getByRole('button', { name: 'Start over' }));
+
+        expect(await screen.findByText(FALLBACK)).toBeInTheDocument();
+        await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+        await openMenu();
+        expect(startOverItem()).not.toHaveAttribute('aria-disabled');
+      },
+    );
+
+    it.each(
+      (['FAILED', 'CANCELLED'] as const).flatMap((status) =>
+        PAGES.map((page) => [status, page] as const),
+      ),
+    )(
+      'shows a viewer the item of a %s intent on %s, disabled with the reason, and a press sends nothing',
+      async (status, section) => {
+        space.role = 'viewer';
+        get.mockResolvedValue(nativeDetail(status));
+        renderSection(section);
+
+        await openMenu();
+        const item = screen.getByRole('menuitem', { name: /^Start over/ });
+        expect(item).toHaveAttribute('aria-disabled', 'true');
+        expect(item).toHaveTextContent(VIEW_ONLY);
+        await userEvent.click(item);
+
+        expect(screen.queryByRole('alertdialog')).toBeNull();
+        expectNothingSent();
+      },
+    );
+  });
+
+  describe('on the failure line', () => {
+    it.each(PAGES)(
+      'stands on %s in the place of Resume for a workspace that lost a checkout',
+      async (section) => {
+        get.mockResolvedValue(checkoutMissing());
+        renderSection(section);
+
+        expect(await screen.findByText(CHECKOUT_MISSING)).toBeInTheDocument();
+        // One action, as the line always has.
+        expect(lineActions()).toEqual(['Start over']);
+        expect(lineButton()).toBeEnabled();
+        expect(screen.queryByRole('button', { name: 'Resume' })).toBeNull();
+        expect(screen.queryByRole('button', { name: /Restart workflow/ })).toBeNull();
+        expectNothingSent();
+      },
+    );
+
+    it.each(PAGES)(
+      'asks on %s the question of the menu, and "Keep workspace" leaves everything as it is',
+      async (section) => {
+        get.mockResolvedValue(checkoutMissing({ metrics: [spent] }));
+        renderSection(section);
+
+        const dialog = await pressLine();
+        expect(
+          dialog.getByText(`${START_OVER_DESCRIPTION} So far this intent has cost $0.42.`),
+        ).toBeInTheDocument();
+        expect(screen.getByRole('alertdialog')).not.toHaveTextContent(/stage|workflow/i);
+        const keep = dialog.getByRole('button', { name: 'Keep workspace' });
+        await waitFor(() => expect(keep).toHaveFocus());
+        expect(dialog.getByRole('button', { name: 'Start over' })).toHaveClass('bg-destructive');
+        expectNothingSent();
+
+        await userEvent.click(keep);
+
+        await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+        expectNothingSent();
+        expect(screen.getByText(CHECKOUT_MISSING)).toBeInTheDocument();
+        expect(lineActions()).toEqual(['Start over']);
+        expect(lineButton()).toBeEnabled();
+      },
+    );
+
+    it.each(PAGES)(
+      'starts the intent over from the line on %s for a member who confirms, and reads it again',
+      async (section) => {
+        space.role = 'member';
+        get.mockResolvedValue(checkoutMissing());
+        const answer = heldStart();
+        renderSection(section);
+        await screen.findByText(CHECKOUT_MISSING);
+        const reads = get.mock.calls.length;
+
+        const dialog = await pressLine();
+        await userEvent.click(dialog.getByRole('button', { name: 'Start over' }));
+
+        await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+        expect(start.mock.calls[0]).toEqual(STARTS_OVER);
+        // The button of the line runs, and takes no second press meanwhile.
+        await waitFor(() => expect(lineButton()).toHaveAttribute('aria-busy', 'true'));
+        expect(lineButton()).toBeDisabled();
+
+        answer();
+
+        await waitFor(() => expect(get.mock.calls.length).toBeGreaterThan(reads));
+        await waitFor(() => expect(screen.queryByText(CHECKOUT_MISSING)).toBeNull());
+        expect(screen.getAllByText(/^Starting/).length).toBeGreaterThan(0);
+        expect(screen.queryByRole('button', { name: 'Start over' })).toBeNull();
+        expect(start).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it.each(PAGES)(
+      'shows on %s what the server answers to a start over it refuses, and can be pressed again',
+      async (section) => {
+        get.mockResolvedValue(checkoutMissing());
+        start.mockRejectedValueOnce(new ApiError(409, REFUSED));
+        renderSection(section);
+
+        await userEvent.click((await pressLine()).getByRole('button', { name: 'Start over' }));
+
+        expect(await screen.findByText(REFUSED)).toBeInTheDocument();
+        expect(screen.queryByText(FALLBACK)).toBeNull();
+        expect(screen.getByText(CHECKOUT_MISSING)).toBeInTheDocument();
+        await waitFor(() => expect(lineButton()).toBeEnabled());
+
+        start.mockResolvedValue({});
+        await userEvent.click((await pressLine()).getByRole('button', { name: 'Start over' }));
+        await waitFor(() => expect(start).toHaveBeenCalledTimes(2));
+        expect(start.mock.calls[1]).toEqual(STARTS_OVER);
+        await waitFor(() => expect(screen.queryByText(REFUSED)).toBeNull());
+      },
+    );
+
+    it.each(PAGES)(
+      'says on %s that the start over failed when the refusal carries no message',
+      async (section) => {
+        get.mockResolvedValue(checkoutMissing());
+        start.mockRejectedValue(WITHOUT_MESSAGE);
+        renderSection(section);
+
+        await userEvent.click((await pressLine()).getByRole('button', { name: 'Start over' }));
+
+        expect(await screen.findByText(FALLBACK)).toBeInTheDocument();
+        expect(screen.queryByText('Failed to resume the run')).toBeNull();
+        await waitFor(() => expect(lineButton()).toBeEnabled());
+      },
+    );
+
+    it.each(PAGES)(
+      'shows a viewer the button on %s, and a press sends nothing',
+      async (section) => {
+        space.role = 'viewer';
+        get.mockResolvedValue(checkoutMissing());
+        renderSection(section);
+        await screen.findByText(CHECKOUT_MISSING);
+
+        expect(lineActions()).toEqual(['Start over']);
+        expect(lineButton()).toBeDisabled();
+        await userEvent.click(lineButton());
+
+        expect(screen.queryByRole('alertdialog')).toBeNull();
+        expectNothingSent();
+      },
+    );
+
+    it.each(
+      (['native_turn_timeout', 'checkout_failed', 'native_workspace_not_emptied'] as const).flatMap(
+        (code) => PAGES.map((page) => [code, page] as const),
+      ),
+    )(
+      'leaves Resume as it was for a run that failed with %s, on %s, beside the item of the menu',
+      async (code, section) => {
+        get.mockResolvedValue(failedWith(nativeDetail('FAILED'), code));
+        start.mockResolvedValue({});
+        renderSection(section);
+        await screen.findByText(/^Failed — /);
+
+        // The start over of such a run is in the menu, and not on the line.
+        expect(lineActions()).toEqual(['Resume']);
+        await openMenu();
+        expect(startOverItem()).not.toBeNull();
+        await userEvent.keyboard('{Escape}');
+        expect(screen.queryByRole('button', { name: 'Start over' })).toBeNull();
+
+        await userEvent.click(lineButton());
+        const dialog = within(await screen.findByRole('alertdialog', { name: 'Resume this run?' }));
+        expect(dialog.getByText(RESUME_DESCRIPTION)).toBeInTheDocument();
+        // A resume discards nothing: its cancel and its action are the plain ones.
+        expect(dialog.getByRole('button', { name: 'Keep run' })).toBeInTheDocument();
+        expect(dialog.queryByRole('button', { name: 'Keep workspace' })).toBeNull();
+        const resume = dialog.getByRole('button', { name: 'Resume' });
+        expect(resume).not.toHaveClass('bg-destructive');
+        await userEvent.click(resume);
+
+        await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+        // The route takes the intent and nothing else: no word of a start over.
+        expect(start.mock.calls[0]).toEqual(['p1', 'i1']);
+      },
+    );
+
+    it.each(PAGES)(
+      'keeps Resume on %s for an intent that was started and never picked up',
+      async (section) => {
+        get.mockResolvedValue(neverPickedUp(nativeDetail('CREATED')));
+        renderSection(section);
+        await screen.findByText(/^Stalled before the run started — never picked up/);
+
+        expect(lineActions()).toEqual(['Resume']);
+      },
+    );
+
+    it.each(PAGES)(
+      'leaves a failed platform intent its restart on %s, in its words, for the same reason',
+      async (section) => {
+        get.mockResolvedValue(failedWith(platformDetail('FAILED'), 'native_checkout_missing'));
+        start.mockResolvedValue({});
+        renderSection(section);
+
+        // A platform intent does not read the reasons of a native run.
+        expect(
+          await screen.findByText(
+            'Failed before the first stage — The run stopped because of an internal error.',
+          ),
+        ).toBeInTheDocument();
+        expect(lineActions()).toEqual(['Restart workflow']);
+        await userEvent.click(lineButton());
+        const dialog = within(
+          await screen.findByRole('alertdialog', {
+            name: 'Restart this workflow from the beginning?',
+          }),
+        );
+        expect(
+          dialog.getByText(
+            'A new run starts and agents begin working — and spending — again. The failed run stays in history.',
+          ),
+        ).toBeInTheDocument();
+        expect(dialog.getByRole('button', { name: 'Keep run' })).toBeInTheDocument();
+        const restart = dialog.getByRole('button', { name: 'Restart workflow' });
+        expect(restart).not.toHaveClass('bg-destructive');
+        await userEvent.click(restart);
+
+        await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+        expect(start.mock.calls[0]).toEqual(['p1', 'i1']);
+      },
+    );
+  });
+});
+
 describe('Cancel while a native intent runs', () => {
   const STOPS_THE_AGENT =
     'The running agent will be stopped and "Health endpoint" will end as cancelled. What the agent wrote stays in the workspace and is not delivered.';
@@ -3063,6 +3631,46 @@ describe('the timeline of a native intent', () => {
     expect(panel.queryByText(/^Native: /)).toBeNull();
     // It stands with the run it follows.
     expect(panel.getByText('Run failed')).toBeInTheDocument();
+  });
+
+  it('shows who started a run over as the line of its entry, with the colour of work that goes on', async () => {
+    get.mockResolvedValue(
+      nativeDetail('SUCCEEDED', {
+        events: [
+          runEvent('f1', 'v2.execution.failed', 'native_checkout_missing', 9),
+          runEvent('o1', 'v2.native.startedOver', 'Run started over by Ada Lovelace', 7),
+          runEvent('w1', 'v2.workspace.initializing', PREPARING, 6),
+          runEvent('w2', 'v2.workspace.initialized', 'Workspace prepared', 5),
+          runEvent('w3', 'v2.native.installed', INSTALLED, 4),
+          runEvent(
+            's1',
+            'v2.execution.succeeded',
+            'Completed after 1 run of the agent since it was started over',
+            1,
+          ),
+        ],
+      }),
+    );
+    renderSection('Work');
+    const panel = within(await screen.findByTestId('activity-panel'));
+
+    const startedOver = await panel.findByText('Run started over by Ada Lovelace');
+    expect(dotOf(startedOver)).toHaveClass(RUNNING_DOT);
+    // The summary is the line and is said once: no second line repeats it.
+    expect(panel.getAllByText(/Run started over/)).toHaveLength(1);
+    expect(panel.queryByText(/^Native: /)).toBeNull();
+    // It stands between the failure it follows and the work that came after it.
+    const failed = panel.getByText('Run failed');
+    const installed = panel.getByText('Methodology installed');
+    const completed = panel.getByText('Run completed');
+    expect(isAbove(completed, installed)).toBe(true);
+    expect(isAbove(installed, startedOver)).toBe(true);
+    expect(isAbove(startedOver, failed)).toBe(true);
+    expect(
+      panel.getByText(
+        'A repository checkout is missing from the workspace of this intent, so the run cannot be resumed.',
+      ),
+    ).toBeInTheDocument();
   });
 
   it('reads the failure on the timeline without a stage, and as before for a platform intent', async () => {

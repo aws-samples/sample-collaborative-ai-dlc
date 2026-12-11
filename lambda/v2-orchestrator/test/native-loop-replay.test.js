@@ -306,6 +306,25 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)(
 
     const timesOf = (names, name) => names.filter((entry) => entry === name).length;
 
+    // The operations that only the execution of a start over records, and the
+    // records of a workspace that its launch takes off the row.
+    const START_OVER_OPERATIONS = [
+      'native-started-over-event',
+      'native-start-over-stop',
+      'native-start-over-grants',
+    ];
+    const RESUME_OPERATIONS = [
+      'native-resumed-event',
+      'native-resume-stop',
+      'native-resume-grants',
+    ];
+    const NATIVE_RECORDS = [
+      'nativeWorkspace',
+      'nativeInstall',
+      'nativeConversation',
+      'nativeBegun',
+    ];
+
     it('marks that the work has begun once across the replays of a first start', async () => {
       const world = await nativeWorld(store, {
         jobs: [
@@ -346,6 +365,7 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)(
       for (const resume of ['native-resumed-event', 'native-resume-stop', 'native-resume-grants']) {
         expect(names).not.toContain(resume);
       }
+      for (const name of START_OVER_OPERATIONS) expect(names).not.toContain(name);
       expect(world.turns()).toEqual([
         { kind: 'start' },
         { kind: 'answer', reply: 'approved' },
@@ -633,12 +653,289 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)(
         'native-prepare-dispatch',
       ];
       expect(names.filter((name) => order.includes(name))).toEqual(order);
+      for (const name of START_OVER_OPERATIONS) expect(names).not.toContain(name);
     }, 60_000);
+
+    // A member starts over an intent that failed or was cancelled: a new
+    // durable execution, whose row Start has marked for a start over. The row
+    // of a cancelled intent names no run, so only the mark tells the loop.
+    //
+    // The loop takes the mark off the row with its claim, in its first
+    // invocation. Every later invocation replays from a row that holds no mark
+    // and names the run of this loop, as the row of a resume names a run. What
+    // the launch follows is therefore read once, from the row as the execution
+    // recorded it (`load-meta`): an invocation that read the row again would
+    // run the operations of a resume, under other names than the execution
+    // recorded.
+    it.each([
+      [
+        'a failed intent',
+        async () => {
+          const world = await nativeWorld(store, {
+            jobs: [
+              PREPARED,
+              waiting('Approve the requirements?', { begun: true }),
+              failedTurn('native_turn_timeout'),
+            ],
+            answers: [freeText('approved')],
+          });
+          const first = await startOnRunner(world).execution;
+          expect(first.getResult()).toEqual({
+            ok: false,
+            reason: 'native_turn_timeout',
+            detail: null,
+          });
+          expect(await world.row()).toMatchObject({ status: 'FAILED' });
+          return world;
+        },
+      ],
+      [
+        'a cancelled intent',
+        async () => {
+          const world = await nativeWorld(store, {
+            jobs: [PREPARED, { ...carryOn(), begun: true }, waiting('Approve the plan?')],
+            answers: [async (_gate, w) => w.cancel()],
+          });
+          const first = await startOnRunner(world).execution;
+          expect(first.getResult()).toMatchObject({ ok: false, reason: 'retired' });
+          await eventually(async () => (await world.row()).status === 'CANCELLED');
+          return world;
+        },
+      ],
+    ])(
+      'starts %s over across suspensions, with every side effect of the start over once',
+      async (_name, arrange) => {
+        const world = await arrange();
+        // The attempt before: the work had begun, and the runtime left its
+        // records. Start takes them off the row with the launch, and marks it.
+        const ended = await world.leaveRecords();
+        expect(ended).toMatchObject({ nativeBegun: true });
+        expect(ended).not.toHaveProperty('nativeStartOver');
+        // What the row holds while the execution is suspended: behind the job
+        // of prepare, and behind the gate of its question.
+        const seen = {};
+        const launched = await world.startOver({
+          jobs: [
+            async (payload, w) => {
+              seen.whilePreparing = await w.row();
+              setTimeout(() => w.deliver(payload.callbackId, JSON.stringify(PREPARED)), PAUSE_MS);
+              return accepted(payload);
+            },
+            waiting('Which plan should this run?'),
+            done(),
+          ],
+          answers: [
+            async (gate, w) => {
+              seen.whileWaiting = await w.row();
+              await w.answer(gate.humanTaskId, freeText('the small plan'));
+            },
+          ],
+        });
+        expect(launched).toMatchObject({
+          status: 'CREATED',
+          durableExecutionName: world.launch,
+          nativeStartOver: true,
+        });
+        expect(launched.orchestratorRunId ?? null).toBe(ended.orchestratorRunId ?? null);
+        for (const record of NATIVE_RECORDS) expect(launched).not.toHaveProperty(record);
+        // The event of the execution: handed over as a start over, and
+        // nothing else of it. It is the same for every invocation.
+        expect(world.event()).toEqual({
+          action: 'start-over',
+          intentId: world.executionId,
+          executionId: world.executionId,
+          durableExecutionName: world.launch,
+        });
+        // A deployment that retires grants, so the run waits for their clock.
+        const waited = [];
+        world.deps.issueGatewayGrant = async () => 'grant';
+        world.deps.retireGatewayGrant = async () => {};
+        world.deps.awaitGrantIssuance = async (executionId) => {
+          waited.push(executionId);
+          return { waitedMs: 0 };
+        };
+        const finished = await startOnRunner(world).execution;
+
+        expect(finished.getResult()).toEqual({ ok: true, intentId: world.executionId, turns: 2 });
+        // The handler was invoked again after the claim, more than once: for
+        // the result of prepare, for the first turn, for the answer.
+        expect(finished.getInvocations().length).toBeGreaterThan(3);
+
+        // The launch of the event is claimed once, by one write, which takes
+        // the mark of the start over off the row, and the run is asked for
+        // once before the session is stopped: no replay writes either of them
+        // again.
+        const claims = world.writes.filter((write) => 'orchestratorRunId' in write);
+        expect(claims).toStrictEqual([
+          {
+            executionId: world.executionId,
+            orchestratorRunId: expect.stringMatching(/^run-/),
+            orchestratorStartedAt: expect.any(String),
+            orchestratorExpiresAt: expect.any(String),
+            fromStatus: 'CREATED',
+            ifDurableExecutionName: world.launch,
+            nativeStartOver: null,
+          },
+        ]);
+        expect(world.writes.indexOf(claims[0])).toBe(0);
+        expect(world.writes.filter((write) => 'nativeStartOver' in write)).toEqual(claims);
+        expect(world.writes[1]).toStrictEqual({
+          executionId: world.executionId,
+          ifOrchestratorRunId: claims[0].orchestratorRunId,
+        });
+        expect(world.launch).not.toBe(ended.durableExecutionName);
+        // From its claim on, the row looked to every invocation as the row of
+        // a resume does: no mark, and a run. The execution went on as the
+        // start over it began as.
+        for (const row of [seen.whilePreparing, seen.whileWaiting]) {
+          expect(row).toMatchObject({ orchestratorRunId: claims[0].orchestratorRunId });
+          expect(row).not.toHaveProperty('nativeStartOver');
+        }
+        expect(seen.whilePreparing).toMatchObject({ status: 'CREATED' });
+        expect(seen.whileWaiting).toMatchObject({ status: 'WAITING' });
+
+        // The session is stopped once and the clock is waited for once,
+        // before prepare; each job is dispatched once, under the run that
+        // started over, and prepare under the name of one that empties.
+        expect(world.stops).toEqual([world.sessionId]);
+        expect(waited).toEqual([world.executionId]);
+        expect(world.reached).toEqual([
+          'stop',
+          'native-prepare-anew-start',
+          'native-turn-start',
+          'native-turn-start',
+        ]);
+        const callbackIds = world.invokes.map(({ payload }) => payload.callbackId);
+        expect(new Set(callbackIds).size).toBe(3);
+        const row = await world.row();
+        expect(row).toMatchObject({ status: 'SUCCEEDED', pendingHumanTaskId: null });
+        expect(row.orchestratorRunId).toBe(claims[0].orchestratorRunId);
+        expect(row.orchestratorRunId).not.toBe(ended.orchestratorRunId ?? null);
+        expect(world.invokes.map(({ payload }) => payload.orchestratorRunId)).toEqual(
+          Array.from({ length: 3 }, () => row.orchestratorRunId),
+        );
+        // Its first turn is the start, with the request: the mark of the
+        // attempt before is gone, and no turn of this one reported work.
+        expect(world.turns()).toEqual([
+          { kind: 'start' },
+          { kind: 'answer', reply: 'the small plan' },
+        ]);
+        expect(world.gates).toHaveLength(1);
+        expect(world.writes.filter((write) => 'nativeBegun' in write)).toEqual([]);
+        expect(row).not.toHaveProperty('nativeBegun');
+        expect(row).not.toHaveProperty('nativeStartOver');
+
+        // The event of the start over once, first, and every other event once.
+        expect(await world.newEvents()).toEqual([
+          {
+            type: 'v2.native.startedOver',
+            summary: 'Run started over by Rhea Resumer',
+            actor: 'orchestrator',
+          },
+          expect.objectContaining({ type: 'v2.workspace.initializing' }),
+          expect.objectContaining({
+            type: 'v2.workspace.initialized',
+            summary: 'Workspace prepared',
+          }),
+          expect.objectContaining({ type: 'v2.native.installed' }),
+          expect.objectContaining({ type: 'v2.question.asked' }),
+          {
+            type: 'v2.execution.succeeded',
+            summary: 'Completed after 2 runs of the agent since it was started over',
+            actor: 'orchestrator',
+          },
+        ]);
+        expect(
+          world.broadcasts.filter((payload) => payload.noteType === 'v2.native.startedOver'),
+        ).toHaveLength(1);
+        expect((await world.events()).map((event) => event.type)).not.toContain(
+          'v2.native.resumed',
+        );
+
+        const names = operationNames(finished);
+        for (const once of [
+          'native-claim',
+          'native-started-over-event',
+          'native-start-over-stop',
+          'native-start-over-grants',
+          'native-prepare-dispatch',
+          'native-mark-running',
+          'native-turn-0-dispatch',
+          'gate-open-native-gate-0',
+          'native-turn-1-dispatch',
+          'native-finish',
+        ]) {
+          expect(timesOf(names, once)).toBe(1);
+        }
+        // The operations of the start over come before prepare, in this
+        // order, and none of a resume is among them.
+        const order = [
+          'native-claim',
+          'native-started-over-event',
+          'native-prepare-event',
+          'native-start-over-stop',
+          'native-start-over-grants',
+          'native-prepare-cb',
+          'native-prepare-dispatch',
+        ];
+        expect(names.filter((name) => order.includes(name))).toEqual(order);
+        for (const name of RESUME_OPERATIONS) expect(names).not.toContain(name);
+        // Everything the execution recorded, in order: what it is replayed by.
+        const [gateId] = world.gates;
+        expect(names).toEqual([
+          'load-meta',
+          'native-claim',
+          'native-started-over-event',
+          'native-prepare-event',
+          'native-start-over-stop',
+          'native-start-over-grants',
+          'native-prepare-cb',
+          'native-prepare-grant-id',
+          'native-prepare-dispatch',
+          'native-prepare-timer-0',
+          'native-prepare-wait-0',
+          'retire-grant-native-prepare',
+          'native-mark-running',
+          'native-prepared-event',
+          'native-installed-event',
+          'native-begin-0',
+          'native-turn-0-cb',
+          'native-turn-0-grant-id',
+          'native-turn-0-dispatch',
+          'native-turn-0-timer-0',
+          'native-turn-0-wait-0',
+          'retire-grant-native-turn-0',
+          'gate-pre-native-gate-0',
+          'gate-open-native-gate-0',
+          `await-${gateId}`,
+          `bind-callback-${gateId}`,
+          'gate-after-native-gate-0',
+          'gate-unpark-native-gate-0',
+          'native-begin-1',
+          'native-turn-1-cb',
+          'native-turn-1-grant-id',
+          'native-turn-1-dispatch',
+          'native-turn-1-timer-0',
+          'native-turn-1-wait-0',
+          'retire-grant-native-turn-1',
+          'native-finish',
+          'native-finish-event',
+        ]);
+      },
+      60_000,
+    );
 
     // An intent that no loop claimed is launched again, and the execution of
     // the earlier launch wakes up after all: the row names another launch.
+    // `own` is what the execution of the later launch does: the name it asks
+    // prepare under, what prepare answers, and the operations that are its
+    // own beside those of a first start.
     it.each([
-      ['a first start', async () => nativeWorld(store)],
+      [
+        'a first start',
+        async () => nativeWorld(store),
+        { marked: false, prepare: 'native-prepare-start', prepared: PREPARED, operations: [] },
+      ],
       [
         'a resume',
         async () => {
@@ -650,15 +947,43 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)(
           await world.resume();
           return world;
         },
+        {
+          marked: false,
+          prepare: 'native-prepare-start',
+          prepared: FOUND,
+          operations: ['native-resumed-event', 'native-resume-stop'],
+        },
+      ],
+      [
+        // Its row is marked for a start over, and stays so when it is
+        // launched again: the later launch is the start over.
+        'a start over',
+        async () => {
+          const world = await nativeWorld(store, {
+            jobs: [PREPARED, failedTurn('native_turn_timeout')],
+          });
+          const first = await startOnRunner(world).execution;
+          expect(first.getResult()).toMatchObject({ ok: false, reason: 'native_turn_timeout' });
+          await world.startOver();
+          expect(world.event()).toMatchObject({ action: 'start-over' });
+          return world;
+        },
+        {
+          marked: true,
+          prepare: 'native-prepare-anew-start',
+          prepared: PREPARED,
+          operations: ['native-started-over-event', 'native-start-over-stop'],
+        },
       ],
     ])(
       'ends the execution of an earlier launch of %s as retired, with no operation after the claim',
-      async (_name, arrange) => {
+      async (_name, arrange, launch) => {
         const world = await arrange();
         const stale = world.launch;
-        await world.resume({ jobs: [FOUND, done()] });
+        await world.resume({ jobs: [launch.prepared, done()] });
         expect(world.launch).not.toBe(stale);
         const before = { row: await world.row(), events: await world.events() };
+        expect(before.row.nativeStartOver).toBe(launch.marked ? true : undefined);
 
         const late = await startOnRunner(world, world.event({ launch: stale })).execution;
 
@@ -669,12 +994,18 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)(
         });
         expect(operationNames(late)).toEqual(['load-meta', 'native-claim']);
         // The one write it asked for is the claim of its own launch, which the
-        // store refused.
-        expect(world.writes).toHaveLength(1);
-        expect(world.writes[0]).toMatchObject({
-          fromStatus: 'CREATED',
-          ifDurableExecutionName: stale,
-        });
+        // store refused, with the mark of a start over where the row holds one.
+        expect(world.writes).toStrictEqual([
+          {
+            executionId: world.executionId,
+            orchestratorRunId: expect.stringMatching(/^run-/),
+            orchestratorStartedAt: expect.any(String),
+            orchestratorExpiresAt: expect.any(String),
+            fromStatus: 'CREATED',
+            ifDurableExecutionName: stale,
+            ...(launch.marked ? { nativeStartOver: null } : {}),
+          },
+        ]);
         expect(await world.row()).toEqual(before.row);
         expect(await world.events()).toEqual(before.events);
         expect(world.broadcasts).toEqual([]);
@@ -687,12 +1018,21 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)(
         const claims = world.writes.filter((write) => 'orchestratorRunId' in write);
         expect(claims.map((write) => write.ifDurableExecutionName)).toEqual([stale, world.launch]);
         expect(timesOf(operationNames(own), 'native-claim')).toBe(1);
-        expect(await world.row()).toMatchObject({
+        const row = await world.row();
+        expect(row).toMatchObject({
           status: 'SUCCEEDED',
           orchestratorRunId: claims[1].orchestratorRunId,
           durableExecutionName: world.launch,
         });
-        expect(world.commands()).toEqual(['native-prepare-start', 'native-turn-start']);
+        expect(row).not.toHaveProperty('nativeStartOver');
+        expect(world.commands()).toEqual([launch.prepare, 'native-turn-start']);
+        // It ran as what the row said the launch follows, across its replays.
+        expect(own.getInvocations().length).toBeGreaterThan(1);
+        expect(
+          operationNames(own).filter((name) =>
+            [...RESUME_OPERATIONS, ...START_OVER_OPERATIONS].includes(name),
+          ),
+        ).toEqual(launch.operations);
       },
       60_000,
     );
@@ -808,5 +1148,72 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)(
         failure: { code: 'native_prepare_dispatch_failed', message: detail },
       });
     }, 60_000);
+
+    // The stop before the workspace of a start over is emptied is that step as
+    // well. The rows are seeded as their runs left them: a failed one names
+    // its run, a cancelled one names none.
+    it.each([
+      ['a failed intent', { status: 'FAILED' }, 'run-failed'],
+      ['a cancelled intent', { status: 'CANCELLED' }, null],
+    ])(
+      'tries the stop of a start over of %s again as the same operation, and sends prepare only once it has landed',
+      async (_name, meta, ended) => {
+        const world = await nativeWorld(store, { meta });
+        if (ended) {
+          await store.updateExecution({ executionId: world.executionId, orchestratorRunId: ended });
+        }
+        const launched = await world.startOver({
+          // Prepare is refused at once: this block waits on no timer of the loop.
+          jobs: [() => ({ ok: false, reason: 'native_storage_unavailable' })],
+        });
+        expect(launched).toMatchObject({
+          status: 'CREATED',
+          durableExecutionName: world.launch,
+          nativeStartOver: true,
+        });
+        expect(launched.orchestratorRunId ?? null).toBe(ended);
+        const stops = [];
+        const sentByThen = [];
+        world.deps.stopSession = async (sessionId) => {
+          stops.push(sessionId);
+          sentByThen.push(world.invokes.length);
+          return stops.length < 3
+            ? { stopped: false, notFound: false, error: 'Rate exceeded' }
+            : { stopped: true };
+        };
+        const finished = await startOnRunner(world).execution;
+
+        expect(finished.getResult()).toEqual({
+          ok: false,
+          reason: 'native_storage_unavailable',
+          detail: null,
+        });
+        // Two stops that the service refused and the one that landed, in one
+        // operation, and nothing was sent to the runtime before the last.
+        expect(stops).toEqual([world.sessionId, world.sessionId, world.sessionId]);
+        expect(sentByThen).toEqual([0, 0, 0]);
+        const names = operationNames(finished);
+        expect(names.filter((name) => name === 'native-start-over-stop')).toHaveLength(1);
+        expect(names.indexOf('native-start-over-stop')).toBeLessThan(
+          names.indexOf('native-prepare-dispatch'),
+        );
+        expect(world.commands()).toEqual(['native-prepare-anew-start']);
+        // Said once, however often the step of the stop ran.
+        expect((await world.newEvents()).map((event) => event.type)).toEqual([
+          'v2.native.startedOver',
+          'v2.workspace.initializing',
+          'v2.execution.failed',
+        ]);
+        const row = await world.row();
+        expect(row).toMatchObject({
+          status: 'FAILED',
+          failure: { code: 'native_storage_unavailable' },
+        });
+        // The claim took the mark off once, however often the stop was tried.
+        expect(row).not.toHaveProperty('nativeStartOver');
+        expect(world.writes.filter((write) => 'nativeStartOver' in write)).toHaveLength(1);
+      },
+      60_000,
+    );
   },
 );
