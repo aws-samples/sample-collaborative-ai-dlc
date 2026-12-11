@@ -225,6 +225,7 @@ export default function IntentView() {
   const canRepair = !readOnly;
 
   const [starting, setStarting] = useState(false);
+  const [startingOver, setStartingOver] = useState(false);
   const [confirmRepair, setConfirmRepair] = useState(false);
   const [repairing, setRepairing] = useState(false);
   const [resuming, setResuming] = useState(false);
@@ -274,9 +275,13 @@ export default function IntentView() {
     detail?.intent.status === 'FAILED'
       ? (stageRows.find((stage) => stage.planned && stage.state === 'FAILED') ?? null)
       : null;
-  const recover = async (action: () => Promise<void>, fallback = 'Failed to recover intent') => {
+  const recover = async (
+    action: () => Promise<void>,
+    fallback = 'Failed to recover intent',
+    setBusy = setStarting,
+  ) => {
     if (!projectId || !intentId) return;
-    setStarting(true);
+    setBusy(true);
     setActionError(null);
     try {
       await action();
@@ -284,7 +289,7 @@ export default function IntentView() {
       setDismissedError(null);
       setActionError(err instanceof Error ? err.message : fallback);
     } finally {
-      setStarting(false);
+      setBusy(false);
     }
   };
   const handleRestartFromStage = () =>
@@ -296,6 +301,18 @@ export default function IntentView() {
       await intentsService.start(projectId, intentId);
       await reload();
     }, fallback);
+  // A native intent that failed or was cancelled: its workspace is emptied and
+  // set up again. Confirmed by the dialog of the menu or of the failure line;
+  // a refusal is reported where the refusal of a resume is.
+  const handleStartOver = () =>
+    recover(
+      async () => {
+        await intentsService.start(projectId, intentId, { startOver: true });
+        await reload();
+      },
+      'Failed to start the intent over',
+      setStartingOver,
+    );
 
   // Resume's expired (409) and retryable (503) outcomes: resumeOrExplain.
   const handleResume = async () => {
@@ -433,7 +450,8 @@ export default function IntentView() {
     (activeStages.length
       ? activeStages.every((r) => mayControlStage(r.stageId))
       : mayControlStage(intent.currentStage ?? firstNonAutomaticStageId));
-  const reshapeBlockedReason = readOnly ? VIEW_ONLY_REASON : reshapeDisabledReason(intent);
+  const viewOnlyReason = readOnly ? VIEW_ONLY_REASON : undefined;
+  const reshapeBlockedReason = viewOnlyReason ?? reshapeDisabledReason(intent);
   const canReshape = reshapeBlockedReason === undefined;
   const mayRecover =
     intent.failure?.code !== 'section_aborted' ||
@@ -467,12 +485,14 @@ export default function IntentView() {
         : null
     : null;
   const workPath = `/space/${projectId}/intent/${intentId}`;
+  // One action of the line runs at a time, and a viewer starts none.
+  const recoveryDisabled = readOnly || starting || startingOver || !mayRecover;
   const recoveryActions = {
     restartFromStage: failedStage
       ? {
           stageId: failedStage.stageId,
           pending: starting,
-          disabled: readOnly || starting || !mayRecover,
+          disabled: recoveryDisabled,
           onClick: () => void handleRestartFromStage(),
         }
       : undefined,
@@ -482,10 +502,16 @@ export default function IntentView() {
       !native || nativeResumeAvailable(intent, derived.stalled)
         ? {
             pending: starting,
-            disabled: readOnly || starting || !mayRecover,
+            disabled: recoveryDisabled,
             onClick: () => void handleStartAgain(native ? 'Failed to resume the run' : undefined),
           }
         : undefined,
+    // The line shows it in the place of "Resume" where a resume fails again.
+    startOver: {
+      pending: startingOver,
+      disabled: recoveryDisabled,
+      onClick: () => void handleStartOver(),
+    },
   };
 
   return (
@@ -535,6 +561,9 @@ export default function IntentView() {
               }
               onCancel={canCancel ? handleCancel : undefined}
               onDelete={canDelete ? handleDelete : undefined}
+              onStartOver={handleStartOver}
+              startOverDisabledReason={viewOnlyReason}
+              metrics={detail.metrics}
             />
           </>
         }
@@ -543,8 +572,8 @@ export default function IntentView() {
       {/* No outcome block on this page: the header pill says where the run
           stands, and the questions, the progress card and the work products are
           the page. Only a run that needs restarting gets one line and its
-          Restart, or its Resume on a native intent, as the failure box always
-          did. */}
+          Restart, or its Resume or Start over on a native intent, as the
+          failure box always did. */}
       {!reviewGateId && needsRecovery && (
         <IntentOutcomeCallout
           detail={withStageFailure(detail)}

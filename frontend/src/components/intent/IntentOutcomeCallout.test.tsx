@@ -1158,6 +1158,246 @@ describe('IntentOutcomeCallout — a native intent is resumed', () => {
   });
 });
 
+// A workspace that lost a checkout is not repaired by a resume, which goes on
+// in that workspace. The line then offers a start over in the place of Resume;
+// every other failure keeps Resume there.
+describe('IntentOutcomeCallout — a native intent is started over', () => {
+  const CHECKOUT_MISSING =
+    'Failed — A repository checkout is missing from the workspace of this intent, so the run cannot be resumed.';
+  const START_OVER_DESCRIPTION =
+    'The workspace is emptied and set up again, and the agent starts from the request of this intent. What the agent wrote and was not delivered is lost, the answers given so far are not passed on, and the agent spends again.';
+  const RESUME_DESCRIPTION =
+    'The agent starts again in the same workspace and carries on from what it has recorded. It spends again.';
+  const nativeIntent = (over: Partial<Intent>) =>
+    makeIntent({
+      engine: 'native',
+      workflowId: null,
+      workflowVersion: null,
+      scope: null,
+      currentPhase: null,
+      currentStage: null,
+      ...over,
+    });
+  const failedWith = (code: string, over: Partial<IntentDetail> = {}) =>
+    makeDetail({
+      intent: nativeIntent({
+        status: 'FAILED',
+        failureReason: code,
+        failure: { code, message: code },
+        updatedAt: daysAgo(2),
+      }),
+      ...over,
+    });
+  const spent = {
+    metricId: 'm-1',
+    stageInstanceId: null,
+    metrics: { tokensInput: 1000, tokensOutput: 200 },
+    timestamp: daysAgo(2),
+    cost: {
+      model: null,
+      inputCost: 0.3,
+      outputCost: 0.12,
+      totalCost: 0.42,
+      currency: 'USD',
+      priced: true,
+      estimated: false,
+    },
+  };
+  // What both pages hand to the line: the resume and the start over.
+  const both = () => {
+    const startAgain = vi.fn();
+    const startOver = vi.fn();
+    return {
+      startAgain,
+      startOver,
+      actions: { startAgain: { onClick: startAgain }, startOver: { onClick: startOver } },
+    };
+  };
+
+  it('a workspace that lost a checkout: "Start over" in the place of "Resume", as the one action', async () => {
+    const { actions, startAgain, startOver } = both();
+    renderCallout({ detail: failedWith('native_checkout_missing'), actions });
+
+    expect(status()).toHaveTextContent(CHECKOUT_MISSING);
+    expect(actionCount()).toBe(1);
+    expect(screen.queryByRole('button', { name: 'Resume' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Restart workflow' })).toBeNull();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Start over' }));
+    const dialog = await screen.findByRole('alertdialog', { name: 'Start this intent over?' });
+    // Nothing was spent yet, so the description ends with what a start over does.
+    expect(within(dialog).getByText(START_OVER_DESCRIPTION)).toBeInTheDocument();
+    expect(startOver).not.toHaveBeenCalled();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Start over' }));
+
+    expect(startOver).toHaveBeenCalledTimes(1);
+    expect(startAgain).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+  });
+
+  it('the confirmation is the destructive one: "Keep workspace" has the focus and leaves everything as it is', async () => {
+    const { actions, startAgain, startOver } = both();
+    renderCallout({ detail: failedWith('native_checkout_missing', { metrics: [spent] }), actions });
+    const button = screen.getByRole('button', { name: 'Start over' });
+    await userEvent.click(button);
+
+    const dialog = await screen.findByRole('alertdialog', { name: 'Start this intent over?' });
+    // The cost sentence of the Resume confirmation closes this one as well.
+    expect(
+      within(dialog).getByText(`${START_OVER_DESCRIPTION} So far this intent has cost $0.42.`),
+    ).toBeInTheDocument();
+    expect(dialog).toHaveTextContent('What the agent wrote and was not delivered is lost');
+    const keep = within(dialog).getByRole('button', { name: 'Keep workspace' });
+    await waitFor(() => expect(keep).toHaveFocus());
+    expect(within(dialog).queryByRole('button', { name: 'Keep run' })).toBeNull();
+    expect(within(dialog).getByRole('button', { name: 'Start over' })).toHaveClass(
+      'bg-destructive',
+    );
+
+    await userEvent.click(keep);
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(startOver).not.toHaveBeenCalled();
+    expect(startAgain).not.toHaveBeenCalled();
+    expect(status()).toHaveTextContent(CHECKOUT_MISSING);
+    await waitFor(() => expect(button).toHaveFocus());
+  });
+
+  it('reads the reason from the start of the recorded text as well', () => {
+    const recorded = 'native_checkout_missing: the checkout of the second repository is gone';
+    renderCallout({
+      detail: makeDetail({
+        intent: nativeIntent({ status: 'FAILED', failure: null, failureReason: recorded }),
+      }),
+      actions: both().actions,
+    });
+    expect(status()).toHaveTextContent(CHECKOUT_MISSING);
+    expect(screen.getByRole('button', { name: 'Start over' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Resume' })).toBeNull();
+  });
+
+  it('neither the line nor the confirmation names a stage or a workflow', async () => {
+    renderCallout({
+      detail: failedWith('native_checkout_missing', { metrics: [spent] }),
+      actions: both().actions,
+    });
+    expect(status()).not.toHaveTextContent(/stage|workflow/i);
+    await userEvent.click(screen.getByRole('button', { name: 'Start over' }));
+    expect(await screen.findByRole('alertdialog')).not.toHaveTextContent(/stage|workflow/i);
+  });
+
+  it.each(['native_turn_timeout', 'checkout_failed', 'native_workspace_not_emptied'])(
+    'a run that failed with %s keeps "Resume", with its confirmation as it was',
+    async (code) => {
+      const { actions, startAgain, startOver } = both();
+      renderCallout({ detail: failedWith(code, { metrics: [spent] }), actions });
+
+      expect(actionCount()).toBe(1);
+      expect(screen.queryByRole('button', { name: 'Start over' })).toBeNull();
+      await userEvent.click(screen.getByRole('button', { name: 'Resume' }));
+      const dialog = await screen.findByRole('alertdialog', { name: 'Resume this run?' });
+      expect(
+        within(dialog).getByText(`${RESUME_DESCRIPTION} So far this intent has cost $0.42.`),
+      ).toBeInTheDocument();
+      // A resume discards nothing: its cancel and its action are the plain ones.
+      expect(within(dialog).getByRole('button', { name: 'Keep run' })).toBeInTheDocument();
+      expect(within(dialog).queryByRole('button', { name: 'Keep workspace' })).toBeNull();
+      const resume = within(dialog).getByRole('button', { name: 'Resume' });
+      expect(resume).not.toHaveClass('bg-destructive');
+      await userEvent.click(resume);
+
+      expect(startAgain).toHaveBeenCalledTimes(1);
+      expect(startOver).not.toHaveBeenCalled();
+    },
+  );
+
+  it('an intent that was never picked up keeps "Resume"', () => {
+    renderCallout({
+      detail: makeDetail({
+        intent: nativeIntent({
+          status: 'CREATED',
+          createdAt: minutesAgo(4),
+          updatedAt: minutesAgo(3),
+          // A row that still names the failure of the run before.
+          failureReason: 'native_checkout_missing',
+        }),
+      }),
+      actions: both().actions,
+    });
+    expect(status()).toHaveTextContent('Stalled before the run started — never picked up');
+    expect(screen.getByRole('button', { name: 'Resume' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Start over' })).toBeNull();
+    expect(actionCount()).toBe(1);
+  });
+
+  it('shows the busy and the disabled state of the action it is given', () => {
+    const detail = failedWith('native_checkout_missing');
+    const { rerender } = renderCallout({
+      detail,
+      actions: { startAgain: { onClick: vi.fn() }, startOver: { onClick: vi.fn(), pending: true } },
+    });
+    expect(screen.getByRole('button', { name: 'Start over' })).toHaveAttribute('aria-busy', 'true');
+    rerender(
+      <MemoryRouter>
+        <IntentOutcomeCallout
+          now={NOW}
+          detail={detail}
+          actions={{
+            startAgain: { onClick: vi.fn() },
+            startOver: { onClick: vi.fn(), disabled: true },
+          }}
+        />
+      </MemoryRouter>,
+    );
+    expect(screen.getByRole('button', { name: 'Start over' })).toBeDisabled();
+  });
+
+  it('a cancelled intent keeps its line without an action: its start over is in the menu', () => {
+    renderCallout({
+      detail: makeDetail({
+        intent: nativeIntent({
+          status: 'CANCELLED',
+          completedAt: daysAgo(2),
+          failureReason: 'native_checkout_missing',
+        }),
+      }),
+      actions: both().actions,
+    });
+    expect(status()).toHaveTextContent(/^Cancelled .* · nothing was delivered$/);
+    expect(actionCount()).toBe(0);
+  });
+
+  it('a platform intent keeps "Restart workflow" for the same reason, and is offered no start over', async () => {
+    const { actions, startAgain, startOver } = both();
+    renderCallout({
+      detail: makeDetail({
+        intent: makeIntent({
+          status: 'FAILED',
+          currentStage: null,
+          failureReason: 'native_checkout_missing',
+          failure: { code: 'native_checkout_missing', message: 'native_checkout_missing' },
+          updatedAt: daysAgo(2),
+        }),
+      }),
+      actions,
+    });
+    expect(status()).toHaveTextContent(
+      'Failed before the first stage — The run stopped because of an internal error.',
+    );
+    expect(screen.queryByRole('button', { name: 'Start over' })).toBeNull();
+    expect(actionCount()).toBe(1);
+    await userEvent.click(screen.getByRole('button', { name: 'Restart workflow' }));
+    const dialog = await screen.findByRole('alertdialog', {
+      name: 'Restart this workflow from the beginning?',
+    });
+    expect(within(dialog).getByRole('button', { name: 'Keep run' })).toBeInTheDocument();
+    const restart = within(dialog).getByRole('button', { name: 'Restart workflow' });
+    expect(restart).not.toHaveClass('bg-destructive');
+    await userEvent.click(restart);
+    expect(startAgain).toHaveBeenCalledTimes(1);
+    expect(startOver).not.toHaveBeenCalled();
+  });
+});
+
 describe('IntentOutcomeCallout — a reader who cannot answer', () => {
   it('says what is open and offers View instead of Answer', () => {
     renderCallout({

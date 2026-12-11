@@ -175,3 +175,22 @@ describe('Cancel in the list of a space while a native intent runs', () => {
     expect(dialog).not.toHaveTextContent('The running agent will be stopped');
   });
 });
+
+// A start over is an action of the page of an intent, where its confirmation
+// and the reason of the failure are. The list of a space does not offer it.
+describe('Start over in the list of a space', () => {
+  it.each(['FAILED', 'CANCELLED'])(
+    'is not in the row menu of a %s native intent',
+    async (status) => {
+      useProjectCache.mockReturnValue({ project: { ...SPACE, userRole: 'owner' }, loading: false });
+      spaceIntents.intents = [
+        running('n1', 'Health endpoint', { ...NATIVE, status, completedAt: minutesAgo(1) }),
+      ];
+      renderSpace();
+
+      await openRowMenu('Health endpoint');
+      expect(screen.getByRole('menuitem', { name: /Delete intent/ })).toBeInTheDocument();
+      expect(screen.queryByRole('menuitem', { name: /Start over/ })).toBeNull();
+    },
+  );
+});
