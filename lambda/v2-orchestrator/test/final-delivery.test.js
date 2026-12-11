@@ -1111,6 +1111,41 @@ describe('integrated unit branch cleanup lease (real DynamoDB)', () => {
     expect(await takeOver('run2')).toBe('claimed');
   });
 
+  it("keeps a held run refused when a later unit's cleanup settles", async () => {
+    // Unit A's call was lost: its lease is held until A's deletion must have ended.
+    const leaseA = await claim();
+    expect(
+      await store.holdUnitBranchCleanup({
+        executionId: meta.executionId,
+        runId: 'run1',
+        leaseUntil: leaseA,
+      }),
+    ).toBe(true);
+    // Unit B claims a later lease and settles, but can't release the run.
+    timestamp += 60_000;
+    const leaseB = await claim();
+    expect(Date.parse(leaseB)).toBeGreaterThan(Date.parse(leaseA));
+    expect(
+      await store.releaseUnitBranchCleanup({
+        executionId: meta.executionId,
+        runId: 'run1',
+        leaseUntil: leaseB,
+      }),
+    ).toBe(false);
+    expect(await takeOver('run2')).toBe('ConditionalCheckFailedException');
+    // Past A's hold a release works again.
+    timestamp += 241_000;
+    const leaseC = await claim();
+    expect(
+      await store.releaseUnitBranchCleanup({
+        executionId: meta.executionId,
+        runId: 'run1',
+        leaseUntil: leaseC,
+      }),
+    ).toBe(true);
+    expect(await takeOver('run2')).toBe('claimed');
+  });
+
   it('frees the run once the lease expires, even if it was never released', async () => {
     await claim();
     timestamp += 300_001;

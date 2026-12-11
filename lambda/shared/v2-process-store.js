@@ -1114,16 +1114,38 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
       throw error;
     }
   };
+  // A cleanup that couldn't confirm its deletion ended records how long it
+  // could still run. Until then no release frees the run; a later claim by the
+  // run starts a lease that ends later still, so the lease outlasts the hold.
+  const holdUnitBranchCleanup = async ({ executionId, runId, leaseUntil }) => {
+    try {
+      await ddb.send(
+        new UpdateCommand({
+          TableName: table(),
+          Key: executionMetaKey(executionId),
+          UpdateExpression: 'SET unitBranchCleanupHeldUntil = :until',
+          ConditionExpression:
+            'unitBranchCleanupRunId = :run AND (attribute_not_exists(unitBranchCleanupHeldUntil) OR unitBranchCleanupHeldUntil < :until)',
+          ExpressionAttributeValues: { ':run': runId, ':until': leaseUntil },
+        }),
+      );
+      return true;
+    } catch (error) {
+      if (error?.name === 'ConditionalCheckFailedException') return false;
+      throw error;
+    }
+  };
   const releaseUnitBranchCleanup = async ({ executionId, runId, leaseUntil }) => {
     try {
       await ddb.send(
         new UpdateCommand({
           TableName: table(),
           Key: executionMetaKey(executionId),
-          UpdateExpression: 'REMOVE unitBranchCleanupLeaseUntil, unitBranchCleanupRunId',
+          UpdateExpression:
+            'REMOVE unitBranchCleanupLeaseUntil, unitBranchCleanupRunId, unitBranchCleanupHeldUntil',
           ConditionExpression:
-            'unitBranchCleanupRunId = :run AND unitBranchCleanupLeaseUntil = :until',
-          ExpressionAttributeValues: { ':run': runId, ':until': leaseUntil },
+            'unitBranchCleanupRunId = :run AND unitBranchCleanupLeaseUntil = :until AND (attribute_not_exists(unitBranchCleanupHeldUntil) OR unitBranchCleanupHeldUntil <= :now)',
+          ExpressionAttributeValues: { ':run': runId, ':until': leaseUntil, ':now': now() },
         }),
       );
       return true;
@@ -4897,6 +4919,7 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     claimBranchCleanup,
     releaseBranchCleanup,
     claimUnitBranchCleanup,
+    holdUnitBranchCleanup,
     releaseUnitBranchCleanup,
     saveDelivery,
     putWorkflowCheckpoint,

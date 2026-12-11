@@ -291,8 +291,10 @@ const defaultSourceControlOperation = async ({
   if (response.FunctionError) throw new Error('Source-control service invocation failed');
   const body = parseLambdaPayload(response.Payload);
   if (!body?.ok) {
+    // The service answered: whatever it did has ended (unlike a lost call).
     throw Object.assign(new Error('Source-control operation failed'), {
       code: body?.code || 'SOURCE_CONTROL_OPERATION_FAILED',
+      answered: true,
     });
   }
   return body.result;
@@ -1695,10 +1697,16 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
                   await store
                     .releaseUnitBranchCleanup({ executionId, runId, leaseUntil })
                     .catch((error) => logger.error('unit branch cleanup release failed', error));
-                else
+                else {
+                  // Recorded, so no later cleanup of this run releases the
+                  // lease before this deletion's deadline has passed.
                   logger.warn('unit branch cleanup unconfirmed; lease left to expire', {
                     leaseUntil,
                   });
+                  await store
+                    .holdUnitBranchCleanup({ executionId, runId, leaseUntil })
+                    .catch((error) => logger.error('unit branch cleanup hold failed', error));
+                }
               }
             }
           : null,

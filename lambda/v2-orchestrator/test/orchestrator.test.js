@@ -195,6 +195,7 @@ beforeEach(() => {
       updateUnitPlanDecisions: vi.fn(async () => ({})),
       getUnit: vi.fn(async () => null),
       claimUnitBranchCleanup: vi.fn(async () => '2026-01-01T00:05:00.000Z'),
+      holdUnitBranchCleanup: vi.fn(async () => true),
       releaseUnitBranchCleanup: vi.fn(async () => true),
     },
     loadPlan: vi.fn(async () => ({
@@ -2460,6 +2461,11 @@ describe('WP5 — parallel sections: lanes, skeleton, ladder, halt-and-ask', () 
     expect((await start()).ok).toBe(true);
     expect(deps.store.claimUnitBranchCleanup).toHaveBeenCalledTimes(2);
     expect(deps.store.releaseUnitBranchCleanup).not.toHaveBeenCalled();
+    // Recorded, so a later unit's settled cleanup can't release the run.
+    expect(deps.store.holdUnitBranchCleanup).toHaveBeenCalledTimes(2);
+    expect(deps.store.holdUnitBranchCleanup.mock.calls[0][0]).toMatchObject({
+      leaseUntil: '2026-01-01T00:05:00.000Z',
+    });
     expect(unitStates.map((row) => row.state)).not.toContain('FAILED');
   });
 
