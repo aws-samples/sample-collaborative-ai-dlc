@@ -7628,6 +7628,40 @@ describe('POST /gates/{humanTaskId}/answer', () => {
     expect(JSON.parse(tooLarge.body)).toMatchObject({ code: 'gate_answer_too_large' });
   });
 
+  it('only lets an owner accept no changes at a unit retry gate', async () => {
+    const owner = `u-${randomUUID()}`;
+    const member = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(owner);
+    await g.addV('User').property('id', member).property('email', `${member}@x`).next();
+    await seedMembership(projectId, member, 'member');
+    const intent = JSON.parse((await createIntent(owner, projectId)).body);
+    const humanTaskId = 'eg-lane-retry-s1-billing-cg-a0-run1';
+    seedGate(intent.id, humanTaskId, { stageInstanceId: null });
+    const gate = procStore.get(keyOf(`EXEC#${intent.id}`, `HUMAN#${humanTaskId}`));
+    Object.assign(gate, {
+      kind: 'approval',
+      unitSlug: 'billing',
+      sectionIndex: 1,
+      laneGate: true,
+      options: ['retry', 'request-changes', 'leave-failed', 'override-and-approve'],
+    });
+    const answer = { decision: 'override-and-approve', reason: 'Implementation already exists' };
+    const denied = await answerGate(member, projectId, intent.id, humanTaskId, {
+      answer,
+      status: 'approved',
+    });
+    expect(denied.statusCode).toBe(403);
+    expect(gate.status).toBe('pending');
+    const accepted = await answerGate(owner, projectId, intent.id, humanTaskId, {
+      answer,
+      status: 'approved',
+    });
+    expect(accepted.statusCode).toBe(200);
+    const saved = procStore.get(keyOf(`EXEC#${intent.id}`, `HUMAN#${humanTaskId}`));
+    expect(saved.answer).toEqual(answer);
+    expect(saved.answeredBy).toBe(owner);
+  });
+
   it('requires a bounded non-blank reason before recording override-and-approve', async () => {
     const sub = `u-${randomUUID()}`;
     const projectId = await seedV2Project(sub);

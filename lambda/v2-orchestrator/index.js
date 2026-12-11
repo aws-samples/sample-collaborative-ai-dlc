@@ -79,6 +79,10 @@ import {
   mergeFindings,
   overridableFindings,
 } from '../shared/gate-preconditions.js';
+import {
+  knownChangedFileProvenance,
+  mergeChangedFileProvenance,
+} from '../shared/changed-file-provenance.js';
 import { resolveSkipTo, skipTargetsFrom, resolveRecomposeSkips } from '../shared/stage-skip.js';
 import {
   LOOP_BACK_LIMIT,
@@ -1362,6 +1366,11 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
         // question, so the container never has to infer the feedback from the gate
         // it happens to be resuming.
         validationGateId,
+        // Unlike retry cleanup, the owner's decision lasts through every
+        // question/checkpoint resume of this same attempt.
+        ...(retry?.reason === 'code_generation_no_changes' && retry.noChangesApproval
+          ? { noChangesApproval: retry.noChangesApproval }
+          : {}),
       };
       let result = await runStage(ctxArg, invokeIntentRuntime, {
         ...stageOpts,
@@ -1711,6 +1720,11 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
         const producesUnitDag = outputArtifactTypes.includes('unit-of-work-dependency');
         const fanoutSection = producesUnitDag ? nextSection : null;
         let validationRound = 0;
+        // "Request changes" revises the same attempt. Keep its earlier Git
+        // observations even after the runtime clears successful commit refs.
+        // Rebuilt from durable stage results on replay; a loop-back or rewind
+        // starts a new attempt and therefore starts with no earlier observations.
+        let validationProvenance = knownChangedFileProvenance();
         let resumeFromValidation = loopBackResumeFrom;
         // Set only by a "Request changes", so a loop-back's re-entry (round 0)
         // never hands its own gate to the personas as revision feedback.
@@ -1744,6 +1758,10 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
             });
             return { ...out, stageId: stage.stageId };
           }
+          validationProvenance = mergeChangedFileProvenance([
+            { provenance: validationProvenance },
+            { provenance: outcome.result?.changedFileProvenance },
+          ]);
 
           if (outputArtifactTypes.length > 0) {
             const derived = await runtimeStep(
@@ -1968,8 +1986,12 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
                     reviewVerdict: outcome.result?.reviewAdvisory ?? null,
                     ensembleEvidence: outcome.result?.ensembleEvidence ?? null,
                     changedInputs: outcome.result?.changedInputs ?? [],
-                    // `required_artifact_missing` is the one check the orchestrator
-                    // cannot derive from receipts: it needs what the stage actually
+                    // Include every validation round of this attempt. Code from
+                    // before a loop-back or guided rewind still requires an
+                    // override if the new attempt itself remains empty.
+                    changedFileProvenance:
+                      (meta.repos ?? []).length > 0 ? validationProvenance : null,
+                    // The required-output check also needs what the stage actually
                     // LEFT BEHIND. `producedHeads` is that observation (the container's
                     // graph read of the artifact heads), and its artifact types are the
                     // produced set. An EMPTY array is a successful observation of
@@ -3429,6 +3451,7 @@ const runStage = async (
     cloneInputs,
     resumeFrom,
     retry = null,
+    noChangesApproval = null,
     reviewFeedback = null,
     validationRound = 0,
     validationGateId = null,
@@ -3564,6 +3587,10 @@ const runStage = async (
       return invokeRuntime(
         {
           command: 'run-stage-start',
+          // Explicitly authorize delegation to THIS orchestrator's gate evaluator.
+          // An older dispatch (including a replayed one) has no capability, so a
+          // newer runtime must fail closed instead of trusting deployment order.
+          orchestratorCapabilities: { codeGenerationNoChangesGate: true },
           // Launch-latency anchor (cold start metric): stamped at dispatch,
           // INSIDE the step so a memoized replay never re-stamps it. The
           // container computes agentLaunchMs = accept − dispatchedAt, covering
@@ -3609,6 +3636,7 @@ const runStage = async (
           // real feedback.
           ...(stage.policy && validationRound && validationGateId ? { validationGateId } : {}),
           ...(retry ? { retry } : {}),
+          ...(noChangesApproval ? { noChangesApproval } : {}),
           reviewFeedback: reviewFeedback
             ? {
                 batchId: reviewFeedback.batchId ?? null,

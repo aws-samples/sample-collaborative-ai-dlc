@@ -4,7 +4,7 @@ import { useCollaborativeReviewFeedback } from '@/hooks/useCollaborativeReviewFe
 import { CollaborativeTextarea } from '@/components/CollaborativeTextarea';
 import { StagePermissionNotice } from './StagePermissionNotice';
 import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { intentsService, type GateAnswer, type IntentGate } from '@/services/intents';
 import { useIntent } from '@/contexts/IntentContext';
@@ -17,6 +17,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Disclosure } from '@/components/ui/disclosure';
 import { Label } from '@/components/ui/label';
+import { Textarea } from '@/components/ui/textarea';
 import { ClipboardCheck, FilePenLine } from 'lucide-react';
 import { buildUnitBranchItems, type UnitBranchItem } from '@/components/intent/CodeSection';
 import { UnitBranchEntry } from '@/components/intent/UnitBranchEntry';
@@ -116,6 +117,8 @@ export function GateCard({
   // Shared graph cache: lets references such as FR2.4 or dec-session-tokens in a question
   // link to the matching artifact or derived-item preview.
   const { derivedItems } = useIntentGraph(projectId, intentId);
+  const [overrideDraft, setOverrideDraft] = useState({ humanTaskId: gate.humanTaskId, reason: '' });
+  const overrideReason = overrideDraft.humanTaskId === gate.humanTaskId ? overrideDraft.reason : '';
   // Free-text feedback for engine gates offering 'request-changes' (skeleton /
   // batch revision loops): sent as { decision, feedback } so the engine
   // re-runs the increment with it and re-asks.
@@ -292,6 +295,7 @@ export function GateCard({
       ? gate.options.filter((o): o is string => typeof o === 'string')
       : [];
     const offersRevision = options.some((o) => /^request-changes/i.test(o));
+    const offersOverride = options.includes('override-and-approve');
     const prompt =
       walkingSkeletonBranch?.branch && gate.prompt
         ? gate.prompt.replace(` (branch ${walkingSkeletonBranch.branch})`, '')
@@ -338,12 +342,34 @@ export function GateCard({
                 />
               </div>
             )}
+            {offersOverride && (
+              <div className="space-y-1">
+                <Label htmlFor={`gate-override-${gate.humanTaskId}`}>
+                  Override reason (required)
+                </Label>
+                <Textarea
+                  id={`gate-override-${gate.humanTaskId}`}
+                  value={overrideReason}
+                  onChange={(event) =>
+                    setOverrideDraft({ humanTaskId: gate.humanTaskId, reason: event.target.value })
+                  }
+                  disabled={spaceReadOnly || role !== 'owner'}
+                  maxLength={300}
+                  placeholder="Why is it appropriate to accept this finding?"
+                  rows={2}
+                />
+              </div>
+            )}
             {supportsAttachments && <GateAttachments upload={upload} disabled={readOnly} />}
             <div className="flex flex-wrap gap-2">
               {options.length > 0 ? (
                 options.map((opt) => (
                   <Button
-                    disabled={optionDisabled(opt) || (supportsAttachments && upload.busy)}
+                    disabled={
+                      optionDisabled(opt) ||
+                      (supportsAttachments && upload.busy) ||
+                      (opt === 'override-and-approve' && !overrideReason.trim())
+                    }
                     key={opt}
                     size="sm"
                     variant={engineGateStatusFor(opt) === 'rejected' ? 'outline' : 'default'}
@@ -351,6 +377,9 @@ export function GateCard({
                       onAnswer(gate, {
                         answer: {
                           decision: opt,
+                          ...(opt === 'override-and-approve'
+                            ? { reason: overrideReason.trim() }
+                            : {}),
                           ...(/^request-changes/i.test(opt) && getFeedback().trim()
                             ? { feedback: getFeedback().trim() }
                             : {}),
