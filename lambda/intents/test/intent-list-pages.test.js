@@ -59,6 +59,43 @@ const readAll = async (query) => {
 
 describe('listProjectExecutionsPage', () => {
   it(
+    'reads recent summaries across statuses and DynamoDB byte boundaries without prompt bodies',
+    async () => {
+      const projectId = randomUUID();
+      const source = { bindingId: 'b1', resourceType: 'issue', resourceId: '42' };
+      for (const [id, status, startedAt] of [
+        ['old-success', 'SUCCEEDED', '2025-01-01T00:00:00.000Z'],
+        ['new-draft', 'DRAFT', '2026-12-10T00:00:00.000Z'],
+        ['second-draft', 'DRAFT', '2026-12-09T00:00:00.000Z'],
+        ['third-draft', 'DRAFT', '2026-12-08T00:00:00.000Z'],
+      ]) {
+        const executionId = `${projectId}-${id}`;
+        await store.createExecution({
+          executionId,
+          intentId: executionId,
+          projectId,
+          startedAt,
+          status,
+          source,
+          prompt: 'x'.repeat(360_000),
+        });
+      }
+      await seed(randomUUID(), 1, 'RUNNING');
+      const result = await store.listRecentProjectExecutionSummaries({ projectId, limit: 3 });
+      expect(result.complete).toBe(true);
+      expect(result.items.map((item) => item.intentId)).toEqual(
+        ['new-draft', 'second-draft', 'third-draft'].map((id) => `${projectId}-${id}`),
+      );
+      for (const item of result.items) {
+        expect(item.source).toEqual(source);
+        expect(item).not.toHaveProperty('prompt');
+        expect(item).not.toHaveProperty('attachments');
+      }
+    },
+    SEED_TIMEOUT_MS,
+  );
+
+  it(
     'reads every execution of a project once, without rows of another project',
     async () => {
       const projectId = randomUUID();

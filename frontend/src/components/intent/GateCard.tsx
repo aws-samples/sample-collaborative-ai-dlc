@@ -412,6 +412,10 @@ export function GateCard({
         canEdit={!cannotEdit}
         canSubmit={!readOnly}
         question={question}
+        message={gate.message}
+        // The choices of a native intent are those a run of its methodology
+        // reported, described in its own words.
+        ownWordsByLabel={isNativeIntent(detail?.intent)}
         references={references}
         scope={{ kind: 'intent', id: intentId, projectId }}
         userName={userName}

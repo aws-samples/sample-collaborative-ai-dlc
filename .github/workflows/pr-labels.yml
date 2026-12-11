@@ -31,7 +31,7 @@ jobs:
     runs-on: ${{ github.repository == 'aws-samples/sample-collaborative-ai-dlc' && !endsWith(github.actor, '[bot]') && (!github.event.pull_request || (github.event.pull_request.head.repo.id == github.event.repository.id && github.event.pull_request.user.type != 'Bot')) && format('codebuild-collaborative-github-{0}-{1}', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
-      - uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             // Conventional Commits title: "fix: ..." or "fix(scope): ...".
@@ -50,7 +50,7 @@ jobs:
     runs-on: ${{ github.repository == 'aws-samples/sample-collaborative-ai-dlc' && !endsWith(github.actor, '[bot]') && (!github.event.pull_request || (github.event.pull_request.head.repo.id == github.event.repository.id && github.event.pull_request.user.type != 'Bot')) && format('codebuild-collaborative-github-{0}-{1}', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
-      - uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             // Lockfiles and generated files would make every dependency PR XL.

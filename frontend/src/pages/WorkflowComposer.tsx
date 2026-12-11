@@ -942,7 +942,7 @@ export default function WorkflowComposer() {
   }));
 
   return (
-    <div className="h-full overflow-y-auto">
+    <div className="relative h-full overflow-y-auto">
       <div className="flex flex-col gap-4">
         <div className="flex items-center gap-3">
           <Button

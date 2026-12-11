@@ -458,6 +458,13 @@ const mapIssueToTrackerIssue = (i, siteHost, mediaFilenames) => {
     resourceType: 'issue',
     entityType: issueType.name || null,
     entityIconUrl: issueType.iconUrl || null,
+    // Subtasks describe children of base-level issues, not Epic/Initiative
+    // children. Leave those higher levels unknown instead of marking them leaves.
+    ...(issueType.subtask === true
+      ? { hasChildren: false }
+      : issueType.hierarchyLevel === 0 && Array.isArray(fields.subtasks)
+        ? { hasChildren: fields.subtasks.length > 0 }
+        : {}),
     title: fields.summary || '',
     body: fields.description ? adfToMarkdown(fields.description, mediaFilenames) : null,
     state: stateFromStatus(fields),
@@ -612,10 +619,12 @@ const scopeClauses = (projectKey, parentKey, projectTypeKey) => {
   return [project, `parent = "${escapeJqlString(parentKey)}"`];
 };
 
+const stateClause = (state) =>
+  state === 'closed' ? 'statusCategory = Done' : state !== 'all' ? 'statusCategory != Done' : null;
+
 const buildJql = (projectKey, { state, q, types, parentKey, projectTypeKey }) => {
   const parts = scopeClauses(projectKey, parentKey, projectTypeKey);
-  if (state === 'closed') parts.push('statusCategory = Done');
-  else if (state !== 'all') parts.push('statusCategory != Done');
+  if (stateClause(state)) parts.push(stateClause(state));
   if (types && types.length > 0) {
     parts.push(`issuetype in (${types.map((t) => `"${escapeJqlString(t)}"`).join(', ')})`);
   }
@@ -669,7 +678,7 @@ const parseTypes = (raw) =>
 
 // Issue fields every list call asks for.
 const ISSUE_LIST_FIELDS =
-  'summary,status,labels,reporter,created,updated,description,issuetype,parent,project';
+  'summary,status,labels,reporter,created,updated,description,issuetype,parent,project,subtasks';
 
 const DEFAULT_PER_PAGE = 30;
 const MAX_PER_PAGE = 100;
@@ -775,6 +784,76 @@ const findIssueByKey = async (ctx, projectKey, key, { state, types }) => {
   return issue;
 };
 
+// Check a page together, without downloading child cards. Exclude parents as
+// soon as a match proves they have children: one large Epic must not force us
+// to page through all its children to discover the other parents.
+const checkChildAvailability = async (ctx, projectKey, items, state, linkedItems) => {
+  const pending = new Set(
+    items
+      .filter((issue) =>
+        linkedItems
+          ? matchesProject(ctx, projectKey, {
+              id: issue.externalProjectId,
+              key: issue.resourceId.replace(/-\d+$/, ''),
+            })
+          : issue.hasChildren !== false,
+      )
+      .map((issue) => issue.resourceId),
+  );
+  const found = new Set();
+  let pageToken = null;
+  const seenTokens = new Set();
+  while (pending.size) {
+    const queried = new Set(pending);
+    const keys = [...pending].map((key) => `"${escapeJqlString(key)}"`);
+    const scope = linkedItems
+      ? `(${keys.map((key) => `issue in linkedIssues(${key})`).join(' OR ')})`
+      : `project = "${escapeJqlString(projectKey)}" AND parent in (${keys.join(', ')})`;
+    const params = new URLSearchParams({
+      jql: [scope, stateClause(state)].filter(Boolean).join(' AND '),
+      maxResults: '100',
+      fields: linkedItems ? 'issuelinks' : 'parent',
+    });
+    if (pageToken) params.set('nextPageToken', pageToken);
+    const r = await jiraFetch(ctx, `/rest/api/3/search/jql?${params}`);
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      throw new ProviderError(r.status, data.errorMessages?.[0] || 'Failed to check Jira children');
+    }
+    if (!Array.isArray(data.issues)) {
+      throw new ProviderError(502, 'Invalid Jira child availability response');
+    }
+    const before = pending.size;
+    for (const issue of data.issues) {
+      const parents = linkedItems
+        ? (issue.fields?.issuelinks ?? []).flatMap((link) => [
+            link.inwardIssue?.key,
+            link.outwardIssue?.key,
+          ])
+        : [issue.fields?.parent?.key];
+      if (!parents.some((key) => queried.has(key))) {
+        throw new ProviderError(502, 'Jira omitted matching child relationships');
+      }
+      for (const key of parents) {
+        if (pending.delete(key)) found.add(key);
+      }
+    }
+    if (data.isLast === true || !data.nextPageToken || !pending.size) break;
+    if (pending.size < before) {
+      pageToken = null;
+      seenTokens.clear();
+    } else {
+      if (seenTokens.has(data.nextPageToken)) {
+        throw new ProviderError(502, 'Repeated Jira child availability page');
+      }
+      pageToken = data.nextPageToken;
+      seenTokens.add(pageToken);
+    }
+  }
+  const field = linkedItems ? 'hasLinkedItems' : 'hasChildren';
+  return items.map((issue) => ({ ...issue, [field]: found.has(issue.resourceId) }));
+};
+
 const listIssues = async (connection, projectKey, opts = {}) => {
   if (!projectKey) {
     throw new ProviderError(400, 'Invalid externalProjectKey for jira-cloud');
@@ -813,10 +892,13 @@ const listIssues = async (connection, projectKey, opts = {}) => {
 
   const requestedTypes = parseTypes(opts.type);
   const withTypes = opts.withTypes === '1' || opts.withTypes === true;
+  const withChildren = opts.withChildren === '1' || opts.withChildren === true;
   // The project's issue types feed the picker's type filter, and the project
   // type decides how children are found. Fetched only when needed; cached.
   const meta =
-    requestedTypes.length > 0 || parentKey || withTypes ? await projectMeta(ctx, projectKey) : null;
+    requestedTypes.length > 0 || parentKey || withTypes || withChildren
+      ? await projectMeta(ctx, projectKey)
+      : null;
   const firstPageExtras =
     withTypes && !pageToken
       ? { issueTypes: meta.issueTypes, projectTypeKey: meta.projectTypeKey }
@@ -862,6 +944,15 @@ const listIssues = async (connection, projectKey, opts = {}) => {
   if (!pageToken && !parentKey && ISSUE_KEY.test(q)) {
     const exact = await findIssueByKey(ctx, projectKey, q.toUpperCase(), { state, types });
     if (exact) items = [exact, ...items.filter((i) => i.resourceId !== exact.resourceId)];
+  }
+  if (withChildren) {
+    items = await checkChildAvailability(
+      ctx,
+      projectKey,
+      items,
+      state,
+      meta.projectTypeKey === 'product_discovery',
+    );
   }
 
   const nextPageToken = typeof data.nextPageToken === 'string' ? data.nextPageToken : null;

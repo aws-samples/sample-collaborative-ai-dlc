@@ -138,7 +138,7 @@ export default function Login() {
 
   if (reset && localEnabled) {
     return (
-      <main className="min-h-screen flex items-center justify-center bg-background p-4">
+      <main className="min-h-dvh flex items-center justify-center bg-background p-4">
         <Card className="w-full max-w-sm">
           <CardHeader className="text-center">
             <h1 className="font-semibold leading-none tracking-tight">Reset your password</h1>
@@ -171,7 +171,7 @@ export default function Login() {
 
   if (needsDisplayName) {
     return (
-      <main className="min-h-screen flex items-center justify-center bg-background p-4">
+      <main className="min-h-dvh flex items-center justify-center bg-background p-4">
         <Card className="w-full max-w-sm">
           <CardHeader className="text-center">
             <div className="flex justify-center mb-2">
@@ -215,7 +215,7 @@ export default function Login() {
 
   if (needsNewPassword) {
     return (
-      <main className="min-h-screen flex items-center justify-center bg-background p-4">
+      <main className="min-h-dvh flex items-center justify-center bg-background p-4">
         <Card className="w-full max-w-sm">
           <CardHeader className="text-center">
             <div className="flex justify-center mb-2">
@@ -277,7 +277,7 @@ export default function Login() {
   }
 
   return (
-    <main className="min-h-screen flex items-center justify-center bg-background p-4">
+    <main className="min-h-dvh flex items-center justify-center bg-background p-4">
       <Card className="w-full max-w-sm">
         <CardHeader className="text-center">
           <div className="flex justify-center mb-2">

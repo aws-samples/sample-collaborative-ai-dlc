@@ -2,7 +2,13 @@ import { describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@/test/query';
 import userEvent from '@testing-library/user-event';
 import type { IntentStatus } from '@/services/intents';
-import { IntentActionsMenu, type IntentActionsMenuProps } from './IntentActionsMenu';
+import {
+  IntentActionsMenu,
+  cancelConfirmationCopy,
+  intentCancelAction,
+  intentDeleteAction,
+  type IntentActionsMenuProps,
+} from './IntentActionsMenu';
 
 function renderMenu(props: Partial<IntentActionsMenuProps> = {}) {
   const handlers = {
@@ -287,5 +293,83 @@ describe('IntentActionsMenu', () => {
       await userEvent.click(screen.getByRole('button', { name: 'Keep run' }));
       await waitFor(() => expect(page).not.toHaveAttribute('aria-hidden'));
     });
+  });
+});
+
+// A native intent runs its agent in a session the API can stop, so Cancel is
+// accepted while it runs. A platform run is still refused then.
+describe('Cancel while a native intent runs', () => {
+  const RUNNING_REASON = 'The engine still reports this run as running.';
+
+  it('is available for a running native intent, and refused for a running platform intent', () => {
+    expect(intentCancelAction({ status: 'RUNNING', engine: 'native' })).toEqual({
+      label: 'Cancel run',
+      disabledReason: null,
+      finished: false,
+    });
+    expect(intentCancelAction({ status: 'RUNNING' })).toEqual({
+      label: 'Cancel run',
+      disabledReason: RUNNING_REASON,
+      finished: false,
+    });
+  });
+
+  it.each<IntentStatus>(['DRAFT', 'CREATED', 'WAITING', 'FAILED', 'SUCCEEDED', 'CANCELLED'])(
+    'follows the rule of a platform intent in every other state (%s)',
+    (status) => {
+      expect(intentCancelAction({ status, engine: 'native' })).toEqual(
+        intentCancelAction({ status }),
+      );
+      expect(
+        cancelConfirmationCopy({ status, engine: 'native', title: 'Health endpoint' }),
+      ).toEqual(cancelConfirmationCopy({ status, title: 'Health endpoint' }));
+    },
+  );
+
+  it('says in the confirmation what stops and what stays', () => {
+    expect(
+      cancelConfirmationCopy({ status: 'RUNNING', engine: 'native', title: 'Health endpoint' }),
+    ).toEqual({
+      title: 'Cancel this run?',
+      description:
+        'The running agent will be stopped and "Health endpoint" will end as cancelled. What the agent wrote stays in the workspace and is not delivered.',
+      keep: 'Keep run',
+      confirm: 'Cancel run',
+    });
+  });
+
+  it('still refuses to delete a running intent, native or not', () => {
+    expect(intentDeleteAction('RUNNING', { canDelete: true })).toMatchObject({
+      disabledReason: RUNNING_REASON,
+    });
+  });
+
+  it('enables the item of the menu, confirms, and calls the handler', async () => {
+    const { handlers } = renderMenu({
+      intent: { status: 'RUNNING', engine: 'native', title: 'Health endpoint' },
+    });
+    await openMenu();
+    const item = screen.getByRole('menuitem', { name: 'Cancel run' });
+    expect(item).not.toHaveAttribute('aria-disabled');
+    // Delete is not offered while the intent runs, as for a platform intent.
+    expect(screen.queryByRole('menuitem', { name: /Delete intent/ })).toBeNull();
+    await userEvent.click(item);
+
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog).toHaveTextContent('The running agent will be stopped');
+    expect(handlers.onCancel).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel run' }));
+    await waitFor(() => expect(handlers.onCancel).toHaveBeenCalledTimes(1));
+  });
+
+  it('keeps the item of a running platform intent disabled with its reason', async () => {
+    const { handlers } = renderMenu({ intent: { status: 'RUNNING', title: 'Cart' } });
+    await openMenu();
+    const item = screen.getByRole('menuitem', { name: /Cancel run/ });
+    expect(item).toHaveAttribute('aria-disabled', 'true');
+    expect(item).toHaveTextContent(RUNNING_REASON);
+    await userEvent.click(item);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(handlers.onCancel).not.toHaveBeenCalled();
   });
 });

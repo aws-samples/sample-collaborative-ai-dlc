@@ -14,6 +14,7 @@ interface Props {
   removingAttachment: boolean;
   draftReady: boolean;
   draftSynced: boolean;
+  hasTitle: boolean;
   hasDescription: boolean;
   configurationPending: boolean;
   editingVersion: boolean;
@@ -42,6 +43,7 @@ export function IntentWizardNavigation({
   removingAttachment,
   draftReady,
   draftSynced,
+  hasTitle,
   hasDescription,
   configurationPending,
   editingVersion,
@@ -61,6 +63,7 @@ export function IntentWizardNavigation({
   const hints = navigationHints({
     wizardStep,
     starting,
+    hasTitle,
     hasDescription,
     configurationPending,
     native,
@@ -113,6 +116,7 @@ export function IntentWizardNavigation({
                   !draftReady ||
                   uploadBusy ||
                   trackerImportBusy ||
+                  !hasTitle ||
                   !hasDescription ||
                   (wizardStep === 2 &&
                     (configurationPending ||
@@ -143,6 +147,7 @@ export function IntentWizardNavigation({
                   !draftReady ||
                   uploadBusy ||
                   trackerImportBusy ||
+                  !hasTitle ||
                   !hasDescription ||
                   (!native && !scope) ||
                   !selectedCli ||
@@ -172,6 +177,7 @@ export function IntentWizardNavigation({
 function navigationHints({
   wizardStep,
   starting,
+  hasTitle,
   hasDescription,
   configurationPending,
   native,
@@ -186,6 +192,7 @@ function navigationHints({
   Props,
   | 'wizardStep'
   | 'starting'
+  | 'hasTitle'
   | 'hasDescription'
   | 'configurationPending'
   | 'native'
@@ -209,6 +216,9 @@ function navigationHints({
   }
   if (!starting && !hasDescription) {
     hints.push('Write a description to continue');
+  }
+  if (!starting && !hasTitle) {
+    hints.push('Write a title to continue');
   }
   if (
     wizardStep === 2 &&

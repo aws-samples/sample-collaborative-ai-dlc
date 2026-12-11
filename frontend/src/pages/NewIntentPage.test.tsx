@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 const mocks = vi.hoisted(() => ({
   create: vi.fn(),
+  findBySource: vi.fn(),
   get: vi.fn(),
   getIssue: vi.fn(),
   getProjectCapabilities: vi.fn(),
@@ -13,7 +14,7 @@ const mocks = vi.hoisted(() => ({
   readOnly: false,
 }));
 vi.mock('@/services/intents', () => ({
-  intentsService: { create: mocks.create, get: mocks.get },
+  intentsService: { create: mocks.create, get: mocks.get, findBySource: mocks.findBySource },
 }));
 vi.mock('@/services/trackers', () => ({ trackersService: mocks }));
 // The page starts the space's capability read for the compose page it leads to.
@@ -69,6 +70,7 @@ beforeEach(() => {
   mocks.readOnly = false;
   mocks.preloadRoute.mockReset().mockResolvedValue(undefined);
   mocks.create.mockReset().mockResolvedValue({ id: 'i1' });
+  mocks.findBySource.mockReset().mockResolvedValue([]);
   mocks.get.mockReset();
   mocks.getIssue.mockReset().mockResolvedValue(issue);
   mocks.getProjectCapabilities.mockReset().mockResolvedValue({ available: [] });
@@ -78,6 +80,104 @@ beforeEach(() => {
   });
 });
 describe('Intent wizard business step', () => {
+  it.each([
+    ['', 'Build X'],
+    ['Build X', ''],
+    ['   ', 'Build X'],
+    ['Build X', '   '],
+  ])('requires nonblank title and description (%j, %j)', async (title, description) => {
+    renderPage();
+    const titleInput = screen.getByRole('textbox', { name: 'Title' });
+    const descriptionInput = screen.getByRole('textbox', { name: 'Description' });
+    expect(titleInput).toBeRequired();
+    expect(descriptionInput).toBeRequired();
+    expect(screen.getByTestId('attachment-picker')).not.toBeRequired();
+    if (title) await userEvent.type(titleInput, title);
+    if (description) await userEvent.type(descriptionInput, description);
+    const next = screen.getByRole('button', { name: 'Next' });
+    expect(next).toBeDisabled();
+    await userEvent.click(next);
+    expect(mocks.create).not.toHaveBeenCalled();
+    await userEvent.clear(titleInput);
+    await userEvent.type(titleInput, 'Build X');
+    await userEvent.clear(descriptionInput);
+    await userEvent.type(descriptionInput, 'Build X');
+    expect(next).toBeEnabled();
+  });
+  it('keeps the brief and attachments on cancellation and creates a duplicate only after confirmation', async () => {
+    mocks.findBySource.mockResolvedValue([
+      { id: 'existing', title: 'Existing search intent', status: 'RUNNING' },
+    ]);
+    renderPage();
+    await userEvent.type(screen.getByLabelText('Title'), 'My brief');
+    await userEvent.type(screen.getByLabelText('Description'), 'Keep this description');
+    await userEvent.upload(
+      screen.getByTestId('attachment-picker'),
+      new File(['brief'], 'brief.md', { type: 'text/markdown' }),
+    );
+    await userEvent.click(await screen.findByRole('button', { name: /PROJ-1 Add search/ }));
+    await screen.findByRole('alertdialog');
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(mocks.getIssue).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(mocks.getIssue).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('Title')).toHaveValue('My brief');
+    expect(screen.getByLabelText('Description')).toHaveValue('Keep this description');
+    expect(screen.getByRole('listitem', { name: 'Attachment brief.md' })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: /PROJ-1 Add search/ }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Start anyway' }));
+    await screen.findByTestId('destination');
+    expect(mocks.create).toHaveBeenCalledOnce();
+    expect(mocks.create.mock.calls[0][1]).toMatchObject({
+      title: 'Add search',
+      source: { bindingId: 'jira', resourceId: 'PROJ-1' },
+    });
+  });
+  it('imports the selected issue when the duplicate lookup fails without another prompt', async () => {
+    mocks.findBySource.mockRejectedValue(new Error('List endpoint unavailable'));
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /PROJ-1 Add search/ }));
+    await screen.findByTestId('destination');
+    expect(mocks.create).toHaveBeenCalledOnce();
+    expect(mocks.getIssue).toHaveBeenCalledOnce();
+    expect(mocks.create.mock.calls[0][1]).toMatchObject({
+      title: 'Add search',
+      source: { bindingId: 'jira', resourceId: 'PROJ-1' },
+    });
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+  it.each(['success', 'failure'])(
+    'keeps attachment edits made during a duplicate lookup that ends in %s',
+    async (outcome) => {
+      let finish!: () => void;
+      mocks.findBySource.mockReturnValueOnce(
+        new Promise((resolve, reject) => {
+          finish = () =>
+            outcome === 'success' ? resolve([]) : reject(new Error('Lookup unavailable'));
+        }),
+      );
+      renderPage();
+      await userEvent.upload(
+        screen.getByTestId('attachment-picker'),
+        new File(['old'], 'old.md', { type: 'text/markdown' }),
+      );
+      await userEvent.click(await screen.findByRole('button', { name: /PROJ-1 Add search/ }));
+      await userEvent.click(screen.getByRole('button', { name: 'Remove old.md' }));
+      await userEvent.upload(
+        screen.getByTestId('attachment-picker'),
+        new File(['new'], 'new.md', { type: 'text/markdown' }),
+      );
+      await act(async () => finish());
+      const destination = await screen.findByTestId('destination');
+      expect(JSON.parse(destination.textContent!)).toMatchObject({
+        incomingFiles: [{ name: 'new.md', size: 3 }],
+      });
+      expect(mocks.create).toHaveBeenCalledOnce();
+    },
+  );
   it('cancels an unsaved intent and returns to the space without creating a draft', async () => {
     renderPage();
     await userEvent.type(screen.getByLabelText('Title'), 'Discard me');
@@ -119,7 +219,7 @@ describe('Intent wizard business step', () => {
       screen.getByTestId('attachment-picker'),
       new File(['brief'], 'brief.md', { type: 'text/markdown' }),
     );
-    await userEvent.click(await screen.findByRole('button', { name: /PROJ-1/ }));
+    await userEvent.click(await screen.findByRole('button', { name: /PROJ-1 Add search/ }));
     expect(screen.getByRole('button', { name: 'Start from an issue' })).toHaveAttribute(
       'aria-expanded',
       'false',
@@ -169,7 +269,7 @@ describe('Intent wizard business step', () => {
     };
     mocks.create.mockResolvedValue(createdIntent);
     renderPage();
-    await userEvent.click(await screen.findByRole('button', { name: /PROJ-1/ }));
+    await userEvent.click(await screen.findByRole('button', { name: /PROJ-1 Add search/ }));
     await waitFor(() =>
       expect(mocks.preloadRoute).toHaveBeenCalledWith('/space/p1/intent/i1/compose'),
     );
@@ -185,7 +285,7 @@ describe('Intent wizard business step', () => {
   it('keeps the available issue text and passes an explicit warning when the full read fails', async () => {
     mocks.getIssue.mockRejectedValue(new Error('Tracker unavailable'));
     renderPage();
-    await userEvent.click(await screen.findByRole('button', { name: /PROJ-1/ }));
+    await userEvent.click(await screen.findByRole('button', { name: /PROJ-1 Add search/ }));
     const state = JSON.parse((await screen.findByTestId('destination')).textContent!);
     expect(state.importWarning).toContain('Could not load the full issue description');
     expect(state.wizardStep).toBe(1);
@@ -209,6 +309,7 @@ describe('Intent wizard business step', () => {
     expect(screen.getByRole('listitem', { name: 'Attachment brief.md' })).toBeInTheDocument();
     expect(mocks.create).not.toHaveBeenCalled();
     expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
+    await userEvent.type(screen.getByLabelText('Title'), 'Build X');
     await userEvent.type(screen.getByLabelText('Description'), 'Build X');
     await userEvent.click(screen.getByRole('button', { name: 'Next' }));
     expect(JSON.parse((await screen.findByTestId('destination')).textContent!)).toMatchObject({
@@ -217,7 +318,7 @@ describe('Intent wizard business step', () => {
     });
     expect(mocks.create.mock.calls[0][1]).toEqual({
       draftOnly: true,
-      title: '',
+      title: 'Build X',
       prompt: 'Build X',
     });
   });
@@ -229,6 +330,7 @@ describe('Intent wizard business step', () => {
     );
     await userEvent.click(screen.getByRole('button', { name: 'Remove brief.md' }));
     expect(screen.queryByRole('listitem', { name: 'Attachment brief.md' })).not.toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText('Title'), 'Build X');
     await userEvent.type(screen.getByLabelText('Description'), 'Build X');
     await userEvent.click(screen.getByRole('button', { name: 'Next' }));
     expect(JSON.parse((await screen.findByTestId('destination')).textContent!)).toMatchObject({
@@ -266,6 +368,7 @@ describe('Intent wizard business step', () => {
       screen.getByTestId('attachment-picker'),
       new File(['brief'], 'brief.md', { type: 'text/markdown' }),
     );
+    await userEvent.type(screen.getByLabelText('Title'), 'Build X');
     await userEvent.type(screen.getByLabelText('Description'), 'Build X');
     await userEvent.dblClick(screen.getByRole('button', { name: 'Next' }));
     expect(mocks.create).toHaveBeenCalledTimes(1);
@@ -282,6 +385,7 @@ describe('Intent wizard business step', () => {
   it('persists release validation context without configuring the business draft', async () => {
     renderPage('/space/p1/intent/new?release=aidlc:chosen&testRelease=1');
     expect(screen.getByRole('status')).toHaveTextContent('Version validation');
+    await userEvent.type(screen.getByLabelText('Title'), 'Build X');
     await userEvent.type(screen.getByLabelText('Description'), 'Build X');
     await userEvent.click(screen.getByRole('button', { name: 'Next' }));
     expect(JSON.parse((await screen.findByTestId('destination')).textContent!)).toMatchObject({
@@ -312,6 +416,7 @@ describe('Intent wizard business step', () => {
     mocks.get.mockRejectedValue(new Error('Not found'));
     renderPage('/space/p1/intent/new?fromIntent=old');
     expect(await screen.findByRole('status')).toHaveTextContent('starting from a blank intent');
+    await userEvent.type(screen.getByLabelText('Title'), 'New title');
     await userEvent.type(screen.getByLabelText('Description'), 'New brief');
     await userEvent.click(screen.getByRole('button', { name: 'Next' }));
     await screen.findByTestId('destination');
@@ -326,13 +431,13 @@ describe('Intent wizard business step', () => {
     expect(screen.getByLabelText('Title')).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Attach files' })).toBeDisabled();
-    expect(await screen.findByRole('button', { name: /PROJ-1/ })).toBeDisabled();
+    expect(await screen.findByRole('button', { name: /PROJ-1 Add search/ })).toBeDisabled();
     // Nothing is read ahead for someone who cannot create the intent.
     expect(mocks.getProjectCapabilities).not.toHaveBeenCalled();
   });
   it('starts the capability read of the space as soon as the page opens', async () => {
     renderPage();
-    await screen.findByRole('button', { name: /PROJ-1/ });
+    await screen.findByRole('button', { name: /PROJ-1 Add search/ });
     expect(mocks.getProjectCapabilities).toHaveBeenCalledExactlyOnceWith('p1', true);
   });
   it('hands a capability read that is still running to the compose page instead of repeating it', async () => {
@@ -355,6 +460,7 @@ describe('Intent wizard business step', () => {
         </Routes>
       </MemoryRouter>,
     );
+    await userEvent.type(screen.getByLabelText('Title'), 'Build X');
     await userEvent.type(screen.getByLabelText('Description'), 'Build X');
     await userEvent.click(screen.getByRole('button', { name: 'Next' }));
     expect(await screen.findByTestId('compose-page')).toHaveTextContent('loading');

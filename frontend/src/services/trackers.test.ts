@@ -16,6 +16,40 @@ const issue = (resourceId: string) => ({
 });
 
 describe('trackersService.listIssuePages', () => {
+  it('requests child checks on every page and does not reuse unchecked cache entries', async () => {
+    get.mockReset();
+    get.mockResolvedValueOnce({ items: [issue('PROJ-1')], hasNext: false });
+    await trackersService.listIssues('p-child-checks', 'b1');
+    get
+      .mockResolvedValueOnce({
+        items: [{ ...issue('PROJ-1'), hasChildren: true }],
+        hasNext: true,
+        nextPageToken: 'next',
+      })
+      .mockResolvedValueOnce({
+        items: [{ ...issue('PROJ-2'), hasChildren: false }],
+        hasNext: false,
+      });
+    const checked = [];
+    for await (const page of trackersService.listIssuePages(
+      'p-child-checks',
+      'b1',
+      'open',
+      undefined,
+      30,
+      undefined,
+      { withChildren: true },
+    )) {
+      checked.push(...page.items);
+    }
+    expect(checked.map((item) => item.hasChildren)).toEqual([true, false]);
+    expect(get).toHaveBeenCalledTimes(3);
+    for (const [path] of get.mock.calls.slice(1)) {
+      expect(new URLSearchParams(path.split('?')[1]).get('withChildren')).toBe('1');
+    }
+    get.mockReset();
+  });
+
   it('skips an issue an earlier page already listed', async () => {
     get
       .mockResolvedValueOnce({

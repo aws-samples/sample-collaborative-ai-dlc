@@ -127,3 +127,19 @@ run "discussion_file_permissions_and_cleanup" {
     error_message = "Ordinary discussion traffic must not hide missing cleanup runs."
   }
 }
+
+run "discussions_stop_the_runtime_sessions_they_open" {
+  command = plan
+  module { source = "./modules/api/lambda" }
+  plan_options {
+    target = [aws_iam_role_policy.discussions]
+  }
+
+  assert {
+    condition = anytrue([for statement in jsondecode(aws_iam_role_policy.discussions.policy).Statement :
+      contains(flatten([statement.Action]), "bedrock-agentcore:InvokeAgentRuntime") &&
+      contains(flatten([statement.Action]), "bedrock-agentcore:StopRuntimeSession")
+    ])
+    error_message = "The discussions role must be able to stop the runtime sessions it invokes (qualification probes)."
+  }
+}

@@ -450,6 +450,30 @@ describe('jira-cloud — provider methods', () => {
   });
 
   describe('listIssues', () => {
+    it.each([
+      { type: { hierarchyLevel: 0 }, subtasks: [], expected: false },
+      { type: { hierarchyLevel: 0 }, subtasks: [{ key: 'PROJ-43' }], expected: true },
+      { type: { hierarchyLevel: 0 }, subtasks: undefined, expected: undefined },
+      { type: { hierarchyLevel: 1 }, subtasks: [], expected: undefined },
+      { type: { hierarchyLevel: 2 }, subtasks: [], expected: undefined },
+      { type: {}, subtasks: [], expected: undefined },
+      { type: { subtask: true }, subtasks: undefined, expected: false },
+    ])(
+      'reports known child availability for $type with subtasks=$subtasks',
+      async ({ type, subtasks, expected }) => {
+        const issue = issueFixture();
+        issue.fields.issuetype = type;
+        issue.fields.subtasks = subtasks;
+        fetchMock.mockResolvedValueOnce(okResponse({ issues: [issue], isLast: true }));
+        const page = await jiraProvider.listIssues(ctx(), 'PROJ', {});
+        expect(page.items[0].hasChildren).toBe(expected);
+        expect(new URL(fetchMock.mock.calls[0][0]).searchParams.get('fields')).toContain(
+          'subtasks',
+        );
+        expect(fetchMock).toHaveBeenCalledOnce();
+      },
+    );
+
     it('hits the new /search/jql endpoint, builds open-state JQL by default, and returns mapped issues', async () => {
       fetchMock.mockResolvedValueOnce(okResponse({ issues: [issueFixture()], isLast: true }));
       const page = await jiraProvider.listIssues(ctx(), 'PROJ', {});
@@ -790,6 +814,259 @@ describe('jira-cloud — provider methods', () => {
       await jiraProvider.listIssues(ctx(), 'PROJ', {});
       expect(fetchMock.mock.calls[0][0]).toBe('https://auth.atlassian.com/oauth/token');
       expect(fetchMock.mock.calls[1][1].headers.Authorization).toBe('Bearer fresh-at');
+    });
+  });
+
+  describe('child availability', () => {
+    const metadata = (projectTypeKey = 'software') =>
+      okResponse({
+        projectTypeKey,
+        issueTypes: ['Epic', 'Initiative', 'Story', 'Sub-task'].map((name) => ({ name })),
+      });
+    const parent = (key, type = { name: 'Epic', hierarchyLevel: 1 }) =>
+      issueFixture({ key, fields: { issuetype: type, subtasks: [] } });
+    const child = (key) => ({ fields: { parent: { key } } });
+    const paramsOf = (call) => new URL(call[0]).searchParams;
+
+    it.each(['open', 'closed', 'all'])(
+      'checks %s children in batches, excluding a large parent once found',
+      async (state) => {
+        const project = `CHECK${state.toUpperCase()}`;
+        const keys = [1, 2, 3, 4].map((id) => `${project}-${id}`);
+        fetchMock
+          .mockResolvedValueOnce(metadata())
+          .mockResolvedValueOnce(
+            okResponse({
+              issues: [
+                parent(keys[0]),
+                parent(keys[1], { name: 'Initiative', hierarchyLevel: 2 }),
+                parent(keys[2]),
+                parent(keys[3], { name: 'Sub-task', subtask: true }),
+              ],
+              isLast: true,
+            }),
+          )
+          .mockResolvedValueOnce(
+            okResponse({
+              issues: Array.from({ length: 100 }, () => child(keys[0])),
+              nextPageToken: 'many-more-children',
+            }),
+          )
+          .mockResolvedValueOnce(okResponse({ issues: [child(keys[1])], isLast: true }));
+        const page = await jiraProvider.listIssues(ctx(), project, {
+          withChildren: '1',
+          state,
+          q: 'work',
+          type: 'Epic,Initiative,Sub-task',
+        });
+        expect(page.items.map((issue) => issue.hasChildren)).toEqual([true, true, false, false]);
+        const checks = fetchMock.mock.calls.slice(2).map(paramsOf);
+        expect(checks).toHaveLength(2);
+        expect(checks[0].get('jql')).toContain(
+          `project = "${project}" AND parent in ("${keys[0]}", "${keys[1]}", "${keys[2]}")`,
+        );
+        expect(checks[1].get('jql')).not.toContain(keys[0]);
+        for (const params of checks) {
+          const jql = params.get('jql');
+          expect(jql).not.toMatch(/issuetype|text ~|summary ~/);
+          expect(params.get('fields')).toBe('parent');
+          expect(params.has('nextPageToken')).toBe(false);
+          if (state === 'all') expect(jql).not.toContain('statusCategory');
+          else expect(jql).toContain(`statusCategory ${state === 'open' ? '!=' : '='} Done`);
+        }
+      },
+    );
+
+    it('continues empty pages and keeps the outer list cursor separate', async () => {
+      fetchMock
+        .mockResolvedValueOnce(metadata())
+        .mockResolvedValueOnce(
+          okResponse({
+            issues: [parent('CHECKPAGE-1'), parent('CHECKPAGE-2')],
+            nextPageToken: 'list-next',
+          }),
+        )
+        .mockResolvedValueOnce(okResponse({ issues: [], nextPageToken: 'check-next' }))
+        .mockResolvedValueOnce(
+          okResponse({ issues: [child('CHECKPAGE-1')], nextPageToken: 'check-more' }),
+        )
+        .mockResolvedValueOnce(okResponse({ issues: [], isLast: true }));
+      const page = await jiraProvider.listIssues(ctx(), 'CHECKPAGE', {
+        withChildren: true,
+        pageToken: 'list-previous',
+        page: 2,
+      });
+      expect(page.items.map((issue) => issue.hasChildren)).toEqual([true, false]);
+      expect(page).toMatchObject({ nextPageToken: 'list-next', hasNext: true, page: 2 });
+      const params = fetchMock.mock.calls.slice(1).map(paramsOf);
+      expect(params.map((p) => p.get('nextPageToken'))).toEqual([
+        'list-previous',
+        null,
+        'check-next',
+        null,
+      ]);
+    });
+
+    it('checks exact-key matches added outside the search results', async () => {
+      const exact = parent('CHECKEXACT-9');
+      exact.fields.project = { key: 'CHECKEXACT' };
+      fetchMock
+        .mockResolvedValueOnce(metadata())
+        .mockResolvedValueOnce(okResponse({ issues: [parent('CHECKEXACT-1')], isLast: true }))
+        .mockResolvedValueOnce(okResponse(exact))
+        .mockResolvedValueOnce(okResponse({ issues: [child('CHECKEXACT-9')], isLast: true }));
+      const page = await jiraProvider.listIssues(ctx(), 'CHECKEXACT', {
+        withChildren: true,
+        q: 'CHECKEXACT-9',
+      });
+      expect(page.items.map((issue) => [issue.resourceId, issue.hasChildren])).toEqual([
+        ['CHECKEXACT-9', true],
+        ['CHECKEXACT-1', false],
+      ]);
+      expect(paramsOf(fetchMock.mock.calls[3]).get('jql')).toContain(
+        'parent in ("CHECKEXACT-9", "CHECKEXACT-1")',
+      );
+    });
+
+    it('skips checks for known leaves and empty lists', async () => {
+      fetchMock
+        .mockResolvedValueOnce(metadata())
+        .mockResolvedValueOnce(
+          okResponse({
+            issues: [parent('CHECKLEAF-1', { name: 'Story', hierarchyLevel: 0 })],
+            isLast: true,
+          }),
+        )
+        .mockResolvedValueOnce(okResponse({ issues: [], isLast: true }));
+      const page = await jiraProvider.listIssues(ctx(), 'CHECKLEAF', { withChildren: true });
+      expect(page.items[0].hasChildren).toBe(false);
+      await jiraProvider.listIssues(ctx(), 'CHECKLEAF', { withChildren: true, q: 'missing' });
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    });
+
+    it('surfaces a failed check for retry instead of marking parents as leaves', async () => {
+      const list = okResponse({ issues: [parent('CHECKRETRY-1')], isLast: true });
+      fetchMock
+        .mockResolvedValueOnce(metadata())
+        .mockResolvedValueOnce(list)
+        .mockResolvedValueOnce(errResponse(429, { errorMessages: ['Rate limited'] }))
+        .mockResolvedValueOnce(list)
+        .mockResolvedValueOnce(okResponse({ issues: [child('CHECKRETRY-1')], isLast: true }));
+      await expect(
+        jiraProvider.listIssues(ctx(), 'CHECKRETRY', { withChildren: true }),
+      ).rejects.toMatchObject({ status: 429 });
+      const page = await jiraProvider.listIssues(ctx(), 'CHECKRETRY', { withChildren: true });
+      expect(page.items[0].hasChildren).toBe(true);
+    });
+
+    it('reuses a concurrently refreshed token when a child check returns 401', async () => {
+      ssmMock
+        .on(GetParameterCommand)
+        .resolvesOnce(seedTokenParam())
+        .resolves(seedTokenParam({ accessToken: 'concurrent-at' }));
+      fetchMock
+        .mockResolvedValueOnce(metadata())
+        .mockResolvedValueOnce(okResponse({ issues: [parent('CHECKAUTH-1')], isLast: true }))
+        .mockResolvedValueOnce(errResponse(401, {}))
+        .mockResolvedValueOnce(okResponse({ issues: [child('CHECKAUTH-1')], isLast: true }));
+      const page = await jiraProvider.listIssues(ctx(), 'CHECKAUTH', { withChildren: true });
+      expect(page.items[0].hasChildren).toBe(true);
+      expect(fetchMock.mock.calls[3][1].headers.Authorization).toBe('Bearer concurrent-at');
+      expect(ssmMock).not.toHaveReceivedCommand(PutParameterCommand);
+    });
+
+    it('scopes renamed Discovery anchors by project ID', async () => {
+      const own = parent('RENAMED-1', { name: 'Idea', hierarchyLevel: 0 });
+      own.fields.project = { id: '10999' };
+      const foreign = parent('OLD-1');
+      foreign.fields.project = { id: '20999' };
+      fetchMock
+        .mockResolvedValueOnce(metadata('product_discovery'))
+        .mockResolvedValueOnce(okResponse({ issues: [own, foreign], isLast: true }))
+        .mockResolvedValueOnce(
+          okResponse({
+            issues: [{ fields: { issuelinks: [{ outwardIssue: { key: 'RENAMED-1' } }] } }],
+            isLast: true,
+          }),
+        );
+      const page = await jiraProvider.listIssues(
+        {
+          ...ctx(),
+          externalProjectId: '10999',
+          resolveConnection: async () => seedConnectionRow().Item,
+        },
+        'OLD',
+        { withChildren: true },
+      );
+      expect(page.items.map((issue) => issue.hasLinkedItems)).toEqual([true, false]);
+      expect(paramsOf(fetchMock.mock.calls[1]).get('jql')).toContain('project = "10999"');
+      expect(paramsOf(fetchMock.mock.calls[2]).get('jql')).toContain('linkedIssues("RENAMED-1")');
+      expect(paramsOf(fetchMock.mock.calls[2]).get('jql')).not.toContain('OLD-1');
+    });
+
+    it.each([{}, { issues: [{ fields: {} }], isLast: true }])(
+      'rejects incomplete check responses instead of hiding children: %j',
+      async (response) => {
+        const project = response.issues ? 'CHECKFIELDS' : 'CHECKSHAPE';
+        fetchMock
+          .mockResolvedValueOnce(metadata())
+          .mockResolvedValueOnce(okResponse({ issues: [parent(`${project}-1`)], isLast: true }))
+          .mockResolvedValueOnce(okResponse(response));
+        await expect(
+          jiraProvider.listIssues(ctx(), project, { withChildren: true }),
+        ).rejects.toMatchObject({ status: 502 });
+      },
+    );
+
+    it('rejects repeated check cursors instead of looping', async () => {
+      fetchMock
+        .mockResolvedValueOnce(metadata())
+        .mockResolvedValueOnce(okResponse({ issues: [parent('CHECKLOOP-1')], isLast: true }))
+        .mockResolvedValue(okResponse({ issues: [], nextPageToken: 'same' }));
+      await expect(
+        jiraProvider.listIssues(ctx(), 'CHECKLOOP', { withChildren: true }),
+      ).rejects.toMatchObject({ status: 502 });
+      expect(fetchMock).toHaveBeenCalledTimes(4);
+    });
+
+    it('checks Discovery links across projects in both directions, without expanding foreign items', async () => {
+      fetchMock
+        .mockResolvedValueOnce(metadata('product_discovery'))
+        .mockResolvedValueOnce(
+          okResponse({
+            issues: ['CHECKLINK-1', 'CHECKLINK-2', 'CHECKLINK-3', 'OTHER-1'].map((key) =>
+              parent(key, { name: 'Idea', hierarchyLevel: 0 }),
+            ),
+            isLast: true,
+          }),
+        )
+        .mockResolvedValueOnce(
+          okResponse({
+            issues: [
+              {
+                key: 'DELIVERY-1',
+                fields: {
+                  issuelinks: [
+                    { inwardIssue: { key: 'CHECKLINK-1' } },
+                    { outwardIssue: { key: 'CHECKLINK-2' } },
+                  ],
+                },
+              },
+            ],
+            isLast: true,
+          }),
+        );
+      const page = await jiraProvider.listIssues(ctx(), 'CHECKLINK', {
+        withChildren: true,
+        parent: 'CHECKLINK-0',
+        state: 'closed',
+      });
+      expect(page.items.map((issue) => issue.hasLinkedItems)).toEqual([true, true, false, false]);
+      const params = paramsOf(fetchMock.mock.calls[2]);
+      expect(params.get('fields')).toBe('issuelinks');
+      expect(params.get('jql')).toBe(
+        '(issue in linkedIssues("CHECKLINK-1") OR issue in linkedIssues("CHECKLINK-2") OR issue in linkedIssues("CHECKLINK-3")) AND statusCategory = Done',
+      );
     });
   });
 

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@/test/query';
+import { render, screen, fireEvent } from '@/test/query';
 import userEvent from '@testing-library/user-event';
 import { DiscussionInput } from './DiscussionInput';
 import type { Member } from '@/services/projects';
@@ -72,5 +72,47 @@ describe('DiscussionInput Quorum mention', () => {
     await user.keyboard('{Enter}');
 
     expect(props.onSend).toHaveBeenCalledWith('@quorum check the risks', []);
+  });
+});
+
+describe('DiscussionInput IME composition', () => {
+  const box = () => screen.getByPlaceholderText('Write a message...');
+
+  it('does not send when Enter confirms an IME conversion (isComposing)', () => {
+    const props = renderInput();
+    fireEvent.change(box(), { target: { value: 'こんにちは' } });
+    fireEvent.compositionStart(box());
+    fireEvent.keyDown(box(), { key: 'Enter', isComposing: true });
+    expect(props.onSend).not.toHaveBeenCalled();
+    expect(box()).toHaveValue('こんにちは');
+  });
+
+  it('does not send on the keyCode 229 keydown fired after compositionend', () => {
+    const props = renderInput();
+    fireEvent.change(box(), { target: { value: 'こんにちは' } });
+    fireEvent.compositionStart(box());
+    fireEvent.compositionEnd(box());
+    fireEvent.keyDown(box(), { key: 'Enter', keyCode: 229, isComposing: false });
+    expect(props.onSend).not.toHaveBeenCalled();
+  });
+
+  it('sends on the next plain Enter, and not on Shift+Enter', () => {
+    const props = renderInput();
+    fireEvent.change(box(), { target: { value: 'こんにちは' } });
+    fireEvent.keyDown(box(), { key: 'Enter', shiftKey: true });
+    expect(props.onSend).not.toHaveBeenCalled();
+    fireEvent.keyDown(box(), { key: 'Enter', keyCode: 13 });
+    expect(props.onSend).toHaveBeenCalledWith('こんにちは', []);
+  });
+
+  it('does not insert a mention when Enter confirms an IME conversion', () => {
+    const props = renderInput();
+    fireEvent.change(box(), { target: { value: '@quo' } });
+    expect(screen.getByRole('button', { name: /quorum/i })).toBeTruthy();
+    fireEvent.keyDown(box(), { key: 'Enter', keyCode: 229 });
+    expect(box()).toHaveValue('@quo');
+    expect(props.onSend).not.toHaveBeenCalled();
+    fireEvent.keyDown(box(), { key: 'Enter', keyCode: 13 });
+    expect(box()).toHaveValue('@quorum ');
   });
 });

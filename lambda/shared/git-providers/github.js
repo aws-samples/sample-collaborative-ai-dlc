@@ -1152,14 +1152,14 @@ const compareBranches = async (ctx, repoId, { base, head }) => {
   const resolvedBase = base || (await getDefaultBranch(ctx, repoId)) || 'main';
   const res = await ghFetch(
     ctx,
-    `${apiRoot(ctx)}/repos/${owner}/${repo}/compare/${resolvedBase}...${head}`,
+    `${apiRoot(ctx)}/repos/${owner}/${repo}/compare/${encodeRefPath(resolvedBase)}...${encodeRefPath(head)}`,
   );
   if (res.status === 404) {
     // Which side is missing? Probe the head ref (slashes are legal in the
     // git/ref path). A readable head means the BASE side caused the 404.
     const headRes = await ghFetch(
       ctx,
-      `${apiRoot(ctx)}/repos/${owner}/${repo}/git/ref/heads/${head}`,
+      `${apiRoot(ctx)}/repos/${owner}/${repo}/git/ref/heads/${encodeRefPath(head)}`,
     );
     if (headRes.status === 404) return { status: 'missing_head', base: resolvedBase };
     if (headRes.ok) return { status: 'missing_base', base: resolvedBase };

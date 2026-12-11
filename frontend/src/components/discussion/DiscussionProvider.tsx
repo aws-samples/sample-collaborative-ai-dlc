@@ -26,8 +26,9 @@ import type { MentionToast } from './MentionToasts';
 
 // DiscussionProvider — mounted once in AppShell so both the sprint
 // pages (entry-point buttons) and the ActivityPanel-hosted thread share the
-// same state. The thread renders NON-modally inside the right ActivityPanel;
-// `onDiscussionOpen` lets the shell pop that panel open. Owns:
+// same state. The thread is no dialog of its own: it renders inside the right
+// ActivityPanel, which is docked beside the page on large screens and a modal
+// drawer below them; `onDiscussionOpen` lets the shell pop that panel open. Owns:
 //   - the single open thread (one at a time) + lazy get-or-create
 //   - the sprint's discussions list incl. per-caller unreadCounts, refreshed
 //     on discussion.message / discussion.updated fanout

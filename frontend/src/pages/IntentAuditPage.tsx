@@ -117,7 +117,7 @@ export default function IntentAuditPage() {
       : null;
 
   return (
-    <div className="h-full overflow-y-auto">
+    <div className="relative h-full overflow-y-auto">
       <div className="space-y-6">
         {/* ── HEADER ─────────────────────────────────────────────────── */}
         <div className="flex items-center justify-between">

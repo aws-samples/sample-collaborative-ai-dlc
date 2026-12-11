@@ -465,6 +465,26 @@ describe('evalRequiredSections', () => {
     expect(r.pass).toBe(true);
     expect(r.detail.edge_block).toBe('ok');
   });
+  it('passes the DAG artifact whose units name their likely repos, as 2.12.0 asks', () => {
+    const body = [
+      '## Units',
+      '## Dependencies',
+      '```yaml',
+      'units:',
+      '  - name: auth',
+      '    kind: service',
+      '    repos: [platform, platform/services/auth]',
+      '    depends_on: []',
+      '  - name: web',
+      '    kind: ui',
+      '    repos: [frontend]',
+      '    depends_on: [auth]',
+      '```',
+    ].join('\n');
+    const r = evalRequiredSections(body, 'unit-of-work-dependency');
+    expect(r.pass).toBe(true);
+    expect(r.detail.edge_block).toBe('ok');
+  });
   it('fails the DAG artifact when the units block is absent', () => {
     const r = evalRequiredSections('## A\n## B\n', 'unit-of-work-dependency');
     expect(r.pass).toBe(false);
@@ -622,6 +642,59 @@ describe('parseBoltDag', () => {
     const r = parseBoltDag(body);
     expect(r).toMatchObject({ ok: false, reason: 'malformed' });
     expect(r.detail).toContain('unknown kind "microservice"');
+  });
+  // AI-DLC 2.12.0's Units Generation gives each Unit its likely repos when the
+  // work records repos. The list is advisory and never a dependency.
+  it('reads the likely repos of a Unit in the inline form the 2.12.0 stage authors', () => {
+    const body =
+      '```yaml\nunits:\n  - name: api\n    kind: service\n    repos: [platform, platform/services/billing]\n    depends_on: []\n  - name: web\n    kind: ui\n    depends_on: [api]\n```';
+    const r = parseBoltDag(body);
+    expect(r.ok).toBe(true);
+    expect(r.units).toStrictEqual([
+      {
+        name: 'api',
+        depends_on: [],
+        kind: 'service',
+        repos: ['platform', 'platform/services/billing'],
+      },
+      { name: 'web', depends_on: ['api'], kind: 'ui' },
+    ]);
+    expect(r.batches).toEqual([['api'], ['web']]);
+  });
+  it('keeps block-form repos items out of the dependencies', () => {
+    const body =
+      '```yaml\nunits:\n  - name: api\n    depends_on: []\n  - name: web\n    depends_on:\n      - api\n    repos:\n      - frontend\n      - "shared/ui"\n```';
+    const r = parseBoltDag(body);
+    expect(r.ok).toBe(true);
+    expect(r.units[1]).toStrictEqual({
+      name: 'web',
+      depends_on: ['api'],
+      kind: null,
+      repos: ['frontend', 'shared/ui'],
+    });
+    expect(r.batches).toEqual([['api'], ['web']]);
+  });
+  // The 2.12.0 template orders kind, repos, depends_on: block-form dependencies
+  // after a block-form repos list are still dependencies.
+  it('reads block-form dependencies that follow a block-form repos list', () => {
+    const body =
+      '```yaml\nunits:\n  - name: api\n    repos:\n      - platform\n    depends_on: []\n  - name: web\n    kind: ui\n    repos:\n      - frontend\n    depends_on:\n      - api\n  - name: docs\n    depends_on: []\n```';
+    const r = parseBoltDag(body);
+    expect(r.ok).toBe(true);
+    expect(r.units).toStrictEqual([
+      { name: 'api', depends_on: [], kind: null, repos: ['platform'] },
+      { name: 'web', depends_on: ['api'], kind: 'ui', repos: ['frontend'] },
+      { name: 'docs', depends_on: [], kind: null },
+    ]);
+    expect(r.batches).toEqual([['api', 'docs'], ['web']]);
+  });
+  it('rejects repos before any unit entry', () => {
+    const body = '```yaml\nunits:\n  repos: [platform]\n  - name: api\n    depends_on: []\n```';
+    expect(parseBoltDag(body)).toMatchObject({
+      ok: false,
+      reason: 'malformed',
+      detail: 'repos: before any - name: entry',
+    });
   });
 });
 

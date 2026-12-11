@@ -267,6 +267,19 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
+/* Safari on iOS zooms the page in when a text control set in less than 16 px
+   takes focus, and stays zoomed. Only iOS passes the `@supports` test.
+   Unlayered on purpose: it must win over the `text-sm` and `text-xs`
+   utilities on the controls; `!text-…` on a control still wins over it. */
+@supports (-webkit-touch-callout: none) {
+  input,
+  select,
+  textarea,
+  [contenteditable]:not([contenteditable='false']) {
+    font-size: max(16px, 1rem);
+  }
+}
+
 .mermaid-diagram svg {
   max-width: 100%;
   height: auto;

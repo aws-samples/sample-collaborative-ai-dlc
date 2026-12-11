@@ -18,6 +18,10 @@ export interface Branding {
   favicon?: string;
   /** Document title. */
   title?: string;
+  /** Web app manifest: the name and icons of the installed app. */
+  manifest?: string;
+  /** Home-screen icon on iOS: an opaque square PNG of 180 px or more. */
+  appIcon?: string;
 }
 
 const setting = (value: unknown): string | undefined =>
@@ -27,22 +31,40 @@ const setting = (value: unknown): string | undefined =>
 export const getBranding = (): Branding => {
   const env = import.meta.env;
   const logo = setting(env.VITE_BRAND_LOGO);
+  const name = setting(env.VITE_BRAND_NAME);
+  // The built-in manifest and home-screen icon carry the default name and
+  // mark. A deployment with its own name or logo brings its own, or installs
+  // without them rather than under the default identity.
+  const ownIdentity = Boolean(logo ?? name);
   return {
-    name: setting(env.VITE_BRAND_NAME) ?? 'AI-DLC',
+    name: name ?? 'AI-DLC',
     logo: logo ?? '/logo.svg',
     wordmark: setting(env.VITE_BRAND_WORDMARK),
     wordmarkDark: setting(env.VITE_BRAND_WORDMARK_DARK),
     stylesheet: setting(env.VITE_BRAND_STYLESHEET),
     favicon: setting(env.VITE_BRAND_FAVICON) ?? logo,
     title: setting(env.VITE_BRAND_TITLE),
+    manifest:
+      setting(env.VITE_BRAND_MANIFEST) ?? (ownIdentity ? undefined : '/manifest.webmanifest'),
+    appIcon:
+      setting(env.VITE_BRAND_APP_ICON) ?? (ownIdentity ? undefined : '/apple-touch-icon.png'),
   };
 };
 
+/** Point a `<link>` of index.html at `href`, or drop it when there is none. */
+const setLink = (doc: Document, rel: string, href: string | undefined) => {
+  const link = doc.querySelector<HTMLLinkElement>(`link[rel="${rel}"]`);
+  if (!link) return;
+  if (!href) link.remove();
+  else if (link.getAttribute('href') !== href) link.href = href;
+};
+
 /**
- * Apply the document-level branding before the first render: title, favicon
- * and the brand stylesheet. The stylesheet is appended after the app's CSS so
- * its rules win at equal specificity. Resolves once it loads, fails or
- * `timeoutMs` passes, so a missing file never blocks the app.
+ * Apply the document-level branding before the first render: title, favicon,
+ * the installed app's manifest and icon, and the brand stylesheet. The
+ * stylesheet is appended after the app's CSS so its rules win at equal
+ * specificity. Resolves once it loads, fails or `timeoutMs` passes, so a
+ * missing file never blocks the app.
  */
 export const applyBranding = (
   branding: Branding = getBranding(),
@@ -57,6 +79,8 @@ export const applyBranding = (
       icon.removeAttribute('type');
     }
   }
+  setLink(doc, 'manifest', branding.manifest);
+  setLink(doc, 'apple-touch-icon', branding.appIcon);
   if (!branding.stylesheet) return Promise.resolve();
 
   const link = doc.createElement('link');

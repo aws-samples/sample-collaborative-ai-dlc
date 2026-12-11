@@ -13,6 +13,11 @@ during the wizard; closing it returns the form to its full width.
 
 Inside a space, choose **New Intent**. This page has these fields:
 
+**Title** and **Description** are both required. Blank or whitespace-only values
+must be filled in before choosing **Next** or **Start Intent**, including when
+reopening a saved draft. Required controls expose their required state to
+assistive technologies as well as showing an asterisk.
+
 ### Title
 
 A short human name, for example "Add user authentication". The title also names the intent's git branch: the platform derives a readable slug, so this intent works on `aidlc/add-user-authentication` (name collisions get a short suffix).
@@ -27,6 +32,9 @@ What you want built, in free-form text. This is the brief every stage receives, 
 - **Scope** — what is in and what is out
 
 You can return to this step to refine the title and description with your teammates before starting. Click a previous step's circle or label in the wizard header to return directly to it; your inputs and selections are kept.
+
+Choosing **Next**, **Previous**, or a previous step in the header moves keyboard
+focus to the destination step's heading, including after the draft is first saved.
 
 **Cancel** on the first step returns to the space immediately. If you are a space owner
 and created the draft, it is deleted in the background, including when you reopen it
@@ -52,6 +60,19 @@ If the space has one or more trackers bound (GitHub Issues, GitLab Issues, Jira 
   checks again and imports only files missing from the draft.
 
 You can edit the imported prompt freely before starting.
+
+The issue lookup checks the space's 200 most recently created intents. If another
+intent in that window is linked to the same issue, a confirmation lists the
+matching intents and lets you choose **Cancel** or **Start anyway**.
+**Cancel** is focused initially and closes the dialog while keeping your brief and attachments.
+Each match shows its status and update time. The list uses the space's ordering:
+work needing attention, other active work, drafts, then completed intents, with
+the most recent activity first within each group. Cancelled and failed intents
+do not trigger the warning.
+The intent title links open in a new tab, on Overview unless human action is needed.
+The duplicate check is advisory. If part of the lookup fails, any matches already
+found still trigger the confirmation. If no matches could be found, the issue is
+imported normally. Intents outside the recent window do not trigger the warning.
 
 Reopen **Start from an issue** to see the linked issue number and original title.
 The pencil button opens issue selection again. Selecting another issue replaces
@@ -92,8 +113,7 @@ For a Jira Cloud binding the panel follows the bound project's own issue types a
 - **Search** matches whole words in any text field, the start of a word in the summary (`auth` finds "authentication"), and an issue key such as `PROJ-7`, which is listed first. Results are newest-updated first.
 - **Issue type** lists the project's types grouped by level: **Parent level** (for example Initiative and Epic), **Standard** (Story, Task, Bug) and **Sub-task level**. **All types** lists every issue, as before.
 - **State** offers **All** next to **Open** and **Closed**.
-- Each issue shows its parent, for example `Epic PROJ-5 Login` under a story.
-- **Children** on an issue above the sub-task level lists the issues whose parent it is, with a breadcrumb back up. Opening it clears the type filter and search, which found the parent and would otherwise hide its children. In a Jira Product Discovery project, which joins items by issue links rather than the parent field, the button is **Linked items** and lists the linked issues, including delivery work in other projects you can see. There is no type filter there, as linked items have their own projects' types.
+- In Jira and Azure Boards, use the chevron to browse children in place and select a card to import it. Jira Product Discovery shows linked items.
 
 GitHub and GitLab bindings are unchanged.
 
@@ -141,6 +161,10 @@ Choose **Next** to save the draft and continue. Selecting an issue also saves a 
 ## Step 2: AI-DLC configuration
 
 Choose the agent CLI and AI-DLC version, then **Use this configuration** to prepare the scope and stage choices. This pins the workflow version and the space's runtime, environment, repository list, and other execution defaults to the draft. Later space changes do not retarget it. While it is a draft, use the pen beside the version to select another release. The existing scope and stages are validated before saving; an incompatible selection leaves the current version unchanged. Editing the version preserves the business inputs, attachments, Git choices, and captured runtime settings. Opening a saved draft from the space list returns to this step, and **Previous** returns to its business inputs.
+
+**Agent CLI**, **AI-DLC version**, and **Scope** are required. The selected version
+and scope defaults satisfy those requirements; you can keep them. Attachments,
+AI-DLC options, and Git overrides remain optional.
 
 Scope, **Compose with AI**, and stages share one block. Expand **AI-DLC options** to change the methodology settings or output language. It starts collapsed when using defaults, and opens for existing overrides.
 
@@ -275,7 +299,7 @@ From **AI-DLC configuration**, choose **Start Intent** to start with the current
 or **Next** to review them in **Git (optional)**. Previously saved Git choices are kept; any
 unsaved repository edits must be saved before starting from either step.
 
-**Start Intent** is enabled once the draft has a prompt, a scope, and an agent CLI. Starting the intent:
+**Start Intent** is enabled once the draft has a title, a description, a configured AI-DLC version, a scope, and an agent CLI, and its pending edits and uploads are saved. Starting the intent:
 
 1. Uses the workflow, runtime settings, and exact managed-environment revision
    snapshotted when the draft was configured.

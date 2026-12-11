@@ -197,7 +197,21 @@ A bare `terraform destroy` remains blocked by those protections.
 
 ## WAF origin verification
 
-Run the credential-free Terraform configuration tests with `terraform -chdir=terraform test -filter=tests/waf.tftest.hcl`. They check the API path scope, blocking rule, managed-rule preservation, disabled sampling, WAF-disabled configuration, and the building-block exemption (the counted body-content rules, the labelling and blocking rules, and which methods and paths the exemption matches). These tests inspect planned configuration; they do not execute the AWS WAF engine.
+Run the credential-free Terraform configuration tests from the module directory:
+
+```sh
+cp terraform/.terraform.lock.hcl terraform/modules/security/waf/.terraform.lock.hcl
+terraform -chdir=terraform/modules/security/waf init -backend=false
+terraform -chdir=terraform/modules/security/waf test
+```
+
+The copied lock file pins the module tests to the provider versions of `terraform/.terraform.lock.hcl`. Git ignores it, so copy it again after the root lock file changes. This works with or without a Terraform plugin cache (`TF_PLUGIN_CACHE_DIR` or `plugin_cache_dir`).
+
+CI instead points the module init at the root's providers with `-plugin-dir`, because its runners have no plugin cache. Do not use `-plugin-dir` locally when a plugin cache is configured: the init fails and replaces the cached provider with a symlink into your checkout, and later inits that use the cache fail. If that happened, delete the provider version directory from the cache (for example `<cache>/registry.terraform.io/hashicorp/aws/<version>`) and run the root init again.
+
+The tests live in `terraform/modules/security/waf/tests/` because the module needs an `aws.us_east_1` provider from its caller, and `terraform validate` cannot pass one to a test run that plans the module on its own ([hashicorp/terraform#28490](https://github.com/hashicorp/terraform/issues/28490)). A test for another module that declares `configuration_aliases` goes in that module's `tests/` directory too, with its own step in `.github/workflows/terraform.yml`. For the same reason, `terraform validate` inside the module directory fails; validate from `terraform/`. A plain `terraform -chdir=terraform test` does not run the WAF tests; run them from the module directory as above.
+
+The tests check the API path scope, blocking rule, managed-rule preservation, disabled sampling, WAF-disabled configuration, and the building-block exemption (the counted body-content rules, the labelling and blocking rules, and which methods and paths the exemption matches), and the optional CloudFront IP allowlist (no IP set and no rule by default; with allowed CIDRs, an IP set in CloudFront scope, a blocking rule at priority 0, and nothing on the regional web ACL). These tests inspect planned configuration; they do not execute the AWS WAF engine.
 
 For a deployed non-production environment, verify both `enable_waf` settings after Terraform apply and WAF propagation. Use a current Cognito JWT and an authenticated REST route such as `/api/projects`:
 
@@ -844,6 +858,35 @@ when diagnosing deployed infrastructure or routing behavior.
 
 The credentialed E2E is intentionally local and manual; it is not a GitHub
 Actions workflow.
+
+## Native intent loop
+
+A native intent (`engine: "native"`) is run by its own loop in the orchestrator
+(`lambda/v2-orchestrator/native.js`): it prepares the workspace, runs turns of
+the coding CLI, and opens a gate when a turn waits for a member. Two suites
+drive it, both with the production process store on DynamoDB Local
+(`test/fixtures/native-world.js`), the runtime and the member scripted:
+
+- `test/native-loop.test.js` runs the control flow with a durable context that
+  never replays, and scripted results of every kind: a wait, work left,
+  completion, a failure, and an end that could not be read. It also covers the
+  flag switched off, a cancel at a gate and during a turn, the mark of a long
+  turn, and the grants of a job.
+- `test/native-loop-replay.test.js` runs the same handler on the local durable
+  runner, where each job reports after the execution has suspended, so every
+  step forward is a new invocation that replays the earlier ones.
+
+```bash
+npx vitest run --project=v2-orchestrator test/native-loop.test.js test/native-loop-replay.test.js
+```
+
+On the local runner, complete a callback either before the handler starts to
+wait or once the execution has suspended. A callback that is raced against a
+timer and completed in the moment of the suspension is not picked up before
+the timer fires; the replay suite says how it stays clear of that moment.
+
+The first run of a real native intent in a deployment, with a model, is the dev
+journey of PR 11 in `docs/development/native-execution-plan.md`.
 
 ## Question and gate attachments
 
