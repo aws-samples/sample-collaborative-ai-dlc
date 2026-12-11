@@ -285,6 +285,16 @@ exactly what a given import still holds on. A gap list stored by a build that
 read other files is re-read from the closure the next time it is listed or
 promoted.
 
+Stage bodies still cite `stage-protocol.md` for question flow and depth, and
+its content validation applies to every artifact. No prompt carries that file.
+The MCP execution annex (`lambda/agentcore/prompts/mcp-execution-annex.md`)
+tells the agent so and carries, under "Execution quality", the question and
+depth rules of its §3 and §8 that apply on the platform. The artifact content
+rules (§10, and keeping assumptions unconfirmed from §3) are in
+`lambda/agentcore/prompts/artifact-content-rules.md`, which the stage prompt and
+every persona session that writes artifacts carry; the read-only reviewer does
+not. When a new release changes those sections, update both files.
+
 `readyForCertification` is derived from the current compatibility report. It is
 not a version allowlist, and the report's Boolean is not treated as durable
 authorization by itself: the release-promotion guard stores the authored
@@ -454,10 +464,10 @@ going back to Code Generation, as in the other linear scopes.
 The compatibility check reads frontmatter and engine commands, not every
 instruction. Two 2.11.4 changes need their own handling:
 
-| 2.11.4 behaviour                                                                                                     | Disposition    | What the platform does                                                                                                                                                                                                                                                                                                                                           |
-| -------------------------------------------------------------------------------------------------------------------- | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Before asking questions, a stage checks the team's catalogued documents and presents the answers they already give   | adapted        | The source is the space's team knowledge in the knowledge graph, not a document reading list. A stage checks its questions against it and does not ask the ones it answers: it lists them for confirmation at the start of its first remaining question, or, when no question remains, names them in its output. This applies to every version, not only 2.11.4. |
-| Functional Design lets a UI Unit trace to `functional-spec.md` or `frontend-components.md` instead of business rules | not reproduced | The traceability sensor reads the upstream stage graph, which is not published with the release, so it still expects business-rule ids for every Unit, as in 2.11.3.                                                                                                                                                                                             |
+| 2.11.4 behaviour                                                                                                     | Disposition    | What the platform does                                                                                                                                                                                                                                                                                                                                                             |
+| -------------------------------------------------------------------------------------------------------------------- | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Before asking questions, a stage checks the team's catalogued documents and presents the answers they already give   | adapted        | The sources are the intent's attachments and the space's team knowledge in the knowledge graph, not a document reading list. A stage checks its questions against them and does not ask the ones they answer: it lists them for confirmation in a separate first question, or, when no question remains, names them in its output. This applies to every version, not only 2.11.4. |
+| Functional Design lets a UI Unit trace to `functional-spec.md` or `frontend-components.md` instead of business rules | not reproduced | The traceability sensor reads the upstream stage graph, which is not published with the release, so it still expects business-rule ids for every Unit, as in 2.11.3.                                                                                                                                                                                                               |
 
 ### AI-DLC 2.11.5
 
