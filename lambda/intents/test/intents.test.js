@@ -20226,6 +20226,212 @@ describe('native engine', () => {
         });
       });
 
+      // The questions a turn reported, each with its choices, below what it said.
+      describe('to the questions a turn reported', () => {
+        const SAID = '# Requirements are captured\n\n| Topic | Questions |\n|---|---|';
+        const QUESTIONS = [
+          {
+            text: 'Q1. Which scene?',
+            type: 'single',
+            options: [
+              { label: 'A', description: 'Daytime skyline' },
+              { label: 'B', description: 'Night skyline' },
+            ],
+          },
+          {
+            text: 'Q2. Which extras?',
+            type: 'multi',
+            options: [{ label: 'Best score' }, { label: 'Pause' }, { label: 'Start screen' }],
+          },
+          { text: 'Q3. What is it called?', type: 'single', options: [] },
+        ];
+        const PICKS = {
+          answers: [
+            { selectedOptions: [1] },
+            { selectedOptions: [0, 2], freeText: 'and a mute key' },
+            { selectedOptions: [], freeText: 'Skyline Flap' },
+          ],
+        };
+        const asked = async () => {
+          const at = await waiting();
+          Object.assign(procStore.get(at.gateKey), {
+            questions: JSON.stringify(QUESTIONS),
+            message: SAID,
+          });
+          return at;
+        };
+
+        it('records the picks and the text for each of them, and completes the callback once', async () => {
+          const { owner, projectId, id, gateKey } = await asked();
+          const member = `u-${randomUUID()}`;
+          await seedMembership(projectId, member, 'member');
+
+          const res = await answerGate(member, projectId, id, GATE, { answer: PICKS });
+
+          expect(res.statusCode).toBe(200);
+          expect(JSON.parse(res.body)).toMatchObject({
+            status: 'answered',
+            answer: PICKS,
+            message: SAID,
+          });
+          expect(procStore.get(gateKey)).toMatchObject({
+            status: 'answered',
+            answer: PICKS,
+            answeredBy: member,
+          });
+          const sent = callbacks();
+          expect(sent).toHaveLength(1);
+          expect(JSON.parse(Buffer.from(sent[0].Result).toString())).toEqual({ answer: PICKS });
+          expect((await answerGate(owner, projectId, id, GATE, { answer: PICKS })).statusCode).toBe(
+            409,
+          );
+          expect(callbacks()).toHaveLength(1);
+        });
+
+        it('keeps what it read of an answer and nothing else that came with it', async () => {
+          const { owner, projectId, id, gateKey } = await asked();
+          // Four times this is within the size of an answer, which comes first.
+          const padding = 'x'.repeat(15_000);
+
+          const res = await answerGate(owner, projectId, id, GATE, {
+            answer: {
+              answers: [
+                { selectedOptions: [1, 1], freeText: '', note: padding },
+                { selectedOptions: [2, 0, 2], freeText: `  and a mute key${' '.repeat(15_000)}` },
+                { freeText: 'Skyline Flap\n', selectedOptions: [], extra: [padding] },
+              ],
+              padding,
+            },
+          });
+
+          expect(res.statusCode).toBe(200);
+          const kept = {
+            answers: [
+              { selectedOptions: [1] },
+              { selectedOptions: [2, 0], freeText: 'and a mute key' },
+              { selectedOptions: [], freeText: 'Skyline Flap' },
+            ],
+          };
+          expect(procStore.get(gateKey).answer).toEqual(kept);
+          expect(JSON.parse(res.body).answer).toEqual(kept);
+          expect(JSON.parse(Buffer.from(callbacks()[0].Result).toString())).toEqual({
+            answer: kept,
+          });
+        });
+
+        it.each([
+          ['an answer for some of them', { answers: PICKS.answers.slice(0, 2) }],
+          [
+            'two choices where one can be taken',
+            { answers: [{ selectedOptions: [0, 1] }, PICKS.answers[1], PICKS.answers[2]] },
+          ],
+          [
+            'a choice of another question',
+            { answers: [{ selectedOptions: [2] }, PICKS.answers[1], PICKS.answers[2]] },
+          ],
+          [
+            'a choice for a question that has none',
+            { answers: [PICKS.answers[0], PICKS.answers[1], { selectedOptions: [0] }] },
+          ],
+          [
+            'one of them left without a choice and without a text',
+            {
+              answers: [PICKS.answers[0], { selectedOptions: [], freeText: ' ' }, PICKS.answers[2]],
+            },
+          ],
+        ])('takes no answer with %s, and leaves the gate pending', async (_label, answer) => {
+          const { owner, projectId, id, gateKey } = await asked();
+          const before = structuredClone(procStore.get(gateKey));
+
+          const res = await answerGate(owner, projectId, id, GATE, { answer });
+
+          expect(res.statusCode).toBe(400);
+          expect(JSON.parse(res.body)).toEqual({
+            error:
+              'The answer does not fit the questions: answer each of them with one of its options or with a reply',
+            code: 'native_answer_invalid',
+          });
+          expectStillPending(gateKey, before);
+        });
+
+        it('lets neither a viewer nor a non-member answer them', async () => {
+          const { projectId, id, gateKey } = await asked();
+          const viewer = `u-${randomUUID()}`;
+          await seedMembership(projectId, viewer, 'viewer');
+          const before = structuredClone(procStore.get(gateKey));
+
+          for (const sub of [viewer, `stranger-${randomUUID()}`]) {
+            const res = await answerGate(sub, projectId, id, GATE, { answer: PICKS });
+            expect(res.statusCode).toBe(403);
+          }
+          expectStillPending(gateKey, before);
+        });
+
+        // The page saves the draft of an answer while members write it. The
+        // gate holds it beside what the turn said until the answer is given.
+        it('saves the draft of an answer to them, and takes the answer after it', async () => {
+          const { owner, projectId, id, gateKey } = await asked();
+          const draft = {
+            answers: [
+              { selectedOptions: [1] },
+              { selectedOptions: [0, 2], freeText: 'and a mute' },
+              { selectedOptions: [] },
+            ],
+          };
+          const save = (body) =>
+            handler({
+              httpMethod: 'PUT',
+              path: `/projects/${projectId}/intents/${id}/gates/${GATE}/draft`,
+              pathParameters: { projectId, intentId: id, humanTaskId: GATE },
+              body: JSON.stringify(body),
+              ...claims(owner),
+            });
+
+          const saved = await save(draft);
+
+          expect(saved.statusCode).toBe(200);
+          expect(JSON.parse(saved.body)).toMatchObject({
+            status: 'pending',
+            message: SAID,
+            draftAnswer: draft,
+          });
+          expect(JSON.parse(JSON.parse(saved.body).questions)).toEqual(QUESTIONS);
+          expect(procStore.get(gateKey)).toMatchObject({ status: 'pending', draftAnswer: draft });
+          expect(callbacks()).toHaveLength(0);
+          // One entry for each question, as for the answer.
+          expect((await save({ answers: draft.answers.slice(0, 2) })).statusCode).toBe(400);
+          expect(procStore.get(gateKey).draftAnswer).toEqual(draft);
+
+          const res = await answerGate(owner, projectId, id, GATE, { answer: PICKS });
+
+          expect(res.statusCode).toBe(200);
+          expect(JSON.parse(res.body)).toMatchObject({ answer: PICKS, draftAnswer: null });
+          expect(callbacks()).toHaveLength(1);
+        });
+
+        it('shows the gate on the page of the intent with what the turn said beside its questions', async () => {
+          const { owner, projectId, id } = await asked();
+          seedGate(id, 'h-platform', { stageInstanceId: null });
+
+          const res = await handler({
+            httpMethod: 'GET',
+            path: `/projects/${projectId}/intents/${id}`,
+            pathParameters: { projectId, intentId: id },
+            ...claims(owner),
+          });
+
+          expect(res.statusCode).toBe(200);
+          const { gates } = JSON.parse(res.body);
+          const gate = gates.find((row) => row.humanTaskId === GATE);
+          expect(gate).toMatchObject({ kind: 'question', status: 'pending', message: SAID });
+          expect(JSON.parse(gate.questions)).toEqual(QUESTIONS);
+          // A gate that was written without a message has none.
+          expect(gates.find((row) => row.humanTaskId === 'h-platform')).not.toHaveProperty(
+            'message',
+          );
+        });
+      });
+
       it('leaves the answer to a gate of a platform intent as it was', async () => {
         const sub = `u-${randomUUID()}`;
         const projectId = await seedV2Project(sub);
@@ -20244,6 +20450,32 @@ describe('native engine', () => {
         expect(res.statusCode).toBe(200);
         expect(flagReads()).toHaveLength(reads);
         expect(callbacks().map((input) => input.CallbackId)).toEqual(['cb-h1']);
+        // What it keeps is the answer as it was sent.
+        expect(procStore.get(keyOf(`EXEC#${id}`, 'HUMAN#h1')).answer).toEqual({
+          decision: 'approve',
+        });
+      });
+
+      it('keeps the answer to the questions of a platform intent as it was sent, to the last space', async () => {
+        const sub = `u-${randomUUID()}`;
+        const projectId = await seedV2Project(sub);
+        const { id } = JSON.parse((await createIntent(sub, projectId)).body);
+        setStatus(id, { status: 'WAITING', pendingHumanTaskId: 'h1' });
+        // A question gate of a stage agent, in the shape a native gate has.
+        seedGate(id, 'h1', { callbackId: 'cb-h1' });
+        // What the read form of a native answer would change: a choice sent
+        // twice, the space around a text, and what came beside them.
+        const sent = {
+          answers: [{ selectedOptions: [0, 0], freeText: '  with a note \n', comment: 'kept' }],
+          source: 'editor',
+        };
+
+        const res = await answerGate(sub, projectId, id, 'h1', { answer: sent });
+
+        expect(res.statusCode).toBe(200);
+        expect(JSON.parse(res.body).answer).toEqual(sent);
+        expect(procStore.get(keyOf(`EXEC#${id}`, 'HUMAN#h1')).answer).toEqual(sent);
+        expect(JSON.parse(Buffer.from(callbacks()[0].Result).toString())).toEqual({ answer: sent });
       });
     });
 

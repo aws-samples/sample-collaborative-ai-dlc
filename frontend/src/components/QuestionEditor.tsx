@@ -65,6 +65,19 @@ interface Props {
   canEdit?: boolean;
   canSubmit?: boolean;
   question: Question;
+  /**
+   * What the agent said when it asked, as Markdown. Shown above the questions,
+   * in the same card. Without it the card holds the questions alone.
+   */
+  message?: string | null;
+  /**
+   * Whether a choice opens the field for the member's own words by its label
+   * alone. By default its description counts as well, which fits choices an
+   * agent wrote for this editor. A choice that is reported as it was asked
+   * elsewhere describes itself in any words ("Share it with the other
+   * services"), and must not take the row "Other (free text)" away for that.
+   */
+  ownWordsByLabel?: boolean;
   references?: QuestionReferences;
   scope: CollabScope;
   userName: string;
@@ -83,6 +96,8 @@ interface Props {
 
 export default function QuestionEditor({
   question,
+  message,
+  ownWordsByLabel = false,
   children,
   attachmentsBusy = false,
   hasAttachments = false,
@@ -192,6 +207,8 @@ export default function QuestionEditor({
         />
       )}
 
+      <QuestionMessage message={message} references={references} />
+
       {remoteCount > 0 && (
         <div className="mb-3 flex items-center gap-1">
           {Array.from(remoteUsers.values()).map((u, i) => (
@@ -224,6 +241,7 @@ export default function QuestionEditor({
           <StructuredQuestionBlock
             key={qIdx}
             question={q}
+            ownWordsByLabel={ownWordsByLabel}
             references={references}
             attachmentControl={renderAnswerAttachmentControl?.(
               qIdx,
@@ -326,6 +344,25 @@ function QuestionMarkdown({
   return <ArtifactMarkdown content={content} {...references} preserveReferenceText />;
 }
 
+/** The agent's message above its questions; nothing for a gate without one. */
+function QuestionMessage({
+  message,
+  references,
+}: {
+  message?: string | null;
+  references?: QuestionReferences;
+}) {
+  if (!message?.trim()) return null;
+  return (
+    <div
+      data-slot="gate-message"
+      className="mb-3 border-b border-agent-waiting/30 pb-3 prose prose-sm max-w-none text-sm text-foreground dark:prose-invert"
+    >
+      <QuestionMarkdown content={message} references={references} />
+    </div>
+  );
+}
+
 function QuestionOptionText({
   text,
   references,
@@ -367,8 +404,8 @@ function splitLeadingBlock(text: string): [string, string | null] {
  * review actions ("request changes") and catch-all options the agent writes
  * itself ("Other", "Other (please describe)", "please specify", ...).
  */
-function requiresFreeTextOption(opt: QuestionOption): boolean {
-  const l = `${opt.label} ${opt.description ?? ''}`.toLowerCase();
+function requiresFreeTextOption(opt: QuestionOption, byLabel = false): boolean {
+  const l = (byLabel ? opt.label : `${opt.label} ${opt.description ?? ''}`).toLowerCase();
   return (
     l.includes('request changes') ||
     /(^|[^a-z])other([^a-z]|$)/.test(l) ||
@@ -418,6 +455,7 @@ const optionRowClass = (selected: boolean, disabled?: boolean) =>
 /** Renders a single structured question with options + free text */
 function StructuredQuestionBlock({
   question,
+  ownWordsByLabel = false,
   references,
   questionIndex,
   totalQuestions,
@@ -436,6 +474,7 @@ function StructuredQuestionBlock({
   attachmentFiles,
 }: {
   question: StructuredQuestion;
+  ownWordsByLabel?: boolean;
   references?: QuestionReferences;
   questionIndex: number;
   totalQuestions: number;
@@ -501,7 +540,9 @@ function StructuredQuestionBlock({
   }, [disabled, isSingle, otherOpen, onSelectionChange, onFreeTextChange]);
 
   const showTextarea = isOtherActive || (isSingle && selectedOptions.length === 0);
-  const hasFreeTextOption = question.options.some(requiresFreeTextOption);
+  const hasFreeTextOption = question.options.some((opt) =>
+    requiresFreeTextOption(opt, ownWordsByLabel),
+  );
   const otherChecked = isSingle ? isOtherActive && selectedOptions.length === 0 : isOtherActive;
   const inputType = isSingle ? 'radio' : 'checkbox';
 
@@ -539,7 +580,7 @@ function StructuredQuestionBlock({
       <div className="mb-2 space-y-1.5">
         {question.options.map((opt, optIdx) => {
           const isSelected = selectedOptions.includes(optIdx);
-          const requiresFreeText = requiresFreeTextOption(opt);
+          const requiresFreeText = requiresFreeTextOption(opt, ownWordsByLabel);
           return (
             <div key={optIdx}>
               <label className={optionRowClass(isSelected, disabled)}>

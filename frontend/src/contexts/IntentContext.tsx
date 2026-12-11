@@ -1029,6 +1029,9 @@ export function IntentProvider({
               typeof evt.questions === 'string'
                 ? evt.questions
                 : JSON.stringify(evt.questions ?? null),
+            // What the agent said when it asked rides the same event: the card
+            // shows it above the questions before any reload.
+            message: evt.message ?? existing?.message ?? null,
             answer: null,
             answeredBy: null,
             answeredByName: null,
