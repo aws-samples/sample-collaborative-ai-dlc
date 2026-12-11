@@ -10,25 +10,29 @@
 // name the same one: a run that was cancelled meanwhile prepares nothing.
 //
 // The first run clones. It then records the commit each repository starts on,
-// on the execution row (`nativeWorkspace`). That record is written once, and no
-// process of the intent can change it. Later work counts the intent's commits
-// from it, and it is the mark that the checkouts are complete:
+// on the execution row (`nativeWorkspace`). No process of the intent can
+// change that record. Later work counts the intent's commits from it, and it
+// is the mark that the checkouts are complete:
 //
-//   - No record: no turn has run in this workspace. Whatever is there was left
-//     by a run that did not finish, so it is removed and cloned again.
+//   - No record: the workspace is set up from nothing. Everything in it is
+//     removed first, and then the repositories are cloned. That is a first
+//     start, where the workspace is empty; a run that did not finish; and an
+//     intent that a member starts over, whose records Start took off the row
+//     (shared/v2-process-store.js). Runs of the coding CLI have written in the
+//     workspace of such an intent, and none of that is left when Git runs.
 //   - A record: the workspace is the intent's. Nothing in it is touched, and no
 //     Git command runs: the intent's processes have written its configuration.
-//     A checkout that is gone is reported, not cloned again behind the member.
+//     A checkout that is gone is reported, not cloned again behind the member,
+//     who can start the intent over.
 //
 // The methodology comes last and has a record of its own (`nativeInstall`).
 // Its code is from outside the platform, so none of it runs before the record
-// of the checkouts is written: until then the workspace counts as one in which
-// no process of the intent has run.
+// of the checkouts is written: until then the workspace is one in which
+// nothing of a process of the intent is left.
 //
 // Unlike init-ws, this pushes nothing and makes no commit: a native intent
 // reaches its remote at delivery only.
 
-import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import { Logger } from '@aws-lambda-powertools/logger';
 import { validateSandboxConfig } from '../../shared/sandbox-config.js';
@@ -39,6 +43,7 @@ import { runGitCommand, withUntouchedWorkspace } from '../git-runner.js';
 import { installMethodology } from '../native-install.js';
 import { placeNativeReferences } from '../native-references.js';
 import {
+  emptyNativeWorkspace,
   ensureNativeWorkspace,
   NATIVE_SCOPE_REFUSALS as SCOPE_REFUSALS,
   NATIVE_WORKSPACE_ROOT,
@@ -102,16 +107,7 @@ const existingCheckouts = async ({ record, workspace, targets }) => {
   return { repos: record.repos };
 };
 
-const freshCheckouts = async ({
-  meta,
-  executionId,
-  workspace,
-  targets,
-  store,
-  checkoutRepos,
-  git,
-}) => {
-  for (const { targetDir } of targets) await rm(targetDir, { recursive: true, force: true });
+const freshCheckouts = async ({ meta, executionId, workspace, store, checkoutRepos, git }) => {
   let checkedOut;
   try {
     checkedOut = await checkoutRepos({
@@ -184,6 +180,45 @@ const freshCheckouts = async ({
   return { repos };
 };
 
+// Empty the workspace before it is set up from nothing. Null when it is
+// empty, or why it is not.
+const emptied = async (empty) => {
+  const started = Date.now();
+  try {
+    const { removed } = await empty();
+    if (removed > 0) {
+      logger.info('the workspace was emptied before it is set up', {
+        removed,
+        milliseconds: Date.now() - started,
+      });
+    }
+    return null;
+  } catch (error) {
+    logger.error('the workspace could not be emptied', {
+      code: error?.code ?? null,
+      error: error?.name ?? 'Error',
+    });
+    // What the workspace itself is refused for says so in its message. Any
+    // other failure is one of the file system: its code names it, and its
+    // message would name a path of the intent.
+    return error?.code === 'native_workspace_invalid'
+      ? failure(error.code, error.message)
+      : failure('native_workspace_not_emptied', error?.code ?? error?.message);
+  }
+};
+
+// The checkouts of the intent: those the row records, found as they are, or
+// fresh ones in a workspace that is emptied first. Git that sets up a fresh
+// checkout runs behind the cover only (git-runner.js), which holds because
+// nothing of a process of the intent is in the workspace then.
+const checkoutsOf = async ({ record, ids, enterScope, emptyWorkspace, existing, fresh }) => {
+  if (record) return enterScope(ids, () => existingCheckouts({ record, ...existing }));
+  return (
+    (await emptied(emptyWorkspace)) ??
+    enterScope(ids, () => withUntouchedWorkspace(() => freshCheckouts(fresh)))
+  );
+};
+
 // The sandbox policy the execution captured when it started, which every agent
 // command of the execution runs under (shared/sandbox-settings.js). The install
 // of a methodology runs code from outside the platform, so it runs under that
@@ -253,6 +288,7 @@ export const nativePrepare = async (
     root = NATIVE_WORKSPACE_ROOT,
     storageAvailable = () => nativeStorageAvailable({ root }),
     enterScope = (ids, operation) => withWorkspaceScope(ids, operation, { root }),
+    emptyWorkspace = () => emptyNativeWorkspace({ projectId, intentId, root }),
     install = (context) => installMethodology(context, { store, git, root }),
   } = deps;
 
@@ -296,14 +332,14 @@ export const nativePrepare = async (
   const record = meta.nativeWorkspace ?? null;
   let checkouts;
   try {
-    checkouts = await enterScope({ projectId, intentId }, () =>
-      record
-        ? existingCheckouts({ record, workspace, targets })
-        : // No record, so no process of the intent has run in this workspace.
-          withUntouchedWorkspace(() =>
-            freshCheckouts({ meta, executionId, workspace, targets, store, checkoutRepos, git }),
-          ),
-    );
+    checkouts = await checkoutsOf({
+      record,
+      ids: { projectId, intentId },
+      enterScope,
+      emptyWorkspace,
+      existing: { workspace, targets },
+      fresh: { meta, executionId, workspace, store, checkoutRepos, git },
+    });
   } catch (error) {
     return refused(error, SCOPE_REFUSALS);
   }

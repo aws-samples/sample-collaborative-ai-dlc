@@ -1,20 +1,26 @@
 import { execFileSync } from 'node:child_process';
-import { constants } from 'node:fs';
+import { constants, existsSync } from 'node:fs';
 import {
+  chmod,
+  lstat,
   mkdir,
   mkdtemp,
   open,
   readdir,
   readFile,
+  readlink,
+  realpath,
+  rename,
   rm,
   stat,
   symlink,
   writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import {
+  emptyNativeWorkspace,
   ensureNativeCache,
   ensureNativeWorkspace,
   listWorkspaceDirectory,
@@ -367,5 +373,471 @@ describe('reading what a process of an intent wrote', () => {
     await expect(listWorkspaceDirectory(workspace, '.')).resolves.toEqual([
       { name: 'owner', type: 'directory' },
     ]);
+  });
+});
+
+// Emptying a workspace before it is set up from nothing
+// (commands/native-prepare.js). The runtime does it in its own process, where
+// it sees the whole storage, and Git runs in the workspace afterwards without
+// the sandbox. So two things are held: everything that a process of the intent
+// can leave is removed, and nothing outside the workspace is touched.
+describe('emptyNativeWorkspace', () => {
+  const ids = { projectId: 'p1', intentId: 'i1' };
+  let root;
+  let workspace;
+  // Where a link in a workspace can lead: the workspace of another intent of
+  // the space, the cache of the space and a directory that is not on the
+  // storage. Each holds a checkout and a file.
+  let other;
+  let cache;
+  let outside;
+  let kept;
+
+  // Everything below a directory, with no link followed: what each entry is,
+  // the rights of a directory, the text of a file, where a link leads.
+  const treeOf = async (directory) => {
+    const tree = { '.': `directory ${((await lstat(directory)).mode & 0o777).toString(8)}` };
+    for (const entry of await readdir(directory, { withFileTypes: true, recursive: true })) {
+      const path = join(entry.parentPath, entry.name);
+      const name = relative(directory, path);
+      if (entry.isSymbolicLink()) tree[name] = `link to ${await readlink(path)}`;
+      else if (entry.isDirectory()) {
+        tree[name] = `directory ${((await lstat(path)).mode & 0o777).toString(8)}`;
+      } else if (entry.isFile()) tree[name] = `file: ${await readFile(path, 'utf8')}`;
+      else tree[name] = 'neither file nor directory';
+    }
+    return tree;
+  };
+  const elsewhere = () => [other, cache, outside];
+  const untouched = async () => expect(await Promise.all(elsewhere().map(treeOf))).toEqual(kept);
+  const empty = () => emptyNativeWorkspace({ ...ids, root });
+  const modeOf = async (path) => (await lstat(path)).mode & 0o777;
+  // Whether the workspace is still the directory that `held` was opened on. A
+  // directory that was removed has no name left, also where one made in its
+  // place gets its number.
+  const stillThere = async (held) => {
+    const [then, now] = await Promise.all([held.stat(), stat(workspace)]);
+    return then.nlink > 0 && then.ino === now.ino;
+  };
+
+  // Remove a temporary directory with all it holds. A test that fails leaves
+  // directories without rights behind, so each gets them back first.
+  const discard = async (directory) => {
+    const giveBack = async (path) => {
+      await chmod(path, 0o700);
+      for (const entry of await readdir(path, { withFileTypes: true })) {
+        if (entry.isDirectory()) await giveBack(join(path, entry.name));
+      }
+    };
+    await giveBack(directory).catch(() => {});
+    await rm(directory, { recursive: true, force: true });
+  };
+
+  beforeEach(async () => {
+    // As the system names them: a temporary directory can lie behind a link.
+    root = await realpath(await mkdtemp(join(tmpdir(), 'native-empty-')));
+    outside = await realpath(await mkdtemp(join(tmpdir(), 'native-empty-outside-')));
+    workspace = await ensureNativeWorkspace({ ...ids, root });
+    other = await ensureNativeWorkspace({ projectId: 'p1', intentId: 'i2', root });
+    cache = await ensureNativeCache({ projectId: 'p1', name: 'aidlc', root });
+    for (const directory of elsewhere()) {
+      await mkdir(join(directory, 'acme', 'api', '.git'), { recursive: true });
+      await writeFile(join(directory, 'acme', 'api', '.git', 'HEAD'), 'ref: refs/heads/main\n');
+      await writeFile(join(directory, 'acme', 'api', 'work.txt'), 'not delivered');
+      await writeFile(join(directory, 'theirs.txt'), 'theirs');
+    }
+    kept = await Promise.all(elsewhere().map(treeOf));
+  });
+  afterEach(() => Promise.all([root, outside].map(discard)));
+
+  describe('removes everything and keeps the directory', () => {
+    it('removes files, directories, hidden entries, an empty directory and a deep tree', async () => {
+      await mkdir(join(workspace, 'acme', 'api', '.git', 'objects', 'pack'), { recursive: true });
+      await writeFile(join(workspace, 'acme', 'api', '.git', 'HEAD'), 'ref: refs/heads/main\n');
+      await writeFile(join(workspace, 'acme', 'api', 'README.md'), 'readme');
+      await mkdir(join(workspace, '.aidlc', 'claude', 'projects'), { recursive: true });
+      await writeFile(join(workspace, '.aidlc', 'claude', 'projects', 'session.jsonl'), '{}\n');
+      await writeFile(join(workspace, '.hidden'), 'hidden');
+      await writeFile(join(workspace, 'beside-the-repositories.txt'), 'beside');
+      await mkdir(join(workspace, 'empty'));
+      const deep = join(workspace, ...Array.from({ length: 40 }, (_, level) => `level-${level}`));
+      await mkdir(deep, { recursive: true });
+      await writeFile(join(deep, 'bottom.txt'), 'bottom');
+      const entries = await readdir(workspace, { recursive: true });
+      const held = await open(workspace);
+      try {
+        await expect(empty()).resolves.toEqual({ removed: entries.length });
+        expect(entries.length).toBeGreaterThan(50);
+        expect(await readdir(workspace)).toEqual([]);
+        // The directory that was there, and not one made in its place.
+        expect(await stillThere(held)).toBe(true);
+        expect(await modeOf(workspace)).toBe(0o700);
+      } finally {
+        await held.close();
+      }
+      await untouched();
+    });
+
+    it('counts every entry once: a file, a directory and a link', async () => {
+      await writeFile(join(workspace, 'file.txt'), 'file');
+      await mkdir(join(workspace, 'directory', 'below'), { recursive: true });
+      await writeFile(join(workspace, 'directory', 'file.txt'), 'file');
+      await symlink(other, join(workspace, 'directory', 'link'));
+      await expect(empty()).resolves.toEqual({ removed: 5 });
+      await untouched();
+    });
+
+    it('answers 0 for a workspace that is empty, and the workspace stays', async () => {
+      const held = await open(workspace);
+      try {
+        await expect(empty()).resolves.toEqual({ removed: 0 });
+        expect(await readdir(workspace)).toEqual([]);
+        expect(await stillThere(held)).toBe(true);
+      } finally {
+        await held.close();
+      }
+      // Nor is anything beside it touched: the other intent of the space.
+      expect(await readdir(dirname(workspace))).toEqual(['i1', 'i2']);
+      await untouched();
+    });
+
+    // The path with the limit on directories at a time: many more directories
+    // than places.
+    it('empties a tree of a few thousand files in a few hundred directories', async () => {
+      const directories = [];
+      for (let top = 0; top < 20; top += 1) {
+        for (let below = 0; below < 15; below += 1) {
+          directories.push(join(workspace, `top-${top}`, `below-${below}`));
+        }
+      }
+      await Promise.all(
+        directories.map(async (directory) => {
+          await mkdir(directory, { recursive: true });
+          for (let file = 0; file < 10; file += 1) {
+            await writeFile(join(directory, `file-${file}.txt`), '');
+          }
+        }),
+      );
+      await expect(empty()).resolves.toEqual({ removed: 20 + 300 + 3000 });
+      expect(await readdir(workspace)).toEqual([]);
+    });
+  });
+
+  // A process of the intent can leave a link anywhere in its workspace, and
+  // the runtime could go wherever it leads.
+  describe('follows nothing', () => {
+    it.each([
+      ['the workspace of another intent of the space', () => other],
+      ['the cache of the space', () => cache],
+      ['a directory that is not on the storage', () => outside],
+    ])(
+      'removes a link to %s as a link, at the top and nested, and leaves what it led to',
+      async (_name, target) => {
+        await symlink(target(), join(workspace, 'elsewhere'));
+        await mkdir(join(workspace, 'acme', 'api', 'vendor'), { recursive: true });
+        await symlink(target(), join(workspace, 'acme', 'api', 'vendor', 'elsewhere'));
+        // Through the link the checkout of the other side is in reach.
+        expect(
+          await readFile(join(workspace, 'elsewhere', 'acme', 'api', 'work.txt'), 'utf8'),
+        ).toBe('not delivered');
+        await expect(empty()).resolves.toEqual({ removed: 5 });
+        expect(await readdir(workspace)).toEqual([]);
+        await untouched();
+      },
+    );
+
+    // `acme` is the directory of the owner, and `acme/api` the checkout that
+    // prepare is about to make. Behind the link it is the checkout of the
+    // other intent.
+    it('removes a link in the place of the owner directory of a checkout, and leaves the checkout behind it', async () => {
+      await symlink(join(other, 'acme'), join(workspace, 'acme'));
+      expect((await lstat(join(workspace, 'acme', 'api', '.git'))).isDirectory()).toBe(true);
+      await expect(empty()).resolves.toEqual({ removed: 1 });
+      expect(await readdir(workspace)).toEqual([]);
+      await untouched();
+    });
+
+    it('removes a link to a file, a link that leads nowhere, a link to itself and a link back to the workspace', async () => {
+      await symlink(join(other, 'theirs.txt'), join(workspace, 'to-a-file'));
+      await symlink(join(root, 'not-there'), join(workspace, 'to-nowhere'));
+      await symlink('to-itself', join(workspace, 'to-itself'));
+      await mkdir(join(workspace, 'acme'));
+      await symlink(workspace, join(workspace, 'acme', 'back'));
+      // From `acme`, two levels up: the directory of all intents of the space.
+      await symlink(join('..', '..'), join(workspace, 'acme', 'up'));
+      expect(await readdir(join(workspace, 'acme', 'up'))).toEqual(['i1', 'i2']);
+      await expect(empty()).resolves.toEqual({ removed: 6 });
+      expect(await readdir(workspace)).toEqual([]);
+      expect(await readdir(dirname(workspace))).toEqual(['i1', 'i2']);
+      await untouched();
+    });
+  });
+
+  // A process of the intent runs as the user of the runtime: it can take every
+  // right from what it made, and make more than files and directories. Root is
+  // not held by the rights of a directory, and CI runs the suite as root; the
+  // directories are removed there all the same, without the rights mattering.
+  describe('removes what a process of the intent can leave', () => {
+    // A directory that holds a file and a directory with a file, both
+    // directories with `mode`.
+    const leave = async (directory, mode) => {
+      await mkdir(join(directory, 'inner'), { recursive: true });
+      await writeFile(join(directory, 'file.txt'), 'file');
+      await writeFile(join(directory, 'inner', 'file.txt'), 'file');
+      await chmod(join(directory, 'inner'), mode);
+      await chmod(directory, mode);
+      expect(await modeOf(directory)).toBe(mode);
+    };
+
+    it.each([
+      ['without the right to write', 0o555],
+      ['without the right to read', 0o333],
+      ['without the right to enter', 0o600],
+      ['without any right', 0o000],
+    ])('a directory %s, at the top and nested, with what it holds', async (_name, mode) => {
+      await leave(join(workspace, 'left'), mode);
+      await leave(join(workspace, 'acme', 'api', 'build', 'left'), mode);
+      await expect(empty()).resolves.toEqual({ removed: 4 + 3 + 4 });
+      expect(await readdir(workspace)).toEqual([]);
+    });
+
+    // attachments.js: the directory at 0555 and each file at 0444.
+    it('the files of the intent, read-only as the runtime itself places them', async () => {
+      const references = join(workspace, '.aidlc', 'references');
+      await mkdir(references, { recursive: true });
+      for (const name of ['a1-notes.md', 'manifest.json']) {
+        await writeFile(join(references, name), 'placed');
+        await chmod(join(references, name), 0o444);
+      }
+      await chmod(references, 0o555);
+      await expect(empty()).resolves.toEqual({ removed: 4 });
+      expect(await readdir(workspace)).toEqual([]);
+    });
+
+    it('a file without any right', async () => {
+      await writeFile(join(workspace, 'closed.txt'), 'closed');
+      await chmod(join(workspace, 'closed.txt'), 0o000);
+      await expect(empty()).resolves.toEqual({ removed: 1 });
+      expect(await readdir(workspace)).toEqual([]);
+    });
+
+    // Neither is opened: a pipe would hold whoever opens it until somebody
+    // writes to it.
+    it('a named pipe and a socket, at the top and nested', async () => {
+      await mkdir(join(workspace, 'acme', 'api'), { recursive: true });
+      for (const directory of [workspace, join(workspace, 'acme', 'api')]) {
+        execFileSync('mkfifo', [join(directory, 'pipe')]);
+        // A process that listens and ends without closing leaves the socket.
+        // It is named from the directory: the path of a socket is short.
+        execFileSync(
+          process.execPath,
+          ['-e', "require('node:net').createServer().listen('socket', () => process.exit(0))"],
+          { cwd: directory },
+        );
+        expect((await lstat(join(directory, 'pipe'))).isFIFO()).toBe(true);
+        expect((await lstat(join(directory, 'socket'))).isSocket()).toBe(true);
+      }
+      await expect(empty()).resolves.toEqual({ removed: 6 });
+      expect(await readdir(workspace)).toEqual([]);
+    });
+
+    it.each([
+      ['spaces and a tab', 'two words and a\ttab'],
+      ['a newline', 'one line\nand another'],
+      ['characters outside ASCII', 'ünïcödé 日本語 🙂'],
+      ['a dash at its start, as an option has', '-rf'],
+      ['nothing but two dashes', '--'],
+      ['a pattern of a shell', '*'],
+      ['a variable of a shell', '$HOME'],
+      ['the greatest length a name can have', 'n'.repeat(255)],
+    ])('a file and a directory whose name has %s', async (_name, name) => {
+      await writeFile(join(workspace, name), 'file');
+      await mkdir(join(workspace, 'below', name), { recursive: true });
+      await writeFile(join(workspace, 'below', name, name), 'file');
+      await expect(empty()).resolves.toEqual({ removed: 4 });
+      expect(await readdir(workspace)).toEqual([]);
+    });
+
+    // Linux takes every byte but `/` and NUL in a name, and Git checks a name
+    // out byte for byte: a repository with a file name in Latin-1 is enough.
+    // Read as text, such a name comes back changed and names nothing.
+    describe('with a name that is not valid UTF-8', () => {
+      // "café" and "naïve" in Latin-1.
+      const cafe = Buffer.from([0x63, 0x61, 0x66, 0xe9]);
+      const naive = Buffer.from([0x6e, 0x61, 0xef, 0x76, 0x65]);
+      // A path below the workspace, in bytes.
+      const below = (...names) =>
+        Buffer.concat(
+          [workspace, ...names].flatMap((name) => [Buffer.from('/'), Buffer.from(name)]).slice(1),
+        );
+      // macOS takes no such name, so there the case cannot be.
+      const made = async (skip, make) => {
+        try {
+          await make();
+        } catch (error) {
+          if (error.code === 'EILSEQ') skip('this file system takes no name that is not UTF-8');
+          throw error;
+        }
+      };
+
+      it('a file', async ({ skip }) => {
+        await made(skip, () => writeFile(below(cafe), 'file'));
+        expect(await readdir(workspace, { encoding: 'buffer' })).toEqual([cafe]);
+        await expect(empty()).resolves.toEqual({ removed: 1 });
+        expect(await readdir(workspace)).toEqual([]);
+      });
+
+      it('a directory that holds a file, a directory and a link with such names', async ({
+        skip,
+      }) => {
+        await made(skip, () => mkdir(below(cafe)));
+        await writeFile(below(cafe, naive), 'file');
+        await mkdir(below(cafe, cafe));
+        await writeFile(below(cafe, cafe, 'plain.txt'), 'file');
+        await symlink(other, below(cafe, Buffer.concat([naive, Buffer.from('-link')])));
+        await expect(empty()).resolves.toEqual({ removed: 5 });
+        expect(await readdir(workspace)).toEqual([]);
+        await untouched();
+      });
+    });
+  });
+
+  // The path of the workspace is built from the ids, and a link in it would
+  // lead the removal to wherever it points. Behind each link here lies a
+  // directory with entries, which a removal would empty.
+  describe('refuses a workspace that is no real directory, before it removes anything', () => {
+    const moved = async (directory) => {
+      const to = join(dirname(directory), 'moved');
+      await rename(directory, to);
+      await symlink(to, directory);
+    };
+    it.each([
+      [
+        'the workspace is a link to the workspace of another intent',
+        async () => {
+          await rm(workspace, { recursive: true });
+          await symlink(other, workspace);
+        },
+      ],
+      ['the directory of the intents is a link', () => moved(dirname(workspace))],
+      ['the directory of the space is a link', () => moved(join(root, 'spaces', 'p1'))],
+      ['the directory of the spaces is a link', () => moved(join(root, 'spaces'))],
+    ])('when %s', async (_name, plant) => {
+      await writeFile(join(workspace, 'work.txt'), 'of the intent');
+      await plant();
+      // What the removal would find at the path of the workspace.
+      expect(await readdir(workspace)).not.toEqual([]);
+      const before = await treeOf(root);
+      await expect(empty()).rejects.toMatchObject({ code: 'native_workspace_invalid' });
+      expect(await treeOf(root)).toEqual(before);
+      expect(await treeOf(outside)).toEqual(kept[2]);
+    });
+
+    it('when a file is in the place of the workspace', async () => {
+      await rm(workspace, { recursive: true });
+      await writeFile(workspace, 'a file');
+      await expect(empty()).rejects.toMatchObject({ code: 'native_workspace_invalid' });
+      expect(await readFile(workspace, 'utf8')).toBe('a file');
+      await untouched();
+    });
+
+    // A workspace that is not there is refused as well, and not made: prepare
+    // makes the directory before it empties it.
+    it.each([
+      ['of this intent', { projectId: 'p1', intentId: 'i1' }],
+      ['of an intent of a space that has no directory', { projectId: 'p9', intentId: 'i1' }],
+    ])('when the workspace %s is not there, and makes none', async (_name, missing) => {
+      await rm(workspace, { recursive: true });
+      const before = await treeOf(root);
+      await expect(emptyNativeWorkspace({ ...missing, root })).rejects.toMatchObject({
+        code: 'native_workspace_invalid',
+      });
+      expect(await treeOf(root)).toEqual(before);
+      expect(existsSync(workspace)).toBe(false);
+    });
+
+    // Joined into a path, each of these would name another directory of the
+    // storage: the workspace of the other intent, the directory of all
+    // intents of the space, the space with its cache.
+    it.each([
+      { projectId: 'p1', intentId: '../intents/i2' },
+      { projectId: 'p1', intentId: '.' },
+      { projectId: 'p1', intentId: '..' },
+      { projectId: '..', intentId: 'i1' },
+      { projectId: 'p1/intents/i2', intentId: '..' },
+      { projectId: 'p1', intentId: '' },
+      { projectId: 'p1' },
+    ])('refuses an id that is no path segment, before any path is built: %j', async (bad) => {
+      await writeFile(join(workspace, 'work.txt'), 'of the intent');
+      const before = await treeOf(root);
+      await expect(emptyNativeWorkspace({ ...bad, root })).rejects.toMatchObject({
+        code: 'native_identifier_invalid',
+      });
+      expect(await treeOf(root)).toEqual(before);
+    });
+  });
+
+  // An entry that cannot be removed. Nothing here stands in for the file
+  // system: what lies deeper than the longest path the system takes cannot be
+  // named from the workspace, by anyone. A process gets there one directory
+  // at a time.
+  describe('when an entry cannot be removed', () => {
+    const top = 'd'.repeat(200);
+    // `directory`: directories below each other until the lowest cannot be
+    // named. `file`: directories that can all be named, and in the lowest a
+    // file that cannot.
+    const tooDeep = (what) =>
+      execFileSync(
+        process.execPath,
+        [
+          '-e',
+          `const fs = require('node:fs');
+           const [name, what] = process.argv.slice(1);
+           const into = (directory) => {
+             fs.mkdirSync(directory);
+             process.chdir(directory);
+           };
+           if (what === 'directory') {
+             for (let level = 0; level < 25; level += 1) into(name);
+           } else {
+             const longest = process.platform === 'darwin' ? 1024 : 4096;
+             const room = () => longest - 100 - process.cwd().length - 1;
+             while (room() > name.length) into(name);
+             into('e'.repeat(room()));
+             fs.writeFileSync('f'.repeat(200), '');
+           }`,
+          top,
+          what,
+        ],
+        { cwd: workspace },
+      );
+    // Node names every entry by its whole path too, so `rm` of the system
+    // removes the tree.
+    afterEach(() => execFileSync('rm', ['-rf', '--', join(workspace, top)]));
+
+    it.each([
+      ['a directory that lies too deep to be named', 'directory'],
+      ['a file that lies too deep to be named, in a directory that does not', 'file'],
+    ])('answers the error of the file system and no success: %s', async (_name, what) => {
+      await writeFile(join(workspace, 'beside.txt'), 'beside');
+      tooDeep(what);
+      await expect(empty()).rejects.toMatchObject({ code: 'ENAMETOOLONG' });
+      // The workspace is not empty, and it is still there.
+      expect(await readdir(workspace)).toContain(top);
+      await untouched();
+    });
+
+    // Directories are emptied side by side. The failure is answered when all
+    // of them are done, so that nothing is still being removed afterwards.
+    it('has removed everything else by the time it answers', async () => {
+      // A chain of directories, read one after the other on the way down and
+      // removed one after the other on the way up: several times the steps
+      // that the tree needs to fail.
+      const chain = Array.from({ length: 100 }, (_, level) => `level-${level}`);
+      await mkdir(join(workspace, 'chain', ...chain), { recursive: true });
+      tooDeep('directory');
+      await expect(empty()).rejects.toMatchObject({ code: 'ENAMETOOLONG' });
+      expect(await readdir(workspace)).toEqual([top]);
+    });
   });
 });
