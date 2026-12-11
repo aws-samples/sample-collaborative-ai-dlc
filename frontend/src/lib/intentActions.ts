@@ -1,5 +1,8 @@
 import { ApiError } from '@/services/api';
-import type { Intent } from '@/services/intents';
+import type { Intent, IntentDetail } from '@/services/intents';
+import { describeFailure } from '@/lib/failureReasons';
+import { formatCost, summarizeCost } from '@/lib/metricAggregation';
+import { isNativeIntent } from '@/lib/nativeIntent';
 
 const RESHAPE_STATUSES: ReadonlySet<Intent['status']> = new Set(['WAITING', 'FAILED']);
 
@@ -39,6 +42,75 @@ export function nativeResumeAvailable(
 ): boolean {
   if (intent.status === 'FAILED') return true;
   return intent.status === 'CREATED' && stalled && !intent.orchestratorStartedAt;
+}
+
+const START_OVER_STATUSES: ReadonlySet<Intent['status']> = new Set(['FAILED', 'CANCELLED']);
+
+/**
+ * Whether a native intent can be started over, for Overview and Work alike:
+ * its workspace is emptied and set up again, and the agent starts with the
+ * request of the intent. The Start route takes it for a run that failed and
+ * for one that was cancelled, and refuses every other status. A platform
+ * intent is never started over.
+ */
+export function nativeStartOverAvailable(intent: Pick<Intent, 'status' | 'engine'>): boolean {
+  return isNativeIntent(intent) && START_OVER_STATUSES.has(intent.status);
+}
+
+/** The reasons of a failure that a resume runs into again, in the same workspace. */
+const RESUME_FAILS_AGAIN: ReadonlySet<string> = new Set(['native_checkout_missing']);
+
+/**
+ * Whether a resume of this failed native intent cannot work: its workspace
+ * lost a checkout, and a resume goes on in that workspace. The failure line
+ * offers a start over in the place of "Resume" then. The reason is read as
+ * the line reads it, from the code or from the start of the recorded text.
+ */
+export function nativeResumeCannotWork(
+  intent: Pick<Intent, 'status' | 'engine' | 'failure' | 'failureReason'>,
+): boolean {
+  if (intent.status !== 'FAILED' || !isNativeIntent(intent)) return false;
+  const { code } = describeFailure(
+    intent.failure?.code,
+    intent.failure?.message ?? intent.failureReason,
+    { native: true },
+  );
+  return code !== undefined && RESUME_FAILS_AGAIN.has(code);
+}
+
+/**
+ * What the intent has cost so far, as the last sentence of a confirmation
+ * that spends again: every attempt's metrics, the spend of the intent and not
+ * of one run. It begins with a space, and is empty when nothing is priced.
+ */
+export function costSoFarSentence(metrics: IntentDetail['metrics']): string {
+  const spent = summarizeCost(metrics);
+  if (!spent?.priced) return '';
+  const amount = formatCost(spent.totalCost, spent.currency);
+  return ` So far this intent has cost ${spent.estimated ? 'about ' : ''}${amount}.`;
+}
+
+export interface StartOverConfirmationCopy {
+  title: string;
+  description: string;
+  keep: string;
+  confirm: string;
+}
+
+/**
+ * The AlertDialog copy for a start over, shared by the menu of the intent and
+ * by the failure line. It says what is lost, and names no stage, workflow or
+ * methodology.
+ */
+export function startOverConfirmationCopy(
+  metrics: IntentDetail['metrics'] = [],
+): StartOverConfirmationCopy {
+  return {
+    title: 'Start this intent over?',
+    description: `The workspace is emptied and set up again, and the agent starts from the request of this intent. What the agent wrote and was not delivered is lost, the answers given so far are not passed on, and the agent spends again.${costSoFarSentence(metrics)}`,
+    keep: 'Keep workspace',
+    confirm: 'Start over',
+  };
 }
 
 export interface ResumeNotice {

@@ -81,6 +81,9 @@ function withStageFailure(detail: IntentDetail): IntentDetail {
 
 const TERMINAL: ReadonlySet<Intent['status']> = new Set(['SUCCEEDED', 'FAILED', 'CANCELLED']);
 
+// The actions of the page that start a run again; one runs at a time.
+type RunActionKind = 'restart' | 'resume' | 'startOver';
+
 function BodySkeleton() {
   return (
     <div className="space-y-6">
@@ -139,7 +142,7 @@ function IntentOverview() {
   const canDelete = canManage ?? project?.userRole === 'owner';
   const [configurationOpen, setConfigurationOpen] = useState(false);
   const [reshapeOpen, setReshapeOpen] = useState(false);
-  const [pendingAction, setPendingAction] = useState<'restart' | 'resume' | null>(null);
+  const [pendingAction, setPendingAction] = useState<RunActionKind | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [resumeNotice, setResumeNotice] = useState<ResumeNotice | null>(null);
 
@@ -206,7 +209,7 @@ function IntentOverview() {
   };
 
   const runAction = async (
-    kind: 'restart' | 'resume',
+    kind: RunActionKind,
     action: () => Promise<void>,
     fallback = kind === 'resume' ? 'Failed to resume the run' : 'Failed to restart',
   ) => {
@@ -221,6 +224,18 @@ function IntentOverview() {
       setPendingAction(null);
     }
   };
+
+  // A native intent that failed or was cancelled: its workspace is emptied and
+  // set up again. Confirmed by the dialog of the menu or of the failure line.
+  const handleStartOver = () =>
+    runAction(
+      'startOver',
+      async () => {
+        await intentsService.start(projectId, intentId, { startOver: true });
+        await reload();
+      },
+      'Failed to start the intent over',
+    );
 
   const failedStage = useMemo(
     () =>
@@ -330,7 +345,8 @@ function IntentOverview() {
   const native = isNativeIntent(intent);
   const derived = deriveIntentStatus(intent, { lastActivityAt, gates });
   const mayStartAgain = startAgainAvailable(intent, derived.stalled, Boolean(failedStage));
-  const reshapeBlockedReason = readOnly ? VIEW_ONLY_REASON : reshapeDisabledReason(intent);
+  const viewOnlyReason = readOnly ? VIEW_ONLY_REASON : undefined;
+  const reshapeBlockedReason = viewOnlyReason ?? reshapeDisabledReason(intent);
   const canReshape = reshapeBlockedReason === undefined;
 
   // Recovery replays saved work for any writer. Undoing a human abort and
@@ -348,12 +364,15 @@ function IntentOverview() {
     (activeStages.length
       ? activeStages.every((stage) => mayControlStage(stage.stageId))
       : mayControlStage(intent.currentStage ?? firstNonAutomaticStageId));
+  // One action of the line runs at a time, and a viewer starts none.
+  const actionsDisabled = readOnly || pendingAction !== null;
+  const recoveryDisabled = actionsDisabled || !mayRecover;
   const outcomeActions = {
     restartFromStage: failedStage
       ? {
           stageId: failedStage.stageId,
           pending: pendingAction === 'restart',
-          disabled: readOnly || pendingAction !== null || !mayRecover,
+          disabled: recoveryDisabled,
           onClick: () => void runAction('restart', () => rewindIntent(failedStage.stageId)),
         }
       : undefined,
@@ -362,7 +381,7 @@ function IntentOverview() {
     startAgain: mayStartAgain
       ? {
           pending: pendingAction === 'restart',
-          disabled: readOnly || pendingAction !== null || !mayRecover,
+          disabled: recoveryDisabled,
           onClick: () =>
             void runAction(
               'restart',
@@ -374,9 +393,15 @@ function IntentOverview() {
             ),
         }
       : undefined,
+    // The line shows it in the place of "Resume" where a resume fails again.
+    startOver: {
+      pending: pendingAction === 'startOver',
+      disabled: recoveryDisabled,
+      onClick: () => void handleStartOver(),
+    },
     resume: {
       pending: pendingAction === 'resume',
-      disabled: readOnly || pendingAction !== null,
+      disabled: actionsDisabled,
       onClick: () =>
         void runAction('resume', async () =>
           setResumeNotice(await resumeOrExplain(resumeIntent, reload)),
@@ -428,6 +453,9 @@ function IntentOverview() {
                 onNewVersion={pinningEnabled ? () => navigate(newVersionPath) : undefined}
                 onCancel={canCancel ? handleCancel : undefined}
                 onDelete={canDelete ? handleDelete : undefined}
+                onStartOver={handleStartOver}
+                startOverDisabledReason={viewOnlyReason}
+                metrics={detail.metrics}
               />
             </>
           }

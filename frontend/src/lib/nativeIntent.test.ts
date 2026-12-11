@@ -8,7 +8,14 @@ vi.mock('@/services/api', async (importOriginal) => ({
 }));
 
 import { isNativeIntent, nativeChoiceText } from './nativeIntent';
-import { nativeResumeAvailable, reshapeDisabledReason } from './intentActions';
+import {
+  costSoFarSentence,
+  nativeResumeAvailable,
+  nativeResumeCannotWork,
+  nativeStartOverAvailable,
+  reshapeDisabledReason,
+  startOverConfirmationCopy,
+} from './intentActions';
 import { intentCompiledQuery } from './intentEntry';
 import { qk } from './queryKeys';
 import type { Intent, IntentDetail } from '@/services/intents';
@@ -112,6 +119,169 @@ describe('nativeResumeAvailable', () => {
       }
     },
   );
+});
+
+const STATUSES = [
+  'DRAFT',
+  'CREATED',
+  'RUNNING',
+  'WAITING',
+  'SUCCEEDED',
+  'FAILED',
+  'CANCELLED',
+] as const;
+
+// The states in which the Start route starts a native intent over.
+describe('nativeStartOverAvailable', () => {
+  it.each(['FAILED', 'CANCELLED'] as const)(
+    'offers a start over on a %s native intent',
+    (status) => {
+      expect(nativeStartOverAvailable({ status, engine: 'native' })).toBe(true);
+    },
+  );
+
+  it.each(['DRAFT', 'CREATED', 'RUNNING', 'WAITING', 'SUCCEEDED'] as const)(
+    'offers none on a %s native intent',
+    (status) => {
+      expect(nativeStartOverAvailable({ status, engine: 'native' })).toBe(false);
+    },
+  );
+
+  it.each(STATUSES)('offers none on a %s platform intent', (status) => {
+    // A platform intent carries no engine on its row.
+    expect(nativeStartOverAvailable({ status })).toBe(false);
+    expect(nativeStartOverAvailable({ status, engine: undefined })).toBe(false);
+  });
+});
+
+// The failure that a resume runs into again: the line offers a start over.
+describe('nativeResumeCannotWork', () => {
+  const failedWith = (code: string, over: Partial<Intent> = {}) =>
+    ({
+      status: 'FAILED',
+      engine: 'native',
+      failure: { code, message: code },
+      failureReason: code,
+      ...over,
+    }) as Intent;
+
+  it('is so for a failed native intent whose workspace lost a checkout', () => {
+    expect(nativeResumeCannotWork(failedWith('native_checkout_missing'))).toBe(true);
+  });
+
+  it('reads the reason as the failure line does, also from the start of the recorded text', () => {
+    const recorded = 'native_checkout_missing: the checkout of the second repository is gone';
+    expect(
+      nativeResumeCannotWork(
+        failedWith('native_checkout_missing', {
+          failure: { code: 'native_checkout_missing', message: recorded },
+          failureReason: recorded,
+        }),
+      ),
+    ).toBe(true);
+    // A row that holds the reason as a text alone.
+    expect(
+      nativeResumeCannotWork(
+        failedWith('native_checkout_missing', { failure: null, failureReason: recorded }),
+      ),
+    ).toBe(true);
+  });
+
+  it.each([
+    'native_turn_timeout',
+    'cli_nonzero_exit',
+    'checkout_failed',
+    'native_workspace_not_emptied',
+    'native_workspace_invalid',
+    'native_brand_new',
+  ])('is not so for a run that failed with %s, which a resume can get past', (code) => {
+    expect(nativeResumeCannotWork(failedWith(code))).toBe(false);
+  });
+
+  it('is not so for a failure without a reason', () => {
+    expect(
+      nativeResumeCannotWork(
+        failedWith('native_checkout_missing', { failure: null, failureReason: null }),
+      ),
+    ).toBe(false);
+  });
+
+  it.each(STATUSES.filter((status) => status !== 'FAILED'))(
+    'is not so for a %s native intent, whatever its row still says of a failure',
+    (status) => {
+      expect(nativeResumeCannotWork(failedWith('native_checkout_missing', { status }))).toBe(false);
+    },
+  );
+
+  it.each(STATUSES)('is never so for a %s platform intent', (status) => {
+    const platform = failedWith('native_checkout_missing', { status, engine: undefined });
+    expect(nativeResumeCannotWork(platform)).toBe(false);
+  });
+});
+
+// The words of the confirmation of a start over, for the menu and the failure line.
+describe('startOverConfirmationCopy', () => {
+  const DESCRIPTION =
+    'The workspace is emptied and set up again, and the agent starts from the request of this intent. What the agent wrote and was not delivered is lost, the answers given so far are not passed on, and the agent spends again.';
+  const metric = (cost: Partial<NonNullable<IntentDetail['metrics'][number]['cost']>> | null) =>
+    ({
+      metricId: 'm-1',
+      stageInstanceId: null,
+      metrics: { tokensInput: 1000, tokensOutput: 200 },
+      timestamp: '2026-12-08T10:00:00.000Z',
+      cost:
+        cost === null
+          ? null
+          : {
+              model: null,
+              inputCost: 0.3,
+              outputCost: 0.12,
+              totalCost: 0.42,
+              currency: 'USD',
+              priced: true,
+              estimated: false,
+              ...cost,
+            },
+    }) as IntentDetail['metrics'][number];
+
+  it('asks the question, says what is lost and what is kept, and repeats the verb', () => {
+    expect(startOverConfirmationCopy()).toEqual({
+      title: 'Start this intent over?',
+      description: DESCRIPTION,
+      keep: 'Keep workspace',
+      confirm: 'Start over',
+    });
+    expect(startOverConfirmationCopy([])).toEqual(startOverConfirmationCopy());
+  });
+
+  it('names neither a stage nor a workflow, and no methodology by its name', () => {
+    const { title, description } = startOverConfirmationCopy([metric({})]);
+    for (const text of [title, description]) {
+      expect(text).not.toMatch(/stage|workflow/i);
+      expect(text).not.toMatch(/ai-?dlc|aidlc|\.md\b|\//i);
+    }
+  });
+
+  it('ends with what the intent has cost so far, when that is priced', () => {
+    expect(startOverConfirmationCopy([metric({})]).description).toBe(
+      `${DESCRIPTION} So far this intent has cost $0.42.`,
+    );
+    // Two runs of the agent: the spend of the intent, not of one run.
+    expect(startOverConfirmationCopy([metric({}), metric({})]).description).toBe(
+      `${DESCRIPTION} So far this intent has cost $0.84.`,
+    );
+    expect(startOverConfirmationCopy([metric({ estimated: true })]).description).toBe(
+      `${DESCRIPTION} So far this intent has cost about $0.42.`,
+    );
+  });
+
+  it('says nothing of a cost that is not priced', () => {
+    expect(startOverConfirmationCopy([metric({ priced: false })]).description).toBe(DESCRIPTION);
+    expect(startOverConfirmationCopy([metric(null)]).description).toBe(DESCRIPTION);
+    expect(costSoFarSentence([])).toBe('');
+    expect(costSoFarSentence([metric({ priced: false })])).toBe('');
+    expect(costSoFarSentence([metric({})])).toBe(' So far this intent has cost $0.42.');
+  });
 });
 
 describe('intentCompiledQuery', () => {

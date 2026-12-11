@@ -1537,6 +1537,12 @@ export const intentsService = {
       agentCli?: AgentCli;
       skipStageIds?: string[];
       composedGrid?: Record<string, 'EXECUTE' | 'SKIP'> | null;
+      /**
+       * A native intent that failed or was cancelled: its workspace is emptied
+       * and set up again, and the agent starts with the request of the intent.
+       * Without it the route resumes such an intent in the workspace it has.
+       */
+      startOver?: boolean;
     },
   ) =>
     listWrite(
