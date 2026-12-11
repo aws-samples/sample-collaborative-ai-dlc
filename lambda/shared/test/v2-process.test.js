@@ -4664,12 +4664,18 @@ describe('createProcessStore — native workspace record', () => {
   // that start takes the four records of the workspace off the row, so that
   // the runtime sets the workspace up anew, and the rollback of that launch
   // puts them back while no loop has claimed it. No other write takes them
-  // off, and none puts one back.
+  // off, and none puts one back. The same launch marks the row for a start
+  // over, which the loop of the intent reads: the mark stays until a loop
+  // claims the launch the row is in, whatever becomes of the intent meanwhile,
+  // and nothing but that launch sets it.
   describe('the records of a native workspace when the intent is started over', () => {
     const CONDITION_FAILED = { name: 'ConditionalCheckFailedException' };
     const NOT_A_START_OVER =
       'The records of a native workspace are only taken off the row by the launch that starts the intent over';
     const NOT_THE_RECORDS = 'Only the records of a native workspace are put back';
+    const NOT_THE_MARK = 'nativeStartOver is the mark of a start over, or it is not there';
+    const NOT_A_CLAIM = 'The mark of a start over is taken off the row by the claim of its loop';
+    const MARK = 'nativeStartOver';
     const NOT_A_LAUNCH =
       'The methodology of a native intent can only be captured during a conditional launch';
     const RECORDS = ['nativeWorkspace', 'nativeInstall', 'nativeConversation', 'nativeBegun'];
@@ -4719,10 +4725,13 @@ describe('createProcessStore — native workspace record', () => {
     ];
     const without = (row, fields) =>
       Object.fromEntries(Object.entries(row).filter(([field]) => !fields.includes(field)));
-    // The records of a row as Start hands them to the rollback: null for one
-    // the row does not hold.
+    // What Start hands to the rollback of a row it read: the four records and
+    // the mark of a start over, each null where the row does not hold it.
     const recordsOf = (row) =>
-      Object.fromEntries(RECORDS.map((field) => [field, row[field] ?? null]));
+      Object.fromEntries([...RECORDS, MARK].map((field) => [field, row[field] ?? null]));
+    const expectRecordsOff = (row) => {
+      for (const field of RECORDS) expect(row, field).not.toHaveProperty(field);
+    };
 
     // A native intent as a run leaves it that ended. Start launched it, its
     // loop claimed it, and the runtime and the loop wrote the records through
@@ -4826,6 +4835,70 @@ describe('createProcessStore — native workspace record', () => {
         nativeRecords: recordsOf(before),
         ...more,
       });
+    // What the loop of a start over writes first: its claim of the launch
+    // that Start named, which takes the mark off the row.
+    const claim = (executionId, more = {}) =>
+      store.updateExecution({
+        executionId,
+        orchestratorRunId: 'run-new',
+        orchestratorStartedAt: LATER,
+        orchestratorExpiresAt: LATEST,
+        fromStatus: 'CREATED',
+        ifDurableExecutionName: SECOND,
+        nativeStartOver: null,
+        ...more,
+      });
+    // What the watchdog writes for an intent whose launch no loop claimed.
+    const repair = (row) =>
+      store.updateExecution({
+        executionId: row.executionId,
+        projectId: 'p1',
+        status: 'FAILED',
+        fromStatus: 'CREATED',
+        startedAt: row.startedAt,
+        completedAt: ENDED_AT,
+        failureReason: 'durable_execution_not_found',
+        pendingHumanTaskId: null,
+        resumeRequired: null,
+        ...(row.orchestratorRunId ? { ifOrchestratorRunId: row.orchestratorRunId } : {}),
+      });
+    // What a cancel writes for an intent that is being started.
+    const cancel = (row) =>
+      store.updateExecution({
+        executionId: row.executionId,
+        projectId: 'p1',
+        status: 'CANCELLED',
+        fromStatus: 'CREATED',
+        repairRelaunch: null,
+        startedAt: row.startedAt,
+        pendingHumanTaskId: null,
+        resumeRequired: null,
+        completedAt: ENDED_AT,
+        orchestratorRunId: null,
+      });
+    // What Start writes for a plain start of an intent that was started
+    // before, its resume: a launch from the one the row is in, which says
+    // nothing of the records. The row records no install, so the methodology
+    // is captured anew.
+    const resume = (row, more = {}) =>
+      store.updateExecution({
+        executionId: row.executionId,
+        projectId: 'p1',
+        status: 'CREATED',
+        fromStatus: row.status,
+        startedAt: row.startedAt,
+        durableExecutionName: THIRD,
+        durableExecutionArn: null,
+        orchestratorStartedAt: null,
+        orchestratorExpiresAt: null,
+        failureReason: null,
+        failure: null,
+        startedBy: 'u-resume',
+        nativeMethodology: NOW,
+        ifDurableExecutionName: row.durableExecutionName,
+        ...(row.status === 'CREATED' ? { ifOrchestratorUnclaimed: true } : {}),
+        ...more,
+      });
     // A record that something other than the launch left on the row.
     const putOnRow = (executionId, field, value) =>
       baseSend.call(
@@ -4840,7 +4913,7 @@ describe('createProcessStore — native workspace record', () => {
       );
 
     it.each(ENDED)(
-      'takes exactly the four records off the row of %s, and captures the methodology although the row records an install',
+      'takes exactly the four records off the row of %s and marks it for a start over, and captures the methodology although the row records an install',
       async (_label, status) => {
         const executionId = `e-over-${status.toLowerCase()}`;
         const { before, launched } = await ended(executionId, status);
@@ -4853,13 +4926,17 @@ describe('createProcessStore — native workspace record', () => {
           nativeBegun: true,
           answerAttachments: [FILE],
         });
+        expect(before).not.toHaveProperty(MARK);
         time = LATER;
         const row = await startOver(executionId, status, { nativeMethodology: NOW });
-        for (const field of RECORDS) expect(row, field).not.toHaveProperty(field);
+        expectRecordsOff(row);
+        expect(row[MARK]).toBe(true);
         // Nothing else of the row differs but what a launch writes: the
-        // status with its index entries, the time, and what Start gave.
+        // status with its index entries, the time, and what Start gave. The
+        // mark is the one attribute the row gains.
         expect(row).toEqual({
           ...without(before, RECORDS),
+          nativeStartOver: true,
           status: 'CREATED',
           GSI1SK: launched.GSI1SK,
           GSI2SK: launched.GSI2SK,
@@ -4886,8 +4963,13 @@ describe('createProcessStore — native workspace record', () => {
       expect(RECORDS.filter((field) => field in before)).toEqual(RECORDS.slice(0, records));
       time = LATER;
       const row = await startOver(executionId, 'FAILED', { nativeMethodology: NOW });
-      expect(row).toMatchObject({ status: 'CREATED', nativeMethodology: NOW, updatedAt: LATER });
-      for (const field of RECORDS) expect(row, field).not.toHaveProperty(field);
+      expect(row).toMatchObject({
+        status: 'CREATED',
+        nativeMethodology: NOW,
+        nativeStartOver: true,
+        updatedAt: LATER,
+      });
+      expectRecordsOff(row);
       expect(await stored(executionId)).toEqual(row);
     });
 
@@ -4902,10 +4984,12 @@ describe('createProcessStore — native workspace record', () => {
         ).rejects.toMatchObject(CONDITION_FAILED);
         expect(await stored('e-over-plain')).toEqual(before);
       }
-      // Without a methodology that launch lands and keeps the records: a resume.
+      // Without a methodology that launch lands and keeps the records: a
+      // resume, which marks nothing.
       const row = await startOver('e-over-plain', 'FAILED', { nativeRecords: undefined });
       expect(row).toMatchObject({ status: 'CREATED', nativeMethodology: FORK });
       for (const field of RECORDS) expect(row[field], field).toEqual(before[field]);
+      expect(row).not.toHaveProperty(MARK);
     });
 
     it.each([
@@ -5002,10 +5086,11 @@ describe('createProcessStore — native workspace record', () => {
       time = LATER;
       await expect(startOver('e-over-platform', 'FAILED')).rejects.toMatchObject(CONDITION_FAILED);
       expect(await stored('e-over-platform')).toEqual(before);
-      // The same launch without the word on the records restarts it, as it did.
-      await expect(
-        startOver('e-over-platform', 'FAILED', { nativeRecords: undefined }),
-      ).resolves.toMatchObject({ status: 'CREATED', ...records });
+      // The same launch without the word on the records restarts it, as it
+      // did: with what the row held, and without a mark.
+      const restarted = await startOver('e-over-platform', 'FAILED', { nativeRecords: undefined });
+      expect(restarted).toMatchObject({ status: 'CREATED', ...records });
+      expect(restarted).not.toHaveProperty(MARK);
     });
 
     it.each([
@@ -5083,7 +5168,7 @@ describe('createProcessStore — native workspace record', () => {
         });
 
       it.each(ENDED)(
-        'puts the four back exactly as the launch found them on %s, with the methodology and the files of before',
+        'puts the four back exactly as the launch found them on %s, with the methodology and the files of before, and takes the mark off again',
         async (_label, status) => {
           const executionId = `e-back-${status.toLowerCase()}`;
           const { before } = await ended(executionId, status);
@@ -5096,12 +5181,15 @@ describe('createProcessStore — native workspace record', () => {
           expect(launched).toMatchObject({
             status: 'CREATED',
             nativeMethodology: NOW,
+            nativeStartOver: true,
             answerAttachments: [],
             attachmentRevision: before.attachmentRevision + 1,
           });
-          for (const field of RECORDS) expect(launched, field).not.toHaveProperty(field);
+          expectRecordsOff(launched);
 
           time = LATEST;
+          // The row held no mark before the launch, which Start says with null.
+          expect(recordsOf(before)[MARK]).toBeNull();
           const row = await putBack(before, {
             nativeMethodology: before.nativeMethodology,
             answerAttachments: before.answerAttachments,
@@ -5109,16 +5197,93 @@ describe('createProcessStore — native workspace record', () => {
           });
 
           // The whole row is the one of before, but for the time and for the
-          // revision that the two writes of the attachments moved on.
+          // revision that the two writes of the attachments moved on: the
+          // mark that the launch set is gone with the rest.
           expect(row).toEqual({
             ...before,
             updatedAt: LATEST,
             attachmentRevision: before.attachmentRevision + 2,
           });
           expect(row.status).toBe(status);
+          expect(row).not.toHaveProperty(MARK);
           expect(await stored(executionId)).toEqual(row);
         },
       );
+
+      // A start over that no loop began: its launch stayed unclaimed, and the
+      // watchdog repaired the intent to failed, or a member cancelled it. The
+      // row holds the mark of that start over and none of the records. A
+      // member starts it over again, and the hand-off of that launch fails.
+      it.each([
+        ['the watchdog repaired to failed', 'FAILED', repair],
+        ['a member cancelled', 'CANCELLED', cancel],
+      ])(
+        'leaves the mark on a row that held it before this launch, of a start over that no loop began and that %s',
+        async (_label, status, end) => {
+          const executionId = `e-back-marked-${status.toLowerCase()}`;
+          await ended(executionId, 'FAILED');
+          await end(await startOver(executionId, 'FAILED', { nativeMethodology: NOW }));
+          const before = await stored(executionId);
+          expect(before).toMatchObject({
+            status,
+            nativeStartOver: true,
+            durableExecutionName: SECOND,
+          });
+          expectRecordsOff(before);
+
+          time = LATER;
+          const launched = await startOver(executionId, status, {
+            durableExecutionName: THIRD,
+            ifDurableExecutionName: SECOND,
+          });
+          expect(launched).toMatchObject({
+            status: 'CREATED',
+            nativeStartOver: true,
+            durableExecutionName: THIRD,
+          });
+
+          time = LATEST;
+          // Start read the mark on the row, and hands it to the rollback.
+          expect(recordsOf(before)).toEqual({
+            nativeWorkspace: null,
+            nativeInstall: null,
+            nativeConversation: null,
+            nativeBegun: null,
+            nativeStartOver: true,
+          });
+          const row = await putBack(before, { ifDurableExecutionName: THIRD });
+
+          expect(row).toEqual({ ...before, updatedAt: LATEST });
+          expect(row[MARK]).toBe(true);
+          expectRecordsOff(row);
+          expect(await stored(executionId)).toEqual(row);
+        },
+      );
+
+      // The store does what the rollback says of the mark, and reads nothing
+      // of it on the row: null and no word take it off, also where the row
+      // held it before the launch.
+      it.each([
+        ['null for the mark', (records) => ({ ...records, nativeStartOver: null })],
+        ['no word of the mark', (records) => without(records, [MARK])],
+      ])('takes the mark off a row that is given %s in its rollback', async (label, given) => {
+        const executionId = `e-back-unmarked-${label.replace(/\W/g, '-')}`;
+        await ended(executionId, 'FAILED');
+        await repair(await startOver(executionId, 'FAILED'));
+        const before = await stored(executionId);
+        expect(before[MARK]).toBe(true);
+        await startOver(executionId, 'FAILED', {
+          durableExecutionName: THIRD,
+          ifDurableExecutionName: SECOND,
+        });
+        time = LATER;
+        const row = await putBack(before, {
+          ifDurableExecutionName: THIRD,
+          nativeRecords: given(recordsOf(before)),
+        });
+        expect(row).toEqual({ ...without(before, [MARK]), updatedAt: LATER });
+        expect(await stored(executionId)).toEqual(row);
+      });
 
       it.each([
         ['null', (records) => records],
@@ -5140,17 +5305,21 @@ describe('createProcessStore — native workspace record', () => {
           const row = await putBack(before, { nativeRecords });
           expect(row).toEqual({ ...before, updatedAt: LATER });
           for (const field of RECORDS.slice(1)) expect(row, field).not.toHaveProperty(field);
+          // The mark of the launch is gone, for null and for no word of it.
+          expect(row).not.toHaveProperty(MARK);
           expect(await stored(executionId)).toEqual(row);
         },
       );
 
-      it('puts nothing back with no entry at all, on a row that held none', async () => {
+      it('puts nothing back with no entry at all, on a row that held none, and takes the mark off', async () => {
         const { before } = await ended('e-back-none', 'CANCELLED', { records: 0 });
-        await startOver('e-back-none', 'CANCELLED');
+        const launched = await startOver('e-back-none', 'CANCELLED');
+        expect(launched[MARK]).toBe(true);
         time = LATER;
         const row = await putBack(before, { nativeRecords: {} });
         expect(row).toEqual({ ...before, updatedAt: LATER });
-        for (const field of RECORDS) expect(row, field).not.toHaveProperty(field);
+        expectRecordsOff(row);
+        expect(row).not.toHaveProperty(MARK);
       });
 
       it.each([
@@ -5235,6 +5404,18 @@ describe('createProcessStore — native workspace record', () => {
           { nativeConversation: false },
           'nativeConversation is not a record of the row',
         ],
+        // The mark of a start over is `true`, or the row did not hold it.
+        ['the mark of a start over as false', { ...GIVEN, nativeStartOver: false }, NOT_THE_MARK],
+        ['the mark of a start over as a text', { ...GIVEN, nativeStartOver: 'true' }, NOT_THE_MARK],
+        ['the mark of a start over as a number', { ...GIVEN, nativeStartOver: 1 }, NOT_THE_MARK],
+        ['the mark of a start over as zero', { nativeStartOver: 0 }, NOT_THE_MARK],
+        ['the mark of a start over as an empty text', { nativeStartOver: '' }, NOT_THE_MARK],
+        [
+          'the mark of a start over as an object',
+          { ...GIVEN, nativeStartOver: { startOver: true } },
+          NOT_THE_MARK,
+        ],
+        ['the mark of a start over as a list', { nativeStartOver: [true] }, NOT_THE_MARK],
       ])('throws on %s, before any write', async (_label, nativeRecords, message) => {
         ddb.send.mockClear();
         await expect(unsent({ ...ROLLBACK, nativeRecords })).rejects.toThrow(new Error(message));
@@ -5269,17 +5450,7 @@ describe('createProcessStore — native workspace record', () => {
       );
 
       it.each([
-        [
-          'a loop has claimed the launch',
-          (executionId) =>
-            store.updateExecution({
-              executionId,
-              orchestratorRunId: 'run-new',
-              orchestratorStartedAt: LATER,
-              fromStatus: 'CREATED',
-              ifDurableExecutionName: SECOND,
-            }),
-        ],
+        ['a loop has claimed the launch', (executionId) => claim(executionId)],
         [
           'the row names another launch',
           (executionId) =>
@@ -5301,13 +5472,7 @@ describe('createProcessStore — native workspace record', () => {
         [
           'the loop that began all the same is running',
           async (executionId) => {
-            await store.updateExecution({
-              executionId,
-              orchestratorRunId: 'run-new',
-              orchestratorStartedAt: LATER,
-              fromStatus: 'CREATED',
-              ifDurableExecutionName: SECOND,
-            });
+            await claim(executionId);
             await store.updateExecution({
               executionId,
               projectId: 'p1',
@@ -5441,6 +5606,273 @@ describe('createProcessStore — native workspace record', () => {
       });
     });
 
+    // The mark says that the launch the row is in starts the intent over. The
+    // loop of the intent reads it, and takes it off the row with its claim.
+    // Until then it stays, whatever becomes of the intent: a start over that
+    // no loop began is still one when the intent is launched again.
+    describe('the mark of a start over', () => {
+      // A start over that no loop has begun: the row as its launch left it.
+      const startedOver = async (executionId, status = 'FAILED') => {
+        await ended(executionId, status);
+        return startOver(executionId, status, { nativeMethodology: NOW });
+      };
+      const unsent = (write) =>
+        store.updateExecution({
+          executionId: 'e-mark-unsent',
+          projectId: 'p1',
+          startedAt: PREPARED,
+          ...write,
+        });
+      // The claim of a loop, without what it says of the mark.
+      const CLAIM = {
+        orchestratorRunId: 'run-new',
+        orchestratorStartedAt: LATER,
+        orchestratorExpiresAt: LATEST,
+        fromStatus: 'CREATED',
+        ifDurableExecutionName: SECOND,
+      };
+
+      it.each(ENDED)(
+        'goes off the row of %s with the claim of the loop that begins the start over, which writes nothing else but its run',
+        async (_label, status) => {
+          const executionId = `e-mark-claimed-${status.toLowerCase()}`;
+          const launched = await startedOver(executionId, status);
+          expect(launched[MARK]).toBe(true);
+          time = LATER;
+          const row = await claim(executionId);
+          expect(row).not.toHaveProperty(MARK);
+          expect(row).toEqual({
+            ...without(launched, [MARK]),
+            orchestratorRunId: 'run-new',
+            orchestratorStartedAt: LATER,
+            orchestratorExpiresAt: LATEST,
+            updatedAt: LATER,
+          });
+          expect(await stored(executionId)).toEqual(row);
+        },
+      );
+
+      it('is taken off a row that holds none as well: the claim lands, and the row gains nothing', async () => {
+        await ended('e-mark-none', 'FAILED');
+        // The launch of a resume, which marks nothing.
+        const launched = await startOver('e-mark-none', 'FAILED', { nativeRecords: undefined });
+        expect(launched).not.toHaveProperty(MARK);
+        time = LATER;
+        const row = await claim('e-mark-none');
+        expect(row).toEqual({
+          ...launched,
+          orchestratorRunId: 'run-new',
+          orchestratorStartedAt: LATER,
+          orchestratorExpiresAt: LATEST,
+          updatedAt: LATER,
+        });
+        expect(await stored('e-mark-none')).toEqual(row);
+      });
+
+      // The mark goes with the claim, so under the conditions of the claim:
+      // the launch that the loop was invoked for, and an intent that is still
+      // being started.
+      it.each([
+        [
+          'names another launch than the one the row is in',
+          () => {},
+          (executionId) => claim(executionId, { ifDurableExecutionName: FIRST }),
+        ],
+        ['finds an intent that the watchdog has repaired to failed', repair, claim],
+        ['finds an intent that a member has cancelled', cancel, claim],
+        [
+          'finds an intent that was launched again meanwhile',
+          (row) => resume(row),
+          (executionId) => claim(executionId),
+        ],
+      ])(
+        'stays on the row when the claim %s: the claim is refused, and the row is left alone',
+        async (label, meanwhile, late) => {
+          const executionId = `e-mark-kept-${label.replace(/\W/g, '-')}`;
+          await meanwhile(await startedOver(executionId));
+          const before = await stored(executionId);
+          time = LATER;
+          await expect(late(executionId)).rejects.toMatchObject(CONDITION_FAILED);
+          expect(await stored(executionId)).toEqual(before);
+          expect(before[MARK]).toBe(true);
+        },
+      );
+
+      // What can become of an intent that was started over before a loop
+      // claims it. None of it is the claim, and none of it takes the mark off
+      // or puts a record back.
+      it.each([
+        [
+          'the launch of a plain start when no loop picked the intent up',
+          (row) => resume(row),
+          { status: 'CREATED', durableExecutionName: THIRD, startedBy: 'u-resume' },
+        ],
+        [
+          'the repair of the watchdog',
+          repair,
+          { status: 'FAILED', failureReason: 'durable_execution_not_found' },
+        ],
+        [
+          'the launch of a plain start after that repair',
+          async (row) => resume(await repair(row)),
+          { status: 'CREATED', durableExecutionName: THIRD, failureReason: null },
+        ],
+        [
+          'the rollback of that plain start, whose hand-off failed',
+          async (row) => {
+            const repaired = await repair(row);
+            await resume(repaired);
+            return store.updateExecution({
+              executionId: row.executionId,
+              projectId: 'p1',
+              status: 'FAILED',
+              fromStatus: 'CREATED',
+              startedAt: row.startedAt,
+              startedBy: repaired.startedBy,
+              failureReason: repaired.failureReason,
+              failure: repaired.failure,
+              orchestratorRunId: repaired.orchestratorRunId,
+              durableExecutionName: repaired.durableExecutionName,
+              orchestratorStartedAt: repaired.orchestratorStartedAt,
+              nativeMethodology: repaired.nativeMethodology,
+              ifDurableExecutionName: THIRD,
+            });
+          },
+          { status: 'FAILED', durableExecutionName: SECOND, startedBy: 'u-again' },
+        ],
+        [
+          'a cancel while the intent is being started',
+          cancel,
+          { status: 'CANCELLED', orchestratorRunId: null },
+        ],
+        [
+          'the name of its durable execution, written after the hand-off',
+          (row) =>
+            store.updateExecution({
+              executionId: row.executionId,
+              durableExecutionArn: 'arn:of:the:launch',
+              ifDurableExecutionName: SECOND,
+            }),
+          { status: 'CREATED', durableExecutionArn: 'arn:of:the:launch' },
+        ],
+      ])('stays on the row through %s, and the records stay off', async (label, write, left) => {
+        const executionId = `e-mark-through-${label.replace(/\W/g, '-')}`;
+        const launched = await startedOver(executionId);
+        time = LATER;
+        const row = await write(launched);
+        expect(row).toMatchObject({ ...left, nativeStartOver: true, updatedAt: LATER });
+        expectRecordsOff(row);
+        expect(await stored(executionId)).toEqual(row);
+      });
+
+      // The claim of a run and nothing else: a write that is no claim does
+      // not take the mark off, whatever else it is.
+      it.each([
+        ['a launch, as a write with a status', { status: 'CREATED' }],
+        ['a relaunch of the intent', { status: 'CREATED', orchestratorRunId: undefined }],
+        ['a write that sets the intent running', { status: 'RUNNING' }],
+        ['the rollback of a launch', { status: 'FAILED' }],
+        ['a cancel', { status: 'CANCELLED', orchestratorRunId: null }],
+        ['a write without a run to claim for', { orchestratorRunId: undefined }],
+        ['a write that takes the run off the row', { orchestratorRunId: null }],
+        ['a claim for a run without a name', { orchestratorRunId: '' }],
+        ['a claim for a run that is a number', { orchestratorRunId: 7 }],
+        ['a claim for a run that is `true`', { orchestratorRunId: true }],
+        [
+          'a write under the run that owns the row',
+          { orchestratorRunId: undefined, fromStatus: undefined, ifOrchestratorRunId: RUN },
+        ],
+        ['a claim of a failed intent', { fromStatus: 'FAILED' }],
+        ['a claim of a cancelled intent', { fromStatus: 'CANCELLED' }],
+        ['a claim of a running intent', { fromStatus: 'RUNNING' }],
+        ['a claim of a draft', { fromStatus: 'DRAFT' }],
+        ['a claim that names no status to come from', { fromStatus: undefined }],
+        ['a claim that names null to come from', { fromStatus: null }],
+      ])('throws on null for the mark in %s, before any write', async (_label, change) => {
+        ddb.send.mockClear();
+        await expect(unsent({ ...CLAIM, ...change, nativeStartOver: null })).rejects.toThrow(
+          new Error(NOT_A_CLAIM),
+        );
+        expect(ddb.send).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['`true`', true],
+        ['false', false],
+        ['zero', 0],
+        ['an empty text', ''],
+        ['the word null', 'null'],
+        ['the word true', 'true'],
+        ['an object', {}],
+        ['a list', []],
+      ])(
+        'throws on %s in the place of null in the claim of a loop, before any write',
+        async (_label, nativeStartOver) => {
+          ddb.send.mockClear();
+          await expect(unsent({ ...CLAIM, nativeStartOver })).rejects.toThrow(
+            new Error(NOT_A_CLAIM),
+          );
+          expect(ddb.send).not.toHaveBeenCalled();
+        },
+      );
+
+      // Only the launch of a start over marks a row, by itself: no write of
+      // an execution takes the mark as a value.
+      it.each([
+        [
+          'the launch of a start over',
+          { status: 'CREATED', fromStatus: 'FAILED', nativeRecords: null },
+        ],
+        [
+          'the rollback of a start over',
+          {
+            status: 'CANCELLED',
+            fromStatus: 'CREATED',
+            ifDurableExecutionName: SECOND,
+            ifOrchestratorUnclaimed: true,
+            nativeRecords: { nativeBegun: true },
+          },
+        ],
+        ['the first launch of a draft', { status: 'CREATED', fromStatus: 'DRAFT' }],
+        ['the launch of a resume', { status: 'CREATED', fromStatus: 'FAILED' }],
+        [
+          'the launch of an intent that was never picked up',
+          {
+            status: 'CREATED',
+            fromStatus: 'CREATED',
+            ifOrchestratorUnclaimed: true,
+            ifDurableExecutionName: SECOND,
+          },
+        ],
+        ['the claim of a loop', CLAIM],
+        ['a write under the run that owns the row', { ifOrchestratorRunId: RUN }],
+        ['a write without a condition', {}],
+      ])('throws on a mark that %s would set, before any write', async (_label, write) => {
+        ddb.send.mockClear();
+        await expect(unsent({ ...write, nativeStartOver: true })).rejects.toThrow(
+          new Error(NOT_A_CLAIM),
+        );
+        expect(ddb.send).not.toHaveBeenCalled();
+      });
+
+      // The words of the two operations do not mix: the rollback of a start
+      // over says what becomes of the mark among its records.
+      it('throws on null for the mark beside the records of a rollback, before any write', async () => {
+        ddb.send.mockClear();
+        await expect(
+          unsent({
+            status: 'FAILED',
+            fromStatus: 'CREATED',
+            ifDurableExecutionName: SECOND,
+            ifOrchestratorUnclaimed: true,
+            nativeRecords: { nativeBegun: true },
+            nativeStartOver: null,
+          }),
+        ).rejects.toThrow(new Error(NOT_A_CLAIM));
+        expect(ddb.send).not.toHaveBeenCalled();
+      });
+    });
+
     // After the launch the row is the one of an intent whose workspace was
     // never set up: the writers of the records ask of it what they ask of a
     // row after a first start.
@@ -5473,15 +5905,10 @@ describe('createProcessStore — native workspace record', () => {
         expect(installed.nativeInstall).toEqual({ ...install, installedAt: LATER });
         await store.recordNativeConversation({ executionId, conversation });
 
-        // The loop of the start over claims the launch, and marks the work.
-        await store.updateExecution({
-          executionId,
-          orchestratorRunId: 'run-new',
-          orchestratorStartedAt: LATER,
-          fromStatus: 'CREATED',
-          ifDurableExecutionName: SECOND,
-          ifOrchestratorUnclaimed: true,
-        });
+        // The loop of the start over claims the launch, which takes the mark
+        // of the start over off the row, and marks the work.
+        expect((await stored(executionId))[MARK]).toBe(true);
+        await claim(executionId);
         await expect(
           store.updateExecution({ executionId, ifOrchestratorRunId: RUN, nativeBegun: true }),
         ).rejects.toMatchObject(CONDITION_FAILED);
@@ -5491,9 +5918,10 @@ describe('createProcessStore — native workspace record', () => {
           nativeBegun: true,
         });
         expect(row).toEqual({
-          ...launched,
+          ...without(launched, [MARK]),
           orchestratorRunId: 'run-new',
           orchestratorStartedAt: LATER,
+          orchestratorExpiresAt: LATEST,
           updatedAt: LATER,
           nativeWorkspace: { repos, preparedAt: LATER },
           nativeInstall: { ...install, installedAt: LATER },

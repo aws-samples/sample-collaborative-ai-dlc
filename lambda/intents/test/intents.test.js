@@ -22331,10 +22331,15 @@ describe('native engine', () => {
         // cancelled takes it. The launch takes the records of the workspace
         // and the files of the answers off the row and captures the
         // methodology of the space anew, so that the runtime sets the
-        // workspace up again, and it tells the loop. Everything else of the
-        // start is that of a resume.
+        // workspace up again, and it marks the row for the loop. The mark
+        // stays until a loop claims the launch the row is in: an intent that
+        // was started over and that no loop picked up is still one to start
+        // over when it is started again. The orchestrator is handed the event
+        // of a resume, under an action of its own for a row that is marked.
+        // Everything else of the start is that of a resume.
         describe('that is started over', () => {
           const OVER = { startOver: true };
+          const MARK = 'nativeStartOver';
           // A body that does not say the word: such a start is a plain one.
           const NOT_THE_WORD = [
             ['no word of a start over', {}],
@@ -22353,6 +22358,7 @@ describe('native engine', () => {
           // What a start over writes of the row beside the launch.
           const STARTED_OVER = [
             ...RECORD_FIELDS,
+            MARK,
             'answerAttachments',
             'attachmentRevision',
             'nativeMethodology',
@@ -22440,6 +22446,82 @@ describe('native engine', () => {
           const expectRecordsGone = (row) => {
             for (const field of RECORD_FIELDS) expect(row, field).not.toHaveProperty(field);
           };
+          // What Start hands to the orchestrator for a launch of a native
+          // intent: the intent and the launch, under the action of the
+          // launch, and nothing else. `start-over` is the action for a row
+          // that is marked for a start over, and `start` for every other.
+          const eventOf = (id, action, launch = metaOf(id).durableExecutionName) => ({
+            action,
+            intentId: id,
+            executionId: id,
+            durableExecutionName: launch,
+          });
+          const handOffs = () => invoked().map((call) => call.Payload);
+          // An intent that a member started over a moment ago, and whose
+          // launch no loop has claimed: the row holds the mark and none of
+          // the records. `first` is the event of that launch.
+          const seedStartedOver = async (seed = seedFailedWithAll) => {
+            const seeded = await seed();
+            await spaceNamesNext(seeded.projectId);
+            const res = await start(seeded.sub, seeded.projectId, seeded.id, OVER);
+            expect(res.statusCode, res.body).toBe(202);
+            const [first] = handOffs();
+            lambdaMock.resetHistory();
+            agentcoreMock.resetHistory();
+            const launched = structuredClone(metaOf(seeded.id));
+            expect(launched).toMatchObject({
+              status: 'CREATED',
+              nativeStartOver: true,
+              orchestratorStartedAt: null,
+            });
+            expectRecordsGone(launched);
+            return { ...seeded, first, launched };
+          };
+          // The watchdog finds that the durable execution of the launch has
+          // ended, and repairs the intent to failed.
+          const repairedByTheWatchdog = async (id) => {
+            lambdaMock
+              .on(ListDurableExecutionsByFunctionCommand)
+              .resolves({ DurableExecutions: [{ Status: 'FAILED' }] });
+            const out = await handler({
+              action: 'repair-durable-executions',
+              candidates: [structuredClone(metaOf(id))],
+            });
+            expect(out).toMatchObject({ checked: 1, repaired: 1, errors: [] });
+            expect(metaOf(id)).toMatchObject({
+              status: 'FAILED',
+              failureReason: 'durable_execution_failed',
+            });
+            // The repair is not of this moment for the start that follows.
+            setStatus(id, { updatedAt: ago(5 * MINUTE) });
+            return structuredClone(metaOf(id));
+          };
+          // A start over that no loop began: the launch stayed unclaimed, and
+          // then the intent ended again. The row holds the mark still.
+          const NEVER_BEGUN = [
+            [
+              'the watchdog repaired to failed',
+              async () => {
+                const seeded = await seedStartedOver();
+                return { ...seeded, before: await repairedByTheWatchdog(seeded.id) };
+              },
+              'FAILED',
+            ],
+            [
+              'a member cancelled',
+              async () => {
+                const seeded = await seedStartedOver();
+                const { sub, projectId, id } = seeded;
+                const cancelled = await request(sub, projectId, id, 'POST', '/cancel');
+                expect(cancelled.statusCode, cancelled.body).toBe(200);
+                lambdaMock.resetHistory();
+                agentcoreMock.resetHistory();
+                setStatus(id, { updatedAt: ago(5 * MINUTE) });
+                return { ...seeded, before: structuredClone(metaOf(id)) };
+              },
+              'CANCELLED',
+            ],
+          ];
           const gateRow = (id, humanTaskId) =>
             procStore.get(keyOf(`EXEC#${id}`, `HUMAN#${humanTaskId}`));
           // A question that a run asked and nobody answered.
@@ -22474,11 +22556,12 @@ describe('native engine', () => {
             }
           };
 
-          it('starts a failed intent over for the member who asks: the records and the files of its answers go, the methodology is the one the space names now, and the loop is told', async () => {
+          it('starts a failed intent over for the member who asks: the records and the files of its answers go, the methodology is the one the space names now, and the row is marked for the loop', async () => {
             const { sub, projectId, id } = await seedFailedWithAll();
             const starter = await member(projectId);
             const asked = await spaceNamesNext(projectId);
             const before = structuredClone(metaOf(id));
+            expect(before).not.toHaveProperty(MARK);
             expect(before).toMatchObject({
               status: 'FAILED',
               ...FAILURE,
@@ -22515,6 +22598,8 @@ describe('native engine', () => {
               orchestratorExpiresAt: null,
             });
             expectRecordsGone(meta);
+            // The row says that this launch starts the intent over.
+            expect(meta[MARK]).toBe(true);
             // The files of the answers are no inputs any more; the file the
             // intent was created with stays one.
             expect(meta.answerAttachments).toEqual([]);
@@ -22539,7 +22624,7 @@ describe('native engine', () => {
             expect(meta.durableExecutionName).toMatch(new RegExp(`^intent-${id}-[0-9a-f]{16}$`));
             expect(meta.durableExecutionName).not.toBe(before.durableExecutionName);
             // The launch, the failure, the member, and what a start over
-            // takes off or captures: nothing else is written.
+            // takes off, captures or marks: nothing else is written.
             expect(changedFields(before, meta)).toEqual(
               [
                 ...LAUNCHED,
@@ -22552,20 +22637,15 @@ describe('native engine', () => {
                 ...STARTED_OVER,
               ].toSorted(),
             );
-            // One hand-off, which names the launch and says what it is.
+            // One hand-off, which names the launch: the event of a resume,
+            // under the action of a row that is marked.
             expect(invoked()).toEqual([
               expect.objectContaining({
-                Payload: {
-                  action: 'start',
-                  intentId: id,
-                  executionId: id,
-                  durableExecutionName: meta.durableExecutionName,
-                  startOver: true,
-                },
                 InvocationType: 'Event',
                 DurableExecutionName: meta.durableExecutionName,
               }),
             ]);
+            expect(handOffs()).toStrictEqual([eventOf(id, 'start-over')]);
             expect(runtimeCalls()).toEqual([]);
           });
 
@@ -22600,20 +22680,16 @@ describe('native engine', () => {
             });
             expect(meta.orchestratorRunId).toBeNull();
             expectRecordsGone(meta);
+            // The row names no run: the mark alone tells the loop this launch
+            // from a first start.
+            expect(before).not.toHaveProperty(MARK);
+            expect(meta[MARK]).toBe(true);
             expect(asked).toEqual([{ action: 'methodology-status', projectId, setting: NEXT }]);
             expect(meta.durableExecutionName).not.toBe(before.durableExecutionName);
             expect(changedFields(before, meta)).toEqual(
               [...LAUNCHED, 'durableExecutionArn', ...STARTED_OVER].toSorted(),
             );
-            expect(invoked().map((call) => call.Payload)).toStrictEqual([
-              {
-                action: 'start',
-                intentId: id,
-                executionId: id,
-                durableExecutionName: meta.durableExecutionName,
-                startOver: true,
-              },
-            ]);
+            expect(handOffs()).toStrictEqual([eventOf(id, 'start-over')]);
             // The cancel closed the gates of its run, and the row names no
             // run whose gates this start could close.
             expect(gateRow(id, 'asked-by-another-run')).toEqual(gate);
@@ -22621,7 +22697,7 @@ describe('native engine', () => {
           });
 
           it.each(NOT_THE_WORD)(
-            'resumes a failed intent with %s: the records and the files stay, and the loop is told of no start over',
+            'resumes a failed intent with %s: the records and the files stay, the row is not marked, and the event is the one of a start',
             async (_label, body) => {
               const { sub, projectId, id } = await seedFailedWithAll();
               const asked = await spaceNamesNext(projectId);
@@ -22643,16 +22719,56 @@ describe('native engine', () => {
               expect(changedFields(before, meta)).toEqual(
                 [...LAUNCHED, 'durableExecutionArn', 'failure', 'failureReason'].toSorted(),
               );
+              expect(meta).not.toHaveProperty(MARK);
               // The install is recorded: the setting of the space is not read.
               expect(asked).toEqual([]);
-              expect(invoked().map((call) => call.Payload)).toStrictEqual([
-                {
-                  action: 'start',
-                  intentId: id,
-                  executionId: id,
-                  durableExecutionName: meta.durableExecutionName,
-                },
+              expect(handOffs()).toStrictEqual([eventOf(id, 'start')]);
+            },
+          );
+
+          // A start over that no loop began left a failed intent whose row
+          // holds the mark and none of the records. A plain start of it is a
+          // resume by its request. It writes no mark and takes none off, and
+          // puts no record back: the intent is still one to start over, and
+          // is handed to the orchestrator as one.
+          it.each(NOT_THE_WORD)(
+            'keeps the mark of a start over that no loop began through the plain start of the failed intent with %s, and hands it over as a start over',
+            async (_label, body) => {
+              const { projectId, id, first } = await seedStartedOver();
+              const starter = await member(projectId);
+              const before = await repairedByTheWatchdog(id);
+              expect(before[MARK]).toBe(true);
+              expectRecordsGone(before);
+
+              const res = await start(starter, projectId, id, body);
+
+              expect(res.statusCode, res.body).toBe(202);
+              const meta = metaOf(id);
+              expect(meta[MARK]).toBe(true);
+              expectRecordsGone(meta);
+              expect(meta).toMatchObject({
+                status: 'CREATED',
+                startedBy: starter,
+                failureReason: null,
+                // The files of the answers stay out, and the methodology is
+                // the one the start over captured.
+                answerAttachments: [],
+                nativeMethodology: NEXT,
+                orchestratorRunId: 'run-failed',
+              });
+              // The launch of a resume, and nothing of a start over: the
+              // launch of before left no claim on the row to clear.
+              expect(changedFields(before, meta)).toEqual([
+                'durableExecutionName',
+                'failureReason',
+                'startedBy',
+                'starterEmail',
+                'starterName',
+                'status',
+                'updatedAt',
               ]);
+              expect(meta.durableExecutionName).not.toBe(first.durableExecutionName);
+              expect(handOffs()).toStrictEqual([eventOf(id, 'start-over')]);
             },
           );
 
@@ -22717,6 +22833,25 @@ describe('native engine', () => {
                 },
                 {},
               ]),
+              // The row of these holds the mark of a start over already. It
+              // is the status that refuses, as for any intent that is being
+              // started.
+              [
+                'an intent that was started over a moment ago',
+                'CREATED',
+                () => seedStartedOver(),
+                {},
+              ],
+              [
+                'an intent that was started over and never picked up',
+                'CREATED',
+                async () => {
+                  const seeded = await seedStartedOver();
+                  setStatus(seeded.id, { updatedAt: ago(5 * MINUTE) });
+                  return seeded;
+                },
+                {},
+              ],
             ];
 
             it.each(NOT_ENDED)(
@@ -22752,14 +22887,9 @@ describe('native engine', () => {
                 const res = await start(sub, projectId, id, body);
 
                 expect(res.statusCode, res.body).toBe(202);
-                expect(invoked().map((call) => call.Payload)).toStrictEqual([
-                  {
-                    action: 'start',
-                    intentId: id,
-                    executionId: id,
-                    durableExecutionName: metaOf(id).durableExecutionName,
-                  },
-                ]);
+                // No start over came before: the row is not marked.
+                expect(metaOf(id)).not.toHaveProperty(MARK);
+                expect(handOffs()).toStrictEqual([eventOf(id, 'start')]);
               },
             );
 
@@ -23002,6 +23132,108 @@ describe('native engine', () => {
             });
           });
 
+          // No loop came for the launch of a start over. The intent is being
+          // started, so it cannot be started over, before the minute and
+          // after it; a plain start takes it after the minute, as it takes
+          // every intent that was never picked up. The row keeps the mark and
+          // stays without the records through that launch, so the loop that
+          // comes for it starts the intent over.
+          it.each(ENDED)(
+            'takes the plain start of %s that was started over and never picked up, after a minute: the mark stays, the records stay off, and the new launch is handed over as a start over',
+            async (_label, seed) => {
+              const { projectId, id, first, launched } = await seedStartedOver(seed);
+              const starter = await member(projectId);
+              const lastWrite = Date.parse(launched.updatedAt);
+              const clock = vi.spyOn(Date, 'now');
+              try {
+                for (const elapsed of [1000, MINUTE]) {
+                  clock.mockReturnValue(lastWrite + elapsed);
+                  const over = await start(starter, projectId, id, OVER);
+                  expect(over.statusCode).toBe(409);
+                  expect(JSON.parse(over.body)).toEqual(unavailable('CREATED'));
+                  expectBeingStarted(await start(starter, projectId, id, {}));
+                }
+                clock.mockReturnValue(lastWrite + MINUTE + 1);
+                const late = await start(starter, projectId, id, OVER);
+                expect(late.statusCode).toBe(409);
+                expect(JSON.parse(late.body)).toEqual(unavailable('CREATED'));
+                // None of the five has written or handed off anything.
+                expect(metaOf(id)).toEqual(launched);
+                expect(orchestratorInvokes()).toHaveLength(0);
+
+                const res = await start(starter, projectId, id, {});
+                expect(res.statusCode, res.body).toBe(202);
+              } finally {
+                clock.mockRestore();
+              }
+              const meta = metaOf(id);
+              expect(meta[MARK]).toBe(true);
+              expectRecordsGone(meta);
+              expect(meta).toMatchObject({
+                status: 'CREATED',
+                startedBy: starter,
+                orchestratorStartedAt: null,
+                answerAttachments: [],
+                nativeMethodology: NEXT,
+              });
+              // A launch of its own, and nothing else of the row.
+              expect(meta.durableExecutionName).not.toBe(launched.durableExecutionName);
+              expect(changedFields(launched, meta)).toEqual([
+                'durableExecutionName',
+                'startedBy',
+                'starterEmail',
+                'starterName',
+                'updatedAt',
+              ]);
+              expect(first).toStrictEqual(eventOf(id, 'start-over', launched.durableExecutionName));
+              expect(handOffs()).toStrictEqual([eventOf(id, 'start-over')]);
+
+              // It is being started again: still no start over.
+              const again = await start(starter, projectId, id, OVER);
+              expect(again.statusCode).toBe(409);
+              expect(JSON.parse(again.body)).toEqual(unavailable('CREATED'));
+              expect(metaOf(id)[MARK]).toBe(true);
+            },
+          );
+
+          // One loop for an intent: the loop of the first launch can claim it
+          // in the moment a plain start has read the intent as never picked
+          // up. The launch of that start is refused, and the row stays the one
+          // of that loop, whose claim has taken the mark.
+          it('refuses the plain start of an intent that was started over and never picked up when the loop of its launch claims it after the request read it, and writes nothing', async () => {
+            const { projectId, id, first } = await seedStartedOver();
+            const starter = await member(projectId);
+            setStatus(id, { updatedAt: ago(5 * MINUTE) });
+            const seen = {};
+            afterTheRead(async () => {
+              await withStore((processStore) =>
+                processStore.updateExecution({
+                  executionId: id,
+                  orchestratorRunId: 'run-late',
+                  orchestratorStartedAt: new Date().toISOString(),
+                  fromStatus: 'CREATED',
+                  ifDurableExecutionName: first.durableExecutionName,
+                  nativeStartOver: null,
+                }),
+              );
+              seen.rows = rowsOf(id);
+            });
+
+            const res = await start(starter, projectId, id, {});
+
+            expect(res.statusCode).toBe(409);
+            expect(JSON.parse(res.body)).toEqual(CHANGED);
+            expect(rowsOf(id)).toEqual(seen.rows);
+            expect(metaOf(id)).toMatchObject({
+              status: 'CREATED',
+              orchestratorRunId: 'run-late',
+              durableExecutionName: first.durableExecutionName,
+            });
+            expect(metaOf(id)).not.toHaveProperty(MARK);
+            expectRecordsGone(metaOf(id));
+            expect(orchestratorInvokes()).toHaveLength(0);
+          });
+
           // The run before can have ended while it waited at a question. A
           // start over closes its gates as a resume does, and says what it was.
           it('closes the gates that the run before left pending, before the launch is written, and leaves the gate of another run and an answered gate with its files alone', async () => {
@@ -23085,7 +23317,8 @@ describe('native engine', () => {
               expect(res.statusCode).toBe(500);
               expect(JSON.parse(res.body)).toEqual(FAILED_HAND_OFF);
             };
-            // What the loop of a launch writes first.
+            // What the loop of a start over writes first: its claim, which
+            // takes the mark off the row.
             const claim = (id, event) =>
               withStore((processStore) =>
                 processStore.updateExecution({
@@ -23094,12 +23327,12 @@ describe('native engine', () => {
                   orchestratorStartedAt: new Date().toISOString(),
                   fromStatus: 'CREATED',
                   ifDurableExecutionName: event.durableExecutionName,
-                  ifOrchestratorUnclaimed: true,
+                  nativeStartOver: null,
                 }),
               );
 
             it.each(ENDED)(
-              'puts %s back exactly as the member read it, and takes a second start over',
+              'puts %s back exactly as the member read it, without the mark, and takes a second start over',
               async (_label, seed, status) => {
                 const { sub, projectId, id } = await seed();
                 const starter = await member(projectId);
@@ -23110,11 +23343,13 @@ describe('native engine', () => {
                 const res = await start(starter, projectId, id, OVER);
 
                 expectFailed(res);
-                // The launch that was handed off had taken all of it off.
+                // The launch that was handed off had taken all of it off,
+                // and had marked the row.
                 expect(seen.handedOff).toMatchObject({
                   status: 'CREATED',
                   startedBy: starter,
                   nativeMethodology: NEXT,
+                  nativeStartOver: true,
                   answerAttachments: [],
                   attachmentRevision: before.attachmentRevision + 1,
                   failure: null,
@@ -23122,19 +23357,18 @@ describe('native engine', () => {
                   orchestratorStartedAt: null,
                 });
                 expectRecordsGone(seen.handedOff);
-                expect(seen.event).toStrictEqual({
-                  action: 'start',
-                  intentId: id,
-                  executionId: id,
-                  durableExecutionName: seen.handedOff.durableExecutionName,
-                  startOver: true,
-                });
+                expect(seen.event).toStrictEqual(
+                  eventOf(id, 'start-over', seen.handedOff.durableExecutionName),
+                );
                 expect(seen.handedOff.durableExecutionName).not.toBe(before.durableExecutionName);
 
                 const meta = structuredClone(metaOf(id));
                 // The whole row is the one of before, but for the time of the
                 // write and the revision of the attachments, which the launch
-                // and its rollback each moved on.
+                // and its rollback each moved on. The mark is gone with the
+                // rest: the row held none before.
+                expect(before).not.toHaveProperty(MARK);
+                expect(meta).not.toHaveProperty(MARK);
                 expect(changedFields(before, meta)).toEqual(['attachmentRevision', 'updatedAt']);
                 expect(meta.attachmentRevision).toBe(before.attachmentRevision + 2);
                 expect(meta).toMatchObject({
@@ -23174,11 +23408,12 @@ describe('native engine', () => {
                   metaOf(id).durableExecutionName,
                 ]);
                 expect(new Set([before.durableExecutionName, ...names]).size).toBe(3);
-                expect(invoked().map((call) => call.Payload.startOver)).toEqual([true, true]);
+                expect(metaOf(id)[MARK]).toBe(true);
+                expect(handOffs()).toStrictEqual([seen.event, eventOf(id, 'start-over')]);
               },
             );
 
-            it('leaves a failed intent that a resume takes, with the records, the files and the methodology of before', async () => {
+            it('leaves a failed intent that a resume takes, with the records, the files and the methodology of before, and that is handed over as a start', async () => {
               const { sub, projectId, id } = await seedFailedWithAll();
               await spaceNamesNext(projectId);
               const before = structuredClone(metaOf(id));
@@ -23194,12 +23429,68 @@ describe('native engine', () => {
                 expect(meta[field], field).toEqual(before[field]);
               }
               expect(meta).toMatchObject({ status: 'CREATED', nativeMethodology: SETTING });
-              expect(invoked().at(-1).Payload).toStrictEqual({
-                action: 'start',
-                intentId: id,
-                executionId: id,
-                durableExecutionName: meta.durableExecutionName,
+              // The start over was taken back whole: the resume is no start
+              // over, on the row and in its event.
+              expect(meta).not.toHaveProperty(MARK);
+              expect(handOffs().at(-1)).toStrictEqual(eventOf(id, 'start'));
+            });
+
+            // The row held the mark before this request: a start over came
+            // before, which no loop began. The rollback of this launch puts
+            // the row back as the member read it, so with the mark: the intent
+            // is still one to start over, also for a plain start.
+            it.each(NEVER_BEGUN)(
+              'leaves the mark on an intent that held it before, of a start over that no loop began and that %s, and whose next start is handed over as a start over',
+              async (_label, seed, status) => {
+                const { sub, projectId, id, before } = await seed();
+                expect(before).toMatchObject({ status, nativeStartOver: true });
+                expectRecordsGone(before);
+                const seen = failHandOff(id);
+
+                expectFailed(await start(sub, projectId, id, OVER));
+
+                expect(seen.handedOff).toMatchObject({ status: 'CREATED', nativeStartOver: true });
+                expect(seen.event).toStrictEqual(
+                  eventOf(id, 'start-over', seen.handedOff.durableExecutionName),
+                );
+                const meta = structuredClone(metaOf(id));
+                expect(meta[MARK]).toBe(true);
+                expectRecordsGone(meta);
+                // The row of before, but for the time of the write: no files
+                // of answers were left on it to move a revision.
+                expect(changedFields(before, meta)).toEqual(['updatedAt']);
+                expect(meta.status).toBe(status);
+
+                // What takes the intent next finds the mark: a plain start of
+                // the failed one, and a start over of the cancelled one.
+                const next = await start(sub, projectId, id, status === 'FAILED' ? {} : OVER);
+                expect(next.statusCode, next.body).toBe(202);
+                expect(metaOf(id)).toMatchObject({ status: 'CREATED', nativeStartOver: true });
+                expectRecordsGone(metaOf(id));
+                expect(handOffs()).toStrictEqual([seen.event, eventOf(id, 'start-over')]);
+              },
+            );
+
+            // The rollback of a plain start says nothing of the mark, and
+            // leaves it where it is.
+            it('leaves the mark on a failed intent whose plain start fails at the hand-off', async () => {
+              const { sub, projectId, id, before } = await NEVER_BEGUN[0][1]();
+              const seen = failHandOff(id);
+
+              expectFailed(await start(sub, projectId, id, {}));
+
+              expect(seen.handedOff).toMatchObject({ status: 'CREATED', nativeStartOver: true });
+              expect(seen.event).toStrictEqual(
+                eventOf(id, 'start-over', seen.handedOff.durableExecutionName),
+              );
+              expect(changedFields(before, structuredClone(metaOf(id)))).toEqual(['updatedAt']);
+              expect(metaOf(id)).toMatchObject({
+                status: 'FAILED',
+                nativeStartOver: true,
+                failureReason: before.failureReason,
+                durableExecutionName: before.durableExecutionName,
               });
+              expectRecordsGone(metaOf(id));
             });
 
             // A run that failed while it prepared the workspace recorded
@@ -23231,10 +23522,16 @@ describe('native engine', () => {
                 nativeMethodology: before.nativeMethodology,
               });
               expectRecordsGone(meta);
+              expect(meta).not.toHaveProperty(MARK);
 
               expect((await start(sub, projectId, id, OVER)).statusCode).toBe(202);
-              expect(metaOf(id)).toMatchObject({ status: 'CREATED', failure: null });
-              expect(invoked().map((call) => call.Payload.startOver)).toEqual([true, true]);
+              expect(metaOf(id)).toMatchObject({
+                status: 'CREATED',
+                failure: null,
+                nativeStartOver: true,
+              });
+              expect(handOffs()).toStrictEqual([seen.event, eventOf(id, 'start-over')]);
+              expect(seen.event.action).toBe('start-over');
             });
 
             it('leaves a cancelled intent cancelled: a plain start is refused as before', async () => {
@@ -23281,6 +23578,9 @@ describe('native engine', () => {
                 });
                 expect(meta.orchestratorStartedAt).toEqual(expect.any(String));
                 expectRecordsGone(meta);
+                // The claim took the mark, and nothing put it back.
+                expect(seen.handedOff[MARK]).toBe(true);
+                expect(meta).not.toHaveProperty(MARK);
                 expect(orchestratorInvokes()).toHaveLength(1);
               },
             );
@@ -23318,6 +23618,8 @@ describe('native engine', () => {
                 orchestratorStartedAt: null,
                 answerAttachments: [],
                 pendingGateAttachments: [],
+                // Nothing was taken back, the mark neither.
+                nativeStartOver: true,
               });
               expectRecordsGone(left);
 
@@ -23339,20 +23641,20 @@ describe('native engine', () => {
               } finally {
                 clock.mockRestore();
               }
-              // The loop of that start finds a row without the records, for
-              // which the runtime sets the workspace up anew.
+              // The loop of that start finds a row with the mark and without
+              // the records: it starts the intent over, and the runtime sets
+              // the workspace up anew.
               const meta = metaOf(id);
-              expect(meta).toMatchObject({ status: 'CREATED', nativeMethodology: NEXT });
+              expect(meta).toMatchObject({
+                status: 'CREATED',
+                nativeMethodology: NEXT,
+                nativeStartOver: true,
+              });
               expectRecordsGone(meta);
-              expect(invoked().map((call) => call.Payload)).toStrictEqual([
-                seen.event,
-                {
-                  action: 'start',
-                  intentId: id,
-                  executionId: id,
-                  durableExecutionName: meta.durableExecutionName,
-                },
-              ]);
+              expect(handOffs()).toStrictEqual([seen.event, eventOf(id, 'start-over')]);
+              expect(seen.event).toStrictEqual(
+                eventOf(id, 'start-over', left.durableExecutionName),
+              );
             });
 
             // What else can become of the row while a hand-off is in doubt.
@@ -23435,20 +23737,18 @@ describe('native engine', () => {
               expect(JSON.parse(res.body)).toEqual(CHANGED);
               expect(rowsOf(id)).toEqual(landed.rows);
               expect(told()).toEqual(landed.told);
-              // One launch, which is the one that landed.
-              expect(invoked()).toHaveLength(1);
-              const launch = invoked()[0].Payload;
-              expect(launch.startOver).toBe(first.startOver);
-              expect(metaOf(id)).toMatchObject({
-                status: 'CREATED',
-                startedBy: other,
-                durableExecutionName: launch.durableExecutionName,
-              });
-              // The row is the one of that launch: with the records for a
-              // resume, and without them for a start over.
+              // One launch, which is the one that landed, under its action.
+              expect(handOffs()).toStrictEqual([
+                eventOf(id, first.startOver ? 'start-over' : 'start'),
+              ]);
+              expect(metaOf(id)).toMatchObject({ status: 'CREATED', startedBy: other });
+              // The row is the one of that launch: with the records and no
+              // mark for a resume, and without them and marked for a start
+              // over.
               expect(RECORD_FIELDS.filter((field) => field in metaOf(id))).toEqual(
                 first.startOver ? [] : RECORD_FIELDS,
               );
+              expect(metaOf(id)[MARK]).toBe(first.startOver ? true : undefined);
             },
           );
 
@@ -23490,58 +23790,89 @@ describe('native engine', () => {
             },
           );
 
-          // The event of a start over, given to the orchestrator as Start
-          // sent it.
+          // The event of a launch, given to the orchestrator as Start sent
+          // it. The loop reads on the row what the launch is: a start over
+          // for a row that is marked, whatever the event says.
           describe('the loop that the launch invokes', () => {
             const REFUSED = { ok: false, reason: 'native_storage_unavailable', detail: null };
             const typesOf = (intentId) => eventsOf(intentId).map((event) => event.eventType);
+            // What a loop does first for a launch that follows a run.
+            const AGAIN = /resume|start-over|started-over/;
+            const expectStartedOver = (loop, id, starter) => {
+              expect(loop.result).toEqual(REFUSED);
+              expect(loop.steps.slice(0, 3)).toEqual([
+                'load-meta',
+                'native-claim',
+                'native-started-over-event',
+              ]);
+              expect(loop.steps).toContain('native-start-over-stop');
+              expect(loop.steps.filter((step) => /resume/.test(step))).toEqual([]);
+              // The session is stopped before the workspace is prepared.
+              expect(loop.steps.indexOf('native-start-over-stop')).toBeLessThan(
+                loop.steps.findIndex((step) => /^native-prepare(?!-event)/.test(step)),
+              );
+              expect(loop.stopSession).toHaveBeenCalledOnce();
+              expect(loop.runtime).toHaveBeenCalledOnce();
+              expect(
+                eventsOf(id).filter((event) => event.eventType === 'v2.native.startedOver'),
+              ).toEqual([expect.objectContaining({ summary: `Run started over by ${starter}@x` })]);
+              expect(typesOf(id)).not.toContain('v2.native.resumed');
+            };
 
             it.each(ENDED)(
-              'enters the loop of %s as a start over: it says so on the timeline and stops the session before it prepares',
+              'enters the loop of %s as a start over: it says so on the timeline and stops the session before it prepares, and its claim takes the mark off the row',
               async (_label, seed) => {
                 const { projectId, id } = await seed();
                 const starter = await member(projectId);
                 await spaceNamesNext(projectId);
                 expect((await start(starter, projectId, id, OVER)).statusCode).toBe(202);
                 const { Payload } = invoked().at(-1);
-                expect(Payload.startOver).toBe(true);
+                // The event says nothing but the launch and its action.
+                expect(Payload).toStrictEqual(eventOf(id, 'start-over'));
+                expect(metaOf(id)[MARK]).toBe(true);
 
                 const loop = await runLoop(Payload);
 
-                expect(loop.result).toEqual(REFUSED);
-                expect(loop.steps.slice(0, 3)).toEqual([
-                  'load-meta',
-                  'native-claim',
-                  'native-started-over-event',
-                ]);
-                expect(loop.steps).toContain('native-start-over-stop');
-                expect(loop.steps.filter((step) => /resume/.test(step))).toEqual([]);
-                expect(loop.stopSession).toHaveBeenCalledOnce();
-                expect(loop.runtime).toHaveBeenCalledOnce();
-                expect(eventsOf(id)).toEqual(
-                  expect.arrayContaining([
-                    expect.objectContaining({
-                      eventType: 'v2.native.startedOver',
-                      summary: `Run started over by ${starter}@x`,
-                    }),
-                  ]),
-                );
-                expect(typesOf(id)).not.toContain('v2.native.resumed');
-                // The loop claimed the launch that Start named.
+                expectStartedOver(loop, id, starter);
+                // The loop claimed the launch that Start named, and its claim
+                // took the mark: the intent has a run again.
                 expect(metaOf(id)).toMatchObject({
                   status: 'FAILED',
                   failure: { code: 'native_storage_unavailable' },
                   durableExecutionName: Payload.durableExecutionName,
                 });
                 expect(metaOf(id).orchestratorRunId).toMatch(/^run-/);
+                expect(metaOf(id)).not.toHaveProperty(MARK);
+                expectRecordsGone(metaOf(id));
+
+                // So the start that follows is a resume, on the row, in its
+                // event and in its loop.
+                lambdaMock.resetHistory();
+                expect((await start(starter, projectId, id, {})).statusCode).toBe(202);
+                expect(metaOf(id)).not.toHaveProperty(MARK);
+                expect(handOffs()).toStrictEqual([eventOf(id, 'start')]);
+                const resumed = await runLoop(handOffs()[0]);
+                expect(resumed.steps.slice(0, 3)).toEqual([
+                  'load-meta',
+                  'native-claim',
+                  'native-resumed-event',
+                ]);
+                expect(
+                  resumed.steps.filter((step) => /start-over|started-over/.test(step)),
+                ).toEqual([]);
+                expect(
+                  eventsOf(id).filter((event) => event.eventType === 'v2.native.startedOver'),
+                ).toHaveLength(1);
               },
             );
 
             it('enters the loop of a resume as before: as a resume', async () => {
               const { sub, projectId, id } = await seedFailedWithAll();
               expect((await start(sub, projectId, id, {})).statusCode).toBe(202);
+              const { Payload } = invoked().at(-1);
+              expect(Payload).toStrictEqual(eventOf(id, 'start'));
 
-              const loop = await runLoop(invoked().at(-1).Payload);
+              const loop = await runLoop(Payload);
 
               expect(loop.result).toEqual(REFUSED);
               expect(loop.steps.slice(0, 3)).toEqual([
@@ -23553,29 +23884,155 @@ describe('native engine', () => {
               expect(loop.steps.filter((step) => /start-over|started-over/.test(step))).toEqual([]);
               expect(typesOf(id)).toContain('v2.native.resumed');
               expect(typesOf(id)).not.toContain('v2.native.startedOver');
+              expect(metaOf(id)).not.toHaveProperty(MARK);
             });
 
-            // The row of a cancelled intent names no run: only the word of
-            // Start tells its start over from a first start.
-            it.each([
-              ['without the word', undefined],
-              ['with the word as a text', 'true'],
-            ])(
-              'takes the event of a cancelled intent %s for no start over',
-              async (_label, startOver) => {
-                const { sub, projectId, id } = await seedCancelled();
-                expect((await start(sub, projectId, id, OVER)).statusCode).toBe(202);
-                const { Payload } = invoked().at(-1);
+            // No loop came for the launch of a start over, and the intent is
+            // launched again by a plain start: after a minute, or after the
+            // watchdog repaired it to failed. The row of a failed intent names
+            // the run that failed, and the row of a cancelled one names none,
+            // so without the mark the loop would resume the one and start the
+            // other for the first time, and neither would stop the session
+            // that the attempt before left.
+            describe.each(ENDED)(
+              'of %s that was started over and that no loop began',
+              (_label, seed) => {
+                it('starts the intent over when a plain start launches it again after a minute, and leaves the row alone when the loop of the first launch comes late', async () => {
+                  const { projectId, id, first, launched } = await seedStartedOver(seed);
+                  const starter = await member(projectId);
+                  setStatus(id, { updatedAt: ago(MINUTE + 1000) });
+                  expect((await start(starter, projectId, id, {})).statusCode).toBe(202);
+                  const [second] = handOffs();
+                  expect(second).toStrictEqual(eventOf(id, 'start-over'));
+                  expect(second.durableExecutionName).not.toBe(launched.durableExecutionName);
+                  const relaunched = rowsOf(id);
 
-                const loop = await runLoop({ ...Payload, startOver });
+                  // The loop of the launch that nobody claimed wakes up after
+                  // all: the row names another launch, so it claims nothing,
+                  // and the mark stays for the loop of that one.
+                  const stray = await runLoop(first);
+                  expect(stray.result).toMatchObject({ ok: false, reason: 'retired' });
+                  expect(stray.steps).toEqual(['load-meta', 'native-claim']);
+                  expect(stray.runtime).not.toHaveBeenCalled();
+                  expect(stray.stopSession).not.toHaveBeenCalled();
+                  expect(rowsOf(id)).toEqual(relaunched);
+                  expect(metaOf(id)[MARK]).toBe(true);
 
-                expect(loop.result).toEqual(REFUSED);
-                expect(loop.steps.slice(0, 2)).toEqual(['load-meta', 'native-claim']);
-                expect(
-                  loop.steps.filter((step) => /resume|start-over|started-over/.test(step)),
-                ).toEqual([]);
+                  const loop = await runLoop(second);
+
+                  expectStartedOver(loop, id, starter);
+                  expect(metaOf(id)).toMatchObject({
+                    status: 'FAILED',
+                    durableExecutionName: second.durableExecutionName,
+                  });
+                  expect(metaOf(id)).not.toHaveProperty(MARK);
+                });
+
+                it('starts the intent over when a plain start resumes it after the watchdog repaired it to failed', async () => {
+                  const { projectId, id } = await seedStartedOver(seed);
+                  const starter = await member(projectId);
+                  const repaired = await repairedByTheWatchdog(id);
+                  expect(repaired[MARK]).toBe(true);
+                  expect((await start(starter, projectId, id, {})).statusCode).toBe(202);
+                  const [event] = handOffs();
+                  expect(event).toStrictEqual(eventOf(id, 'start-over'));
+
+                  const loop = await runLoop(event);
+
+                  expectStartedOver(loop, id, starter);
+                  expect(metaOf(id)).not.toHaveProperty(MARK);
+                });
+              },
+            );
+
+            // The loop reads the row and not the action: the action is for an
+            // orchestrator from before, which does not know `start-over`.
+            it.each(ENDED)(
+              'starts %s over for an event that says `start` as well, since the row is marked',
+              async (_label, seed) => {
+                const { sub, id, first } = await seedStartedOver(seed);
+                expect(first.action).toBe('start-over');
+
+                const loop = await runLoop({ ...first, action: 'start' });
+
+                expectStartedOver(loop, id, sub);
+                expect(metaOf(id)).not.toHaveProperty(MARK);
+              },
+            );
+
+            // An orchestrator ignores an action it does not know, which is
+            // what one from before this change does with `start-over`: it
+            // reads no row and claims nothing, so the intent reads as never
+            // picked up and is started again later.
+            it.each(['restart', 'start-over-again', 'Start-Over', '', undefined])(
+              'ignores an event of the launch of a start over under the action %j, and writes nothing',
+              async (action) => {
+                const { id, first } = await seedStartedOver();
+                const before = rowsOf(id);
+
+                const loop = await runLoop({ ...first, action });
+
+                expect(loop.result).toEqual({ ok: false, reason: 'not_a_start' });
+                expect(loop.steps).toEqual([]);
+                expect(loop.runtime).not.toHaveBeenCalled();
                 expect(loop.stopSession).not.toHaveBeenCalled();
-                expect(typesOf(id)).not.toContain('v2.native.startedOver');
+                expect(rowsOf(id)).toEqual(before);
+                expect(metaOf(id)).toMatchObject({ status: 'CREATED', nativeStartOver: true });
+              },
+            );
+
+            // Nothing but the launch write of Start marks a row, so an event
+            // cannot make a start over of a launch whose row is not marked: it
+            // is run as what the row says.
+            it.each([
+              ['the action of a start over', { action: 'start-over' }],
+              ['the word of a start over', { startOver: true }],
+              ['both', { action: 'start-over', startOver: true }],
+            ])(
+              'runs an event that says %s for a row without the mark as what the row says: a resume for a row that names a run, and a first start for one that names none',
+              async (_label, said) => {
+                // A failed intent that is resumed: its row names the run that failed.
+                const failed = await seedFailedWithAll();
+                expect((await start(failed.sub, failed.projectId, failed.id, {})).statusCode).toBe(
+                  202,
+                );
+                const resume = handOffs().at(-1);
+                expect(resume).toStrictEqual(eventOf(failed.id, 'start'));
+                expect(metaOf(failed.id)).not.toHaveProperty(MARK);
+
+                const resumed = await runLoop({ ...resume, ...said });
+
+                expect(resumed.result).toEqual(REFUSED);
+                expect(resumed.steps.slice(0, 3)).toEqual([
+                  'load-meta',
+                  'native-claim',
+                  'native-resumed-event',
+                ]);
+                expect(resumed.steps).toContain('native-resume-stop');
+                expect(
+                  resumed.steps.filter((step) => /start-over|started-over/.test(step)),
+                ).toEqual([]);
+                expect(typesOf(failed.id)).toContain('v2.native.resumed');
+                expect(typesOf(failed.id)).not.toContain('v2.native.startedOver');
+                // The records of the workspace are where they were.
+                expect(metaOf(failed.id)).toMatchObject(RECORDS);
+
+                // A draft that is started for the first time: its row names no run.
+                lambdaMock.resetHistory();
+                const draft = await seedDraft();
+                expect((await start(draft.sub, draft.projectId, draft.id)).statusCode).toBe(202);
+                const firstStart = handOffs().at(-1);
+                expect(firstStart).toStrictEqual(eventOf(draft.id, 'start'));
+
+                const started = await runLoop({ ...firstStart, ...said });
+
+                expect(started.result).toEqual(REFUSED);
+                expect(started.steps.slice(0, 2)).toEqual(['load-meta', 'native-claim']);
+                expect(started.steps.filter((step) => AGAIN.test(step))).toEqual([]);
+                expect(started.stopSession).not.toHaveBeenCalled();
+                expect(started.runtime).toHaveBeenCalledOnce();
+                expect(typesOf(draft.id)).not.toContain('v2.native.startedOver');
+                expect(typesOf(draft.id)).not.toContain('v2.native.resumed');
               },
             );
           });
@@ -23619,9 +24076,13 @@ describe('native engine', () => {
               ...filesOn(over.id),
             });
             expect(over.after).not.toHaveProperty('nativeMethodology');
-            // The payload it had: no launch is named, and no start over.
+            expect(over.after).not.toHaveProperty(MARK);
+            // The event it had: the action of a start, and no launch is named.
             expect(over.payloads).toStrictEqual([
               { action: 'start', intentId: over.id, executionId: over.id },
+            ]);
+            expect(plain.payloads).toStrictEqual([
+              { action: 'start', intentId: plain.id, executionId: plain.id },
             ]);
             expect(flagReads()).toHaveLength(reads);
           });

@@ -360,7 +360,14 @@ const isRelaunchOrItsRollback = (status, fromStatus) =>
 // then finds a row without them and sets the workspace up anew. `nativeRecords`
 // is that operation: null in the launch, and in the rollback of the launch the
 // records as the launch found them.
+//
+// The same launch marks the row (`nativeStartOver`): the launch the row is in
+// starts the intent over. The loop of the intent reads the mark, and takes it
+// off the row with its claim. Until a loop has claimed, the mark stays, also
+// when the intent is launched again because no loop came: a start over stays
+// one until a loop has begun it.
 const NATIVE_RECORDS = ['nativeWorkspace', 'nativeInstall', 'nativeConversation', 'nativeBegun'];
+const START_OVER_MARK = 'nativeStartOver';
 const STARTED_OVER_FROM = ['FAILED', 'CANCELLED'];
 
 // The launch that starts a native intent over.
@@ -388,25 +395,10 @@ const isStartOverRollback = ({
 const isNativeRecord = (field, value) =>
   field === 'nativeBegun' ? value === true : isPlainObject(value);
 
-// The part of an execution update that takes the records of a native
-// workspace off the row, or puts them back. Throws for any other write, and
-// for a record of another shape, before anything is sent.
-const writeNativeRecords = (input, { sets, values, removes, names, conditions }) => {
-  const { nativeRecords } = input;
-  const launch = isStartOverLaunch(input);
-  if (!launch && !isStartOverRollback(input)) {
-    throw new Error(
-      'The records of a native workspace are only taken off the row by the launch that starts the intent over',
-    );
-  }
-  names['#engine'] = 'engine';
-  values[':nativeEngine'] = 'native';
-  conditions.push('#engine = :nativeEngine');
-  if (launch) {
-    removes.push(...NATIVE_RECORDS);
-    return;
-  }
-  if (!hasOnlyKeys(nativeRecords, NATIVE_RECORDS)) {
+// What the rollback of a start over puts back: the records that the row held,
+// and whether it held the mark of a start over before this launch.
+const restoreNativeRecords = (nativeRecords, { sets, values, removes, conditions }) => {
+  if (!hasOnlyKeys(nativeRecords, [...NATIVE_RECORDS, START_OVER_MARK])) {
     throw new Error('Only the records of a native workspace are put back');
   }
   for (const field of NATIVE_RECORDS) {
@@ -416,9 +408,58 @@ const writeNativeRecords = (input, { sets, values, removes, names, conditions })
     sets.push(`${field} = :restored${field}`);
     values[`:restored${field}`] = value;
   }
+  const marked = nativeRecords[START_OVER_MARK] ?? null;
+  if (marked !== null && marked !== true) {
+    throw new Error(`${START_OVER_MARK} is the mark of a start over, or it is not there`);
+  }
+  // The launch set the mark. A row that held it before keeps it: the start
+  // over of before was not begun, and still is to be.
+  if (marked === null) removes.push(START_OVER_MARK);
   // Nothing was recorded since the launch: a record that a job wrote
   // meanwhile is the newer one, and stays.
   conditions.push(...NATIVE_RECORDS.map((field) => `attribute_not_exists(${field})`));
+};
+
+// The part of an execution update that takes the records of a native
+// workspace off the row and marks the start over, or puts back what the row
+// held. Throws for any other write, and for a record of another shape, before
+// anything is sent.
+const writeNativeRecords = (input, expr) => {
+  const launch = isStartOverLaunch(input);
+  if (!launch && !isStartOverRollback(input)) {
+    throw new Error(
+      'The records of a native workspace are only taken off the row by the launch that starts the intent over',
+    );
+  }
+  expr.names['#engine'] = 'engine';
+  expr.values[':nativeEngine'] = 'native';
+  expr.conditions.push('#engine = :nativeEngine');
+  if (!launch) {
+    restoreNativeRecords(input.nativeRecords, expr);
+    return;
+  }
+  expr.removes.push(...NATIVE_RECORDS);
+  expr.sets.push(`${START_OVER_MARK} = :startsOver`);
+  expr.values[':startsOver'] = true;
+};
+
+// The part of an execution update that takes the mark of a start over off the
+// row: the claim of the loop that begins it, and nothing else. Throws for any
+// other write and any other value, before anything is sent.
+const clearStartOverMark = (
+  { nativeStartOver, status, fromStatus, orchestratorRunId },
+  { removes },
+) => {
+  if (
+    nativeStartOver !== null ||
+    status !== undefined ||
+    fromStatus !== 'CREATED' ||
+    typeof orchestratorRunId !== 'string' ||
+    orchestratorRunId === ''
+  ) {
+    throw new Error('The mark of a start over is taken off the row by the claim of its loop');
+  }
+  removes.push(START_OVER_MARK);
 };
 
 // The part of an execution update that writes `nativeMethodology`, added to
@@ -674,6 +715,8 @@ const EXECUTION_FIELDS = [
   // The records of a native workspace, taken off the row by the launch that
   // starts the intent over, and put back by the rollback of that launch.
   whenGiven('nativeRecords', writeNativeRecords),
+  // The mark of a start over, taken off the row by the claim of its loop.
+  whenGiven('nativeStartOver', clearStartOverMark),
   whenGiven('mcpServersByTier', ({ mcpServersByTier, status, fromStatus }, expr) => {
     if (status !== 'CREATED' || !fromStatus) {
       throw new Error('MCP settings can only be replaced during a conditional launch');

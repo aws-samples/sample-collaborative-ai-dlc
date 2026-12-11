@@ -4321,8 +4321,7 @@ const handleStartIntent = async ({ event, body, projectId, intentId, sub, g, res
 // ran) and never retries. `captured` is what this start writes beside the
 // status, and `restored` is what the rollback puts back in its place. `guard`
 // holds further conditions of the launch write, and `restoredIf` those of the
-// rollback of a native intent. `handOff` is what the orchestrator is told of
-// the launch beside the intent.
+// rollback of a native intent. `action` is what the orchestrator is asked for.
 const launchIntent = async ({
   event,
   meta,
@@ -4333,7 +4332,7 @@ const launchIntent = async ({
   restored,
   guard = {},
   restoredIf = {},
-  handOff = {},
+  action = 'start',
 }) => {
   const priorStatus = meta.status;
   const starter = getResponder(event);
@@ -4382,11 +4381,10 @@ const launchIntent = async ({
     // still on its way.
     const invoked = await invokeOrchestrator(
       {
-        action: 'start',
+        action,
         intentId,
         executionId: intentId,
         ...(isNativeExecution(meta) ? { durableExecutionName } : {}),
-        ...handOff,
       },
       { durableExecutionName },
     );
@@ -4456,7 +4454,9 @@ const sandboxRuntimeRefusal = async (meta, agentSandbox, response) => {
 // same route, which is its resume: a new loop finds the workspace and goes on
 // from what the methodology recorded. A request that says `startOver` starts
 // an intent over that failed or was cancelled: its workspace is set up anew,
-// and the first turn runs again with the request of the intent. Every check
+// and the first turn runs again with the request of the intent. The row is
+// marked for it until a loop has claimed the launch, so a start over that no
+// loop picked up and that is started again is still one. Every check
 // below reads and refuses; nothing is written and nothing is handed off before
 // the last one has passed.
 
@@ -4688,13 +4688,15 @@ const relaunchGuard = (meta) => ({
 
 // What a start over adds to the launch of a native intent that is started
 // again. The launch write takes the records of the workspace off the row, so
-// that the runtime sets it up anew (native-prepare.js), and the files of the
-// answers so far out of the inputs of the intent: the attempt that follows
-// begins with the request and the attachments of the intent, and the files
-// stay with their answers in the history. A hand-off that fails puts both
-// back, while no loop has claimed the launch: a loop that began all the same
-// has the workspace emptied by then, and goes on. An intent without such
-// files keeps its list and the revision of its attachments as they are.
+// that the runtime sets it up anew (native-prepare.js), and marks the row, so
+// that the loop knows the launch for a start over until it has claimed it
+// (shared/v2-process-store.js). It takes the files of the answers so far out
+// of the inputs of the intent: the attempt that follows begins with the
+// request and the attachments of the intent, and the files stay with their
+// answers in the history. A hand-off that fails puts all of it back, while no
+// loop has claimed the launch: a loop that began all the same has the
+// workspace emptied by then, and goes on. An intent without such files keeps
+// its list and the revision of its attachments as they are.
 const startOverLaunch = (meta) => {
   const answerFiles = meta.answerAttachments ?? [];
   // The launch moves the revision of the attachments on by one when it writes
@@ -4715,13 +4717,24 @@ const startOverLaunch = (meta) => {
         nativeInstall: meta.nativeInstall ?? null,
         nativeConversation: meta.nativeConversation ?? null,
         nativeBegun: meta.nativeBegun ?? null,
+        // A start over of before that no loop began is still to be begun.
+        nativeStartOver: meta.nativeStartOver ?? null,
       },
       ...files.restored,
     },
     restoredIf: { ifOrchestratorUnclaimed: true, ...files.restoredIf },
-    handOff: { startOver: true },
   };
 };
+
+// What the orchestrator is asked for when a native intent is started again.
+// A launch of a row that is marked for a start over, by this request or by one
+// before it that no loop began, is handed over as a start over. The loop reads
+// the mark from the row; the word is for an orchestrator from before this
+// change, which does not know it and leaves the launch alone, where it would
+// run it as a resume or as a first start. The intent then reads as never
+// picked up, and is started again once the orchestrator knows the word.
+const relaunchAction = (meta, startOver) =>
+  startOver || meta.nativeStartOver === true ? 'start-over' : 'start';
 
 // A native intent that is started again: the resume of one that failed or was
 // started and never picked up, or the start over of one that failed or was
@@ -4800,7 +4813,7 @@ const startNativeIntentAgain = async ({
     },
     guard: relaunchGuard(meta),
     restoredIf: startOver?.restoredIf,
-    handOff: startOver?.handOff,
+    action: relaunchAction(meta, startOver),
   });
 };
 

@@ -308,8 +308,9 @@ describe('the update of an execution row', () => {
 
   // The launch that starts a native intent over, and the rollback of that
   // launch: the one operation that takes the records of the workspace off the
-  // row, and the one that puts them back.
-  it('takes the records of a native workspace off the row in the launch that starts the intent over, and puts back in its rollback the ones it is given', async () => {
+  // row and marks it for a start over, and the one that puts the records back
+  // and takes the mark off again.
+  it('takes the records of a native workspace off the row and marks it in the launch that starts the intent over, and in its rollback puts back the ones it is given and takes the mark off', async () => {
     await store.updateExecution({
       executionId: 'e1',
       projectId: 'p1',
@@ -335,6 +336,8 @@ describe('the update of an execution row', () => {
         'GSI3PK = :g3pk',
         'GSI3SK = :g3sk',
         'nativeMethodology = :nativeMethodology',
+        // The mark of a start over, which the loop reads.
+        'nativeStartOver = :startsOver',
         'answerAttachments = :answerAttachments',
         'attachmentRevision = :nextAttachmentRevision',
       ])} REMOVE ${clauses([
@@ -363,6 +366,7 @@ describe('the update of an execution row', () => {
         ':g3sk': 'EXEC#e1',
         ':nativeMethodology': { id: 'aidlc', settings: null },
         ':nativeEngine': 'native',
+        ':startsOver': true,
         ':answerAttachments': [],
         ':nextAttachmentRevision': 6,
         ':deliveryNow': 'T',
@@ -371,7 +375,7 @@ describe('the update of an execution row', () => {
       },
     });
 
-    await store.updateExecution({
+    const rollback = {
       executionId: 'e1',
       projectId: 'p1',
       startedAt: 'S',
@@ -380,11 +384,12 @@ describe('the update of an execution row', () => {
       ifDurableExecutionName: 'name-2',
       ifOrchestratorUnclaimed: true,
       nativeMethodology: { id: 'aidlc', settings: null },
-      // An entry that is null or missing is one the row did not hold.
-      nativeRecords: { nativeWorkspace: { repos: [] }, nativeInstall: null, nativeBegun: true },
-    });
+    };
+    // An entry that is null or missing is one the row did not hold.
+    const given = { nativeWorkspace: { repos: [] }, nativeInstall: null, nativeBegun: true };
+    await store.updateExecution({ ...rollback, nativeRecords: given });
 
-    expect(sent()).toEqual({
+    const putBack = {
       TableName: 'v2-proc',
       Key: { pk: 'EXEC#e1', sk: 'META' },
       ReturnValues: 'ALL_NEW',
@@ -397,7 +402,8 @@ describe('the update of an execution row', () => {
         'nativeMethodology = :nativeMethodology',
         'nativeWorkspace = :restorednativeWorkspace',
         'nativeBegun = :restorednativeBegun',
-      ])} REMOVE GSI3PK, GSI3SK`,
+        // The row held no mark before the launch: it goes with the launch.
+      ])} REMOVE GSI3PK, GSI3SK, nativeStartOver`,
       ConditionExpression: [
         // Of the methodology, and then of the records: none is on the row.
         'attribute_not_exists(nativeInstall)',
@@ -428,7 +434,80 @@ describe('the update of an execution row', () => {
         ':ifDen': 'name-2',
         ':unclaimedType': 'NULL',
       },
+    };
+    expect(sent()).toEqual(putBack);
+
+    // The same write for null in the place of the mark.
+    await store.updateExecution({
+      ...rollback,
+      nativeRecords: { ...given, nativeStartOver: null },
     });
+    expect(sent()).toEqual(putBack);
+
+    // A row that held the mark before the launch keeps it: the write is the
+    // same but for the mark, which it neither removes nor sets.
+    await store.updateExecution({
+      ...rollback,
+      nativeRecords: { ...given, nativeStartOver: true },
+    });
+    expect(sent()).toEqual({
+      ...putBack,
+      UpdateExpression: putBack.UpdateExpression.replace(', nativeStartOver', ''),
+    });
+    expect(sent().UpdateExpression).not.toContain('nativeStartOver');
+    expect(ddb.commandCalls(UpdateCommand)).toHaveLength(4);
+  });
+
+  // The claim of the loop that begins a start over: the one write beside the
+  // rollback that takes the mark off the row.
+  it('takes the mark of a start over off the row in the claim of its loop, under the conditions of that claim', async () => {
+    const claim = {
+      executionId: 'e1',
+      orchestratorRunId: 'run-3',
+      orchestratorStartedAt: 'T',
+      orchestratorExpiresAt: 'T+1',
+      fromStatus: 'CREATED',
+      ifDurableExecutionName: 'name-3',
+    };
+    await store.updateExecution({ ...claim, nativeStartOver: null });
+
+    const claimed = {
+      TableName: 'v2-proc',
+      Key: { pk: 'EXEC#e1', sk: 'META' },
+      ReturnValues: 'ALL_NEW',
+      UpdateExpression: `SET ${clauses([
+        'updatedAt = :ts',
+        'orchestratorRunId = :orid',
+        'orchestratorStartedAt = :osa',
+        'orchestratorExpiresAt = :oea',
+      ])} REMOVE nativeStartOver`,
+      ConditionExpression: [
+        '(attribute_not_exists(deliveryLeaseUntil) OR deliveryLeaseUntil <= :deliveryNow)',
+        '(attribute_not_exists(branchCleanupLeaseUntil) OR branchCleanupLeaseUntil <= :deliveryNow)',
+        '#status = :fromStatus',
+        'durableExecutionName = :ifDen',
+      ].join(' AND '),
+      ExpressionAttributeNames: { '#status': 'status' },
+      ExpressionAttributeValues: {
+        ':ts': 'T',
+        ':orid': 'run-3',
+        ':osa': 'T',
+        ':oea': 'T+1',
+        ':deliveryNow': 'T',
+        ':fromStatus': 'CREATED',
+        ':ifDen': 'name-3',
+      },
+    };
+    expect(sent()).toEqual(claimed);
+
+    // The claim of a first start and of a resume says nothing of the mark, and
+    // is the write it was.
+    await store.updateExecution(claim);
+    expect(sent()).toEqual({
+      ...claimed,
+      UpdateExpression: claimed.UpdateExpression.replace(' REMOVE nativeStartOver', ''),
+    });
+    expect(sent().UpdateExpression).not.toContain('nativeStartOver');
   });
 
   it('writes the configuration of a draft on the revision the caller read', async () => {
