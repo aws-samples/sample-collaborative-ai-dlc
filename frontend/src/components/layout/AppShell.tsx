@@ -56,6 +56,7 @@ import {
   lazy,
   Suspense,
   type ComponentProps,
+  type ReactNode,
 } from 'react';
 import { PANELS_INLINE_MIN_WIDTH, usePanelsInline } from '@/hooks/usePanelsInline';
 import { isGitProvider } from '@/services/gitProvider';
@@ -96,9 +97,9 @@ export function shouldDefaultOpen(pathname: string): boolean {
 }
 
 // Below PANELS_INLINE_MIN_WIDTH (hooks/usePanelsInline) BOTH side panels
-// render as NON-modal overlays above the content instead of grid columns. One
+// render as modal drawers over the content instead of grid columns. One
 // shared breakpoint keeps the two panels' behavior consistent, and the
-// activity overlay never opens by itself there — it would cover the page.
+// activity drawer never opens by itself there — it would cover the page.
 export { PANELS_INLINE_MIN_WIDTH };
 
 export const ACTIVITY_PANEL_OPEN_STORAGE_KEY = 'aidlc-activity-panel-open';
@@ -176,6 +177,38 @@ function DraftDiscussionPanel({ onClose }: { onClose: () => void }) {
         <DiscussionPanel key={discussions?.activeDiscussion?.id} onClose={onClose} />
       </div>
     </Suspense>
+  );
+}
+
+/**
+ * The activity panel as a drawer. During intent creation the drawer holds one
+ * discussion thread and nothing else, so dismissing it (Escape, a tap on the
+ * scrim) closes that thread as the thread's own close button does. The Sheet
+ * takes that Escape before the thread sees it.
+ */
+function ActivityDrawer({
+  open,
+  threadOnly,
+  onClose,
+  children,
+}: {
+  open: boolean;
+  threadOnly: boolean;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  const discussions = useDiscussions();
+  return (
+    <Sheet
+      open={open}
+      onOpenChange={(next) => {
+        if (next) return;
+        if (threadOnly) discussions?.close();
+        onClose();
+      }}
+    >
+      {children}
+    </Sheet>
   );
 }
 
@@ -689,9 +722,10 @@ export function AppShell() {
                   leaving such a page takes it along at once. It leaves a sliver
                   of the page, so it has an edge for its grip. */}
                   {!panelsInline && activityHosted && (
-                    <Sheet
+                    <ActivityDrawer
                       open={activityPanelOpen}
-                      onOpenChange={(open) => !open && closeActivityPanel()}
+                      threadOnly={creatingIntent}
+                      onClose={closeActivityPanel}
                     >
                       <SheetContent
                         ref={activityOverlayRef}
@@ -716,7 +750,7 @@ export function AppShell() {
                           />
                         )}
                       </SheetContent>
-                    </Sheet>
+                    </ActivityDrawer>
                   )}
                   {/* Closed, the activity drawer leaves its grip on the right screen
                   edge, beside the page's scrollbar where a narrow desktop window

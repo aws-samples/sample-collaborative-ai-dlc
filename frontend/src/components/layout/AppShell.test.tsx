@@ -333,6 +333,8 @@ function DiscussionControls() {
       <button onClick={() => discussion?.openDiscussionById('thread-1')}>
         Open mentioned discussion
       </button>
+      {/* What the provider holds open, whether or not a panel shows it. */}
+      <output data-testid="open-thread">{discussion?.isOpen ? 'open' : 'none'}</output>
     </>
   );
 }
@@ -735,7 +737,34 @@ describe('AppShell panel default behavior', () => {
     await userEvent.keyboard('{Escape}');
     expect(screen.queryByTestId('discussion-panel')).not.toBeInTheDocument();
     expect(panelState()).toBe('closed');
+    // The drawer takes Escape before the thread sees it: the thread closes
+    // with it, and does not come back in the next panel opened for the intent.
+    expect(screen.getByTestId('open-thread')).toHaveTextContent('none');
     await waitFor(() => expect(opener).toHaveFocus());
+  });
+
+  it('closes a narrow wizard discussion with a tap outside its drawer', async () => {
+    setViewport(false);
+    renderAtRoute('/space/p1/intent/i1/compose');
+    await userEvent.click(screen.getByRole('button', { name: 'Discuss description' }));
+    const drawer = await screen.findByRole('dialog', { name: 'Discussion panel' });
+    expect(screen.getByTestId('open-thread')).toHaveTextContent('open');
+
+    // The scrim is what the Sheet renders just before its drawer.
+    await userEvent.click(drawer.previousElementSibling as HTMLElement);
+    expect(panelState()).toBe('closed');
+    expect(screen.getByTestId('open-thread')).toHaveTextContent('none');
+  });
+
+  it('keeps the thread of a narrow workspace drawer for the next time the drawer opens', async () => {
+    setViewport(false);
+    renderAtRoute('/space/p1/intent/i1');
+    await userEvent.click(screen.getByRole('button', { name: 'Discuss description' }));
+    await screen.findByRole('dialog', { name: 'Activity panel' });
+
+    await userEvent.keyboard('{Escape}');
+    expect(panelState()).toBe('closed');
+    expect(screen.getByTestId('open-thread')).toHaveTextContent('open');
   });
 
   it('reopens the workspace panel when the same discussion is requested after closing the panel', async () => {
