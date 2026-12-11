@@ -22,7 +22,7 @@ or changes an existing intent.
 
 The built-in profiles are pinned to exact upstream commit SHAs. The allowlist
 includes the current 2.3.3 baseline and the 2.6.18, 2.7.0, 2.8.2, 2.9.0,
-2.11.0, 2.11.1, 2.11.3, 2.11.4 and 2.11.5 catalogs. No intermediate
+2.11.0, 2.11.1, 2.11.3, 2.11.4, 2.11.5 and 2.12.0 catalogs. No intermediate
 release is onboarded: 2.10.0 is not on the allowlist and registering it is refused as an unknown profile. A custom fork receives a synthesized profile with its own source
 identity; an unknown tag or branch is not treated as an official release.
 
@@ -490,6 +490,36 @@ an `N/A` naming another Unit hands the ID to a Unit on the story's row. One
 | ------------------------------------------------------------------------------------------------------------------------------ | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | The traceability sensor verifies those rules, and on a re-run of Units Generation reports a story whose Units are all finished | not reproduced | The sensor reads the stories, the story map and the Unit Progress table from a native project's intent record directory, which the platform's workspace does not keep, so these checks do not run, as with the 2.11.4 sensor. |
 
+### AI-DLC 2.12.0
+
+2.12.0 imports from the `v2.12.0` tag commit
+`a278ff752ef08068e491adaebd191767e4e203d9`. Most of the release changes the
+`aidlc` CLI, the engine tools and hooks, team work across repositories, and the
+installer, which this runtime does not use; its "breaking for scripts" notes
+apply to the `aidlc` CLI and to a native project's own files. Its authored
+methodology keeps 2.11.5's frontmatter dialect, scope settings, engine command
+families, and sensor commands, inputs and budgets, so the 2.11.5 dispositions
+above still apply and the compatibility check reports nothing newly
+unhonoured. Two sensors, `claim-sources` and `upstream-coverage`, add a
+`message` to their output schema, which the platform records and does not
+read. Its Requirements Analysis `outputs` description keeps the unquoted colon
+and is quoted the same way.
+
+The new `{{INVOKE}} engine issue-report` lines are in the issue-report skill,
+and the changed `log decision` and `log answer` lines are in the stage
+protocol; no prompt renders either, so they are not read as gaps.
+
+The stage bodies the agent follows change in small ways: State Initialization
+routes to the first stage the plan runs, Practices Discovery may record how
+changes reach the integration branch, and Workspace Detection counts shell
+scripts as source code. Three 2.12.0 changes need their own handling:
+
+| 2.12.0 behaviour                                                                                                                                                          | Disposition    | What the platform does                                                                                                                                                                                                                                                                                                                                          |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Units Generation gives each Unit its likely repos (`repos:`) in the `units:` edge block when the work records repos                                                       | adapted        | The edge-block parser reads `repos:` in the inline and the block form and keeps it out of the dependencies, as upstream's parser does. Without it, a plan that names repos fails the blocking `required-sections` sensor as malformed. The parser reads it for every release, as it reads `kind`. Nothing schedules on the list, and its items are not checked. |
+| The `claim-sources` sensor counts every entry under Assumption Confirmation, and checks that the list is the one the person accepted, by the `Questions Digest` on record | not reproduced | Both checks read the native record directory (`aidlc-state.md` and its audit shards), which the platform's stage workspace does not keep, so they do not run, as with the 2.11.5 acceptance check.                                                                                                                                                              |
+| When Inception ends, "Several teams or people" leaves every Unit for a person or a team to build in their own workspace, on a branch named after the Unit                 | not reproduced | The choice and the team flow live in the engine and the CLI, which this runtime does not run. The platform builds every Unit of an intent itself, as with earlier releases.                                                                                                                                                                                     |
+
 ## Registry, promotion, and channels
 
 Registration creates an invisible, structurally-valid record. It does not make
@@ -585,8 +615,8 @@ closure and plan checks still run, and no runtime execution check is bypassed.
 
 ### Enable pinning and promote a release
 
-The standard installer and deployment scripts publish and register all ten
-supported official versions, including 2.11.5. Preparation is idempotent, runs
+The standard installer and deployment scripts publish and register all eleven
+supported official versions, including 2.12.0. Preparation is idempotent, runs
 after the baseline reseed (or after it is skipped with `--skip-seed`), and fails
 deployment if a catalog cannot be prepared; the error names the command to retry
 it. It preserves existing approvals, visibility, notes and channel choices, and
