@@ -67,7 +67,8 @@ The workflow determines how you review them:
   CodeCommit supports the Intent PR strategy only.
 
 Open review links from the intent. Use **Address feedback** to select review
-comments and request a revision. If a unit request closes without merging or
+comments and request a revision. If a revision fails, its comments stay
+selectable. If a unit request closes without merging or
 only some repositories merge, the platform asks how to proceed.
 
 ## Check for pull requests
