@@ -80,9 +80,11 @@ interface Props {
   ownWordsByLabel?: boolean;
   /**
    * Whether the one choice a member picks for a question takes a comment in
-   * their own words, sent with the choice: an approval with a remark. By
-   * default a question for one choice takes a choice or a text, and only a
-   * choice that asks for words opens a field.
+   * their own words, sent with the choice: an approval with a remark. The
+   * field of the comment stands below the picked choice, and below the
+   * choices before one is picked where no row "Other (free text)" would
+   * show a field. By default a question for one choice takes a choice or a
+   * text, and only a choice that asks for words opens a field.
    */
   commentOnChoice?: boolean;
   references?: QuestionReferences;
@@ -423,9 +425,11 @@ function requiresFreeTextOption(opt: QuestionOption, byLabel = false): boolean {
   );
 }
 
+const COMMENT_PLACEHOLDER = 'Add a comment (optional)...';
+
 /** What the field below a picked choice asks for. */
 function choiceFieldPlaceholder(opt: QuestionOption, requiresFreeText: boolean): string {
-  if (!requiresFreeText) return 'Add a comment (optional)...';
+  if (!requiresFreeText) return COMMENT_PLACEHOLDER;
   return opt.label.toLowerCase().includes('request changes')
     ? 'Describe what needs to change...'
     : 'Type your answer...';
@@ -456,6 +460,52 @@ function OptionIndicator({ single, checked }: { single: boolean; checked: boolea
           </svg>
         ))}
     </span>
+  );
+}
+
+/** The text field of a question, with the control for its files in the corner. */
+function AnswerField({
+  yText,
+  awareness,
+  value,
+  label,
+  placeholder,
+  rows,
+  disabled,
+  onFocus,
+  onBlur,
+  control,
+}: {
+  yText: import('yjs').Text;
+  awareness: import('y-protocols/awareness').Awareness;
+  value: string;
+  label: string;
+  placeholder: string;
+  rows: number;
+  disabled?: boolean;
+  onFocus?: () => void;
+  onBlur?: () => void;
+  control?: React.ReactNode;
+}) {
+  return (
+    <>
+      <CollaborativeTextarea
+        yText={yText}
+        awareness={awareness}
+        value={value}
+        aria-label={label}
+        placeholder={placeholder}
+        className={cn(
+          'w-full px-2 py-1 border border-border rounded-md text-sm bg-background',
+          control && 'pr-11 min-h-16',
+        )}
+        rows={rows}
+        disabled={disabled}
+        onFocus={onFocus}
+        onBlur={onBlur}
+      />
+      {control && <div className="absolute top-1 right-1">{control}</div>}
+    </>
   );
 }
 
@@ -525,20 +575,37 @@ function StructuredQuestionBlock({
     if (freeText.length > 0) setOtherOpen(true);
   }, [freeText]);
 
+  const hasFreeTextOption = question.options.some((opt) =>
+    requiresFreeTextOption(opt, ownWordsByLabel),
+  );
   // The text beside the one picked choice is a comment on that choice, and
   // not an answer of its own.
   const commentsChoice = commentOnChoice && isSingle;
   const commented = commentsChoice && selectedOptions.length > 0;
+  // A question with a choice that asks for words, an approval, has no row
+  // "Other (free text)". Its field for a comment stands below the choices
+  // until one is picked: a member looks for it before picking.
+  const commentsAhead = commentsChoice && hasFreeTextOption && selectedOptions.length === 0;
   const isOtherActive = !commented && (otherOpen || freeText.length > 0);
   // The words of a choice that asks for them, such as a change request, are
   // the answer itself and no comment: they must not ride along with another
   // choice, an approval least of all.
   const keepsComment =
-    commented &&
-    !selectedOptions.some((index) => {
-      const picked = question.options[index];
-      return picked !== undefined && requiresFreeTextOption(picked, ownWordsByLabel);
-    });
+    commentsAhead ||
+    (commented &&
+      !selectedOptions.some((index) => {
+        const picked = question.options[index];
+        return picked !== undefined && requiresFreeTextOption(picked, ownWordsByLabel);
+      }));
+  const field = {
+    yText: freeTextDoc,
+    awareness,
+    value: freeText,
+    disabled,
+    onFocus,
+    onBlur,
+    control: attachmentControl,
+  };
 
   const handleOptionToggle = useCallback(
     (optionIdx: number) => {
@@ -584,9 +651,6 @@ function StructuredQuestionBlock({
   }, [disabled, isSingle, otherOpen, onSelectionChange, onFreeTextChange]);
 
   const showTextarea = isOtherActive || (isSingle && selectedOptions.length === 0);
-  const hasFreeTextOption = question.options.some((opt) =>
-    requiresFreeTextOption(opt, ownWordsByLabel),
-  );
   const otherChecked = isSingle ? isOtherActive && selectedOptions.length === 0 : isOtherActive;
   const inputType = isSingle ? 'radio' : 'checkbox';
 
@@ -657,29 +721,28 @@ function StructuredQuestionBlock({
               </label>
               {isSelected && (requiresFreeText || commentsChoice) && (
                 <div className="relative mt-1.5 ml-6 mr-2">
-                  <CollaborativeTextarea
-                    yText={freeTextDoc}
-                    awareness={awareness}
-                    value={freeText}
-                    aria-label={requiresFreeText ? answerLabel : commentLabel}
+                  <AnswerField
+                    {...field}
+                    label={requiresFreeText ? answerLabel : commentLabel}
                     placeholder={choiceFieldPlaceholder(opt, requiresFreeText)}
-                    className={cn(
-                      'w-full px-2 py-1 border border-border rounded-md text-sm bg-background',
-                      attachmentControl && 'pr-11 min-h-16',
-                    )}
                     rows={requiresFreeText ? 4 : 2}
-                    disabled={disabled}
-                    onFocus={onFocus}
-                    onBlur={onBlur}
                   />
-                  {attachmentControl && (
-                    <div className="absolute top-1 right-1">{attachmentControl}</div>
-                  )}
                 </div>
               )}
             </div>
           );
         })}
+
+        {commentsAhead && (
+          <div className="relative ml-6 mr-2">
+            <AnswerField
+              {...field}
+              label={commentLabel}
+              placeholder={COMMENT_PLACEHOLDER}
+              rows={2}
+            />
+          </div>
+        )}
 
         {/* App-injected "Other (free text)" — only when the agent hasn't
             supplied its own free-text-style option (handled inline above). */}
@@ -721,24 +784,12 @@ function StructuredQuestionBlock({
             </label>
             {showTextarea && (
               <div className="relative mt-1.5 ml-6">
-                <CollaborativeTextarea
-                  yText={freeTextDoc}
-                  awareness={awareness}
-                  value={freeText}
-                  aria-label={answerLabel}
+                <AnswerField
+                  {...field}
+                  label={answerLabel}
                   placeholder="Type your answer..."
-                  className={cn(
-                    'w-full px-2 py-1 border border-border rounded-md text-sm bg-background',
-                    attachmentControl && 'pr-11 min-h-16',
-                  )}
                   rows={4}
-                  disabled={disabled}
-                  onFocus={onFocus}
-                  onBlur={onBlur}
                 />
-                {attachmentControl && (
-                  <div className="absolute top-1 right-1">{attachmentControl}</div>
-                )}
               </div>
             )}
           </div>

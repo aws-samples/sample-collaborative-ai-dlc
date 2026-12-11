@@ -917,6 +917,127 @@ describe('QuestionEditor comment on the picked choice', () => {
     expect(other().closest('label')!.parentElement).toContainElement(field);
   });
 
+  // An approval has a choice that asks for words, so the editor adds no row
+  // "Other (free text)" and no field would show before a choice is picked. A
+  // member looks for the place of a remark before picking "Approve".
+  describe('before a choice is picked, where no row "Other (free text)" stands', () => {
+    const APPROVAL = 'Do you approve the requirements?';
+    const ahead = () => screen.getByRole('textbox', { name: `Comment for: ${APPROVAL}` });
+
+    it('shows the field for a comment below the choices', () => {
+      render(editor(approval, { ownWordsByLabel: true }));
+
+      const field = ahead();
+      expect(field).toHaveAttribute('placeholder', 'Add a comment (optional)...');
+      expect(field).toHaveAttribute('rows', '2');
+      expect(screen.getAllByRole('textbox')).toEqual([field]);
+      // Below both choices and inside neither row, and no row is added for it.
+      expect(rowOf(/^Approve/)).not.toContainElement(field);
+      expect(rowOf(/^Request Changes/)).not.toContainElement(field);
+      const lastChoice = screen.getByRole('radio', { name: /^Request Changes/ });
+      expect(
+        lastChoice.compareDocumentPosition(field) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      expect(screen.queryByText('Other (free text)')).not.toBeInTheDocument();
+      expect(screen.getAllByRole('radio')).toHaveLength(2);
+    });
+
+    it('keeps what is written there as the comment on "Approve"', () => {
+      hookState.freeTexts = new Map([[0, 'Go on, and mind the attached note.']]);
+      const { rerender } = render(editor(approval, { ownWordsByLabel: true }));
+      expect(ahead()).toHaveValue('Go on, and mind the attached note.');
+
+      fireEvent.click(screen.getByRole('radio', { name: /^Approve/ }));
+
+      expect(setSelection).toHaveBeenCalledExactlyOnceWith(0, [0]);
+      expect(setFreeText).not.toHaveBeenCalled();
+      // The one field moves below the choice it comments.
+      hookState.selections = new Map([[0, [0]]]);
+      rerender(editor(approval, { ownWordsByLabel: true }));
+      const field = ahead();
+      expect(field).toHaveValue('Go on, and mind the attached note.');
+      expect(rowOf(/^Approve/)).toContainElement(field);
+      expect(screen.getAllByRole('textbox')).toEqual([field]);
+    });
+
+    it('keeps what is written there as the words of "Request Changes"', () => {
+      hookState.freeTexts = new Map([[0, 'Store the items in the home directory']]);
+      const { rerender } = render(editor(approval, { ownWordsByLabel: true }));
+
+      fireEvent.click(screen.getByRole('radio', { name: /^Request Changes/ }));
+
+      expect(setSelection).toHaveBeenCalledExactlyOnceWith(0, [1]);
+      expect(setFreeText).not.toHaveBeenCalled();
+      hookState.selections = new Map([[0, [1]]]);
+      rerender(editor(approval, { ownWordsByLabel: true }));
+      const field = screen.getByRole('textbox', { name: `Answer for: ${APPROVAL}` });
+      expect(field).toHaveValue('Store the items in the home directory');
+      expect(rowOf(/^Request Changes/)).toContainElement(field);
+      expect(screen.getAllByRole('textbox')).toEqual([field]);
+    });
+
+    it('puts the paperclip of the question into that field', () => {
+      render(
+        editor(approval, {
+          ownWordsByLabel: true,
+          renderAnswerAttachmentControl: (index) => (
+            <button type="button">{`Attach to question ${index + 1}`}</button>
+          ),
+        }),
+      );
+
+      const field = ahead();
+      const control = screen.getByRole('button', { name: 'Attach to question 1' });
+      expect(control.parentElement?.parentElement).toContainElement(field);
+      expect(field).toHaveClass('pr-11', 'min-h-16');
+    });
+
+    it('stands also where the agent wrote a choice for another answer itself', () => {
+      render(
+        editor({
+          ...question,
+          questions: [
+            {
+              text: PATH,
+              type: 'single',
+              options: [{ label: '/health' }, { label: 'Other (please specify)' }],
+            },
+          ],
+        }),
+      );
+
+      expect(screen.getByRole('textbox', { name: `Comment for: ${PATH}` })).toHaveAttribute(
+        'placeholder',
+        'Add a comment (optional)...',
+      );
+      expect(screen.getAllByRole('textbox')).toHaveLength(1);
+    });
+
+    it('is left out where the row "Other (free text)" shows the field of an own answer', () => {
+      render(editor(pathQuestion));
+
+      expect(screen.queryByRole('textbox', { name: /^Comment for/ })).not.toBeInTheDocument();
+      expect(screen.getAllByRole('textbox')).toHaveLength(1);
+    });
+
+    it('is left out on a question that takes several choices', () => {
+      render(
+        editor({
+          ...question,
+          questions: [
+            {
+              text: 'Which parts should it check?',
+              type: 'multi',
+              options: [{ label: 'Database' }, { label: 'Other (please specify)' }],
+            },
+          ],
+        }),
+      );
+
+      expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+    });
+  });
+
   it('keeps the comment when the member picks another choice', () => {
     hookState.selections = new Map([[0, [0]]]);
     hookState.freeTexts = new Map([[0, 'The probes expect the short form']]);
@@ -1107,6 +1228,25 @@ describe('QuestionEditor comment on the picked choice', () => {
       fireEvent.click(screen.getByRole('radio', { name: '/healthz' }));
 
       expect(setSelection).toHaveBeenCalledExactlyOnceWith(0, [1]);
+      expect(setFreeText).toHaveBeenCalledExactlyOnceWith(0, '', undefined);
+    });
+
+    it('shows no field below the choices of an approval before one is picked', () => {
+      render(editor(approval, { commentOnChoice: false }));
+
+      expect(screen.getAllByRole('radio')).toHaveLength(2);
+      expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+    });
+
+    it('still clears a text beside an approval when a choice is picked', () => {
+      // No field shows such a text on this card; it reached the document
+      // another way, and a choice alone is the answer here.
+      hookState.freeTexts = new Map([[0, 'Go on']]);
+      render(editor(approval, { commentOnChoice: false }));
+
+      fireEvent.click(screen.getByRole('radio', { name: /^Approve/ }));
+
+      expect(setSelection).toHaveBeenCalledExactlyOnceWith(0, [0]);
       expect(setFreeText).toHaveBeenCalledExactlyOnceWith(0, '', undefined);
     });
 

@@ -948,12 +948,20 @@ describe('the questions of a native turn, apart from its message', () => {
     expect(choicesOf(questionBlocks()[0])).toEqual(['Approve', 'Request Changes']);
     expect(screen.getByText(/Continue to Code Generation/)).toBeInTheDocument();
     expect(screen.getByText(/Provide revision feedback/)).toBeInTheDocument();
-    // The choice that takes a text is the agent's: the editor adds none.
+    // The choice that takes a text is the agent's: the editor adds none. The
+    // one field before a choice is picked is that of a comment (D185).
     expect(screen.queryByText('Other (free text)')).toBeNull();
-    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(screen.getAllByRole('textbox')).toHaveLength(1);
+    expect(screen.getByRole('textbox')).toHaveAttribute(
+      'placeholder',
+      'Add a comment (optional)...',
+    );
 
     await userEvent.click(screen.getByText('Request Changes'));
-    const field = await screen.findByRole('textbox');
+    const field = await screen.findByRole('textbox', {
+      name: 'Answer for: Do you approve the requirements?',
+    });
+    expect(screen.getAllByRole('textbox')).toEqual([field]);
     expect(field).toHaveAttribute('placeholder', 'Describe what needs to change...');
     // Under the choice it belongs to, inside the question.
     expect(questionBlocks()[0]).toContainElement(field);
@@ -1699,7 +1707,13 @@ describe('files and a comment with the answer of a native intent', () => {
     renderSection('Work');
 
     expect(await screen.findByText('Do you approve the requirements?')).toBeInTheDocument();
-    expect(screen.queryByRole('textbox')).toBeNull();
+    // Before a choice is picked the field stands below both choices: a member
+    // looks for the place of a remark before picking "Approve".
+    const ahead = screen.getByRole('textbox', { name: COMMENT });
+    expect(ahead).toHaveAttribute('placeholder', 'Add a comment (optional)...');
+    expect(questionBlocks()[0]).toContainElement(ahead);
+    expect(isAbove(screen.getByRole('radio', { name: /^Request Changes/ }), ahead)).toBe(true);
+    expect(screen.getAllByRole('textbox')).toEqual([ahead]);
     await userEvent.click(screen.getByText('Approve'));
 
     const field = await screen.findByRole('textbox', { name: COMMENT });
@@ -1720,6 +1734,46 @@ describe('files and a comment with the answer of a native intent', () => {
     expect((await sent())[3]).toEqual({
       answer: {
         answers: [{ selectedOptions: [0], freeText: 'Good to go. Keep the route short.' }],
+      },
+    });
+  });
+
+  it('keeps a comment that is written before "Approve" is picked, and sends both', async () => {
+    get.mockResolvedValue(waitingAt(structuredGate([APPROVAL], AGENT_MESSAGE)));
+    renderSection('Work');
+    const ahead = await screen.findByRole('textbox', { name: COMMENT });
+    writeIntoAnswerDraft('Go on, and mind the attached note.');
+    await waitFor(() => expect(ahead).toHaveValue('Go on, and mind the attached note.'));
+
+    await userEvent.click(screen.getByText('Approve'));
+
+    const field = await screen.findByRole('textbox', { name: COMMENT });
+    expect(isAbove(field, screen.getByRole('radio', { name: /^Request Changes/ }))).toBe(true);
+    expect(field).toHaveValue('Go on, and mind the attached note.');
+    expect(screen.getAllByRole('textbox')).toEqual([field]);
+    await userEvent.click(submit());
+
+    expect((await sent())[3]).toEqual({
+      answer: {
+        answers: [{ selectedOptions: [0], freeText: 'Go on, and mind the attached note.' }],
+      },
+    });
+  });
+
+  it("sends what is written before a choice is picked as the member's own words when none is picked", async () => {
+    get.mockResolvedValue(waitingAt(structuredGate([APPROVAL], AGENT_MESSAGE)));
+    renderSection('Work');
+    const ahead = await screen.findByRole('textbox', { name: COMMENT });
+    expect(submit()).toBeDisabled();
+    writeIntoAnswerDraft('Wait for the review of the security team');
+    await waitFor(() => expect(ahead).toHaveValue('Wait for the review of the security team'));
+
+    await waitFor(() => expect(submit()).toBeEnabled());
+    await userEvent.click(submit());
+
+    expect((await sent())[3]).toEqual({
+      answer: {
+        answers: [{ selectedOptions: [], freeText: 'Wait for the review of the security team' }],
       },
     });
   });
@@ -1853,10 +1907,16 @@ describe('files and a comment with the answer of a native intent', () => {
     });
     renderSection('Work');
 
-    // An approval has no row for an own answer: no field, so no paperclip yet.
+    // An approval has no row for an own answer. The field of the comment
+    // below its choices holds the paperclip before a choice is picked.
     await screen.findByText('Do you approve the requirements?');
     await waitFor(() => expect(screen.getByRole('button', { name: 'Attach files' })).toBeEnabled());
-    expect(paperclips()).toHaveLength(0);
+    const [ahead, ...none] = paperclips();
+    expect(none).toHaveLength(0);
+    expect(ahead).toHaveAccessibleName('Add attachment for question 1');
+    expect(ahead.parentElement?.parentElement).toContainElement(
+      screen.getByRole('textbox', { name: COMMENT }),
+    );
     await userEvent.click(screen.getByText('Approve'));
     const field = await screen.findByRole('textbox', { name: COMMENT });
     const [control, ...noOther] = paperclips();
