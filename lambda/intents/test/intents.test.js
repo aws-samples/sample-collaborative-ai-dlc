@@ -3716,6 +3716,65 @@ describe('unit PR review feedback', () => {
     expect(wake.answer.reason).toBe('queued_feedback');
   });
 
+  it('lets a person queue a comment again after the batch that took it failed', async () => {
+    sourceControlReviewComments = [
+      {
+        id: 101,
+        type: 'review',
+        body: 'Handle the empty state',
+        user: { login: 'reviewer' },
+        bot: false,
+        system: false,
+        path: 'src/view.tsx',
+        line: 42,
+        createdAt: '2026-01-01T00:00:00Z',
+        updatedAt: '2026-01-01T00:00:00Z',
+        version: '2026-01-01T00:00:00Z',
+      },
+    ];
+    const sub = `u-${randomUUID()}`;
+    const { projectId, intent } = await seedActiveReview(sub);
+    const path = `/projects/${projectId}/intents/${intent.id}/units/1/auth/feedback`;
+    const request = (httpMethod) =>
+      handler({
+        httpMethod,
+        path,
+        pathParameters: { projectId, intentId: intent.id, sectionIndex: '1', unitSlug: 'auth' },
+        ...(httpMethod === 'POST'
+          ? { body: JSON.stringify({ comments: [{ repository: 'owner/repo', commentId: '101' }] }) }
+          : {}),
+        ...claims(sub),
+      });
+    const first = await request('POST');
+    expect(first.statusCode).toBe(202);
+    const failedId = JSON.parse(first.body).batchId;
+    const batchKey = keyOf(`EXEC#${intent.id}`, `FEEDBACK#S1#auth#${failedId}`);
+    procStore.set(batchKey, {
+      ...procStore.get(batchKey),
+      state: 'FAILED',
+      failureReason: 'workspace_restore_failed',
+    });
+
+    const get = await request('GET');
+    expect(JSON.parse(get.body).comments[0]).toMatchObject({
+      id: '101',
+      previouslySelected: false,
+    });
+    const retried = await request('POST');
+    expect(retried.statusCode).toBe(202);
+    const retry = JSON.parse(retried.body);
+    expect(retry).toMatchObject({ state: 'QUEUED' });
+    expect(retry.batchId).not.toBe(failedId);
+    // The failed batch stays as history; the comment's claim moved to the retry.
+    expect(procStore.get(batchKey)).toMatchObject({ state: 'FAILED' });
+    const claimRows = [...procStore.values()].filter(
+      (row) => row.pk === `EXEC#${intent.id}` && row.sk?.startsWith('FEEDBACKCOMMENT#'),
+    );
+    expect(claimRows.map((row) => row.batchId)).toEqual([retry.batchId]);
+    // While the retry is queued the comment is taken again.
+    expect((await request('POST')).statusCode).toBe(409);
+  });
+
   it('atomically rejects concurrent feedback batches that overlap on a comment version', async () => {
     sourceControlReviewComments = [
       {

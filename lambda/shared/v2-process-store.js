@@ -35,6 +35,7 @@ import {
   unitKey,
   unitPrKey,
   feedbackBatchKey,
+  feedbackCommentKey,
   unitLaneId,
   quorumEditKey,
   composeKey,
@@ -4281,6 +4282,24 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     }
   };
 
+  // Release the claims a failed batch holds, so its comments can be queued
+  // again. Only claims still owned by that batch are removed.
+  const releaseFeedbackClaims = async ({ executionId, sectionIndex, slug, batchId, comments }) => {
+    for (const comment of comments ?? []) {
+      try {
+        await ddb.send(
+          new DeleteCommand({
+            TableName: table(),
+            Key: feedbackCommentKey(executionId, sectionIndex, slug, comment),
+            ConditionExpression: 'batchId = :batchId',
+            ExpressionAttributeValues: { ':batchId': batchId },
+          }),
+        );
+      } catch (error) {
+        if (error?.name !== 'ConditionalCheckFailedException') throw error;
+      }
+    }
+  };
   const listFeedbackBatches = async (executionId, { sectionIndex, slug, state } = {}) => {
     const items = await queryAll(ddb, {
       TableName: table(),
@@ -4911,6 +4930,7 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     releaseUnitPrWaitClaim,
     clearUnitPrWait,
     createFeedbackBatch,
+    releaseFeedbackClaims,
     listFeedbackBatches,
     updateFeedbackBatch,
     updateUnitPlanDecisions,

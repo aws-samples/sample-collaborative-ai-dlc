@@ -655,11 +655,24 @@ const isSelectableReviewComment = (comment) => {
 const reviewCommentKey = (comment) =>
   `${comment.repository}\u0000${comment.id}\u0000${comment.version}`;
 
-const feedbackBatchId = (comments) =>
+// `retry` counts earlier failed batches for the same comments, so selecting
+// them again after a failure gets a new batch while a repeated request for the
+// same attempt still resolves to the same one.
+const feedbackBatchId = (comments, retry = 0) =>
   createHash('sha256')
-    .update(comments.map(reviewCommentKey).toSorted().join('\n'))
+    .update(
+      comments.map(reviewCommentKey).toSorted().join('\n') + (retry > 0 ? `\n#retry-${retry}` : ''),
+    )
     .digest('hex')
     .slice(0, 24);
+
+// A failed batch didn't handle its comments, so they stay selectable.
+const handledFeedbackKeys = (history) =>
+  new Set(
+    history
+      .filter((batch) => batch.state !== 'FAILED')
+      .flatMap((batch) => (batch.comments ?? []).map(reviewCommentKey)),
+  );
 
 // Best-effort: stop the intent's live AgentCore session(s) so a relaunch
 // (rewind) starts a FRESH microVM instead of re-attaching a live one. Field
@@ -2466,9 +2479,7 @@ const handleUnitReviewFeedback = async ({
       sectionIndex,
       slug: unitSlug,
     });
-    const handled = new Set(
-      history.flatMap((batch) => (batch.comments ?? []).map(reviewCommentKey)),
-    );
+    const handled = handledFeedbackKeys(history);
     return response(200, {
       comments: comments.map((comment) => ({
         ...comment,
@@ -2507,7 +2518,7 @@ const handleUnitReviewFeedback = async ({
       sectionIndex,
       slug: unitSlug,
     });
-    const prior = new Set(history.flatMap((batch) => (batch.comments ?? []).map(reviewCommentKey)));
+    const prior = handledFeedbackKeys(history);
     const repeated = selected.filter((comment) => prior.has(reviewCommentKey(comment)));
     if (repeated.length > 0) {
       return response(409, {
@@ -2515,8 +2526,25 @@ const handleUnitReviewFeedback = async ({
         commentIds: repeated.map((comment) => comment.id),
       });
     }
+    // Release the claims failed batches still hold on these comments, so they
+    // can be queued again.
+    const wanted = new Set(selected.map(reviewCommentKey));
+    const failed = history.filter(
+      (batch) =>
+        batch.state === 'FAILED' &&
+        (batch.comments ?? []).some((comment) => wanted.has(reviewCommentKey(comment))),
+    );
+    for (const batch of failed) {
+      await store.releaseFeedbackClaims({
+        executionId: intentId,
+        sectionIndex,
+        slug: unitSlug,
+        batchId: batch.batchId,
+        comments: (batch.comments ?? []).filter((comment) => wanted.has(reviewCommentKey(comment))),
+      });
+    }
     const responder = getResponder(event);
-    const batchId = feedbackBatchId(selected);
+    const batchId = feedbackBatchId(selected, failed.length);
     const created = await store.createFeedbackBatch({
       executionId: intentId,
       sectionIndex,
