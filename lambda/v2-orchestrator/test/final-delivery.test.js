@@ -1101,6 +1101,16 @@ describe('integrated unit branch cleanup lease (real DynamoDB)', () => {
     expect(await takeOver('run2')).toBe('claimed');
   });
 
+  it('keeps a restart refused while an unanswered deletion may still finish', async () => {
+    // The cleanup lost its connection and left the lease to expire.
+    await claim();
+    expect(await takeOver('run2')).toBe('ConditionalCheckFailedException');
+    timestamp += 299_000; // the old deletion finishes late, inside the lease
+    expect(await takeOver('run2')).toBe('ConditionalCheckFailedException');
+    timestamp += 2_000;
+    expect(await takeOver('run2')).toBe('claimed');
+  });
+
   it('frees the run once the lease expires, even if it was never released', async () => {
     await claim();
     timestamp += 300_001;

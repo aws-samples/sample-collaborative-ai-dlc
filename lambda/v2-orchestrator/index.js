@@ -1672,8 +1672,12 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
                 leaseMs: UNIT_BRANCH_CLEANUP_LEASE_MS,
               });
               if (!leaseUntil) return null;
+              // Released only once every repository's deletion is known to
+              // have ended. Otherwise the lease runs out on its own, after the
+              // service's deadline has stopped any deletion still running.
+              let settled = false;
               try {
-                return await deleteIntegratedBranches({
+                const results = await deleteIntegratedBranches({
                   projectId,
                   executionId,
                   repos: meta.repos ?? [],
@@ -1684,10 +1688,17 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
                   expectedHeads,
                   until: Date.parse(leaseUntil),
                 });
+                settled = results.every((result) => !result.unconfirmed);
+                return results;
               } finally {
-                await store
-                  .releaseUnitBranchCleanup({ executionId, runId, leaseUntil })
-                  .catch((error) => logger.error('unit branch cleanup release failed', error));
+                if (settled)
+                  await store
+                    .releaseUnitBranchCleanup({ executionId, runId, leaseUntil })
+                    .catch((error) => logger.error('unit branch cleanup release failed', error));
+                else
+                  logger.warn('unit branch cleanup unconfirmed; lease left to expire', {
+                    leaseUntil,
+                  });
               }
             }
           : null,

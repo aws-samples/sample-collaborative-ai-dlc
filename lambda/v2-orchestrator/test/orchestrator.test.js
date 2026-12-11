@@ -2443,6 +2443,26 @@ describe('WP5 — parallel sections: lanes, skeleton, ladder, halt-and-ask', () 
     expect(unitStates.filter((row) => row.fields?.branchDeletedFrom?.length === 0)).toEqual([]);
   });
 
+  it("keeps the cleanup lease when a repository's deletion may still be running", async () => {
+    // The source-control call was lost, not answered: the old deletion could
+    // still delete a branch a rewound run re-created, so a rewind stays
+    // refused until the lease expires (store lease test, real DynamoDB).
+    deps.deleteIntegratedBranches = vi.fn(async () => [
+      {
+        repoId: 'owner/repo',
+        deleted: [],
+        kept: [],
+        absent: false,
+        error: 'cleanup_failed',
+        unconfirmed: true,
+      },
+    ]);
+    expect((await start()).ok).toBe(true);
+    expect(deps.store.claimUnitBranchCleanup).toHaveBeenCalledTimes(2);
+    expect(deps.store.releaseUnitBranchCleanup).not.toHaveBeenCalled();
+    expect(unitStates.map((row) => row.state)).not.toContain('FAILED');
+  });
+
   it("neither deletes nor records anything once the run can't hold its cleanup lease", async () => {
     // A rewind, relaunch or repair took the execution: the new run's branch
     // and records are left alone.

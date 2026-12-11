@@ -176,6 +176,10 @@ export const deleteIntegratedBranch = async (
     if (current !== head) return keep(KEEP.CHANGED);
     if (expired()) return keep(KEEP.DEADLINE);
     const removed = await provider.deleteBranch(ctx, repo, branch);
+    // An adapter's false ("already gone") can also be a refusal (GitHub
+    // answers both with 422): only a branch that's no longer there is absent.
+    if (await provider.getBranchHead(ctx, repo, branch))
+      return keep(KEEP.DELETE_FAILED, { status: null });
     return { deleted: removed === false ? [] : [branch], kept: [], absent: true };
   } catch (error) {
     return keep(KEEP.DELETE_FAILED, {

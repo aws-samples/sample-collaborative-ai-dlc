@@ -531,6 +531,27 @@ describe('deleteIntegratedBranch', () => {
     expect(provider.deleteBranch).not.toHaveBeenCalled();
   });
 
+  it("keeps a branch the adapter's delete refused while reporting it gone", async () => {
+    // GitHub answers a refusal and a missing branch alike (422 -> false).
+    const provider = integratedProvider();
+    provider.deleteBranch.mockResolvedValue(false);
+    expect(await run(provider)).toEqual({
+      deleted: [],
+      kept: [{ branch: UNIT, reason: 'delete_failed', status: null }],
+      absent: false,
+    });
+    expect(provider.heads.get(UNIT)).toBe('unit-head');
+  });
+
+  it('counts a branch gone when the delete reports it already missing', async () => {
+    const provider = integratedProvider();
+    provider.deleteBranch.mockImplementation(async (_ctx, _repo, name) => {
+      provider.heads.delete(name); // removed by someone else in between
+      return false;
+    });
+    expect(await run(provider)).toEqual({ deleted: [], kept: [], absent: true });
+  });
+
   it('checks and deletes nothing once its deadline has passed', async () => {
     let clock = 0;
     const provider = integratedProvider();
@@ -643,6 +664,18 @@ describe('deleteIntegratedUnitBranches', () => {
     expect(results).toEqual([
       { repoId: 'group/api', deleted: [UNIT], kept: [], absent: true },
       { repoId: 'org/web', deleted: [], kept: [], absent: false, error: 'lease_expiring' },
+    ]);
+  });
+
+  it('marks a repository whose service never answered as unconfirmed', async () => {
+    const operation = vi.fn(async ({ repo }) => {
+      if (repo === 'org/web') throw new Error('socket hang up'); // no service code
+      throw Object.assign(new Error('denied'), { code: 'PROVIDER_UNAUTHORIZED' });
+    });
+    const results = await deleteIntegratedUnitBranches({ ...input, operation });
+    expect(results.map((r) => [r.repoId, r.error, r.unconfirmed])).toEqual([
+      ['group/api', 'PROVIDER_UNAUTHORIZED', undefined],
+      ['org/web', 'cleanup_failed', true],
     ]);
   });
 
