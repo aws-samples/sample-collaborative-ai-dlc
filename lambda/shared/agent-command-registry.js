@@ -36,6 +36,11 @@ export const COMMANDS = Object.freeze({
   'init-ws': command('initWs', GRANT_SCOPES.EXECUTION),
   'init-ws-start': command('initWsStart', GRANT_SCOPES.EXECUTION),
   'native-prepare-start': command('nativePrepareStart', GRANT_SCOPES.EXECUTION),
+  // The same job under a second name, which only a runtime knows that empties
+  // a workspace before it sets it up from nothing. The loop of a native intent
+  // asks under it where runs have written in the workspace, so that an image
+  // from before refuses instead of cloning beside what they left.
+  'native-prepare-anew-start': command('nativePrepareStart', GRANT_SCOPES.EXECUTION),
   'native-turn-start': command(
     'nativeTurnStart',
     GRANT_SCOPES.EXECUTION,
