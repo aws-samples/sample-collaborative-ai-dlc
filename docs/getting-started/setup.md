@@ -360,6 +360,8 @@ A deployment can carry its own logo, wordmark, colours and fonts without changin
 | `VITE_BRAND_NAME`          | alt text for the logo and wordmark                                                              | `AI-DLC`          |
 | `VITE_BRAND_FAVICON`       | browser tab icon                                                                                | the logo          |
 | `VITE_BRAND_TITLE`         | browser tab title                                                                               | the default title |
+| `VITE_BRAND_MANIFEST`      | web app manifest: the name and icons of the [installed app](#install-as-an-app)                 | see below         |
+| `VITE_BRAND_APP_ICON`      | home-screen icon on iPhone and iPad: an opaque square PNG of 180 px or more                     | see below         |
 
 ```bash
 export AIDLC_BRANDING_DIR="$PWD/../brand"
@@ -375,6 +377,13 @@ The theme is CSS variables (`--primary`, `--background`, `--radius`, the sidebar
 
 The stylesheet blocks the first render for at most three seconds, so a missing file never stops the app loading. These are build-time settings, so changing them needs a rebuild.
 
+The built-in manifest and home-screen icon carry the default name and logo. A deployment that sets `VITE_BRAND_LOGO` or `VITE_BRAND_NAME` is therefore served without them, and an installed copy gets a generic icon and the page title, until it brings its own. Add a manifest and its icons to the branding folder, using `frontend/public/manifest.webmanifest` as the template: keep `display`, `start_url`, `scope` and `id`, and change `name`, `short_name` and the icon paths (a 192 px and a 512 px PNG, and a 512 px `maskable` one with the mark inside the middle 80 %).
+
+```bash
+export VITE_BRAND_MANIFEST=/branding/manifest.webmanifest
+export VITE_BRAND_APP_ICON=/branding/app-icon.png
+```
+
 #### Access the application
 
 ```bash
@@ -382,6 +391,10 @@ terraform -chdir=terraform output -raw application_url
 ```
 
 Open the domain in your browser to reach the sign-in page.
+
+#### Install as an app
+
+The application can be installed, with its own icon and window: in Chrome or Edge use the install button in the address bar, on an iPhone or iPad choose **Share → Add to Home Screen** in Safari.
 
 ## Users and access
 
