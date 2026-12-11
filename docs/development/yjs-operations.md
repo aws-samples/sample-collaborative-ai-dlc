@@ -138,7 +138,9 @@ ECS restart. Recovery depends on storage availability and lease expiry.
 
 Deletion blocks new document owners, stops existing ones from writing, and removes all S3
 versions under the scope. A `409 deletion_pending` response means cleanup needs
-more time: retry shortly. Scheduled cleanup removes late uploads.
+more time: retry shortly. Scheduled cleanup removes late uploads: it purges each
+scope about a minute after deletion and again about an hour later, then drops
+the marker from the `cleanup` index so later passes skip it.
 
 Keep deletion markers (tombstones) permanently, and never reuse document namespaces.
 Do not apply blanket S3 age-based expiration: it can delete the only checkpoint
