@@ -15,6 +15,8 @@ describe('getBranding', () => {
       stylesheet: undefined,
       favicon: undefined,
       title: undefined,
+      manifest: '/manifest.webmanifest',
+      appIcon: '/apple-touch-icon.png',
     });
   });
 
@@ -26,6 +28,24 @@ describe('getBranding', () => {
     });
     vi.stubEnv('VITE_BRAND_FAVICON', '/branding/icon.png');
     expect(getBranding().favicon).toBe('/branding/icon.png');
+  });
+
+  it.each([
+    ['logo', 'VITE_BRAND_LOGO', '/branding/logo.svg'],
+    ['name', 'VITE_BRAND_NAME', 'Example Corp'],
+  ])('drops the built-in manifest and app icon with a custom %s', (_setting, variable, value) => {
+    vi.stubEnv(variable, value);
+    expect(getBranding()).toMatchObject({ manifest: undefined, appIcon: undefined });
+  });
+
+  it('uses the manifest and app icon of the deployment', () => {
+    vi.stubEnv('VITE_BRAND_NAME', 'Example Corp');
+    vi.stubEnv('VITE_BRAND_MANIFEST', '/branding/manifest.webmanifest');
+    vi.stubEnv('VITE_BRAND_APP_ICON', '/branding/app-icon.png');
+    expect(getBranding()).toMatchObject({
+      manifest: '/branding/manifest.webmanifest',
+      appIcon: '/branding/app-icon.png',
+    });
   });
 
   it('reads trimmed VITE_BRAND_* settings and ignores blank ones', () => {
@@ -41,16 +61,41 @@ describe('getBranding', () => {
 });
 
 describe('applyBranding', () => {
+  const href = (rel: string) =>
+    document.head.querySelector(`link[rel="${rel}"]`)?.getAttribute('href') ?? null;
+
   beforeEach(() => {
-    document.head.innerHTML = '<link rel="icon" type="image/svg+xml" href="/logo.svg" />';
+    document.head.innerHTML =
+      '<link rel="icon" type="image/svg+xml" href="/logo.svg" />' +
+      '<link rel="manifest" href="/manifest.webmanifest" />' +
+      '<link rel="apple-touch-icon" href="/apple-touch-icon.png" />';
     document.title = 'Default';
   });
 
   it('changes nothing without branding', async () => {
+    const head = document.head.innerHTML;
     await applyBranding(getBranding());
     expect(document.title).toBe('Default');
-    expect(document.head.querySelector('link[rel="icon"]')?.getAttribute('href')).toBe('/logo.svg');
-    expect(brandLink()).toBeNull();
+    expect(document.head.innerHTML).toBe(head);
+  });
+
+  it('points the installed app at the manifest and icon of the deployment', async () => {
+    await applyBranding({
+      ...getBranding(),
+      manifest: '/branding/manifest.webmanifest',
+      appIcon: '/branding/app-icon.png',
+    });
+    expect(href('manifest')).toBe('/branding/manifest.webmanifest');
+    expect(href('apple-touch-icon')).toBe('/branding/app-icon.png');
+  });
+
+  it('does not install a branded deployment under the built-in name and icon', async () => {
+    vi.stubEnv('VITE_BRAND_LOGO', '/branding/logo.svg');
+    await applyBranding(getBranding());
+    vi.unstubAllEnvs();
+    expect(href('manifest')).toBeNull();
+    expect(href('apple-touch-icon')).toBeNull();
+    expect(href('icon')).toBe('/branding/logo.svg');
   });
 
   it('sets the title and favicon', async () => {
