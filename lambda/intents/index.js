@@ -4612,11 +4612,25 @@ const methodologyConnectionRefusal = async (projectId, captured, response) => {
 // that follows asks again, so a resume closes the gate as Cancel closes one.
 // Only the gates of the run this request read on the row: a loop that came
 // after all meanwhile may have opened one of its own.
-const closeGatesOfRunBefore = async (event, meta, intentId) => {
-  if (!meta.orchestratorRunId) return;
+//
+// A gate that is left pending would stay on the page beside the question of
+// the run that follows, and no answer to it is taken. So a write that fails
+// refuses the resume, before anything is launched: the gates that were closed
+// stay closed, and the next request closes the rest. A gate that was answered
+// or closed meanwhile needs no write. Returns that response, or null.
+const closeGatesOfRunBefore = async (event, meta, intentId, response) => {
+  if (!meta.orchestratorRunId) return null;
   const resumer = getResponder(event);
-  await retireParkedRun(intentId, `resumed by ${resumer.displayName || resumer.sub}`, {
-    ofRun: meta.orchestratorRunId,
+  const { unretired } = await retireParkedRun(
+    intentId,
+    `resumed by ${resumer.displayName || resumer.sub}`,
+    { ofRun: meta.orchestratorRunId },
+  );
+  if (unretired === 0) return null;
+  return response(503, {
+    error:
+      'A question of the run before could not be closed; the intent was not resumed. Try again.',
+    code: 'native_resume_gate_not_closed',
   });
 };
 
@@ -4667,7 +4681,8 @@ const resumeNativeIntent = async ({ event, body, meta, projectId, intentId, g, r
   if (sandboxRefused) return sandboxRefused;
   const pendingRetirementRefused = await retirePendingGrantsOrRefuse(meta, response);
   if (pendingRetirementRefused) return pendingRetirementRefused;
-  await closeGatesOfRunBefore(event, meta, intentId);
+  const gateLeftOpen = await closeGatesOfRunBefore(event, meta, intentId, response);
+  if (gateLeftOpen) return gateLeftOpen;
   // The run that failed stays named on the row: the loop reads from it that
   // this start is a resume, and a hand-off that fails puts the row back as it
   // was, with the failure a member read and the launch it was in. A loop that
@@ -10537,11 +10552,14 @@ const runScheduledMaintenance = async (event = {}, context = null) => {
 // `ofRun` narrows it to the gates that one run opened: the resume of a native
 // intent closes those of the run that ended, and no gate of a run that began
 // meanwhile.
+// Returns `{ unretired }`, the number of gates whose write failed and that are
+// pending still, for a caller that must not go on with one left open.
 const retireParkedRun = async (executionId, reason, { ofRun = null } = {}) => {
   const records = await store.getExecutionRecords(executionId, { includeOutputs: false });
   const pending = (records.humanTasks ?? []).filter(
     (h) => h.status === 'pending' && (!ofRun || h.orchestratorRunId === ofRun),
   );
+  let unretired = 0;
   for (const gate of pending) {
     const superseded = await store
       .supersedeHumanTask({
@@ -10551,6 +10569,7 @@ const retireParkedRun = async (executionId, reason, { ofRun = null } = {}) => {
       })
       .catch((err) => {
         logger.error('Gate supersede failed', err);
+        unretired += 1;
         return null;
       });
     if (superseded && gate.callbackId) {
@@ -10570,6 +10589,7 @@ const retireParkedRun = async (executionId, reason, { ofRun = null } = {}) => {
       detail: { reason },
     }).catch((error) => logger.error('Retired PR-wait callback send failed', error));
   }
+  return { unretired };
 };
 
 const mapStage = (s) => ({

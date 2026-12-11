@@ -21851,6 +21851,136 @@ describe('native engine', () => {
             },
           );
 
+          // The write that closes a gate can fail: the table throttles, or it
+          // does not answer. A gate that is left pending would stay on the
+          // page beside the question of the run that follows, and no answer
+          // to it is taken, so such a resume launches nothing.
+          describe('when the write that closes one fails', () => {
+            const NOT_CLOSED = {
+              error:
+                'A question of the run before could not be closed; the intent was not resumed. Try again.',
+              code: 'native_resume_gate_not_closed',
+            };
+            // The next `times` writes of each of these gates fail.
+            const failWritesOf = (gates, times) => {
+              const left = new Map(gates.map((gate) => [`HUMAN#${gate}`, times]));
+              beforeUpdate = (input) => {
+                const remaining = left.get(input.Key?.sk) ?? 0;
+                if (remaining === 0) return;
+                left.set(input.Key.sk, remaining - 1);
+                throw Object.assign(new Error('The level of configured throughput was exceeded'), {
+                  name: 'ProvisionedThroughputExceededException',
+                });
+              };
+            };
+            const expectNotResumed = (res) => {
+              expect(res.statusCode, res.body).toBe(503);
+              expect(JSON.parse(res.body)).toEqual(NOT_CLOSED);
+              expect(orchestratorInvokes()).toHaveLength(0);
+            };
+
+            it('refuses the resume for as long as it fails and changes nothing, and resumes with the request whose write lands', async () => {
+              const { sub, projectId, id } = await seedLeftWaiting();
+              const before = rowsOf(id);
+              failWritesOf([LEFT], 2);
+
+              for (const attempt of [1, 2]) {
+                ddbMock.resetHistory();
+                expectNotResumed(await start(sub, projectId, id, {}));
+                // The write was tried, and nothing of the intent has changed:
+                // it is failed with its reason, and the gate is pending.
+                expect(gateWrites(), `attempt ${attempt}`).toEqual([`HUMAN#${LEFT}`]);
+                expect(rowsOf(id), `attempt ${attempt}`).toEqual(before);
+                expect(told()).toEqual([]);
+              }
+              expect(metaOf(id)).toMatchObject({
+                status: 'FAILED',
+                orchestratorRunId: 'run-failed',
+              });
+              expect(gateRow(id, LEFT)).toMatchObject({ status: 'pending', answer: null });
+
+              const res = await start(sub, projectId, id, {});
+
+              expect(res.statusCode, res.body).toBe(202);
+              const reason = `resumed by ${sub}@x`;
+              expect(gateRow(id, LEFT)).toMatchObject({
+                status: 'superseded',
+                supersededBy: reason,
+              });
+              expect(told()).toEqual([
+                { CallbackId: 'cb-left', Result: { cancelled: true, reason } },
+              ]);
+              expect(metaOf(id)).toMatchObject({ status: 'CREATED', failure: null });
+              expect(orchestratorInvokes()).toHaveLength(1);
+            });
+
+            it('keeps closed what it could close, and the next request closes the rest and resumes', async () => {
+              const { sub, projectId, id } = await seedLeftWaiting();
+              seedGate(id, 'left-second', { stageInstanceId: null, callbackId: 'cb-second' });
+              gateRow(id, 'left-second').orchestratorRunId = 'run-failed';
+              const failed = structuredClone(metaOf(id));
+              failWritesOf(['left-second'], 1);
+
+              expectNotResumed(await start(sub, projectId, id, {}));
+
+              const reason = `resumed by ${sub}@x`;
+              const closed = structuredClone(gateRow(id, LEFT));
+              expect(closed).toMatchObject({ status: 'superseded', supersededBy: reason });
+              expect(gateRow(id, 'left-second')).toMatchObject({ status: 'pending', answer: null });
+              expect(metaOf(id)).toEqual(failed);
+              expect(told()).toEqual([
+                { CallbackId: 'cb-left', Result: { cancelled: true, reason } },
+              ]);
+              ddbMock.resetHistory();
+
+              const res = await start(sub, projectId, id, {});
+
+              expect(res.statusCode, res.body).toBe(202);
+              // Only the gate that was left is written, and only its callback
+              // is told now.
+              expect(gateWrites()).toEqual(['HUMAN#left-second']);
+              expect(gateRow(id, LEFT)).toEqual(closed);
+              expect(gateRow(id, 'left-second')).toMatchObject({
+                status: 'superseded',
+                supersededBy: reason,
+              });
+              expect(told()).toEqual([
+                { CallbackId: 'cb-left', Result: { cancelled: true, reason } },
+                { CallbackId: 'cb-second', Result: { cancelled: true, reason } },
+              ]);
+              expect(metaOf(id)).toMatchObject({ status: 'CREATED', failure: null });
+              expect(orchestratorInvokes()).toHaveLength(1);
+            });
+
+            // The write of a gate is conditional on a gate that is pending. A
+            // gate that is no longer pending when the write arrives needs
+            // none: the condition refuses it, and that is no failure.
+            it.each([
+              ['answered', { answer: REPLY, answeredBy: 'u-earlier' }],
+              ['closed', { supersededBy: 'cancelled by Mia Member' }],
+            ])(
+              'resumes when the gate was %s between the read and the write',
+              async (label, fields) => {
+                const { sub, projectId, id } = await seedLeftWaiting();
+                const status = label === 'answered' ? 'answered' : 'superseded';
+                beforeUpdate = (input) => {
+                  if (input.Key?.sk !== `HUMAN#${LEFT}`) return;
+                  Object.assign(gateRow(id, LEFT), { status, ...fields });
+                };
+
+                const res = await start(sub, projectId, id, {});
+
+                expect(res.statusCode, res.body).toBe(202);
+                expect(gateRow(id, LEFT)).toMatchObject({ status, ...fields });
+                expect(gateRow(id, LEFT)).not.toHaveProperty('supersededBy', `resumed by ${sub}@x`);
+                // Its callback is told nothing by this request.
+                expect(told()).toEqual([]);
+                expect(metaOf(id)).toMatchObject({ status: 'CREATED', failure: null });
+                expect(orchestratorInvokes()).toHaveLength(1);
+              },
+            );
+          });
+
           it('refuses an answer that is sent to such a gate afterwards, as for any gate that is not pending', async () => {
             const { sub, projectId, id } = await seedLeftWaiting();
             seedGate(id, 'answered-before', { stageInstanceId: null, status: 'answered' });
