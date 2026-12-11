@@ -110,7 +110,11 @@ export function AppHeader({
     : user?.username?.slice(0, 2).toUpperCase() || '??';
 
   return (
-    <header className="flex h-12 shrink-0 items-center border-b bg-background px-2 gap-1 sm:px-3 sm:gap-2">
+    // `sticky top-0` moves nothing: the shell around the header does not
+    // scroll. It tells Safari that the header is a pinned bar. Without it, the
+    // installed web app on iOS treats the header as content scrolling under the
+    // status bar, and blurs and fades it.
+    <header className="sticky top-0 flex h-12 shrink-0 items-center border-b bg-background px-2 gap-1 sm:px-3 sm:gap-2">
       {/* Sidebar toggle */}
       <Tooltip>
         <TooltipTrigger asChild>
