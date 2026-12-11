@@ -3552,12 +3552,27 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
   // named a commit. The record is the mark that the install is complete:
   // prepare installs when it is absent and touches nothing when it is present,
   // so it is written once. The install comes after the checkouts, so the row
-  // must already hold `nativeWorkspace`. Refused with
-  // ConditionalCheckFailedException when the execution is missing, is not
-  // native, has no `nativeWorkspace`, or already has the record.
-  const recordNativeInstall = async ({ executionId, install }) => {
+  // must already hold `nativeWorkspace`.
+  //
+  // `ifDurableExecutionName` is the launch in which the caller read the
+  // setting it installed. A launch that starts the intent again names a new
+  // durable execution on the row, and captures the setting of the space anew
+  // while no install is recorded (writeCapturedMethodology). So the record is
+  // refused once the row names another launch, in the same write: an install
+  // of the setting from before never lands beside a setting captured since.
+  //
+  // Refused with ConditionalCheckFailedException when the execution is
+  // missing, is not native, has no `nativeWorkspace`, already has the record,
+  // or is no longer in that launch.
+  const recordNativeInstall = async ({ executionId, install, ifDurableExecutionName }) => {
     if (!hasOnlyKeys(install, NATIVE_INSTALL_KEYS)) {
       throw new Error('install must be { id, version, sources } and nothing else');
+    }
+    if (
+      ifDurableExecutionName !== undefined &&
+      (typeof ifDurableExecutionName !== 'string' || !ifDurableExecutionName)
+    ) {
+      throw new Error('ifDurableExecutionName must be a non-empty string or absent');
     }
     const { id, version, sources } = install;
     if (typeof id !== 'string' || !NATIVE_INSTALL_LIMITS.id.test(id)) {
@@ -3620,12 +3635,14 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
         Key: executionMetaKey(executionId),
         UpdateExpression: 'SET nativeInstall = :install, updatedAt = :ts',
         ConditionExpression:
-          'attribute_exists(pk) AND #engine = :native AND attribute_exists(nativeWorkspace) AND attribute_not_exists(nativeInstall)',
+          'attribute_exists(pk) AND #engine = :native AND attribute_exists(nativeWorkspace) AND attribute_not_exists(nativeInstall)' +
+          (ifDurableExecutionName === undefined ? '' : ' AND durableExecutionName = :launch'),
         ExpressionAttributeNames: { '#engine': 'engine' },
         ExpressionAttributeValues: {
           ':install': { id, version, sources: recorded, installedAt: ts },
           ':native': NATIVE_ENGINE,
           ':ts': ts,
+          ...(ifDurableExecutionName === undefined ? {} : { ':launch': ifDurableExecutionName }),
         },
         ReturnValues: 'ALL_NEW',
       }),

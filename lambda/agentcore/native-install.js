@@ -576,7 +576,13 @@ export const installMethodology = async (
   }
 
   try {
-    await store.recordNativeInstall({ executionId, install: answer });
+    // In the launch that `meta` was read in: an intent that was resumed since
+    // may hold another setting by now, and this install is not the one of it.
+    await store.recordNativeInstall({
+      executionId,
+      install: answer,
+      ifDurableExecutionName: meta.durableExecutionName,
+    });
   } catch (error) {
     logger.error('the installed methodology was not recorded', error);
     return failure(INSTALL_REASONS.record, error.code ?? error.name);

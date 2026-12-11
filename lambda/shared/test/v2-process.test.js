@@ -3746,6 +3746,86 @@ describe('createProcessStore — native workspace record', () => {
       expect(await stored('e-install-twice')).toEqual(first);
     });
 
+    // The launch in which the runtime read the setting it installed. Start
+    // names a new one on the row with every launch.
+    describe('for a launch', () => {
+      const LAUNCH = 'intent-e-install-0123456789abcdef';
+      const NEXT_LAUNCH = 'intent-e-install-fedcba9876543210';
+      const preparedIn = async (executionId, durableExecutionName) => {
+        await prepared(executionId);
+        if (durableExecutionName !== undefined) {
+          await store.updateExecution({ executionId, durableExecutionName });
+        }
+        return stored(executionId);
+      };
+
+      it('records the install while the row names that launch', async () => {
+        const before = await preparedIn('e-install-launch', LAUNCH);
+        time = LATER;
+        const row = await store.recordNativeInstall({
+          executionId: 'e-install-launch',
+          install: INSTALL,
+          ifDurableExecutionName: LAUNCH,
+        });
+        expect(row).toEqual({
+          ...before,
+          updatedAt: LATER,
+          nativeInstall: { ...INSTALL, installedAt: LATER },
+        });
+        expect(await stored('e-install-launch')).toEqual(row);
+      });
+
+      it.each([
+        ['names another launch', NEXT_LAUNCH],
+        ['names none', undefined],
+        ['names a launch of null', null],
+      ])('refuses it on a row that %s, and leaves the row alone', async (_label, named) => {
+        const executionId = `e-install-not-${named ?? String(named)}`;
+        const before = await preparedIn(executionId, named);
+        time = LATER;
+        await expect(
+          store.recordNativeInstall({
+            executionId,
+            install: INSTALL,
+            ifDurableExecutionName: LAUNCH,
+          }),
+        ).rejects.toMatchObject({ name: 'ConditionalCheckFailedException' });
+        const after = await stored(executionId);
+        expect(after).toEqual(before);
+        expect(after).not.toHaveProperty('nativeInstall');
+      });
+
+      it('still refuses a second record in the same launch', async () => {
+        await preparedIn('e-install-launch-twice', LAUNCH);
+        const record = () =>
+          store.recordNativeInstall({
+            executionId: 'e-install-launch-twice',
+            install: INSTALL,
+            ifDurableExecutionName: LAUNCH,
+          });
+        const first = await record();
+        time = LATER;
+        await expect(record()).rejects.toMatchObject({ name: 'ConditionalCheckFailedException' });
+        expect(await stored('e-install-launch-twice')).toEqual(first);
+      });
+
+      it.each([
+        ['an empty launch', ''],
+        ['a launch of null', null],
+        ['a launch that is no string', 7],
+      ])('throws on %s before any write', async (_label, ifDurableExecutionName) => {
+        ddb.send.mockClear();
+        await expect(
+          store.recordNativeInstall({
+            executionId: 'e-install-invalid',
+            install: INSTALL,
+            ifDurableExecutionName,
+          }),
+        ).rejects.toThrow('ifDurableExecutionName must be a non-empty string or absent');
+        expect(ddb.send).not.toHaveBeenCalled();
+      });
+    });
+
     it('refuses a platform execution and writes nothing', async () => {
       await store.createExecution(execution('e-install-platform'));
       // The store never gives a platform execution the workspace record, so it
@@ -4460,6 +4540,127 @@ describe('createProcessStore — native workspace record', () => {
         expect(launched.status).toBe('CREATED');
         expect(launched.nativeMethodology).toEqual(OTHER);
         expect(await stored('e-first-installed')).toEqual(launched);
+      });
+
+      // A job of the run before can still be installing when the intent is
+      // resumed: its loop died, or its dispatch was never answered. It read
+      // the setting in the launch before, and the resume captures the setting
+      // of the space as it is now. The two writes exclude each other on the
+      // row, whichever comes first, so the row never names one setting beside
+      // the install of another.
+      describe('beside the install of a job that read the setting in the launch before', () => {
+        const BEFORE = 'intent-e-0123456789abcdef';
+        const RESUMED = 'intent-e-fedcba9876543210';
+        const OTHER_INSTALL = {
+          id: 'aidlc',
+          version: '4.0.0',
+          sources: [
+            { provider: 'github', repository: 'acme/aidlc-fork', ref: 'v4', commit: SHA256 },
+          ],
+        };
+        // The intent as the job of the launch before read it: its checkouts
+        // are recorded, and its install is still due.
+        const installDue = async (executionId, status) => {
+          await draft(executionId);
+          await launch(executionId, FORK, { durableExecutionName: BEFORE });
+          if (status !== 'CREATED') {
+            await store.updateExecution({
+              executionId,
+              projectId: 'p1',
+              status,
+              fromStatus: 'CREATED',
+            });
+          }
+          await store.recordNativeWorkspace({ executionId, repos: REPOS });
+          return stored(executionId);
+        };
+        const resume = (executionId, status) =>
+          relaunch(executionId, status, {
+            nativeMethodology: OTHER,
+            durableExecutionName: RESUMED,
+          });
+        const recordIn = (executionId, ifDurableExecutionName, install = INSTALL) =>
+          store.recordNativeInstall({ executionId, install, ifDurableExecutionName });
+
+        it.each(STARTED_BEFORE)(
+          'refuses the install of that job once %s was resumed, and takes the one of the resumed run',
+          async (_label, status) => {
+            const executionId = `e-late-install-${status.toLowerCase()}`;
+            await installDue(executionId, status);
+            const resumed = await resume(executionId, status);
+            expect(resumed).toMatchObject({
+              status: 'CREATED',
+              nativeMethodology: OTHER,
+              durableExecutionName: RESUMED,
+            });
+            time = LATER;
+
+            await expect(recordIn(executionId, BEFORE)).rejects.toMatchObject(CONDITION_FAILED);
+
+            // The row names the setting of the resume, and no install.
+            const after = await stored(executionId);
+            expect(after).toEqual(resumed);
+            expect(after).not.toHaveProperty('nativeInstall');
+
+            // The job of the resumed run read the row as it is now.
+            const row = await recordIn(executionId, RESUMED, OTHER_INSTALL);
+            expect(row.nativeMethodology).toEqual(OTHER);
+            expect(row.nativeInstall).toEqual({ ...OTHER_INSTALL, installedAt: LATER });
+            expect(await stored(executionId)).toEqual(row);
+          },
+        );
+
+        it.each(STARTED_BEFORE)(
+          'refuses the launch that captures anew once that job has recorded its install for %s',
+          async (_label, status) => {
+            const executionId = `e-early-install-${status.toLowerCase()}`;
+            await installDue(executionId, status);
+            const installed = await recordIn(executionId, BEFORE);
+            expect(installed.nativeInstall).toMatchObject(INSTALL);
+            time = LATER;
+
+            await expect(resume(executionId, status)).rejects.toMatchObject(CONDITION_FAILED);
+
+            // The intent keeps the setting it was installed with, in the
+            // launch it was in.
+            const after = await stored(executionId);
+            expect(after).toEqual(installed);
+            expect(after).toMatchObject({
+              status,
+              nativeMethodology: FORK,
+              durableExecutionName: BEFORE,
+            });
+          },
+        );
+
+        // A hand-off that failed puts the launch of before back on the row,
+        // with the setting it held.
+        it('takes the install of that job again once the resume was rolled back', async () => {
+          await installDue('e-late-install-rollback', 'FAILED');
+          await resume('e-late-install-rollback', 'FAILED');
+          await expect(recordIn('e-late-install-rollback', BEFORE)).rejects.toMatchObject(
+            CONDITION_FAILED,
+          );
+          const restored = await rollBackRelaunch('e-late-install-rollback', {
+            nativeMethodology: FORK,
+            durableExecutionName: BEFORE,
+          });
+          expect(restored).toMatchObject({
+            status: 'FAILED',
+            nativeMethodology: FORK,
+            durableExecutionName: BEFORE,
+          });
+
+          const row = await recordIn('e-late-install-rollback', BEFORE);
+
+          expect(row.nativeMethodology).toEqual(FORK);
+          expect(row.nativeInstall).toMatchObject(INSTALL);
+          // The job of the resume that was taken back writes nothing.
+          await expect(
+            recordIn('e-late-install-rollback', RESUMED, OTHER_INSTALL),
+          ).rejects.toMatchObject(CONDITION_FAILED);
+          expect(await stored('e-late-install-rollback')).toEqual(row);
+        });
       });
 
       it('still asks for the other conditions of the write', async () => {
