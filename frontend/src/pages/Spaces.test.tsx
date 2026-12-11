@@ -39,6 +39,7 @@ import Spaces from './Spaces';
 import { CreateSpaceContext } from '@/components/layout/createSpaceDialog';
 import { queryClient } from '@/lib/queryClient';
 import { setProjectSort } from '@/hooks/useProjectSort';
+import { TONE_CLASSES } from '@/lib/statusModel';
 
 const NOW = new Date('2026-11-21T12:00:00Z');
 const daysAgo = (days: number) => new Date(NOW.getTime() - days * 86_400_000).toISOString();
@@ -251,6 +252,73 @@ describe('Work status', () => {
       expect(within(row).queryByRole('link', { name: pill })).not.toBeInTheDocument();
     for (const link of within(row).queryAllByRole('link'))
       expect(link.getAttribute('href')).not.toContain('filter=');
+  });
+
+  describe('access requests', () => {
+    // The space list reports the number only to an Owner of a discoverable space.
+    const asked = (count: number, intents: ReturnType<typeof intent>[] = []) =>
+      space('asked', 'Asked for', intents, { pendingAccessRequests: count });
+
+    it('shows on a card how many people asked to join, with a link to decide', async () => {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      fixtures.projects = [
+        asked(2),
+        quiet(),
+        space('none', 'None', [], { pendingAccessRequests: 0 }),
+      ];
+      renderSpaces();
+      const pills = screen.getAllByRole('link', { name: /access request/ });
+      expect(pills).toHaveLength(1);
+      expect(pills[0]).toHaveAccessibleName('2 access requests');
+      expect(pills[0]).toHaveAttribute('href', '/space/asked/settings?tab=members');
+      // A request waits for someone like a question does, not like a stalled run.
+      expect(pills[0]).toHaveClass(...TONE_CLASSES.waiting.pill.split(' '));
+      await user.click(pills[0]);
+      expect(screen.getByTestId('current-location')).toHaveTextContent(
+        '/space/asked/settings?tab=members',
+      );
+    });
+
+    it('shows in the table one request beside the work of the space, or alone', () => {
+      rememberListView();
+      fixtures.projects = [
+        asked(1, [intent('r1', 'RUNNING', hoursAgo(0.1))]),
+        space('only', 'Only asked', [], { pendingAccessRequests: 3 }),
+        quiet(),
+      ];
+      renderSpaces();
+      const rowOf = (name: string) =>
+        screen.getByRole('rowheader', { name }).closest('tr') as HTMLTableRowElement;
+      expect(within(rowOf('Asked for')).getByText('1 running')).toBeVisible();
+      expect(
+        within(rowOf('Asked for')).getByRole('link', { name: '1 access request' }),
+      ).toHaveAttribute('href', '/space/asked/settings?tab=members');
+      expect(
+        within(rowOf('Only asked')).getByRole('link', { name: '3 access requests' }),
+      ).toBeVisible();
+      expect(within(rowOf('Only asked')).queryByLabelText('No open work')).not.toBeInTheDocument();
+      expect(within(rowOf('Quiet')).getByLabelText('No open work')).toBeInTheDocument();
+      expect(
+        within(rowOf('Quiet')).queryByRole('link', { name: /access request/ }),
+      ).not.toBeInTheDocument();
+    });
+
+    it('puts a space with a request among those that need attention in the default order', () => {
+      rememberListView();
+      fixtures.projects = [
+        quiet(),
+        space('failing', 'Failing', [intent('f1', 'FAILED', hoursAgo(0.5))]),
+        space('only', 'Only asked', [], { pendingAccessRequests: 1 }),
+      ];
+      renderSpaces();
+      const table = screen.getByRole('table', { name: 'Spaces' });
+      const rows = within(table).getAllByRole('row').slice(1);
+      expect(rows.map((r) => within(r).getByRole('rowheader').textContent)).toEqual([
+        'Only asked',
+        'Failing',
+        'Quiet',
+      ]);
+    });
   });
 });
 
