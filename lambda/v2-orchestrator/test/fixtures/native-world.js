@@ -16,6 +16,19 @@ import { intentSessionIdFor } from '../../../shared/runtime-session-ids.js';
 
 export const NATIVE_COMMANDS = Object.freeze(['native-prepare-start', 'native-turn-start']);
 
+// The clock of the store: the time of the machine, and never the same
+// millisecond twice. The store reads the events of an execution in the order
+// of the time of their write and then of a random id, so two events that were
+// written in one millisecond come back in either order, and a test that holds
+// the order of a timeline would fail by chance.
+const tickingClock = () => {
+  let last = 0;
+  return () => {
+    last = Math.max(Date.now(), last + 1);
+    return new Date(last).toISOString();
+  };
+};
+
 // The process table and its store. Call `destroy` in afterAll.
 export const createNativeStore = async () => {
   const table = `v2-proc-native-${randomUUID()}`;
@@ -39,7 +52,11 @@ export const createNativeStore = async () => {
     }),
   );
   return {
-    store: createProcessStore({ ddb: DynamoDBDocumentClient.from(raw), tableName: table }),
+    store: createProcessStore({
+      ddb: DynamoDBDocumentClient.from(raw),
+      tableName: table,
+      clock: tickingClock(),
+    }),
     destroy: async () => {
       await raw.send(new DeleteTableCommand({ TableName: table })).catch(() => {});
       raw.destroy();
@@ -63,6 +80,21 @@ export const PREPARED = Object.freeze({
     ],
     reused: false,
   },
+});
+
+// What prepare answers for a workspace and an install that are there already:
+// the run before this one prepared them.
+export const FOUND = Object.freeze({
+  ...PREPARED,
+  reused: true,
+  methodology: { ...PREPARED.methodology, reused: true },
+});
+
+// The member who starts a failed intent again.
+export const RESUMER = Object.freeze({
+  sub: 'u-resumer',
+  name: 'Rhea Resumer',
+  email: 'rhea@example.com',
 });
 
 export const waiting = (message, extra = {}) => ({
@@ -116,8 +148,24 @@ export const chooseContinue = Object.freeze({ answers: [{ selectedOptions: [0] }
 //   world.delayMs    how long a job takes before it reports, and a member
 //                    before they answer; long enough, and the durable
 //                    execution suspends in between
+//   world.writes     what the loop asked the store to write on the row, in
+//                    order: the input of every `updateExecution`. The write
+//                    itself is the store's
+//   world.reached    what reached the runtime, in order: `stop` for a stop of
+//                    the session, and the command of a job
+//   world.resume     what Start does when a member starts again an intent
+//                    that failed, or one that no loop has claimed; the world
+//                    then scripts and records the next execution
+//   world.launch     the durable execution the row names: the one of the last
+//                    launch. `world.launches` holds every launch, oldest first
+//   world.event      the event Start invokes the loop of a launch with: the
+//                    last launch, the launch that is named, or none
 export const nativeWorld = async (store, { meta = {}, jobs = [], answers = [] } = {}) => {
   const executionId = `i-${randomUUID()}`;
+  // Start names a new durable execution on the row with every launch, and
+  // hands that name to the loop it invokes for it. Counted here, so that a
+  // test can tell the launches of an intent apart.
+  const launches = [`intent-${executionId}-launch-1`];
   await store.createExecution({
     executionId,
     intentId: executionId,
@@ -138,11 +186,16 @@ export const nativeWorld = async (store, { meta = {}, jobs = [], answers = [] } 
     gitProvider: 'github',
     agentCli: 'claude',
     environment: { runtimeArn: 'arn:runtime', runtimeEndpoint: 'revision_r_1' },
+    durableExecutionName: launches[0],
     ...meta,
   });
 
   const world = {
     executionId,
+    launches,
+    get launch() {
+      return launches.at(-1);
+    },
     sessionId: intentSessionIdFor(executionId),
     jobs: [...jobs],
     answers: [...answers],
@@ -152,6 +205,10 @@ export const nativeWorld = async (store, { meta = {}, jobs = [], answers = [] } 
     stops: [],
     gates: [],
     released: [],
+    writes: [],
+    reached: [],
+    // What each execution before the current one left, oldest first.
+    earlier: [],
     delayMs: 0,
     // The durable name of each callback, by its id, for a driver that
     // addresses operations by name.
@@ -161,6 +218,14 @@ export const nativeWorld = async (store, { meta = {}, jobs = [], answers = [] } 
     },
   };
 
+  // What Start sends to the orchestrator for a launch. `launch: null` is the
+  // event of a loop that Start invoked before it named the launch.
+  world.event = ({ launch = world.launch } = {}) => ({
+    action: 'start',
+    intentId: executionId,
+    executionId,
+    ...(launch === null ? {} : { durableExecutionName: launch }),
+  });
   world.row = () => store.getExecution(executionId, { consistentRead: true });
   world.events = async () => {
     const records = await store.getExecutionRecords(executionId, { includeOutputs: false });
@@ -170,6 +235,8 @@ export const nativeWorld = async (store, { meta = {}, jobs = [], answers = [] } 
       actor: event.actor,
     }));
   };
+  // The events of the current execution: those since the last resume.
+  world.newEvents = async () => (await world.events()).slice(world.earlier.at(-1)?.events ?? 0);
   world.gate = (humanTaskId) =>
     store.getHumanTask(executionId, humanTaskId, { consistentRead: true });
   world.commands = () => world.invokes.map(({ payload }) => payload.command);
@@ -241,6 +308,77 @@ export const nativeWorld = async (store, { meta = {}, jobs = [], answers = [] } 
   };
 
   let turnsDispatched = 0;
+
+  // What Start does when a member starts again an intent that failed, or one
+  // that was started and that no loop has claimed (resumeNativeIntent in the
+  // intents Lambda). First the gates that the run before left pending are
+  // closed, as Cancel closes them, and their callbacks are told; a callback
+  // whose execution is gone cannot be told, and the resume goes on. Then the
+  // row: the status of a launch, the failure cleared, the member who resumed,
+  // a new durable execution and no time of a claim. A run that failed stays
+  // named on the row. An intent that is being started is launched again only
+  // while no loop has claimed it. The next execution is scripted with `jobs`
+  // and `answers`, and the world records it alone: what the executions before
+  // it did is kept in `world.earlier`.
+  world.resume = async ({
+    jobs: nextJobs = [],
+    answers: nextAnswers = [],
+    starter = RESUMER,
+  } = {}) => {
+    const before = await world.row();
+    const events = (await world.events()).length;
+    const records = await store.getExecutionRecords(executionId, {
+      includeOutputs: false,
+      consistentRead: true,
+    });
+    const reason = `resumed by ${starter.name || starter.sub}`;
+    const durableExecutionName = `intent-${executionId}-launch-${launches.length + 1}`;
+    for (const task of records.humanTasks.filter((entry) => entry.status === 'pending')) {
+      const superseded = await store.supersedeHumanTask({
+        executionId,
+        humanTaskId: task.humanTaskId,
+        supersededBy: reason,
+      });
+      if (superseded && task.callbackId) {
+        await Promise.resolve()
+          .then(() => world.deliver(task.callbackId, JSON.stringify({ cancelled: true, reason })))
+          .catch(() => {});
+      }
+    }
+    const launched = await store.updateExecution({
+      executionId,
+      projectId: 'p1',
+      status: 'CREATED',
+      fromStatus: before.status,
+      startedAt: before.startedAt,
+      durableExecutionName,
+      durableExecutionArn: null,
+      orchestratorStartedAt: null,
+      orchestratorExpiresAt: null,
+      failureReason: null,
+      failure: null,
+      startedBy: starter.sub,
+      starterName: starter.name,
+      starterEmail: starter.email,
+      ...(before.status === 'CREATED' ? { ifOrchestratorUnclaimed: true } : {}),
+    });
+    launches.push(durableExecutionName);
+    world.earlier.push({
+      row: before,
+      events,
+      invokes: world.invokes.splice(0),
+      broadcasts: world.broadcasts.splice(0),
+      stops: world.stops.splice(0),
+      gates: world.gates.splice(0),
+      released: world.released.splice(0),
+      writes: world.writes.splice(0),
+      reached: world.reached.splice(0),
+    });
+    world.jobs = [...nextJobs];
+    world.answers = [...nextAnswers];
+    turnsDispatched = 0;
+    return launched;
+  };
   const runtime = (payload) => {
     if (!NATIVE_COMMANDS.includes(payload.command)) {
       throw new Error(`the loop of a native intent sent ${payload.command}`);
@@ -264,6 +402,10 @@ export const nativeWorld = async (store, { meta = {}, jobs = [], answers = [] } 
     // the gate shows on the page.
     store: {
       ...store,
+      updateExecution: async (input) => {
+        world.writes.push(input);
+        return store.updateExecution(input);
+      },
       setGateCallbackId: async (input) => {
         const bound = await store.setGateCallbackId(input);
         if (bound) {
@@ -281,11 +423,13 @@ export const nativeWorld = async (store, { meta = {}, jobs = [], answers = [] } 
     },
     invokeRuntime: async (payload, sessionId, target) => {
       world.invokes.push({ payload, sessionId, target });
+      world.reached.push(payload.command);
       return runtime(payload);
     },
     // Answers as the shared stop does (runtime-session.js): it never throws.
     stopSession: async (sessionId) => {
       world.stops.push(sessionId);
+      world.reached.push('stop');
       return { stopped: true };
     },
     broadcast: async (_intentId, payload) => {

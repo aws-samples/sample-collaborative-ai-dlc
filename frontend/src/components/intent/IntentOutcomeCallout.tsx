@@ -57,7 +57,10 @@ export interface IntentOutcomeAction {
 export interface IntentOutcomeActions {
   /** Rewind to `stageId`; the line, the button and its confirmation name that stage. */
   restartFromStage?: IntentOutcomeAction & { stageId: string };
-  /** Run the plan again from the beginning. */
+  /**
+   * Start the intent again: a platform intent runs its workflow from the
+   * beginning ("Restart workflow"), a native intent resumes its run ("Resume").
+   */
   startAgain?: IntentOutcomeAction;
   /** Re-send a recorded answer whose callback failed (`intent.resumeRequired`). */
   resume?: IntentOutcomeAction;
@@ -365,12 +368,20 @@ export function IntentOutcomeCallout({
     description: `A new run starts and agents begin working — and spending — again. The ${intent.status === 'FAILED' ? 'failed' : 'current'} run stays in history.${costSentence}`,
     confirm: 'Restart workflow',
   };
+  // A native intent has no workflow to replay: starting it again resumes its
+  // run in the workspace it has, and the wording names neither.
+  const resumeRunConfirm: Confirmation = {
+    title: 'Resume this run?',
+    description: `The agent starts again in the same workspace and carries on from what it has recorded. It spends again.${costSentence}`,
+    confirm: 'Resume',
+  };
   const restartStageConfirm = (stageId: string): Confirmation => ({
     title: `Restart from ${stageName(stageId)}?`,
     description: `Agents run this stage and everything after it again, so new costs apply. Completed stages are kept; the previous attempt stays in history.${costSentence}`,
     confirm: 'Restart from this stage',
   });
-  // Restart from the stage when the caller allows it, else the whole workflow.
+  // Restart from the stage when the caller allows it, else the whole workflow,
+  // or the run of a native intent.
   const restartStage = actions.restartFromStage;
   const restartAction = () =>
     restartStage ? (
@@ -387,9 +398,9 @@ export function IntentOutcomeCallout({
         action={actions.startAgain}
         variant="default"
         icon={Play}
-        confirm={restartWorkflowConfirm}
+        confirm={native ? resumeRunConfirm : restartWorkflowConfirm}
       >
-        Restart workflow
+        {native ? 'Resume' : 'Restart workflow'}
       </ActionButton>
     ) : null;
   const pullRequest = pullRequestLinks(detail)[0];

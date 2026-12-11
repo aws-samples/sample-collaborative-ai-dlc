@@ -9,6 +9,7 @@ import { unitPlanIdentity } from '../../shared/unit-completion.js';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { generateKeyPairSync, randomUUID, sign as cryptoSign } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import gremlin from 'gremlin';
 import { PartitionStrategy } from 'gremlin/lib/process/traversal-strategy.js';
 import { mockClient } from 'aws-sdk-client-mock';
@@ -199,22 +200,35 @@ const installDdbFakes = () => {
     await transactWriteBarrier;
     const puts = (input.TransactItems ?? []).map((item) => item.Put).filter(Boolean);
     const updates = (input.TransactItems ?? []).map((item) => item.Update).filter(Boolean);
-    if (
-      puts.some(
-        (put) =>
-          put.ConditionExpression?.includes('attribute_not_exists') &&
-          procStore.has(keyOf(put.Item.pk, put.Item.sk)),
-      ) ||
-      updates.some((update) => {
-        const existing = procStore.get(keyOf(update.Key.pk, update.Key.sk));
-        return (
-          update.ConditionExpression?.includes('#status = :pending') &&
-          existing?.status !== update.ExpressionAttributeValues?.[':pending']
-        );
-      })
-    ) {
+    const refusedPut = (put) =>
+      Boolean(put) &&
+      put.ConditionExpression?.includes('attribute_not_exists') &&
+      procStore.has(keyOf(put.Item.pk, put.Item.sk));
+    const refusedUpdate = (update) => {
+      if (!update) return false;
+      const cond = update.ConditionExpression ?? '';
+      const values = update.ExpressionAttributeValues ?? {};
+      const row = procStore.get(keyOf(update.Key.pk, update.Key.sk));
+      return (
+        (cond.includes('#status = :pending') && row?.status !== values[':pending']) ||
+        // The status that a write of META starts from (fromStatus) and the
+        // launch that the row names (ifDurableExecutionName), as the
+        // UpdateCommand fake below evaluates them: a write of META that
+        // brings a credential binding is a transaction.
+        (cond.includes('#status = :fromStatus') && row?.status !== values[':fromStatus']) ||
+        (cond.includes('durableExecutionName = :ifDen') &&
+          row?.durableExecutionName !== values[':ifDen'])
+      );
+    };
+    if (puts.some(refusedPut) || updates.some(refusedUpdate)) {
       const error = new Error('transaction cancelled');
       error.name = 'TransactionCanceledException';
+      // One reason for each item, in their order, as DynamoDB reports them:
+      // the store reads from it that a condition refused the transaction.
+      error.CancellationReasons = (input.TransactItems ?? []).map((item) => ({
+        Code:
+          refusedPut(item.Put) || refusedUpdate(item.Update) ? 'ConditionalCheckFailed' : 'None',
+      }));
       throw error;
     }
     for (const update of updates) {
@@ -367,6 +381,14 @@ const installDdbFakes = () => {
     ) {
       casFail();
     }
+    // The methodology of a launch that starts a native intent again lands only
+    // on a row that records no install.
+    if (
+      cond.includes('attribute_not_exists(nativeInstall)') &&
+      existing?.nativeInstall !== undefined
+    ) {
+      casFail();
+    }
     if (cond.includes('#state = :ready') && (!existing || existing.state !== values[':ready'])) {
       casFail();
     }
@@ -404,6 +426,33 @@ const installDdbFakes = () => {
     if (
       cond.includes(':ifOrid') &&
       (!existing || existing.orchestratorRunId !== values[':ifOrid'])
+    ) {
+      casFail();
+    }
+    // A launch that no run has claimed (ifOrchestratorUnclaimed), evaluated as
+    // DynamoDB does: a time of a claim that a launch set to null is an
+    // attribute of the type NULL, and one a claim wrote is a string.
+    const unclaimed =
+      /\(attribute_not_exists\(orchestratorStartedAt\) OR attribute_type\(orchestratorStartedAt, (:\w+)\)\)/.exec(
+        cond,
+      );
+    if (
+      unclaimed &&
+      !conditionCheckPasses(
+        {
+          ConditionExpression: unclaimed[0],
+          ExpressionAttributeValues: { [unclaimed[1]]: values[unclaimed[1]] },
+        },
+        existing ?? null,
+      )
+    ) {
+      casFail();
+    }
+    // The launch that the row names (ifDurableExecutionName): what the loop of
+    // a native intent claims on.
+    if (
+      cond.includes('durableExecutionName = :ifDen') &&
+      (!existing || existing.durableExecutionName !== values[':ifDen'])
     ) {
       casFail();
     }
@@ -19314,14 +19363,17 @@ describe('native engine', () => {
         });
         const invokes = orchestratorInvokes().map((call) => call.args[0].input);
         expect(invokes).toHaveLength(1);
+        expect(invokes[0].InvocationType).toBe('Event');
+        expect(invokes[0].DurableExecutionName).toMatch(new RegExp(`^intent-${id}-[0-9a-f]{16}$`));
+        expect(meta.durableExecutionName).toBe(invokes[0].DurableExecutionName);
+        // The launch names itself to its loop: the durable execution on the
+        // row, which is the one the invocation is made under.
         expect(JSON.parse(Buffer.from(invokes[0].Payload).toString())).toEqual({
           action: 'start',
           intentId: id,
           executionId: id,
+          durableExecutionName: meta.durableExecutionName,
         });
-        expect(invokes[0].InvocationType).toBe('Event');
-        expect(invokes[0].DurableExecutionName).toMatch(new RegExp(`^intent-${id}-[0-9a-f]{16}$`));
-        expect(meta.durableExecutionName).toBe(invokes[0].DurableExecutionName);
         // Without a sandbox policy a start asks the runtime nothing.
         expect(runtimeCalls()).toEqual([]);
         // The default methodology names no repository of a provider.
@@ -19376,7 +19428,7 @@ describe('native engine', () => {
         expect(metaOf(id).agentSandbox).toEqual({ enabled: true, version: 9, settings });
       });
 
-      it.each(['FAILED', 'CREATED', 'RUNNING', 'WAITING', 'SUCCEEDED', 'CANCELLED'])(
+      it.each(['CREATED', 'RUNNING', 'WAITING', 'SUCCEEDED', 'CANCELLED'])(
         'refuses an intent that is %s, before it reads the flag',
         async (status) => {
           const { sub, projectId, id } = await seedDraft();
@@ -19794,6 +19846,2635 @@ describe('native engine', () => {
         expect(metaOf(id)).not.toHaveProperty('nativeMethodology');
         expect(agentcoreMock.calls()).toHaveLength(0);
         expect(orchestratorInvokes()).toHaveLength(1);
+        // Its event names no launch: the stage engine claims as it did.
+        const [invoke] = orchestratorInvokes().map((call) => call.args[0].input);
+        expect(JSON.parse(Buffer.from(invoke.Payload).toString())).toStrictEqual({
+          action: 'start',
+          intentId: id,
+          executionId: id,
+        });
+        expect(invoke.DurableExecutionName).toBe(metaOf(id).durableExecutionName);
+      });
+
+      // Resume: a member starts an intent again that failed, or that was
+      // started and never picked up. The request brings nothing, and the
+      // intent keeps what its first start captured; its methodology it keeps
+      // from the install on, and follows its space until then.
+      describe('of an intent that was started before (resume)', () => {
+        const FAILED_AT = '2026-12-08T09:20:00.000Z';
+        const FAILURE = {
+          failureReason: 'cli_nonzero_exit: exit code 1',
+          failure: { code: 'cli_nonzero_exit', message: 'exit code 1' },
+        };
+        // What the runtime recorded on the row while the run that failed
+        // prepared the workspace and ran its turns.
+        const RECORDS = {
+          nativeWorkspace: {
+            repos: [{ repo: 'owner/repo', startCommit: 'a'.repeat(40) }],
+            preparedAt: '2026-12-08T09:01:00.000Z',
+          },
+          nativeInstall: {
+            id: 'aidlc',
+            version: '2.11.5',
+            sources: [
+              {
+                repository: 'https://github.com/awslabs/aidlc-workflows',
+                ref: 'v2.11.5',
+                commit: 'b'.repeat(40),
+              },
+            ],
+            installedAt: '2026-12-08T09:02:00.000Z',
+          },
+          nativeConversation: {
+            cli: 'claude',
+            sessionId: 'conversation-of-the-run-that-failed',
+            usageTotals: {},
+          },
+          nativeBegun: true,
+        };
+        // What a resume keeps exactly as it was; the methodology from its
+        // install on, which RECORDS holds.
+        const KEPT = [
+          'orchestratorRunId',
+          'agentCli',
+          'credentialBinding',
+          'agentSandbox',
+          'nativeMethodology',
+          'nativeWorkspace',
+          'nativeInstall',
+          'nativeConversation',
+          'nativeBegun',
+        ];
+        // The attributes a launch writes on a row that is not a draft.
+        const LAUNCHED = [
+          'durableExecutionName',
+          'orchestratorExpiresAt',
+          'orchestratorStartedAt',
+          'status',
+          'updatedAt',
+        ];
+        // The attributes that differ between two reads of the row. The index
+        // projections follow the status, and are left out.
+        const changedFields = (before, after) =>
+          [...new Set([...Object.keys(before), ...Object.keys(after)])]
+            .filter((field) => !/^GSI\d/.test(field))
+            .filter((field) => !isDeepStrictEqual(before[field], after[field]))
+            .toSorted();
+        const member = async (projectId, role = 'member') => {
+          const sub = `u-${randomUUID()}`;
+          await seedMembership(projectId, sub, role);
+          return sub;
+        };
+        const invoked = () =>
+          orchestratorInvokes().map((call) => ({
+            ...call.args[0].input,
+            Payload: JSON.parse(Buffer.from(call.args[0].input.Payload).toString()),
+          }));
+        // A first start through the handler. `arrange` sets up the space
+        // before it; the start itself is not what a test of a resume counts.
+        const seedStarted = async ({ arrange = async () => {} } = {}) => {
+          const seeded = await seedDraft();
+          await arrange(seeded);
+          const first = await start(seeded.sub, seeded.projectId, seeded.id);
+          expect(first.statusCode, first.body).toBe(202);
+          lambdaMock.resetHistory();
+          agentcoreMock.resetHistory();
+          return seeded;
+        };
+        // The row as the loop and the runtime leave it when a turn fails.
+        // `without` names what that run had not recorded yet.
+        const seedFailed = async ({ row = {}, without = [], arrange } = {}) => {
+          const seeded = await seedStarted({ arrange });
+          setStatus(seeded.id, {
+            status: 'FAILED',
+            orchestratorRunId: 'run-failed',
+            orchestratorStartedAt: '2026-12-08T09:00:01.000Z',
+            orchestratorExpiresAt: '2027-12-09T09:00:01.000Z',
+            completedAt: FAILED_AT,
+            updatedAt: FAILED_AT,
+            ...FAILURE,
+            ...RECORDS,
+            ...row,
+          });
+          for (const field of without) delete metaOf(seeded.id)[field];
+          return seeded;
+        };
+        const INSTALL_DUE = ['nativeInstall', 'nativeConversation', 'nativeBegun'];
+        const unreachable = () => {
+          const asked = [];
+          methodologyStatusHandler = (payload) => {
+            asked.push(payload);
+            return Promise.reject(new Error('ServiceException'));
+          };
+          return asked;
+        };
+        const notConnected = (fields = {}) =>
+          connectionsAre(
+            connection({ status: 'invalid', invalidReason: 'provider_forbidden', ...fields }),
+          );
+        const repositoriesNotReady = () => {
+          sourceControlValidationResponse = {
+            ready: false,
+            repositories: [
+              {
+                provider: 'github',
+                repo: 'owner/repo',
+                authType: null,
+                ready: false,
+                code: 'UNBOUND',
+              },
+            ],
+          };
+        };
+        const MINUTE = 60 * 1000;
+        const ago = (ms, from = Date.now()) => new Date(from - ms).toISOString();
+        const expectBeingStarted = (res) => {
+          expectRefused(res, 409, 'native_restart_unavailable');
+          expect(JSON.parse(res.body).error).toBe('Intent is CREATED, cannot start');
+        };
+        const SANDBOX = {
+          enabled: true,
+          version: 9,
+          settings: {
+            network: { strictAllowlist: true, allowedDomains: ['example.com'], deniedDomains: [] },
+            filesystem: { disabled: true, allowWrite: [], denyRead: [], denyWrite: [] },
+          },
+        };
+        const mcpServers = (projectId, stored) =>
+          g
+            .V()
+            .has('Project', 'id', projectId)
+            .property(gremlin.process.cardinality.single, 'custom_mcp_servers', stored)
+            .next();
+        let grantRecorder = null;
+        afterEach(() => {
+          grantRecorder?.restore();
+          grantRecorder = null;
+        });
+        // What stands against a start, in the order a start looks at it, which
+        // is the same for a first start and for a resume. `arrange` puts one
+        // of them in the way and `clear` takes it away again. The stored
+        // setting of the space is looked at before the repositories of the
+        // space; it cannot be invalid and name a repository at once, so it has
+        // tests of its own.
+        const OBSTACLES = [
+          {
+            name: 'an input that a native intent does not take',
+            refusal: [400, 'native_input_not_supported'],
+            arrange: () => ({ skipStageIds: [] }),
+            clear: () => ({ skipStageIds: undefined }),
+          },
+          {
+            name: 'a repository of the space that is not ready',
+            refusal: [409, 'SOURCE_CONTROL_NOT_READY'],
+            arrange: () => repositoriesNotReady(),
+            clear: () => {
+              sourceControlValidationResponse = { ready: true, repositories: [] };
+            },
+          },
+          {
+            name: 'a repository of the methodology without a valid connection',
+            refusal: [409, 'native_methodology_source_not_connected'],
+            arrange: async ({ projectId }) => {
+              await saveMethodology(projectId, JSON.stringify(SETTING));
+              notConnected();
+            },
+            clear: () => {
+              connectionsAre(connection());
+            },
+          },
+          {
+            name: 'MCP settings that cannot be launched',
+            refusal: [400, 'mcp_config_error'],
+            // A first start reads the settings of the space. A resume keeps
+            // the servers it captured, and reads the settings where those are
+            // no longer valid.
+            arrange: async ({ projectId, id }) => {
+              const servers = { tool: { type: 'http', url: 'http://legacy.example/mcp' } };
+              await mcpServers(projectId, JSON.stringify(servers));
+              if (metaOf(id).status !== 'DRAFT') {
+                setStatus(id, { mcpServersByTier: { global: {}, project: servers } });
+              }
+            },
+            clear: async ({ projectId }) => {
+              await mcpServers(projectId, '');
+            },
+          },
+          {
+            name: 'a sandbox policy that the runtime does not enforce',
+            refusal: [409, 'AGENT_SANDBOX_RUNTIME_UNSUPPORTED'],
+            // A first start reads the policy of the platform, and a resume
+            // the one that the first start captured on the row.
+            arrange: ({ id }) => {
+              procStore.set(keyOf('SETTINGS#SANDBOX', 'CURRENT'), {
+                enabled: true,
+                applied: { version: SANDBOX.version, settings: SANDBOX.settings },
+              });
+              if (metaOf(id).status !== 'DRAFT') setStatus(id, { agentSandbox: SANDBOX });
+              runtimeAnswers({ ok: true });
+            },
+            clear: () => {
+              runtimeAnswers({ ok: true, sandboxEnforcement: true });
+            },
+          },
+          {
+            name: 'a grant retirement that cannot be written',
+            refusal: [503, 'grant_retirement_unavailable'],
+            arrange: ({ id }) => {
+              metaOf(id).pendingGrantRetirements = new Set(['jti-unretired']);
+              grantRecorder = recordGrantRetirement({ failGrantsWith: new Error('down') });
+            },
+            clear: () => {
+              grantRecorder.restore();
+              grantRecorder = recordGrantRetirement();
+            },
+          },
+        ];
+        // The orchestrator, invoked with an event that Start sent, on the
+        // table of this suite: the loop of a native intent, whose prepare the
+        // runtime refuses, so that a loop that claims ends there.
+        const runLoop = async (event) => {
+          const { DynamoDBClient } = await import('@aws-sdk/client-dynamodb');
+          const doc = DynamoDBDocumentClient.from(new DynamoDBClient({}));
+          const steps = [];
+          const runtime = vi.fn(async () => ({ ok: false, reason: 'native_storage_unavailable' }));
+          const stopSession = vi.fn(async () => ({ stopped: true }));
+          try {
+            const result = await runOrchestrator(
+              event,
+              {
+                logger: { info() {}, error() {}, debug() {}, warn() {} },
+                step: async (name, fn) => {
+                  steps.push(name);
+                  return fn();
+                },
+                createCallback: async (name) => [new Promise(() => {}), `cb-${name}`],
+              },
+              {
+                store: createProcessStore({ ddb: doc, tableName: 'v2-proc-test' }),
+                loadPlan: async () => {
+                  throw new Error('a native execution loads no stage plan');
+                },
+                invokeRuntime: runtime,
+                stopSession,
+                broadcast: async () => {},
+              },
+            );
+            return { result, steps, runtime, stopSession };
+          } finally {
+            doc.destroy();
+          }
+        };
+        const rowsOf = (intentId) =>
+          structuredClone([...procStore.values()].filter((row) => row.pk === `EXEC#${intentId}`));
+        // A first start that no loop claimed for five minutes, with the event
+        // of its launch.
+        const seedNeverPickedUp = async () => {
+          const seeded = await seedDraft();
+          expect((await start(seeded.sub, seeded.projectId, seeded.id)).statusCode).toBe(202);
+          const [first] = invoked();
+          setStatus(seeded.id, { updatedAt: ago(5 * MINUTE) });
+          lambdaMock.resetHistory();
+          agentcoreMock.resetHistory();
+          return { ...seeded, first: first.Payload };
+        };
+        // A platform intent that failed.
+        const seedFailedPlatform = async () => {
+          const sub = `u-${randomUUID()}`;
+          const projectId = await seedV2Project(sub);
+          const { id } = JSON.parse((await createIntent(sub, projectId)).body);
+          const first = await start(sub, projectId, id, { agentCli: 'kiro' });
+          expect(first.statusCode, first.body).toBe(202);
+          setStatus(id, { status: 'FAILED', orchestratorRunId: 'run-failed', ...FAILURE });
+          lambdaMock.resetHistory();
+          return { sub, projectId, id };
+        };
+        // What happens between the read of the row and what the next start
+        // does with it: a start reads the flag after the row, and before it
+        // closes or writes anything.
+        const afterTheRead = (act) => {
+          let acted = false;
+          ssmMock.on(GetParameterCommand, { Name: FLAG }).callsFake(async () => {
+            if (!acted) {
+              acted = true;
+              await act();
+            }
+            return { Parameter: { Value: 'enabled' } };
+          });
+        };
+        // The durable execution that the launch of another request names.
+        const otherLaunch = (intentId) => `intent-${intentId}-${'0'.repeat(16)}`;
+
+        // One request after another, each with one obstacle less: what a
+        // start refuses for shows the order in which it looks.
+        it.each([
+          ['a first start', () => seedDraft(), { agentCli: 'claude' }],
+          ['a resume', () => seedFailed({ without: INSTALL_DUE }), {}],
+        ])(
+          'looks at what stands against %s in one order, and writes nothing until all of it is cleared',
+          async (_label, seed, body) => {
+            const seeded = await seed();
+            const { sub, projectId, id } = seeded;
+            let sent = { ...body };
+            for (const obstacle of OBSTACLES) {
+              sent = { ...sent, ...(await obstacle.arrange(seeded)) };
+            }
+            const before = structuredClone(metaOf(id));
+
+            const refusals = [];
+            for (const obstacle of OBSTACLES) {
+              const res = await start(sub, projectId, id, sent);
+              refusals.push([res.statusCode, JSON.parse(res.body).code]);
+              expect(metaOf(id), obstacle.name).toEqual(before);
+              expect(orchestratorInvokes(), obstacle.name).toHaveLength(0);
+              sent = { ...sent, ...(await obstacle.clear(seeded)) };
+            }
+
+            expect(refusals).toEqual(OBSTACLES.map((obstacle) => obstacle.refusal));
+            // Nothing is left in the way.
+            const res = await start(sub, projectId, id, sent);
+            expect(res.statusCode, res.body).toBe(202);
+            expect(metaOf(id).status).toBe('CREATED');
+            expect(orchestratorInvokes()).toHaveLength(1);
+          },
+        );
+
+        it('starts a failed intent again for the member who asks, and keeps what its first start captured', async () => {
+          const { sub, projectId, id } = await seedFailed();
+          const resumer = await member(projectId);
+          const before = structuredClone(metaOf(id));
+          expect(before).toMatchObject({
+            startedBy: sub,
+            agentCli: 'claude',
+            credentialBinding: { provider: 'bedrock', source: 'platform' },
+            agentSandbox: { enabled: false, version: null },
+            nativeMethodology: { id: 'aidlc', settings: null },
+          });
+
+          const res = await start(resumer, projectId, id, {});
+
+          expect(res.statusCode).toBe(202);
+          expect(JSON.parse(res.body)).toMatchObject({
+            id,
+            engine: 'native',
+            status: 'CREATED',
+            agentCli: 'claude',
+            credentialSource: 'platform',
+          });
+          const meta = metaOf(id);
+          expect(meta).toMatchObject({
+            status: 'CREATED',
+            failureReason: null,
+            failure: null,
+            startedBy: resumer,
+            starterName: `${resumer}@x`,
+            starterEmail: `${resumer}@x`,
+            orchestratorStartedAt: null,
+            // The run that failed stays named: the loop reads from it that
+            // this start is a resume.
+            orchestratorRunId: 'run-failed',
+          });
+          expect(meta.durableExecutionName).toMatch(new RegExp(`^intent-${id}-[0-9a-f]{16}$`));
+          expect(meta.durableExecutionName).not.toBe(before.durableExecutionName);
+          for (const field of KEPT) {
+            expect(before[field], field).toBeDefined();
+            expect(meta[field], field).toEqual(before[field]);
+          }
+          // The launch, the failure and the member: nothing else is written.
+          expect(changedFields(before, meta)).toEqual(
+            [
+              ...LAUNCHED,
+              'failure',
+              'failureReason',
+              'startedBy',
+              'starterEmail',
+              'starterName',
+            ].toSorted(),
+          );
+          // The launch names itself to its loop, as a first start does.
+          expect(invoked()).toEqual([
+            expect.objectContaining({
+              Payload: {
+                action: 'start',
+                intentId: id,
+                executionId: id,
+                durableExecutionName: meta.durableExecutionName,
+              },
+              InvocationType: 'Event',
+              DurableExecutionName: meta.durableExecutionName,
+            }),
+          ]);
+          // The request brings nothing, so nothing is asked of the runtime.
+          expect(runtimeCalls()).toEqual([]);
+        });
+
+        it.each([
+          ['no body', undefined],
+          ['a body that is no object', null],
+          ['a blank CLI', { agentCli: '  ' }],
+          ['the CLI it runs with', { agentCli: 'claude' }],
+          ['another CLI', { agentCli: 'kiro' }],
+        ])(
+          'needs no CLI in the request: with %s it keeps the one of its first start',
+          async (_label, body) => {
+            const { sub, projectId, id } = await seedFailed();
+            const before = structuredClone(metaOf(id));
+
+            const res =
+              body === undefined
+                ? await request(sub, projectId, id, 'POST', '/start')
+                : await start(sub, projectId, id, body);
+
+            expect(res.statusCode, res.body).toBe(202);
+            expect(JSON.parse(res.body)).toMatchObject({
+              status: 'CREATED',
+              agentCli: 'claude',
+              credentialSource: 'platform',
+            });
+            for (const field of KEPT) expect(metaOf(id)[field], field).toEqual(before[field]);
+            expect(changedFields(before, metaOf(id))).toEqual(
+              [...LAUNCHED, 'failure', 'failureReason'].toSorted(),
+            );
+            expect(orchestratorInvokes()).toHaveLength(1);
+          },
+        );
+
+        it('is resumed once: a second start finds an intent that is being started', async () => {
+          const { sub, projectId, id } = await seedFailed();
+
+          expect((await start(sub, projectId, id, {})).statusCode).toBe(202);
+          const launched = structuredClone(metaOf(id));
+          const again = await start(sub, projectId, id, {});
+
+          expect(again.statusCode).toBe(409);
+          expect(JSON.parse(again.body)).toEqual({
+            error: 'Intent is CREATED, cannot start',
+            code: 'native_restart_unavailable',
+          });
+          expect(metaOf(id)).toEqual(launched);
+          expect(orchestratorInvokes()).toHaveLength(1);
+        });
+
+        it('launches nothing when another member resumed it between the read and the launch', async () => {
+          const { sub, projectId, id } = await seedFailed();
+          let launched;
+          // The launch of the other request lands first.
+          beforeMetaUpdate = () => {
+            beforeMetaUpdate = null;
+            setStatus(id, {
+              status: 'CREATED',
+              failureReason: null,
+              failure: null,
+              orchestratorStartedAt: null,
+              startedBy: 'u-other',
+              updatedAt: new Date().toISOString(),
+            });
+            launched = structuredClone(metaOf(id));
+          };
+
+          const res = await start(sub, projectId, id, {});
+
+          expect(res.statusCode).toBe(409);
+          expect(JSON.parse(res.body)).toEqual({
+            error: 'Intent changed while starting — refresh and retry',
+          });
+          expect(launched).toMatchObject({ status: 'CREATED', startedBy: 'u-other' });
+          expect(metaOf(id)).toEqual(launched);
+          expect(orchestratorInvokes()).toHaveLength(0);
+        });
+
+        describe('refusals', () => {
+          it('refuses while native execution is switched off', async () => {
+            const { sub, projectId, id } = await seedFailed();
+            setNativeFlag('disabled');
+            const before = structuredClone(metaOf(id));
+
+            const res = await start(sub, projectId, id, {});
+
+            expectRefused(res, 409, 'native_execution_disabled');
+            expect(JSON.parse(res.body).error).toBe('Native execution is disabled');
+            expect(metaOf(id)).toEqual(before);
+            expect(agentcoreMock.calls()).toHaveLength(0);
+          });
+
+          it.each([
+            ['skipStageIds', ['build']],
+            ['skipStageIds', []],
+            ['composedGrid', { build: 'EXECUTE' }],
+            ['composedGrid', null],
+          ])('refuses the plan input %s of a platform start', async (field, value) => {
+            const { sub, projectId, id } = await seedFailed();
+            const before = structuredClone(metaOf(id));
+
+            const res = await start(sub, projectId, id, { [field]: value });
+
+            expectRefused(res, 400, 'native_input_not_supported');
+            expect(JSON.parse(res.body).fields).toEqual([field]);
+            expect(metaOf(id)).toEqual(before);
+            expect(agentcoreMock.calls()).toHaveLength(0);
+          });
+
+          it('refuses while a repository of the space is not ready', async () => {
+            const { sub, projectId, id } = await seedFailed();
+            sourceControlValidationResponse = {
+              ready: false,
+              repositories: [
+                {
+                  provider: 'github',
+                  repo: 'owner/repo',
+                  authType: null,
+                  ready: false,
+                  code: 'UNBOUND',
+                },
+              ],
+            };
+            const before = structuredClone(metaOf(id));
+
+            const res = await start(sub, projectId, id, {});
+
+            expectRefused(res, 409, 'SOURCE_CONTROL_NOT_READY');
+            expect(JSON.parse(res.body).repositories).toEqual([
+              expect.objectContaining({ repo: 'owner/repo', code: 'UNBOUND' }),
+            ]);
+            expect(metaOf(id)).toEqual(before);
+            expect(agentcoreMock.calls()).toHaveLength(0);
+          });
+
+          it('refuses a Viewer and whoever is no member of the space, as for a first start', async () => {
+            const { sub, projectId, id } = await seedFailed();
+            const draft = JSON.parse((await createNative(sub, projectId)).body);
+            const viewer = await member(projectId, 'viewer');
+            const stranger = `u-${randomUUID()}`;
+            const neighbour = `u-${randomUUID()}`;
+            const elsewhere = await seedV2Project(neighbour);
+            const before = structuredClone(metaOf(id));
+
+            const answers = [];
+            for (const [who, space] of [
+              [viewer, projectId],
+              [stranger, projectId],
+              // A member of another space: through the space of the intent,
+              // and through their own.
+              [neighbour, projectId],
+              [neighbour, elsewhere],
+            ]) {
+              const refused = await start(who, space, id, {});
+              const first = await start(who, space, draft.id);
+              expect(refused.statusCode).toBe(first.statusCode);
+              expect(refused.body).toBe(first.body);
+              answers.push(refused.statusCode);
+            }
+
+            expect(answers).toEqual([403, 403, 403, 404]);
+            expect(metaOf(id)).toEqual(before);
+            expect(metaOf(draft.id).status).toBe('DRAFT');
+            expect(orchestratorInvokes()).toHaveLength(0);
+          });
+        });
+
+        // The policy an intent runs under is the one its first start captured.
+        describe('the sandbox policy', () => {
+          const CAPTURED = SANDBOX;
+          const { settings } = SANDBOX;
+          const policyNow = (policy) => procStore.set(keyOf('SETTINGS#SANDBOX', 'CURRENT'), policy);
+
+          it('refuses a policy on the row that the runtime does not enforce, whatever the settings say now', async () => {
+            const { sub, projectId, id } = await seedFailed({ row: { agentSandbox: CAPTURED } });
+            // Switched off since: the intent still runs under what it captured.
+            policyNow({ enabled: false });
+            runtimeAnswers({ ok: true });
+            const before = structuredClone(metaOf(id));
+
+            const res = await start(sub, projectId, id, {});
+
+            expectRefused(res, 409, 'AGENT_SANDBOX_RUNTIME_UNSUPPORTED');
+            expect(metaOf(id)).toEqual(before);
+            expect(runtimeCalls()).toHaveLength(1);
+          });
+
+          it('resumes under the policy on the row once the runtime enforces it', async () => {
+            const { sub, projectId, id } = await seedFailed({ row: { agentSandbox: CAPTURED } });
+            // A newer policy was applied since.
+            policyNow({
+              enabled: true,
+              applied: {
+                version: 10,
+                settings: { ...settings, network: { strictAllowlist: false } },
+              },
+            });
+            runtimeAnswers({ ok: true, sandboxEnforcement: true });
+
+            const res = await start(sub, projectId, id, {});
+
+            expect(res.statusCode, res.body).toBe(202);
+            expect(metaOf(id).agentSandbox).toEqual(CAPTURED);
+            expect(runtimeCalls()).toHaveLength(1);
+            expect(orchestratorInvokes()).toHaveLength(1);
+          });
+
+          it('asks the runtime nothing for an intent that captured no policy, also when one is on now', async () => {
+            const { sub, projectId, id } = await seedFailed();
+            const before = structuredClone(metaOf(id).agentSandbox);
+            expect(before).toMatchObject({ enabled: false, version: null });
+            policyNow({ enabled: true, applied: { version: 9, settings } });
+            // A runtime that does not enforce a sandbox.
+            runtimeAnswers({ ok: true });
+
+            const res = await start(sub, projectId, id, {});
+
+            expect(res.statusCode, res.body).toBe(202);
+            expect(metaOf(id).agentSandbox).toEqual(before);
+            expect(runtimeCalls()).toEqual([]);
+          });
+        });
+
+        // An intent follows its space until its methodology is installed. A
+        // resume whose install is still due takes the setting of the space as
+        // it is at that moment, with the checks of a first start, in the
+        // place of what the first start captured. Once the install is
+        // recorded the intent keeps its methodology: neither the setting nor
+        // a connection is read.
+        describe('the methodology of its space', () => {
+          const DEFAULT = { id: 'aidlc', settings: null };
+          // What the space saves after the first start of the intent.
+          const NEXT_FORK = { provider: 'github', repository: 'acme/aidlc-fork-next' };
+          const NEXT = { id: 'aidlc', settings: { ...NEXT_FORK, ref: 'v4', plugins: [] } };
+          // An intent that captured a methodology with a repository of a provider.
+          const withFork = async ({ projectId }) => {
+            await saveMethodology(projectId, JSON.stringify(SETTING));
+            connectionsAre(connection());
+          };
+          // Started long enough ago that no loop will claim the launch.
+          const neverPickedUp = (id, row = {}) =>
+            setStatus(id, {
+              status: 'CREATED',
+              orchestratorStartedAt: null,
+              failureReason: null,
+              failure: null,
+              ...row,
+              updatedAt: new Date(Date.now() - 5 * 60 * 1000).toISOString(),
+            });
+
+          describe('while the install is still due', () => {
+            it.each([
+              ['another setting than its first start captured', withFork, NEXT, NEXT_FORK],
+              ['a setting where its first start captured the default', undefined, SETTING, FORK],
+            ])(
+              'captures the setting of the space as it is now: %s',
+              async (_label, arrange, saved, repository) => {
+                const { sub, projectId, id } = await seedFailed({ arrange, without: INSTALL_DUE });
+                await saveMethodology(projectId, JSON.stringify(saved));
+                const asked = connectionsAre(connection(repository));
+                const before = structuredClone(metaOf(id));
+                expect(before.nativeMethodology).toEqual(arrange ? SETTING : DEFAULT);
+
+                const res = await start(sub, projectId, id, {});
+
+                expect(res.statusCode, res.body).toBe(202);
+                // One question, for the setting of the space and not for the
+                // one on the row.
+                expect(asked).toEqual([
+                  { action: 'methodology-status', projectId, setting: saved },
+                ]);
+                const meta = metaOf(id);
+                expect(meta.nativeMethodology).toEqual(saved);
+                expect(changedFields(before, meta)).toEqual(
+                  [...LAUNCHED, 'failure', 'failureReason', 'nativeMethodology'].toSorted(),
+                );
+                expect(orchestratorInvokes()).toHaveLength(1);
+              },
+            );
+
+            it.each([
+              ['set nothing', { row: { nativeMethodology: SETTING } }, async () => {}],
+              [
+                'took its setting back',
+                { arrange: withFork },
+                ({ projectId }) => saveMethodology(projectId, ''),
+              ],
+            ])('captures the default for a space that %s', async (_label, seed, since) => {
+              const seeded = await seedFailed({ ...seed, without: INSTALL_DUE });
+              const { sub, projectId, id } = seeded;
+              await since(seeded);
+              expect(metaOf(id).nativeMethodology).toEqual(SETTING);
+              // The repository the intent captured is not asked about.
+              const asked = unreachable();
+
+              const res = await start(sub, projectId, id, {});
+
+              expect(res.statusCode, res.body).toBe(202);
+              expect(metaOf(id).nativeMethodology).toEqual(DEFAULT);
+              expect(asked).toEqual([]);
+              expect(orchestratorInvokes()).toHaveLength(1);
+            });
+
+            it('asks nothing for a methodology that names no repository of a provider', async () => {
+              const { sub, projectId, id } = await seedFailed({ without: INSTALL_DUE });
+              const asked = unreachable();
+
+              expect((await start(sub, projectId, id, {})).statusCode).toBe(202);
+
+              expect(metaOf(id).nativeMethodology).toEqual(DEFAULT);
+              expect(asked).toEqual([]);
+            });
+
+            it('captures it for an intent that was started and never picked up', async () => {
+              const { sub, projectId, id } = await seedStarted({ arrange: withFork });
+              neverPickedUp(id);
+              await saveMethodology(projectId, JSON.stringify(NEXT));
+              const asked = connectionsAre(connection(NEXT_FORK));
+              const before = structuredClone(metaOf(id));
+              expect(before).toMatchObject({ status: 'CREATED', nativeMethodology: SETTING });
+              expect(before).not.toHaveProperty('nativeInstall');
+
+              const res = await start(sub, projectId, id, {});
+
+              expect(res.statusCode, res.body).toBe(202);
+              expect(asked).toEqual([{ action: 'methodology-status', projectId, setting: NEXT }]);
+              expect(metaOf(id)).toMatchObject({ status: 'CREATED', nativeMethodology: NEXT });
+              expect(orchestratorInvokes()).toHaveLength(1);
+            });
+
+            it.each([
+              ['is no JSON', '{"id":"aidlc","settings":{"repository":"acme/secret-fork"'],
+              ['names a methodology the platform does not know', JSON.stringify({ id: 'other' })],
+              [
+                'no longer passes the rules',
+                JSON.stringify({
+                  id: 'aidlc',
+                  settings: { repository: 'http://example.com/acme/x' },
+                }),
+              ],
+            ])(
+              'refuses a space whose stored setting %s, and resumes nothing on what the intent captured',
+              async (_label, stored) => {
+                const { sub, projectId, id } = await seedFailed({
+                  arrange: withFork,
+                  without: INSTALL_DUE,
+                });
+                await saveMethodology(projectId, stored);
+                const asked = connectionsAre(connection());
+                const before = structuredClone(metaOf(id));
+
+                const res = await start(sub, projectId, id, {});
+
+                expectRefused(res, 409, 'native_methodology_setting_invalid');
+                expect(JSON.parse(res.body).error).toBe(
+                  'The methodology setting of this space is not valid. An Owner has to save it again in the space settings.',
+                );
+                // Nothing of the stored value comes back.
+                expect(res.body).not.toMatch(/acme|example\.com|other/);
+                expect(metaOf(id)).toEqual(before);
+                expect(asked).toEqual([]);
+                expect(agentcoreMock.calls()).toHaveLength(0);
+              },
+            );
+
+            // The space saved the fork after the first start, which captured
+            // the default: only the setting of the space names a repository
+            // of a provider.
+            it('refuses while a repository of the setting of the space has no valid connection', async () => {
+              const { sub, projectId, id } = await seedFailed({ without: INSTALL_DUE });
+              await saveMethodology(projectId, JSON.stringify(SETTING));
+              const asked = notConnected();
+              const before = structuredClone(metaOf(id));
+              expect(before.nativeMethodology).toEqual(DEFAULT);
+
+              const res = await start(sub, projectId, id, {});
+
+              expectRefused(res, 409, 'native_methodology_source_not_connected');
+              expect(JSON.parse(res.body).issues).toEqual([
+                {
+                  path: 'settings.repository',
+                  code: 'provider_forbidden',
+                  message:
+                    'The repository could not be read through this connection. It may not exist, or the connection may not reach it.',
+                },
+              ]);
+              expect(res.body).not.toMatch(/acme|fork/i);
+              expect(asked).toEqual([
+                { action: 'methodology-status', projectId, setting: SETTING },
+              ]);
+              expect(metaOf(id)).toEqual(before);
+              expect(agentcoreMock.calls()).toHaveLength(0);
+            });
+
+            it('refuses while the source-control service cannot be reached for the setting of the space', async () => {
+              const { sub, projectId, id } = await seedFailed({ without: INSTALL_DUE });
+              await saveMethodology(projectId, JSON.stringify(SETTING));
+              const asked = unreachable();
+              const before = structuredClone(metaOf(id));
+
+              const res = await start(sub, projectId, id, {});
+
+              expectRefused(res, 503, 'native_methodology_connection_unavailable');
+              expect(JSON.parse(res.body).error).toBe(
+                'The connections of the methodology could not be checked',
+              );
+              expect(asked).toEqual([
+                { action: 'methodology-status', projectId, setting: SETTING },
+              ]);
+              expect(metaOf(id)).toEqual(before);
+              expect(agentcoreMock.calls()).toHaveLength(0);
+            });
+
+            // The order of the refusals is the one of a first start: what the
+            // request brings, then the stored setting of the space, then the
+            // repositories of the space, then the connections of the
+            // methodology.
+            it('refuses an input a native intent does not take before it reads the setting of the space', async () => {
+              const { sub, projectId, id } = await seedFailed({ without: INSTALL_DUE });
+              await saveMethodology(projectId, '{not json');
+              const before = structuredClone(metaOf(id));
+
+              const res = await start(sub, projectId, id, { skipStageIds: [] });
+
+              expectRefused(res, 400, 'native_input_not_supported');
+              expect(JSON.parse(res.body).fields).toEqual(['skipStageIds']);
+              expect(metaOf(id)).toEqual(before);
+            });
+
+            it('refuses for a stored setting that is not valid before it looks at the repositories of the space', async () => {
+              const { sub, projectId, id } = await seedFailed({ without: INSTALL_DUE });
+              await saveMethodology(projectId, '{not json');
+              repositoriesNotReady();
+              const before = structuredClone(metaOf(id));
+
+              const res = await start(sub, projectId, id, {});
+
+              expectRefused(res, 409, 'native_methodology_setting_invalid');
+              expect(JSON.parse(res.body)).not.toHaveProperty('repositories');
+              expect(metaOf(id)).toEqual(before);
+
+              // The same request with the methodology in order.
+              await saveMethodology(projectId, '');
+              expectRefused(await start(sub, projectId, id, {}), 409, 'SOURCE_CONTROL_NOT_READY');
+              expect(metaOf(id)).toEqual(before);
+            });
+
+            it.each([
+              [
+                'a repository of the methodology without a valid connection',
+                notConnected,
+                409,
+                'native_methodology_source_not_connected',
+              ],
+              [
+                'connections that cannot be checked',
+                unreachable,
+                503,
+                'native_methodology_connection_unavailable',
+              ],
+            ])(
+              'looks at the repositories of the space before it refuses for %s',
+              async (_label, arrange, statusCode, code) => {
+                const { sub, projectId, id } = await seedFailed({ without: INSTALL_DUE });
+                await saveMethodology(projectId, JSON.stringify(SETTING));
+                const asked = arrange();
+                repositoriesNotReady();
+                const before = structuredClone(metaOf(id));
+
+                const res = await start(sub, projectId, id, {});
+
+                // The repositories of the space come first, and no connection
+                // of the methodology has been asked for by then.
+                expectRefused(res, 409, 'SOURCE_CONTROL_NOT_READY');
+                expect(JSON.parse(res.body).repositories).toEqual([
+                  expect.objectContaining({ repo: 'owner/repo', code: 'UNBOUND' }),
+                ]);
+                expect(JSON.parse(res.body)).not.toHaveProperty('issues');
+                expect(asked).toEqual([]);
+                expect(metaOf(id)).toEqual(before);
+
+                // The same request with the repositories of the space ready.
+                sourceControlValidationResponse = { ready: true, repositories: [] };
+                expectRefused(await start(sub, projectId, id, {}), statusCode, code);
+                expect(asked).toEqual([
+                  { action: 'methodology-status', projectId, setting: SETTING },
+                ]);
+                expect(metaOf(id)).toEqual(before);
+              },
+            );
+
+            it.each([
+              ['the methodology the row held', []],
+              ['no methodology where the row held none', ['nativeMethodology']],
+            ])('when the hand-off fails, puts back %s', async (_label, absent) => {
+              const { sub, projectId, id } = await seedFailed({
+                arrange: withFork,
+                without: [...INSTALL_DUE, ...absent],
+              });
+              const resumer = await member(projectId);
+              await saveMethodology(projectId, JSON.stringify(NEXT));
+              connectionsAre(connection(NEXT_FORK));
+              const before = structuredClone(metaOf(id));
+              let handedOff;
+              lambdaMock
+                .on(InvokeCommand, { FunctionName: 'orchestrator-test' })
+                .callsFakeOnce(() => {
+                  handedOff = structuredClone(metaOf(id));
+                  throw new Error('invoke failed');
+                });
+
+              const res = await start(resumer, projectId, id, {});
+
+              expect(res.statusCode).toBe(500);
+              // The launch had captured the setting of the space.
+              expect(handedOff).toMatchObject({
+                status: 'CREATED',
+                startedBy: resumer,
+                nativeMethodology: NEXT,
+              });
+              const meta = metaOf(id);
+              expect(meta).toMatchObject({
+                status: 'FAILED',
+                ...FAILURE,
+                orchestratorRunId: 'run-failed',
+                startedBy: sub,
+              });
+              expect(Object.hasOwn(meta, 'nativeMethodology')).toBe(absent.length === 0);
+              expect(meta.nativeMethodology).toEqual(before.nativeMethodology);
+              // Nothing of the launch that was taken back is left.
+              expect(changedFields(before, meta)).toEqual(['updatedAt']);
+
+              // The next start captures the setting of the space again.
+              expect((await start(resumer, projectId, id, {})).statusCode).toBe(202);
+              expect(metaOf(id)).toMatchObject({ status: 'CREATED', nativeMethodology: NEXT });
+            });
+
+            // The session of the run that ended can still hold a job of it.
+            it('launches nothing when the install is recorded between the read and the launch', async () => {
+              const { sub, projectId, id } = await seedFailed({
+                arrange: withFork,
+                without: INSTALL_DUE,
+              });
+              await saveMethodology(projectId, JSON.stringify(NEXT));
+              connectionsAre(connection(NEXT_FORK));
+              let recorded;
+              beforeMetaUpdate = () => {
+                beforeMetaUpdate = null;
+                setStatus(id, { nativeInstall: RECORDS.nativeInstall });
+                recorded = structuredClone(metaOf(id));
+              };
+
+              const res = await start(sub, projectId, id, {});
+
+              expect(res.statusCode).toBe(409);
+              expect(JSON.parse(res.body)).toEqual({
+                error: 'Intent changed while starting — refresh and retry',
+              });
+              expect(recorded).toMatchObject({ status: 'FAILED', nativeMethodology: SETTING });
+              expect(metaOf(id)).toEqual(recorded);
+              expect(orchestratorInvokes()).toHaveLength(0);
+
+              // The next start finds the install, and keeps the methodology.
+              expect((await start(sub, projectId, id, {})).statusCode).toBe(202);
+              expect(metaOf(id)).toMatchObject({ status: 'CREATED', nativeMethodology: SETTING });
+            });
+          });
+
+          describe('once the install is recorded', () => {
+            it.each([
+              ['a repository has no valid connection', notConnected],
+              ['the source-control service cannot be reached', unreachable],
+            ])('asks for no connection, also when %s', async (_label, arrange) => {
+              const { sub, projectId, id } = await seedFailed({ arrange: withFork });
+              expect(metaOf(id)).toMatchObject({
+                nativeMethodology: SETTING,
+                nativeInstall: RECORDS.nativeInstall,
+              });
+              const asked = arrange();
+
+              const res = await start(sub, projectId, id, {});
+
+              expect(res.statusCode, res.body).toBe(202);
+              expect(asked).toEqual([]);
+              expect(metaOf(id).status).toBe('CREATED');
+              expect(orchestratorInvokes()).toHaveLength(1);
+            });
+
+            it.each([
+              [
+                'saved another setting',
+                (projectId) => saveMethodology(projectId, JSON.stringify(NEXT)),
+              ],
+              ['took its setting back', (projectId) => saveMethodology(projectId, '')],
+              [
+                'holds a stored setting that is no longer valid',
+                (projectId) => saveMethodology(projectId, '{not json'),
+              ],
+            ])(
+              'keeps the methodology it was installed with when the space %s since',
+              async (_label, change) => {
+                const { sub, projectId, id } = await seedFailed({ arrange: withFork });
+                await change(projectId);
+                const asked = unreachable();
+                const before = structuredClone(metaOf(id));
+                expect(before).toMatchObject({
+                  nativeMethodology: SETTING,
+                  nativeInstall: RECORDS.nativeInstall,
+                });
+
+                const res = await start(sub, projectId, id, {});
+
+                expect(res.statusCode, res.body).toBe(202);
+                expect(asked).toEqual([]);
+                const meta = metaOf(id);
+                expect(meta.nativeMethodology).toEqual(SETTING);
+                expect(changedFields(before, meta)).toEqual(
+                  [...LAUNCHED, 'failure', 'failureReason'].toSorted(),
+                );
+                expect(orchestratorInvokes()).toHaveLength(1);
+              },
+            );
+
+            it('keeps it for an intent whose resume was never picked up', async () => {
+              const { sub, projectId, id } = await seedFailed({ arrange: withFork });
+              neverPickedUp(id);
+              await saveMethodology(projectId, JSON.stringify(NEXT));
+              const asked = unreachable();
+              expect(metaOf(id)).toMatchObject({
+                status: 'CREATED',
+                nativeInstall: RECORDS.nativeInstall,
+              });
+
+              const res = await start(sub, projectId, id, {});
+
+              expect(res.statusCode, res.body).toBe(202);
+              expect(asked).toEqual([]);
+              expect(metaOf(id)).toMatchObject({ status: 'CREATED', nativeMethodology: SETTING });
+              expect(orchestratorInvokes()).toHaveLength(1);
+            });
+
+            it('puts the row back with the methodology it held when the hand-off fails', async () => {
+              const { sub, projectId, id } = await seedFailed({ arrange: withFork });
+              await saveMethodology(projectId, JSON.stringify(NEXT));
+              const before = structuredClone(metaOf(id));
+              let handedOff;
+              lambdaMock
+                .on(InvokeCommand, { FunctionName: 'orchestrator-test' })
+                .callsFakeOnce(() => {
+                  handedOff = structuredClone(metaOf(id));
+                  throw new Error('invoke failed');
+                });
+
+              expect((await start(sub, projectId, id, {})).statusCode).toBe(500);
+
+              expect(handedOff).toMatchObject({ status: 'CREATED', nativeMethodology: SETTING });
+              expect(metaOf(id)).toMatchObject({
+                status: 'FAILED',
+                ...FAILURE,
+                nativeMethodology: SETTING,
+                nativeInstall: before.nativeInstall,
+              });
+            });
+          });
+        });
+
+        // A start hands the intent to the orchestrator, whose loop claims it
+        // within seconds. One that no loop has claimed for a minute was never
+        // picked up, and is started again as a failed one is.
+        describe('an intent that is being started', () => {
+          it.each([
+            ['a moment ago', 1000],
+            ['ten minutes ago', 10 * MINUTE],
+          ])(
+            'refuses one whose launch a run claimed %s, before it reads the flag',
+            async (_label, since) => {
+              const { sub, projectId, id } = await seedStarted();
+              setStatus(id, {
+                orchestratorRunId: 'run-live',
+                orchestratorStartedAt: ago(since),
+                updatedAt: ago(since),
+              });
+              const before = structuredClone(metaOf(id));
+              const reads = flagReads().length;
+
+              const res = await start(sub, projectId, id, {});
+
+              expectBeingStarted(res);
+              expect(metaOf(id)).toEqual(before);
+              expect(flagReads()).toHaveLength(reads);
+              expect(agentcoreMock.calls()).toHaveLength(0);
+            },
+          );
+
+          it('refuses one that no run has claimed until a minute has passed, and starts it again after', async () => {
+            const { projectId, id } = await seedStarted();
+            const resumer = await member(projectId);
+            const at = Date.now();
+            setStatus(id, { updatedAt: ago(MINUTE, at) });
+            const before = structuredClone(metaOf(id));
+            expect(before).toMatchObject({ status: 'CREATED', orchestratorStartedAt: null });
+            const reads = flagReads().length;
+            const clock = vi.spyOn(Date, 'now');
+            try {
+              // Just under a minute, and the minute to the millisecond: the
+              // second click on Start, or a loop that is about to claim.
+              for (const now of [at - 1, at]) {
+                clock.mockReturnValue(now);
+                expectBeingStarted(await start(resumer, projectId, id, {}));
+                expect(metaOf(id)).toEqual(before);
+                expect(flagReads()).toHaveLength(reads);
+              }
+
+              // Just over a minute: started and never picked up.
+              clock.mockReturnValue(at + 1);
+              const res = await start(resumer, projectId, id, {});
+
+              expect(res.statusCode, res.body).toBe(202);
+            } finally {
+              clock.mockRestore();
+            }
+            const meta = metaOf(id);
+            expect(meta).toMatchObject({
+              status: 'CREATED',
+              startedBy: resumer,
+              starterName: `${resumer}@x`,
+              orchestratorStartedAt: null,
+            });
+            expect(meta.durableExecutionName).not.toBe(before.durableExecutionName);
+            for (const field of [
+              'agentCli',
+              'credentialBinding',
+              'agentSandbox',
+              'nativeMethodology',
+            ]) {
+              expect(meta[field], field).toEqual(before[field]);
+            }
+            // The second launch names itself: the loop of the first one, if
+            // it wakes up after all, finds a row that names another launch.
+            expect(invoked()).toEqual([
+              expect.objectContaining({
+                Payload: {
+                  action: 'start',
+                  intentId: id,
+                  executionId: id,
+                  durableExecutionName: meta.durableExecutionName,
+                },
+                DurableExecutionName: meta.durableExecutionName,
+              }),
+            ]);
+            expect(flagReads().length).toBeGreaterThan(reads);
+          });
+
+          it('starts one again whose row never held a time of a claim', async () => {
+            const { sub, projectId, id } = await seedStarted();
+            setStatus(id, { updatedAt: ago(5 * MINUTE) });
+            delete metaOf(id).orchestratorStartedAt;
+
+            expect((await start(sub, projectId, id, {})).statusCode).toBe(202);
+
+            expect(metaOf(id)).toMatchObject({ status: 'CREATED', orchestratorStartedAt: null });
+            expect(orchestratorInvokes()).toHaveLength(1);
+          });
+
+          it('launches nothing when a run claims it between the read and the launch', async () => {
+            const { sub, projectId, id } = await seedStarted();
+            setStatus(id, { updatedAt: ago(5 * MINUTE) });
+            let claimed;
+            // The loop of the first start arrives late, after this request
+            // read the row as never picked up.
+            beforeMetaUpdate = () => {
+              beforeMetaUpdate = null;
+              setStatus(id, {
+                orchestratorRunId: 'run-late',
+                orchestratorStartedAt: ago(0),
+                updatedAt: ago(0),
+              });
+              claimed = structuredClone(metaOf(id));
+            };
+
+            const res = await start(sub, projectId, id, {});
+
+            expect(res.statusCode).toBe(409);
+            expect(JSON.parse(res.body)).toEqual({
+              error: 'Intent changed while starting — refresh and retry',
+            });
+            expect(claimed).toMatchObject({ status: 'CREATED', orchestratorRunId: 'run-late' });
+            // The row stays the one of the loop that claimed it.
+            expect(metaOf(id)).toEqual(claimed);
+            expect(orchestratorInvokes()).toHaveLength(0);
+          });
+
+          // The start is for the launch that the request read: once the row
+          // names another one, the intent is in that launch, claimed or not.
+          it('launches nothing when another start of it landed between the read and the launch', async () => {
+            const { sub, projectId, id } = await seedStarted();
+            setStatus(id, { updatedAt: ago(5 * MINUTE) });
+            const read = structuredClone(metaOf(id));
+            let launched;
+            // The launch of the other request lands first, and no loop has
+            // claimed it yet.
+            beforeMetaUpdate = () => {
+              beforeMetaUpdate = null;
+              setStatus(id, {
+                durableExecutionName: otherLaunch(id),
+                startedBy: 'u-other',
+                updatedAt: ago(0),
+              });
+              launched = structuredClone(metaOf(id));
+            };
+
+            const res = await start(sub, projectId, id, {});
+
+            expect(res.statusCode).toBe(409);
+            expect(JSON.parse(res.body)).toEqual({
+              error: 'Intent changed while starting — refresh and retry',
+            });
+            expect(launched).toMatchObject({
+              status: 'CREATED',
+              startedBy: 'u-other',
+              durableExecutionName: otherLaunch(id),
+              orchestratorStartedAt: null,
+            });
+            expect(launched.durableExecutionName).not.toBe(read.durableExecutionName);
+            expect(metaOf(id)).toEqual(launched);
+            expect(orchestratorInvokes()).toHaveLength(0);
+          });
+        });
+
+        describe('a hand-off that fails', () => {
+          // The durable execution of the launch before, as the stamp after its
+          // hand-off recorded it.
+          const FIRST_ARN =
+            'arn:aws:lambda:eu-west-1:123:function:orchestrator-test:1/durable-execution/first';
+          // The hand-off of the next start fails. Returns the row as it was
+          // handed off.
+          const failHandOff = (id) => {
+            const seen = {};
+            lambdaMock
+              .on(InvokeCommand, { FunctionName: 'orchestrator-test' })
+              .callsFakeOnce(() => {
+                seen.handedOff = structuredClone(metaOf(id));
+                throw new Error('invoke failed');
+              });
+            return seen;
+          };
+          // The answer to a request that failed says the same for every
+          // error; what the handler logs with it is the error it answered for.
+          let logged;
+          beforeEach(async () => {
+            const { Logger } = await import('@aws-lambda-powertools/logger');
+            logged = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
+          });
+          afterEach(() => logged.mockRestore());
+          const answeredFor = () =>
+            logged.mock.calls
+              .filter(([message]) => message === 'intents handler error')
+              .map(([, error]) => error);
+          const expectFailed = (res) => {
+            expect(res.statusCode).toBe(500);
+            expect(JSON.parse(res.body)).toEqual({ error: 'Internal server error' });
+          };
+          // Every start of a native intent, and what it sends.
+          const STARTS = [
+            ['the first start of a draft', () => seedDraft(), { agentCli: 'claude' }],
+            ['the resume of a failed intent', () => seedFailed(), {}],
+            ['the start of an intent that was never picked up', () => seedNeverPickedUp(), {}],
+          ];
+          // What can become of the row while a hand-off is in doubt.
+          const MEANWHILE = [
+            [
+              'names the launch of another start',
+              (id) =>
+                setStatus(id, {
+                  durableExecutionName: otherLaunch(id),
+                  startedBy: 'u-other',
+                  updatedAt: ago(0),
+                }),
+            ],
+            [
+              'is running in the loop that began all the same',
+              (id) =>
+                setStatus(id, {
+                  status: 'RUNNING',
+                  orchestratorRunId: 'run-early',
+                  orchestratorStartedAt: ago(0),
+                  updatedAt: ago(0),
+                }),
+            ],
+          ];
+          const isRowOf = (id, key) => key?.pk === `EXEC#${id}` && key?.sk === 'META';
+          // The table refuses the next write of the row of the intent. A
+          // write that brings a credential binding is a transaction.
+          const failNextWriteOfRow = (id, error) => {
+            let armed = true;
+            const refuse = (keys) => {
+              if (!armed || !keys.some((key) => isRowOf(id, key))) return;
+              armed = false;
+              throw error;
+            };
+            beforeMetaUpdate = (input) => refuse([input.Key]);
+            ddbMock.on(TransactWriteCommand).callsFake(async (input) => {
+              refuse((input.TransactItems ?? []).map((item) => item.Update?.Key));
+              return procTransact(input);
+            });
+          };
+          // The writes of the row that are conditional on its status, which
+          // are the launch and its rollback, with what else they ask of the
+          // row: the launch it names, and that no loop has claimed it.
+          const statusWrites = (id) =>
+            ddbMock
+              .calls()
+              .map((call) => call.args[0])
+              .flatMap((command) => {
+                if (command instanceof UpdateCommand) return [command.input];
+                if (!(command instanceof TransactWriteCommand)) return [];
+                return command.input.TransactItems.map((item) => item.Update).filter(Boolean);
+              })
+              .filter((input) => isRowOf(id, input.Key))
+              .filter((input) => input.ExpressionAttributeValues?.[':fromStatus'])
+              .map((input) => ({
+                from: input.ExpressionAttributeValues[':fromStatus'],
+                to: input.ExpressionAttributeValues[':status'],
+                ofLaunch: input.ExpressionAttributeValues[':ifDen'] ?? null,
+                unclaimed: input.ConditionExpression.includes('orchestratorStartedAt'),
+              }));
+
+          it('puts the failed intent back as the member read it, with the launch it was in, and takes the next start', async () => {
+            const { sub, projectId, id } = await seedFailed({
+              row: { durableExecutionArn: FIRST_ARN },
+            });
+            const resumer = await member(projectId);
+            const before = structuredClone(metaOf(id));
+            // What a first start answers when its hand-off fails.
+            const draft = JSON.parse((await createNative(sub, projectId)).body);
+            setStatus(draft.id, { environment: RUNTIME });
+            lambdaMock
+              .on(InvokeCommand, { FunctionName: 'orchestrator-test' })
+              .rejectsOnce(new Error('invoke failed'));
+            const first = await start(sub, projectId, draft.id);
+            expect(first.statusCode).toBe(500);
+            lambdaMock.resetHistory();
+
+            const seen = failHandOff(id);
+            const res = await start(resumer, projectId, id, {});
+
+            expect(res.statusCode).toBe(first.statusCode);
+            expect(res.body).toBe(first.body);
+            // The launch that was handed off: another durable execution,
+            // which no loop had claimed.
+            expect(seen.handedOff).toMatchObject({
+              status: 'CREATED',
+              startedBy: resumer,
+              durableExecutionArn: null,
+              orchestratorStartedAt: null,
+              orchestratorExpiresAt: null,
+            });
+            expect(seen.handedOff.durableExecutionName).toMatch(
+              new RegExp(`^intent-${id}-[0-9a-f]{16}$`),
+            );
+            expect(seen.handedOff.durableExecutionName).not.toBe(before.durableExecutionName);
+            expect(invoked().map((call) => call.Payload.durableExecutionName)).toEqual([
+              seen.handedOff.durableExecutionName,
+            ]);
+
+            const meta = metaOf(id);
+            expect(meta).toMatchObject({
+              status: 'FAILED',
+              ...FAILURE,
+              orchestratorRunId: 'run-failed',
+              startedBy: sub,
+              starterName: `${sub}@x`,
+              starterEmail: `${sub}@x`,
+            });
+            for (const field of KEPT) expect(meta[field], field).toEqual(before[field]);
+            // The launch is put back as well: the durable execution that the
+            // row named, and the claim of the run that failed.
+            for (const field of [
+              'durableExecutionName',
+              'durableExecutionArn',
+              'orchestratorStartedAt',
+              'orchestratorExpiresAt',
+            ]) {
+              expect(before[field], field).toEqual(expect.any(String));
+              expect(meta[field], field).toBe(before[field]);
+            }
+            // Nothing differs but the time of the write.
+            expect(changedFields(before, meta)).toEqual(['updatedAt']);
+            expect(
+              JSON.parse((await request(sub, projectId, id, 'GET')).body).intent,
+            ).toMatchObject({
+              status: 'FAILED',
+              failureReason: FAILURE.failureReason,
+            });
+
+            // The next start resumes it, in a launch of its own.
+            expect((await start(resumer, projectId, id, {})).statusCode).toBe(202);
+            expect(metaOf(id)).toMatchObject({
+              status: 'CREATED',
+              startedBy: resumer,
+              orchestratorRunId: 'run-failed',
+              failure: null,
+            });
+            expect(orchestratorInvokes()).toHaveLength(2);
+            const names = invoked().map((call) => call.Payload.durableExecutionName);
+            expect(names[1]).toBe(metaOf(id).durableExecutionName);
+            expect(new Set([before.durableExecutionName, ...names]).size).toBe(3);
+          });
+
+          // An intent that was started and never picked up is launched again,
+          // and the hand-off of that launch fails. The row has to go back to
+          // the first launch whole: left with the name of the second one, or
+          // with a claim on it, nothing could claim it and no start would
+          // take it.
+          it('puts an intent that was never picked up back as it was: being started, unclaimed, and naming its first launch', async () => {
+            const { sub, projectId, id } = await seedStarted();
+            const resumer = await member(projectId);
+            setStatus(id, { updatedAt: ago(5 * MINUTE), durableExecutionArn: FIRST_ARN });
+            const before = structuredClone(metaOf(id));
+            expect(before).toMatchObject({
+              status: 'CREATED',
+              startedBy: sub,
+              orchestratorStartedAt: null,
+              orchestratorExpiresAt: null,
+            });
+            expect(before.orchestratorRunId ?? null).toBeNull();
+
+            const seen = failHandOff(id);
+            expect((await start(resumer, projectId, id, {})).statusCode).toBe(500);
+
+            expect(seen.handedOff).toMatchObject({
+              status: 'CREATED',
+              startedBy: resumer,
+              durableExecutionArn: null,
+            });
+            expect(seen.handedOff.durableExecutionName).not.toBe(before.durableExecutionName);
+            const meta = structuredClone(metaOf(id));
+            expect(meta).toMatchObject({
+              status: 'CREATED',
+              startedBy: sub,
+              durableExecutionName: before.durableExecutionName,
+              durableExecutionArn: FIRST_ARN,
+              orchestratorStartedAt: null,
+              orchestratorExpiresAt: null,
+            });
+            expect(meta.orchestratorRunId ?? null).toBeNull();
+            expect(changedFields(before, meta)).toEqual(['updatedAt']);
+            // The rollback is a write of this moment, so the minute begins
+            // again: not at once, and then Start takes the intent.
+            expect(Date.parse(meta.updatedAt)).toBeGreaterThan(Date.parse(before.updatedAt));
+            const clock = vi.spyOn(Date, 'now');
+            try {
+              clock.mockReturnValue(Date.parse(meta.updatedAt) + MINUTE);
+              const early = await start(resumer, projectId, id, {});
+              expect(early.statusCode).toBe(409);
+              expect(JSON.parse(early.body)).toEqual({
+                error: 'Intent is CREATED, cannot start',
+                code: 'native_restart_unavailable',
+              });
+              expect(metaOf(id)).toEqual(meta);
+              expect(orchestratorInvokes()).toHaveLength(1);
+
+              clock.mockReturnValue(Date.parse(meta.updatedAt) + MINUTE + 1);
+              const res = await start(resumer, projectId, id, {});
+              expect(res.statusCode, res.body).toBe(202);
+            } finally {
+              clock.mockRestore();
+            }
+            const launched = metaOf(id);
+            expect(launched).toMatchObject({
+              status: 'CREATED',
+              startedBy: resumer,
+              orchestratorStartedAt: null,
+            });
+            expect(
+              new Set([
+                before.durableExecutionName,
+                seen.handedOff.durableExecutionName,
+                launched.durableExecutionName,
+              ]).size,
+            ).toBe(3);
+            // The hand-off that failed, and the one of this launch.
+            expect(invoked().map((call) => call.Payload.durableExecutionName)).toEqual([
+              seen.handedOff.durableExecutionName,
+              launched.durableExecutionName,
+            ]);
+          });
+
+          it('fences a loop that began although the hand-off threw: the row names the run that failed again', async () => {
+            const { sub, projectId, id } = await seedFailed();
+            // The invoke fails for the caller, and the orchestrator took it
+            // all the same: its loop has claimed the launch by the rollback.
+            lambdaMock
+              .on(InvokeCommand, { FunctionName: 'orchestrator-test' })
+              .callsFakeOnce(() => {
+                setStatus(id, {
+                  orchestratorRunId: 'run-early',
+                  orchestratorStartedAt: new Date().toISOString(),
+                });
+                throw new Error('invoke timed out');
+              });
+
+            expect((await start(sub, projectId, id, {})).statusCode).toBe(500);
+
+            // Every write of that loop is conditional on the id it claimed.
+            expect(metaOf(id)).toMatchObject({
+              status: 'FAILED',
+              ...FAILURE,
+              orchestratorRunId: 'run-failed',
+            });
+          });
+
+          // A native intent can be started again while a hand-off is in
+          // doubt, and the loop of that hand-off can have begun all the same.
+          // A hand-off that fails takes back the launch of its own request
+          // and nothing else.
+          it.each(
+            STARTS.flatMap(([kind, seed, body]) =>
+              MEANWHILE.map(([what, write]) => [kind, what, seed, body, write]),
+            ),
+          )(
+            'takes nothing back after %s when the row %s by then, and answers with the error of the hand-off',
+            async (_kind, _what, seed, body, write) => {
+              const { sub, projectId, id } = await seed();
+              const handOff = new Error('invoke failed');
+              let left;
+              lambdaMock
+                .on(InvokeCommand, { FunctionName: 'orchestrator-test' })
+                .callsFakeOnce(() => {
+                  write(id);
+                  left = rowsOf(id);
+                  throw handOff;
+                });
+
+              const res = await start(sub, projectId, id, body);
+
+              expectFailed(res);
+              expect(answeredFor()).toHaveLength(1);
+              expect(answeredFor()[0]).toBe(handOff);
+              expect(rowsOf(id)).toEqual(left);
+              expect(orchestratorInvokes()).toHaveLength(1);
+            },
+          );
+
+          it.each(STARTS)(
+            'answers with the error of the rollback when the launch of %s cannot be taken back, and Start takes the intent a minute later',
+            async (_kind, seed, body) => {
+              const { sub, projectId, id } = await seed();
+              const down = Object.assign(new Error('table down'), { name: 'InternalServerError' });
+              let handedOff;
+              lambdaMock
+                .on(InvokeCommand, { FunctionName: 'orchestrator-test' })
+                .callsFakeOnce(() => {
+                  handedOff = structuredClone(metaOf(id));
+                  // The next write of the row is the rollback.
+                  failNextWriteOfRow(id, down);
+                  throw new Error('invoke failed');
+                });
+
+              const res = await start(sub, projectId, id, body);
+
+              expectFailed(res);
+              expect(answeredFor()).toHaveLength(1);
+              expect(answeredFor()[0]).toBe(down);
+              // The launch stays on the row, and no loop comes for it.
+              expect(handedOff).toMatchObject({ status: 'CREATED', orchestratorStartedAt: null });
+              expect(metaOf(id)).toEqual(handedOff);
+
+              const clock = vi.spyOn(Date, 'now');
+              try {
+                clock.mockReturnValue(Date.parse(handedOff.updatedAt) + MINUTE + 1);
+                const again = await start(sub, projectId, id, {});
+                expect(again.statusCode, again.body).toBe(202);
+              } finally {
+                clock.mockRestore();
+              }
+              expect(invoked().map((call) => call.Payload.durableExecutionName)).toEqual([
+                handedOff.durableExecutionName,
+                metaOf(id).durableExecutionName,
+              ]);
+              expect(metaOf(id).durableExecutionName).not.toBe(handedOff.durableExecutionName);
+            },
+          );
+
+          // What the launch write and the rollback write ask of the row,
+          // beside its status.
+          it.each([
+            [
+              'the first start of a native draft',
+              () => seedDraft(),
+              { agentCli: 'claude' },
+              // The status is the condition of the launch.
+              () => ({ ofLaunch: null, unclaimed: false }),
+              // The rollback is for the launch that this request wrote.
+              (handedOff) => handedOff.durableExecutionName,
+            ],
+            [
+              'the resume of a failed native intent',
+              () => seedFailed(),
+              {},
+              () => ({ ofLaunch: null, unclaimed: false }),
+              (handedOff) => handedOff.durableExecutionName,
+            ],
+            [
+              'the start of a native intent that was never picked up',
+              () => seedNeverPickedUp(),
+              {},
+              // The launch that the request read, which no loop has claimed.
+              (read) => ({ ofLaunch: read.durableExecutionName, unclaimed: true }),
+              (handedOff) => handedOff.durableExecutionName,
+            ],
+            [
+              'the restart of a failed platform intent',
+              () => seedFailedPlatform(),
+              {},
+              () => ({ ofLaunch: null, unclaimed: false }),
+              // As before: the status alone.
+              () => null,
+            ],
+          ])(
+            'writes the launch and the rollback of %s on their conditions',
+            async (_kind, seed, body, launchAsks, rollbackOfLaunch) => {
+              const { sub, projectId, id } = await seed();
+              const read = structuredClone(metaOf(id));
+              expect(read.durableExecutionName ?? null).toEqual(
+                read.status === 'DRAFT' ? null : expect.any(String),
+              );
+              const seen = failHandOff(id);
+              ddbMock.resetHistory();
+
+              expectFailed(await start(sub, projectId, id, body));
+
+              expect(seen.handedOff.durableExecutionName).not.toBe(read.durableExecutionName);
+              expect(statusWrites(id)).toEqual([
+                { from: read.status, to: 'CREATED', ...launchAsks(read) },
+                {
+                  from: 'CREATED',
+                  to: read.status,
+                  ofLaunch: rollbackOfLaunch(seen.handedOff),
+                  unclaimed: false,
+                },
+              ]);
+              expect(metaOf(id).status).toBe(read.status);
+            },
+          );
+
+          it('answers for a platform intent as before when its rollback finds a row that has moved on: with the failure of the rollback', async () => {
+            const { sub, projectId, id } = await seedFailedPlatform();
+            let left;
+            lambdaMock
+              .on(InvokeCommand, { FunctionName: 'orchestrator-test' })
+              .callsFakeOnce(() => {
+                // The run began all the same.
+                setStatus(id, { status: 'RUNNING', orchestratorRunId: 'run-early' });
+                left = rowsOf(id);
+                throw new Error('invoke failed');
+              });
+
+            const res = await start(sub, projectId, id, {});
+
+            expectFailed(res);
+            expect(answeredFor()).toHaveLength(1);
+            expect(answeredFor()[0]).toMatchObject({ name: 'ConditionalCheckFailedException' });
+            expect(rowsOf(id)).toEqual(left);
+          });
+        });
+
+        // A run can end while it waits at a gate: its durable execution
+        // expired, or the watchdog found it gone. Nothing answers that gate
+        // any more, and the run that follows asks again. A resume closes it
+        // as Cancel closes one, before it writes its launch: the gates of
+        // the run that the request read on the row, and of no other run.
+        describe('the gates that the run before left pending', () => {
+          const LEFT = 'left-pending';
+          const REPLY = { answers: [{ selectedOptions: [], freeText: 'Take the small plan.' }] };
+          const gateRow = (id, humanTaskId) =>
+            procStore.get(keyOf(`EXEC#${id}`, `HUMAN#${humanTaskId}`));
+          // The callbacks that were told something, and what.
+          const told = () =>
+            lambdaMock.commandCalls(SendDurableExecutionCallbackSuccessCommand).map((call) => ({
+              CallbackId: call.args[0].input.CallbackId,
+              Result: JSON.parse(Buffer.from(call.args[0].input.Result).toString()),
+            }));
+          const gateWrites = () =>
+            ddbMock
+              .commandCalls(UpdateCommand)
+              .map((call) => call.args[0].input.Key?.sk)
+              .filter((sk) => String(sk).startsWith('HUMAN#'))
+              .toSorted();
+          // A failed intent whose run ended while it waited at a question.
+          const seedLeftWaiting = async (options) => {
+            const seeded = await seedFailed(options);
+            seedGate(seeded.id, LEFT, { stageInstanceId: null, callbackId: 'cb-left' });
+            Object.assign(gateRow(seeded.id, LEFT), {
+              orchestratorRunId: 'run-failed',
+              questions: JSON.stringify([
+                { text: 'Which plan do you want?', type: 'single', options: [] },
+              ]),
+            });
+            return seeded;
+          };
+          const gatesOnPage = async (sub, projectId, id) =>
+            JSON.parse((await request(sub, projectId, id, 'GET')).body)
+              .gates.map(({ humanTaskId, status }) => ({ humanTaskId, status }))
+              .toSorted((a, b) => a.humanTaskId.localeCompare(b.humanTaskId));
+          // What a loop leaves when it has claimed the intent, run a turn and
+          // asked: the intent waits at the gate of its run.
+          const loopAsks = (id, runId) => {
+            const humanTaskId = `eg-native-gate-0-${runId}`;
+            setStatus(id, {
+              status: 'WAITING',
+              orchestratorRunId: runId,
+              orchestratorStartedAt: ago(0),
+              pendingHumanTaskId: humanTaskId,
+              updatedAt: ago(0),
+            });
+            seedGate(id, humanTaskId, { stageInstanceId: null, callbackId: `cb-${runId}` });
+            Object.assign(gateRow(id, humanTaskId), {
+              orchestratorRunId: runId,
+              questions: JSON.stringify([
+                { text: 'Which plan do you want?', type: 'single', options: [] },
+              ]),
+            });
+            return humanTaskId;
+          };
+          const CHANGED = { error: 'Intent changed while starting — refresh and retry' };
+
+          it('closes those of the run that failed as Cancel does, before the launch is written, and leaves the gate of another run, an answered and a closed gate alone', async () => {
+            const { projectId, id } = await seedLeftWaiting();
+            const resumer = await member(projectId);
+            // A gate of the run that failed that was never bound to a
+            // callback, a gate that another run opened, one that a member
+            // answered, and one that an earlier cancel closed.
+            seedGate(id, 'left-unbound', { stageInstanceId: null });
+            gateRow(id, 'left-unbound').orchestratorRunId = 'run-failed';
+            seedGate(id, 'asked-by-another-run', {
+              stageInstanceId: null,
+              callbackId: 'cb-another-run',
+            });
+            gateRow(id, 'asked-by-another-run').orchestratorRunId = 'run-other';
+            seedGate(id, 'answered-before', {
+              stageInstanceId: null,
+              status: 'answered',
+              callbackId: 'cb-answered',
+            });
+            Object.assign(gateRow(id, 'answered-before'), {
+              answer: REPLY,
+              answeredBy: 'u-earlier',
+            });
+            seedGate(id, 'closed-before', {
+              stageInstanceId: null,
+              status: 'superseded',
+              callbackId: 'cb-closed',
+            });
+            Object.assign(gateRow(id, 'closed-before'), {
+              supersededBy: 'cancelled by Mia Member',
+              supersededAt: '2026-12-08T09:10:00.000Z',
+            });
+            const kept = structuredClone({
+              another: gateRow(id, 'asked-by-another-run'),
+              answered: gateRow(id, 'answered-before'),
+              closed: gateRow(id, 'closed-before'),
+            });
+            // What the gates are by the time the launch is written.
+            let atLaunch = null;
+            beforeMetaUpdate = (input) => {
+              if (input.ExpressionAttributeValues?.[':status'] !== 'CREATED') return;
+              atLaunch ??= {
+                gates: [LEFT, 'left-unbound'].map((gate) => gateRow(id, gate).status),
+                intent: metaOf(id).status,
+                told: told().length,
+              };
+            };
+            ddbMock.resetHistory();
+
+            const res = await start(resumer, projectId, id, {});
+
+            expect(res.statusCode, res.body).toBe(202);
+            const reason = `resumed by ${resumer}@x`;
+            for (const gate of [LEFT, 'left-unbound']) {
+              expect(gateRow(id, gate), gate).toMatchObject({
+                status: 'superseded',
+                supersededBy: reason,
+                answer: null,
+              });
+              expect(gateRow(id, gate).supersededAt, gate).toEqual(expect.any(String));
+            }
+            expect(atLaunch).toEqual({
+              gates: ['superseded', 'superseded'],
+              intent: 'FAILED',
+              told: 1,
+            });
+            // Only the pending gates of the run that failed were written at all.
+            expect(gateWrites()).toEqual([`HUMAN#${LEFT}`, 'HUMAN#left-unbound'].toSorted());
+            expect(gateRow(id, 'asked-by-another-run')).toEqual(kept.another);
+            expect(kept.another).toMatchObject({ status: 'pending', answer: null });
+            expect(gateRow(id, 'answered-before')).toEqual(kept.answered);
+            expect(gateRow(id, 'closed-before')).toEqual(kept.closed);
+            // The callback of the gate of that run that had one is told why,
+            // as a cancel tells it, and no other callback.
+            expect(told()).toEqual([
+              { CallbackId: 'cb-left', Result: { cancelled: true, reason } },
+            ]);
+            expect(metaOf(id)).toMatchObject({ status: 'CREATED', startedBy: resumer });
+            expect(orchestratorInvokes()).toHaveLength(1);
+          });
+
+          // The row of a resume whose loop never came is being started, and
+          // still names the run that failed.
+          it('closes a gate of the run that failed that is still pending when the resumed intent was never picked up and is started again', async () => {
+            const { sub, projectId, id } = await seedFailed();
+            expect((await start(sub, projectId, id, {})).statusCode).toBe(202);
+            setStatus(id, { updatedAt: ago(5 * MINUTE) });
+            expect(metaOf(id)).toMatchObject({
+              status: 'CREATED',
+              orchestratorRunId: 'run-failed',
+              orchestratorStartedAt: null,
+            });
+            // A gate that the first resume could not close.
+            seedGate(id, LEFT, { stageInstanceId: null, callbackId: 'cb-left' });
+            gateRow(id, LEFT).orchestratorRunId = 'run-failed';
+            lambdaMock.resetHistory();
+
+            const res = await start(sub, projectId, id, {});
+
+            expect(res.statusCode, res.body).toBe(202);
+            const reason = `resumed by ${sub}@x`;
+            expect(gateRow(id, LEFT)).toMatchObject({ status: 'superseded', supersededBy: reason });
+            expect(told()).toEqual([
+              { CallbackId: 'cb-left', Result: { cancelled: true, reason } },
+            ]);
+            expect(orchestratorInvokes()).toHaveLength(1);
+          });
+
+          // An intent that was never picked up names no run, so no gate is
+          // one of the run before. The loop of its first launch can come
+          // after all while a start is on its way: it claims, runs a turn and
+          // asks. The gate is the one of a live run.
+          it('closes no gate for an intent that names no run: the loop that came after all and asked keeps its gate, and the start is refused', async () => {
+            const { sub, projectId, id } = await seedNeverPickedUp();
+            expect(metaOf(id).orchestratorRunId ?? null).toBeNull();
+            const live = {};
+            afterTheRead(() => {
+              live.gate = loopAsks(id, 'run-late');
+              live.rows = rowsOf(id);
+            });
+            ddbMock.resetHistory();
+
+            const res = await start(sub, projectId, id, {});
+
+            expect(res.statusCode).toBe(409);
+            expect(JSON.parse(res.body)).toEqual(CHANGED);
+            // Everything is as that run left it.
+            expect(rowsOf(id)).toEqual(live.rows);
+            expect(gateRow(id, live.gate)).toMatchObject({ status: 'pending', answer: null });
+            expect(metaOf(id)).toMatchObject({
+              status: 'WAITING',
+              orchestratorRunId: 'run-late',
+              pendingHumanTaskId: live.gate,
+            });
+            expect(gateWrites()).toEqual([]);
+            expect(told()).toEqual([]);
+            expect(orchestratorInvokes()).toHaveLength(0);
+
+            // The member answers the question of that run.
+            const answered = await answerGate(sub, projectId, id, live.gate, { answer: REPLY });
+            expect(answered.statusCode, answered.body).toBe(200);
+            expect(told()).toEqual([{ CallbackId: 'cb-run-late', Result: { answer: REPLY } }]);
+          });
+
+          // Two members resume a failed intent. The launch of the other one
+          // lands after this request read the row, its loop claims, runs a
+          // turn and asks, all before this request closes the gates of the
+          // run it read.
+          it('closes no gate of the run of another resume that asked between the read and the launch', async () => {
+            const { sub, projectId, id } = await seedLeftWaiting();
+            const live = {};
+            afterTheRead(() => {
+              // The other resume closed the gate that was left pending.
+              Object.assign(gateRow(id, LEFT), {
+                status: 'superseded',
+                supersededBy: 'resumed by Mia Member',
+                supersededAt: '2026-12-08T09:30:00.000Z',
+              });
+              setStatus(id, {
+                failureReason: null,
+                failure: null,
+                startedBy: 'u-other',
+                durableExecutionName: otherLaunch(id),
+              });
+              live.gate = loopAsks(id, 'run-other');
+              live.rows = rowsOf(id);
+            });
+            ddbMock.resetHistory();
+
+            const res = await start(sub, projectId, id, {});
+
+            expect(res.statusCode).toBe(409);
+            expect(JSON.parse(res.body)).toEqual(CHANGED);
+            expect(rowsOf(id)).toEqual(live.rows);
+            expect(gateRow(id, live.gate)).toMatchObject({
+              status: 'pending',
+              answer: null,
+              orchestratorRunId: 'run-other',
+            });
+            expect(gateWrites()).toEqual([]);
+            expect(told()).toEqual([]);
+            expect(orchestratorInvokes()).toHaveLength(0);
+          });
+
+          it('closes no gate when a platform intent is started again, as before', async () => {
+            const { sub, projectId, id } = await seedFailedPlatform();
+            seedGate(id, LEFT, { callbackId: 'cb-left' });
+            gateRow(id, LEFT).orchestratorRunId = 'run-failed';
+            const before = structuredClone(gateRow(id, LEFT));
+            ddbMock.resetHistory();
+
+            const res = await start(sub, projectId, id, {});
+
+            expect(res.statusCode, res.body).toBe(202);
+            expect(metaOf(id)).toMatchObject({
+              status: 'CREATED',
+              orchestratorRunId: 'run-failed',
+            });
+            expect(gateRow(id, LEFT)).toEqual(before);
+            expect(before).toMatchObject({ status: 'pending', answer: null });
+            expect(gateWrites()).toEqual([]);
+            expect(told()).toEqual([]);
+          });
+
+          it('lists no pending gate of the run before on the page of the intent', async () => {
+            const { sub, projectId, id } = await seedLeftWaiting();
+            seedGate(id, 'answered-before', { stageInstanceId: null, status: 'answered' });
+            expect(await gatesOnPage(sub, projectId, id)).toEqual([
+              { humanTaskId: 'answered-before', status: 'answered' },
+              { humanTaskId: LEFT, status: 'pending' },
+            ]);
+
+            expect((await start(sub, projectId, id, {})).statusCode).toBe(202);
+
+            expect(await gatesOnPage(sub, projectId, id)).toEqual([
+              { humanTaskId: 'answered-before', status: 'answered' },
+              { humanTaskId: LEFT, status: 'superseded' },
+            ]);
+            const page = JSON.parse((await request(sub, projectId, id, 'GET')).body);
+            expect(page.intent).toMatchObject({ status: 'CREATED' });
+            expect(page.gates.find((gate) => gate.humanTaskId === LEFT)).toMatchObject({
+              status: 'superseded',
+              answer: null,
+              resumeAvailable: false,
+            });
+          });
+
+          it.each([
+            [
+              'its durable execution is gone',
+              Object.assign(new Error('not found'), { name: 'ResourceNotFoundException' }),
+            ],
+            [
+              'the callback has timed out',
+              Object.assign(new Error('timed out'), { name: 'CallbackTimeoutException' }),
+            ],
+            ['the service cannot be reached', new Error('socket hang up')],
+          ])(
+            'resumes all the same when the callback of a gate cannot be told: %s',
+            async (_label, error) => {
+              const { sub, projectId, id } = await seedLeftWaiting();
+              lambdaMock.on(SendDurableExecutionCallbackSuccessCommand).rejects(error);
+
+              const res = await start(sub, projectId, id, {});
+
+              expect(res.statusCode, res.body).toBe(202);
+              expect(told().map((sent) => sent.CallbackId)).toEqual(['cb-left']);
+              expect(gateRow(id, LEFT)).toMatchObject({
+                status: 'superseded',
+                supersededBy: `resumed by ${sub}@x`,
+              });
+              expect(metaOf(id)).toMatchObject({
+                status: 'CREATED',
+                failure: null,
+                orchestratorRunId: 'run-failed',
+              });
+              expect(orchestratorInvokes()).toHaveLength(1);
+            },
+          );
+
+          // The write that closes a gate can fail: the table throttles, or it
+          // does not answer. A gate that is left pending would stay on the
+          // page beside the question of the run that follows, and no answer
+          // to it is taken, so such a resume launches nothing.
+          describe('when the write that closes one fails', () => {
+            const NOT_CLOSED = {
+              error:
+                'A question of the run before could not be closed; the intent was not resumed. Try again.',
+              code: 'native_resume_gate_not_closed',
+            };
+            // The next `times` writes of each of these gates fail.
+            const failWritesOf = (gates, times) => {
+              const left = new Map(gates.map((gate) => [`HUMAN#${gate}`, times]));
+              beforeUpdate = (input) => {
+                const remaining = left.get(input.Key?.sk) ?? 0;
+                if (remaining === 0) return;
+                left.set(input.Key.sk, remaining - 1);
+                throw Object.assign(new Error('The level of configured throughput was exceeded'), {
+                  name: 'ProvisionedThroughputExceededException',
+                });
+              };
+            };
+            const expectNotResumed = (res) => {
+              expect(res.statusCode, res.body).toBe(503);
+              expect(JSON.parse(res.body)).toEqual(NOT_CLOSED);
+              expect(orchestratorInvokes()).toHaveLength(0);
+            };
+
+            it('refuses the resume for as long as it fails and changes nothing, and resumes with the request whose write lands', async () => {
+              const { sub, projectId, id } = await seedLeftWaiting();
+              const before = rowsOf(id);
+              failWritesOf([LEFT], 2);
+
+              for (const attempt of [1, 2]) {
+                ddbMock.resetHistory();
+                expectNotResumed(await start(sub, projectId, id, {}));
+                // The write was tried, and nothing of the intent has changed:
+                // it is failed with its reason, and the gate is pending.
+                expect(gateWrites(), `attempt ${attempt}`).toEqual([`HUMAN#${LEFT}`]);
+                expect(rowsOf(id), `attempt ${attempt}`).toEqual(before);
+                expect(told()).toEqual([]);
+              }
+              expect(metaOf(id)).toMatchObject({
+                status: 'FAILED',
+                orchestratorRunId: 'run-failed',
+              });
+              expect(gateRow(id, LEFT)).toMatchObject({ status: 'pending', answer: null });
+
+              const res = await start(sub, projectId, id, {});
+
+              expect(res.statusCode, res.body).toBe(202);
+              const reason = `resumed by ${sub}@x`;
+              expect(gateRow(id, LEFT)).toMatchObject({
+                status: 'superseded',
+                supersededBy: reason,
+              });
+              expect(told()).toEqual([
+                { CallbackId: 'cb-left', Result: { cancelled: true, reason } },
+              ]);
+              expect(metaOf(id)).toMatchObject({ status: 'CREATED', failure: null });
+              expect(orchestratorInvokes()).toHaveLength(1);
+            });
+
+            it('keeps closed what it could close, and the next request closes the rest and resumes', async () => {
+              const { sub, projectId, id } = await seedLeftWaiting();
+              seedGate(id, 'left-second', { stageInstanceId: null, callbackId: 'cb-second' });
+              gateRow(id, 'left-second').orchestratorRunId = 'run-failed';
+              const failed = structuredClone(metaOf(id));
+              failWritesOf(['left-second'], 1);
+
+              expectNotResumed(await start(sub, projectId, id, {}));
+
+              const reason = `resumed by ${sub}@x`;
+              const closed = structuredClone(gateRow(id, LEFT));
+              expect(closed).toMatchObject({ status: 'superseded', supersededBy: reason });
+              expect(gateRow(id, 'left-second')).toMatchObject({ status: 'pending', answer: null });
+              expect(metaOf(id)).toEqual(failed);
+              expect(told()).toEqual([
+                { CallbackId: 'cb-left', Result: { cancelled: true, reason } },
+              ]);
+              ddbMock.resetHistory();
+
+              const res = await start(sub, projectId, id, {});
+
+              expect(res.statusCode, res.body).toBe(202);
+              // Only the gate that was left is written, and only its callback
+              // is told now.
+              expect(gateWrites()).toEqual(['HUMAN#left-second']);
+              expect(gateRow(id, LEFT)).toEqual(closed);
+              expect(gateRow(id, 'left-second')).toMatchObject({
+                status: 'superseded',
+                supersededBy: reason,
+              });
+              expect(told()).toEqual([
+                { CallbackId: 'cb-left', Result: { cancelled: true, reason } },
+                { CallbackId: 'cb-second', Result: { cancelled: true, reason } },
+              ]);
+              expect(metaOf(id)).toMatchObject({ status: 'CREATED', failure: null });
+              expect(orchestratorInvokes()).toHaveLength(1);
+            });
+
+            // The write of a gate is conditional on a gate that is pending. A
+            // gate that is no longer pending when the write arrives needs
+            // none: the condition refuses it, and that is no failure.
+            it.each([
+              ['answered', { answer: REPLY, answeredBy: 'u-earlier' }],
+              ['closed', { supersededBy: 'cancelled by Mia Member' }],
+            ])(
+              'resumes when the gate was %s between the read and the write',
+              async (label, fields) => {
+                const { sub, projectId, id } = await seedLeftWaiting();
+                const status = label === 'answered' ? 'answered' : 'superseded';
+                beforeUpdate = (input) => {
+                  if (input.Key?.sk !== `HUMAN#${LEFT}`) return;
+                  Object.assign(gateRow(id, LEFT), { status, ...fields });
+                };
+
+                const res = await start(sub, projectId, id, {});
+
+                expect(res.statusCode, res.body).toBe(202);
+                expect(gateRow(id, LEFT)).toMatchObject({ status, ...fields });
+                expect(gateRow(id, LEFT)).not.toHaveProperty('supersededBy', `resumed by ${sub}@x`);
+                // Its callback is told nothing by this request.
+                expect(told()).toEqual([]);
+                expect(metaOf(id)).toMatchObject({ status: 'CREATED', failure: null });
+                expect(orchestratorInvokes()).toHaveLength(1);
+              },
+            );
+          });
+
+          it('refuses an answer that is sent to such a gate afterwards, as for any gate that is not pending', async () => {
+            const { sub, projectId, id } = await seedLeftWaiting();
+            seedGate(id, 'answered-before', { stageInstanceId: null, status: 'answered' });
+            Object.assign(gateRow(id, 'answered-before'), {
+              questions: gateRow(id, LEFT).questions,
+              answer: REPLY,
+            });
+            expect((await start(sub, projectId, id, {})).statusCode).toBe(202);
+            const closed = structuredClone(gateRow(id, LEFT));
+            const launched = structuredClone(metaOf(id));
+
+            const late = await answerGate(sub, projectId, id, LEFT, { answer: REPLY });
+            const again = await answerGate(sub, projectId, id, 'answered-before', {
+              answer: REPLY,
+            });
+
+            expect(late.statusCode).toBe(409);
+            expect(JSON.parse(late.body)).toEqual({
+              error: 'Gate already answered or not pending',
+            });
+            expect(late.statusCode).toBe(again.statusCode);
+            expect(late.body).toBe(again.body);
+            expect(gateRow(id, LEFT)).toEqual(closed);
+            expect(metaOf(id)).toEqual(launched);
+            // The one callback that was told is the one the resume told.
+            expect(told()).toEqual([
+              {
+                CallbackId: 'cb-left',
+                Result: { cancelled: true, reason: `resumed by ${sub}@x` },
+              },
+            ]);
+          });
+
+          it.each([
+            [
+              'native execution is switched off',
+              {
+                refusal: [409, 'native_execution_disabled'],
+                arrange: () => {
+                  setNativeFlag('disabled');
+                },
+              },
+            ],
+            [
+              'a stored setting of the space that is not valid',
+              {
+                refusal: [409, 'native_methodology_setting_invalid'],
+                arrange: async ({ projectId }) => {
+                  await saveMethodology(projectId, '{not json');
+                },
+              },
+            ],
+            ...OBSTACLES.map((obstacle) => [obstacle.name, obstacle]),
+          ])('closes none while the resume is refused for %s', async (_label, obstacle) => {
+            const seeded = await seedLeftWaiting({ without: INSTALL_DUE });
+            const { sub, projectId, id } = seeded;
+            const body = (await obstacle.arrange(seeded)) ?? {};
+            const before = rowsOf(id);
+            ddbMock.resetHistory();
+
+            const res = await start(sub, projectId, id, body);
+
+            expectRefused(res, ...obstacle.refusal);
+            expect(rowsOf(id)).toEqual(before);
+            expect(gateRow(id, LEFT)).toMatchObject({ status: 'pending', answer: null });
+            expect(gateWrites()).toEqual([]);
+            expect(told()).toEqual([]);
+          });
+        });
+
+        // The event of a launch, given to the orchestrator as Start sent it:
+        // the loop claims the launch that the event names, and no other.
+        describe('the loop that a launch invokes', () => {
+          const REFUSED = { ok: false, reason: 'native_storage_unavailable', detail: null };
+          const retired = (id) => ({ ok: false, reason: 'retired', intentId: id });
+
+          it.each([
+            ['a first start', seedDraft, { agentCli: 'claude' }],
+            ['a resume', seedFailed, {}],
+          ])(
+            'lets the loop of %s claim the launch it was invoked for',
+            async (_label, seed, body) => {
+              const { sub, projectId, id } = await seed();
+              const before = structuredClone(metaOf(id));
+              expect((await start(sub, projectId, id, body)).statusCode).toBe(202);
+              const { Payload } = invoked().at(-1);
+              expect(Payload.durableExecutionName).toBe(metaOf(id).durableExecutionName);
+
+              const loop = await runLoop(Payload);
+
+              expect(loop.result).toEqual(REFUSED);
+              expect(loop.steps.slice(0, 2)).toEqual(['load-meta', 'native-claim']);
+              expect(loop.runtime).toHaveBeenCalledOnce();
+              const meta = metaOf(id);
+              expect(meta).toMatchObject({
+                status: 'FAILED',
+                failure: { code: 'native_storage_unavailable' },
+                durableExecutionName: Payload.durableExecutionName,
+              });
+              expect(meta.orchestratorRunId).toMatch(/^run-/);
+              expect(meta.orchestratorRunId).not.toBe(before.orchestratorRunId ?? null);
+              expect(meta.orchestratorStartedAt).toEqual(expect.any(String));
+            },
+          );
+
+          it('retires the loop of the first launch, which writes nothing, once the intent was launched again; the loop of that launch claims it', async () => {
+            const { sub, projectId, id, first } = await seedNeverPickedUp();
+            expect((await start(sub, projectId, id, {})).statusCode).toBe(202);
+            expect(orchestratorInvokes()).toHaveLength(1);
+            const second = invoked().at(-1).Payload;
+            expect(second.durableExecutionName).not.toBe(first.durableExecutionName);
+            const launched = rowsOf(id);
+            expect(metaOf(id)).toMatchObject({
+              status: 'CREATED',
+              durableExecutionName: second.durableExecutionName,
+              orchestratorStartedAt: null,
+            });
+
+            // The execution of the first launch wakes up after all.
+            const late = await runLoop(first);
+
+            expect(late.result).toEqual(retired(id));
+            expect(late.steps).toEqual(['load-meta', 'native-claim']);
+            expect(late.runtime).not.toHaveBeenCalled();
+            expect(late.stopSession).not.toHaveBeenCalled();
+            expect(rowsOf(id)).toEqual(launched);
+
+            // The execution of the second launch finds the intent as Start
+            // left it.
+            const own = await runLoop(second);
+            expect(own.result).toEqual(REFUSED);
+            expect(own.runtime).toHaveBeenCalledOnce();
+            expect(metaOf(id)).toMatchObject({
+              status: 'FAILED',
+              durableExecutionName: second.durableExecutionName,
+            });
+            expect(metaOf(id).orchestratorRunId).toMatch(/^run-/);
+          });
+
+          // The hand-off of the second launch fails. Whether the loop of the
+          // first launch wakes up before the rollback or after it, the intent
+          // is left to a loop or to the next start.
+          it('retires the loop of the first launch while the row names a launch whose hand-off fails, and leaves a row that Start takes again', async () => {
+            const { sub, projectId, id, first } = await seedNeverPickedUp();
+            const seen = {};
+            lambdaMock
+              .on(InvokeCommand, { FunctionName: 'orchestrator-test' })
+              .callsFakeOnce(async () => {
+                // Between the write of the launch and its rollback.
+                seen.handedOff = rowsOf(id);
+                seen.late = await runLoop(first);
+                seen.after = rowsOf(id);
+                throw new Error('invoke failed');
+              });
+
+            expect((await start(sub, projectId, id, {})).statusCode).toBe(500);
+
+            expect(seen.late.result).toEqual(retired(id));
+            expect(seen.late.steps).toEqual(['load-meta', 'native-claim']);
+            expect(seen.late.runtime).not.toHaveBeenCalled();
+            expect(seen.after).toEqual(seen.handedOff);
+            // No claim is left on the row: it is being started, and names the
+            // first launch again.
+            const back = structuredClone(metaOf(id));
+            expect(back).toMatchObject({
+              status: 'CREATED',
+              durableExecutionName: first.durableExecutionName,
+              orchestratorStartedAt: null,
+            });
+            expect(back.orchestratorRunId ?? null).toBeNull();
+
+            // A minute later Start takes it, and the loop of that launch runs.
+            const clock = vi.spyOn(Date, 'now');
+            try {
+              clock.mockReturnValue(Date.parse(back.updatedAt) + MINUTE + 1);
+              const res = await start(sub, projectId, id, {});
+              expect(res.statusCode, res.body).toBe(202);
+            } finally {
+              clock.mockRestore();
+            }
+            const third = invoked().at(-1).Payload;
+            expect(third.durableExecutionName).toBe(metaOf(id).durableExecutionName);
+            expect(third.durableExecutionName).not.toBe(first.durableExecutionName);
+            const own = await runLoop(third);
+            expect(own.result).toEqual(REFUSED);
+            expect(own.runtime).toHaveBeenCalledOnce();
+            expect(metaOf(id).orchestratorRunId).toMatch(/^run-/);
+          });
+
+          it('lets the loop of the first launch claim the intent after the hand-off of a second launch failed', async () => {
+            const { sub, projectId, id, first } = await seedNeverPickedUp();
+            let second;
+            lambdaMock
+              .on(InvokeCommand, { FunctionName: 'orchestrator-test' })
+              .callsFakeOnce((input) => {
+                second = JSON.parse(Buffer.from(input.Payload).toString());
+                throw new Error('invoke failed');
+              });
+            expect((await start(sub, projectId, id, {})).statusCode).toBe(500);
+            expect(second.durableExecutionName).not.toBe(first.durableExecutionName);
+            const back = rowsOf(id);
+
+            // The execution of the launch whose hand-off threw began all the
+            // same: the row does not name it any more.
+            const stray = await runLoop(second);
+            expect(stray.result).toEqual(retired(id));
+            expect(stray.steps).toEqual(['load-meta', 'native-claim']);
+            expect(rowsOf(id)).toEqual(back);
+
+            // The execution of the first launch wakes up, and the intent is its.
+            const own = await runLoop(first);
+            expect(own.result).toEqual(REFUSED);
+            expect(own.runtime).toHaveBeenCalledOnce();
+            expect(metaOf(id)).toMatchObject({
+              status: 'FAILED',
+              durableExecutionName: first.durableExecutionName,
+              failure: { code: 'native_storage_unavailable' },
+            });
+            expect(metaOf(id).orchestratorRunId).toMatch(/^run-/);
+          });
+
+          // Two members start an intent again that was never picked up. This
+          // request reads the row, then the request of the other member reads
+          // it, launches and is answered. A launch of this request would be a
+          // second one, and its rollback would put the row back into the
+          // launch that it read, which is no longer the one of the intent.
+          it('refuses the start that read the row before another start of it landed, and leaves the intent to the loop of that start', async () => {
+            const { sub, projectId, id, first } = await seedNeverPickedUp();
+            const other = await member(projectId);
+            // Only the first hand-off from here on succeeds.
+            let handOffs = 0;
+            lambdaMock.on(InvokeCommand, { FunctionName: 'orchestrator-test' }).callsFake(() => {
+              handOffs += 1;
+              if (handOffs > 1) throw new Error('invoke failed');
+              return { StatusCode: 202 };
+            });
+            const landed = {};
+            afterTheRead(async () => {
+              landed.answer = await start(other, projectId, id, {});
+              landed.rows = rowsOf(id);
+            });
+
+            const res = await start(sub, projectId, id, {});
+
+            expect(landed.answer.statusCode, landed.answer.body).toBe(202);
+            expect(res.statusCode).toBe(409);
+            expect(JSON.parse(res.body)).toEqual({
+              error: 'Intent changed while starting — refresh and retry',
+            });
+            // One launch, which is the one of the other member.
+            expect(handOffs).toBe(1);
+            expect(invoked()).toHaveLength(1);
+            const launch = invoked()[0].Payload;
+            expect(launch.durableExecutionName).not.toBe(first.durableExecutionName);
+            expect(rowsOf(id)).toEqual(landed.rows);
+            expect(metaOf(id)).toMatchObject({
+              status: 'CREATED',
+              startedBy: other,
+              durableExecutionName: launch.durableExecutionName,
+              orchestratorStartedAt: null,
+            });
+
+            // The loop of that launch finds the intent as its start left it.
+            const own = await runLoop(launch);
+            expect(own.result).toEqual(REFUSED);
+            expect(own.runtime).toHaveBeenCalledOnce();
+            expect(metaOf(id)).toMatchObject({
+              status: 'FAILED',
+              durableExecutionName: launch.durableExecutionName,
+              failure: { code: 'native_storage_unavailable' },
+            });
+          });
+
+          // The hand-off of a launch is in doubt for so long that the intent
+          // is started once more, and then it fails. The rollback of the
+          // launch that failed leaves the intent in the launch it names now.
+          it('leaves the intent to the launch that the row names by the time a hand-off fails: the loop of that launch claims it', async () => {
+            const { sub, projectId, id, first } = await seedNeverPickedUp();
+            const seen = {};
+            lambdaMock
+              .on(InvokeCommand, { FunctionName: 'orchestrator-test' })
+              .callsFakeOnce((input) => {
+                seen.failed = JSON.parse(Buffer.from(input.Payload).toString());
+                setStatus(id, {
+                  durableExecutionName: otherLaunch(id),
+                  startedBy: 'u-other',
+                  updatedAt: ago(0),
+                });
+                seen.rows = rowsOf(id);
+                throw new Error('invoke failed');
+              });
+
+            expect((await start(sub, projectId, id, {})).statusCode).toBe(500);
+
+            expect(seen.failed.durableExecutionName).not.toBe(first.durableExecutionName);
+            expect(rowsOf(id)).toEqual(seen.rows);
+            // Neither the first launch nor the one whose hand-off failed is
+            // the launch of the intent any more.
+            for (const event of [first, seen.failed]) {
+              const stray = await runLoop(event);
+              expect(stray.result).toEqual(retired(id));
+              expect(stray.steps).toEqual(['load-meta', 'native-claim']);
+              expect(stray.runtime).not.toHaveBeenCalled();
+            }
+            expect(rowsOf(id)).toEqual(seen.rows);
+
+            const own = await runLoop({ ...seen.failed, durableExecutionName: otherLaunch(id) });
+            expect(own.result).toEqual(REFUSED);
+            expect(own.runtime).toHaveBeenCalledOnce();
+            expect(metaOf(id)).toMatchObject({
+              status: 'FAILED',
+              durableExecutionName: otherLaunch(id),
+              failure: { code: 'native_storage_unavailable' },
+            });
+            expect(metaOf(id).orchestratorRunId).toMatch(/^run-/);
+          });
+
+          it('writes the ARN of a hand-off that is answered late onto no other launch: the watchdog leaves the run of that launch alone', async () => {
+            const { sub, projectId, id } = await seedNeverPickedUp();
+            const other = await member(projectId);
+            const arnOf = (name) =>
+              `arn:aws:lambda:eu-west-1:123:function:orchestrator-test:1/durable-execution/${name}`;
+            const seen = {};
+            let handOffs = 0;
+            const clock = vi.spyOn(Date, 'now');
+            const began = Date.now();
+            clock.mockReturnValue(began);
+            lambdaMock
+              .on(InvokeCommand, { FunctionName: 'orchestrator-test' })
+              .callsFake(async (input) => {
+                handOffs += 1;
+                if (handOffs > 1) return { StatusCode: 202, DurableExecutionArn: arnOf('other') };
+                // The hand-off of this start is in doubt for more than a minute, and
+                // another member starts the intent again meanwhile.
+                seen.slow = JSON.parse(Buffer.from(input.Payload).toString());
+                clock.mockReturnValue(began + MINUTE + 1000);
+                seen.other = await start(other, projectId, id, {});
+                seen.afterOther = structuredClone(metaOf(id));
+                // Then the service answers the first hand-off after all.
+                return { StatusCode: 202, DurableExecutionArn: arnOf('slow') };
+              });
+            let res;
+            try {
+              res = await start(sub, projectId, id, {});
+            } finally {
+              clock.mockRestore();
+            }
+            expect(res.statusCode).toBe(202);
+            expect(seen.other.statusCode).toBe(202);
+
+            // The row names the launch of the other member, with the ARN of that launch.
+            expect(seen.afterOther.durableExecutionArn).toBe(arnOf('other'));
+            expect(seen.afterOther.durableExecutionName).not.toBe(seen.slow.durableExecutionName);
+            expect(metaOf(id).durableExecutionName).toBe(seen.afterOther.durableExecutionName);
+            expect(metaOf(id).durableExecutionArn).toBe(arnOf('other'));
+
+            // The loop of the slow launch is retired, and the loop of the other one
+            // runs: the row as a live loop leaves it.
+            expect((await runLoop(seen.slow)).result).toMatchObject({
+              ok: false,
+              reason: 'retired',
+            });
+            setStatus(id, {
+              status: 'RUNNING',
+              orchestratorRunId: 'run-other',
+              orchestratorStartedAt: new Date().toISOString(),
+              orchestratorExpiresAt: new Date(Date.now() + 3600e3).toISOString(),
+            });
+            recordGrantRetirement();
+            // The execution of the slow launch has returned; the one of the other runs.
+            lambdaMock.on(GetDurableExecutionCommand).callsFake((input) => ({
+              Status: input.DurableExecutionArn === arnOf('slow') ? 'SUCCEEDED' : 'RUNNING',
+            }));
+            await handler({
+              action: 'repair-durable-executions',
+              candidates: [structuredClone(metaOf(id))],
+            });
+            expect(metaOf(id)).toMatchObject({ status: 'RUNNING', orchestratorRunId: 'run-other' });
+            expect(metaOf(id).failureReason ?? null).toBeNull();
+          });
+        });
+
+        // A run that failed may have ended on a grant it could not retire.
+        describe('grant retirements the run that failed left pending', () => {
+          let recorder = null;
+          afterEach(() => {
+            recorder?.restore();
+            recorder = null;
+          });
+          const seedPending = () =>
+            seedFailed({ row: { pendingGrantRetirements: new Set(['jti-unretired']) } });
+
+          it('retires them before the launch', async () => {
+            const { sub, projectId, id } = await seedPending();
+            recorder = recordGrantRetirement();
+            // What is retired by the time the launch is first written.
+            let retiredAtLaunch = null;
+            beforeMetaUpdate = (input) => {
+              if (input.ExpressionAttributeValues?.[':status'] !== 'CREATED') return;
+              retiredAtLaunch ??= recorder.grantRetirements.map((retired) => retired.pk);
+            };
+
+            const res = await start(sub, projectId, id, {});
+
+            expect(res.statusCode, res.body).toBe(202);
+            expect(recorder.grantRetirements).toEqual([
+              expect.objectContaining({
+                pk: 'GRANT#jti-unretired',
+                executionId: id,
+                outcome: 'pending_retry',
+              }),
+            ]);
+            expect(retiredAtLaunch).toEqual(['GRANT#jti-unretired']);
+            expect(metaOf(id).pendingGrantRetirements).toBeUndefined();
+            expect(metaOf(id)).toMatchObject({
+              status: 'CREATED',
+              orchestratorRunId: 'run-failed',
+            });
+            expect(orchestratorInvokes()).toHaveLength(1);
+          });
+
+          it('answers 503 while one cannot be retired, and launches nothing', async () => {
+            const { sub, projectId, id } = await seedPending();
+            recorder = recordGrantRetirement({ failGrantsWith: new Error('down') });
+            const before = structuredClone(metaOf(id));
+
+            const res = await start(sub, projectId, id, {});
+
+            expectRefused(res, 503, 'grant_retirement_unavailable');
+            expect(metaOf(id)).toEqual(before);
+          });
+
+          it('retires one that was recorded after the read, then launches', async () => {
+            const { sub, projectId, id } = await seedFailed();
+            recorder = recordGrantRetirement();
+            let injected = false;
+            beforeMetaUpdate = (input) => {
+              if (injected || !input.ConditionExpression?.includes('pendingGrantRetirements'))
+                return;
+              injected = true;
+              metaOf(id).pendingGrantRetirements = new Set(['jti-late']);
+            };
+
+            const res = await start(sub, projectId, id, {});
+
+            expect(res.statusCode, res.body).toBe(202);
+            expect(injected).toBe(true);
+            expect(recorder.grantRetirements.map((retired) => retired.pk)).toEqual([
+              'GRANT#jti-late',
+            ]);
+            expect(metaOf(id).pendingGrantRetirements).toBeUndefined();
+            expect(metaOf(id).status).toBe('CREATED');
+            expect(orchestratorInvokes()).toHaveLength(1);
+          });
+        });
+
+        it('leaves the restart of a platform intent as it was: no flag, no methodology, no minute', async () => {
+          const sub = `u-${randomUUID()}`;
+          const projectId = await seedV2Project(sub);
+          const { id } = JSON.parse((await createIntent(sub, projectId)).body);
+          expect((await start(sub, projectId, id, { agentCli: 'kiro' })).statusCode).toBe(202);
+          setStatus(id, { status: 'FAILED', orchestratorRunId: 'run-failed', ...FAILURE });
+          // Nothing a native start needs is in order, and none of it is asked.
+          setNativeFlag('disabled');
+          await saveMethodology(projectId, JSON.stringify(SETTING));
+          const asked = connectionsAre(
+            connection({ status: 'invalid', invalidReason: 'provider_forbidden' }),
+          );
+          const reads = flagReads().length;
+
+          const res = await start(sub, projectId, id, {});
+
+          expect(res.statusCode, res.body).toBe(202);
+          expect(metaOf(id)).toMatchObject({
+            status: 'CREATED',
+            agentCli: 'kiro',
+            failureReason: null,
+            failure: null,
+            orchestratorStartedAt: null,
+          });
+          expect(metaOf(id)).not.toHaveProperty('nativeMethodology');
+          expect(orchestratorInvokes()).toHaveLength(2);
+
+          // A platform intent that is being started is started again at once.
+          expect((await start(sub, projectId, id, {})).statusCode).toBe(202);
+          expect(orchestratorInvokes()).toHaveLength(3);
+          // No event of a platform launch names its durable execution.
+          for (const { Payload } of invoked()) {
+            expect(Payload).toStrictEqual({ action: 'start', intentId: id, executionId: id });
+          }
+          expect(flagReads()).toHaveLength(reads);
+          expect(asked).toEqual([]);
+          expect(agentcoreMock.calls()).toHaveLength(0);
+        });
       });
     });
 

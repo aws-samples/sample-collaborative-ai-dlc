@@ -4305,8 +4305,18 @@ const handleStartIntent = async ({ event, body, projectId, intentId, sub, g, res
 // hand off to the orchestrator. If the hand-off throws, roll back to the prior
 // status — otherwise the intent strands in CREATED (the orchestrator never
 // ran) and never retries. `captured` is what this start writes beside the
-// status, and `restored` is what the rollback puts back in its place.
-const launchIntent = async ({ event, meta, intentId, projectId, response, captured, restored }) => {
+// status, and `restored` is what the rollback puts back in its place. `guard`
+// holds further conditions of the launch write.
+const launchIntent = async ({
+  event,
+  meta,
+  intentId,
+  projectId,
+  response,
+  captured,
+  restored,
+  guard = {},
+}) => {
   const priorStatus = meta.status;
   const starter = getResponder(event);
   const durableExecutionName = durableExecutionNameForIntent(intentId);
@@ -4336,6 +4346,7 @@ const launchIntent = async ({ event, meta, intentId, projectId, response, captur
           starterName: starter.displayName,
           starterEmail: starter.email,
           ...captured,
+          ...guard,
         }),
       response,
     );
@@ -4348,8 +4359,16 @@ const launchIntent = async ({ event, meta, intentId, projectId, response, captur
     throw error;
   }
   try {
+    // The loop of a native intent claims only the launch that names it: an
+    // intent can be launched again while the loop of an earlier launch is
+    // still on its way.
     const invoked = await invokeOrchestrator(
-      { action: 'start', intentId, executionId: intentId },
+      {
+        action: 'start',
+        intentId,
+        executionId: intentId,
+        ...(isNativeExecution(meta) ? { durableExecutionName } : {}),
+      },
       { durableExecutionName },
     );
     if (invoked?.durableExecutionArn) {
@@ -4357,11 +4376,15 @@ const launchIntent = async ({ event, meta, intentId, projectId, response, captur
         .updateExecution({
           executionId: intentId,
           durableExecutionArn: invoked.durableExecutionArn,
+          // The answer of a hand-off can come late, when a native intent was
+          // launched again meanwhile. The ARN is the one of this launch, and
+          // the watchdog reads the execution of a row by it.
+          ...(isNativeExecution(meta) ? { ifDurableExecutionName: durableExecutionName } : {}),
         })
         .catch((err) => logger.error('Durable execution ARN stamp failed', err));
     }
   } catch (err) {
-    await store.updateExecution({
+    const rollback = {
       executionId: intentId,
       projectId,
       status: priorStatus,
@@ -4371,7 +4394,19 @@ const launchIntent = async ({ event, meta, intentId, projectId, response, captur
       starterName: meta.starterName ?? null,
       starterEmail: meta.starterEmail ?? null,
       ...restored,
-    });
+    };
+    if (isNativeExecution(meta)) {
+      // A native intent can be launched again while this hand-off is in doubt.
+      // Only the launch of this request is taken back: once the row names
+      // another one, or has moved on, it is left as it is.
+      await store
+        .updateExecution({ ...rollback, ifDurableExecutionName: durableExecutionName })
+        .catch((rollbackError) => {
+          if (rollbackError?.name !== 'ConditionalCheckFailedException') throw rollbackError;
+        });
+    } else {
+      await store.updateExecution(rollback);
+    }
     throw err;
   }
   return response(202, mapIntent(updated));
@@ -4394,8 +4429,10 @@ const sandboxRuntimeRefusal = async (meta, agentSandbox, response) => {
 
 // ── Start of a native intent (docs/development/native-execution-plan.md) ──
 // A native draft starts once: the orchestrator loop prepares its workspace and
-// runs turns of the coding CLI. Every check below reads and refuses; nothing
-// is written and nothing is handed off before the last one has passed.
+// runs turns of the coding CLI. An intent that failed is started again by the
+// same route, which is its resume: a new loop finds the workspace and goes on
+// from what the methodology recorded. Every check below reads and refuses;
+// nothing is written and nothing is handed off before the last one has passed.
 
 // The platform flag, read for every request that starts native work: a create,
 // a start, and an answer that starts the next turn. Never cached here, so a
@@ -4414,18 +4451,40 @@ const nativeExecutionDisabled = (response) =>
     code: 'native_execution_disabled',
   });
 
+// A loop claims the intent it is handed within seconds. An intent that no loop
+// has claimed for this long was never picked up; before that, a second start
+// would hand the same launch to a second loop. The pages call such an intent
+// stalled after two minutes (statusModel.ts), which is later than this.
+const NATIVE_NEVER_PICKED_UP_MS = 60 * 1000;
+const nativeNeverPickedUp = (meta) =>
+  meta.status === 'CREATED' &&
+  !meta.orchestratorStartedAt &&
+  Date.now() - Date.parse(meta.updatedAt ?? '') > NATIVE_NEVER_PICKED_UP_MS;
+
+// What a start of a native intent is: the first start of a draft, the resume
+// of an intent that failed, or the resume of one that was started and never
+// picked up. `null` for an intent that cannot be started: one that is running,
+// waiting, being prepared, done or cancelled.
+const NATIVE_FIRST_START = 'first';
+const NATIVE_RESUME = 'resume';
+const nativeStartKind = (meta) => {
+  if (meta.status === 'DRAFT') return NATIVE_FIRST_START;
+  if (meta.status === 'FAILED' || nativeNeverPickedUp(meta)) return NATIVE_RESUME;
+  return null;
+};
+
 // What stands against the start of a native intent before the request is
-// looked at: it is no draft, native execution is off, or the draft is not
-// complete, as for a platform draft. Starting a failed or stranded native
-// intent again is Resume, which is a later step of the plan.
-const nativeDraftRefusal = async (meta, response) => {
-  if (meta.status !== 'DRAFT') {
+// looked at: its status, native execution switched off, or a draft that is
+// not complete, as for a platform draft.
+const nativeStartRefusal = async (meta, kind, response) => {
+  if (!kind) {
     return response(409, {
       error: `Intent is ${meta.status}, cannot start`,
       code: 'native_restart_unavailable',
     });
   }
   if (!(await nativeExecutionEnabled())) return nativeExecutionDisabled(response);
+  if (kind !== NATIVE_FIRST_START) return null;
   if (activePendingAttachments(meta).length > 0) return response(409, START_UPLOADS_PENDING);
   if (!meta.prompt) return response(400, START_PROMPT_MISSING);
   return null;
@@ -4548,6 +4607,110 @@ const methodologyConnectionRefusal = async (projectId, captured, response) => {
   });
 };
 
+// A run can end while it waits at a gate: its durable execution expired, or
+// the watchdog found it gone. Nothing answers that gate any more, and the run
+// that follows asks again, so a resume closes the gate as Cancel closes one.
+// Only the gates of the run this request read on the row: a loop that came
+// after all meanwhile may have opened one of its own.
+//
+// A gate that is left pending would stay on the page beside the question of
+// the run that follows, and no answer to it is taken. So a write that fails
+// refuses the resume, before anything is launched: the gates that were closed
+// stay closed, and the next request closes the rest. A gate that was answered
+// or closed meanwhile needs no write. Returns that response, or null.
+const closeGatesOfRunBefore = async (event, meta, intentId, response) => {
+  if (!meta.orchestratorRunId) return null;
+  const resumer = getResponder(event);
+  const { unretired } = await retireParkedRun(
+    intentId,
+    `resumed by ${resumer.displayName || resumer.sub}`,
+    { ofRun: meta.orchestratorRunId },
+  );
+  if (unretired === 0) return null;
+  return response(503, {
+    error:
+      'A question of the run before could not be closed; the intent was not resumed. Try again.',
+    code: 'native_resume_gate_not_closed',
+  });
+};
+
+// What the launch write of a resume is conditional on, beside the status.
+// One loop for an intent: an intent that was never picked up is started again
+// only while no loop has claimed it meanwhile, and only in the launch this
+// request read, so that two such starts do not take the intent from each
+// other. A failed intent has no loop, and its status says so.
+const resumeLaunchGuard = (meta) => {
+  if (meta.status !== 'CREATED') return {};
+  return {
+    ifOrchestratorUnclaimed: true,
+    ...(meta.durableExecutionName ? { ifDurableExecutionName: meta.durableExecutionName } : {}),
+  };
+};
+
+// Resume of a native intent: the start of one that failed, or that was started
+// and never picked up. The intent keeps what its first start captured: the
+// CLI with its credential and the sandbox policy, and from its install on the
+// methodology. Its MCP servers are kept as well, unless they are no longer
+// valid, as for a platform intent that is started again. The request brings
+// nothing, so the checks that are left are those of the moment: the
+// repositories of the space, the methodology while its install is still due,
+// and the runtime for a sandbox policy that is on. The loop that follows
+// prepares the workspace, which finds what is there, and runs a turn.
+const resumeNativeIntent = async ({ event, body, meta, projectId, intentId, g, response }) => {
+  const unsupported = nativeUnsupportedInputError(body ? JSON.parse(body) : {});
+  if (unsupported) return response(400, unsupported);
+  // An intent follows its space until its methodology is installed: while the
+  // install is still due, the setting of the space as it is now is captured
+  // and the connections of its sources are checked, in the order of a first
+  // start. So a setting that made the install fail can be put right and the
+  // intent resumed. An install that is recorded fetches nothing again, and
+  // its methodology stays the one of the intent.
+  const methodology = meta.nativeInstall
+    ? null
+    : await captureNativeMethodology(g, projectId, response);
+  if (methodology?.refused) return methodology.refused;
+  const sourceControlBlocked = await sourceControlLaunchGuard(meta, response);
+  if (sourceControlBlocked) return sourceControlBlocked;
+  const connectionRefused = methodology
+    ? await methodologyConnectionRefusal(projectId, methodology.captured, response)
+    : null;
+  if (connectionRefused) return connectionRefused;
+  const mcpLaunch = await prepareMcpLaunch(g, meta);
+  if (mcpLaunch.error) return response(mcpLaunch.statusCode, mcpLaunch.error);
+  const sandboxRefused = await sandboxRuntimeRefusal(meta, meta.agentSandbox, response);
+  if (sandboxRefused) return sandboxRefused;
+  const pendingRetirementRefused = await retirePendingGrantsOrRefuse(meta, response);
+  if (pendingRetirementRefused) return pendingRetirementRefused;
+  const gateLeftOpen = await closeGatesOfRunBefore(event, meta, intentId, response);
+  if (gateLeftOpen) return gateLeftOpen;
+  // The run that failed stays named on the row: the loop reads from it that
+  // this start is a resume, and a hand-off that fails puts the row back as it
+  // was, with the failure a member read and the launch it was in. A loop that
+  // began all the same finds a run and a launch that are not its own.
+  return launchIntent({
+    event,
+    meta,
+    intentId,
+    projectId,
+    response,
+    captured: {
+      ...mcpLaunch.update,
+      ...(methodology ? { nativeMethodology: methodology.captured } : {}),
+    },
+    restored: {
+      failureReason: meta.failureReason ?? null,
+      failure: meta.failure ?? null,
+      orchestratorRunId: meta.orchestratorRunId ?? null,
+      durableExecutionName: meta.durableExecutionName ?? null,
+      durableExecutionArn: meta.durableExecutionArn ?? null,
+      orchestratorStartedAt: meta.orchestratorStartedAt ?? null,
+      orchestratorExpiresAt: meta.orchestratorExpiresAt ?? null,
+      ...(methodology ? { nativeMethodology: meta.nativeMethodology ?? null } : {}),
+    },
+    guard: resumeLaunchGuard(meta),
+  });
+};
+
 const handleStartNativeIntent = async ({
   event,
   body,
@@ -4558,8 +4721,12 @@ const handleStartNativeIntent = async ({
   g,
   response,
 }) => {
-  const draftRefused = await nativeDraftRefusal(meta, response);
-  if (draftRefused) return draftRefused;
+  const kind = nativeStartKind(meta);
+  const refused = await nativeStartRefusal(meta, kind, response);
+  if (refused) return refused;
+  if (kind === NATIVE_RESUME) {
+    return resumeNativeIntent({ event, body, meta, projectId, intentId, g, response });
+  }
   const agent = await resolveNativeStartAgent({
     startData: body ? JSON.parse(body) : {},
     meta,
@@ -10382,9 +10549,17 @@ const runScheduledMaintenance = async (event = {}, context = null) => {
 // sees `superseded`, and exits WITHOUT touching META (docs/v2-steering.md), so
 // the retire can never race the relaunch. Best-effort per gate: a gate answered
 // concurrently is simply left alone.
-const retireParkedRun = async (executionId, reason) => {
+// `ofRun` narrows it to the gates that one run opened: the resume of a native
+// intent closes those of the run that ended, and no gate of a run that began
+// meanwhile.
+// Returns `{ unretired }`, the number of gates whose write failed and that are
+// pending still, for a caller that must not go on with one left open.
+const retireParkedRun = async (executionId, reason, { ofRun = null } = {}) => {
   const records = await store.getExecutionRecords(executionId, { includeOutputs: false });
-  const pending = (records.humanTasks ?? []).filter((h) => h.status === 'pending');
+  const pending = (records.humanTasks ?? []).filter(
+    (h) => h.status === 'pending' && (!ofRun || h.orchestratorRunId === ofRun),
+  );
+  let unretired = 0;
   for (const gate of pending) {
     const superseded = await store
       .supersedeHumanTask({
@@ -10394,6 +10569,7 @@ const retireParkedRun = async (executionId, reason) => {
       })
       .catch((err) => {
         logger.error('Gate supersede failed', err);
+        unretired += 1;
         return null;
       });
     if (superseded && gate.callbackId) {
@@ -10413,6 +10589,7 @@ const retireParkedRun = async (executionId, reason) => {
       detail: { reason },
     }).catch((error) => logger.error('Retired PR-wait callback send failed', error));
   }
+  return { unretired };
 };
 
 const mapStage = (s) => ({

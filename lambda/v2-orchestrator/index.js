@@ -558,6 +558,10 @@ const cleanUpEndedRun = async ({
   }
 };
 
+// The launch a native execution was invoked for, where Start named it.
+const launchOf = (event) =>
+  typeof event.durableExecutionName === 'string' ? event.durableExecutionName : null;
+
 const handler = async (event, ctx, deps = defaultDeps()) => {
   const {
     store,
@@ -821,6 +825,7 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
       ctx,
       deps,
       meta,
+      launch: launchOf(event),
       invokeRuntime: invokeIntentRuntime,
       stopSession: stopIntentSession,
       grantRetirement,
