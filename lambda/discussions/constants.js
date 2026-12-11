@@ -41,6 +41,32 @@ export const MESSAGE_GUARD_COMPLETE_SECONDS = 3600;
 export const POLL_ATTEMPTS = 3;
 export const POLL_INTERVAL_MS = 300;
 
+// Notification records (notifications.js). A message that still needs its
+// records has a marker in the locks table; the index below lists the markers
+// that are due. The index is defined on `aws_dynamodb_table.discussion_locks`
+// in terraform/modules/data/dynamodb, and
+// scripts/test/terraform-hardening.test.mjs compares both sides.
+export const PENDING_NOTIFICATIONS_INDEX = 'pending-notifications';
+export const PENDING_NOTIFICATION_ATTRIBUTE = 'pendingNotification';
+export const PENDING_NOTIFICATION_DUE_ATTRIBUTE = 'dueAt';
+// A marker is due after the pending window of the message guard. That window
+// exceeds the Lambda timeout (the invariant below), so the request that wrote
+// a marker has ended before the recovery pass reads it: the pass never judges
+// a message that is still being written.
+export const NOTIFICATION_MARKER_DELAY_SECONDS = MESSAGE_GUARD_PENDING_SECONDS;
+// A marker that could not be settled is due again after 30 s, 60 s, 120 s …
+// up to 15 minutes. Recovery does not give up.
+export const NOTIFICATION_RETRY_BASE_SECONDS = 30;
+export const NOTIFICATION_RETRY_MAX_SECONDS = 900;
+// A Quorum answer that is still running this long after it was requested
+// never completes (its grant lasts 10 minutes): the marker is cleared.
+export const NOTIFICATION_ASSIST_WAIT_SECONDS = 3600;
+// The time the post request spends on the records. What is not written by
+// then is left to the recovery pass.
+export const NOTIFICATION_INLINE_BUDGET_MS = 5000;
+export const NOTIFICATION_WRITE_CONCURRENCY = 25;
+export const NOTIFICATION_AUTHOR_NAME_LENGTH = 256;
+
 // Takeover-safety invariant: the pending window
 // MUST exceed this lambda's timeout, so an expired `pending` guard PROVES the
 // original winner is no longer executing — a takeover can never race a

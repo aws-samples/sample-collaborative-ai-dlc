@@ -43,3 +43,4 @@ export const agentcore = new BedrockAgentCoreClient({});
 
 export const locksTable = () => process.env.LOCKS_TABLE;
 export const readStateTable = () => process.env.READ_STATE_TABLE;
+export const notificationStoreTable = () => process.env.NOTIFICATION_STORE_TABLE;
