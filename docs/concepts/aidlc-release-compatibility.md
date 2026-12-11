@@ -242,6 +242,13 @@ ship in the closure and quote engine commands too, but no prompt renders them,
 so they are not read as gaps. The 2.6.18 and 2.7.0 prompts invoke no engine
 command.
 
+The shared knowledge carries five format references for bookkeeping the
+runtime owns: the audit format, the worktree info schema and the state, memory
+and knowledge README templates. AI-DLC leaves them out of its own knowledge
+roster, and the runtime leaves them out of every prompt. The guard still reads
+them as knowledge, so a command only they carry counts as answered; no session
+is instructed to run it.
+
 No engine binary exists here. The stage, persona and compose prompts neutralize
 the token and append the engine-command annex, a closed list that tells the
 agent, per command, what to do instead. A prompt carries the annex when a part
