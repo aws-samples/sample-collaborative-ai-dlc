@@ -383,6 +383,8 @@ module "waf" {
   project_name             = var.project_name
   environment              = var.environment
   cloudfront_origin_secret = module.frontend.cloudfront_origin_secret
+  api_rate_limit           = var.waf_api_rate_limit
+  api_rate_limit_action    = var.waf_api_rate_limit_action
 }
 
 # Auth (Cognito)
