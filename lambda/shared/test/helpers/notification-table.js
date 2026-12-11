@@ -91,7 +91,7 @@ const allPages = async (command, input) => {
 };
 
 // Every item of one partition, in sort order. For assertions only: the store
-// of this unit never queries a partition.
+// queries a partition only to list the records of a recipient.
 export const partitionItems = (TableName, userId) =>
   allPages(QueryCommand, {
     TableName,
