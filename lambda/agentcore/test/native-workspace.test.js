@@ -1,4 +1,5 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { constants, existsSync } from 'node:fs';
 import {
   chmod,
@@ -17,8 +18,37 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join, relative } from 'node:path';
+import { basename, dirname, join, relative } from 'node:path';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
+
+// The calls with which the runtime empties a workspace go to the file system
+// itself. Two things are added in front of them. The moves of a directory are
+// written down, because a directory that was moved and removed leaves no trace
+// to read afterwards. And a test can let the storage refuse one named entry
+// (`refuses`), because nothing a test can make lets this file system refuse a
+// removal: see "when an entry cannot be removed".
+const storage = vi.hoisted(() => ({ refuses: null, moves: [] }));
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const real = await importOriginal();
+  const asked =
+    (operation) =>
+    (path, ...rest) => {
+      const refusal = storage.refuses?.(operation, path);
+      if (refusal) return Promise.reject(refusal);
+      if (operation === 'rename') {
+        storage.moves.push({ from: Buffer.from(path), to: Buffer.from(rest[0]) });
+      }
+      return real[operation](path, ...rest);
+    };
+  return {
+    ...real,
+    chmod: asked('chmod'),
+    readdir: asked('readdir'),
+    rename: asked('rename'),
+    rmdir: asked('rmdir'),
+    unlink: asked('unlink'),
+  };
+});
 import {
   emptyNativeWorkspace,
   ensureNativeCache,
@@ -430,10 +460,18 @@ describe('emptyNativeWorkspace', () => {
       }
     };
     await giveBack(directory).catch(() => {});
-    await rm(directory, { recursive: true, force: true });
+    await rm(directory, { recursive: true, force: true }).catch(() => {
+      // A test that failed has left a tree that lies deeper than a path can
+      // be long. Node names every entry by its whole path; the tools of the
+      // system go down directory by directory.
+      spawnSync('chmod', ['-R', 'u+rwx', '--', directory]);
+      spawnSync('rm', ['-rf', '--', directory]);
+    });
   };
 
   beforeEach(async () => {
+    storage.refuses = null;
+    storage.moves.length = 0;
     // As the system names them: a temporary directory can lie behind a link.
     root = await realpath(await mkdtemp(join(tmpdir(), 'native-empty-')));
     outside = await realpath(await mkdtemp(join(tmpdir(), 'native-empty-outside-')));
@@ -777,67 +815,342 @@ describe('emptyNativeWorkspace', () => {
     });
   });
 
-  // An entry that cannot be removed. Nothing here stands in for the file
-  // system: what lies deeper than the longest path the system takes cannot be
-  // named from the workspace, by anyone. A process gets there one directory
-  // at a time.
-  describe('when an entry cannot be removed', () => {
-    const top = 'd'.repeat(200);
-    // `directory`: directories below each other until the lowest cannot be
-    // named. `file`: directories that can all be named, and in the lowest a
-    // file that cannot.
-    const tooDeep = (what) =>
-      execFileSync(
-        process.execPath,
-        [
-          '-e',
-          `const fs = require('node:fs');
-           const [name, what] = process.argv.slice(1);
-           const into = (directory) => {
-             fs.mkdirSync(directory);
-             process.chdir(directory);
-           };
-           if (what === 'directory') {
-             for (let level = 0; level < 25; level += 1) into(name);
-           } else {
-             const longest = process.platform === 'darwin' ? 1024 : 4096;
-             const room = () => longest - 100 - process.cwd().length - 1;
-             while (room() > name.length) into(name);
-             into('e'.repeat(room()));
-             fs.writeFileSync('f'.repeat(200), '');
-           }`,
-          top,
-          what,
-        ],
-        { cwd: workspace },
-      );
-    // Node names every entry by its whole path too, so `rm` of the system
-    // removes the tree.
-    afterEach(() => execFileSync('rm', ['-rf', '--', join(workspace, top)]));
+  // The name under which the runtime moves a directory that lies too deep
+  // (below). An attempt that did not finish leaves such a directory at the top
+  // of the workspace, and a process of the intent can give any entry such a
+  // name. Neither is anything but an entry.
+  describe('removes an entry under a name of the runtime', () => {
+    const named = () => join(workspace, `.emptying-${randomUUID()}`);
 
-    it.each([
-      ['a directory that lies too deep to be named', 'directory'],
-      ['a file that lies too deep to be named, in a directory that does not', 'file'],
-    ])('answers the error of the file system and no success: %s', async (_name, what) => {
-      await writeFile(join(workspace, 'beside.txt'), 'beside');
-      tooDeep(what);
-      await expect(empty()).rejects.toMatchObject({ code: 'ENAMETOOLONG' });
-      // The workspace is not empty, and it is still there.
-      expect(await readdir(workspace)).toContain(top);
+    it('a directory that an attempt before left at the top, with what it holds', async () => {
+      const unfinished = named();
+      await mkdir(join(unfinished, 'd'.repeat(200), 'inner'), { recursive: true });
+      await writeFile(join(unfinished, 'd'.repeat(200), 'file.txt'), 'file');
+      await symlink(other, join(unfinished, 'd'.repeat(200), 'inner', 'out'));
+      await chmod(join(unfinished, 'd'.repeat(200)), 0o000);
+      await chmod(unfinished, 0o555);
+      await expect(empty()).resolves.toEqual({ removed: 5 });
+      expect(await readdir(workspace)).toEqual([]);
       await untouched();
     });
+
+    it('a file and a link, each as what it is', async () => {
+      await writeFile(named(), 'a file');
+      await symlink(other, named());
+      await symlink(join(other, 'theirs.txt'), named());
+      await expect(empty()).resolves.toEqual({ removed: 3 });
+      expect(await readdir(workspace)).toEqual([]);
+      await untouched();
+    });
+  });
+
+  // A tree in a workspace can lie deeper than a path can be long: the system
+  // takes no path of more than 4,096 bytes, and a run can nest directories
+  // without end, each under a short name. What lies that deep has no path, for
+  // the runtime and for a test alike. So a process makes it here as a process
+  // of an intent would, level by level, each level from inside the one above.
+  // The runtime moves a directory whose path has more than 2,048 bytes to the
+  // top of the workspace, under a name of its own, and empties it from there.
+  //
+  // `names` are the directories below each other. Each holds a file, unless
+  // the tree is `bare`, and with `sides` every fourth a directory beside the
+  // way down, with a file and an empty directory. `rights` are taken from
+  // every level on the way back up.
+  // At the bottom, as `bottom` says: a link that leads `out` of the workspace,
+  // a `file` of that name, `bytes`, which is a file and a directory with a
+  // file whose names are no text, `closed`, a directory without any right
+  // that holds a file, and `held`, a directory with the one file "held.txt".
+  // It answers how many entries it made.
+  const NEST = `
+    const fs = require('node:fs');
+    const { names, rights = null, bare = false, sides = false, bottom = {} } = JSON.parse(
+      process.argv[1],
+    );
+    let made = 0;
+    const make = (how, ...args) => {
+      fs[how](...args);
+      made += 1;
+    };
+    names.forEach((name, level) => {
+      make('mkdirSync', name);
+      process.chdir(name);
+      if (!bare) make('writeFileSync', 'file.txt', 'file');
+      if (sides && level % 4 === 3) {
+        make('mkdirSync', 'side');
+        make('writeFileSync', 'side/file.txt', 'file');
+        make('mkdirSync', 'side/empty');
+      }
+    });
+    if (bottom.out) make('symlinkSync', bottom.out, 'out');
+    if (bottom.file) make('writeFileSync', bottom.file, 'file');
+    if (bottom.bytes) {
+      // "café" in Latin-1, which is not valid UTF-8.
+      const cafe = Buffer.from([0x63, 0x61, 0x66, 0xe9]);
+      make('writeFileSync', cafe, 'file');
+      make('mkdirSync', Buffer.concat([cafe, Buffer.from('-directory')]));
+      make('writeFileSync', Buffer.concat([cafe, Buffer.from('-directory/'), cafe]), 'file');
+    }
+    if (bottom.closed) {
+      make('mkdirSync', 'closed');
+      make('writeFileSync', 'closed/file.txt', 'file');
+      fs.chmodSync('closed', 0);
+    }
+    if (bottom.held) {
+      make('mkdirSync', 'held');
+      make('writeFileSync', 'held/held.txt', 'file');
+    }
+    for (const name of names.toReversed()) {
+      process.chdir('..');
+      if (rights !== null) fs.chmodSync(name, rights);
+    }
+    process.stdout.write(String(made));
+  `;
+  // With an environment of its own: nothing of the test run reaches it.
+  const nest = (directory, tree) =>
+    Number(
+      execFileSync(process.execPath, ['-e', NEST, JSON.stringify(tree)], {
+        cwd: directory,
+        env: {},
+        encoding: 'utf8',
+      }),
+    );
+  // Names of directories below each other, of `each` bytes, whose path from
+  // the root of the storage on has `bytes` bytes: the last name takes what is
+  // left, which is one byte more than `each` at most.
+  const namesTo = (bytes, each) => {
+    const names = [];
+    let room = bytes - Buffer.byteLength(workspace);
+    for (; room > each + 2; room -= each + 1) names.push('d'.repeat(each));
+    return [...names, 'd'.repeat(room - 1)];
+  };
+  // The path of a directory that the runtime moved, by its directory and name.
+  const MOVED_NAME = /^\.emptying-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+  const movedTo = () => storage.moves.map(({ to }) => to.toString());
+  // The limit of the runtime is set for Linux, where it runs. macOS takes no
+  // path of more than 1,024 bytes, so a directory there is out of reach before
+  // the runtime moves it, and none of these cases can be made.
+  const pathsTooShort = process.platform === 'darwin';
+
+  describe.skipIf(pathsTooShort)('a tree that lies deeper than a path can be long', () => {
+    const everything = () => ({ out: other, file: 'n'.repeat(255), bytes: true, closed: true });
+
+    it.each([
+      ['few long names', () => namesTo(7000, 254), { sides: true }],
+      // About 3,500 levels, so with nothing but the next one in each.
+      ['many short names', () => namesTo(7000, 1), { bare: true }],
+      [
+        'names outside ASCII, which have more bytes than characters',
+        () => Array.from({ length: 27 }, () => '日'.repeat(85)),
+        { sides: true },
+      ],
+      [
+        'directories without the right to write, as a cache of modules has them',
+        () => namesTo(7000, 200),
+        { sides: true, rights: 0o555 },
+      ],
+      ['directories without any right', () => namesTo(7000, 200), { sides: true, rights: 0o000 }],
+    ])('is emptied completely, with every entry counted: %s', async (_name, chain, tree) => {
+      const names = chain();
+      await writeFile(join(workspace, 'beside.txt'), 'beside');
+      const made = nest(workspace, { names, ...tree, bottom: everything() });
+      // More than a path can hold: the bottom cannot be named.
+      const bottom = join(workspace, ...names);
+      expect(Buffer.byteLength(bottom)).toBeGreaterThan(6000);
+      await expect(lstat(bottom)).rejects.toMatchObject({ code: 'ENAMETOOLONG' });
+      const held = await open(workspace);
+      try {
+        await expect(empty()).resolves.toEqual({ removed: made + 1 });
+        // Nothing is left, under a name of the runtime either.
+        expect(await readdir(workspace)).toEqual([]);
+        expect(await stillThere(held)).toBe(true);
+      } finally {
+        await held.close();
+      }
+      // The directories went to the top of this workspace, each under a name
+      // of its own, and nowhere else.
+      const moved = movedTo();
+      expect(moved.length).toBeGreaterThanOrEqual(3);
+      expect(new Set(moved).size).toBe(moved.length);
+      for (const to of moved) {
+        expect(dirname(to)).toBe(workspace);
+        expect(basename(to)).toMatch(MOVED_NAME);
+      }
+      expect(await readdir(dirname(workspace))).toEqual(['i1', 'i2']);
+      // The link at the bottom led to the workspace of another intent.
+      await untouched();
+    });
+
+    // A directory is moved when its path has more than 2,048 bytes, and
+    // emptied in its place up to there. Either way its entries are in reach:
+    // a name has 255 bytes at most.
+    describe.each([
+      ['many short names', 1],
+      ['few long names', 254],
+    ])('at the limit of 2,048 bytes, on a path of %s', (_name, each) => {
+      it.each([
+        [2047, 'in its place', false],
+        [2048, 'in its place', false],
+        [2049, 'from the top of the workspace', true],
+      ])('empties a directory whose path has %d bytes %s', async (bytes, _where, isMoved) => {
+        const names = namesTo(bytes, each);
+        expect(Buffer.byteLength(join(workspace, ...names))).toBe(bytes);
+        // In it a file with the longest name there is, and a link out.
+        const made = nest(workspace, {
+          names,
+          bottom: { out: other, file: 'n'.repeat(255) },
+        });
+        await expect(empty()).resolves.toEqual({ removed: made });
+        expect(await readdir(workspace)).toEqual([]);
+        expect(storage.moves.map(({ from }) => from.length)).toEqual(isMoved ? [bytes] : []);
+        expect(movedTo().map(dirname)).toEqual(isMoved ? [workspace] : []);
+        await untouched();
+      });
+    });
+
+    // A directory beside the way down that crosses the limit is moved as well,
+    // while the directory that holds it stays in its place.
+    it('moves each directory that lies past the limit, and none that does not', async () => {
+      const names = namesTo(2044, 200);
+      const made = nest(workspace, { names, bottom: { out: other, bytes: true, closed: true } });
+      await expect(empty()).resolves.toEqual({ removed: made });
+      expect(await readdir(workspace)).toEqual([]);
+      // "closed" and the directory whose name is no text, in the directory at
+      // the bottom, which has 2,044 bytes of path itself.
+      expect(storage.moves.map(({ from }) => from.length).toSorted()).toEqual(
+        [2044 + 1 + 'closed'.length, 2044 + 1 + 'caf?-directory'.length].toSorted(),
+      );
+      await untouched();
+    });
+  });
+
+  // An entry that cannot be removed. What the storage refuses is its own
+  // matter: a file that a process still holds, a server that does not answer.
+  // Nothing a test can make lets this file system refuse a removal, so the
+  // answer of the storage is replaced for one named entry (`storage.refuses`,
+  // at the top of this file). Every other call is the file system itself.
+  describe('when an entry cannot be removed', () => {
+    const refuse = (operation, name, code) => {
+      storage.refuses = (asked, path) =>
+        asked === operation && basename(path.toString()) === name
+          ? Object.assign(new Error(`${code}: the storage refused, ${operation}`), { code })
+          : null;
+    };
+    const letGo = () => {
+      storage.refuses = null;
+    };
+    afterEach(letGo);
+    // Every entry below the workspace, by its path from there.
+    const holds = async () => (await readdir(workspace, { recursive: true })).toSorted();
+    // The entry lies in a directory of its own. What else a directory holds
+    // whose entry is refused stays with it for the next attempt, as far as the
+    // storage listed it behind that entry.
+    const HELD = ['acme', 'acme/held', 'acme/held/held.txt'];
+
+    it.each([
+      ['a file that is not let go', 'unlink', 'held.txt', 'EBUSY', HELD],
+      ['a directory that is not removed', 'rmdir', 'held', 'EIO', HELD.slice(0, 2)],
+      ['a directory that cannot be read', 'readdir', 'held', 'EIO', HELD],
+      ['a directory whose rights cannot be changed', 'chmod', 'held', 'EPERM', HELD],
+    ])(
+      'answers the error of the storage and no success: %s',
+      async (_name, operation, entry, code, left) => {
+        await mkdir(join(workspace, 'acme', 'held'), { recursive: true });
+        await writeFile(join(workspace, 'acme', 'held', 'held.txt'), 'held');
+        await mkdir(join(workspace, 'acme', 'api', '.git'), { recursive: true });
+        await writeFile(join(workspace, 'acme', 'api', 'README.md'), 'readme');
+        await writeFile(join(workspace, 'beside.txt'), 'beside');
+        await symlink(other, join(workspace, 'neighbour'));
+        refuse(operation, entry, code);
+        await expect(empty()).rejects.toMatchObject({ code });
+        // The workspace is not empty: the entry is there, in its place, with
+        // the directories above it. Everything else is gone.
+        expect(await holds()).toEqual(left);
+        expect(storage.moves).toEqual([]);
+        await untouched();
+        // Once the storage lets go, the next attempt removes the rest.
+        letGo();
+        await expect(empty()).resolves.toEqual({ removed: left.length });
+        expect(await readdir(workspace)).toEqual([]);
+        await untouched();
+      },
+    );
 
     // Directories are emptied side by side. The failure is answered when all
     // of them are done, so that nothing is still being removed afterwards.
     it('has removed everything else by the time it answers', async () => {
       // A chain of directories, read one after the other on the way down and
-      // removed one after the other on the way up: several times the steps
-      // that the tree needs to fail.
+      // removed one after the other on the way up: hundreds of steps, where
+      // the directory beside it fails with its first file.
       const chain = Array.from({ length: 100 }, (_, level) => `level-${level}`);
       await mkdir(join(workspace, 'chain', ...chain), { recursive: true });
-      tooDeep('directory');
-      await expect(empty()).rejects.toMatchObject({ code: 'ENAMETOOLONG' });
-      expect(await readdir(workspace)).toEqual([top]);
+      await mkdir(join(workspace, 'acme', 'held'), { recursive: true });
+      await writeFile(join(workspace, 'acme', 'held', 'held.txt'), 'held');
+      refuse('unlink', 'held.txt', 'EBUSY');
+      await expect(empty()).rejects.toMatchObject({ code: 'EBUSY' });
+      expect(await holds()).toEqual(HELD);
+    });
+
+    describe.skipIf(pathsTooShort)('in a tree that lies deeper than a path can be long', () => {
+      // The directories that the runtime moved are still there, each with the
+      // rest of its way down in it, and beside them the top of the tree.
+      const leftAtTheTop = async (top) => {
+        const moved = movedTo();
+        for (const to of moved) expect(dirname(to)).toBe(workspace);
+        expect((await readdir(workspace)).toSorted()).toEqual(
+          [...moved.map((to) => basename(to)), top].toSorted(),
+        );
+        // And nowhere else: not beside the workspace, not in another one.
+        expect(await readdir(dirname(workspace))).toEqual(['i1', 'i2']);
+        expect(await readdir(root)).toEqual(['spaces']);
+        await untouched();
+      };
+
+      it('leaves a directory that it moved at the top of this workspace, and the next attempt removes it with the rest', async () => {
+        const names = namesTo(7000, 200);
+        nest(workspace, { names, bottom: { held: true } });
+        await writeFile(join(workspace, 'beside.txt'), 'beside');
+        refuse('unlink', 'held.txt', 'EBUSY');
+        await expect(empty()).rejects.toMatchObject({ code: 'EBUSY' });
+        expect(storage.moves.length).toBeGreaterThanOrEqual(3);
+        await leftAtTheTop(names[0]);
+        // What is left are the directories on the way down, emptied, and at
+        // the bottom the file in its directory.
+        letGo();
+        await expect(empty()).resolves.toEqual({ removed: names.length + 2 });
+        expect(await readdir(workspace)).toEqual([]);
+        await untouched();
+      });
+
+      // The second one leaves a directory at the top that still holds a tree
+      // deeper than a path can be long: the next attempt moves out of it.
+      it.each([
+        ['the first on the way down', 0, 3],
+        ['the second, out of a directory that was moved itself', 1, 2],
+      ])(
+        'answers the error when a directory cannot be moved, and the next attempt removes the tree: %s',
+        async (_name, before, after) => {
+          const names = namesTo(7000, 200);
+          const made = nest(workspace, {
+            names,
+            bare: true,
+            bottom: { out: other, closed: true },
+          });
+          storage.refuses = (asked) =>
+            asked === 'rename' && storage.moves.length === before
+              ? Object.assign(new Error('EIO: the storage refused, rename'), { code: 'EIO' })
+              : null;
+          await expect(empty()).rejects.toMatchObject({ code: 'EIO' });
+          expect(storage.moves).toHaveLength(before);
+          await leftAtTheTop(names[0]);
+          // Nothing but directories lay on the way, and none of them is gone.
+          letGo();
+          storage.moves.length = 0;
+          await expect(empty()).resolves.toEqual({ removed: made });
+          expect(await readdir(workspace)).toEqual([]);
+          expect(storage.moves.length).toBeGreaterThanOrEqual(after);
+          await untouched();
+        },
+      );
     });
   });
 });
