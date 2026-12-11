@@ -33,6 +33,9 @@ What you want built, in free-form text. This is the brief every stage receives, 
 
 You can return to this step to refine the title and description with your teammates before starting. Click a previous step's circle or label in the wizard header to return directly to it; your inputs and selections are kept.
 
+Choosing **Next**, **Previous**, or a previous step in the header moves keyboard
+focus to the destination step's heading, including after the draft is first saved.
+
 **Cancel** on the first step returns to the space immediately. If you are a space owner
 and created the draft, it is deleted in the background, including when you reopen it
 in a later session. Drafts created by someone else, drafts whose creator cannot be

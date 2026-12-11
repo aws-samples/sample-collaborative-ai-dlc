@@ -5,15 +5,18 @@ const STEPS = ['Intent definition', 'AI-DLC configuration', 'Git (optional)'] as
 
 export function IntentWizardProgress({
   step,
+  focusOnMount = false,
   onStepClick,
   disabled,
 }: {
   step: number;
+  focusOnMount?: boolean;
   onStepClick?: (step: number) => void;
   disabled?: boolean;
 }) {
   const headingRef = useRef<HTMLHeadingElement>(null);
-  const previousStep = useRef(step);
+  // An explicit route handoff is a step transition even on the first render.
+  const previousStep = useRef<number | null>(focusOnMount ? null : step);
   useEffect(() => {
     if (previousStep.current !== step) {
       headingRef.current?.focus();
