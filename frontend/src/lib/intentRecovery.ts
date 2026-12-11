@@ -12,12 +12,36 @@ export interface LaneWaitStatus {
 export const laneWaitKey = (sectionIndex: number | null | undefined, unitSlug: string) =>
   `s${sectionIndex ?? 'legacy'}:${unitSlug}`;
 
+//: Long enough to say what the unit is waiting on, short enough that one unit
+//: card stays one card. The full, formatted copy lives in Questions for you.
+export const LANE_PREVIEW_MAX = 120;
+
+/** One plain line from gate text: markdown stripped, whitespace collapsed, long text cut. */
+export const lanePreview = (text: string, max = LANE_PREVIEW_MAX): string => {
+  const plain = text
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/^[ \t]*[#>]+[ \t]*/gm, '')
+    .replace(/^[ \t]*[-*+][ \t]+/gm, '')
+    .replace(/[*_`~]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (plain.length <= max) {
+    return plain;
+  }
+  const cut = plain.slice(0, max);
+  const boundary = cut.lastIndexOf(' ');
+  return `${(boundary > max / 2 ? cut.slice(0, boundary) : cut).trimEnd()}\u2026`;
+};
+
 const questionPreview = (gate: IntentGate): string | null => {
-  if (gate.prompt) return gate.prompt;
+  if (gate.prompt) return lanePreview(gate.prompt);
   if (gate.kind !== 'question' || !gate.questions) return null;
   try {
     const questions = JSON.parse(gate.questions) as { text?: string }[];
-    return Array.isArray(questions) ? (questions[0]?.text ?? null) : null;
+    const first = Array.isArray(questions) ? (questions[0]?.text ?? null) : null;
+    return first === null ? null : lanePreview(first);
   } catch {
     return null;
   }

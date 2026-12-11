@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { deriveLaneWaits } from './intentRecovery';
+import { deriveLaneWaits, LANE_PREVIEW_MAX, lanePreview } from './intentRecovery';
 import type { IntentGate, IntentStage } from '@/services/intents';
 
 const stage = (over: Partial<IntentStage> = {}): IntentStage => ({
@@ -71,5 +71,51 @@ describe('deriveLaneWaits', () => {
     expect(deriveLaneWaits([stage({ laneResuming: true })], [gate()])['s1:auth'].kind).toBe(
       'input',
     );
+  });
+});
+
+describe('lanePreview', () => {
+  const long = [
+    '## NFR Design — unit `u1-notification-store-core`',
+    '',
+    'What I understood: the unit must persist **notifications** with a 30 day retention window and',
+    'expose them through the existing [store API](/docs/store.md), plus the audit trail the',
+    'platform team asked for in the review thread last week.',
+    '',
+    '- keeps the artifact descriptions out of the card',
+    '- stays one line',
+  ].join('\n');
+
+  it('turns a long markdown prompt into one short plain line', () => {
+    const preview = lanePreview(long);
+
+    expect(preview.length).toBeLessThanOrEqual(LANE_PREVIEW_MAX + 1);
+    expect(preview.endsWith('\u2026')).toBe(true);
+    expect(preview).not.toContain('\n');
+    expect(preview).not.toMatch(/[#*`]/);
+    expect(preview).toContain('NFR Design');
+  });
+
+  it('leaves a short question untouched', () => {
+    expect(lanePreview('Choose the persistence model.')).toBe('Choose the persistence model.');
+  });
+
+  it('cuts at a word boundary rather than mid word', () => {
+    const preview = lanePreview('word '.repeat(40));
+    expect(preview.endsWith('word\u2026')).toBe(true);
+  });
+});
+
+describe('deriveLaneWaits blocker text', () => {
+  it('keeps the stage prefix and shows the short preview', () => {
+    const waits = deriveLaneWaits(
+      [stage()],
+      [gate({ prompt: '## Heading\n\n' + 'a long explanation '.repeat(20) })],
+    );
+
+    const blocker = waits['s1:auth']?.blocker ?? '';
+    expect(blocker.startsWith('functional-design: ')).toBe(true);
+    expect(blocker.length).toBeLessThan(160);
+    expect(blocker.endsWith('\u2026')).toBe(true);
   });
 });
