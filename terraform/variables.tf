@@ -39,6 +39,28 @@ variable "api_access_log_identity" {
   default     = null
 }
 
+variable "api_probe_throttling_rate_limit" {
+  description = "Steady-state requests per second allowed on each API route that opens an AgentCore runtime session per call (capability and MCP probes, the authentication connection check, intent compose, discussion assist). Shared by all callers of a route."
+  type        = number
+  default     = 2
+
+  validation {
+    condition     = var.api_probe_throttling_rate_limit > 0
+    error_message = "api_probe_throttling_rate_limit must be greater than 0."
+  }
+}
+
+variable "api_probe_throttling_burst_limit" {
+  description = "Burst of requests allowed on each API route that opens an AgentCore runtime session."
+  type        = number
+  default     = 5
+
+  validation {
+    condition     = var.api_probe_throttling_burst_limit >= 1 && floor(var.api_probe_throttling_burst_limit) == var.api_probe_throttling_burst_limit
+    error_message = "api_probe_throttling_burst_limit must be a whole number of at least 1."
+  }
+}
+
 variable "kms_key_arn" {
   description = "Optional existing customer-managed KMS key ARN for DynamoDB, a new Neptune cluster and Instances root and workspace volumes. Leave empty to use service-owned encryption (Instances volumes follow the account's EBS encryption settings)."
   type        = string

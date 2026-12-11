@@ -647,6 +647,39 @@ resource "aws_api_gateway_stage" "main" {
   }
 }
 
+# Routes that open an AgentCore runtime session per call (capability and MCP
+# probes, the connection check of authentication setup, intent compose, and
+# discussion assist, which opens one per discussion and may first qualify the
+# runtime in another).
+# API Gateway answers 429 above the limit, before the Lambda runs, which caps
+# the rate at which a client in a loop opens sessions. The limit is shared by
+# every caller of a route. The paths are written out (resource path without
+# the leading slash, then the method) so the plan shows them: keep them in step
+# with the resources in agents.tf and routes.tf when a route moves.
+locals {
+  probe_method_paths = {
+    agent_capabilities         = "api/agents/capabilities/GET"
+    project_agent_capabilities = "api/projects/{projectId}/agent-capabilities/GET"
+    agent_verify_mcp           = "api/agents/verify-mcp/POST"
+    agent_authentication_setup = "api/agents/authentication-setup/POST"
+    intent_compose             = "api/projects/{projectId}/intents/{intentId}/compose/POST"
+    discussion_assist          = "api/projects/{projectId}/intents/{intentId}/discussions/{discussionId}/assist/POST"
+  }
+}
+
+resource "aws_api_gateway_method_settings" "probe_throttling" {
+  for_each = local.probe_method_paths
+
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  stage_name  = aws_api_gateway_stage.main.stage_name
+  method_path = each.value
+
+  settings {
+    throttling_rate_limit  = var.probe_throttling_rate_limit
+    throttling_burst_limit = var.probe_throttling_burst_limit
+  }
+}
+
 resource "aws_wafv2_web_acl_association" "stage" {
   count = var.waf_enabled ? 1 : 0
 
