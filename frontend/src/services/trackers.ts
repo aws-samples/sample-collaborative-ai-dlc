@@ -28,8 +28,13 @@ export interface TrackerIssue {
   author: { handle: string; avatarUrl?: string };
   createdAt: string;
   updatedAt: string;
-  // Jira: the issue's parent (Epic, Initiative, ...). Absent elsewhere.
+  // Jira / Azure Boards: the issue's parent (Epic, Initiative, Feature, ...).
   parent?: { resourceId: string; title: string; entityType: string | null } | null;
+  // Child availability when known. Jira's withChildren checks the list's state
+  // filter; Azure child links describe any state. Omitted means unknown.
+  hasChildren?: boolean;
+  // Product Discovery's linked items, checked with the list's state filter.
+  hasLinkedItems?: boolean;
 }
 
 // An issue type listed for the picker's type filter.
@@ -49,6 +54,8 @@ export interface IssueFilters {
   parent?: string;
   // Return the project's issue types with the first page.
   withTypes?: boolean;
+  // Jira: check child/linked-item availability before returning this page.
+  withChildren?: boolean;
 }
 
 export interface TrackerIssuePage {
@@ -150,7 +157,7 @@ const cacheKey = (
   pageToken?: string | null,
   filters: IssueFilters = {},
 ) =>
-  `${projectId}/${bindingId}|${state}|${q ?? ''}|${page}|${perPage}|${pageToken ?? ''}|${filters.type ?? ''}|${filters.parent ?? ''}|${filters.withTypes ? 1 : 0}`;
+  `${projectId}/${bindingId}|${state}|${q ?? ''}|${page}|${perPage}|${pageToken ?? ''}|${filters.type ?? ''}|${filters.parent ?? ''}|${filters.withTypes ? 1 : 0}|${filters.withChildren ? 1 : 0}`;
 
 const cacheGet = (key: string): TrackerIssuePage | undefined => {
   const entry = cache.get(key);
@@ -231,6 +238,7 @@ export const trackersService = {
     if (filters.type) params.set('type', filters.type);
     if (filters.parent) params.set('parent', filters.parent);
     if (filters.withTypes) params.set('withTypes', '1');
+    if (filters.withChildren) params.set('withChildren', '1');
     const result = await api.get<TrackerIssuePage>(
       `/projects/${projectId}/trackers/${bindingId}/issues?${params.toString()}`,
     );

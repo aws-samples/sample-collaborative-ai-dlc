@@ -966,11 +966,13 @@ describe('GET /projects/{id}/trackers/{bid}/issues (github-issues provider)', ()
         totalCount: 0,
       }),
     );
-    await handler(issuesEvent({ queryStringParameters: { page: '3', perPage: '500' } }));
+    await handler(
+      issuesEvent({ queryStringParameters: { page: '3', perPage: '500', withChildren: '1' } }),
+    );
 
     expect(sourceControlRequest()).toMatchObject({
       operation: 'list-issues',
-      args: { page: '3', perPage: '500' },
+      args: { page: '3', perPage: '500', withChildren: '1' },
     });
     expect(ddbMock.commandCalls(GetCommand)).toHaveLength(0);
     expect(ssmMock.commandCalls(GetParameterCommand)).toHaveLength(0);

@@ -222,7 +222,7 @@ On the **New Intent** page, use the **Import from tracker** panel to browse open
 
 - The issue title becomes the intent title
 - The issue body and any comments are imported into the intent prompt (Jira's ADF body is converted to Markdown server-side; comments are appended in chronological order)
-- Azure Boards imports the work item description, acceptance criteria, reproduction steps, and comments as Markdown. **All types** includes the project's available Epic, Feature, Story (including User Story), Product Backlog Item, Requirement, Task, Issue, and Bug work items. Filter by type and state, search by title or ID, and use **Children** to browse the hierarchy. **Open** includes every state outside the Completed and Removed categories.
+- Azure Boards imports the work item description, acceptance criteria, reproduction steps, and comments as Markdown. **All types** includes the project's available Epic, Feature, Story (including User Story), Product Backlog Item, Requirement, Task, Issue, and Bug work items. Filter by type and state, search by title or ID, and use the chevron before a card to expand or collapse its children in place. Select the card itself to import that work item. Expanded children keep the state filter but ignore the search and type filters. **Open** includes every state outside the Completed and Removed categories.
 - A polymorphic link back to the originating tracker resource is stored so the intent can reference it
 - Supported issue attachments are imported when the draft opens, with a result
   for each file and a retry control. See [tracker attachment support and

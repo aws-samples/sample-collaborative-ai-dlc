@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { StatusPill } from '@/components/ui/status-pill';
@@ -17,16 +16,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
-import {
-  AlertCircle,
-  CheckCircle2,
-  ChevronRight,
-  CircleDot,
-  CornerDownRight,
-  ListTree,
-  Loader2,
-  Search,
-} from 'lucide-react';
+import { AlertCircle, CheckCircle2, CircleDot, Loader2, Search } from 'lucide-react';
 import {
   trackersService,
   type IssuePageResult,
@@ -40,6 +30,7 @@ import type { Project, TrackerBinding } from '@/services/projects';
 import { getTrackerProvider } from '@/lib/trackerProviders';
 import { intentEntryPath } from '@/lib/intentEntry';
 import { cn } from '@/lib/utils';
+import { TrackerIssueTree } from '@/components/TrackerIssueTree';
 
 interface Props {
   project: Project;
@@ -75,12 +66,6 @@ const levelLabel = (t: TrackerIssueType) =>
     : t.hierarchyLevel >= 1
       ? 'Parent level'
       : 'Standard';
-
-// One step of a drill-down: the issue whose children (or linked items) are shown.
-interface Crumb {
-  resourceId: string;
-  title: string;
-}
 
 const STATE_LABEL: Record<IssueStateFilter, string> = {
   open: 'open',
@@ -130,19 +115,13 @@ export function IntentSourcePicker({
   );
   const isDiscovery =
     projectInfo?.bindingId === binding?.id && projectInfo.projectTypeKey === 'product_discovery';
-  // Drill-down trail: [] is the whole project; the last entry is being browsed.
-  const [trail, setTrail] = useState<Crumb[]>([]);
-  const parentKey = trail.at(-1)?.resourceId;
-  // Linked items sit in other projects with their own types, so no Type filter.
-  const showTypeFilter = hierarchy && !(isDiscovery && trail.length > 0);
   const effectiveState: IssueStateFilter = !hierarchy && state === 'all' ? 'open' : state;
   const effectiveType = isAzureBoards
     ? (AZURE_BOARDS_TYPES.find(({ label }) => label === issueType)?.names.join(',') ??
       AZURE_BOARDS_ALL_TYPES)
-    : showTypeFilter && issueType
+    : hierarchy && issueType
       ? issueType
       : undefined;
-  const effectiveParent = hierarchy ? parentKey : undefined;
   const [searchInput, setSearchInput] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [issues, setIssues] = useState<TrackerIssue[]>([]);
@@ -216,36 +195,28 @@ export function IntentSourcePicker({
 
   // A new binding starts at the top level with its default types.
   useEffect(() => {
-    setTrail([]);
     setIssueType('');
   }, [binding?.id]);
 
   const typeByName = useMemo(() => new Map(issueTypes.map((t) => [t.name, t])), [issueTypes]);
   // Software projects nest through the parent field, so anything above
   // sub-task level can have children. Discovery items are joined by links.
-  const canDrill = (issue: TrackerIssue) => {
+  const canExpand = (issue: TrackerIssue) => {
     if (!hierarchy) return false;
+    if (!isDiscovery && typeof issue.hasChildren === 'boolean') return issue.hasChildren;
     if (hierarchy === 'parent') return true;
     // Foreign linked issues can be selected, but their own links are outside
     // the space's delegation. Project IDs survive Jira key renames.
-    if (isDiscovery)
-      return binding?.externalProjectId
+    if (isDiscovery) {
+      const inProject = binding?.externalProjectId
         ? issue.externalProjectId === binding.externalProjectId
         : !!binding?.externalProjectKey &&
-            issue.resourceId.startsWith(`${binding.externalProjectKey}-`);
+          issue.resourceId.startsWith(`${binding.externalProjectKey}-`);
+      return inProject && issue.hasLinkedItems !== false;
+    }
     const t = issue.entityType ? typeByName.get(issue.entityType) : undefined;
-    return !!t && !t.subtask && t.hierarchyLevel >= 0;
+    return !t || (!t.subtask && t.hierarchyLevel >= 0);
   };
-  const drillLabel = isDiscovery ? 'Linked items' : 'Children';
-  // The type and search that found the parent would hide its children
-  // (type=Epic AND parent=PROJ-5 is empty), so they are cleared.
-  const drillInto = (issue: TrackerIssue) => {
-    setTrail([...trail, { resourceId: issue.resourceId, title: issue.title }]);
-    setIssueType('');
-    setSearchInput('');
-    setDebouncedQuery('');
-  };
-
   const debounceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
     if (debounceTimer.current) clearTimeout(debounceTimer.current);
@@ -307,7 +278,13 @@ export function IntentSourcePicker({
       debouncedQuery || undefined,
       PER_PAGE,
       abortController.signal,
-      hierarchy ? { type: effectiveType, parent: effectiveParent, withTypes: true } : {},
+      hierarchy
+        ? {
+            type: effectiveType,
+            withTypes: true,
+            ...(binding.provider === 'jira-cloud' && { withChildren: true }),
+          }
+        : {},
     );
     const request = { iter, bindingId: binding.id };
     requestRef.current = request;
@@ -318,16 +295,7 @@ export function IntentSourcePicker({
       abortController.abort();
       if (requestRef.current === request) requestRef.current = null;
     };
-  }, [
-    project.id,
-    binding,
-    hierarchy,
-    effectiveState,
-    effectiveType,
-    effectiveParent,
-    debouncedQuery,
-    pullNextPage,
-  ]);
+  }, [project.id, binding, hierarchy, effectiveState, effectiveType, debouncedQuery, pullNextPage]);
 
   const loadMore = useCallback(() => {
     if (loading || loadingMore || !hasNext || !requestRef.current) return;
@@ -491,72 +459,37 @@ export function IntentSourcePicker({
 
       {hierarchy && (
         <div className="flex items-center gap-2 flex-wrap">
-          {showTypeFilter && (
-            <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-              Type
-              <select
-                value={issueType}
-                onChange={(e) => setIssueType(e.target.value)}
-                className="h-7 rounded-md border bg-background px-2 text-xs text-foreground"
-                aria-label="Issue type"
-              >
-                <option value="">All types</option>
-                {isAzureBoards
-                  ? AZURE_BOARDS_TYPES.filter(({ names }) =>
-                      names.some((name) => typeByName.has(name)),
-                    ).map(({ label }) => (
-                      <option key={label} value={label}>
-                        {label}
-                      </option>
-                    ))
-                  : (['Parent level', 'Standard', 'Sub-task level'] as const).map((group) => {
-                      const inGroup = issueTypes.filter((t) => levelLabel(t) === group);
-                      return inGroup.length === 0 ? null : (
-                        <optgroup key={group} label={group}>
-                          {inGroup.map((t) => (
-                            <option key={t.name} value={t.name}>
-                              {t.name}
-                            </option>
-                          ))}
-                        </optgroup>
-                      );
-                    })}
-              </select>
-            </label>
-          )}
-          {trail.length > 0 && (
-            <nav aria-label="Hierarchy" className="flex items-center gap-1 text-[11px] flex-wrap">
-              <button
-                type="button"
-                className="text-primary hover:underline"
-                onClick={() => setTrail([])}
-              >
-                All
-              </button>
-              {trail.map((c, i) => (
-                <span key={c.resourceId} className="flex items-center gap-1">
-                  <ChevronRight className="h-3 w-3 text-muted-foreground" aria-hidden />
-                  {i === trail.length - 1 ? (
-                    <span aria-current="location" className="font-medium" title={c.title}>
-                      {c.resourceId}
-                    </span>
-                  ) : (
-                    <button
-                      type="button"
-                      className="text-primary hover:underline"
-                      title={c.title}
-                      onClick={() => setTrail(trail.slice(0, i + 1))}
-                    >
-                      {c.resourceId}
-                    </button>
-                  )}
-                </span>
-              ))}
-              <span className="text-muted-foreground">
-                · {isDiscovery ? 'linked items' : 'children'}
-              </span>
-            </nav>
-          )}
+          <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+            Type
+            <select
+              value={issueType}
+              onChange={(e) => setIssueType(e.target.value)}
+              className="h-7 rounded-md border bg-background px-2 text-xs text-foreground"
+              aria-label="Issue type"
+            >
+              <option value="">All types</option>
+              {isAzureBoards
+                ? AZURE_BOARDS_TYPES.filter(({ names }) =>
+                    names.some((name) => typeByName.has(name)),
+                  ).map(({ label }) => (
+                    <option key={label} value={label}>
+                      {label}
+                    </option>
+                  ))
+                : (['Parent level', 'Standard', 'Sub-task level'] as const).map((group) => {
+                    const inGroup = issueTypes.filter((t) => levelLabel(t) === group);
+                    return inGroup.length === 0 ? null : (
+                      <optgroup key={group} label={group}>
+                        {inGroup.map((t) => (
+                          <option key={t.name} value={t.name}>
+                            {t.name}
+                          </option>
+                        ))}
+                      </optgroup>
+                    );
+                  })}
+            </select>
+          </label>
         </div>
       )}
 
@@ -590,68 +523,26 @@ export function IntentSourcePicker({
           </p>
         ) : (
           <>
-            {issues.map((issue) => {
-              const isSelected =
-                selected?.bindingId === binding.id && selected?.resourceId === issue.resourceId;
-              return (
-                <div
-                  key={`${binding.id}#${issue.resourceId}`}
-                  className={cn(
-                    'flex items-stretch border rounded-md transition-colors',
-                    isSelected && 'border-primary bg-primary/[0.04] ring-1 ring-primary/30',
-                  )}
-                >
-                  <button
-                    type="button"
-                    disabled={disabled || checking}
-                    onClick={(event) => selectIssue(issue, binding, event.currentTarget)}
-                    aria-pressed={isSelected}
-                    className="flex-1 min-w-0 text-left p-2.5 rounded-md enabled:hover:bg-accent/40 disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    <div className="flex items-center gap-2 flex-wrap">
-                      {issue.entityIconUrl && (
-                        <img src={issue.entityIconUrl} alt="" className="h-3.5 w-3.5 shrink-0" />
-                      )}
-                      {issue.entityType && (
-                        <Badge variant="secondary" size="sm">
-                          {issue.entityType}
-                        </Badge>
-                      )}
-                      <span className="text-sm font-medium truncate">
-                        {/^\d+$/.test(issue.resourceId) ? `#${issue.resourceId}` : issue.resourceId}{' '}
-                        {issue.title}
-                      </span>
-                      {isSelected && <CheckCircle2 className="h-3.5 w-3.5 text-primary shrink-0" />}
-                    </div>
-                    {issue.parent && !parentKey && (
-                      <p className="text-[11px] text-muted-foreground mt-0.5 flex items-center gap-1 min-w-0">
-                        <CornerDownRight className="h-3 w-3 shrink-0" aria-hidden />
-                        <span className="truncate">
-                          {issue.parent.entityType ? `${issue.parent.entityType} ` : ''}
-                          {issue.parent.resourceId} {issue.parent.title}
-                        </span>
-                      </p>
-                    )}
-                    <p className="text-[11px] text-muted-foreground mt-0.5">
-                      Opened by {issue.author.handle} ·{' '}
-                      {new Date(issue.createdAt).toLocaleDateString()}
-                    </p>
-                  </button>
-                  {canDrill(issue) && (
-                    <button
-                      type="button"
-                      onClick={() => drillInto(issue)}
-                      className="shrink-0 px-2.5 border-l text-[11px] text-muted-foreground hover:text-foreground hover:bg-accent/40 rounded-r-md flex flex-col items-center justify-center gap-0.5"
-                      aria-label={`${drillLabel} of ${issue.resourceId}`}
-                      title={`${drillLabel} of ${issue.resourceId}`}
-                    >
-                      <ListTree className="h-3.5 w-3.5" aria-hidden />
-                      {drillLabel}
-                    </button>
-                  )}
-                </div>
-              );
-            })}
+            <TrackerIssueTree
+              key={JSON.stringify([
+                project.id,
+                binding.id,
+                effectiveState,
+                effectiveType,
+                debouncedQuery,
+              ])}
+              projectId={project.id}
+              binding={binding}
+              issues={issues}
+              state={effectiveState}
+              hierarchy={!!hierarchy}
+              linkedItems={isDiscovery}
+              canExpand={canExpand}
+              selected={selected}
+              disabled={disabled || checking}
+              onSelect={selectIssue}
+              formatError={formatError}
+            />
             {hasNext && (
               <div ref={sentinelRef} className="pt-1 flex justify-center">
                 <Button

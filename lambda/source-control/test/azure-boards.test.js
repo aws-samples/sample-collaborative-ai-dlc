@@ -38,6 +38,15 @@ function harness(route, { onRefresh } = {}) {
     if (url.pathname.endsWith('/_apis/git/repositories/widgets')) {
       return response({ project });
     }
+    if (url.pathname.endsWith('/workitemsbatch')) {
+      const body = JSON.parse(init.body);
+      if (body.fields && body.$expand) {
+        return Response.json(
+          { message: 'The expand parameter can not be used with the fields parameter.' },
+          { status: 400 },
+        );
+      }
+    }
     return route(url, init);
   });
   const run = (operation, args = {}) =>
@@ -113,12 +122,20 @@ describe('Azure Boards source-control operations', () => {
   });
 
   it('queries open children using one metadata request and preserves WIQL order', async () => {
+    const bugIcon =
+      'https://dev.azure.com/acme/_apis/wit/workItemIcons/icon_insect?color=CC293D&v=2';
+    const epicIcon =
+      'https://dev.azure.com/acme/_apis/wit/workItemIcons/icon_crown?color=FF7B00&v=2';
     const { run, fetchImpl } = harness((url, init) => {
       if (url.pathname.endsWith('/workitemtypes')) {
         return response({
           value: [
-            { name: 'Bug', states },
-            { name: 'Epic', states: [{ name: 'Done', category: 'Completed' }] },
+            { name: 'Bug', states, icon: { id: 'icon_insect', url: bugIcon } },
+            {
+              name: 'Epic',
+              states: [{ name: 'Done', category: 'Completed' }],
+              icon: { id: 'icon_crown', url: epicIcon },
+            },
           ],
         });
       }
@@ -137,11 +154,29 @@ describe('Azure Boards source-control operations', () => {
         return response({ workItems: [{ id: 41 }, { id: 38 }, { id: 35 }] });
       }
       expect(url.pathname).toMatch(/\/workitemsbatch$/);
-      const { ids } = JSON.parse(init.body);
-      if (ids.includes(7)) return response({ value: [row(7, { 'System.WorkItemType': 'Epic' })] });
+      const { ids, fields, $expand: expand } = JSON.parse(init.body);
+      if (ids.includes(7)) {
+        expect(fields).toContain('System.Title');
+        expect(expand).toBeUndefined();
+        return response({ value: [row(7, { 'System.WorkItemType': 'Epic' })] });
+      }
       expect(ids).toEqual([41, 38]);
+      expect(expand).toBe('Relations');
+      expect(fields).toBeUndefined();
       return response({
-        value: [row(38, { 'System.Parent': 7 }), row(41, { 'System.Parent': 7 })],
+        value: [
+          {
+            ...row(38, { 'System.Parent': 7 }),
+            relations: [
+              { rel: 'System.LinkTypes.Hierarchy-Reverse' },
+              { rel: 'System.LinkTypes.Related' },
+            ],
+          },
+          {
+            ...row(41, { 'System.Parent': 7 }),
+            relations: [{ rel: 'System.LinkTypes.Hierarchy-Forward' }],
+          },
+        ],
       });
     });
     const result = await run('list-issues', {
@@ -154,14 +189,80 @@ describe('Azure Boards source-control operations', () => {
     });
     expect(result).toMatchObject({
       items: [
-        { resourceId: '41', parent: { resourceId: '7', entityType: 'Epic' } },
-        { resourceId: '38', parent: { resourceId: '7' } },
+        {
+          resourceId: '41',
+          parent: { resourceId: '7', entityType: 'Epic' },
+          hasChildren: true,
+          entityIconUrl: bugIcon,
+        },
+        {
+          resourceId: '38',
+          parent: { resourceId: '7' },
+          hasChildren: false,
+          entityIconUrl: bugIcon,
+        },
       ],
       nextPageToken: '38',
-      issueTypes: [{ name: 'Bug' }, { name: 'Epic' }],
+      issueTypes: [
+        { name: 'Bug', iconUrl: bugIcon },
+        { name: 'Epic', iconUrl: epicIcon },
+      ],
     });
     expect(fetchImpl).toHaveBeenCalledTimes(5);
   });
+
+  it('uses each work item type icon and tolerates missing icon metadata', async () => {
+    const iconUrl = 'https://dev.azure.com/acme/_apis/wit/workItemIcons/icon_star?color=009CCC&v=2';
+    const { run, fetchImpl } = harness((url) => {
+      if (url.pathname.endsWith('/workitemtypes')) {
+        return response({
+          value: [
+            { name: 'Custom type', states, icon: { id: 'icon_star', url: iconUrl } },
+            { name: 'Bug', states },
+            { name: 'Task', states, icon: { id: 'icon_clipboard' } },
+          ],
+        });
+      }
+      if (url.pathname.endsWith('/wiql')) {
+        return response({ workItems: [4, 3, 2, 1].map((id) => ({ id })) });
+      }
+      expect(url.pathname).toMatch(/\/workitemsbatch$/);
+      return response({
+        value: [
+          row(1, { 'System.WorkItemType': 'Unknown type' }),
+          row(2, { 'System.WorkItemType': 'Task' }),
+          row(3),
+          row(4, { 'System.WorkItemType': 'Custom type', 'System.State': 'Shipped' }),
+        ],
+      });
+    });
+    const result = await run('list-issues', { state: 'all' });
+    expect(result.items).toMatchObject([
+      { resourceId: '4', entityIconUrl: iconUrl, state: 'closed' },
+      { resourceId: '3', entityIconUrl: null, state: 'open' },
+      { resourceId: '2', entityIconUrl: null, state: 'open' },
+      { resourceId: '1', entityIconUrl: null, state: 'open' },
+    ]);
+    expect(result.issueTypes).toBeUndefined();
+    expect(fetchImpl).toHaveBeenCalledTimes(4);
+  });
+
+  it.each([undefined, []])(
+    'recognizes leaves when Azure returns relations=%j',
+    async (relations) => {
+      const { run, fetchImpl } = harness((url, init) => {
+        if (url.pathname.endsWith('/workitemtypes'))
+          return response({ value: [{ name: 'Bug', states }] });
+        if (url.pathname.endsWith('/wiql')) return response({ workItems: [{ id: 12 }] });
+        expect(url.pathname).toMatch(/\/workitemsbatch$/);
+        expect(JSON.parse(init.body).$expand).toBe('Relations');
+        return response({ value: [{ ...row(12), relations }] });
+      });
+      const result = await run('list-issues');
+      expect(result.items[0].hasChildren).toBe(false);
+      expect(fetchImpl).toHaveBeenCalledTimes(4);
+    },
+  );
 
   it('imports the three HTML fields and recognizes a custom completed state', async () => {
     const { run } = harness((url) => {
