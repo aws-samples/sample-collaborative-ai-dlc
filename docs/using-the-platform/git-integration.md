@@ -181,7 +181,7 @@ What CodeCommit cannot do, declared by the provider so the engine never attempts
 
 All git operations are owned by the engine — agents never run git and never hold credentials:
 
-- Each intent works on its own branch, `aidlc/<title-slug>`, derived from the intent title.
+- Each intent works on its own branch, `aidlc/<title-slug>`, derived from the intent title. The name gets a short id suffix when another intent of the space uses it or a branch with that name already exists in one of the space's repositories, so a new intent never continues a branch that an earlier intent left behind. If a repository cannot be asked, the suffix is added as well.
 - The branch is created off the **base branch** — by default each repository's own default branch, overridable per repository at intent creation (see [Creating intents → Base branch](creating-intents.md#base-branch)).
 - During parallel construction, each unit of work gets a section-specific per-unit branch. Intent PR delivery merges it through the engine; PR-per-unit delivery opens draft unit-to-intent reviews and serializes readiness in dependency order.
 - The engine commits and pushes after every stage, so work is durable even if a run is cancelled. Its commit messages are Conventional Commits (see [Engine-owned git](../concepts/execution.md#engine-owned-git)).
