@@ -23585,6 +23585,62 @@ describe('native engine', () => {
               },
             );
 
+            // A plain start of a row that holds the mark is a start over
+            // still, and its hand-off can throw although the orchestrator took
+            // it. The loop that claimed has taken the mark off and written
+            // its run. A rollback that landed then would put back a row
+            // without the mark, and for a cancelled intent without a run: the
+            // start after it would run as a first start, with no stop of the
+            // session and under the command name that every image knows.
+            it.each(ENDED)(
+              'puts nothing back for the plain start of %s that was started over and that no loop began, once a loop has claimed that start',
+              async (_label, seed) => {
+                const { sub, projectId, id } = await seedStartedOver(seed);
+                const repaired = await repairedByTheWatchdog(id);
+                expect(repaired[MARK]).toBe(true);
+                const seen = failHandOff(id, (event) => claim(id, event));
+
+                const res = await start(sub, projectId, id, {});
+
+                expectFailed(res);
+                expect(seen.event.action).toBe('start-over');
+                expect(rowsOf(id)).toEqual(seen.left);
+                const meta = metaOf(id);
+                expect(meta).toMatchObject({
+                  status: 'CREATED',
+                  orchestratorRunId: 'run-early',
+                  durableExecutionName: seen.event.durableExecutionName,
+                });
+                expect(meta.orchestratorStartedAt).toEqual(expect.any(String));
+                expect(meta).not.toHaveProperty(MARK);
+                expectRecordsGone(meta);
+                expect(orchestratorInvokes()).toHaveLength(1);
+              },
+            );
+
+            // The same hand-off with no loop: the rollback lands, and the row
+            // is the marked, failed one that the member read.
+            it.each(ENDED)(
+              'puts the plain start of %s that was started over and that no loop began back as it was, with the mark, when no loop claimed it',
+              async (_label, seed) => {
+                const { sub, projectId, id } = await seedStartedOver(seed);
+                const repaired = await repairedByTheWatchdog(id);
+                failHandOff(id);
+
+                expectFailed(await start(sub, projectId, id, {}));
+
+                const meta = metaOf(id);
+                expect(meta).toMatchObject({
+                  status: 'FAILED',
+                  failureReason: repaired.failureReason,
+                  durableExecutionName: repaired.durableExecutionName,
+                  [MARK]: true,
+                });
+                expect(meta.orchestratorRunId ?? null).toEqual(repaired.orchestratorRunId ?? null);
+                expectRecordsGone(meta);
+              },
+            );
+
             // The rollback puts the files of the answers back on the revision
             // of the attachments that its launch left. A page that lists the
             // files meanwhile clears the uploads of the gate this start

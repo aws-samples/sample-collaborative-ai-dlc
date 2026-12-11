@@ -4698,14 +4698,14 @@ const relaunchGuard = (meta) => ({
 // workspace emptied by then, and goes on. An intent without such files keeps
 // its list and the revision of its attachments as they are.
 const startOverLaunch = (meta) => {
-  const answerFiles = meta.answerAttachments ?? [];
+  const filesOfAnswers = meta.answerAttachments ?? [];
   // The launch moves the revision of the attachments on by one when it writes
   // the list, and the rollback writes on the revision the launch left.
   const files =
-    answerFiles.length > 0
+    filesOfAnswers.length > 0
       ? {
           emptied: { answerAttachments: [] },
-          restored: { answerAttachments: answerFiles },
+          restored: { answerAttachments: filesOfAnswers },
           restoredIf: { ifAttachmentRevision: Number(meta.attachmentRevision ?? 0) + 1 },
         }
       : {};
@@ -4725,6 +4725,18 @@ const startOverLaunch = (meta) => {
     restoredIf: { ifOrchestratorUnclaimed: true, ...files.restoredIf },
   };
 };
+
+// What the rollback of a launch is conditional on, beside the launch itself.
+// A launch of a marked row is a start over, whoever asked for it: once a loop
+// has claimed it, the mark is off the row, the session is stopped and the
+// workspace may be emptied. A rollback that landed then would take that loop
+// off the intent and leave a row that says nothing of it: without the mark,
+// and for a cancelled intent without a run, so that the next start would run
+// as a first start. The row is left to the loop that claimed.
+const relaunchRollbackGuard = (meta, startOver) => ({
+  ...(meta.nativeStartOver === true ? { ifOrchestratorUnclaimed: true } : {}),
+  ...startOver?.restoredIf,
+});
 
 // What the orchestrator is asked for when a native intent is started again.
 // A launch of a row that is marked for a start over, by this request or by one
@@ -4812,7 +4824,7 @@ const startNativeIntentAgain = async ({
       ...startOver?.restored,
     },
     guard: relaunchGuard(meta),
-    restoredIf: startOver?.restoredIf,
+    restoredIf: relaunchRollbackGuard(meta, startOver),
     action: relaunchAction(meta, startOver),
   });
 };
