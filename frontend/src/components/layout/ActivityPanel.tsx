@@ -56,12 +56,15 @@ export function ActivityPanel({ sprintId, onClose }: ActivityPanelProps) {
   );
 
   // Opening a thread (from any entry point) jumps to the Discuss tab, where
-  // it swaps in for the list. Other tabs stay reachable while it's open.
+  // it swaps in for the list. Other tabs stay reachable while it's open. A
+  // toast jump to the thread that is already open changes neither the open
+  // state nor the thread id, so its counter is what brings the tab forward.
   const discussionOpen = !!discussionsCtx?.isOpen;
   const activeDiscussionId = discussionsCtx?.activeDiscussion?.id ?? null;
+  const discussionJumpSeq = discussionsCtx?.jumpSeq ?? 0;
   useEffect(() => {
     if (discussionOpen) setActiveTab('discussions');
-  }, [discussionOpen, activeDiscussionId]);
+  }, [discussionOpen, activeDiscussionId, discussionJumpSeq]);
 
   // -- Agent state --
   const [streamingText, setStreamingText] = useState('');

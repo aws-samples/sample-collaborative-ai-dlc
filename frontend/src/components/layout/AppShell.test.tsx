@@ -1,7 +1,17 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { Fragment, StrictMode, useEffect, useState } from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@/test/query';
 import userEvent from '@testing-library/user-event';
-import { Link, MemoryRouter, Routes, Route, useLocation, useNavigate } from 'react-router';
+import {
+  Link,
+  MemoryRouter,
+  Navigate,
+  Routes,
+  Route,
+  useLocation,
+  useNavigate,
+  useParams,
+} from 'react-router';
 
 import {
   ACTIVITY_PANEL_OPEN_STORAGE_KEY,
@@ -20,6 +30,7 @@ const shellTestState = vi.hoisted(() => ({
   useIdleNext: vi.fn(),
   discussionList: vi.fn(),
   discussionGetOrCreate: vi.fn(),
+  realtimeHandlers: new Map<string, Set<(data: Record<string, unknown>) => void>>(),
 }));
 
 vi.mock('@/contexts/AuthContext', () => ({
@@ -238,6 +249,15 @@ vi.mock('@/services/discussions', () => ({
   discussionsService: {
     list: (...args: unknown[]) => shellTestState.discussionList(...args),
     getOrCreate: (...args: unknown[]) => shellTestState.discussionGetOrCreate(...args),
+  },
+}));
+vi.mock('@/services/realtime', () => ({
+  realtimeService: {
+    on: (type: string, handler: (data: Record<string, unknown>) => void) => {
+      const handlers = shellTestState.realtimeHandlers.get(type) ?? new Set();
+      shellTestState.realtimeHandlers.set(type, handlers.add(handler));
+      return () => handlers.delete(handler);
+    },
   },
 }));
 vi.mock('@/services/projects', async (original) => {
@@ -464,6 +484,7 @@ function setPanelsInline(panelsInline: boolean) {
 
 beforeEach(() => {
   setViewport(true);
+  shellTestState.realtimeHandlers.clear();
   shellTestState.onAgentFocus = null;
   shellTestState.mediaListeners = [];
   shellTestState.sprintPipelineBarImported.mockClear();
@@ -929,6 +950,170 @@ describe('AppShell panel default behavior', () => {
 
     setPanelsInline(true);
     await waitFor(() => expect(screen.queryByTestId('sidebar')).not.toBeInTheDocument());
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Integration: a mention jump through the real shell. The shell is where a
+// jump can go wrong outside the provider: entering a space remounts the
+// provider, and the shell's route default can close the panel again.
+// ---------------------------------------------------------------------------
+
+// Each case runs as the production build does and under StrictMode, which the
+// app uses in development and which mounts every effect twice.
+describe.each([
+  ['', false],
+  [' under StrictMode', true],
+])('AppShell mention jump%s', (_mode, strict) => {
+  const INTENT = '/space/p1/intent/i1';
+  const Mode = strict ? StrictMode : Fragment;
+
+  // What the routed page can see of the discussion state.
+  function ThreadProbe() {
+    const discussion = useDiscussions();
+    return (
+      <>
+        <CurrentLocation />
+        <span data-testid="open-thread">{discussion?.activeDiscussion?.id ?? 'none'}</span>
+        <button onClick={() => discussion?.close()}>Close thread</button>
+        <Link to="/space/p1/intent/i1/graph">Open graph</Link>
+      </>
+    );
+  }
+
+  // The intent page sends a draft to its compose page once the intent loaded.
+  function DraftIntentPage() {
+    const { projectId, intentId } = useParams();
+    const [loaded, setLoaded] = useState(false);
+    useEffect(() => setLoaded(true), []);
+    return loaded ? (
+      <Navigate to={`/space/${projectId}/intent/${intentId}/compose`} replace />
+    ) : (
+      <ThreadProbe />
+    );
+  }
+
+  const renderForJump = (path: string, { draft = false } = {}) =>
+    render(
+      <Mode>
+        <MemoryRouter initialEntries={[path]}>
+          <Routes>
+            <Route element={<AppShell />}>
+              <Route path="/dashboard" element={<ThreadProbe />} />
+              <Route path="/space/:projectId" element={<ThreadProbe />} />
+              <Route
+                path="/space/:projectId/intent/:intentId"
+                element={draft ? <DraftIntentPage /> : <ThreadProbe />}
+              />
+              <Route path="/space/:projectId/intent/:intentId/compose" element={<ThreadProbe />} />
+              <Route path="/space/:projectId/intent/:intentId/graph" element={<ThreadProbe />} />
+            </Route>
+          </Routes>
+        </MemoryRouter>
+      </Mode>,
+    );
+
+  const deliverMention = () =>
+    act(() => {
+      for (const handler of shellTestState.realtimeHandlers.get('notification') ?? []) {
+        handler({
+          action: 'notification',
+          type: 'discussion.mention',
+          sprintId: 'i1',
+          discussionId: 'disc-1',
+          messageId: 'dm-1',
+          byName: 'Ada',
+          excerpt: 'ping @me',
+          projectId: 'p1',
+          intentId: 'i1',
+        });
+      }
+    });
+
+  const jump = async () => {
+    deliverMention();
+    await userEvent.click(await screen.findByTestId('mention-toast-jump-button'));
+  };
+
+  const expectThreadShownAt = async (path: string) => {
+    await waitFor(() => expect(screen.getByTestId('open-thread')).toHaveTextContent('disc-1'));
+    expect(screen.getByTestId('current-location')).toHaveTextContent(path);
+    expect(screen.getByTestId('panel-state')).toHaveTextContent('open');
+    await waitFor(() => expect(screen.queryByTestId('mention-toast')).not.toBeInTheDocument());
+  };
+
+  beforeEach(() => {
+    shellTestState.discussionList.mockImplementation(async (scope: { intentId?: string }) =>
+      scope.intentId === 'i1'
+        ? [
+            {
+              id: 'disc-1',
+              entityType: 'intent',
+              entityTitle: 'Mentioned thread',
+              sprintId: 'i1',
+              messageCount: 2,
+              unreadCount: 1,
+            },
+          ]
+        : [],
+    );
+  });
+
+  // Entering a space remounts everything below the shell, the discussion
+  // provider included: the jump has to survive that.
+  it.each([
+    ['a page outside any space', '/dashboard'],
+    ['an intent of another space', '/space/p2/intent/i9'],
+  ])('opens the thread after a jump from %s', async (_name, from) => {
+    renderForJump(from);
+
+    await jump();
+
+    await expectThreadShownAt(INTENT);
+    expect(await screen.findByTestId('intent-activity-panel')).toBeInTheDocument();
+  });
+
+  // Compose defaults to a closed panel and has no toggle to reopen it.
+  it.each([
+    ['the page of its space', '/space/p1'],
+    ['another intent of its space', '/space/p1/intent/i2'],
+    ['an intent of another space', '/space/p2/intent/i9'],
+  ])(
+    'shows the thread of a draft on its compose page after a jump from %s',
+    async (_name, from) => {
+      renderForJump(from, { draft: true });
+
+      await jump();
+
+      await expectThreadShownAt(`${INTENT}/compose`);
+      expect(await screen.findByTestId('discussion-panel')).toHaveTextContent('Mentioned thread');
+    },
+  );
+
+  // Below 1024 px every route default is closed.
+  it.each([
+    ['the page of its space', '/space/p1'],
+    ['the graph of another intent', '/space/p1/intent/i2/graph'],
+  ])('keeps the panel open on a narrow screen after a jump from %s', async (_name, from) => {
+    setViewport(false);
+    renderForJump(from);
+
+    await jump();
+
+    await expectThreadShownAt(INTENT);
+    expect(await screen.findByTestId('intent-activity-panel')).toBeInTheDocument();
+  });
+
+  it('applies the route default again once the thread of the jump is closed', async () => {
+    renderForJump('/space/p1');
+    await jump();
+    await expectThreadShownAt(INTENT);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Close thread' }));
+    await userEvent.click(screen.getByRole('link', { name: 'Open graph' }));
+
+    expect(screen.getByTestId('current-location')).toHaveTextContent(`${INTENT}/graph`);
+    expect(screen.getByTestId('panel-state')).toHaveTextContent('closed');
   });
 });
 

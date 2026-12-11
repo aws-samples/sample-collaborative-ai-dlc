@@ -1320,13 +1320,21 @@ describe('mention notifications', () => {
     // Only the admin's LIVE connection — not the expired one, and no
     // self-mention notification for the author.
     expect(notificationCalls.map((c) => c.connectionId)).toEqual(['conn-admin-live']);
-    expect(notificationCalls[0].payload).toMatchObject({
+    // Exact shape: the existing fields keep their names and values, the thread
+    // anchor is added, and a sprint thread names no intent or project.
+    expect(notificationCalls[0].payload).toEqual({
       action: 'notification',
       type: 'discussion.mention',
+      sprintId,
       discussionId: 'disc-mention',
       messageId: 'dm-1-mention01',
+      byName: `${MEMBER_SUB}@example.com`,
       excerpt: 'ping @admin and @me',
+      entityType: 'sprint',
+      entityId: sprintId,
     });
+    expect(notificationCalls[0].payload).not.toHaveProperty('intentId');
+    expect(notificationCalls[0].payload).not.toHaveProperty('projectId');
   });
 });
 
@@ -2813,5 +2821,143 @@ describe('intent-scoped discussions', () => {
     expect(redacted.statusCode).toBe(200);
     expect(json(redacted).redacted).toBe(true);
     expect(json(redacted).content).not.toBe('secret');
+  });
+
+  describe('mention notifications', () => {
+    const BYSTANDER_SUB = 'bystander-user';
+
+    const mentionCalls = () =>
+      apiMock
+        .commandCalls(PostToConnectionCommand)
+        .map((c) => ({
+          connectionId: c.args[0].input.ConnectionId,
+          payload: JSON.parse(c.args[0].input.Data),
+        }))
+        .filter((c) => c.payload.type === 'discussion.mention');
+
+    const openThread = async ({ projectId, intentId }, body) =>
+      json(
+        await call('POST', intentPath('/discussions'), {
+          pathParameters: { projectId, intentId },
+          body,
+        }),
+      );
+
+    beforeEach(() => {
+      vi.stubEnv('CONNECTIONS_TABLE', CONNECTIONS_TABLE);
+      vi.stubEnv('WEBSOCKET_ENDPOINT', 'https://fake.execute-api.eu-west-1.amazonaws.com/ws');
+      connectionItems = [
+        { connectionId: 'conn-admin', userId: ADMIN_SUB, tokenExp: nowSec() + 300 },
+        { connectionId: 'conn-author', userId: MEMBER_SUB, tokenExp: nowSec() + 300 },
+        { connectionId: 'conn-bystander', userId: BYSTANDER_SUB, tokenExp: nowSec() + 300 },
+      ];
+    });
+
+    it('tells the mentioned user which project and intent the thread lives in', async () => {
+      const seeded = await seedIntent();
+      const { projectId, intentId } = seeded;
+      // A third member who is not mentioned must not be notified.
+      await g
+        .addV('User')
+        .property('id', BYSTANDER_SUB)
+        .property('email', `${BYSTANDER_SUB}@example.com`)
+        .next();
+      await g
+        .V()
+        .has('Project', 'id', projectId)
+        .as('p')
+        .V()
+        .has('User', 'id', BYSTANDER_SUB)
+        .as('u')
+        .addE('HAS_MEMBER')
+        .property('role', 'member')
+        .from_('p')
+        .to('u')
+        .next();
+      const thread = await openThread(seeded, { entityType: 'intent' });
+
+      const res = await call('POST', intentPath('/discussions/{discussionId}/messages'), {
+        pathParameters: { projectId, intentId, discussionId: thread.id },
+        body: {
+          id: 'dm-1-intentmention',
+          content: 'ping @admin and @me',
+          mentions: [ADMIN_SUB, MEMBER_SUB],
+        },
+      });
+      expect(res.statusCode).toBe(201);
+
+      // Only the mentioned admin: not the author's self-mention, not the bystander.
+      const calls = mentionCalls();
+      expect(calls.map((c) => c.connectionId)).toEqual(['conn-admin']);
+      // Exact shape: the seven existing fields plus exactly four location keys.
+      expect(calls[0].payload).toEqual({
+        action: 'notification',
+        type: 'discussion.mention',
+        sprintId: intentId,
+        discussionId: thread.id,
+        messageId: 'dm-1-intentmention',
+        byName: `${MEMBER_SUB}@example.com`,
+        excerpt: 'ping @admin and @me',
+        projectId,
+        intentId,
+        entityType: 'intent',
+        entityId: intentId,
+      });
+    });
+
+    it('reports the anchor of an artifact thread', async () => {
+      const seeded = await seedIntent();
+      const { projectId, intentId, artifactId } = seeded;
+      const thread = await openThread(seeded, { entityType: 'artifact', entityId: artifactId });
+
+      const res = await call('POST', intentPath('/discussions/{discussionId}/messages'), {
+        pathParameters: { projectId, intentId, discussionId: thread.id },
+        body: { id: 'dm-1-artifactmention', content: 'see @admin', mentions: [ADMIN_SUB] },
+      });
+      expect(res.statusCode).toBe(201);
+
+      const calls = mentionCalls();
+      expect(calls).toHaveLength(1);
+      expect(calls[0].payload).toMatchObject({
+        projectId,
+        intentId,
+        entityType: 'artifact',
+        entityId: artifactId,
+      });
+    });
+
+    it('names the project the membership check resolved, not the one in the path', async () => {
+      const seeded = await seedIntent();
+      const { projectId, intentId } = seeded;
+      const thread = await openThread(seeded, { entityType: 'intent' });
+
+      const res = await call('POST', intentPath('/discussions/{discussionId}/messages'), {
+        pathParameters: {
+          projectId: 'some-other-project',
+          intentId,
+          discussionId: thread.id,
+        },
+        body: { id: 'dm-1-pathmention', content: 'hi @admin', mentions: [ADMIN_SUB] },
+      });
+      expect(res.statusCode).toBe(201);
+
+      const calls = mentionCalls();
+      expect(calls).toHaveLength(1);
+      expect(calls[0].payload.projectId).toBe(projectId);
+      expect(calls[0].payload.intentId).toBe(intentId);
+    });
+
+    it('sends no notification for a message without mentions', async () => {
+      const seeded = await seedIntent();
+      const { projectId, intentId } = seeded;
+      const thread = await openThread(seeded, { entityType: 'intent' });
+
+      const res = await call('POST', intentPath('/discussions/{discussionId}/messages'), {
+        pathParameters: { projectId, intentId, discussionId: thread.id },
+        body: { id: 'dm-1-nomention01', content: 'nobody in particular' },
+      });
+      expect(res.statusCode).toBe(201);
+      expect(mentionCalls()).toEqual([]);
+    });
   });
 });

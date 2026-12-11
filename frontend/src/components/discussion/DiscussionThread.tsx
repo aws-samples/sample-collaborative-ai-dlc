@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Loader2, AlertCircle, RotateCcw } from 'lucide-react';
 import { groupMessages } from '@/lib/discussion';
@@ -12,6 +12,13 @@ import { MessageBubble } from './MessageBubble';
 // the IntersectionObserver lets the sheet advance the read cursor only when
 // the newest message is ACTUALLY on screen (opening the sheet off-screen
 // must not clear unread state).
+//
+// A thread opened from a mention notification passes `highlightMessageId`:
+// when that message is in the initial page the thread opens on it and marks
+// it for a moment. Older pages are never fetched to find it.
+
+/** How long the mentioned message stays marked. */
+export const MENTION_HIGHLIGHT_MS = 2500;
 
 interface Props {
   scope?: DiscussionScope;
@@ -30,6 +37,12 @@ interface Props {
   onAssistRetry?: (messageId: string) => void;
   /** Fires while the bottom of the thread is visible in the viewport. */
   onBottomVisible?: () => void;
+  /** One-shot request to open on this message and highlight it. */
+  highlightMessageId?: string | null;
+  /** True once the newest page is loaded: an absent message is then given up on. */
+  initialPageLoaded?: boolean;
+  /** Fires when the request was applied or given up, so the owner can drop it. */
+  onHighlightSettled?: () => void;
 }
 
 export function DiscussionThread({
@@ -47,6 +60,9 @@ export function DiscussionThread({
   onRedact,
   onAssistRetry,
   onBottomVisible,
+  highlightMessageId = null,
+  initialPageLoaded = false,
+  onHighlightSettled,
 }: Props) {
   const bottomRef = useRef<HTMLDivElement>(null);
   const dividerRef = useRef<HTMLDivElement>(null);
@@ -55,17 +71,24 @@ export function DiscussionThread({
   const didInitialScrollRef = useRef(false);
   const onBottomVisibleRef = useRef(onBottomVisible);
   onBottomVisibleRef.current = onBottomVisible;
+  const onHighlightSettledRef = useRef(onHighlightSettled);
+  onHighlightSettledRef.current = onHighlightSettled;
+  const [highlightedId, setHighlightedId] = useState<string | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
+  const settledHighlightRef = useRef<string | null>(null);
 
   // Initial position: the first-unread divider when present, else the bottom.
   useEffect(() => {
     if (didInitialScrollRef.current || messages.length === 0) return;
     didInitialScrollRef.current = true;
+    // The mentioned message, when loaded, is the start position instead.
+    if (highlightMessageId && messages.some((m) => m.id === highlightMessageId)) return;
     if (dividerRef.current) {
       dividerRef.current.scrollIntoView({ block: 'center' });
     } else {
       bottomRef.current?.scrollIntoView({ block: 'end' });
     }
-  }, [messages]);
+  }, [messages, highlightMessageId]);
 
   // Follow new messages when already near the bottom (or own sends).
   useEffect(() => {
@@ -81,6 +104,44 @@ export function DiscussionThread({
       bottomRef.current?.scrollIntoView({ block: 'end' });
     }
   }, [messages, pending]);
+
+  // Mention highlight. Declared after the scroll effects above so that, on the
+  // commit where the message appears, this position is the one that sticks.
+  useEffect(() => {
+    if (!highlightMessageId) {
+      settledHighlightRef.current = null;
+      return;
+    }
+    if (settledHighlightRef.current === highlightMessageId) return;
+    if (!messages.some((m) => m.id === highlightMessageId)) {
+      // Not in the newest page: the thread keeps its usual position.
+      if (initialPageLoaded) {
+        settledHighlightRef.current = highlightMessageId;
+        onHighlightSettledRef.current?.();
+      }
+      return;
+    }
+    settledHighlightRef.current = highlightMessageId;
+    const target = [
+      ...(containerRef.current?.querySelectorAll<HTMLElement>('[data-message-id]') ?? []),
+    ].find((el) => el.dataset.messageId === highlightMessageId);
+    // Instant, never smooth: nothing animates under reduced motion.
+    target?.scrollIntoView({ block: 'center' });
+    setHighlightedId(highlightMessageId);
+    if (highlightTimerRef.current !== null) clearTimeout(highlightTimerRef.current);
+    highlightTimerRef.current = window.setTimeout(() => {
+      highlightTimerRef.current = null;
+      setHighlightedId(null);
+    }, MENTION_HIGHLIGHT_MS);
+    onHighlightSettledRef.current?.();
+  }, [highlightMessageId, messages, initialPageLoaded]);
+
+  useEffect(
+    () => () => {
+      if (highlightTimerRef.current !== null) clearTimeout(highlightTimerRef.current);
+    },
+    [],
+  );
 
   // Visible-read trigger: IntersectionObserver on the bottom
   // sentinel AND document.visibilityState — both checked by the sheet.
@@ -110,6 +171,7 @@ export function DiscussionThread({
         canRedact={canRedact}
         onRedact={onRedact}
         onAssistRetry={onAssistRetry}
+        highlightedMessageId={highlightedId}
       />
     ));
 

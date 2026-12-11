@@ -1,12 +1,17 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@/test/query';
 import userEvent from '@testing-library/user-event';
+import type { DiscussionMessage } from '@/services/discussions';
+
+// What the mocked thread hook reports; each test sets what it needs.
+const thread = vi.hoisted(() => ({ messages: [] as DiscussionMessage[], seeded: false }));
 
 const useDiscussion = vi.hoisted(() =>
   vi.fn((_args: unknown) => ({
-    messages: [],
+    messages: thread.messages,
     pending: [],
     synced: true,
+    seeded: thread.seeded,
     hasMoreOlder: false,
     loadingOlder: false,
     loadOlder: vi.fn(),
@@ -45,7 +50,11 @@ vi.mock('./DiscussionProvider', () => ({
 
 import { DiscussionPanel } from './DiscussionPanel';
 
-beforeEach(() => useDiscussions.mockReset().mockReturnValue(null));
+beforeEach(() => {
+  useDiscussions.mockReset().mockReturnValue(null);
+  thread.messages = [];
+  thread.seeded = false;
+});
 
 describe('DiscussionPanel current user identity', () => {
   it('initializes discussion ownership and presence with Cognito sub', () => {
@@ -100,5 +109,101 @@ describe('DiscussionPanel close behavior', () => {
     await userEvent.keyboard('{Escape}');
     expect(close).toHaveBeenCalledOnce();
     expect(onClose).toHaveBeenCalledOnce();
+  });
+});
+
+// The panel is what hands a mention jump's request to the thread, so this runs
+// the real thread below the real panel.
+describe('DiscussionPanel mention highlight', () => {
+  const clearHighlight = vi.fn();
+
+  const message = (id: string, minute: number): DiscussionMessage => {
+    const at = new Date(Date.UTC(2026, 0, 1, 0, minute)).toISOString();
+    return {
+      id,
+      content: `text of ${id}`,
+      authorId: `user-${id}`,
+      authorName: `User ${id}`,
+      authorType: 'user',
+      mentions: [],
+      createdAt: at,
+      updatedAt: at,
+      discussionId: 'disc-1',
+      sprintId: 'intent-1',
+    };
+  };
+
+  const openThreadWithRequest = (highlightMessageId: string) =>
+    useDiscussions.mockReturnValue({
+      scope: { kind: 'intent', projectId: 'project-1', intentId: 'intent-1' },
+      isOpen: true,
+      loading: false,
+      error: null,
+      fallbackTitle: '',
+      activeDiscussion: {
+        id: 'disc-1',
+        title: null,
+        entityType: 'intent',
+        entityId: 'intent-1',
+        entityTitle: 'Checkout flow',
+        sprintId: 'intent-1',
+        status: 'open',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        createdBy: 'author',
+        createdByName: 'Author',
+        lastMessageAt: '2026-01-01T00:00:00.000Z',
+      },
+      members: [],
+      role: 'member',
+      assistAgentCli: null,
+      close: vi.fn(),
+      reloadDiscussions: vi.fn(),
+      setActiveDiscussion: vi.fn(),
+      highlightMessageId,
+      clearHighlight,
+    });
+
+  const highlighted = () => document.querySelector('[data-highlighted]');
+
+  beforeEach(() => {
+    clearHighlight.mockReset();
+    // jsdom has no layout: scrolling and the visible-read observer get stand-ins.
+    Element.prototype.scrollIntoView = vi.fn();
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+  });
+
+  afterEach(() => {
+    delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+    vi.unstubAllGlobals();
+  });
+
+  it('outlines the message a mention jump asked for and drops the request', () => {
+    thread.messages = [message('dm-1', 1), message('dm-2', 2), message('dm-3', 3)];
+    thread.seeded = true;
+    openThreadWithRequest('dm-2');
+
+    render(<DiscussionPanel />);
+
+    expect(highlighted()).toHaveAttribute('data-message-id', 'dm-2');
+    expect(clearHighlight).toHaveBeenCalledOnce();
+  });
+
+  it('gives up on a message outside the newest page only once that page is loaded', () => {
+    thread.messages = [message('dm-1', 1)];
+    openThreadWithRequest('dm-older');
+
+    const { rerender } = render(<DiscussionPanel />);
+    expect(clearHighlight).not.toHaveBeenCalled();
+
+    thread.seeded = true;
+    rerender(<DiscussionPanel />);
+    expect(clearHighlight).toHaveBeenCalledOnce();
+    expect(highlighted()).toBeNull();
   });
 });

@@ -38,6 +38,10 @@ const SprintPipelineBar = lazyWithPreload(() =>
 import { StatusBar } from '@/components/layout/StatusBar';
 import { CommandPalette } from '@/components/layout/CommandPalette';
 import { DiscussionProvider, useDiscussions } from '@/components/discussion/DiscussionProvider';
+import type {
+  DiscussionOpenCause,
+  PendingMentionJump,
+} from '@/components/discussion/DiscussionProvider';
 import { IntentProvider } from '@/contexts/IntentContext';
 import { useProjectSprintsCache } from '@/hooks/useProjectsCache';
 import { CreateSpaceContext } from './createSpaceDialog';
@@ -267,6 +271,15 @@ export function AppShell() {
   const activityReturnFocusRef = useRef<HTMLElement | null>(null);
   const shouldFocusActivityOverlayRef = useRef(false);
 
+  // A mention jump waits here for its route. The shell outlives the discussion
+  // provider, which entering a space remounts.
+  const pendingMentionJump = useRef<PendingMentionJump | null>(null);
+  // True while the thread a mention jump opened is still open. Its panel then
+  // stays as it is when the route default changes: the jump opens the thread
+  // while the route changes, a draft is sent on to compose, which defaults to
+  // closed, and below 1024 px every default is closed.
+  const jumpThreadOpen = useRef(false);
+
   // Track the route category so the panel default reapplies on section
   // navigation but not on every render — preserves manual toggle. The first
   // run only records the category: the initial state already applied the
@@ -281,6 +294,7 @@ export function AppShell() {
     }
     if (nextDefault !== prevRouteDefault.current) {
       prevRouteDefault.current = nextDefault;
+      if (jumpThreadOpen.current) return;
       setActivityPanelOpen(
         shouldActivityPanelDefaultOpen({
           width: window.innerWidth,
@@ -344,6 +358,21 @@ export function AppShell() {
     }
     setActivityPanelOpen(true);
   }, [showActivity, creatingIntent, panelsInline]);
+  const handleDiscussionOpen = useCallback(
+    (cause: DiscussionOpenCause) => {
+      jumpThreadOpen.current = cause === 'jump';
+      showActivityPanel();
+    },
+    [showActivityPanel],
+  );
+  // Only a thread that was open and then closed ends the jump: the provider
+  // also reports "closed" when it mounts.
+  const discussionWasOpen = useRef(false);
+  const handleDiscussionOpenChange = useCallback((open: boolean) => {
+    if (discussionWasOpen.current && !open) jumpThreadOpen.current = false;
+    discussionWasOpen.current = open;
+    setDiscussionOpen(open);
+  }, []);
   const toggleActivity = useCallback(() => {
     if (panelsInline) writePersistedActivityPanelOpen(!activityPanelOpen);
     if (activityPanelOpen) closeActivityPanel();
@@ -391,7 +420,11 @@ export function AppShell() {
           IntentProvider is likewise always mounted (inert off intent routes)
           so the routed IntentView and the AppShell-hosted IntentActivityPanel
           share one fetch/realtime/output-buffer state. */}
-          <DiscussionProvider onDiscussionOpen={showActivityPanel} onOpenChange={setDiscussionOpen}>
+          <DiscussionProvider
+            onDiscussionOpen={handleDiscussionOpen}
+            onOpenChange={handleDiscussionOpenChange}
+            pendingJump={pendingMentionJump}
+          >
             <IntentProvider onAgentFocus={showActivityPanel}>
               <div className="flex h-screen flex-col bg-background">
                 <a
