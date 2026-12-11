@@ -113,6 +113,8 @@ const spacesTree = (entries: string[]) => (
         <Route path="/spaces/new" element={<h1>New space</h1>} />
         <Route path="/spaces" element={<Spaces />} />
         <Route path="/dashboard" element={<Spaces />} />
+        <Route path="/space/:projectId" element={<h1>Space</h1>} />
+        <Route path="/space/:projectId/settings" element={<h1>Space settings</h1>} />
       </Routes>
     </Shell>
   </MemoryRouter>
@@ -134,6 +136,7 @@ afterEach(() => {
   fixtures.projects = [];
   fixtures.loading = false;
   fixtures.error = null;
+  fixtures.deleteSpace.mockReset();
   fixtures.refresh.mockReset();
   fixtures.preloadRoute.mockReset();
   fixtures.prefetchHref.mockReset();
@@ -338,6 +341,91 @@ describe('Create space navigation', () => {
 });
 
 describe('Spaces cards', () => {
+  it.each(['grid', 'list'])('offers the same owner-only actions in %s view', async (view) => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    localStorage.setItem('aidlc-spaces-view', view);
+    fixtures.projects = [
+      space('retail', 'Retail', []),
+      space('member', 'Member space', [], { userRole: 'member' }),
+      space('viewer', 'Viewer space', [], { userRole: 'viewer' }),
+      space('unknown', 'Unknown role', [], { userRole: undefined }),
+    ];
+    renderSpaces();
+
+    expect(screen.getAllByRole('button', { name: /Actions for space/ })).toHaveLength(1);
+    await user.click(screen.getByRole('button', { name: 'Actions for space Retail' }));
+    expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual([
+      'Space settings',
+      'Delete space',
+    ]);
+    expect(screen.getByTestId('current-location')).toHaveTextContent(/^\/dashboard$/);
+  });
+
+  it.each([false, true])(
+    'opens settings from the card menu without navigating to the space (active intents: %s)',
+    async (hasIntents) => {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      fixtures.projects = [
+        space('retail', 'Retail', hasIntents ? [intent('r1', 'RUNNING', hoursAgo(0.1))] : []),
+      ];
+      renderSpaces();
+
+      await user.click(screen.getByRole('button', { name: 'Actions for space Retail' }));
+      expect(screen.getByTestId('current-location')).toHaveTextContent(/^\/dashboard$/);
+      await user.click(screen.getByRole('menuitem', { name: 'Space settings' }));
+      expect(screen.getByTestId('current-location')).toHaveTextContent(
+        /^\/space\/retail\/settings$/,
+      );
+    },
+  );
+
+  it('supports keyboard opening, dismissal and selection of the card menu', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    fixtures.projects = [space('retail', 'Retail', [])];
+    renderSpaces();
+
+    screen.getByRole('link', { name: 'Retail' }).focus();
+    await user.tab();
+    const trigger = screen.getByRole('button', { name: 'Actions for space Retail' });
+    expect(trigger).toHaveFocus();
+    await user.keyboard('{Enter}');
+    expect(screen.getByRole('menuitem', { name: 'Space settings' })).toHaveFocus();
+    expect(screen.getByTestId('current-location')).toHaveTextContent(/^\/dashboard$/);
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+    await user.keyboard('{Enter}{ArrowDown}{Enter}');
+    expect(screen.getByRole('alertdialog', { name: 'Delete Retail?' })).toBeVisible();
+    expect(screen.getByTestId('current-location')).toHaveTextContent(/^\/dashboard$/);
+    expect(fixtures.deleteSpace).not.toHaveBeenCalled();
+  });
+
+  it('requires confirmation before deleting from a card and lets the owner cancel', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    fixtures.projects = [space('retail', 'Retail', [intent('r1', 'RUNNING', hoursAgo(0.1))])];
+    fixtures.deleteSpace.mockResolvedValueOnce(undefined);
+    renderSpaces();
+
+    const openDelete = async () => {
+      await user.click(screen.getByRole('button', { name: 'Actions for space Retail' }));
+      await user.click(screen.getByRole('menuitem', { name: 'Delete space' }));
+      expect(screen.getByTestId('current-location')).toHaveTextContent(/^\/dashboard$/);
+      return screen.getByRole('alertdialog', { name: 'Delete Retail?' });
+    };
+    const dialog = await openDelete();
+    expect(dialog).toHaveTextContent(/running or waiting work/);
+    expect(fixtures.deleteSpace).not.toHaveBeenCalled();
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(fixtures.deleteSpace).not.toHaveBeenCalled();
+
+    const confirmation = await openDelete();
+    await user.click(within(confirmation).getByRole('button', { name: 'Delete space' }));
+    expect(fixtures.deleteSpace).toHaveBeenCalledExactlyOnceWith('retail');
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(screen.getByTestId('current-location')).toHaveTextContent(/^\/dashboard$/);
+  });
+
   it("are the default view and fold each space's open intents behind one line, what needs someone first", async () => {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
     fixtures.projects = [
