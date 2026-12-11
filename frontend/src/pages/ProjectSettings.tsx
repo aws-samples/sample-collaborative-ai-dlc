@@ -132,7 +132,7 @@ export default function ProjectSettings() {
   if (!projectId) return <div className="p-6">Space not found</div>;
 
   return (
-    <div className="h-full overflow-y-auto">
+    <div className="relative h-full overflow-y-auto">
       <div className="space-y-6">
         {/* Header */}
         <div className="flex items-center gap-3">
