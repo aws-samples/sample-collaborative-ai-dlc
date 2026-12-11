@@ -470,7 +470,7 @@ terraform -chdir=terraform output -raw application_domain
 
 ### GitHub (code host + GitHub Issues)
 
-The settings below configure GitHub.com. For GitHub Enterprise Server, configure OAuth through [`github_instance_secrets`](#github_instance_secrets), GitHub Apps through [`github_instance_app_secrets`](#github_instance_app_secrets), or both. See [GHES setup](../using-the-platform/git-integration.md#register-a-github-enterprise-server-instance). Public and private hosts keep separate credentials.
+The settings below configure GitHub.com. For GitHub Enterprise Server, configure OAuth through [`github_instance_secrets`](#github_instance_secrets), GitHub Apps through [`github_instance_app_secrets`](#github_instance_app_secrets), or both. See [GHES setup](../development/git-integration.md#register-a-github-enterprise-server-instance). Public and private hosts keep separate credentials.
 
 Configure OAuth and GitHub App independently. They remain enabled simultaneously, and each space chooses its authentication type.
 
@@ -979,7 +979,7 @@ Operators have two equivalent paths, both idempotent:
     --payload '{"dryRun":true}' --cli-binary-format raw-in-base64-out /tmp/out.json
   ```
 
-Both paths share the same shared core, so the result is identical. Migration is **never** automatic — operators run it on demand. See [Git and Tracker Integration → Migrating from legacy issue integration](../using-the-platform/git-integration.md#migrating-from-legacy-issue-integration) for full context, including why nothing is removed and the migration tooling stays deployed permanently.
+Both paths share the same shared core, so the result is identical. Migration is **never** automatic — operators run it on demand. See [Git and Tracker Integration → Migrating from legacy issue integration](../development/git-integration.md#migrating-from-legacy-issue-integration) for full context, including why nothing is removed and the migration tooling stays deployed permanently.
 
 ## Terraform variable details
 
@@ -1046,7 +1046,7 @@ Example: `environment = "prod"` for production; `environment = "test"` for a dis
 | `"public-egress"` | Also routes OAuth connectors, the credential broker, and seed-blocks through NAT, useful for provider IP allowlists or private GitLab. |
 | `"all"`           | Places every Lambda in the private subnets, adding a dependency on the VPC's outbound connectivity for public services.                |
 
-Example: `lambda_vpc_scope = "public-egress"`. Allowlist every NAT address printed by deployment: one for non-production, two for `prod`. See [static egress IPs](../using-the-platform/git-integration.md#static-egress-ips).
+Example: `lambda_vpc_scope = "public-egress"`. Allowlist every NAT address printed by deployment: one for non-production, two for `prod`. See [static egress IPs](../development/git-integration.md#static-egress-ips).
 
 #### `vpc_block_public_access_exclusion`
 
@@ -1305,7 +1305,7 @@ github_instance_secrets = {
 }
 ```
 
-See [GHES setup](../using-the-platform/git-integration.md#register-a-github-enterprise-server-instance) for OAuth registration, network access, and deployment verification. Disconnect users before removing an instance.
+See [GHES setup](../development/git-integration.md#register-a-github-enterprise-server-instance) for OAuth registration, network access, and deployment verification. Disconnect users before removing an instance.
 
 #### `github_instance_app_secrets`
 
@@ -1321,7 +1321,7 @@ github_instance_app_secrets = {
 }
 ```
 
-See [GHES App setup and independent testing](../using-the-platform/git-integration.md#github-app-setup). Installation IDs are discovered per repository. Changing the App ID requires rebinding that host's spaces.
+See [GHES App setup and independent testing](../development/git-integration.md#github-app-setup). Installation IDs are discovered per repository. Changing the App ID requires rebinding that host's spaces.
 
 #### `gitlab_instance_secrets`
 
@@ -1337,7 +1337,7 @@ gitlab_instance_secrets = {
 }
 ```
 
-Register the OAuth app and provide network access as described in [self-managed GitLab setup](../using-the-platform/git-integration.md#register-a-self-managed-gitlab-instance). Disconnect users before removing an instance.
+Register the OAuth app and provide network access as described in [self-managed GitLab setup](../development/git-integration.md#register-a-self-managed-gitlab-instance). Disconnect users before removing an instance.
 
 #### `lane_sync_policy`
 

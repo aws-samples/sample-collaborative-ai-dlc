@@ -980,3 +980,17 @@ converts the colors to sRGB, and checks WCAG contrast ratios:
 
 A failing case names the token and the theme. Fix the token value in
 `index.css`; do not relax the threshold.
+
+## Progressive repository discovery
+
+Run `npx vitest run --project=shared lambda/shared/test/repository-discovery.test.js`
+for deterministic coverage of large inventories, bounded requests, access
+filtering, continuation, retries, timeouts and token refresh.
+
+Before release, measure deployed discovery with more than 5,000 repositories
+across multiple workspaces, organizations or installations. Use the configured
+Lambda memory (current defaults: GitLab 512 MB; other connectors 128 MB).
+Record provider, inventory size, memory, date, cold/warm duration, peak memory,
+first-page time and total request count. Include slow and throttled responses;
+verify pages return before the API Gateway deadline and retries preserve
+completeness. Mock timing does not replace live measurements.

@@ -30,7 +30,11 @@ vi.mock('@/services/gitProvider', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/services/gitProvider')>();
   return {
     ...actual,
-    githubAppService: { ...actual.githubAppService, listRepos: listAppRepos },
+    githubAppService: {
+      ...actual.githubAppService,
+      listRepos: listAppRepos,
+      discoverRepos: (...args: unknown[]) => listAppRepos(...args),
+    },
     getGitProviderService: (provider: GitProvider) => {
       const service = actual.getGitProviderService(provider);
       // Only mock searchRepos and listReposPage where the real service offers
@@ -38,6 +42,17 @@ vi.mock('@/services/gitProvider', async (importOriginal) => {
       return {
         ...service,
         listRepos,
+        discoverRepos: async (cursor: string | null, search: string, options: unknown) => {
+          if (service.searchRepos && search) return searchRepos(search, options);
+          if (!service.listReposPage) return listRepos(options);
+          const page = await listReposPage(cursor === null ? 1 : Number(cursor), options);
+          return Array.isArray(page)
+            ? page
+            : {
+                repos: page.repos,
+                nextCursor: page.nextPage === null ? null : String(page.nextPage),
+              };
+        },
         ...(service.searchRepos ? { searchRepos } : {}),
         ...(service.listReposPage ? { listReposPage } : {}),
       };
@@ -245,13 +260,29 @@ describe('GitRepoSelect cached discovery', () => {
     expect(screen.queryByTitle(deep.fullName)).toBeNull();
   });
 
+  it('drops old GitLab search discoveries when refreshing the unfiltered catalog', async () => {
+    listRepos.mockResolvedValue([recent]);
+    searchRepos.mockResolvedValue([deep]);
+    await renderPicker('gitlab');
+    await typeSearch('steering');
+    // Refresh immediately after clearing, before the server-search debounce.
+    fireEvent.change(screen.getByPlaceholderText('Search repositories...'), {
+      target: { value: '' },
+    });
+    expect(screen.getByTitle(deep.fullName)).toBeVisible();
+    await act(async () =>
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh repositories' })),
+    );
+    expect(screen.queryByTitle(deep.fullName)).toBeNull();
+  });
+
   it('retries incomplete pagination through refresh without looping after a failure', async () => {
     listReposPage
       .mockResolvedValueOnce({ repos: [recent], nextPage: 2 })
       .mockRejectedValueOnce(new Error('Rate limited'));
     await renderPicker('github');
     expect(listReposPage).toHaveBeenCalledTimes(2);
-    expect(screen.getByRole('alert')).toHaveTextContent('Refresh to try again');
+    expect(screen.getByRole('alert')).toHaveTextContent('Retry to continue');
     listReposPage
       .mockResolvedValueOnce({ repos: [recent], nextPage: 2 })
       .mockResolvedValueOnce({ repos: [deep], nextPage: null });
@@ -533,7 +564,7 @@ describe('GitRepoSelect, GitHub repositories page by page', () => {
 
     expect(screen.getByTitle(recent.fullName)).toBeInTheDocument();
     expect(screen.getByRole('alert')).toHaveTextContent(
-      'Some repositories could not be loaded. Refresh to try again.',
+      'Some repositories could not be loaded. Retry to continue.',
     );
   });
 
@@ -553,9 +584,7 @@ describe('GitRepoSelect, GitHub repositories page by page', () => {
     await act(async () => {});
 
     expect(listReposPage).toHaveBeenCalledTimes(10);
-    expect(
-      screen.getByText('Showing the 1,000 most recently updated repositories.'),
-    ).toBeInTheDocument();
+    expect(screen.getByText('More repositories are available.')).toBeInTheDocument();
   });
 
   it('lists the GitHub App repositories in one request, without paging', async () => {
@@ -680,9 +709,134 @@ describe('GitRepoSelect, one repository', () => {
     await act(() => vi.runAllTimersAsync());
 
     expect(
-      screen.getByText(/most recently updated repositories/, {
+      screen.getByText(/More repositories are available/, {
         selector: '[role="status"]',
       }),
     ).toBeInTheDocument();
+  });
+});
+
+describe('resumable repository discovery', () => {
+  it('loads beyond the initial budget and preserves the selected row', async () => {
+    listReposPage.mockImplementation(async (page: number) => ({
+      repos: [repo(page, `org/r${page}`)],
+      nextPage: page < 12 ? page + 1 : null,
+    }));
+    render(<GitRepoSelect provider="github" multiple value={['org/r1']} onChange={vi.fn()} />);
+    await act(async () => {});
+    expect(listReposPage).toHaveBeenCalledTimes(10);
+    await act(async () =>
+      fireEvent.click(screen.getByRole('button', { name: 'Load more repositories' })),
+    );
+    expect(screen.getByTitle('org/r12')).toBeVisible();
+    expect(screen.getByRole('checkbox', { name: /^org\/r1🔒$/ })).toBeChecked();
+    expect(listReposPage.mock.calls.map(([page]) => page)).toEqual([
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+    ]);
+  });
+
+  it('retries the failed continuation without fetching page one again', async () => {
+    listReposPage
+      .mockResolvedValueOnce({ repos: [recent], nextPage: 2 })
+      .mockRejectedValueOnce(new Error('throttled'))
+      .mockResolvedValueOnce({ repos: [], nextPage: 3 })
+      .mockResolvedValueOnce({ repos: [deep, recent, deep], nextPage: null });
+    await renderPicker('github');
+    await act(async () =>
+      fireEvent.click(screen.getByRole('button', { name: 'Retry loading more repositories' })),
+    );
+    expect(listReposPage.mock.calls.map(([page]) => page)).toEqual([1, 2, 2, 3]);
+    expect(screen.getAllByTitle(recent.fullName)).toHaveLength(1);
+    expect(screen.getAllByTitle(deep.fullName)).toHaveLength(1);
+  });
+
+  it('keeps later-page throttling retryable without requiring reauthorization', async () => {
+    listReposPage
+      .mockResolvedValueOnce({ repos: [recent], nextPage: 2 })
+      .mockRejectedValueOnce(new ApiError(429, 'Rate limited', { reconnect: false }))
+      .mockResolvedValueOnce({ repos: [deep], nextPage: null });
+    const onAuthorizationRequired = vi.fn();
+    render(
+      <GitRepoSelect
+        provider="github"
+        multiple
+        value={[recent.fullName]}
+        onChange={vi.fn()}
+        onAuthorizationRequired={onAuthorizationRequired}
+      />,
+    );
+    await act(async () => {});
+    expect(screen.getByTitle(recent.fullName)).toBeVisible();
+    expect(onAuthorizationRequired).toHaveBeenLastCalledWith(false);
+    await act(async () =>
+      fireEvent.click(screen.getByRole('button', { name: 'Retry loading more repositories' })),
+    );
+    expect(screen.getByTitle(deep.fullName)).toBeVisible();
+    expect(listReposPage.mock.calls.map(([page]) => page)).toEqual([1, 2, 2]);
+  });
+
+  it('does not report an access failure when the initial CodeCommit pages are empty', async () => {
+    listRepos.mockImplementation(async () => ({
+      repos: [],
+      nextCursor: String(listRepos.mock.calls.length + 1),
+    }));
+    await renderPicker('codecommit');
+    expect(listRepos).toHaveBeenCalledTimes(10);
+    expect(screen.queryByText(/Ask your AWS admin/)).toBeNull();
+    expect(screen.getByText('No repositories found in the pages loaded so far.')).toBeVisible();
+    listRepos.mockResolvedValueOnce({ repos: [repo(201, ARN)], nextCursor: null });
+    await act(async () =>
+      fireEvent.click(screen.getByRole('button', { name: 'Load more repositories' })),
+    );
+    expect(screen.getByTitle(ARN)).toBeVisible();
+  });
+
+  it('retains rows and stops automatically on a repeated cursor', async () => {
+    listReposPage
+      .mockResolvedValueOnce({ repos: [recent], nextPage: 2 })
+      .mockResolvedValue({ repos: [deep], nextPage: 2 });
+    await renderPicker('github');
+    expect(listReposPage).toHaveBeenCalledTimes(2);
+    expect(screen.getByTitle(recent.fullName)).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Retry loading more repositories' })).toBeEnabled();
+  });
+
+  it('ignores an old provider response and resets its search while in flight', async () => {
+    let finish: (value: unknown) => void = () => {};
+    listReposPage.mockResolvedValueOnce({ repos: [recent], nextPage: 2 }).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    listRepos.mockResolvedValue([deep]);
+    const view = render(<GitRepoSelect provider="github" value="" onChange={vi.fn()} />);
+    await act(async () => {});
+    await typeSearch('recent');
+    view.rerender(<GitRepoSelect provider="bitbucket" value="" onChange={vi.fn()} />);
+    await act(async () => {});
+    await act(async () => finish({ repos: [repo(7, 'old/stale')], nextPage: null }));
+    expect(screen.getByPlaceholderText('Search repositories...')).toHaveValue('');
+    expect(screen.queryByTitle('old/stale')).toBeNull();
+    expect(screen.getByTitle(deep.fullName)).toBeVisible();
+  });
+
+  it('resumes GitLab search and discards a previous query response', async () => {
+    listRepos.mockResolvedValue([recent]);
+    let oldSearch: (value: unknown) => void = () => {};
+    searchRepos
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          oldSearch = resolve;
+        }),
+      )
+      .mockResolvedValueOnce({ repos: [deep], nextCursor: 'search-next' })
+      .mockResolvedValueOnce({ repos: [repo(3, 'org/steering-extra')], nextCursor: null });
+    await renderPicker('gitlab');
+    await typeSearch('previous');
+    await typeSearch('steering');
+    await act(async () => oldSearch([repo(4, 'org/steering-stale')]));
+    expect(screen.queryByTitle('org/steering-stale')).toBeNull();
+    expect(screen.getByTitle('org/steering-extra')).toBeVisible();
+    expect(searchRepos).toHaveBeenCalledTimes(3);
   });
 });

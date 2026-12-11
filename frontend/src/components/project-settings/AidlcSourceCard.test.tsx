@@ -36,13 +36,18 @@ vi.mock('@/services/gitProvider', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/services/gitProvider')>();
   return {
     ...actual,
-    githubAppService: { ...actual.githubAppService, listRepos: appListRepos },
+    githubAppService: {
+      ...actual.githubAppService,
+      listRepos: appListRepos,
+      discoverRepos: (...args: unknown[]) => appListRepos(args[2], args[3]),
+    },
     getGitProviderService: (provider: GitProvider, instance?: string) => {
       const service = actual.getGitProviderService(provider, instance);
       const listRepos = () => providerListRepos(provider, instance);
       return {
         ...service,
         listRepos,
+        discoverRepos: listRepos,
         getAuthUrl,
         // GitHub pages its personal list: serve it as a single page.
         ...(service.listReposPage

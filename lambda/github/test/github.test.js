@@ -169,54 +169,66 @@ describe('github handler', () => {
       });
     });
 
-    it('keeps same-name public and self-managed projects and tokens independent across disconnect', async () => {
-      const userPrefix = `/${SSM_PREFIX}/${USER_ID}`;
-      const rows = new Map(
-        ['public', instance].map((host) => [
-          `github#${host}`,
-          {
-            userId: USER_ID,
-            provider: 'github',
-            parameterName: `${userPrefix}/${host === 'public' ? 'github' : 'github-private'}`,
-            ...(host === 'public' ? {} : { instance }),
-          },
-        ]),
-      );
-      ddbMock.on(GetCommand).callsFake(({ Key }) => ({ Item: rows.get(Key.providerInstance) }));
-      ddbMock.on(DeleteCommand).callsFake(({ Key }) => {
-        rows.delete(Key.providerInstance);
-        return {};
-      });
-      ssmMock.on(GetParameterCommand).callsFake(({ Name }) => ({
-        Parameter: {
-          Value: JSON.stringify({
-            accessToken: Name.endsWith('-private') ? 'private-token' : 'public-token',
-          }),
-        },
-      }));
-      const fetch = mockFetch([{ body: [{ id: 1, full_name: 'group/repo' }] }]);
-      const handler = await loadHandler();
-      const list = async (params) =>
-        JSON.parse(
-          (await handler(makeEvent('GET', '/github/repos', { queryStringParameters: params })))
-            .body,
+    it.each([undefined, 'cursor'])(
+      'keeps same-name public and self-managed projects and tokens independent across disconnect (%s)',
+      async (pagination) => {
+        const userPrefix = `/${SSM_PREFIX}/${USER_ID}`;
+        const rows = new Map(
+          ['public', instance].map((host) => [
+            `github#${host}`,
+            {
+              userId: USER_ID,
+              provider: 'github',
+              parameterName: `${userPrefix}/${host === 'public' ? 'github' : 'github-private'}`,
+              ...(host === 'public' ? {} : { instance }),
+            },
+          ]),
         );
-      expect((await list({ instance }))[0].fullName).toBe(`github:${instance}/group/repo`);
-      await handler(
-        makeEvent('DELETE', '/github/disconnect', { queryStringParameters: { instance } }),
-      );
-      expect(rows.has(`github#${instance}`)).toBe(false);
-      expect((await list({}))[0].fullName).toBe('group/repo');
-      expect(
-        fetch.mock.calls.map(([url, options]) => [
-          new URL(url).host,
-          options.headers.Authorization,
-        ]),
-      ).toEqual([
-        [instance, 'Bearer private-token'],
-        ['api.github.com', 'Bearer public-token'],
-      ]);
-    });
+        ddbMock.on(GetCommand).callsFake(({ Key }) => ({ Item: rows.get(Key.providerInstance) }));
+        ddbMock.on(DeleteCommand).callsFake(({ Key }) => {
+          rows.delete(Key.providerInstance);
+          return {};
+        });
+        ssmMock.on(GetParameterCommand).callsFake(({ Name }) => ({
+          Parameter: {
+            Value: JSON.stringify({
+              accessToken: Name.endsWith('-private') ? 'private-token' : 'public-token',
+            }),
+          },
+        }));
+        const fetch = mockFetch([{ body: [{ id: 1, full_name: 'group/repo' }] }]);
+        const handler = await loadHandler();
+        const list = async (params) =>
+          JSON.parse(
+            (
+              await handler(
+                makeEvent('GET', '/github/repos', {
+                  queryStringParameters: { ...params, pagination },
+                }),
+              )
+            ).body,
+          );
+        const privateResult = await list({ instance });
+        expect((pagination ? privateResult.repos : privateResult)[0].fullName).toBe(
+          `github:${instance}/group/repo`,
+        );
+        await handler(
+          makeEvent('DELETE', '/github/disconnect', { queryStringParameters: { instance } }),
+        );
+        expect(rows.has(`github#${instance}`)).toBe(false);
+        const publicResult = await list({});
+        expect((pagination ? publicResult.repos : publicResult)[0].fullName).toBe('group/repo');
+        expect(
+          fetch.mock.calls.map(([url, options]) => [
+            new URL(url).host,
+            options.headers.Authorization,
+          ]),
+        ).toEqual([
+          [instance, 'Bearer private-token'],
+          ['api.github.com', 'Bearer public-token'],
+        ]);
+      },
+    );
 
     it('rejects unknown hosts before a secret read and tampered state before token exchange', async () => {
       const handler = await loadHandler();
@@ -275,6 +287,48 @@ describe('github handler', () => {
   });
 
   describe('getOAuthCredentials', () => {
+    it('opts into scoped cursors without changing numeric or bare-array callers', async () => {
+      mockGitConnection();
+      mockResolveGitToken();
+      const fetch = mockFetch([
+        {
+          body: [{ id: 1, name: 'one', full_name: 'org/one' }],
+          headers: { link: '<next>; rel="next"' },
+        },
+      ]);
+      const handler = await loadHandler();
+      const query = { pagination: 'cursor' };
+      const first = await handler(
+        makeEvent('GET', '/github/repos', { queryStringParameters: query }),
+      );
+      const result = JSON.parse(first.body);
+      expect(first.statusCode).toBe(200);
+      expect(result).toMatchObject({
+        repos: [{ fullName: 'org/one' }],
+        nextCursor: expect.any(String),
+      });
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(fetch.mock.calls[0][1].signal).toBeInstanceOf(AbortSignal);
+      const next = await handler(
+        makeEvent('GET', '/github/repos', {
+          queryStringParameters: { ...query, cursor: result.nextCursor },
+        }),
+      );
+      expect(next.statusCode).toBe(200);
+      expect(fetch.mock.calls[1][0]).toContain('page=2');
+      const denied = await handler(
+        makeEvent('GET', '/github/repos', { authorizer: {}, queryStringParameters: query }),
+      );
+      expect(denied.statusCode).toBe(401);
+      const invalid = await handler(
+        makeEvent('GET', '/github/repos', {
+          queryStringParameters: { ...query, cursor: 'malformed' },
+        }),
+      );
+      expect(invalid.statusCode).toBe(400);
+      expect(fetch).toHaveBeenCalledTimes(2);
+    });
+
     it('throws OAuthNotConfiguredError on ResourceNotFoundException', async () => {
       const err = new Error('Not found');
       err.name = 'ResourceNotFoundException';

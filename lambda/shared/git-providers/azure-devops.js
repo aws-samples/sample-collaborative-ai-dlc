@@ -1,3 +1,10 @@
+import {
+  refreshFor,
+  repositoryCursor,
+  offsetNumber,
+  nativeToken,
+  checkContinuation,
+} from './repository-discovery.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { ProviderError } from './errors.js';
 import { azureRepoId, azureRepoUrl, parseAzureRepo } from './azure-devops-repo.js';
@@ -21,6 +28,7 @@ async function request(ctx, path, { query = {}, method = 'GET', body } = {}) {
   let refreshed = false;
   let retried = false;
   for (;;) {
+    const sentToken = ctx.token;
     const res = await (ctx.fetchImpl ?? fetch)(url.toString(), {
       method,
       redirect: 'error',
@@ -34,7 +42,7 @@ async function request(ctx, path, { query = {}, method = 'GET', body } = {}) {
     if (res.ok) return res;
     if (res.status === 401 && ctx.onRefresh && !refreshed) {
       refreshed = true;
-      ctx.token = await ctx.onRefresh();
+      ctx.token = await refreshFor(ctx, sentToken);
       continue;
     }
     if (res.status === 429) {
@@ -43,7 +51,7 @@ async function request(ctx, path, { query = {}, method = 'GET', body } = {}) {
         header && !Number.isNaN(Number(header))
           ? Number(header)
           : Math.ceil((Date.parse(header) - Date.now()) / 1000);
-      if (!retried && seconds >= 0 && seconds <= 3) {
+      if (!ctx.discovery && !retried && seconds >= 0 && seconds <= 3) {
         retried = true;
         await delay(seconds * 1000);
         continue;
@@ -108,6 +116,60 @@ async function listRepos(ctx) {
   }
   return repos;
 }
+async function listReposProgressive(ctx, options = {}) {
+  const cursor = repositoryCursor(
+    ctx,
+    'azure-devops',
+    options,
+    { organizations: null, index: 0, repositories: null },
+    (s) => nativeToken(s?.organizations) && offsetNumber(s?.index) && nativeToken(s?.repositories),
+  );
+  const { organizations, index, repositories } = cursor.state;
+  const me = await profile(ctx);
+  if (!me.id) throw new ProviderError(502, 'Azure DevOps profile has no ID');
+  const orgRes = await request(ctx, `${accounts}/accounts`, {
+    query: { memberId: me.id, ...(organizations && { continuationToken: organizations }) },
+  });
+  const orgs = rows(await orgRes.json());
+  const nextOrganizations = checkContinuation(
+    orgRes.headers.get('x-ms-continuationtoken'),
+    organizations,
+  );
+  const org = orgs[index]?.accountName;
+  if (!org) {
+    if (index !== 0)
+      throw new ProviderError(409, 'Organization inventory changed; restart discovery');
+    return cursor.result(
+      [],
+      nextOrganizations ? { organizations: nextOrganizations, index: 0, repositories: null } : null,
+    );
+  }
+  const res = await request(ctx, `${apiBase}/${encodeURIComponent(org)}/_apis/git/repositories`, {
+    query: { ...(repositories && { continuationToken: repositories }) },
+  });
+  const repos = rows(await res.json())
+    .filter((r) => !r.isDisabled)
+    .map((r) => ({
+      id: r.id,
+      name: r.name,
+      fullName: azureRepoId(org, r.project.name, r.name),
+      private: r.project.visibility !== 'public',
+      defaultBranch: shortRef(r.defaultBranch) || 'main',
+    }));
+  const nextRepositories = checkContinuation(
+    res.headers.get('x-ms-continuationtoken'),
+    repositories,
+  );
+  const next = nextRepositories
+    ? { organizations, index, repositories: nextRepositories }
+    : index + 1 < orgs.length
+      ? { organizations, index: index + 1, repositories: null }
+      : nextOrganizations
+        ? { organizations: nextOrganizations, index: 0, repositories: null }
+        : null;
+  return cursor.result(repos, next);
+}
+
 const getRepository = (ctx, id) => json(ctx, repoApi(id));
 const getDefaultBranch = async (ctx, id) => shortRef((await getRepository(ctx, id)).defaultBranch);
 async function getRepositoryAccess(ctx, id) {
@@ -466,6 +528,7 @@ export default {
   oauth,
   capabilities: { issues: false, events: 'polling' },
   listRepos,
+  listReposProgressive,
   listBranches,
   getDefaultBranch,
   getRepositoryAccess,
