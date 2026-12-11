@@ -5,6 +5,7 @@
 // AgentCore attaches the mount with the invocation, not at container start, so
 // whether it is there is asked per call and never cached at boot.
 
+import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import {
   access,
@@ -13,6 +14,7 @@ import {
   mkdir,
   open,
   readdir,
+  rename,
   rmdir,
   statfs,
   unlink,
@@ -190,9 +192,28 @@ const limiter = (limit) => {
 const SEPARATOR = Buffer.from(sep);
 const entryOf = (directory, name) => Buffer.concat([directory, SEPARATOR, name]);
 
+// The system takes no path of more than 4,096 bytes, and a tree can lie
+// deeper than that: a run can nest directories without end, each under a name
+// that is short. Its entries far down then have no path to remove them by. So
+// a directory whose path has grown long is first moved to the top of the
+// workspace, under a name of the runtime, and emptied from there. The move
+// names the directory alone, which is possible at that length: a name has at
+// most 255 bytes, so a path that is checked at every level never grows past
+// the limit before it is seen here. A directory that an attempt moved and did
+// not finish is an entry at the top like any other for the next attempt.
+const LONG_PATH_BYTES = 2048;
+const reachable = async (directory, workspace) => {
+  if (directory.length <= LONG_PATH_BYTES) return directory;
+  const moved = entryOf(workspace, Buffer.from(`.emptying-${randomUUID()}`));
+  // A directory is moved to another parent only by who may write in it.
+  await chmod(directory, 0o700);
+  await rename(directory, moved);
+  return moved;
+};
+
 // Remove what a directory holds, and say how many entries that were. The
-// directory itself stays. `directory` is a path in bytes.
-const removeEntriesOf = async (directory, turn) => {
+// directory itself stays. `directory` and `workspace` are paths in bytes.
+const removeEntriesOf = async (directory, turn, workspace) => {
   const below = await turn(async () => {
     await chmod(directory, 0o700);
     const entries = await readdir(directory, { withFileTypes: true, encoding: 'buffer' });
@@ -210,8 +231,9 @@ const removeEntriesOf = async (directory, turn) => {
   // that nothing is still being removed once a failure is reported.
   const emptied = await Promise.allSettled(
     below.directories.map(async (child) => {
-      const removed = await removeEntriesOf(child, turn);
-      await turn(() => rmdir(child));
+      const at = await turn(() => reachable(child, workspace));
+      const removed = await removeEntriesOf(at, turn, workspace);
+      await turn(() => rmdir(at));
       return removed;
     }),
   );
@@ -235,9 +257,8 @@ export const emptyNativeWorkspace = async ({
       code: 'native_workspace_invalid',
     });
   }
-  return {
-    removed: await removeEntriesOf(Buffer.from(workspace), limiter(DIRECTORIES_AT_A_TIME)),
-  };
+  const top = Buffer.from(workspace);
+  return { removed: await removeEntriesOf(top, limiter(DIRECTORIES_AT_A_TIME), top) };
 };
 
 // The cache of one methodology in one space: <root>/spaces/<projectId>/<name>-cache,
