@@ -631,65 +631,103 @@ installation ordering, legacy Admin conversion, pagination, and recovery.
 ## DynamoDB notification store
 
 The notification store keeps one durable notification per source event and
-recipient on the existing `notifications` table (partition key `userId`, numeric
-sort key `timestamp`). It is a library in `lambda/shared/`. Nothing calls it
-yet: no route, producer or user interface uses it.
+recipient on its own table, `<project>-notification-store-<environment>`. It is
+a library in `lambda/shared/`. Nothing calls it yet: no route, producer or user
+interface uses it. The older `notifications` table (`userId`, `timestamp`) is
+left as it is; the store does not use it.
 
-| Module                            | Responsibility                                                                                                                                                                                                                        |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `notification-store-record.js`    | Record model: validation, recipient key, notification ID, keys, expiry. No storage access.                                                                                                                                            |
-| `notification-store-retention.js` | Reads and writes the retention period.                                                                                                                                                                                                |
-| `notification-store-inputs.js`    | Input checks of the listing and of the updates (page size, cursor, channel, delivery outcome). No storage access.                                                                                                                     |
-| `notification-store.js`           | `createNotification` (once per source event and recipient), `getNotification` (by ID), `listNotifications` (pages, newest first), `markNotificationRead` and `recordNotificationDelivery` (the outcome of an attempt on one channel). |
+| Module                         | Responsibility                                                                                                                 |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
+| `notification-store-record.js` | Record model: validation, recipient key, notification ID, expiry, and the key and index names of the table. No storage access. |
+| `notification-store-inputs.js` | Input checks of the listing and of the updates (page size, cursor, channel, delivery outcome). No storage access.              |
+| `notification-store.js`        | The six operations below.                                                                                                      |
 
 The store is separate from the outbound event feed of `notification-events.js`:
 neither side imports the other. The store writes no log line; a caller that logs
 must not log display content.
 
-### Items
+### Table and access patterns
 
-One notification is two items, written in one atomic write.
+One notification is one item.
 
 ```text
-Notification record
-userId    = <recipientKey>
-timestamp = <createdAt in ms> * 1000 + <slot 0..999>
-
-Lookup entry
-userId    = notification-store#lookup#<notificationId>#<recipientKey>
-timestamp = 0
+recipientKey    partition key   the recipient, see "Recipient keys"
+notificationId  sort key        derived from the recipient key and the source event ID
 ```
 
-| Attribute                           | Record   | Lookup entry | Meaning                                                            |
-| ----------------------------------- | -------- | ------------ | ------------------------------------------------------------------ |
-| `recordVersion`                     | yes      | yes          | `1`. An item with another value is ignored and left unchanged.     |
-| `notificationId`                    | yes      | yes          | Derived from the recipient key and the source event ID.            |
-| `recipientKey`                      | yes      | yes          | The recipient, see below.                                          |
-| `sourceEventId`, `eventType`        | yes      | no           | The event that caused the notification and its type.               |
-| `projectId`, `intentId`, `targetId` | optional | no           | Identifiers for later authorization checks and navigation.         |
-| `createdAt`, `expiresAt`            | yes      | yes          | Epoch milliseconds.                                                |
-| `ttl`                               | yes      | yes          | `expiresAt` in epoch seconds, rounded up.                          |
-| `delivery`                          | yes      | no           | Delivery state per channel. Empty when the record is created.      |
-| `display`                           | optional | no           | Display content: a flat map of text, at most 4,096 bytes in UTF-8. |
-| `readAt`                            | optional | no           | Epoch milliseconds of the first read update. Absent means unread.  |
-| `recordTimestamp`                   | no       | yes          | The sort value of the record.                                      |
+Two local secondary indexes serve the reads that are not by key. They share the
+partition key of the table, can be read strongly consistently, and can only be
+created together with the table. With them, the records of one recipient and
+their index entries can take at most 10 GB together, which retention keeps far
+out of reach.
+
+| Index                  | Sort key          | Projection           | Holds                                         |
+| ---------------------- | ----------------- | -------------------- | --------------------------------------------- |
+| `by-created-at`        | `createdAt`       | all attributes       | every record of a recipient, by creation time |
+| `unread-by-created-at` | `unreadCreatedAt` | keys and `expiresAt` | the unread records of a recipient only        |
+
+Each operation is built for one caller of the notification architecture:
+producers create, the inbox lists, counts and marks read, and the delivery of
+notifications to channels records its outcomes.
+
+| Operation                                                                        | Requests                                           | For       |
+| -------------------------------------------------------------------------------- | -------------------------------------------------- | --------- |
+| `createNotification(request)`                                                    | one conditional write; a replay adds one read      | producers |
+| `getNotification({ recipientKey, notificationId })`                              | one read                                           | all       |
+| `listNotifications({ recipientKey, pageSize, cursor })`                          | one query on `by-created-at`                       | inbox     |
+| `countUnreadNotifications({ recipientKey })`                                     | one query on `unread-by-created-at`                | inbox     |
+| `markNotificationRead({ recipientKey, notificationId })`                         | one conditional write; a refused one adds one read | inbox     |
+| `recordNotificationDelivery({ recipientKey, notificationId, channel, outcome })` | one conditional write                              | delivery  |
+
+Nothing scans and nothing deletes. Every read is strongly consistent, so a
+listing or a count that follows a write shows it.
+
+The table has a stream that carries the new content of every changed item
+(`NEW_IMAGE`); it has no consumer yet. A consumer that delivers new
+notifications to their channels acts on `INSERT` records only. A read update and
+a delivery update arrive as `MODIFY`, and a deletion by time to live as
+`REMOVE`.
+
+| Attribute                        | Meaning                                                                                                                                               |
+| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `recipientKey`, `notificationId` | The key.                                                                                                                                              |
+| `recordVersion`                  | `1`.                                                                                                                                                  |
+| `sourceEventId`, `eventType`     | The event that caused the notification and its type.                                                                                                  |
+| `projectId`, `intentId`          | Optional. Where the event happened, for authorization checks and navigation.                                                                          |
+| `target`                         | Optional. The IDs a client needs to open what the notification is about: a flat map of text, at most 1,024 bytes in UTF-8.                            |
+| `display`                        | Optional. Display content: a flat map of text, at most 4,096 bytes in UTF-8.                                                                          |
+| `createdAt`, `expiresAt`         | Epoch milliseconds.                                                                                                                                   |
+| `ttl`                            | `expiresAt` in epoch seconds, rounded up.                                                                                                             |
+| `delivery`                       | Delivery state per channel. Empty when the record is created.                                                                                         |
+| `readAt`                         | Epoch milliseconds of the read update. Absent means unread.                                                                                           |
+| `unreadCreatedAt`                | The creation time, present only while the record is unread. It places the record in the unread index and is not part of the record a caller receives. |
+
+A mention, for example, is created with `projectId`, `intentId` and
+`target = { discussionId, messageId }`.
+
+### Notification ID and source event ID
 
 The notification ID is the SHA-256 digest of the recipient key and the source
 event ID, each prefixed with its byte length, in base64url. The same pair always
 gives the same ID, so a second create of the same event for the same recipient
-is refused by the lookup entry and answered with the stored record, which is not
-changed. The ID carries no time and does not reveal its inputs.
+meets the stored item and is answered with it. A replay changes nothing: the
+record keeps its content, its read state and its delivery state. The ID carries
+no time and does not reveal its inputs.
 
-The sort value keeps the records of one recipient in creation order. Up to
-1,000 records of one recipient can share one millisecond: a record whose place
-is taken moves to the next slot. The item that holds the place is never read or
-changed.
+The source event ID names one occurrence, not the object the occurrence is
+about. The event type is not part of the notification ID, so two notifications
+of one recipient about the same object need two source event IDs. A producer
+puts the kind of occurrence in front of the ID of the object:
 
-A get reads the lookup entry and then the record, both by key and strongly
-consistent. The recipient key is part of the lookup key, so an ID read with
-another recipient's key finds nothing.
+```text
+gate.pending#<humanTaskId>     a gate waits for this person
+gate.answered#<humanTaskId>    somebody else answered it
+```
 
-### Listing
+With the bare `<humanTaskId>` in both, the second create would be taken for a
+replay of the first: it would return the first notification and store nothing.
+
+### Listing and unread count
 
 `listNotifications({ recipientKey, pageSize, cursor })` returns
 `{ notifications, cursor }`: the records of one recipient, newest first, in the
@@ -697,39 +735,45 @@ form get returns them.
 
 - `pageSize` is required: a whole number from 1 to 100. There is no default.
 - The returned `cursor` is present only when a further record exists. Passing it
-  back with the same recipient key gives the page that follows. A page can
-  therefore hold fewer records than `pageSize` only when it is the last one.
-- A cursor is opaque text of 55 characters. It holds a position and a digest of
-  the recipient key, no display content and no recipient key in clear, and it is
-  valid only for the recipient key it was issued for. A cursor that the store
-  did not issue for this recipient key is refused with a validation error
-  (`cursor`, `not_issued`). A cursor does not expire: a page that follows is
-  decided by what is stored at the time of that call.
-- The listing reads only the partition of the recipient key of the call, with a
-  strongly consistent Query, whatever the cursor holds. Expired records and
-  items that are not supported records are passed over and never count towards
-  a page. Each page starts strictly below the position of its cursor, so no
-  record is returned twice. A record that exists and stays unexpired for the
-  whole walk is returned exactly once; a record created during the walk may be
-  absent from it.
-- A recipient key that cannot name a recipient gives an empty page without a
-  storage request. A failed listing throws and returns no part of a page.
+  back gives the page that follows. A page can therefore hold fewer records than
+  `pageSize` only when it is the last one.
+- A cursor is the place of the last record of the page:
+  `<createdAt>.<notificationId>`. A caller passes it back as it is. A text of
+  another form is refused with a validation error (`cursor`, `invalid`). A
+  cursor names no recipient and does not expire: the listing reads the records
+  of the recipient key of the call only, below that place, as they are stored
+  at the time of the call.
+- Records of one creation time keep one order between calls. Each page starts
+  strictly below its cursor, so no record is returned twice. A record that
+  exists and stays unexpired for the whole walk is returned exactly once; a
+  record created during the walk may be absent from it.
+- Expired records are never returned and never count towards a page. The
+  listing usually sends one query, and more only while it passes over expired
+  records that time to live has not deleted yet.
+
+`countUnreadNotifications({ recipientKey })` returns the number of records the
+listing would return that have no `readAt`. It reads the unread index only, so
+its cost follows the number of unread records, not the number of records.
+
+A recipient key that cannot name a recipient gives an empty page and a count of
+0 without a storage request. A failed listing or count throws and returns no
+part of a result.
 
 ### Read update and delivery update
 
-Both updates take `recipientKey` and `notificationId`, find the record as get
-does, and resolve to the record after the update, or to `null` when get would
-return none (never issued, of another recipient, expired, not supported). Each
-writes one part of the record under a condition on the notification ID, so no
-update creates an item, and a read update and a delivery update made at the same
-time are both kept. No update changes an ID, a key, `createdAt`, `expiresAt`,
-`ttl`, `display` or a lookup entry.
+Both updates take `recipientKey` and `notificationId` and resolve to the record
+after the update, or to `null` when get would return none (never issued, of
+another recipient, expired). Each is one conditional write of one part of the
+record. The condition is false for a key that holds no item, so no update
+creates an item, and a read update and a delivery update made at the same time
+are both kept. No update changes an ID, `createdAt`, `expiresAt`, `ttl`,
+`target` or `display`.
 
 `markNotificationRead({ recipientKey, notificationId })` stores the time of the
-call as `readAt`, once. A notification that is already read is returned as it
-is, with its first `readAt`, and nothing is written; this also holds when
-several calls arrive at the same time. There is no operation that makes a
-notification unread.
+call as `readAt`, once, and removes `unreadCreatedAt`, which takes the record
+out of the unread index. A notification that is already read is returned as it
+is, with its first `readAt`; this also holds when several calls arrive at the
+same time. There is no operation that makes a notification unread.
 
 `recordNotificationDelivery({ recipientKey, notificationId, channel, outcome })`
 stores the outcome of one delivery attempt in `delivery.<channel>`:
@@ -748,7 +792,7 @@ delivery = {
   request.
 - A repeated delivery update of one channel keeps the last outcome only; the
   entries of other channels and `readAt` are kept. A failed attempt leaves the
-  notification stored, retrievable and listed.
+  notification stored, retrievable, listed and unread.
 
 ### Recipient keys
 
@@ -757,64 +801,48 @@ it. By convention the text before the first `#` is the kind of recipient:
 
 - `user#<userId>` is the personal key of a user, built by
   `personalRecipientKey(userId)`.
-- Any other kind (for example a team) uses its own prefix. `recipientKind(key)`
-  returns the kind, so `user` tells a personal key apart from every other kind.
+- Any other kind (for example a shared audience) uses its own prefix.
 
-Partition values that start with `notification-store#` are not recipients. They
-belong to the store, and a recipient key with this prefix is refused:
-
-- `notification-store#lookup#<notificationId>#<recipientKey>`: lookup entries.
-- `notification-store#retention-setting`: the retention setting.
+A notification for several people is one create per recipient key.
 
 ### Retention and expiry
 
-The retention period is one item (`userId = notification-store#retention-setting`,
-`timestamp = 0`, attributes `recordVersion` and `retentionDays`, no `ttl`). The
-default is 30 days when no usable value is stored. A written value is a whole
-number of days from 7 to 90; a day is 86,400,000 milliseconds. Only
-`notification-store-retention.js` writes this item.
+The store keeps no retention setting. Its caller passes `retentionDays` when it
+builds the store: a whole number of days from 7 to 90 (30 when it is left out),
+or a function that returns one, so that a platform setting can supply the
+period. The store asks for the period once per create and at no other time. A
+period that cannot be read or is out of range fails the create; nothing is
+stored with an assumed period.
 
-A record stores `expiresAt = createdAt + retention period` at creation time. A
-record is expired from the earlier of two instants:
+A record stores `expiresAt = createdAt + retention period` when it is created,
+and that value alone decides when it is expired. A day is 86,400,000
+milliseconds. A change of the period applies to the records created after it
+and rewrites no record. An expired record is not returned, listed, counted or
+updated, also while the item is still stored.
 
-- its stored `expiresAt`;
-- `createdAt` plus the retention period in force at the time of the read.
-
-Shortening the period therefore hides older records from the next read, and
-lengthening it never extends a record beyond its stored `expiresAt`. A change of
-the period rewrites no record. An expired record is not returned, also while the
-item is still stored.
-
-The store writes `ttl` on the record and on its lookup entry, and time to live
-is enabled on the table for the attribute `ttl`. DynamoDB deletes an item some
-time after its `ttl` has passed, not at that instant; until then reads hide the
-expired record. The store itself deletes nothing.
+The store writes `ttl`, and time to live is enabled on the table for the
+attribute `ttl`. DynamoDB deletes an item some time after its `ttl` has passed,
+not at that instant; until then reads hide the expired record. The store itself
+deletes nothing.
 
 ### Records of a deleted user
 
 Notification records of a deleted user are not deleted with the account: they
 are left to expire. Neither the deletion of a user nor the cleanup of the access
-of a user that is gone from the directory reads or writes the `notifications`
-table, and the user deletion service does not depend on the store. Such records
-can hold names and excerpts in their display content. They stay under the
-personal recipient key of that user, expire under the same rule as every other
-record, and remain stored at most 90 days after their creation plus the delay of
-time-to-live deletion.
+of a user that is gone from the directory reads or writes the notification
+store table. Such records can hold names and excerpts in their display content.
+They stay under the personal recipient key of that user and remain stored at
+most 90 days after their creation plus the delay of time-to-live deletion.
 
-### Limits and permissions
+### Permissions
 
-- Every operation that reaches storage (create, get, listing and both updates)
-  reads the retention setting with a strongly consistent read and does not cache
-  it, so a change of the period applies to the next operation. All of these
-  reads go to one item, which caps the store at about 3,000 operations per
-  second. This ceiling is accepted.
-- A get and an update send a fixed, small number of requests whatever the
-  number of records of the recipient. A listing sends the queries needed to
-  decide its page: one in the usual case, more when it has to pass over expired
-  or unsupported items.
-- The store sends key reads, one transactional write of two puts, a Query on the
-  partition of one recipient, and conditional updates of one record; it never
-  scans and never deletes. A caller of the store needs `dynamodb:GetItem`,
-  `dynamodb:PutItem`, `dynamodb:Query` and `dynamodb:UpdateItem` on the
-  `notifications` table and nothing more: `Query` for the listing, `UpdateItem`
-  for the two updates.
+No Lambda has the table name (`NOTIFICATION_STORE_TABLE`) or a permission on the
+table yet; both come with the first caller. A caller needs:
+
+| Operation          | Actions                                                          |
+| ------------------ | ---------------------------------------------------------------- |
+| create             | `dynamodb:PutItem`, `dynamodb:GetItem` on the table              |
+| get                | `dynamodb:GetItem` on the table                                  |
+| list, count unread | `dynamodb:Query` on the indexes of the table (`<table>/index/*`) |
+| mark read          | `dynamodb:UpdateItem`, `dynamodb:GetItem` on the table           |
+| record delivery    | `dynamodb:UpdateItem` on the table                               |
