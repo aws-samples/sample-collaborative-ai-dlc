@@ -894,6 +894,15 @@ const getResponder = (event) => {
   };
 };
 
+// Event fields for a person: the name the timeline shows, plus the account id,
+// which stays the same when the profile name changes. buildEventRow refuses an
+// empty id, so a request without a `sub` fails its (logged) append loudly.
+const humanActor = (person) => ({
+  actor: person.displayName || person.sub,
+  actorId: person.sub,
+  actorType: 'human',
+});
+
 const answerText = (answer) => {
   if (answer == null) return 'answered';
   if (typeof answer === 'string') return answer;
@@ -2539,7 +2548,7 @@ const handleUnitReviewFeedback = async ({
           type: 'v2.feedback.queued',
           unitSlug,
           sectionIndex,
-          actor: responder.displayName || responder.sub,
+          ...humanActor(responder),
           summary,
         })
         .catch(() => {});
@@ -2756,7 +2765,7 @@ const handleExportIntent = async ({ event, body, projectId, intentId, g, respons
       .appendEvent({
         executionId: intentId,
         type: 'v2.execution.exported',
-        actor: exporter.displayName || exporter.sub,
+        ...humanActor(exporter),
         summary: `${exporter.displayName || 'Someone'} exported the ${harness} native workspace (export ${exported.exportId})`,
       })
       .catch((err) => logger.error('Export event append failed', err));
@@ -3069,7 +3078,7 @@ const handleArtifactContentUpdate = async ({
     .appendEvent({
       executionId: intentId,
       type: 'v2.artifact.edited',
-      actor: responder.displayName || responder.sub,
+      ...humanActor(responder),
       summary,
     })
     .catch((err) => logger.error('Edit event append failed', err));
@@ -3185,7 +3194,7 @@ const handleArtifactVerify = async ({
     .appendEvent({
       executionId: intentId,
       type: 'v2.artifact.verified',
-      actor: responder.displayName || responder.sub,
+      ...humanActor(responder),
       summary,
     })
     .catch((err) => logger.error('Verify event append failed', err));
@@ -3262,7 +3271,7 @@ const handleArtifactQuorumEdit = async ({
     .appendEvent({
       executionId: intentId,
       type: 'v2.quorum_edit.requested',
-      actor: responder.displayName || responder.sub,
+      ...humanActor(responder),
       summary,
     })
     .catch((err) => logger.error('Quorum edit event append failed', err));
@@ -3387,7 +3396,7 @@ const handleQuorumEditDecision = async ({
     .appendEvent({
       executionId: intentId,
       type: 'v2.quorum_edit.decided',
-      actor: responder.displayName || responder.sub,
+      ...humanActor(responder),
       summary,
     })
     .catch((err) => logger.error('Quorum decision event append failed', err));
@@ -3814,7 +3823,7 @@ const handleGateAnswer = async ({
         executionId: intentId,
         type: 'v2.steering.recorded',
         stageInstanceId: gate.stageInstanceId ?? null,
-        actor: responder.displayName || responder.sub,
+        ...humanActor(responder),
         summary: `${responder.displayName || 'Someone'} added a course correction with their answer`,
       })
       .catch((err) => logger.error('Steering event append failed', err));
@@ -3856,7 +3865,7 @@ const handleGateAnswer = async ({
           executionId: intentId,
           projectId,
           meta,
-          actor: responder.displayName || responder.sub,
+          ...humanActor(responder),
           summary: `${responder.displayName || 'Someone'} answered after the durable execution expired; the run was marked failed and can be restarted`,
         }).catch((repairErr) => logger.error('Durable callback expiry repair failed', repairErr));
         return response(409, {
@@ -3869,7 +3878,7 @@ const handleGateAnswer = async ({
           executionId: intentId,
           type: 'v2.gate.resume_failed',
           stageInstanceId: gate.stageInstanceId ?? null,
-          actor: responder.displayName || responder.sub,
+          ...humanActor(responder),
           summary: `Gate answer was recorded, but the durable callback could not be completed: ${err?.message ?? 'unknown error'}`,
         })
         .catch((eventErr) => logger.error('Gate resume failure event append failed', eventErr));
@@ -3954,7 +3963,7 @@ const handleResumeIntent = async ({ event, projectId, intentId, response }) => {
           executionId: intentId,
           projectId,
           meta,
-          actor: responder.displayName || responder.sub,
+          ...humanActor(responder),
           summary: `${responder.displayName || 'Someone'} retried the resume after the durable execution expired; the run was marked failed and can be rewound`,
         }).catch((repairErr) => {
           logger.error('Durable callback expiry repair failed', repairErr);
@@ -3988,7 +3997,7 @@ const handleResumeIntent = async ({ event, projectId, intentId, response }) => {
         executionId: intentId,
         type: 'v2.gate.resumed',
         stageInstanceId: gate.stageInstanceId ?? null,
-        actor: responder.displayName || responder.sub,
+        ...humanActor(responder),
         summary: `${responder.displayName || 'Someone'} resumed the run after a failed gate callback`,
       })
       .catch((eventErr) => logger.error('Gate resumed event append failed', eventErr));
@@ -4075,7 +4084,7 @@ const handleGateRevise = async ({
       executionId: intentId,
       type: 'v2.gate.revised',
       stageInstanceId: gate.stageInstanceId ?? null,
-      actor: responder.displayName || responder.sub,
+      ...humanActor(responder),
       summary: `${responder.displayName || 'Someone'} revised their answer to "${questionText(gate.questions)}"`,
     })
     .catch((err) => logger.error('Revise event append failed', err));
@@ -4336,6 +4345,8 @@ const launchIntent = async ({ event, meta, intentId, projectId, response, captur
           starterName: starter.displayName,
           starterEmail: starter.email,
           ...captured,
+          // Who took the intent out of DRAFT: written once, with the CAS.
+          ...(priorStatus === 'DRAFT' ? { firstStartedBy: starter.sub } : {}),
         }),
       response,
     );
@@ -4371,9 +4382,24 @@ const launchIntent = async ({ event, meta, intentId, projectId, response, captur
       starterName: meta.starterName ?? null,
       starterEmail: meta.starterEmail ?? null,
       ...restored,
+      ...(priorStatus === 'DRAFT' ? { firstStartedBy: null } : {}),
     });
     throw err;
   }
+  // Written here and not by the orchestrator: only this request knows who
+  // started the run. Best-effort like the other timeline events; the first
+  // starter is also on META (`firstStartedBy`, written with the status CAS).
+  // After the invoke, so a start that rolls back leaves no row; the invoke is
+  // asynchronous, so the engine's first event may sort before this one.
+  const firstStart = priorStatus === 'DRAFT';
+  await store
+    .appendEvent({
+      executionId: intentId,
+      type: firstStart ? 'v2.execution.started' : 'v2.execution.restarted',
+      ...humanActor(starter),
+      summary: `${starter.displayName || 'Someone'} ${firstStart ? 'started' : 'restarted'} the run`,
+    })
+    .catch((err) => logger.error('Start event append failed', err));
   return response(202, mapIntent(updated));
 };
 
@@ -4770,7 +4796,7 @@ const handleCancelIntent = async ({ event, projectId, intentId, response, role }
     .appendEvent({
       executionId: intentId,
       type: 'v2.execution.cancelled',
-      actor: responder.displayName || responder.sub,
+      ...humanActor(responder),
       summary: `Run cancelled by ${responder.displayName || 'a project member'}`,
     })
     .catch((err) => logger.error('Cancel event append failed', err));
@@ -5355,6 +5381,7 @@ const handleComposeIntent = async ({ event, body, projectId, intentId, sub, resp
             executionId: intentId,
             type: 'v2.compose.completed',
             actor: 'composer',
+            actorType: 'system',
             summary: `Deterministic keyword match proposed scope "${match.scopeId}"`,
           })
           .catch(() => {});
@@ -5959,7 +5986,7 @@ const handleUpdateIntent = async ({ event, body, projectId, intentId, response, 
         .appendEvent({
           executionId: intentId,
           type: 'v2.intent.settings.changed',
-          actor: editor.displayName || editor.sub,
+          ...humanActor(editor),
           summary,
         })
         .catch((err) => logger.error('AI-DLC settings event append failed', err));
@@ -5975,7 +6002,7 @@ const handleUpdateIntent = async ({ event, body, projectId, intentId, response, 
         .appendEvent({
           executionId: intentId,
           type: 'v2.intent.settings.changed',
-          actor: editor.displayName || editor.sub,
+          ...humanActor(editor),
           summary,
         })
         .catch((err) => logger.error('Conversation language event append failed', err));
@@ -5991,7 +6018,7 @@ const handleUpdateIntent = async ({ event, body, projectId, intentId, response, 
         .appendEvent({
           executionId: intentId,
           type: 'v2.intent.settings.changed',
-          actor: editor.displayName || editor.sub,
+          ...humanActor(editor),
           summary,
         })
         .catch((err) => logger.error('CLI model event append failed', err));
@@ -6194,7 +6221,7 @@ const handleDeriveIntent = async ({ event, projectId, intentId, response }) => {
 // POST /projects/{projectId}/intents/{intentId}/delivery
 // Publication recovery is independent of stage recovery and always scoped
 // to the current run. Preview performs reads only, including old executions.
-const handleRetryDelivery = async ({ g, body, projectId, intentId, sub, response }) => {
+const handleRetryDelivery = async ({ event, g, body, projectId, intentId, sub, response }) => {
   const records = await store.getExecutionRecords(intentId, {
     includeOutputs: false,
     consistentRead: true,
@@ -6226,6 +6253,15 @@ const handleRetryDelivery = async ({ g, body, projectId, intentId, sub, response
       attemptId: randomUUID(),
       ifUnitPlan: records.unitPlan,
     });
+    const requester = getResponder(event);
+    await store
+      .appendEvent({
+        executionId: intentId,
+        type: 'v2.delivery.requested',
+        ...humanActor(requester),
+        summary: `${requester.displayName || 'Someone'} asked to open the pull requests`,
+      })
+      .catch((err) => logger.error('Delivery request event append failed', err));
     try {
       await lambdaClient.send(
         new InvokeCommand({
@@ -6685,7 +6721,7 @@ const handleRepairIntent = async ({ event, projectId, intentId, g, response, rol
           .appendEvent({
             executionId: intentId,
             type: 'v2.execution.repair_failed',
-            actor: responder.displayName || responder.sub,
+            ...humanActor(responder),
             summary: `Could not stop the prior durable execution: ${error?.message ?? 'unknown error'}`,
           })
           .catch(() => {});
@@ -6749,7 +6785,7 @@ const handleRepairIntent = async ({ event, projectId, intentId, g, response, rol
         stageInstanceId,
         unitSlug: slug,
         sectionIndex,
-        actor: responder.displayName || responder.sub,
+        ...humanActor(responder),
         summary: `Stage ${stage.stageId} [unit ${slug}] reset by lane repair`,
       })
       .catch(() => {});
@@ -6838,7 +6874,7 @@ const handleRepairIntent = async ({ event, projectId, intentId, g, response, rol
     .appendEvent({
       executionId: intentId,
       type: 'v2.execution.lanes_repaired',
-      actor: responder.displayName || responder.sub,
+      ...humanActor(responder),
       summary: `${responder.displayName || 'Someone'} recovered section ${sectionIndex}; reconciled ${repairPrs.length} pull request(s), preserved completed stages, and relaunched unfinished lanes [${repairSlugs.join(', ')}] (${archivedArtifacts.length} artifact version(s) archived)`,
     })
     .catch(() => {});
@@ -7162,7 +7198,7 @@ const handleRewindIntent = async ({ event, body, projectId, intentId, g, respons
             stageInstanceId,
             unitSlug: laneSlug,
             sectionIndex,
-            actor: responder.displayName || responder.sub,
+            ...humanActor(responder),
             summary: `Stage ${stage.stageId}${laneSlug ? ` [unit ${laneSlug}]` : ''} reset for rewind (attempt ${reset.attempt + 1})`,
           })
           .catch(() => {});
@@ -7199,7 +7235,7 @@ const handleRewindIntent = async ({ event, body, projectId, intentId, g, respons
     .appendEvent({
       executionId: intentId,
       type: 'v2.execution.rewound',
-      actor: responder.displayName || responder.sub,
+      ...humanActor(responder),
       summary: `${responder.displayName || 'Someone'} ${steer ? 'rewound the run to' : 'retried the run from'} ${fromStageId}${fromStageId !== requestedFromStageId ? ` (requested ${requestedFromStageId}; restarted the incomplete unit section from its first stage)` : ''}${unskipping ? ' (un-skipped: it was deselected at creation)' : ''} (${resetInstances.length} stage instance(s) reset, ${archivedArtifacts.length} artifact(s) archived)`,
     })
     .catch((err) => logger.error('Rewind event append failed', err));
@@ -7555,7 +7591,7 @@ const handleRecomposeIntent = async ({ event, body, projectId, intentId, g, resp
     .appendEvent({
       executionId: intentId,
       type: 'v2.execution.recomposed',
-      actor: responder.displayName || responder.sub,
+      ...humanActor(responder),
       summary: `${responder.displayName || 'Someone'} recomposed the run (${newPlan.summary.executedStages} of ${newPlan.summary.totalStages} stages, scope label "${newScope}") — relaunching at ${fromStage.stageId}`,
     })
     .catch((err) => logger.error('Recompose event append failed', err));
@@ -9276,7 +9312,7 @@ const handleCreateIntent = async ({
       .appendEvent({
         executionId: newIntentId,
         type: 'v2.intent.settings.changed',
-        actor: getResponder(event).displayName || sub,
+        ...humanActor(getResponder(event)),
         summary: `AI-DLC version changed from ${previous} to ${next}`,
       })
       .catch((err) => logger.error('AI-DLC version event append failed', err));
@@ -9293,7 +9329,7 @@ const handleCreateIntent = async ({
         .appendEvent({
           executionId: newIntentId,
           type: 'v2.intent.settings.changed',
-          actor: creator.displayName || creator.sub,
+          ...humanActor(creator),
           summary,
         })
         // Non-fatal, but NOT silent: the event is the audit record of who
@@ -9639,7 +9675,7 @@ export const handler = async (event, context) => {
     }
 
     if (intentId && httpMethod === 'POST' && path?.endsWith('/delivery')) {
-      return await handleRetryDelivery({ g, body, projectId, intentId, sub, response });
+      return await handleRetryDelivery({ event, g, body, projectId, intentId, sub, response });
     }
 
     if (intentId && httpMethod === 'POST' && path?.endsWith('/repair')) {
@@ -9920,6 +9956,8 @@ const repairExpiredDurableExecution = async ({
   projectId,
   meta,
   actor = 'system',
+  actorId,
+  actorType,
   eventType = 'v2.execution.repaired',
   summary = 'Durable execution expired while the intent was waiting',
   failureReason = 'durable_callback_expired',
@@ -9948,6 +9986,8 @@ const repairExpiredDurableExecution = async ({
       executionId,
       type: eventType,
       actor,
+      actorId,
+      actorType,
       summary,
     })
     .catch((err) => logger.error('Durable expiry event append failed', err));
@@ -10158,6 +10198,7 @@ const runDurableExecutionWatchdog = async ({
         projectId: meta.projectId,
         meta,
         actor: 'durable-watchdog',
+        actorType: 'system',
         failureReason,
         summary: `Watchdog repaired active ${meta.status} intent after durable execution ${durableStatus ?? 'exceeded local timeout'}`,
       });

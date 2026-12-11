@@ -672,6 +672,15 @@ const claims = (sub) => ({
   requestContext: { authorizer: { claims: { sub, email: `${sub}@x` } } },
 });
 
+// Start and restart events of one intent.
+const runEvents = (intentId) =>
+  [...procStore.values()].filter(
+    (i) =>
+      i.pk === `EXEC#${intentId}` &&
+      (i.sk || '').startsWith('EVENT#') &&
+      ['v2.execution.started', 'v2.execution.restarted'].includes(i.eventType),
+  );
+
 const orchestratorInvokes = () =>
   lambdaMock
     .commandCalls(InvokeCommand)
@@ -6009,6 +6018,9 @@ describe('POST /start', () => {
     expect(after.intent.agentCli).toBeNull();
     expect(after.intent.credentialSource).toBeNull();
     expect(after.intent.draftCreatorId).toBe(sub);
+    // A start that rolled back recorded no start.
+    expect(runEvents(intent.id)).toEqual([]);
+    expect(procStore.get(keyOf(`EXEC#${intent.id}`, 'META'))).not.toHaveProperty('firstStartedBy');
     // Retry now succeeds (invoke mock is back to resolving).
     const retry = await handler({
       httpMethod: 'POST',
@@ -6019,6 +6031,62 @@ describe('POST /start', () => {
     });
     expect(retry.statusCode).toBe(202);
     expect(JSON.parse(retry.body).status).toBe('CREATED');
+    expect(runEvents(intent.id)).toEqual([
+      expect.objectContaining({ eventType: 'v2.execution.started', actorId: sub }),
+    ]);
+  });
+
+  it('keeps the first start on record when another member restarts the run', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const intent = JSON.parse((await createIntent(sub, projectId)).body);
+    const member = `u-${randomUUID()}`;
+    await seedMembership(projectId, member, 'member');
+    expect((await start(sub, projectId, intent.id)).statusCode).toBe(202);
+    const k = keyOf(`EXEC#${intent.id}`, 'META');
+    procStore.set(k, { ...procStore.get(k), status: 'FAILED', failureReason: 'boom' });
+
+    expect((await start(member, projectId, intent.id)).statusCode).toBe(202);
+
+    // The restart takes over startedBy (it names the run's git author); the
+    // first start keeps its own row.
+    expect(procStore.get(k).startedBy).toBe(member);
+    expect(procStore.get(k).firstStartedBy).toBe(sub);
+    const events = runEvents(intent.id);
+    expect(events).toHaveLength(2);
+    expect(events).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          eventType: 'v2.execution.started',
+          actorId: sub,
+          actorType: 'human',
+          summary: `${sub}@x started the run`,
+        }),
+        expect.objectContaining({
+          eventType: 'v2.execution.restarted',
+          actorId: member,
+          actorType: 'human',
+          summary: `${member}@x restarted the run`,
+        }),
+      ]),
+    );
+  });
+
+  it('still starts the run when the start event cannot be written', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const intent = JSON.parse((await createIntent(sub, projectId)).body);
+    ddbMock
+      .on(PutCommand, { Item: { eventType: 'v2.execution.started' } })
+      .rejectsOnce(new Error('event write failed'));
+
+    const res = await start(sub, projectId, intent.id);
+
+    expect(res.statusCode).toBe(202);
+    expect(orchestratorInvokes()).toHaveLength(1);
+    expect(runEvents(intent.id)).toEqual([]);
+    // The first starter is still on record, written with the status change.
+    expect(procStore.get(keyOf(`EXEC#${intent.id}`, 'META')).firstStartedBy).toBe(sub);
   });
 
   it('outer catch logs the exception and request context, not a static string', async () => {
@@ -7498,14 +7566,14 @@ describe('PUT /gates/{humanTaskId}/draft', () => {
     );
     const entry = { selectedOptions: [0], freeText: 'why', comment: 'only if X' };
     const kept = await saveDraft(sub, projectId, intent.id, 'h-fields', {
-      answers: Array(6).fill(entry),
+      answers: Array.from({ length: 6 }, () => ({ ...entry })),
     });
     expect(kept.statusCode).toBe(200);
     expect(procStore.get(humanKey).draftAnswer.answers[0]).toEqual(entry);
 
     const long = { selectedOptions: [], freeText: 'x'.repeat(20_000) };
     const oversized = await saveDraft(sub, projectId, intent.id, 'h-fields', {
-      answers: Array(6).fill(long),
+      answers: Array.from({ length: 6 }, () => ({ ...long })),
     });
     expect(oversized.statusCode).toBe(400);
     expect(JSON.parse(oversized.body).code).toBe('invalid_gate_draft');
@@ -9365,6 +9433,10 @@ describe('POST /rewind', () => {
       (await rewind(contributor, projectId, id, { fromStageId: 'implement' })).statusCode,
     ).toBe(202);
     expect(orchestratorInvokes()).toHaveLength(1);
+    const rewound = [...procStore.values()].find(
+      (i) => i.pk === `EXEC#${id}` && i.eventType === 'v2.execution.rewound',
+    );
+    expect(rewound).toMatchObject({ actorId: contributor, actorType: 'human' });
   });
 
   it.each([
@@ -19722,6 +19794,10 @@ describe('native engine', () => {
 
           expect(res.statusCode).toBe(202);
           expect(metaOf(id).status).toBe('CREATED');
+          expect(metaOf(id).firstStartedBy).toBe(sub);
+          expect(runEvents(id)).toEqual([
+            expect.objectContaining({ eventType: 'v2.execution.started', actorId: sub }),
+          ]);
           expect(orchestratorInvokes()).toHaveLength(1);
           expect(runtimeCalls()).toEqual([]);
         },
@@ -19762,6 +19838,8 @@ describe('native engine', () => {
           agentSandbox: null,
         });
         expect(meta).not.toHaveProperty('nativeMethodology');
+        expect(meta).not.toHaveProperty('firstStartedBy');
+        expect(runEvents(id)).toEqual([]);
         expect(JSON.parse((await request(sub, projectId, id, 'GET')).body).intent).toMatchObject({
           status: 'DRAFT',
           agentCli: null,

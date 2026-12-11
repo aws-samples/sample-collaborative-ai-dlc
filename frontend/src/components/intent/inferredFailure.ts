@@ -10,6 +10,7 @@ import type { Intent, IntentActivityEvent } from '@/services/intents';
 // Events that relaunch the run: failure evidence recorded before the latest
 // one belongs to an earlier execution and must not decorate today's rows.
 const RELAUNCH_EVENT_TYPES = new Set([
+  'v2.execution.restarted',
   'v2.execution.rewound',
   'v2.execution.repaired',
   'v2.execution.lanes_repaired',
