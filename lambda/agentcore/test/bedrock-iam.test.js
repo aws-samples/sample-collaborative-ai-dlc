@@ -361,7 +361,10 @@ it('uses fresh endpoints when a pinned conversation resumes hours or days later'
   let time = Date.now();
   vi.spyOn(Date, 'now').mockImplementation(() => time);
   const originalEnv = { ...process.env };
-  const endpoints = [];
+  const tokens = [];
+  // Each resume serves the credentials minted for it. The endpoint URL is not
+  // compared: it differs only by port, and a released session's port can be
+  // handed to the next one.
   for (const advance of [0, 3 * HOUR, 3 * 24 * HOUR]) {
     time += advance;
     const auth = await resolveInvocationAgentAuth({
@@ -390,11 +393,15 @@ it('uses fresh endpoints when a pinned conversation resumes hours or days later'
         ],
       }),
     });
-    endpoints.push(auth.credentialSession.credentialEnvironment.AWS_CONTAINER_CREDENTIALS_FULL_URI);
+    const environment = auth.credentialSession.credentialEnvironment;
+    tokens.push(environment.AWS_CONTAINER_AUTHORIZATION_TOKEN);
     expect(auth.bindings).toEqual([binding]);
+    const response = await request(environment);
+    expect(response.status).toBe(200);
+    expect((await response.json()).Expiration).toBe(credentials(time).Expiration);
     await auth.credentialSession.release();
   }
-  expect(new Set(endpoints).size).toBe(3);
+  expect(new Set(tokens).size).toBe(3);
   expect(process.env).toEqual(originalEnv);
 });
 it('rejects a renewal response for a different role or region and cancels the session', async () => {
