@@ -112,15 +112,16 @@ export const deleteIntegratedUnitBranches = async ({
         absent: Boolean(result?.absent),
       });
     } catch (error) {
-      // No code: the service never answered (a lost connection or timed-out
-      // invocation), so its deletion may still be running.
+      // Only an error the service answered with (`answered`) means its
+      // deletion has ended. Anything else (a lost connection, ECONNRESET, a
+      // timed-out invocation) may leave it running.
       results.push({
         repoId,
         deleted: [],
         kept: [],
         absent: false,
         error: error?.code ?? 'cleanup_failed',
-        ...(error?.code ? {} : { unconfirmed: true }),
+        ...(error?.answered ? {} : { unconfirmed: true }),
       });
     }
   }

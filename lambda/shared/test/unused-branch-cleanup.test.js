@@ -608,7 +608,7 @@ describe('deleteIntegratedUnitBranches', () => {
   it("asks about every repository, with each repository's delivered head, and survives a failure", async () => {
     const operation = vi.fn(async ({ repo }) => {
       if (repo === 'org/web')
-        throw Object.assign(new Error('denied'), { code: 'PROVIDER_UNAUTHORIZED' });
+        throw Object.assign(new Error('denied'), { code: 'PROVIDER_UNAUTHORIZED', answered: true });
       return { deleted: [UNIT], kept: [] };
     });
     const logger = { info: vi.fn() };
@@ -669,13 +669,15 @@ describe('deleteIntegratedUnitBranches', () => {
 
   it('marks a repository whose service never answered as unconfirmed', async () => {
     const operation = vi.fn(async ({ repo }) => {
-      if (repo === 'org/web') throw new Error('socket hang up'); // no service code
-      throw Object.assign(new Error('denied'), { code: 'PROVIDER_UNAUTHORIZED' });
+      // A socket error carries a code too, but the service never answered.
+      if (repo === 'org/web')
+        throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+      throw Object.assign(new Error('denied'), { code: 'PROVIDER_UNAUTHORIZED', answered: true });
     });
     const results = await deleteIntegratedUnitBranches({ ...input, operation });
     expect(results.map((r) => [r.repoId, r.error, r.unconfirmed])).toEqual([
       ['group/api', 'PROVIDER_UNAUTHORIZED', undefined],
-      ['org/web', 'cleanup_failed', true],
+      ['org/web', 'ECONNRESET', true],
     ]);
   });
 
