@@ -25,8 +25,11 @@
 // START OVER — an intent that failed or was cancelled is started over by a
 // member, in a new durable execution of this loop as well. Start has taken the
 // records of the workspace off the row, so prepare sets it up anew, and the
-// first turn runs with the request of the intent. Start names such a launch to
-// the loop: a cancelled intent has no run on its row to tell it from.
+// first turn runs with the request of the intent. Start marks the row for it,
+// since a cancelled intent has no run on its row to tell a start over from a
+// first start. The loop takes the mark off with its claim; until then the
+// intent is one to start over, also when it is launched again because no loop
+// came.
 //
 // This module knows no methodology: no file, state, command or message format
 // of one. It works with what a turn reports (D83).
@@ -543,6 +546,7 @@ const claimRun = (run) =>
         orchestratorExpiresAt: expiresAt,
         fromStatus: 'CREATED',
         ...ofLaunch(run),
+        ...claimed(run),
       });
       return updated?.orchestratorRunId ?? token;
     } catch (error) {
@@ -575,12 +579,31 @@ const STARTED_OVER = Object.freeze({
   grants: 'native-start-over-grants',
   since: ' since it was started over',
 });
-// Start names a start over. A run that failed left its id on the row, and a
-// first start finds none.
-const launchFollows = (meta, startOver) => {
-  if (startOver) return STARTED_OVER;
+// Start marks the row of a start over. A run that failed left its id on the
+// row, and a first start finds neither.
+const launchFollows = (meta) => {
+  if (meta.nativeStartOver === true) return STARTED_OVER;
   return meta.orchestratorRunId ? RESUMED : null;
 };
+
+// What the claim of a run writes beside the run: the mark of a start over
+// goes off the row with the claim of the loop that begins it. From then on
+// the row names a run, and a launch that follows is a resume.
+const claimed = (run) => (run.again === STARTED_OVER ? { nativeStartOver: null } : {});
+
+// The command that prepares the workspace. A launch that follows a run can
+// find a workspace in which runs of the coding CLI have written, without a
+// record of its checkouts: prepare then has to empty it before it clones
+// (commands/native-prepare.js in the runtime). The loop asks for that under a
+// name that only a runtime that empties knows. An image from before answers
+// that it does not know the command, and nothing is removed or cloned there:
+// it would remove the checkouts alone, through whatever a run left in the
+// place of their directories. A first start finds a workspace that no run has
+// written in, and a workspace with its record is left as it is, so both keep
+// the name every image knows.
+const PREPARE = 'native-prepare-start';
+const PREPARE_ANEW = 'native-prepare-anew-start';
+const prepareCommand = (run) => (run.again && !run.meta.nativeWorkspace ? PREPARE_ANEW : PREPARE);
 
 // Who started the intent again, on the timeline: the member Start recorded.
 const announceAgain = (run) =>
@@ -597,12 +620,16 @@ const announceAgain = (run) =>
 // or one of a loop that died. Nothing waits for that job, and it holds the
 // workspace. A session also keeps the image it started with, so a fix that was
 // deployed since would not reach the run. The workspace and the conversation
-// are on the storage and outlive the session. For a start over the stop is
-// also what lets prepare empty the workspace: no process of the attempt before
-// is alive in it then. Then the clock of the grants, as the stage engine waits
-// for it after a relaunch: the run that ended may have had its grants retired
-// up to this second, and a grant of this run must not be born retired. A read
-// that fails only risks a refused grant.
+// are on the storage and outlive the session. A start over needs the same:
+// its prepare empties the workspace, and a job of the attempt before must not
+// work in it meanwhile. What holds that is the runtime: prepare and a turn of
+// one execution share a reservation, and a process of the intent ends with
+// the job that launched it. So where no stop lands, a job that is left
+// refuses the prepare of this run, and nothing is emptied beside it. Then the
+// clock of the grants, as the stage engine waits for it after a relaunch: the
+// run that ended may have had its grants retired up to this second, and a
+// grant of this run must not be born retired. A read that fails only risks a
+// refused grant.
 const freshSession = async (run) => {
   // The stop is the one of a job that failed (stopSessionOf): only the run
   // that owns the intent stops its session, since a loop that a cancel or a
@@ -646,7 +673,7 @@ const prepare = async (run) => {
     failure: 'native_prepare',
     timeout: PREPARE_CALLBACK_TIMEOUT,
     payload: {
-      command: 'native-prepare-start',
+      command: prepareCommand(run),
       projectId,
       intentId,
       executionId,
@@ -877,8 +904,6 @@ export const runNativeExecution = async ({
   // The durable execution Start named for this launch, or null for a loop
   // that was invoked before Start said it.
   launch = null,
-  // Start named this launch as one that starts the intent over.
-  startOver = false,
   // index.js's invokeIntentRuntime: the one place that issues the Gateway
   // grant and the agent credential grant of a command.
   invokeRuntime,
@@ -913,7 +938,7 @@ export const runNativeExecution = async ({
     aliveSeconds: deps.nativeAliveSeconds ?? ALIVE_SECONDS,
     launch,
     // What this launch follows, or null for the first start of the intent.
-    again: launchFollows(meta, startOver),
+    again: launchFollows(meta),
     // Set by the claim; every later write is conditional on it.
     runId: null,
     // Numbers for the names of gates and of the checks before a turn.
