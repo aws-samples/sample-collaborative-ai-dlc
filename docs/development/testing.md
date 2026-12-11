@@ -580,8 +580,9 @@ the starter configuration. The fixture also checks:
   intent, started in the sandbox as every native process is, leaves what such a
   process can leave: links to another workspace, to the cache of the space and
   out of the storage, a link in the place of the directory of a checkout,
-  directories and a file without rights, a pipe, a socket, and names with a
-  newline, a leading dash and bytes that are no text. The records of the
+  directories and a file without rights, a pipe, a socket, names with a
+  newline, a leading dash and bytes that are no text, and a tree that lies
+  deeper than a path can be long. The records of the
   workspace are then taken off the row, as Start does for a start over, and the
   real prepare runs: the workspace is empty when the clone begins, the checkouts
   are fresh and on the intent branch, the conversation store is gone, the
