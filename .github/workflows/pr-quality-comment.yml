@@ -38,7 +38,7 @@ jobs:
             /scripts/complexity-report.mjs
             /scripts/pr-impact/comment.mjs
             /scripts/pr-impact/publish.mjs
-      - uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         id: artifacts
         with:
           script: |
@@ -58,7 +58,7 @@ jobs:
           path: untrusted-report
           run-id: ${{ github.event.workflow_run.id }}
           github-token: ${{ github.token }}
-      - uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             const { publishComplexityComment } = await import(

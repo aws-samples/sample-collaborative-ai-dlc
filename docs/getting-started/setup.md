@@ -147,7 +147,7 @@ For managed installations, set the deployment name, AWS Region, application doma
 | [`os_packages_epoch`](#os_packages_epoch)                                                     | Refresh OS packages in locally built AgentCore and Yjs images.                             |
 | [`powertools_log_event`](#powertools_log_event)                                               | Enable sanitized incoming API-event logging.                                               |
 | [`powertools_log_level`](#powertools_log_level)                                               | Minimum severity for Powertools structured logs.                                           |
-| [`pr_title_tracker_key`](#pr_title_tracker_key)                                               | Prefix intent PR titles with their source Jira issue key.                                  |
+| [`pr_title_tracker_key`](#pr_title_tracker_key)                                               | Add their source Jira issue key to intent PR titles.                                       |
 | [`project_name`](#project_name)                                                               | Resource-name prefix and Project tag for the deployment.                                   |
 | [`route53_zone_id`](#route53_zone_id)                                                         | Hosted zone for application DNS and optional certificate validation.                       |
 | [`runtime_mcp_credentials`](#runtime_mcp_credentials)                                         | Allow direct custom MCP servers or require Gateway targets.                                |
@@ -360,6 +360,8 @@ A deployment can carry its own logo, wordmark, colours and fonts without changin
 | `VITE_BRAND_NAME`          | alt text for the logo and wordmark                                                              | `AI-DLC`          |
 | `VITE_BRAND_FAVICON`       | browser tab icon                                                                                | the logo          |
 | `VITE_BRAND_TITLE`         | browser tab title                                                                               | the default title |
+| `VITE_BRAND_MANIFEST`      | web app manifest: the name and icons of the [installed app](#install-as-an-app)                 | see below         |
+| `VITE_BRAND_APP_ICON`      | home-screen icon on iPhone and iPad: an opaque square PNG of 180 px or more                     | see below         |
 
 ```bash
 export AIDLC_BRANDING_DIR="$PWD/../brand"
@@ -375,6 +377,13 @@ The theme is CSS variables (`--primary`, `--background`, `--radius`, the sidebar
 
 The stylesheet blocks the first render for at most three seconds, so a missing file never stops the app loading. These are build-time settings, so changing them needs a rebuild.
 
+The built-in manifest and home-screen icon carry the default name and logo. A deployment that sets `VITE_BRAND_LOGO` or `VITE_BRAND_NAME` is therefore served without them, and an installed copy gets a generic icon and the page title, until it brings its own. Add a manifest and its icons to the branding folder, using `frontend/public/manifest.webmanifest` as the template: keep `display`, `start_url`, `scope` and `id`, and change `name`, `short_name` and the icon paths (a 192 px and a 512 px PNG, and a 512 px `maskable` one with the mark inside the middle 80 %).
+
+```bash
+export VITE_BRAND_MANIFEST=/branding/manifest.webmanifest
+export VITE_BRAND_APP_ICON=/branding/app-icon.png
+```
+
 #### Access the application
 
 ```bash
@@ -382,6 +391,10 @@ terraform -chdir=terraform output -raw application_url
 ```
 
 Open the domain in your browser to reach the sign-in page.
+
+#### Install as an app
+
+The application can be installed, with its own icon and window: in Chrome or Edge use the install button in the address bar, on an iPhone or iPad choose **Share → Add to Home Screen** in Safari.
 
 ## Users and access
 
@@ -1338,7 +1351,7 @@ Example: `lane_sync_policy = "before-stage"` to start new installations with tha
 
 **Type:** bool. **Default:** `false`.
 
-`false` leaves intent pull-request titles unchanged. `true` prefixes the Jira issue key when the intent originated from Jira: for example, `Fix invoice rounding` becomes `[ABC-12] Fix invoice rounding`. Intents without a Jira source issue keep their title.
+`false` leaves the Jira issue key out of intent pull-request titles. `true` adds it when the intent originated from Jira: at the end of a Conventional Commits title, as engine commit headers do (`fix(billing): round invoice totals [ABC-12]`), and at the start of a title without one (`[ABC-12] Fix invoice rounding`). Intent pull-request titles are Conventional Commits headers when the agents described the work committed to the intent branch (see [Engine-owned git](../concepts/execution.md#engine-owned-git)). Intents without a Jira source issue have no key.
 
 Example: `pr_title_tracker_key = true` when your review process expects the Jira key in PR titles.
 

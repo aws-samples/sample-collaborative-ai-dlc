@@ -4688,6 +4688,15 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     return Attributes ?? null;
   };
 
+  // Every stage row of an execution (consistent, all pages): the intent pull
+  // request title reads the agents' change descriptions from them.
+  const listStages = (executionId) =>
+    queryAll(ddb, {
+      TableName: table(),
+      KeyConditionExpression: 'pk = :pk AND begins_with(sk, :p)',
+      ExpressionAttributeValues: { ':pk': executionPk(executionId), ':p': 'STAGE#' },
+      ConsistentRead: true,
+    });
   // Approval guidance needs only stage lifetimes and gate decisions. Bound the
   // reads by key so dispatch cost does not grow with tool reads or event history.
   const getApprovalGuidanceRecords = async (executionId) => {
@@ -4920,6 +4929,7 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     updateTrackerSync,
     getExecutionRecords,
     getApprovalGuidanceRecords,
+    listStages,
   };
 };
 

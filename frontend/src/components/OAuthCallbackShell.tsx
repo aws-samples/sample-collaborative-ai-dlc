@@ -37,7 +37,7 @@ export function OAuthCallbackShell({
   children,
 }: Props) {
   return (
-    <main className="min-h-screen flex items-center justify-center bg-background p-4">
+    <main className="min-h-dvh flex items-center justify-center bg-background p-4">
       <Card className="w-full max-w-md space-y-3 p-6 text-center" aria-live="polite">
         {status === 'loading' && (
           <>

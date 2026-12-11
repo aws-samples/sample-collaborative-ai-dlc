@@ -551,7 +551,7 @@ export function AppShell() {
           share one fetch/realtime/output-buffer state. */}
           <DiscussionProvider onDiscussionOpen={showActivityPanel} onOpenChange={setDiscussionOpen}>
             <IntentProvider onAgentFocus={showActivityPanel}>
-              <div className="flex h-screen flex-col bg-background">
+              <div className="flex h-dvh flex-col bg-background">
                 <a
                   href={`#${MAIN_CONTENT_ID}`}
                   onClick={(event) => {
@@ -638,7 +638,10 @@ export function AppShell() {
                     question options, for one). Without it that content resolves
                     against the grid, gives the grid scrollable overflow, and a
                     `scrollIntoView` near the end of the page scrolls the whole
-                    grid out of view. */}
+                    grid out of view. A page that brings its own scroller
+                    (`h-full overflow-y-auto`) makes it `relative` for the same
+                    reason: otherwise that content resolves against this
+                    scroller, which then scrolls as well. */}
                     <div
                       ref={pageScrollerRef}
                       data-slot="page-scroller"

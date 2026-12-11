@@ -309,7 +309,7 @@ export default function BlockEditor() {
   }
 
   return (
-    <div className="h-full overflow-y-auto">
+    <div className="relative h-full overflow-y-auto">
       <form onSubmit={handleSave} className="space-y-6">
         {/* Header */}
         <BlockEditorHeading
