@@ -179,16 +179,25 @@ export const withFiles = (answer, files) => (gate, world) =>
 //   world.resume     what Start does when a member starts again an intent
 //                    that failed, or one that no loop has claimed; the world
 //                    then scripts and records the next execution
+//   world.startOver  what Start does when a member starts over an intent that
+//                    failed or was cancelled: the row loses the records of its
+//                    workspace, and the event of that launch says the word
+//   world.leaveRecords  what the jobs of the runtime leave on the row, which
+//                    the scripted runtime here does not write by itself
 //   world.launch     the durable execution the row names: the one of the last
 //                    launch. `world.launches` holds every launch, oldest first
 //   world.event      the event Start invokes the loop of a launch with: the
-//                    last launch, the launch that is named, or none
+//                    last launch, the launch that is named, or none. It says
+//                    `startOver` for a launch that started the intent over,
+//                    or what a test gives it in that place
 export const nativeWorld = async (store, { meta = {}, jobs = [], answers = [] } = {}) => {
   const executionId = `i-${randomUUID()}`;
   // Start names a new durable execution on the row with every launch, and
   // hands that name to the loop it invokes for it. Counted here, so that a
   // test can tell the launches of an intent apart.
   const launches = [`intent-${executionId}-launch-1`];
+  // The launches that started the intent over: Start says so in their event.
+  const startedOver = new Set();
   await store.createExecution({
     executionId,
     intentId: executionId,
@@ -242,12 +251,15 @@ export const nativeWorld = async (store, { meta = {}, jobs = [], answers = [] } 
   };
 
   // What Start sends to the orchestrator for a launch. `launch: null` is the
-  // event of a loop that Start invoked before it named the launch.
-  world.event = ({ launch = world.launch } = {}) => ({
+  // event of a loop that Start invoked before it named the launch. Start says
+  // `startOver: true` for a launch that starts the intent over, and nothing
+  // of it for any other; `startOver` puts another value in that place.
+  world.event = ({ launch = world.launch, startOver = startedOver.has(launch) } = {}) => ({
     action: 'start',
     intentId: executionId,
     executionId,
     ...(launch === null ? {} : { durableExecutionName: launch }),
+    ...(startOver === false ? {} : { startOver }),
   });
   world.row = () => store.getExecution(executionId, { consistentRead: true });
   world.events = async () => {
@@ -385,6 +397,24 @@ export const nativeWorld = async (store, { meta = {}, jobs = [], answers = [] } 
     });
   };
 
+  // What the jobs of the runtime leave on the row, and the scripted runtime of
+  // this world does not: prepare records the checkouts and the install, and a
+  // turn the conversation it had. A start over takes them off the row.
+  world.leaveRecords = async () => {
+    const { id, version, sources } = PREPARED.methodology;
+    await store.recordNativeWorkspace({ executionId, repos: PREPARED.repos });
+    await store.recordNativeInstall({ executionId, install: { id, version, sources } });
+    await store.recordNativeConversation({
+      executionId,
+      conversation: {
+        cli: 'claude',
+        sessionId: `conversation-${launches.length}`,
+        usageTotals: {},
+      },
+    });
+    return world.row();
+  };
+
   const later = (task) => {
     if (world.delayMs > 0) setTimeout(task, world.delayMs);
     else setImmediate(task);
@@ -393,8 +423,8 @@ export const nativeWorld = async (store, { meta = {}, jobs = [], answers = [] } 
   let turnsDispatched = 0;
 
   // What Start does when a member starts again an intent that failed, or one
-  // that was started and that no loop has claimed (resumeNativeIntent in the
-  // intents Lambda). First the gates that the run before left pending are
+  // that was started and that no loop has claimed (startNativeIntentAgain in
+  // the intents Lambda). First the gates that the run before left pending are
   // closed, as Cancel closes them, and their callbacks are told; a callback
   // whose execution is gone cannot be told, and the resume goes on. Then the
   // row: the status of a launch, the failure cleared, the member who resumed,
@@ -402,19 +432,16 @@ export const nativeWorld = async (store, { meta = {}, jobs = [], answers = [] } 
   // named on the row. An intent that is being started is launched again only
   // while no loop has claimed it. The next execution is scripted with `jobs`
   // and `answers`, and the world records it alone: what the executions before
-  // it did is kept in `world.earlier`.
-  world.resume = async ({
-    jobs: nextJobs = [],
-    answers: nextAnswers = [],
-    starter = RESUMER,
-  } = {}) => {
+  // it did is kept in `world.earlier`. `how` is the word for what the member
+  // did, and `captured` what that launch writes beside the rest.
+  const startAgain = async ({ how, nextJobs, nextAnswers, starter, captured = () => ({}) }) => {
     const before = await world.row();
     const events = (await world.events()).length;
     const records = await store.getExecutionRecords(executionId, {
       includeOutputs: false,
       consistentRead: true,
     });
-    const reason = `resumed by ${starter.name || starter.sub}`;
+    const reason = `${how} by ${starter.name || starter.sub}`;
     const durableExecutionName = `intent-${executionId}-launch-${launches.length + 1}`;
     for (const task of records.humanTasks.filter((entry) => entry.status === 'pending')) {
       const superseded = await store.supersedeHumanTask({
@@ -444,6 +471,7 @@ export const nativeWorld = async (store, { meta = {}, jobs = [], answers = [] } 
       starterName: starter.name,
       starterEmail: starter.email,
       ...(before.status === 'CREATED' ? { ifOrchestratorUnclaimed: true } : {}),
+      ...captured(before),
     });
     launches.push(durableExecutionName);
     world.earlier.push({
@@ -462,6 +490,36 @@ export const nativeWorld = async (store, { meta = {}, jobs = [], answers = [] } 
     turnsDispatched = 0;
     return launched;
   };
+
+  world.resume = ({ jobs: nextJobs = [], answers: nextAnswers = [], starter = RESUMER } = {}) =>
+    startAgain({ how: 'resumed', nextJobs, nextAnswers, starter });
+
+  // What Start does when a member starts over an intent that failed or was
+  // cancelled (startNativeIntentAgain with `startOver` in the intents Lambda).
+  // The launch is the one of a resume, and takes more off the row: the records
+  // of the workspace, so that the runtime sets it up anew, and the files of
+  // the answers so far. The store takes them only from an intent that failed
+  // or was cancelled. The event of this launch says that it starts over.
+  world.startOver = async ({
+    jobs: nextJobs = [],
+    answers: nextAnswers = [],
+    starter = RESUMER,
+  } = {}) => {
+    const launched = await startAgain({
+      how: 'started over',
+      nextJobs,
+      nextAnswers,
+      starter,
+      captured: (before) => ({
+        nativeRecords: null,
+        answerAttachments: [],
+        ifAttachmentRevision: Number(before.attachmentRevision ?? 0),
+      }),
+    });
+    startedOver.add(world.launch);
+    return launched;
+  };
+
   const runtime = (payload) => {
     if (!NATIVE_COMMANDS.includes(payload.command)) {
       throw new Error(`the loop of a native intent sent ${payload.command}`);

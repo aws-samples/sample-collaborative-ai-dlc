@@ -561,6 +561,9 @@ const cleanUpEndedRun = async ({
 const launchOf = (event) =>
   typeof event.durableExecutionName === 'string' ? event.durableExecutionName : null;
 
+// Whether Start named that launch as one that starts the intent over.
+const startsOver = (event) => event.startOver === true;
+
 const handler = async (event, ctx, deps = defaultDeps()) => {
   const {
     store,
@@ -825,6 +828,7 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
       deps,
       meta,
       launch: launchOf(event),
+      startOver: startsOver(event),
       invokeRuntime: invokeIntentRuntime,
       stopSession: stopIntentSession,
       grantRetirement,
