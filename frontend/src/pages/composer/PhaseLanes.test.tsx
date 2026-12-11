@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { PhaseLanes } from './PhaseLanes';
 import type { Block } from '@/services/blocks';
 import type { PhaseNode, Placement } from '@/services/workflows';
@@ -76,6 +76,44 @@ describe('PhaseLanes', () => {
 
     expect(screen.getByText(/unit branch/i)).toBeInTheDocument();
     expect(screen.getByText(/parallel section has no in-scope producer/i)).toBeInTheDocument();
+  });
+
+  it('keeps a phase rename on an Escape that cancels an IME composition', () => {
+    const onCancelPhaseRename = vi.fn();
+    const onRenamePhase = vi.fn();
+    render(
+      <PhaseLanes
+        phases={phases}
+        placements={placements}
+        stagesById={stagesById}
+        readOnly={false}
+        compiled={null}
+        onDropStage={handlers.onDropStage}
+        onReorderPlacement={handlers.onReorderPlacement}
+        onRemovePlacement={handlers.onRemovePlacement}
+        onAddPhase={handlers.onAddPhase}
+        editingPhasePath="01"
+        onStartPhaseRename={handlers.onStartPhaseRename}
+        onCancelPhaseRename={onCancelPhaseRename}
+        onRenamePhase={onRenamePhase}
+        onRemovePhase={handlers.onRemovePhase}
+        onApplySkeleton={handlers.onApplySkeleton}
+        onOpenStage={handlers.onOpenStage}
+      />,
+    );
+    const input = screen.getByDisplayValue('Construction');
+    fireEvent.change(input, { target: { value: '構築' } });
+
+    fireEvent.keyDown(input, { key: 'Escape', isComposing: true });
+    fireEvent.keyDown(input, { key: 'Escape', isComposing: false, keyCode: 229 });
+    expect(onCancelPhaseRename).not.toHaveBeenCalled();
+    expect(input).toHaveValue('構築');
+    // The rename goes on, so leaving the field still commits the draft.
+    fireEvent.blur(input);
+    expect(onRenamePhase).toHaveBeenCalledWith('01', '構築');
+
+    fireEvent.keyDown(input, { key: 'Escape', keyCode: 27 });
+    expect(onCancelPhaseRename).toHaveBeenCalledOnce();
   });
 
   it('keeps legacy no-initialization skeletons aligned with seeded placement paths', () => {
