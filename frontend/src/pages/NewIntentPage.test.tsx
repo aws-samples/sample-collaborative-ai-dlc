@@ -115,7 +115,7 @@ describe('Intent wizard business step', () => {
       screen.getByTestId('attachment-picker'),
       new File(['brief'], 'brief.md', { type: 'text/markdown' }),
     );
-    await userEvent.click(await screen.findByRole('button', { name: /PROJ-1/ }));
+    await userEvent.click(await screen.findByRole('button', { name: /PROJ-1 Add search/ }));
     await screen.findByRole('alertdialog');
     expect(mocks.create).not.toHaveBeenCalled();
     expect(mocks.getIssue).not.toHaveBeenCalled();
@@ -126,7 +126,7 @@ describe('Intent wizard business step', () => {
     expect(screen.getByLabelText('Title')).toHaveValue('My brief');
     expect(screen.getByLabelText('Description')).toHaveValue('Keep this description');
     expect(screen.getByRole('listitem', { name: 'Attachment brief.md' })).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: /PROJ-1/ }));
+    await userEvent.click(screen.getByRole('button', { name: /PROJ-1 Add search/ }));
     await userEvent.click(await screen.findByRole('button', { name: 'Start anyway' }));
     await screen.findByTestId('destination');
     expect(mocks.create).toHaveBeenCalledOnce();
@@ -138,7 +138,7 @@ describe('Intent wizard business step', () => {
   it('imports the selected issue when the duplicate lookup fails without another prompt', async () => {
     mocks.findBySource.mockRejectedValue(new Error('List endpoint unavailable'));
     renderPage();
-    await userEvent.click(await screen.findByRole('button', { name: /PROJ-1/ }));
+    await userEvent.click(await screen.findByRole('button', { name: /PROJ-1 Add search/ }));
     await screen.findByTestId('destination');
     expect(mocks.create).toHaveBeenCalledOnce();
     expect(mocks.getIssue).toHaveBeenCalledOnce();
@@ -164,7 +164,7 @@ describe('Intent wizard business step', () => {
         screen.getByTestId('attachment-picker'),
         new File(['old'], 'old.md', { type: 'text/markdown' }),
       );
-      await userEvent.click(await screen.findByRole('button', { name: /PROJ-1/ }));
+      await userEvent.click(await screen.findByRole('button', { name: /PROJ-1 Add search/ }));
       await userEvent.click(screen.getByRole('button', { name: 'Remove old.md' }));
       await userEvent.upload(
         screen.getByTestId('attachment-picker'),

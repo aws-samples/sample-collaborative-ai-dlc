@@ -141,6 +141,53 @@ describe('existing issue intent confirmation', () => {
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
   });
 
+  it.each([
+    { provider: 'jira-cloud', parentId: 'PROJ-1', childId: 'PROJ-2' },
+    { provider: 'azure-boards', parentId: '42', childId: '43' },
+  ])(
+    'checks expanded $provider children and returns focus after cancellation',
+    async ({ provider, parentId, childId }) => {
+      const parent = issue(parentId, 'Epic', { hasChildren: true });
+      const child = issue(childId, 'Task', { hasChildren: false });
+      listIssuePages.mockImplementation(pageOf([parent]));
+      listIssues.mockResolvedValue({ items: [child], hasNext: false });
+      const matches = [{ id: 'existing', title: 'Existing child intent', status: 'RUNNING' }];
+      let finish!: (value: typeof matches) => void;
+      findBySource
+        .mockResolvedValue(matches)
+        .mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+      const input = { ...props(), project: { ...project, trackers: [binding(provider)] } };
+      render(<IntentSourcePicker {...input} />);
+      await userEvent.click(
+        await screen.findByRole('button', { name: `Expand children of ${parentId}` }),
+      );
+      expect(findBySource).not.toHaveBeenCalled();
+      const childButton = await screen.findByRole('button', {
+        name: new RegExp(`Task ${childId}`),
+      });
+      await userEvent.click(childButton);
+      expect(childButton).toBeDisabled();
+      expect(screen.getByRole('button', { name: new RegExp(`Epic ${parentId}`) })).toBeDisabled();
+      expect(findBySource).toHaveBeenCalledExactlyOnceWith(
+        'p1',
+        expect.objectContaining({ bindingId: 'b1', resourceId: childId }),
+        { excludeIntentId: 'draft', signal: expect.any(AbortSignal) },
+      );
+      expect(input.onSelect).not.toHaveBeenCalled();
+      await act(async () => finish(matches));
+      await screen.findByRole('alertdialog');
+      await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      expect(input.onSelect).not.toHaveBeenCalled();
+      await waitFor(() => expect(childButton).toHaveFocus());
+      await userEvent.click(childButton);
+      await userEvent.click(await screen.findByRole('button', { name: 'Start anyway' }));
+      expect(input.onSelect).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining(child),
+        input.project.trackers[0],
+      );
+    },
+  );
+
   it('distinguishes matches by status and time, orders active work first, and selects only after confirmation', async () => {
     findBySource.mockResolvedValue([
       {
