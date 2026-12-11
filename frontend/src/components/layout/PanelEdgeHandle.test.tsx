@@ -77,6 +77,26 @@ describe('PanelEdgeHandle', () => {
     ).toBe('');
   });
 
+  // The grip shows 14 px so that it stays quiet; a click needs the 24 px of
+  // the gutter it stands in. Further out are the divider's resize handle, the
+  // page's scrollbar and the page's content.
+  it('takes a click over the 24 px of its gutter, not only on the 14 px that show', () => {
+    const { unmount } = renderHandle();
+    expect(screen.getByRole('button', { name: 'Hide sidebar' })).toHaveClass(
+      'left-[5px]',
+      'w-3.5',
+      'before:-inset-x-[5px]',
+    );
+    unmount();
+
+    renderHandle({ side: 'right', name: 'activity', offset: '380px' });
+    expect(screen.getByRole('button', { name: 'Hide activity' })).toHaveClass(
+      'right-[5px]',
+      'w-3.5',
+      'before:-inset-x-[5px]',
+    );
+  });
+
   it('toggles on a click and on Enter', async () => {
     const user = userEvent.setup();
     const { onToggle } = renderHandle();

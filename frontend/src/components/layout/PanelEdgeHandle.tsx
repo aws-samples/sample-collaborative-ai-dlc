@@ -27,6 +27,10 @@ const DOCKED = {
   left: { grip: 'left-[5px]', line: 'left-[11px]' },
   right: { grip: 'right-[5px]', line: 'right-[11px]' },
 } as const;
+// What takes the click is the whole gutter, not the 14 px that show: 24 px is
+// the floor for a target, and all the room there is between the divider's
+// resize handle (or the page's scrollbar) and the page's content.
+const DOCKED_TARGET = 'before:-inset-x-[5px]';
 
 // A closed drawer has no edge on screen: its grip stands in the page gutter,
 // 2 px from the screen edge, and its 44 px wide target grows towards the page.
@@ -178,7 +182,8 @@ export function PanelEdgeHandle({
                     DRAWER_TARGET[open ? 'open' : side],
                   )
                 : cn(
-                    'h-10 w-3.5 touch-none hover:h-12 before:-inset-x-0.5',
+                    'h-10 w-3.5 touch-none hover:h-12',
+                    DOCKED_TARGET,
                     // Without its halo, the grip and its line are one shape.
                     'hover:ring-transparent active:ring-transparent',
                     DOCKED[side].grip,
