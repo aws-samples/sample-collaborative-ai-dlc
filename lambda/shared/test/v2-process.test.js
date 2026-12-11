@@ -2825,6 +2825,27 @@ describe('unit store methods', () => {
     );
   });
 
+  it('releases only the comment claims a failed batch still owns', async () => {
+    const taken = new Error('conditional check failed');
+    taken.name = 'ConditionalCheckFailedException';
+    ddb.on(DeleteCommand).resolvesOnce({}).rejectsOnce(taken);
+    await store.releaseFeedbackClaims({
+      executionId: 'e1',
+      sectionIndex: 2,
+      slug: 'auth',
+      batchId: 'b1',
+      comments: [
+        { repository: 'owner/repo', id: 'c1', version: 'v1' },
+        { repository: 'owner/repo', id: 'c2', version: 'v1' },
+      ],
+    });
+    const deletes = ddb.commandCalls(DeleteCommand).map((call) => call.args[0].input);
+    expect(deletes).toHaveLength(2);
+    expect(deletes[0].Key.sk).toMatch(/^FEEDBACKCOMMENT#S2#auth#/);
+    expect(deletes.every((input) => input.ConditionExpression === 'batchId = :batchId')).toBe(true);
+    expect(deletes[0].ExpressionAttributeValues).toEqual({ ':batchId': 'b1' });
+  });
+
   it('reports an overlapping comment claim without pretending the new batch exists', async () => {
     const error = new Error('transaction cancelled');
     error.name = 'TransactionCanceledException';
