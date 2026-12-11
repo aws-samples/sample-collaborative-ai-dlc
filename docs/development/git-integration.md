@@ -438,6 +438,6 @@ GET /github/repos?pagination=cursor
 
 The response is `{ "repos": [GitRepo], "nextCursor": "opaque value" }`. Send `nextCursor` as `cursor` with the same route, connection, instance and search query. Continue until `nextCursor` is `null`, even when `repos` is empty. Cursors are opaque, versioned and scoped to the caller and request; every page is authorized. An invalid cursor returns HTTP 400 and requires restarting discovery. Refresh after provider inventory changes.
 
-Requests have a 20-second deadline and bounded upstream calls, retries and access checks. A timeout or provider failure leaves the cursor unchanged; retry that page. Authentication errors may require reconnecting.
+Requests have a 20-second deadline and bounded upstream calls, retries and access checks. Each upstream call, including reading its response body, may use the time left in that deadline. Credential resolution, token refresh and earlier calls consume the same budget. A timeout or provider failure leaves the cursor unchanged; retry that page. Authentication errors may require reconnecting.
 
 Requests without the opt-in retain their bare-array responses and limits; GitHub's numeric `page` requests retain `{ repos, nextPage }`. Deploy all five connector Lambdas before the frontend. During rollout, the new picker accepts legacy arrays but cannot continue beyond their limits. No data migration, new routes or IAM permissions are needed.

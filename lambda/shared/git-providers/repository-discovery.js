@@ -3,7 +3,6 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { ProviderError } from './errors.js';
 
 export const DISCOVERY_DEADLINE_MS = 20_000;
-export const DISCOVERY_UPSTREAM_MS = 5_000;
 export const DISCOVERY_MAX_CALLS = 12;
 const timeoutError = () =>
   new ProviderError(504, 'Repository discovery timed out; retry this page', { reconnect: false });
@@ -68,8 +67,9 @@ export function refreshFor(ctx, rejectedToken) {
 }
 
 // The total deadline covers credential resolution, refresh, response bodies and
-// SDK probes as well as HTTP calls. Retries are for read throttling only; token
-// exchanges (POST) must not be replayed by this transport.
+// SDK probes as well as HTTP calls. Each call can use the remaining time: large
+// GitLab pages and Azure repository lists can take more than five seconds.
+// Retries are for read throttling only; token exchanges (POST) must not be replayed.
 export async function withRepositoryDiscovery(
   operation,
   {
@@ -77,7 +77,6 @@ export async function withRepositoryDiscovery(
     now = Date.now,
     sleep = delay,
     deadlineMs = DISCOVERY_DEADLINE_MS,
-    upstreamMs = DISCOVERY_UPSTREAM_MS,
     maxCalls = DISCOVERY_MAX_CALLS,
     githubOrigin = 'https://api.github.com',
   } = {},
@@ -101,7 +100,6 @@ export async function withRepositoryDiscovery(
         });
       const signal = AbortSignal.any([
         controller.signal,
-        AbortSignal.timeout(Math.min(upstreamMs, Math.max(1, deadline - now()))),
         ...(options.signal ? [options.signal] : []),
       ]);
       let res;
