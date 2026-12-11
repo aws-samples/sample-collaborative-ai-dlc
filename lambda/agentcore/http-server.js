@@ -27,7 +27,10 @@ import {
 //       workspace of a NATIVE intent on the workspace storage (directory,
 //       checkouts, attachments) and completes the orchestrator's durable
 //       callback with {ok, reason, detail}. What belongs to the intent is read
-//       from its execution row, not from the payload.
+//       from its execution row, not from the payload. The same job answers to
+//       "native-prepare-anew-start", the name the loop asks under where runs
+//       have written in the workspace: only a runtime that empties such a
+//       workspace before it sets it up knows that name.
 //   { "command": "native-turn-start", projectId, intentId, executionId, callbackId,
 //     orchestratorRunId?,
 //     turn: { kind: "start" | "answer" | "continue" | "resume", reply? } }
