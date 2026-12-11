@@ -44,9 +44,14 @@ locals {
   partition  = data.aws_partition.current.partition
   dns_suffix = data.aws_partition.current.dns_suffix
 
+  # Root of the hashed image sources (fileset and filesha1 only).
+  agentcore_source_path = abspath("${path.module}/../../../../lambda")
   # Build context is the repo `lambda/` dir so the image can COPY both the
   # agentcore package and the shared/ helpers it imports via ../shared.
-  agentcore_source_path = abspath("${path.module}/../../../../lambda")
+  # The docker provider saves the build context and Dockerfile paths in state and
+  # replaces the image when they change, so pass them relative to the Terraform
+  # working directory: an absolute path differs in every checkout directory.
+  agentcore_build_context = "${path.module}/../../../../lambda"
 
   # Both include roots and exclude patterns are ROOTED at agentcore/ + shared/.
   # Rooting the excludes keeps `fileset` from walking sibling lambda packages
@@ -251,8 +256,8 @@ module "agentcore_docker_build" {
 
   use_image_tag    = true
   image_tag        = local.agentcore_image_tag
-  source_path      = local.agentcore_source_path
-  docker_file_path = "${local.agentcore_source_path}/agentcore/Dockerfile"
+  source_path      = local.agentcore_build_context
+  docker_file_path = "${local.agentcore_build_context}/agentcore/Dockerfile"
   # AgentCore Runtime runs arm64 only.
   platform   = "linux/arm64"
   builder    = "default"
@@ -290,8 +295,8 @@ module "agentcore_docker_build_amd64" {
 
   use_image_tag    = true
   image_tag        = "${local.agentcore_image_tag}-amd64"
-  source_path      = local.agentcore_source_path
-  docker_file_path = "${local.agentcore_source_path}/agentcore/Dockerfile"
+  source_path      = local.agentcore_build_context
+  docker_file_path = "${local.agentcore_build_context}/agentcore/Dockerfile"
   platform         = "linux/amd64"
   builder          = "default"
   build_args       = local.agentcore_build_args

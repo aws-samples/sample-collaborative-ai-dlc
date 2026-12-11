@@ -47,6 +47,10 @@ provider "docker" {
 # Calculate hash of all source files for change detection
 locals {
   yjs_source_path = abspath("${path.module}/../../../../lambda/yjs-server")
+  # The docker provider saves the build context and Dockerfile paths in state and
+  # replaces the image when they change, so pass them relative to the Terraform
+  # working directory: an absolute path differs in every checkout directory.
+  yjs_build_context = "${path.module}/../../../../lambda"
 
   path_include = ["**"]
   path_exclude = ["**/node_modules/**", "**/.git/**"]
@@ -131,8 +135,8 @@ module "yjs_docker_build" {
   # never run concurrently (parallel kreuzwerker provider builds deadlock).
   # It can never change the tag or trigger a rebuild.
   image_tag        = "${local.yjs_image_tag}${substr(var.build_after, 0, 0)}"
-  source_path      = abspath("${local.yjs_source_path}/..")
-  docker_file_path = "${local.yjs_source_path}/Dockerfile"
+  source_path      = local.yjs_build_context
+  docker_file_path = "${local.yjs_build_context}/yjs-server/Dockerfile"
   platform         = "linux/amd64"
   # BuildKit session path instead of the provider's legacy tar.gz streaming —
   # see the agents module for rationale.
