@@ -351,6 +351,76 @@ const isRelaunchOrItsRollback = (status, fromStatus) =>
   (status === 'CREATED' && (fromStatus === 'FAILED' || fromStatus === 'CREATED')) ||
   (status === 'FAILED' && fromStatus === 'CREATED');
 
+// ── Start over of a native intent ────────────────────────────────────────────
+// Four records on the row say that the workspace of a native intent is set up
+// and in use: its checkouts, its install, its conversation, and the mark that
+// the work has begun. Each is written by the job or the loop that made it, and
+// nothing changes it afterwards. One launch takes all four off the row: the
+// one that starts an intent over, which failed or was cancelled. The runtime
+// then finds a row without them and sets the workspace up anew. `nativeRecords`
+// is that operation: null in the launch, and in the rollback of the launch the
+// records as the launch found them.
+const NATIVE_RECORDS = ['nativeWorkspace', 'nativeInstall', 'nativeConversation', 'nativeBegun'];
+const STARTED_OVER_FROM = ['FAILED', 'CANCELLED'];
+
+// The launch that starts a native intent over.
+const isStartOverLaunch = ({ nativeRecords, status, fromStatus }) =>
+  nativeRecords === null && status === 'CREATED' && STARTED_OVER_FROM.includes(fromStatus);
+
+// The rollback of that launch. It is for the launch of its own request, and
+// only while no loop has claimed it: a loop that began all the same has the
+// workspace emptied, and records that were put back would name what is gone.
+const isStartOverRollback = ({
+  nativeRecords,
+  status,
+  fromStatus,
+  ifDurableExecutionName,
+  ifOrchestratorUnclaimed,
+}) =>
+  isPlainObject(nativeRecords) &&
+  STARTED_OVER_FROM.includes(status) &&
+  fromStatus === 'CREATED' &&
+  Boolean(ifDurableExecutionName) &&
+  ifOrchestratorUnclaimed === true;
+
+// What a rollback may put back as one of the records: a record is an object,
+// and the mark is `true`.
+const isNativeRecord = (field, value) =>
+  field === 'nativeBegun' ? value === true : isPlainObject(value);
+
+// The part of an execution update that takes the records of a native
+// workspace off the row, or puts them back. Throws for any other write, and
+// for a record of another shape, before anything is sent.
+const writeNativeRecords = (input, { sets, values, removes, names, conditions }) => {
+  const { nativeRecords } = input;
+  const launch = isStartOverLaunch(input);
+  if (!launch && !isStartOverRollback(input)) {
+    throw new Error(
+      'The records of a native workspace are only taken off the row by the launch that starts the intent over',
+    );
+  }
+  names['#engine'] = 'engine';
+  values[':nativeEngine'] = 'native';
+  conditions.push('#engine = :nativeEngine');
+  if (launch) {
+    removes.push(...NATIVE_RECORDS);
+    return;
+  }
+  if (!hasOnlyKeys(nativeRecords, NATIVE_RECORDS)) {
+    throw new Error('Only the records of a native workspace are put back');
+  }
+  for (const field of NATIVE_RECORDS) {
+    const value = nativeRecords[field];
+    if (value === undefined || value === null) continue;
+    if (!isNativeRecord(field, value)) throw new Error(`${field} is not a record of the row`);
+    sets.push(`${field} = :restored${field}`);
+    values[`:restored${field}`] = value;
+  }
+  // Nothing was recorded since the launch: a record that a job wrote
+  // meanwhile is the newer one, and stays.
+  conditions.push(...NATIVE_RECORDS.map((field) => `attribute_not_exists(${field})`));
+};
+
 // The part of an execution update that writes `nativeMethodology`, added to
 // the clauses of that update: SET for a value, and REMOVE for null, so that a
 // row without the field is a draft that follows its space. An intent follows
@@ -358,15 +428,19 @@ const isRelaunchOrItsRollback = (status, fromStatus) =>
 // setting, and a launch that starts the intent again captures it anew while
 // the row records no install (`nativeInstall`), which that write is then
 // conditional on. From the install on the intent keeps what it was installed
-// with. Throws for a write that is no launch or rollback of one, and for a
-// value of another shape, before anything is sent.
-const writeCapturedMethodology = (
-  { nativeMethodology, status, fromStatus },
-  { sets, values, removes, conditions },
-) => {
+// with. The launch that starts an intent over takes the install off the row in
+// the same write, so it captures the setting whatever the row records. Throws
+// for a write that is no launch or rollback of one, and for a value of another
+// shape, before anything is sent.
+const writeCapturedMethodology = (input, { sets, values, removes, conditions }) => {
+  const { nativeMethodology, status, fromStatus } = input;
   const first = isFirstLaunchOrItsRollback(status, fromStatus);
+  const startsOver = isStartOverLaunch(input);
   if (
-    (!first && !isRelaunchOrItsRollback(status, fromStatus)) ||
+    (!first &&
+      !startsOver &&
+      !isStartOverRollback(input) &&
+      !isRelaunchOrItsRollback(status, fromStatus)) ||
     !isCapturedMethodologyShape(nativeMethodology)
   ) {
     throw new Error(
@@ -382,7 +456,7 @@ const writeCapturedMethodology = (
       settings: nativeMethodology.settings,
     };
   }
-  if (!first) conditions.push('attribute_not_exists(nativeInstall)');
+  if (!first && !startsOver) conditions.push('attribute_not_exists(nativeInstall)');
 };
 
 // The part of an execution update that marks the work of a native intent as
@@ -597,6 +671,9 @@ const EXECUTION_FIELDS = [
   // The mark that the work of a native intent has begun. Only `true`, and
   // only under the run that owns the row.
   whenGiven('nativeBegun', writeNativeBegun),
+  // The records of a native workspace, taken off the row by the launch that
+  // starts the intent over, and put back by the rollback of that launch.
+  whenGiven('nativeRecords', writeNativeRecords),
   whenGiven('mcpServersByTier', ({ mcpServersByTier, status, fromStatus }, expr) => {
     if (status !== 'CREATED' || !fromStatus) {
       throw new Error('MCP settings can only be replaced during a conditional launch');
