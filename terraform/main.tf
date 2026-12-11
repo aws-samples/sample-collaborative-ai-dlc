@@ -679,6 +679,8 @@ module "lambda" {
   # Discussions feature
   discussion_locks_table_name      = module.dynamodb.discussion_locks_table_name
   discussion_locks_table_arn       = module.dynamodb.discussion_locks_table_arn
+  notification_store_table_name    = module.dynamodb.notification_store_table_name
+  notification_store_table_arn     = module.dynamodb.notification_store_table_arn
   discussion_read_state_table_name = module.dynamodb.discussion_read_state_table_name
   discussion_read_state_table_arn  = module.dynamodb.discussion_read_state_table_arn
   connections_table_name           = module.dynamodb.connections_table_name

@@ -5,6 +5,11 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
 import {
+  PENDING_NOTIFICATION_ATTRIBUTE,
+  PENDING_NOTIFICATION_DUE_ATTRIBUTE,
+  PENDING_NOTIFICATIONS_INDEX,
+} from '../../lambda/discussions/constants.js';
+import {
   NOTIFICATION_CREATED_AT_INDEX,
   NOTIFICATION_PARTITION_KEY,
   NOTIFICATION_SORT_KEY,
@@ -171,6 +176,54 @@ test('the notification store table has the key, indexes, time to live and stream
   // The delivery of new notifications reads the new content of a record.
   assert.equal(argument('stream_enabled'), 'true');
   assert.equal(argument('stream_view_type'), '"NEW_IMAGE"');
+});
+
+test('the discussion locks table has the index the notification recovery pass queries', () => {
+  const table = resourceBlocks(
+    read('terraform/modules/data/dynamodb/main.tf'),
+    'aws_dynamodb_table',
+  ).find(({ name }) => name === 'discussion_locks');
+  assert.ok(table, 'missing the discussion locks table');
+
+  const attributes = Object.fromEntries(
+    [
+      ...table.body.matchAll(
+        /^  attribute \{\s*name\s*=\s*"([^"]+)"\s*type\s*=\s*"([^"]+)"\s*\}/gm,
+      ),
+    ].map(([, name, type]) => [name, type]),
+  );
+  assert.deepEqual(attributes, {
+    lockId: 'S',
+    [PENDING_NOTIFICATION_ATTRIBUTE]: 'S',
+    [PENDING_NOTIFICATION_DUE_ATTRIBUTE]: 'N',
+  });
+
+  const indexes = resourceBlocks(
+    table.body.replaceAll('  global_secondary_index {', 'resource "index" "gsi" {'),
+    'index',
+  );
+  assert.equal(indexes.length, 1);
+  const [{ body: index }] = indexes;
+  assert.match(index, new RegExp(`^\\s*name\\s*=\\s*"${PENDING_NOTIFICATIONS_INDEX}"$`, 'm'));
+  // The recovery pass reads the whole marker from the index.
+  assert.match(index, /^\s*projection_type\s*=\s*"ALL"$/m);
+  assert.deepEqual(
+    [
+      ...index.matchAll(
+        /key_schema \{\s*attribute_name\s*=\s*"([^"]+)"\s*key_type\s*=\s*"([^"]+)"\s*\}/g,
+      ),
+    ].map(([, name, type]) => [name, type]),
+    [
+      [PENDING_NOTIFICATION_ATTRIBUTE, 'HASH'],
+      [PENDING_NOTIFICATION_DUE_ATTRIBUTE, 'RANGE'],
+    ],
+  );
+  // A marker has no expiry: the time to live stays on the attribute only the
+  // other record kinds carry.
+  assert.match(
+    table.body,
+    /^  ttl \{\s*attribute_name\s*=\s*"expiresAt"\s*enabled\s*=\s*true\s*\}/m,
+  );
 });
 
 test('Neptune and production S3 resources resist accidental deletion', () => {

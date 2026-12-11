@@ -1,8 +1,11 @@
 // The durable notification store: create a notification once per source event
-// and recipient, get it by its ID, list the notifications of a recipient, count
-// the unread ones, mark one read, and record the outcome of a delivery attempt
-// on a channel. It is a library on the notification store table; nothing calls
-// it yet, and it writes no log line.
+// and recipient, replace the record of a source event with its latest
+// occurrence, get a notification by its ID, list the notifications of a
+// recipient, count the unread ones, mark one read, and record the outcome of a
+// delivery attempt on a channel. It is a library on the notification store
+// table and writes no log line. The Discussions service is its first caller:
+// it creates mention records and puts the latest reply of a thread
+// (lambda/discussions/notifications.js).
 //
 // A notification is one item, keyed by its recipient and its ID. The ID is
 // derived from the recipient and the source event, so a second create of the
@@ -14,6 +17,7 @@
 // Requests per call. Nothing scans, and nothing deletes.
 //   create, new      1 conditional write
 //   create, replay   1 refused write + 1 read
+//   put latest       1 conditional write, and 1 read when it was refused
 //   get              1 read
 //   list             1 query; more only while expired records are passed over
 //   count unread     1 query on the unread index
@@ -33,6 +37,7 @@ import {
   NOTIFICATION_RETENTION_DEFAULT_DAYS,
   NOTIFICATION_UNREAD_ATTRIBUTE,
   NOTIFICATION_UNREAD_INDEX,
+  buildLatestNotificationItem,
   buildNotificationItem,
   isExpired,
   isNotificationId,
@@ -42,6 +47,7 @@ import {
   notificationValidationError,
   toNotificationRecord,
   validateCreateRequest,
+  validateLatestRequest,
 } from './notification-store-record.js';
 
 // True for a stored record that is not expired, false for an expired one and
@@ -147,6 +153,60 @@ export const createNotificationStore = (options = {}) => {
     );
     if (written) return { created: true, notification: toNotificationRecord(item) };
     return { created: false, notification: await findActive(item, now, 'create') };
+  };
+
+  // Stores the latest occurrence of a source event as the one record of that
+  // event for the recipient (see validateLatestRequest). The record keeps its
+  // ID. A newer occurrence replaces the whole record: it holds the new content,
+  // is unread, has no delivery outcome, takes the time of the occurrence as its
+  // creation time and starts its retention period there. An expired record
+  // that is not deleted yet is replaced as well.
+  //
+  // The write is refused, and changes nothing, when the stored record shows
+  // this occurrence (a replay) or a newer one. Occurrences are ordered by
+  // their time and, at the same time, by their ID, so the result does not
+  // depend on the order in which the writes arrive.
+  //
+  // Resolves to `{ stored: true, notification }` when the record was written
+  // and to `{ stored: false, notification }` when it was not, where
+  // `notification` is the stored record, or `null` when there is none. An
+  // occurrence whose retention period is already over is not written.
+  const putLatestNotification = async (request) => {
+    const { request: valid, occurredAt, occurrenceId } = validateLatestRequest(request);
+    const days = await readRetentionDays();
+    const now = clock();
+    const item = buildLatestNotificationItem({
+      request: valid,
+      occurredAt,
+      occurrenceId,
+      retentionDays: days,
+    });
+    const written =
+      !isExpired(item, now) &&
+      (await send(
+        new PutCommand({
+          TableName: tableName,
+          Item: item,
+          ConditionExpression:
+            'attribute_not_exists(#recipientKey) OR #expiresAt <= :now OR ' +
+            '#createdAt < :occurredAt OR ' +
+            '(#createdAt = :occurredAt AND #occurrenceId < :occurrenceId)',
+          ExpressionAttributeNames: {
+            '#recipientKey': NOTIFICATION_PARTITION_KEY,
+            '#expiresAt': 'expiresAt',
+            '#createdAt': 'createdAt',
+            '#occurrenceId': 'occurrenceId',
+          },
+          ExpressionAttributeValues: {
+            ':now': now,
+            ':occurredAt': occurredAt,
+            ':occurrenceId': occurrenceId,
+          },
+        }),
+        'putLatest',
+      ));
+    if (written) return { stored: true, notification: toNotificationRecord(item) };
+    return { stored: false, notification: await findActive(item, now, 'putLatest') };
   };
 
   // Resolves to the record, or to `null` when there is none for this recipient.
@@ -298,6 +358,7 @@ export const createNotificationStore = (options = {}) => {
 
   return {
     createNotification,
+    putLatestNotification,
     getNotification,
     listNotifications,
     countUnreadNotifications,

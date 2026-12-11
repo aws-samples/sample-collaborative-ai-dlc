@@ -32,6 +32,8 @@ variables {
   agent_credential_grant_secret_param_name = "test"
   discussion_locks_table_name              = "test"
   discussion_locks_table_arn               = "test"
+  notification_store_table_name            = "test"
+  notification_store_table_arn             = "arn:aws:dynamodb:us-east-1:123456789012:table/notification-store"
   discussion_read_state_table_name         = "test"
   discussion_read_state_table_arn          = "test"
   connections_table_name                   = "test"
@@ -125,5 +127,61 @@ run "discussion_file_permissions_and_cleanup" {
       aws_cloudwatch_metric_alarm.discussion_attachment_cleanup_missed.treat_missing_data == "breaching"
     )
     error_message = "Ordinary discussion traffic must not hide missing cleanup runs."
+  }
+}
+
+run "discussion_notification_records_and_recovery" {
+  command = plan
+  module { source = "./modules/api/lambda" }
+  plan_options {
+    target = [
+      aws_iam_role_policy.discussions,
+      aws_cloudwatch_event_target.discussion_notification_recovery,
+      aws_lambda_permission.discussion_notification_recovery,
+      aws_cloudwatch_log_metric_filter.discussion_notification_recovery_completed,
+      aws_cloudwatch_metric_alarm.discussion_notification_recovery_missed,
+    ]
+  }
+  assert {
+    condition = join(",", sort(flatten([
+      for statement in jsondecode(aws_iam_role_policy.discussions.policy).Statement : statement.Action
+      if contains(flatten([statement.Resource]), var.notification_store_table_arn)
+    ]))) == "dynamodb:GetItem,dynamodb:PutItem"
+    error_message = "The discussions function may only create a notification record and read it back: no update, delete, query or scan of the notification store."
+  }
+  assert {
+    condition = alltrue([
+      for statement in jsondecode(aws_iam_role_policy.discussions.policy).Statement : alltrue([
+        for resource in flatten([statement.Resource]) :
+        resource == var.notification_store_table_arn || !startswith(resource, var.notification_store_table_arn)
+      ])
+    ])
+    error_message = "The discussions function must not reach the indexes or the stream of the notification store."
+  }
+  assert {
+    condition = join(",", flatten([
+      for statement in jsondecode(aws_iam_role_policy.discussions.policy).Statement : statement.Action
+      if contains(flatten([statement.Resource]), "${var.discussion_locks_table_arn}/index/pending-notifications")
+    ])) == "dynamodb:Query"
+    error_message = "The recovery pass must be able to query the pending-notifications index of the locks table, and nothing more of it."
+  }
+  assert {
+    condition = (
+      aws_cloudwatch_event_rule.discussion_notification_recovery.schedule_expression == "rate(1 minute)" &&
+      jsondecode(aws_cloudwatch_event_target.discussion_notification_recovery.input).source == "discussion-notification-recovery" &&
+      aws_cloudwatch_event_target.discussion_notification_recovery.retry_policy[0].maximum_retry_attempts == 0 &&
+      aws_lambda_permission.discussion_notification_recovery.source_arn == aws_cloudwatch_event_rule.discussion_notification_recovery.arn
+    )
+    error_message = "The platform must start the notification recovery pass every minute, with the event source the handler dispatches on."
+  }
+  assert {
+    condition = (
+      aws_cloudwatch_log_metric_filter.discussion_notification_recovery_completed.pattern == "{ $.event = \"DiscussionNotificationRecoveryCompleted\" }" &&
+      aws_cloudwatch_metric_alarm.discussion_notification_recovery_missed.namespace == aws_cloudwatch_log_metric_filter.discussion_notification_recovery_completed.metric_transformation[0].namespace &&
+      aws_cloudwatch_metric_alarm.discussion_notification_recovery_missed.metric_name == "Completed" &&
+      aws_cloudwatch_metric_alarm.discussion_notification_recovery_missed.comparison_operator == "LessThanThreshold" &&
+      aws_cloudwatch_metric_alarm.discussion_notification_recovery_missed.treat_missing_data == "breaching"
+    )
+    error_message = "A recovery pass that stops completing must raise an alarm, also when nothing is logged at all."
   }
 }
